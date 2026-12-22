@@ -222,6 +222,34 @@ defmodule Minga.Keymap.Bindings do
     do: %Node{node | children: Map.merge(low, high)}
 
   @doc """
+  Recursively merges `override` bindings on top of `base`.
+
+  Both single-key commands and nested prefix subtrees from `override` are preserved. Commands in `override` win over `base` commands on the same key, while a pure prefix node in `override` merges its children with `base` and retains any `base` command sitting on that node.
+  """
+  @spec merge(node_t(), node_t()) :: node_t()
+  def merge(%Node{} = base, %Node{children: children}) when map_size(children) == 0, do: base
+  def merge(%Node{} = base, %Node{} = override), do: merge_node(base, override)
+
+  @spec merge_node(node_t(), node_t()) :: node_t()
+  defp merge_node(%Node{} = base, %Node{} = override) do
+    command = override.command || base.command
+
+    description =
+      if override.command do
+        override.description
+      else
+        override.description || base.description
+      end
+
+    children =
+      Map.merge(base.children, override.children, fn _key, base_child, override_child ->
+        merge_node(base_child, override_child)
+      end)
+
+    %Node{children: children, command: command, description: description}
+  end
+
+  @doc """
   Looks up a single key in the trie.
 
   Returns one of:
@@ -563,9 +591,10 @@ defmodule Minga.Keymap.Bindings do
   """
   @spec format_key(key()) :: String.t()
   def format_key({32, 0}), do: "SPC"
-  def format_key({9, _}), do: "TAB"
-  def format_key({13, _}), do: "RET"
-  def format_key({27, _}), do: "ESC"
+  def format_key({9, mods}), do: modifier_prefix(mods) <> "TAB"
+  def format_key({13, mods}), do: modifier_prefix(mods) <> "RET"
+  def format_key({27, mods}), do: modifier_prefix(mods) <> "ESC"
+  def format_key({127, mods}), do: modifier_prefix(mods) <> "DEL"
 
   # Arrows and paging keys, in both encodings the frontends send (Kitty keyboard protocol and macOS function keys).
   def format_key({code, 0}) when code in [57_352, 0xF700], do: "↑"
@@ -582,16 +611,11 @@ defmodule Minga.Keymap.Bindings do
 
   @spec modifier_prefix(non_neg_integer()) :: String.t()
   defp modifier_prefix(modifiers) do
-    ctrl = band(modifiers, 0x02) != 0
-    alt = band(modifiers, 0x04) != 0
-    modifier_string(ctrl, alt)
+    for {bit, prefix} <- [{0x02, "C-"}, {0x04, "M-"}, {0x08, "D-"}],
+        band(modifiers, bit) != 0,
+        into: "",
+        do: prefix
   end
-
-  @spec modifier_string(boolean(), boolean()) :: String.t()
-  defp modifier_string(true, true), do: "C-M-"
-  defp modifier_string(true, false), do: "C-"
-  defp modifier_string(false, true), do: "M-"
-  defp modifier_string(false, false), do: ""
 
   # ── Children / which-key display ───────────────────────────────────────────
 

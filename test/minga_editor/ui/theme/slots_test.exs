@@ -7,7 +7,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
 
   describe "to_color_pairs/1" do
     test "returns a list of {slot_id, color} tuples for a complete theme" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
 
       assert is_list(pairs)
@@ -21,7 +21,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "editor bg/fg map to the correct slot IDs" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
       pair_map = Map.new(pairs)
 
@@ -31,7 +31,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "tree colors map to expected slots" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
       pair_map = Map.new(pairs)
 
@@ -44,7 +44,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "tab bar slots are nil when tab_bar is nil" do
-      theme = %{MingaEditor.UI.Theme.get!(:doom_one) | tab_bar: nil}
+      theme = %{MingaEditor.UI.Theme.get!(:catppuccin_frappe) | tab_bar: nil}
       pairs = Slots.to_color_pairs(theme)
       pair_map = Map.new(pairs)
 
@@ -56,7 +56,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "mode colors use fallback when mode_colors map is empty" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       modeline = %{theme.modeline | mode_colors: %{}}
       theme = %{theme | modeline: modeline}
 
@@ -73,7 +73,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "mode colors use theme values when present" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
       pair_map = Map.new(pairs)
 
@@ -83,7 +83,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "popup colors map to expected slots" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
       pair_map = Map.new(pairs)
 
@@ -95,7 +95,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "the alternate surface keeps the modeline background and retired slots stay unused" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       pair_map = Map.new(Slots.to_color_pairs(theme))
 
       assert pair_map[0x27] == theme.modeline.bar_bg
@@ -104,7 +104,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "accent color maps to popup title color instead of tree active color" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
       pair_map = Map.new(pairs)
 
@@ -113,7 +113,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "accent falls back to modeline filetype color when popup title is nil" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       theme = %{theme | popup: %{theme.popup | title_fg: nil}}
       pair_map = Map.new(Slots.to_color_pairs(theme))
 
@@ -121,7 +121,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "highlight, selection, and fold slots map to expected IDs" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
       pair_map = Map.new(pairs)
 
@@ -132,7 +132,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "all themes define highlight and selection colors (no nils)" do
-      for theme_name <- [:doom_one, :catppuccin_mocha, :one_dark, :one_light] do
+      for theme_name <- [:catppuccin_frappe, :catppuccin_latte, :astrodark] do
         theme = MingaEditor.UI.Theme.get!(theme_name)
         pair_map = Map.new(Slots.to_color_pairs(theme))
 
@@ -144,7 +144,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "agent status slots carry the colour role of the state they show" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pair_map = Map.new(Slots.to_color_pairs(theme))
 
       for {slot, state} <- [
@@ -160,7 +160,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "agent status needs_you keeps the needs_you role when tab_bar is nil" do
-      theme = %{MingaEditor.UI.Theme.get!(:doom_one) | tab_bar: nil}
+      theme = %{MingaEditor.UI.Theme.get!(:catppuccin_frappe) | tab_bar: nil}
       pair_map = Map.new(Slots.to_color_pairs(theme))
 
       assert pair_map[0x5F] == Theme.role_color(theme, :needs_you)
@@ -181,7 +181,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "all slot IDs are unique" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       pairs = Slots.to_color_pairs(theme)
       slot_ids = Enum.map(pairs, fn {slot, _} -> slot end)
 
@@ -190,7 +190,7 @@ defmodule MingaEditor.UI.Theme.SlotsTest do
     end
 
     test "works with all built-in themes" do
-      for theme_name <- [:doom_one, :catppuccin_mocha, :one_dark, :one_light] do
+      for theme_name <- [:catppuccin_frappe, :catppuccin_latte, :astrodark] do
         theme = MingaEditor.UI.Theme.get!(theme_name)
         pairs = Slots.to_color_pairs(theme)
         assert Enum.count(pairs) > 30, "#{theme_name} should produce 30+ color pairs"

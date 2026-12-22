@@ -14,8 +14,9 @@ defmodule MingaAgent.SessionSaveWaitTest do
   test "the wait is the call's partial result, and a stop drops it with the edit not made", %{
     tmp_dir: dir
   } do
-    session = start_subscribed_session()
-    assert :ok = Session.continue(session)
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "tc1",
@@ -51,11 +52,71 @@ defmodule MingaAgent.SessionSaveWaitTest do
     assert result == "Stopped while waiting for the user to save code.txt; the edit was not made."
   end
 
+  test "pressing stop cancels parked edits before auto-save retries them even while Session mailbox is busy",
+       %{tmp_dir: dir} do
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
+    send_provider_event(session, %Event.AgentStart{})
+
+    {buffer, path} = dirty_buffer(dir)
+    task_id = Call.state(session).session_id
+    call = park_edit(buffer, path, EditSource.minga(task_id, "tc-race"))
+    assert %{stop_target: {_, _} = target} = Session.editor_snapshot(session)
+
+    :sys.suspend(session)
+
+    stop_req = Session.request_stop_turn(session, target)
+
+    # Simulate an auto-save firing on the buffer before Session processes :stop_turn.
+    assert :ok = Buffer.save(buffer)
+
+    assert {:error, :stopped_while_waiting} = Task.await(call, :infinity)
+    assert File.read!(path) == "ONE\ntwo\n"
+
+    :sys.resume(session)
+    assert {:reply, :ok} = :gen_server.wait_response(stop_req, :infinity)
+  end
+
+  test "pressing stop blocks clean-buffer mutations immediately before Session handles :stop_turn",
+       %{tmp_dir: dir} do
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
+    send_provider_event(session, %Event.AgentStart{})
+
+    path = Path.join(dir, "clean.txt")
+    File.write!(path, "one\ntwo\n")
+    buffer = start_supervised!({Buffer.Process, file_path: path})
+    task_id = Call.state(session).session_id
+    assert %{stop_target: {_, _} = target} = Session.editor_snapshot(session)
+
+    {content, version} = Buffer.content_with_version(buffer)
+    expected = FileMutation.revision(content, version, {:buffer, path})
+
+    :sys.suspend(session)
+    stop_req = Session.request_stop_turn(session, target)
+
+    assert {:error, :stopped} =
+             Buffer.conditional_mutate(
+               buffer,
+               expected,
+               {:edit, [{"two", "TWO"}]},
+               {:buffer, path},
+               EditSource.minga(task_id, "tc-clean")
+             )
+
+    assert File.read!(path) == "one\ntwo\n"
+    assert Buffer.content(buffer) == "one\ntwo\n"
+
+    :sys.resume(session)
+    assert {:reply, :ok} = :gen_server.wait_response(stop_req, :infinity)
+  end
+
   test "a call that ends is no longer waiting", %{
     tmp_dir: dir
   } do
-    session = start_subscribed_session()
-    assert :ok = Session.continue(session)
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "tc1",

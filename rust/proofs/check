@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Runs the machine-checked proofs of the Rust trial crates with the tool versions pinned in tools.env.
+# Runs the machine-checked proofs of the Rust crates, and the fuzzer that covers what they do not reach, with the tool versions pinned in tools.env.
 #
 #   rust/proofs/check install        install the pinned tools under $MINGA_PROOF_TOOLS
-#   rust/proofs/check aeneas         translate the Rust trial crate to Lean, then check the Lean proofs against it
+#   rust/proofs/check aeneas         translate minga-wire, minga-model, minga-parser-core and the trial crate to Lean, then check the Lean proofs against them
+#   rust/proofs/check aeneas model   the same for minga-model alone, which takes about a minute where the wire crate takes most of the run
+#   rust/proofs/check aeneas parser  the same for minga-parser-core alone
 #   rust/proofs/check anneal         verify the Anneal proof and print its receipt
-#   rust/proofs/check tests          format-check, lint and test the trial crates, including the imbl equivalence test
+#   rust/proofs/check tests          format-check, lint and test the trial crates and the imbl equivalence tests
+#   rust/proofs/check fuzz [SECONDS] fuzz the minga-wire decoders from the fixture seeds (default: FUZZ_SECONDS in tools.env)
 #
 # Tools install under $MINGA_PROOF_TOOLS (default ~/.local/share/minga-proof-tools); Lean comes from elan.
 set -euo pipefail
@@ -16,8 +19,12 @@ source "$here/tools.env"
 tools=${MINGA_PROOF_TOOLS:-$HOME/.local/share/minga-proof-tools}
 aeneas_dir="$tools/aeneas-$AENEAS_RELEASE"
 anneal_root="$tools/cargo-anneal-$ANNEAL_VERSION"
+fuzz_root="$tools/cargo-fuzz-$CARGO_FUZZ_VERSION"
 lean_dir="$here/aeneas/lean"
 generated="MingaProofs/Trial"
+wire_generated="MingaProofs/Wire"
+model_generated="MingaModelProofs/Model"
+parser_generated="MingaParserProofs/Parser"
 
 fail() {
   echo "rust/proofs/check: $*" >&2
@@ -27,7 +34,24 @@ fail() {
 download() {
   local url=$1 sha=$2 dest=$3
   curl --fail --silent --show-error --location --retry 3 --output "$dest" "$url"
-  echo "$sha  $dest" | sha256sum --check --quiet || fail "checksum mismatch for $url"
+  local actual
+  if command -v sha256sum >/dev/null; then
+    actual=$(sha256sum "$dest" | cut -d' ' -f1)
+  else
+    actual=$(shasum -a 256 "$dest" | cut -d' ' -f1)
+  fi
+  [ "$actual" = "$sha" ] || fail "checksum mismatch for $url"
+}
+
+# The platform the proof tools are downloaded for: linux-x86_64 (CI), macos-arm64 or macos-x86_64.
+# Aeneas publishes no macOS x86_64 build, so that platform fails where it needs one.
+platform() {
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) echo linux-x86_64 ;;
+    Darwin-arm64) echo macos-arm64 ;;
+    Darwin-x86_64) echo macos-x86_64 ;;
+    *) fail "no pinned proof tools for $(uname -s) $(uname -m)" ;;
+  esac
 }
 
 check_pins() {
@@ -40,29 +64,46 @@ install_rust() {
   rustup toolchain install --no-self-update "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
 }
 
-install_aeneas() {
-  install_rust
-  if [ ! -x "$aeneas_dir/aeneas" ]; then
-    local scratch
-    scratch=$(mktemp -d)
-    download "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_RELEASE/aeneas-linux-x86_64.tar.gz" "$AENEAS_SHA256" "$scratch/aeneas.tar.gz"
-    mkdir -p "$aeneas_dir.partial"
-    tar -xzf "$scratch/aeneas.tar.gz" -C "$aeneas_dir.partial"
-    rm -rf "$scratch"
-    mv "$aeneas_dir.partial" "$aeneas_dir"
-  fi
-  rustup toolchain install --no-self-update "$CHARON_RUST_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools,rust-src,miri
+install_elan() {
   if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
     local scratch
     scratch=$(mktemp -d)
-    download "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz" "$ELAN_SHA256" "$scratch/elan.tar.gz"
+    local asset sha
+    case "$(platform)" in
+      linux-x86_64) asset=elan-x86_64-unknown-linux-gnu.tar.gz sha=$ELAN_SHA256 ;;
+      macos-arm64) asset=elan-aarch64-apple-darwin.tar.gz sha=$ELAN_SHA256_MACOS_ARM64 ;;
+      macos-x86_64) asset=elan-x86_64-apple-darwin.tar.gz sha=$ELAN_SHA256_MACOS_X86_64 ;;
+    esac
+    download "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/$asset" "$sha" "$scratch/elan.tar.gz"
     tar -xzf "$scratch/elan.tar.gz" -C "$scratch"
     "$scratch/elan-init" -y --no-modify-path --default-toolchain none
     rm -rf "$scratch"
   fi
 }
 
+install_aeneas() {
+  install_rust
+  if [ ! -x "$aeneas_dir/aeneas" ]; then
+    local scratch
+    scratch=$(mktemp -d)
+    local asset sha
+    case "$(platform)" in
+      linux-x86_64) asset=aeneas-linux-x86_64.tar.gz sha=$AENEAS_SHA256 ;;
+      macos-arm64) asset=aeneas-macos-aarch64.tar.gz sha=$AENEAS_SHA256_MACOS_ARM64 ;;
+      *) fail "Aeneas $AENEAS_RELEASE has no build for $(platform)" ;;
+    esac
+    download "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_RELEASE/$asset" "$sha" "$scratch/aeneas.tar.gz"
+    mkdir -p "$aeneas_dir.partial"
+    tar -xzf "$scratch/aeneas.tar.gz" -C "$aeneas_dir.partial"
+    rm -rf "$scratch"
+    mv "$aeneas_dir.partial" "$aeneas_dir"
+  fi
+  rustup toolchain install --no-self-update "$CHARON_RUST_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools,rust-src,miri
+  install_elan
+}
+
 install_anneal() {
+  [ "$(platform)" = linux-x86_64 ] || fail "the pinned Anneal toolchain archive is Linux x86_64 only"
   if [ ! -x "$anneal_root/bin/cargo-anneal" ]; then
     install_rust
     cargo "+$RUST_TOOLCHAIN" install --locked cargo-anneal --version "=$ANNEAL_VERSION" --root "$anneal_root"
@@ -74,6 +115,14 @@ install_anneal() {
   rm -rf "$scratch"
 }
 
+install_fuzz() {
+  install_rust
+  rustup toolchain install --no-self-update "$FUZZ_RUST_TOOLCHAIN" --profile minimal
+  if [ ! -x "$fuzz_root/bin/cargo-fuzz" ]; then
+    cargo "+$RUST_TOOLCHAIN" install --locked cargo-fuzz --version "=$CARGO_FUZZ_VERSION" --root "$fuzz_root"
+  fi
+}
+
 # Translates the trial crate to Lean into $1/$generated.
 translate() {
   local dest=$1 scratch
@@ -83,15 +132,102 @@ translate() {
   rm -rf "$scratch"
 }
 
-# The translation is generated on every run and never committed: it belongs to the code, so a change to the
-# Rust changes what the unchanged proofs are checked against, and a proof that no longer holds fails the build.
-aeneas() {
-  check_pins
-  [ -x "$aeneas_dir/aeneas" ] || fail "Aeneas $AENEAS_RELEASE is not installed; run rust/proofs/check install aeneas"
+# Translates minga-wire to Lean into $lean_dir/$wire_generated, keeping the committed FunsExternal.lean beside it.
+# aeneas/wire.charon lists what is left out of the translation and why. An item Aeneas cannot translate fails the run:
+# it would otherwise become an axiom, which is an assumption nobody wrote down.
+translate_wire() {
+  local scratch args=() line
+  scratch=$(mktemp -d)
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) ;; *) args+=("${line%% *}" "${line#* }") ;; esac
+  done < "$here/aeneas/wire.charon"
+  (cd "$here/../minga-wire" && "$aeneas_dir/charon" cargo --preset=aeneas "${args[@]}" --dest-file "$scratch/wire.llbc")
+  rm -f "$lean_dir/$wire_generated"/{Types,Funs,TypesExternal_Template,FunsExternal_Template}.lean
+  "$aeneas_dir/aeneas" -backend lean -dest "$lean_dir" -subdir "$wire_generated" -split-files -no-progress-bar "$scratch/wire.llbc"
+  rm -rf "$scratch"
+}
+
+# Translates minga-model to Lean into $lean_dir/$model_generated, keeping the committed FunsExternal.lean and
+# TypesExternal.lean beside it. aeneas/model.charon lists what is translated and what is left opaque, and
+# aeneas/model_fixups.py repairs the three places where the translation is not Lean that elaborates.
+translate_model() {
+  local scratch args=() line
+  # Every module of `pure` is translated and audited, or left out by name: a new one that is neither fails here, named.
+  python3 "$here/aeneas/model_modules.py" "$here/../minga-model/src/pure" "$here/aeneas/model.charon" "$lean_dir/MingaModelProofs/ModelAudit.lean"
+  scratch=$(mktemp -d)
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) ;; *) args+=("${line%% *}" "${line#* }") ;; esac
+  done < "$here/aeneas/model.charon"
+  (cd "$here/../minga-model" && "$aeneas_dir/charon" cargo --preset=aeneas "${args[@]}" --dest-file "$scratch/model.llbc")
+  rm -f "$lean_dir/$model_generated"/{Types,Funs,TypesExternal_Template,FunsExternal_Template}.lean
+  "$aeneas_dir/aeneas" -backend lean -dest "$lean_dir" -subdir "$model_generated" -split-files -no-progress-bar "$scratch/model.llbc"
+  rm -rf "$scratch"
+  python3 "$here/aeneas/model_fixups.py" "$lean_dir/$model_generated/Types.lean" "$lean_dir/$model_generated/Funs.lean"
+}
+
+# Translates minga-parser-core to Lean into $lean_dir/$parser_generated, keeping the committed FunsExternal.lean beside it.
+translate_parser() {
+  local scratch args=() line
+  scratch=$(mktemp -d)
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) ;; *) args+=("${line%% *}" "${line#* }") ;; esac
+  done < "$here/aeneas/parser.charon"
+  (cd "$here/../minga-parser-core" && "$aeneas_dir/charon" cargo --preset=aeneas "${args[@]}" --dest-file "$scratch/parser.llbc")
+  rm -f "$lean_dir/$parser_generated"/{Types,Funs,TypesExternal_Template,FunsExternal_Template}.lean
+  "$aeneas_dir/aeneas" -backend lean -dest "$lean_dir" -subdir "$parser_generated" -split-files -no-progress-bar "$scratch/parser.llbc"
+  rm -rf "$scratch"
+}
+
+ensure_mathlib_cache() {
+  if [ ! -f "$lean_dir/.lake/packages/mathlib/.lake/build/lib/lean/Mathlib.olean" ]; then
+    (cd "$lean_dir" && lake exe cache get)
+  fi
+}
+
+translate_trial() {
   rm -rf "${lean_dir:?}/$generated"
   translate "$lean_dir"
+}
+
+run_parallel() {
+  local fn pids=() rc=0 pid
+  for fn in "$@"; do
+    "$fn" &
+    pids+=($!)
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || rc=1
+  done
+  return "$rc"
+}
+
+# The translation is generated on every run and never committed: it belongs to the code, so a change to the
+# Rust changes what the unchanged proofs are checked against, and a proof that no longer holds fails the build.
+# The proofs of minga-model are their own Lean library (MingaModelProofs) and import nothing of the wire crate's,
+# so `aeneas model` checks them without translating minga-wire. The same holds for `aeneas parser` (MingaParserProofs).
+aeneas() {
+  local part=${1:-all}
+  check_pins
+  [ -x "$aeneas_dir/aeneas" ] || fail "Aeneas $AENEAS_RELEASE is not installed; run rust/proofs/check install aeneas"
   export PATH="$HOME/.elan/bin:$PATH"
-  (cd "$lean_dir" && lake exe cache get && lake build --wfail)
+  case "$part" in
+    all)
+      run_parallel translate_trial translate_wire translate_model translate_parser
+      ensure_mathlib_cache
+      (cd "$lean_dir" && lake build --wfail)
+      ;;
+    model)
+      translate_model
+      ensure_mathlib_cache
+      (cd "$lean_dir" && lake build --wfail MingaModelProofs)
+      ;;
+    parser)
+      translate_parser
+      ensure_mathlib_cache
+      (cd "$lean_dir" && lake build --wfail MingaParserProofs)
+      ;;
+    *) fail "unknown part: $part (expected all, model or parser)" ;;
+  esac
 }
 
 anneal() {
@@ -105,24 +241,43 @@ anneal() {
 }
 
 tests() {
-  for crate in aeneas/trial aeneas/imbl_trial anneal/status; do
+  python3 "$here/aeneas/model_modules.py" --self-test
+  for crate in aeneas/trial aeneas/imbl_trial aeneas/model_imbl anneal/status; do
     cargo "+$RUST_TOOLCHAIN" fmt --check --manifest-path "$here/$crate/Cargo.toml"
     cargo "+$RUST_TOOLCHAIN" clippy --locked --all-targets --manifest-path "$here/$crate/Cargo.toml" -- -D warnings
     cargo "+$RUST_TOOLCHAIN" test --locked --manifest-path "$here/$crate/Cargo.toml"
   done
 }
 
+# Builds the seed corpus from the golden fixtures and the conformance corpus, then fuzzes for a bounded time.
+# libFuzzer runs every seed first and exits non-zero on a panic, a sanitizer report, a timeout or an out-of-memory input.
+fuzz() {
+  local seconds=${1:-$FUZZ_SECONDS}
+  [ -x "$fuzz_root/bin/cargo-fuzz" ] || fail "cargo-fuzz $CARGO_FUZZ_VERSION is not installed; run rust/proofs/check install fuzz"
+  cargo "+$RUST_TOOLCHAIN" fmt --check --manifest-path "$here/fuzz/Cargo.toml"
+  cargo "+$RUST_TOOLCHAIN" clippy --locked --all-targets --manifest-path "$here/fuzz/Cargo.toml" -- -D warnings
+  rm -rf "$here/fuzz/seeds"
+  python3 "$here/fuzz/seed_corpus.py" "$here/fuzz/seeds/decode"
+  python3 "$here/fuzz/seed_corpus.py" --target parser "$here/fuzz/seeds/parser_decode"
+  mkdir -p "$here/fuzz/corpus/decode" "$here/fuzz/corpus/parser_decode"
+  (cd "$here/fuzz" && PATH="$fuzz_root/bin:$PATH" cargo "+$FUZZ_RUST_TOOLCHAIN" fuzz run --debug-assertions --fuzz-dir . decode corpus/decode seeds/decode -- -max_total_time="$seconds" -print_final_stats=1)
+  (cd "$here/fuzz" && PATH="$fuzz_root/bin:$PATH" cargo "+$FUZZ_RUST_TOOLCHAIN" fuzz run --debug-assertions --fuzz-dir . parser_decode corpus/parser_decode seeds/parser_decode -- -max_total_time="$seconds" -print_final_stats=1)
+}
+
 case "${1:-}" in
   install)
     case "${2:-all}" in
       aeneas) install_aeneas ;;
+      elan) install_elan ;;
       anneal) install_anneal ;;
-      all) install_aeneas; install_anneal ;;
+      fuzz) install_fuzz ;;
+      all) install_aeneas; install_anneal; install_fuzz ;;
       *) fail "unknown tool: $2" ;;
     esac
     ;;
-  aeneas) aeneas ;;
+  aeneas) aeneas "${2:-all}" ;;
   anneal) anneal ;;
   tests) tests ;;
-  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  fuzz) fuzz "${2:-}" ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -785,7 +785,7 @@ defmodule MingaEditor.MCP.Tools do
     info = Buffer.listing_info(buf)
     buf_type = Buffer.buffer_type(buf)
     {line, byte_col} = Buffer.cursor(buf)
-    version = Buffer.version(buf)
+    {version, _seq} = Buffer.sync_revision(buf)
 
     active_file = %{
       "name" => info.name,
@@ -840,7 +840,7 @@ defmodule MingaEditor.MCP.Tools do
          c_line,
          c_col
        )
-       when mode in [:visual, :visual_line] and is_integer(a_line) and is_integer(a_col) do
+       when mode == :visual and is_integer(a_line) and is_integer(a_col) do
     doc = Buffer.snapshot(buf)
     text = extract_bounded_selection(doc, kind, {a_line, a_col}, {c_line, c_col})
 

@@ -9,7 +9,7 @@ defmodule MingaAgent.InferenceRoute.Request do
   alias MingaAgent.InferenceRoute.ToolDeclaration
 
   @enforce_keys [:model, :messages, :tools, :options, :conversation]
-  defstruct [:model, :system, :messages, :tools, :options, :conversation, :credential]
+  defstruct [:model, :system, :messages, :tools, :options, :conversation, :credential, config: []]
 
   @type t :: %__MODULE__{
           model: Model.t(),
@@ -18,6 +18,7 @@ defmodule MingaAgent.InferenceRoute.Request do
           tools: [ToolDeclaration.t()],
           options: Options.t(),
           conversation: ConversationRef.t(),
-          credential: Credential.t() | nil
+          credential: Credential.t() | nil,
+          config: keyword()
         }
 end

@@ -115,6 +115,13 @@ defmodule MingaEditor.Commands.Operators do
 
   # ── Text object operators ─────────────────────────────────────────────────
 
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {name, modifier, {:structural, type}}
+      )
+      when is_pid(buf) and name in [:change_text_object, :delete_text_object, :yank_text_object],
+      do: Helpers.apply_structural_object(state, buf, modifier, type, text_object_action(name))
+
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {name, _, _} = command)
       when is_pid(buf) and name in [:change_text_object, :delete_text_object, :yank_text_object] do
     case apply_text_object(state, command) do
@@ -126,17 +133,15 @@ defmodule MingaEditor.Commands.Operators do
   @doc "Reports whether the advised text-object command found a target before the caller accepts a mode transition."
   @spec apply_text_object(state(), Mode.command()) :: {:ok, state()} | {:error, state()}
   def apply_text_object(state, {name, modifier, spec}) do
-    action =
-      case name do
-        :change_text_object -> :change
-        :delete_text_object -> :delete
-        :yank_text_object -> :yank
-      end
-
-    Helpers.apply_text_object(state, modifier, spec, action)
+    Helpers.apply_text_object(state, modifier, spec, text_object_action(name))
   end
 
   # ── Helpers ────────────────────────────────────────────────────────────────
+
+  @spec text_object_action(atom()) :: Helpers.text_object_action()
+  defp text_object_action(:change_text_object), do: :change
+  defp text_object_action(:delete_text_object), do: :delete
+  defp text_object_action(:yank_text_object), do: :yank
 
   @spec read_only?(pid()) :: boolean()
   defp read_only?(buf), do: Buffer.read_only?(buf)

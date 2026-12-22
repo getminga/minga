@@ -375,8 +375,10 @@ defmodule MingaEditor.Control.Screen do
 
   @spec message(AgentChat.message()) :: map() | nil
   defp message({id, body}) when is_integer(id) and is_tuple(body), do: message(body)
+  defp message({id, body, _presentation}) when is_integer(id), do: message(body)
   defp message({:user, text}), do: text_message("user", text)
   defp message({:user, text, _attachments}), do: text_message("user", text)
+  defp message({:user, text, _attachments, :sent_now}), do: text_message("user", text)
   defp message({:assistant, text}), do: text_message("assistant", text)
 
   defp message({:styled_assistant, lines}),
@@ -387,7 +389,7 @@ defmodule MingaEditor.Control.Screen do
     text_message("assistant", text)
   end
 
-  defp message({:thinking, text, _streaming?}), do: text_message("thinking", text)
+  defp message({:thinking, text, _streaming?, _duration_ms}), do: text_message("thinking", text)
   defp message({:tool_call, %ToolCallView{} = view}), do: tool_message(view)
   defp message({:styled_tool_call, %ToolCallView{} = view, _lines}), do: tool_message(view)
 

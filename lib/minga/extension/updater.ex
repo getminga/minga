@@ -4,9 +4,9 @@ defmodule Minga.Extension.Updater do
 
   The update lifecycle has two phases:
 
-  1. **Check** (background Task): fetch remote changes for all extensions,
-     build a list of available updates, and send it to the Editor to
-     enter confirmation mode.
+  1. **Check** (background Task): check remote changes for all extensions
+     (git fetch for git sources, Hex API for hex sources), build a list of
+     compatible available updates, and report them.
 
   2. **Apply** (after user confirms): stage accepted source updates for the
      next BEAM VM generation. Running extension code is never recompiled or
@@ -16,10 +16,13 @@ defmodule Minga.Extension.Updater do
   editor. Results are communicated back via `Events` broadcasts.
   """
 
+  alias Minga.Events
+  alias Minga.Extension.Entry
   alias Minga.Extension.Git, as: ExtGit
+  alias Minga.Extension.Hex, as: ExtHex
+  alias Minga.Extension.HexClient
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Mode.ExtensionConfirmState
-  alias Minga.Events
 
   @typedoc "Result of a single extension update attempt."
   @type update_result ::
@@ -28,32 +31,57 @@ defmodule Minga.Extension.Updater do
           | {:rolled_back, atom(), String.t()}
           | {:error, atom(), String.t()}
 
+  @typedoc "Summary of an extension update check across one or more entries."
+  @type check_summary :: %{
+          updates: [ExtensionConfirmState.update_entry()],
+          errors: [{atom(), String.t()}]
+        }
+
   # ── Public API: Check phase ────────────────────────────────────────────────
 
   @doc """
   Checks for updates on all extensions and sends results to the Editor
   for confirmation. Designed to run in a background Task.
-
-  Fetches remote changes for git extensions and checks version info for
-  hex extensions, then sends an `:extension_updates_available` message
-  to the Editor with the update list.
   """
-  @spec check_all() :: :ok
-  def check_all do
-    entries = ExtRegistry.all()
-    updates = gather_updates(entries)
+  @spec check_all(keyword()) :: :ok
+  def check_all(opts \\ []) do
+    registry = Keyword.get(opts, :registry, ExtRegistry)
+    event_bus = Keyword.get(opts, :event_bus, Events.default_registry())
+    entries = ExtRegistry.all(registry)
+    %{updates: updates, errors: errors} = check_updates(entries, opts)
 
-    case updates do
-      [] ->
-        Events.broadcast(:log_message, %Events.LogMessageEvent{
-          text: "All extensions are up to date.",
-          level: :info
-        })
+    Enum.each(errors, fn {name, reason} ->
+      Minga.Log.warning(:config, "#{name}: #{reason}")
+    end)
 
-      _ ->
+    cond do
+      updates != [] ->
         Events.broadcast(
           :extension_updates_available,
-          %Minga.Extension.UpdatesAvailableEvent{updates: updates}
+          %Minga.Extension.UpdatesAvailableEvent{updates: updates},
+          event_bus
+        )
+
+      errors != [] ->
+        details = Enum.map_join(errors, "; ", fn {name, reason} -> "#{name}: #{reason}" end)
+
+        Events.broadcast(
+          :log_message,
+          %Events.LogMessageEvent{
+            text: "Extension update check failed: #{details}",
+            level: :warning
+          },
+          event_bus
+        )
+
+      true ->
+        Events.broadcast(
+          :log_message,
+          %Events.LogMessageEvent{
+            text: "All extensions are up to date.",
+            level: :info
+          },
+          event_bus
         )
     end
 
@@ -64,34 +92,75 @@ defmodule Minga.Extension.Updater do
   Checks for updates on a single extension by name and sends results
   to the Editor for confirmation. Designed to run in a background Task.
   """
-  @spec check_single(atom()) :: :ok
-  def check_single(name) do
-    case ExtRegistry.get(name) do
+  @spec check_single(atom(), keyword()) :: :ok
+  def check_single(name, opts \\ []) do
+    registry = Keyword.get(opts, :registry, ExtRegistry)
+    event_bus = Keyword.get(opts, :event_bus, Events.default_registry())
+
+    case ExtRegistry.get(registry, name) do
       {:ok, entry} ->
-        updates = gather_updates([{name, entry}])
+        %{updates: updates, errors: errors} = check_updates([{name, entry}], opts)
 
-        case updates do
-          [] ->
-            Events.broadcast(:log_message, %Events.LogMessageEvent{
-              text: "#{name}: already up to date.",
-              level: :info
-            })
-
-          _ ->
+        cond do
+          updates != [] ->
             Events.broadcast(
               :extension_updates_available,
-              %Minga.Extension.UpdatesAvailableEvent{updates: updates}
+              %Minga.Extension.UpdatesAvailableEvent{updates: updates},
+              event_bus
+            )
+
+          errors != [] ->
+            [{^name, reason}] = errors
+
+            Events.broadcast(
+              :log_message,
+              %Events.LogMessageEvent{
+                text: "#{name}: update check failed: #{reason}",
+                level: :warning
+              },
+              event_bus
+            )
+
+          true ->
+            Events.broadcast(
+              :log_message,
+              %Events.LogMessageEvent{
+                text: "#{name}: already up to date.",
+                level: :info
+              },
+              event_bus
             )
         end
 
       :error ->
-        Events.broadcast(:log_message, %Events.LogMessageEvent{
-          text: "Extension #{name} not found in registry.",
-          level: :info
-        })
+        Events.broadcast(
+          :log_message,
+          %Events.LogMessageEvent{
+            text: "Extension #{name} not found in registry.",
+            level: :info
+          },
+          event_bus
+        )
     end
 
     :ok
+  end
+
+  @doc """
+  Checks `entries` for compatible updates and returns both found updates and check errors.
+  """
+  @spec check_updates([{atom(), Entry.t()}], keyword()) :: check_summary()
+  def check_updates(entries, opts \\ []) when is_list(entries) and is_list(opts) do
+    Enum.reduce(entries, %{updates: [], errors: []}, fn entry, acc ->
+      case check_entry(entry, opts) do
+        {:update, update} -> %{acc | updates: [update | acc.updates]}
+        :up_to_date -> acc
+        {:error, name, reason} -> %{acc | errors: [{name, reason} | acc.errors]}
+      end
+    end)
+    |> then(fn %{updates: updates, errors: errors} ->
+      %{updates: Enum.reverse(updates), errors: Enum.reverse(errors)}
+    end)
   end
 
   # ── Public API: Apply phase ────────────────────────────────────────────────
@@ -100,25 +169,30 @@ defmodule Minga.Extension.Updater do
   Applies the accepted updates from the confirmation dialog.
 
   Takes the confirmation state and applies updates for each accepted index.
-  Runs in a background Task. Results are posted to *Messages*.
+  Runs in a background Task. Results are posted to `*Messages*`.
   """
-  @spec apply_accepted(ExtensionConfirmState.t()) :: :ok
-  def apply_accepted(%ExtensionConfirmState{updates: updates, accepted: accepted}) do
+  @spec apply_accepted(ExtensionConfirmState.t(), keyword()) :: :ok
+  def apply_accepted(%ExtensionConfirmState{updates: updates, accepted: accepted}, opts \\ []) do
+    event_bus = Keyword.get(opts, :event_bus, Events.default_registry())
     accepted_set = MapSet.new(accepted)
 
-    results =
+    {accepted_updates, skipped_results} =
       updates
       |> Enum.with_index()
-      |> Enum.map(fn {update, idx} ->
-        if MapSet.member?(accepted_set, idx) do
-          apply_single_update(update)
-        else
-          {:up_to_date, update.name}
-        end
-      end)
+      |> Enum.split_with(fn {_update, idx} -> MapSet.member?(accepted_set, idx) end)
+
+    accepted_entries = Enum.map(accepted_updates, &elem(&1, 0))
+    {hex_updates, git_updates} = Enum.split_with(accepted_entries, &(&1.source_type == :hex))
+
+    git_results = Enum.map(git_updates, &apply_single_update(&1, opts, event_bus))
+    hex_results = apply_hex_updates(hex_updates, opts, event_bus)
+
+    results =
+      (git_results ++
+         hex_results ++ Enum.map(skipped_results, fn {u, _} -> {:up_to_date, u.name} end))
       |> Enum.reject(&match?({:up_to_date, _}, &1))
 
-    report_results(results)
+    report_results(results, event_bus)
   end
 
   @doc """
@@ -146,76 +220,157 @@ defmodule Minga.Extension.Updater do
     end
   end
 
-  # ── Private: Gathering updates ─────────────────────────────────────────────
+  # ── Private: Checking entries ──────────────────────────────────────────────
 
-  @spec gather_updates([{atom(), Minga.Extension.Entry.t()}]) ::
-          [ExtensionConfirmState.update_entry()]
-  defp gather_updates(entries) do
-    entries
-    |> Enum.map(&check_entry/1)
-    |> Enum.reject(&is_nil/1)
-  end
+  @spec check_entry({atom(), Entry.t()}, keyword()) ::
+          {:update, ExtensionConfirmState.update_entry()}
+          | :up_to_date
+          | {:error, atom(), String.t()}
+  defp check_entry({name, %{source: {:git, git_opts}}}, opts) do
+    git_checker = Keyword.get(opts, :git_checker, &ExtGit.fetch_updates/2)
 
-  @spec check_entry({atom(), Minga.Extension.Entry.t()}) ::
-          ExtensionConfirmState.update_entry() | nil
-  defp check_entry({name, %{source: {:git, git_opts}}}) do
-    case ExtGit.fetch_updates(name, git_opts) do
+    case git_checker.(name, git_opts) do
       {:ok, info} ->
-        %{
-          name: name,
-          source_type: :git,
-          old_ref: info.old_ref,
-          new_ref: info.new_ref,
-          commit_count: info.commit_count,
-          branch: info.branch,
-          pinned: git_opts.ref != nil
-        }
+        {:update,
+         %{
+           name: name,
+           source_type: :git,
+           old_ref: info.old_ref,
+           new_ref: info.new_ref,
+           commit_count: info.commit_count,
+           branch: info.branch,
+           pinned: git_opts.ref != nil
+         }}
 
       :up_to_date ->
-        nil
+        :up_to_date
 
       {:error, reason} ->
-        Minga.Log.warning(:config, "#{name}: #{reason}")
+        {:error, name, reason}
+    end
+  end
+
+  defp check_entry({name, %{source: {:hex, hex_opts}} = entry}, opts) do
+    installed = installed_hex_version(entry)
+    hex_checker = Keyword.get(opts, :hex_checker, &HexClient.latest_compatible/4)
+
+    case hex_checker.(hex_opts.package, installed, hex_opts.version, opts) do
+      {:ok, %{latest_version: latest}} ->
+        {:update,
+         %{
+           name: name,
+           source_type: :hex,
+           old_ref: installed || "unknown",
+           new_ref: latest,
+           commit_count: 0,
+           branch: nil,
+           pinned: false
+         }}
+
+      :up_to_date ->
+        :up_to_date
+
+      {:error, reason} ->
+        {:error, name, reason}
+    end
+  end
+
+  defp check_entry({_name, %{source: {source_type, _}}}, _opts)
+       when source_type in [:path, :module] do
+    :up_to_date
+  end
+
+  @spec installed_hex_version(Entry.t()) :: String.t() | nil
+  defp installed_hex_version(%Entry{source: {:hex, %{app: app}}, manifest: manifest}) do
+    case Application.spec(app, :vsn) do
+      vsn when is_list(vsn) ->
+        List.to_string(vsn)
+
+      nil ->
+        case manifest do
+          %{version: version} when is_binary(version) -> version
+          _ -> app_file_version(app)
+        end
+    end
+  end
+
+  @spec app_file_version(atom()) :: String.t() | nil
+  defp app_file_version(app) do
+    case :code.lib_dir(app) do
+      dir when is_list(dir) ->
+        read_vsn_from_app_file(app, Path.join([List.to_string(dir), "ebin", "#{app}.app"]))
+
+      {:error, _} ->
         nil
     end
   end
 
-  defp check_entry({_name, %{source: {:hex, _}}}) do
-    # Hex updates are handled via Mix.install force reinstall.
-    # We can't easily diff versions without querying the Hex API,
-    # which is out of scope for v1. Users run :ExtUpdateAll to
-    # force-reinstall all hex deps.
-    nil
-  end
-
-  defp check_entry({_name, %{source: {:path, _}}}) do
-    # Path extensions are user-managed
-    nil
+  @spec read_vsn_from_app_file(atom(), String.t()) :: String.t() | nil
+  defp read_vsn_from_app_file(app, app_file) do
+    with {:ok, [{:application, ^app, props}]} when is_list(props) <-
+           :file.consult(String.to_charlist(app_file)),
+         vsn when is_list(vsn) <- Keyword.get(props, :vsn) do
+      List.to_string(vsn)
+    else
+      _ -> nil
+    end
   end
 
   # ── Private: Applying updates ──────────────────────────────────────────────
 
-  @spec apply_single_update(ExtensionConfirmState.update_entry()) :: update_result()
-  defp apply_single_update(%{pinned: true, name: name}) do
-    {:up_to_date, name}
-  end
+  @spec apply_single_update(
+          ExtensionConfirmState.update_entry(),
+          keyword(),
+          Events.registry()
+        ) :: update_result()
+  defp apply_single_update(%{pinned: true, name: name}, _opts, _event_bus),
+    do: {:up_to_date, name}
 
-  defp apply_single_update(%{source_type: :git, name: name}) do
-    case ExtRegistry.get(name) do
-      {:ok, entry} ->
-        apply_git_update(name, entry)
+  defp apply_single_update(%{source_type: :git, name: name}, opts, event_bus) do
+    registry = Keyword.get(opts, :registry, ExtRegistry)
 
-      :error ->
-        {:error, name, "not found in registry"}
+    case ExtRegistry.get(registry, name) do
+      {:ok, entry} -> apply_git_update(name, entry, event_bus)
+      :error -> {:error, name, "not found in registry"}
     end
   end
 
-  defp apply_single_update(%{source_type: :hex, name: name}) do
-    {:error, name, "Hex dependency updates require a fresh Minga process"}
+  @spec apply_hex_updates([ExtensionConfirmState.update_entry()], keyword(), Events.registry()) ::
+          [update_result()]
+  defp apply_hex_updates([], _opts, _event_bus), do: []
+
+  defp apply_hex_updates(hex_updates, opts, event_bus) do
+    registry = Keyword.get(opts, :registry, ExtRegistry)
+    reinstaller = Keyword.get(opts, :hex_reinstaller, &ExtHex.stage_updates/2)
+
+    case reinstaller.(registry, opts) do
+      :ok ->
+        Enum.map(hex_updates, &broadcast_hex_staged(&1, event_bus))
+
+      {:error, reason} ->
+        Enum.map(hex_updates, fn %{name: name} -> {:error, name, reason} end)
+    end
   end
 
-  @spec apply_git_update(atom(), Minga.Extension.Entry.t()) :: update_result()
-  defp apply_git_update(name, _entry) do
+  @spec broadcast_hex_staged(ExtensionConfirmState.update_entry(), Events.registry()) ::
+          update_result()
+  defp broadcast_hex_staged(%{name: name, old_ref: old_ref, new_ref: new_ref}, event_bus) do
+    Events.broadcast(
+      :extension_restart_required,
+      %Events.ExtensionRestartRequiredEvent{
+        extension: name,
+        reason: :updated,
+        old_ref: old_ref,
+        new_ref: new_ref
+      },
+      event_bus
+    )
+
+    {:updated, name, old_ref, new_ref}
+  end
+
+  @spec apply_git_update(atom(), Entry.t(), Events.registry()) :: update_result()
+  defp apply_git_update(name, _entry, event_bus) do
     with {:ok, old_ref} <- ExtGit.current_ref(name),
          :ok <- ExtGit.apply_update(name),
          {:ok, new_ref} <- ExtGit.current_ref(name) do
@@ -226,7 +381,8 @@ defmodule Minga.Extension.Updater do
           reason: :updated,
           old_ref: old_ref,
           new_ref: new_ref
-        }
+        },
+        event_bus
       )
 
       {:updated, name, old_ref, new_ref}
@@ -237,18 +393,22 @@ defmodule Minga.Extension.Updater do
 
   # ── Private: Reporting ─────────────────────────────────────────────────────
 
-  @spec report_results([update_result()]) :: :ok
-  defp report_results([]) do
-    Events.broadcast(:log_message, %Events.LogMessageEvent{
-      text: "No updates applied.",
-      level: :info
-    })
+  @spec report_results([update_result()], Events.registry()) :: :ok
+  defp report_results([], event_bus) do
+    Events.broadcast(
+      :log_message,
+      %Events.LogMessageEvent{
+        text: "No updates applied.",
+        level: :info
+      },
+      event_bus
+    )
   end
 
-  defp report_results(results) do
+  defp report_results(results, event_bus) do
     lines = Enum.map(results, &format_result/1)
     msg = Enum.join(["Extension update results:" | lines], "\n")
-    Events.broadcast(:log_message, %Events.LogMessageEvent{text: msg, level: :info})
+    Events.broadcast(:log_message, %Events.LogMessageEvent{text: msg, level: :info}, event_bus)
   end
 
   @spec format_result(update_result()) :: String.t()

@@ -16,6 +16,11 @@ defmodule MingaEditor.Renderer.ServerTest do
   alias Minga.Buffer.EditSource
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
+  alias Minga.Test.HeadlessPort
+  alias Minga.Diagnostics
+  alias Minga.Diagnostics.Diagnostic
+  alias Minga.LSP.SyncServer
+  alias Minga.Project.FileTree
   alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.Frontend.Manager
   alias MingaEditor.Frontend.Protocol
@@ -67,11 +72,12 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
 
     @impl true
-    def handle_info({:minga_input, {:ready, width, height}}, opts) do
+    def handle_info({:minga_input, {:ready, width, height, _text_inset, origin}}, opts) do
       if Agent.get(Keyword.fetch!(opts, :active), & &1) do
         :ok =
-          RendererServer.reset_connection(
+          RendererServer.cast_recovery(
             Keyword.fetch!(opts, :renderer),
+            origin,
             Submission.full(Keyword.fetch!(opts, :intent)),
             Keyword.fetch!(opts, :frame_seq)
           )
@@ -89,6 +95,26 @@ defmodule MingaEditor.Renderer.ServerTest do
       )
 
       send(Keyword.fetch!(opts, :parent), {:forwarded, self(), message})
+      {:noreply, opts}
+    end
+
+    def handle_info({:frame_port_admitted, generation, frame_seq}, opts) do
+      RendererServer.frame_port_admitted(
+        Keyword.fetch!(opts, :renderer),
+        generation,
+        frame_seq
+      )
+
+      {:noreply, opts}
+    end
+
+    def handle_info({:frame_write_expired, generation, frame_seq}, opts) do
+      RendererServer.expire_unwritten_frame(
+        Keyword.fetch!(opts, :renderer),
+        generation,
+        frame_seq
+      )
+
       {:noreply, opts}
     end
 
@@ -144,13 +170,18 @@ defmodule MingaEditor.Renderer.ServerTest do
             input.windows.map |> Map.fetch!(1) |> Window.put_text_presentation(presentation)
 
           send(parent, {:presentation_pipeline, input.frame_seq})
-          %{input | windows: Windows.set_map(input.windows, %{1 => window})}
+
+          %{
+            input
+            | windows: Windows.set_map(input.windows, %{1 => window}),
+              frame_admission: :accepted
+          }
 
         2 ->
           send(parent, {:renderer_blocked, self()})
 
           receive do
-            :release_renderer -> input
+            :release_renderer -> %{input | frame_admission: :accepted}
           end
       end
     end
@@ -247,17 +278,20 @@ defmodule MingaEditor.Renderer.ServerTest do
          FontRegistry.pending_registrations(input.font_registry)}
       )
 
-      case input.frame_seq do
-        20 ->
-          {_id, registry, true} =
-            FontRegistry.get_or_register(input.font_registry, "First Fallback")
+      input =
+        case input.frame_seq do
+          20 ->
+            {_id, registry, true} =
+              FontRegistry.get_or_register(input.font_registry, "First Fallback")
 
-          {_id, registry, true} = FontRegistry.get_or_register(registry, "Second Fallback")
-          Input.with_font_registry(input, FontRegistry.mark_registered(registry))
+            {_id, registry, true} = FontRegistry.get_or_register(registry, "Second Fallback")
+            Input.with_font_registry(input, FontRegistry.mark_registered(registry))
 
-        _ ->
-          input
-      end
+          _ ->
+            input
+        end
+
+      %{input | frame_admission: :accepted}
     end
 
     renderer = start_ack_renderer(self(), pipeline: pipeline)
@@ -545,14 +579,25 @@ defmodule MingaEditor.Renderer.ServerTest do
       active = start_supervised!({Agent, fn -> false end}, id: make_ref())
 
       opener = fn _spec, _opts ->
-        port = Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
+        port =
+          Port.open(
+            {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
+            [:binary, {:packet, 4}]
+          )
+
         send(parent, {:recovery_port, port})
         port
       end
 
       commander = fn _port, batch, [:nosuspend] ->
-        send(parent, {:wire_batch, batch})
-        true
+        case batch do
+          <<0x63, _epoch::32>> ->
+            true
+
+          _ ->
+            send(parent, {:wire_batch, batch})
+            true
+        end
       end
 
       manager_child =
@@ -560,6 +605,7 @@ defmodule MingaEditor.Renderer.ServerTest do
          name: manager_name,
          renderer_path: "/nonexistent",
          port_mode: :connected,
+         conn_epoch: 1,
          port_opener: opener,
          port_commander: commander}
 
@@ -598,7 +644,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:recovery_port, port}
       manager = Process.whereis(manager_name)
-      send(manager, {port, {:data, ready_packet(80, 24)}})
+      send(manager, {port, {:data, ready_packet(80, 24, 1)}})
       assert Manager.ready?(manager_name)
 
       assert :accepted =
@@ -624,6 +670,11 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert RendererServer.request_recovery(renderer_name, old_generation, 0) ==
                :recovery_started
+
+      # Manager holds old_retry_batch while old_frame_batch is still in flight; settling
+      # old_frame_batch immediately drains old_retry_batch without writing through flight.
+      refute_receive {:wire_batch, _write_through}, 30
+      send(manager, {port, {:data, <<0x0A, old_generation::32, old_frame_seq::32>>}})
 
       assert_receive {:wire_batch, old_retry_batch}
       assert {retry_seq, 0, retry_generation} = frame_header(old_retry_batch)
@@ -667,33 +718,41 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert RendererServer.acknowledgement_state(renderer_name) ==
                {recovery_generation, recovery_frame_seq}
 
-      send(manager, {port, {:data, ready_packet(80, 24)}})
-      assert_receive {:replayed_ready, ^replacement_forwarder, 80, 24}
-      assert_receive {:wire_batch, duplicate_ready_batch}
+      # Duplicate ready while already connected and ready is ignored (ManagerReceive).
+      send(manager, {port, {:data, ready_packet(80, 24, 1)}})
+      refute_receive {:replayed_ready, ^replacement_forwarder, _, _}, 50
+      refute_receive {:wire_batch, _duplicate_ready_batch}, 50
 
-      assert {duplicate_ready_seq, 0, duplicate_ready_generation} =
-               frame_header(duplicate_ready_batch)
+      # Once recovery_frame_seq is applied (idle), stale request_recovery with pre-ack base returns :stale.
+      assert RendererServer.request_recovery(renderer_name, recovery_generation, 0) == :stale
 
-      assert duplicate_ready_seq > recovery_frame_seq
-      assert duplicate_ready_generation > recovery_generation
+      :ok =
+        RendererServer.reset_connection(
+          renderer_name,
+          Submission.full(stub_intent()),
+          recovery_frame_seq + 1
+        )
 
-      assert RendererServer.request_recovery(renderer_name, duplicate_ready_generation, 0) ==
+      assert_receive {:wire_batch, in_flight_batch}
+      assert {in_flight_seq, 0, in_flight_generation} = frame_header(in_flight_batch)
+
+      assert RendererServer.request_recovery(
+               renderer_name,
+               in_flight_generation,
+               recovery_frame_seq
+             ) ==
                :recovery_started
+
+      refute_receive {:wire_batch, _concurrent_write_through}, 30
+      send(manager, {port, {:data, <<0x0A, in_flight_generation::32, in_flight_seq::32>>}})
 
       assert_receive {:wire_batch, concurrent_recovery_batch}
 
       assert {concurrent_frame_seq, 0, concurrent_recovery_generation} =
                frame_header(concurrent_recovery_batch)
 
-      assert concurrent_frame_seq > duplicate_ready_seq
-      assert concurrent_recovery_generation > duplicate_ready_generation
-
-      send(
-        manager,
-        {port, {:data, <<0x0A, duplicate_ready_generation::32, duplicate_ready_seq::32>>}}
-      )
-
-      refute_receive {:forwarded, ^replacement_forwarder, _message}, 30
+      assert concurrent_frame_seq > in_flight_seq
+      assert concurrent_recovery_generation > in_flight_generation
 
       send(
         manager,
@@ -996,16 +1055,19 @@ defmodule MingaEditor.Renderer.ServerTest do
       refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 50
     end
 
-    test "terminal resource rejection cancels credit, preserves last good, and ignores stale duplicates" do
+    test "terminal resource rejection drops an identical queued render and preserves last good" do
       renderer = start_ack_renderer(self())
+      intent = %{stub_intent() | revision: 101}
+      submission = Submission.full(intent)
 
-      RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 10)
+      RendererServer.cast_snapshot(renderer, submission, 10)
       assert_receive {:ack_pipeline, 10, 1, 0, true}
       RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 10}}
 
-      RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 11)
+      RendererServer.cast_snapshot(renderer, submission, 11)
       assert_receive {:ack_pipeline, 11, 1, 10, false}
+      RendererServer.cast_snapshot(renderer, submission, 12)
 
       RendererServer.frame_status(
         renderer,
@@ -1038,13 +1100,15 @@ defmodule MingaEditor.Renderer.ServerTest do
       refute_receive {:ack_pipeline, _, _, _, _}, 50
     end
 
-    test "identical terminal intent stays blocked until capability state changes" do
-      renderer = start_ack_renderer(self())
-      snapshot = stub_snapshot()
-      intent = snapshot.intent
+    test "revision and input echo changes do not reopen a terminal render" do
+      renderer = start_ack_renderer(self(), pipeline: adaptation_probe_pipeline(self()))
+      intent = %{stub_intent() | revision: 201}
 
       RendererServer.cast_snapshot(renderer, Submission.full(intent), 20)
-      assert_receive {:ack_pipeline, 20, 1, 0, true}
+      assert_receive {:adaptation_pipeline, 20, 1, 0, true, false}
+
+      queued = %{intent | revision: 202}
+      RendererServer.cast_snapshot(renderer, Submission.full(queued), 21)
 
       RendererServer.frame_status(
         renderer,
@@ -1052,17 +1116,242 @@ defmodule MingaEditor.Renderer.ServerTest do
       )
 
       refute RendererServer.rendering?(renderer)
-      RendererServer.cast_snapshot(renderer, Submission.full(intent), 21)
-      refute_receive {:ack_pipeline, 21, _, _, _}, 50
+      assert %{frame_seq: 20} = RendererServer.terminal_failure(renderer)
 
-      changed =
-        put_frame(snapshot, %{
-          snapshot.intent.frame
-          | capabilities: %{snapshot.intent.frame.capabilities | semantic_ui: true}
-        })
+      RendererServer.cast_snapshot(renderer, Submission.full(%{intent | revision: 203}), 22)
+      refute RendererServer.rendering?(renderer)
 
-      RendererServer.cast_snapshot(renderer, Submission.full(changed.intent), 22)
-      assert_receive {:ack_pipeline, 22, 1, 0, true}
+      echo = %{intent | frame: %{intent.frame | last_input_seq: 12}, revision: 204}
+      RendererServer.cast_snapshot(renderer, Submission.full(echo), 23)
+      refute RendererServer.rendering?(renderer)
+      refute_received {:adaptation_pipeline, _, _, _, _, _}
+
+      changed = %{
+        echo
+        | frame: %{echo.frame | capabilities: %{echo.frame.capabilities | semantic_ui: true}},
+          revision: 205
+      }
+
+      RendererServer.cast_snapshot(renderer, Submission.full(changed), 24)
+      assert_receive {:adaptation_pipeline, 24, 1, 0, true, true}
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 24})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 24, intent_revision: 205}}
+      assert RendererServer.terminal_failure(renderer) == nil
+    end
+
+    for disposition <- [:terminal_frontend_failure, :adapted_retry] do
+      test "#{disposition} without adaptation sends the changed queued successor on the last good base" do
+        renderer = start_ack_renderer(self(), pipeline: adaptation_probe_pipeline(self()))
+        intent = %{stub_intent() | revision: 300}
+
+        RendererServer.cast_snapshot(renderer, Submission.full(intent), 30)
+        assert_receive {:adaptation_pipeline, 30, 1, 0, true, false}
+        RendererServer.frame_status(renderer, {:frame_applied, 1, 30})
+        assert_receive {:render_done, %RenderReceipt{frame_seq: 30, intent_revision: 300}}
+
+        RendererServer.cast_snapshot(renderer, Submission.full(%{intent | revision: 301}), 31)
+        assert_receive {:adaptation_pipeline, 31, 1, 30, false, false}
+
+        frame = %{intent.frame | capabilities: %{intent.frame.capabilities | semantic_ui: true}}
+        successor = %{intent | frame: frame, revision: 302}
+        RendererServer.cast_snapshot(renderer, Submission.full(successor), 32)
+
+        terminal = {:frame_rejected, 1, 31, 30, :resource_policy, unquote(disposition)}
+        RendererServer.frame_status(renderer, terminal)
+
+        assert_receive {:adaptation_pipeline, 32, 1, 30, false, true}
+
+        RendererServer.frame_status(renderer, terminal)
+        RendererServer.frame_status(renderer, {:frame_applied, 1, 31})
+        send(renderer, {:frame_ack_timeout, 1, 31})
+
+        assert RendererServer.acknowledgement_state(renderer) == {1, 30}
+        assert RendererServer.rendering?(renderer)
+        assert %{frame_seq: 31} = RendererServer.terminal_failure(renderer)
+        refute_received {:render_done, %RenderReceipt{frame_seq: 31}}
+
+        RendererServer.frame_status(renderer, {:frame_applied, 1, 32})
+        assert_receive {:render_done, %RenderReceipt{frame_seq: 32, intent_revision: 302}}
+        assert RendererServer.acknowledgement_state(renderer) == {1, 32}
+        assert RendererServer.terminal_failure(renderer) == nil
+        refute RendererServer.rendering?(renderer)
+        refute_received {:adaptation_pipeline, _, _, _, _, _}
+      end
+    end
+
+    test "a queued buffer edit supersedes a terminal frame before Editor receives a buffer observation" do
+      {renderer, snapshot, buffer, epoch} = start_warm_resident_renderer(130)
+      intent = %{snapshot.intent | revision: 501}
+
+      RendererServer.cast_snapshot(renderer, Submission.full(intent), 4)
+      assert_receive {:resident_probe, 4, 1, false, 0, [], ^epoch}
+
+      assert :ok = Minga.Buffer.apply_edit(buffer, 64, 0, 64, 1, "X")
+      # Keep the pre-edit buffer version hints. The edit is visible to the
+      # renderer's buffer source before any new receipt can reach the Editor.
+      RendererServer.cast_snapshot(renderer, Submission.full(%{intent | revision: 502}), 5)
+
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 1, 4, 3, :resource_policy, :terminal_frontend_failure}
+      )
+
+      assert_receive {:resident_probe, 5, 1, false, 1, [{64, 1, 1}], ^epoch}
+      assert RendererServer.acknowledgement_state(renderer) == {1, 3}
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 5})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 5, intent_revision: 502}}
+      assert RendererServer.acknowledgement_state(renderer) == {1, 5}
+    end
+
+    test "the gutter changes after a queued line number option update without a text edit" do
+      parent = self()
+
+      pipeline =
+        resident_probe_pipeline(parent, fn input, scrolls ->
+          scroll = Map.fetch!(scrolls, 1)
+          send(parent, {:gutter, input.frame_seq, scroll.line_number_style, scroll.gutter_w})
+        end)
+
+      {renderer, snapshot, _buffer, epoch} =
+        start_warm_resident_renderer(130, pipeline, fn buffer ->
+          assert {:ok, :relative} = Minga.Buffer.set_option(buffer, :line_numbers, :relative)
+        end)
+
+      intent = %{snapshot.intent | revision: 601}
+      RendererServer.cast_snapshot(renderer, Submission.full(intent), 4)
+      assert_receive {:gutter, 4, :relative, gutter_width}
+      assert gutter_width > 0
+      assert_receive {:resident_probe, 4, 1, false, 0, [], ^epoch}
+
+      assert ^snapshot =
+               MingaEditor.Commands.BufferManagement.execute(snapshot, :cycle_line_numbers)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(%{intent | revision: 602}), 5)
+
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 1, 4, 3, :resource_policy, :terminal_frontend_failure}
+      )
+
+      assert_receive {:gutter, 5, :none, narrower_gutter}
+      assert narrower_gutter < gutter_width
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 5})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 5, intent_revision: 602}}
+    end
+
+    for change <- [:clear, :same_counts] do
+      @tag :tmp_dir
+      @tag badge_change: change
+      test "terminal gating handles a shown unopened file's diagnostic update: #{change}", %{
+        tmp_dir: root,
+        badge_change: change
+      } do
+        renderer =
+          start_ack_renderer(self(), pipeline: &RenderPipeline.run/1, ack_timeout_ms: 60_000)
+
+        editor = build_editor_state(:tui, renderer)
+        port = editor.frontend.port_manager
+        name = "unopened.ex"
+        path = Path.join(root, name)
+        uri = SyncServer.path_to_uri(path)
+
+        tree =
+          FileTree.put_entries(FileTree.new(root), [
+            %{path: path, name: name, dir?: false, depth: 1, last_child?: true, guides: []}
+          ])
+
+        file_tree = MingaEditor.State.FileTree.open(editor.workspace.file_tree, tree, nil)
+        workspace = MingaEditor.Session.State.set_file_tree(editor.workspace, file_tree)
+        intent = Intent.from_editor_state(%{editor | workspace: workspace}, 611)
+
+        diagnostic = %Diagnostic{
+          range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
+          severity: :warning,
+          message: "original warning"
+        }
+
+        source = {:terminal_tree_test, self()}
+        on_exit(fn -> Diagnostics.clear(source, uri) end)
+        :ok = Diagnostics.publish(source, uri, [diagnostic])
+
+        first = HeadlessPort.prepare_await(port)
+        RendererServer.cast_snapshot(renderer, Submission.full(intent), 1)
+        assert {:ok, _screen} = HeadlessPort.collect_frame(first)
+        assert %{visible?: true, rows: [%{name: ^name}]} = HeadlessPort.file_tree(port)
+
+        if change == :clear do
+          :ok = Diagnostics.clear(source, uri)
+        else
+          :ok = Diagnostics.publish(source, uri, [%{diagnostic | message: "updated detail"}])
+        end
+
+        next = if change == :clear, do: HeadlessPort.prepare_await(port)
+        RendererServer.cast_snapshot(renderer, Submission.full(%{intent | revision: 612}), 2)
+
+        RendererServer.frame_status(
+          renderer,
+          {:frame_rejected, 1, 1, 0, :resource_policy, :terminal_frontend_failure}
+        )
+
+        if change == :clear do
+          assert {:ok, _screen} = HeadlessPort.collect_frame(next)
+          RendererServer.frame_status(renderer, {:frame_applied, 1, 2})
+          assert_receive {:render_done, %RenderReceipt{frame_seq: 2, intent_revision: 612}}
+          assert RendererServer.acknowledgement_state(renderer) == {1, 2}
+        else
+          refute RendererServer.rendering?(renderer)
+          assert %{frame_seq: 1} = RendererServer.terminal_failure(renderer)
+          assert HeadlessPort.frame_count(port) == 1
+        end
+      end
+    end
+
+    test "a locally dropped successor leaves the failed render halted" do
+      parent = self()
+      probe = adaptation_probe_pipeline(parent)
+      search = Minga.Search.IndexGeneration.new(parent, 1, 0, 0)
+
+      pipeline = fn
+        %Input{frame_seq: 42} ->
+          send(parent, :stale_successor)
+          raise MingaEditor.Renderer.StaleSearchError, generation: search
+
+        input ->
+          probe.(input)
+      end
+
+      renderer = start_ack_renderer(parent, pipeline: pipeline, ack_timeout_ms: 60_000)
+      intent = %{stub_intent() | revision: 701}
+
+      RendererServer.cast_snapshot(renderer, Submission.full(intent), 41)
+      assert_receive {:adaptation_pipeline, 41, 1, 0, true, false}
+
+      changed_frame = %{
+        intent.frame
+        | capabilities: %{intent.frame.capabilities | semantic_ui: true}
+      }
+
+      successor = %{intent | frame: changed_frame, revision: 702}
+      RendererServer.cast_snapshot(renderer, Submission.full(successor), 42)
+
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 1, 41, 0, :resource_policy, :terminal_frontend_failure}
+      )
+
+      assert_receive :stale_successor
+      refute RendererServer.rendering?(renderer)
+      assert %{frame_seq: 41} = RendererServer.terminal_failure(renderer)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(%{intent | revision: 703}), 43)
+      refute RendererServer.rendering?(renderer)
+      refute_received {:adaptation_pipeline, 43, _, _, _, _}
+
+      RendererServer.cast_snapshot(renderer, Submission.full(%{successor | revision: 704}), 44)
+      assert_receive {:adaptation_pipeline, 44, 1, 0, true, true}
+      assert %{frame_seq: 41} = RendererServer.terminal_failure(renderer)
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 44})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 44, intent_revision: 704}}
       assert RendererServer.terminal_failure(renderer) == nil
     end
 
@@ -1161,7 +1450,14 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert %{frame_seq: ^retry_seq, reason: :resource_policy} =
                RendererServer.terminal_failure(renderer)
 
-      refute_receive {:adaptation_pipeline, _, 3, _, _, _}, 50
+      RendererServer.cast_snapshot(
+        renderer,
+        Submission.full(%{adapted_intent | revision: 401}),
+        retry_seq + 1
+      )
+
+      refute RendererServer.rendering?(renderer)
+      refute_received {:adaptation_pipeline, _, _, _, _, _}
     end
 
     test "matching recovery preserves the latest coalesced intent and rejects delayed duplicates" do
@@ -1184,14 +1480,459 @@ defmodule MingaEditor.Renderer.ServerTest do
       refute_received {:ack_pipeline, _, 3, _, _}
     end
 
-    test "matching recovery can replace a scheduled attempt before rendering begins" do
+    test "same-intent transient retry preserves adapted variant and blocks chained adaptation" do
+      renderer = start_ack_renderer(self())
+      rejected_intent = stub_intent()
+      policy = ResourcePolicy.new(1, 64 * 1_048_576, 0, 0)
+
+      rejected_intent = %{
+        rejected_intent
+        | frame: %{
+            rejected_intent.frame
+            | capabilities: %{rejected_intent.frame.capabilities | resource_policy: policy}
+          }
+      }
+
+      adapted_intent = %{
+        rejected_intent
+        | frame: %{
+            rejected_intent.frame
+            | capabilities: %{rejected_intent.frame.capabilities | semantic_ui: true}
+          }
+      }
+
+      RendererServer.cast_snapshot(renderer, Submission.full(rejected_intent), 30)
+      assert_receive {:ack_pipeline, 30, 1, 0, true}
+
+      assert :ok =
+               RendererServer.record_adaptation(
+                 renderer,
+                 1,
+                 30,
+                 :frame_bytes,
+                 1_000,
+                 800,
+                 Submission.full(adapted_intent)
+               )
+
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 1, 30, 0, :resource_policy, :adapted_retry}
+      )
+
+      assert_receive {:ack_pipeline, adapted_seq, 2, 0, true}
+
+      # A transient retry on the same adapted intent preserves :adapted variant
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 2, adapted_seq, 0, :base_sequence_mismatch, :retryable_recovery}
+      )
+
+      assert_receive {:ack_pipeline, retry_seq, 3, 0, true}
+
+      assert Call.state(renderer).frame_credit
+             |> elem(1)
+             |> Map.get(:attempt)
+             |> Map.get(:variant) == :adapted
+
+      # Chained adaptation on the already-adapted attempt is refused
+      assert :error =
+               RendererServer.record_adaptation(
+                 renderer,
+                 3,
+                 retry_seq,
+                 :frame_bytes,
+                 800,
+                 600,
+                 Submission.full(stub_intent())
+               )
+
+      # Resource policy rejection on an adapted attempt halts terminally
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 3, retry_seq, 0, :resource_policy, :adapted_retry}
+      )
+
+      refute RendererServer.rendering?(renderer)
+
+      assert %{frame_seq: ^retry_seq, reason: :resource_policy} =
+               RendererServer.terminal_failure(renderer)
+
+      # Resubmitting the semantic snapshot (with force_keyframe?: false) stays blocked for both intents
+      RendererServer.cast_snapshot(renderer, Submission.full(rejected_intent), retry_seq + 1)
+      RendererServer.cast_snapshot(renderer, Submission.full(adapted_intent), retry_seq + 2)
+      assert RendererServer.acknowledgement_state(renderer) == {3, 0}
+      refute RendererServer.rendering?(renderer)
+      refute_received {:ack_pipeline, _, _, _, _}
+
+      # A materially distinct newer intent schedules while retaining failed evidence until published
+      distinct_intent = %{
+        rejected_intent
+        | frame: %{rejected_intent.frame | line_spacing: rejected_intent.frame.line_spacing + 0.5}
+      }
+
+      RendererServer.cast_snapshot(
+        renderer,
+        Submission.full(distinct_intent),
+        retry_seq + 3
+      )
+
+      next_seq = retry_seq + 3
+      assert_receive {:ack_pipeline, ^next_seq, 3, 0, true}
+
+      assert %{frame_seq: ^retry_seq, reason: :resource_policy} =
+               RendererServer.terminal_failure(renderer)
+
+      RendererServer.frame_status(renderer, {:frame_applied, 3, next_seq})
+      assert RendererServer.terminal_failure(renderer) == nil
+    end
+
+    test "transient timeout before terminal failure keeps unchanged snapshot blocked" do
+      renderer = start_ack_renderer(self())
+      intent = stub_intent()
+
+      RendererServer.cast_snapshot(renderer, Submission.full(intent), 30)
+      assert_receive {:ack_pipeline, 30, 1, 0, true}
+
+      send(renderer, {:frame_ack_timeout, 1, 30})
+      assert_receive {:ack_pipeline, retry_seq, 2, 0, true}
+
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 2, retry_seq, 0, :resource_policy, :terminal_frontend_failure}
+      )
+
+      assert %{frame_seq: ^retry_seq, reason: :resource_policy} =
+               RendererServer.terminal_failure(renderer)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(intent), retry_seq + 1)
+      refute RendererServer.rendering?(renderer)
+      refute_received {:ack_pipeline, _, _, _, _}
+    end
+
+    for disposition <- [:terminal_frontend_failure, :adapted_retry] do
+      test "coalesced newer successor renders when the in-flight lease fails terminally (#{disposition})" do
+        renderer = start_ack_renderer(self())
+        first_intent = stub_intent()
+
+        second_intent = %{
+          first_intent
+          | frame: %{
+              first_intent.frame
+              | capabilities: %{first_intent.frame.capabilities | semantic_ui: true}
+            }
+        }
+
+        RendererServer.cast_snapshot(renderer, Submission.full(first_intent), 30)
+        assert_receive {:ack_pipeline, 30, 1, 0, true}
+
+        RendererServer.cast_snapshot(renderer, Submission.full(second_intent), 31)
+
+        RendererServer.frame_status(
+          renderer,
+          {:frame_rejected, 1, 30, 0, :resource_policy, unquote(disposition)}
+        )
+
+        assert_receive {:ack_pipeline, 31, 1, 0, true}
+        assert %{frame_seq: 30} = RendererServer.terminal_failure(renderer)
+        RendererServer.frame_status(renderer, {:frame_applied, 1, 31})
+        assert RendererServer.terminal_failure(renderer) == nil
+      end
+    end
+
+    test "transient timeout clears orphaned adaptation so the retried full frame can adapt" do
+      renderer = start_ack_renderer(self())
+      policy = ResourcePolicy.new(1, 64 * 1_048_576, 0, 0)
+
+      rejected_intent = %{
+        stub_intent()
+        | frame: %{
+            stub_intent().frame
+            | capabilities: %{stub_intent().frame.capabilities | resource_policy: policy}
+          }
+      }
+
+      adapted_intent = %{
+        rejected_intent
+        | frame: %{
+            rejected_intent.frame
+            | capabilities: %{rejected_intent.frame.capabilities | semantic_ui: true}
+          }
+      }
+
+      RendererServer.cast_snapshot(renderer, Submission.full(rejected_intent), 30)
+      assert_receive {:ack_pipeline, 30, 1, 0, true}
+
+      assert :ok =
+               RendererServer.record_adaptation(
+                 renderer,
+                 1,
+                 30,
+                 :frame_bytes,
+                 1_000,
+                 800,
+                 Submission.full(adapted_intent)
+               )
+
+      send(renderer, {:frame_ack_timeout, 1, 30})
+      assert_receive {:ack_pipeline, retry_seq, 2, 0, true}
+
+      assert :ok =
+               RendererServer.record_adaptation(
+                 renderer,
+                 2,
+                 retry_seq,
+                 :frame_bytes,
+                 1_000,
+                 800,
+                 Submission.full(adapted_intent)
+               )
+    end
+
+    test "receipt-only submissions preserve recorded adaptation and adapted retry across coalescing and reset fences" do
+      parent = self()
+
+      pipeline = fn input ->
+        send(parent, {
+          :adapted_probe,
+          input.frame_seq,
+          input.caches.recovery_generation,
+          input.intent.frame.capabilities.semantic_ui,
+          input.intent.revision,
+          input.intent.frame.last_input_seq
+        })
+
+        %{
+          input
+          | frame_admission: :accepted,
+            caches: %{
+              input.caches
+              | last_emitted_frame_seq: input.frame_seq,
+                last_frame_keyframe?:
+                  input.intent.frame.force_keyframe? or
+                    input.caches.last_acknowledged_frame_seq == 0
+            }
+        }
+      end
+
+      renderer = start_ack_renderer(parent, pipeline: pipeline, ack_timeout_ms: 60_000)
+      policy = ResourcePolicy.new(1, 64 * 1_048_576, 0, 0)
+
+      rejected_intent = %{
+        stub_intent()
+        | revision: 1,
+          frame: %{
+            stub_intent().frame
+            | last_input_seq: 10,
+              capabilities: %{stub_intent().frame.capabilities | resource_policy: policy}
+          }
+      }
+
+      adapted_intent = %{
+        rejected_intent
+        | frame: %{
+            rejected_intent.frame
+            | capabilities: %{rejected_intent.frame.capabilities | semantic_ui: true}
+          }
+      }
+
+      echo_update = fn rev, input_seq ->
+        %{
+          Intent.with_revision(rejected_intent, rev)
+          | frame: %{rejected_intent.frame | last_input_seq: input_seq}
+        }
+      end
+
+      RendererServer.cast_snapshot(renderer, Submission.full(rejected_intent), 30)
+      assert_receive {:adapted_probe, 30, 1, false, 1, 10}
+
+      assert :ok =
+               RendererServer.record_adaptation(
+                 renderer,
+                 1,
+                 30,
+                 :frame_bytes,
+                 1_000,
+                 800,
+                 Submission.full(adapted_intent)
+               )
+
+      # Receipt-only submission while adaptation is pending must not clear adaptation or cancel consume_adaptation
+      RendererServer.cast_snapshot(renderer, Submission.full(echo_update.(2, 11)), 31)
+
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 1, 30, 0, :resource_policy, :adapted_retry}
+      )
+
+      # Receipt-only submission while the adapted retry is scheduled keeps it :adapted and refreshes bookkeeping
+      RendererServer.cast_snapshot(renderer, Submission.full(echo_update.(3, 12)), 32)
+
+      assert_receive {:adapted_probe, retry_seq, 2, true, 3, 12}
+      refute_receive {:adapted_probe, _, _, false, _, _}, 50
+
+      # A reset fence for materially unchanged work preserves the active :adapted attempt
+      :ok =
+        RendererServer.reset_connection(
+          renderer,
+          Submission.full(echo_update.(4, 13)),
+          retry_seq + 1
+        )
+
+      assert_receive {:adapted_probe, fence_seq, 3, true, 4, 13}
+      assert fence_seq > retry_seq
+      refute_receive {:adapted_probe, _, _, false, _, _}, 50
+
+      RendererServer.frame_status(renderer, {:frame_applied, 3, fence_seq})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: ^fence_seq, intent_revision: 4}}
+      refute RendererServer.rendering?(renderer)
+
+      # Receipt-only submission BEFORE record_adaptation also succeeds and folds bookkeeping
+      second_full = echo_update.(10, 40)
+      RendererServer.cast_snapshot(renderer, Submission.full(second_full), fence_seq + 1)
+      assert_receive {:adapted_probe, full_seq, 3, false, 10, 40}
+      assert full_seq > fence_seq
+
+      RendererServer.cast_snapshot(renderer, Submission.full(echo_update.(11, 41)), full_seq + 1)
+
+      assert :ok =
+               RendererServer.record_adaptation(
+                 renderer,
+                 3,
+                 full_seq,
+                 :frame_bytes,
+                 1_000,
+                 800,
+                 Submission.full(adapted_intent)
+               )
+
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 3, full_seq, fence_seq, :resource_policy, :adapted_retry}
+      )
+
+      assert_receive {:adapted_probe, second_retry_seq, 4, true, 11, 41}
+
+      # Materially distinct work across a reset fence returns to :full
+      distinct_intent = %{
+        rejected_intent
+        | revision: 12,
+          frame: %{
+            rejected_intent.frame
+            | last_input_seq: 42,
+              line_spacing: rejected_intent.frame.line_spacing + 0.5
+          }
+      }
+
+      :ok =
+        RendererServer.reset_connection(
+          renderer,
+          Submission.full(distinct_intent),
+          second_retry_seq + 1
+        )
+
+      assert_receive {:adapted_probe, distinct_seq, 5, false, 12, 42}
+      assert distinct_seq > second_retry_seq
+    end
+
+    test "request_recovery accepts last_rejected_generation while recovery is awaiting_ack and returns stale while scheduled or after publish" do
+      renderer = start_ack_renderer(self(), ack_timeout_ms: 60_000)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 40)
+      assert_receive {:ack_pipeline, 40, 1, 0, true}
+
+      # Before rejection leaves scheduled recovery, force retryable recovery into generation 2
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 1, 40, 0, :decode_error, :retryable_recovery}
+      )
+
+      # While generation 2 is rendered (:awaiting_ack), Retry citing failed generation 1 is accepted
+      assert_receive {:ack_pipeline, _recovery_seq, 2, 0, true}
+      assert RendererServer.request_recovery(renderer, 1, 0) == :recovery_started
+      assert_receive {:ack_pipeline, req_seq, 3, 0, true}
+
+      # Once generation 3 publishes, generation 1 is cleared and :stale
+      RendererServer.frame_status(renderer, {:frame_applied, 3, req_seq})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: ^req_seq}}
+      assert RendererServer.request_recovery(renderer, 1, req_seq) == :stale
+
+      # While scheduled, request_recovery returns :stale even with last_rejected_generation set
+      park_in_flight(renderer)
+      Call.replace_state(renderer, &%{&1 | last_rejected_generation: 1})
+      assert RendererServer.request_recovery(renderer, 1, req_seq) == :stale
+    end
+
+    test "window_ref_miss clears last_rejected_generation so stale retry requests stay rejected" do
+      ack = acknowledgement_probe_pipeline(self())
+
+      pipeline = fn input ->
+        output = ack.(input)
+
+        base_frame_seq =
+          if output.caches.last_frame_keyframe?,
+            do: 0,
+            else: output.caches.last_acknowledged_frame_seq
+
+        %{output | base_frame_seq: base_frame_seq}
+      end
+
+      renderer = start_ack_renderer(self(), ack_timeout_ms: 60_000, pipeline: pipeline)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 40)
+      assert_receive {:ack_pipeline, 40, 1, 0, true}
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 40})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 40}}
+
+      RendererServer.cast_snapshot(renderer, Submission.full(revised_intent(1)), 41)
+      assert_receive {:ack_pipeline, 41, 1, 40, false}
+
+      Call.replace_state(renderer, &%{&1 | last_rejected_generation: 9})
+      RendererServer.frame_status(renderer, {:window_ref_miss, 1, 41, 40, 1})
+      assert_receive {:ack_pipeline, retry_seq, 1, 40, false}
+      assert retry_seq > 41
+
+      assert RendererServer.request_recovery(renderer, 9, 40) == :stale
+    end
+
+    test "scheduled attempts refuse request_recovery as stale before rendering begins" do
       renderer = start_ack_renderer(self())
       park_in_flight(renderer)
 
-      assert RendererServer.request_recovery(renderer, 1, 0) == :recovery_started
-      assert_receive {:ack_pipeline, retry_seq, 2, 0, true}
-      assert retry_seq > 0
-      assert RendererServer.acknowledgement_state(renderer) == {2, 0}
+      assert RendererServer.request_recovery(renderer, 1, 0) == :stale
+      assert RendererServer.acknowledgement_state(renderer) == {1, 0}
+      refute_received {:ack_pipeline, _, 2, _, _}
+    end
+
+    test "post-spurious-timeout or post-reset recovery accepts last_applied in [rBase, seq)" do
+      renderer = start_ack_renderer(self())
+
+      RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 10)
+      assert_receive {:ack_pipeline, 10, 1, 0, true}
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 10}}
+
+      RendererServer.cast_snapshot(renderer, Submission.full(revised_intent(1)), 11)
+      assert_receive {:ack_pipeline, 11, 1, 10, false}
+
+      # Simulate spurious timeout resetting frontend expectations while frontend already applied 10
+      # Rejection reporting base 10 (< 11) when lease base was 10, or after reset_connection when rBase=0
+      RendererServer.reset_connection(renderer, Submission.full(revised_intent(2)), 12)
+      assert_receive {:ack_pipeline, 12, 2, 0, true}
+
+      # Frontend had applied frame 10 before reset, rejects frame 12 reporting last_applied = 10 (>= 0 and < 12)
+      RendererServer.frame_status(
+        renderer,
+        {:frame_rejected, 2, 12, 10, :frame_sequence_not_increasing, :retryable_recovery}
+      )
+
+      assert_receive {:ack_pipeline, retry_seq, 3, 0, true}
+      assert retry_seq > 12
+
+      # Same range acceptance for request_recovery while awaiting ack on generation 3
+      assert RendererServer.request_recovery(renderer, 3, 10) == :recovery_started
+      assert_receive {:ack_pipeline, req_seq, 4, 0, true}
+      assert req_seq > retry_seq
     end
 
     test "recovery request while idle is stale" do
@@ -1372,9 +2113,379 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert targeted_retry > 41
       assert RendererServer.acknowledgement_state(renderer) == {1, 40}
     end
+
+    test "window ref miss on a Task Review pane clears its review encoder cache without replacing sibling panes" do
+      alias Minga.Frontend.Adapter.GUI.Caches, as: GuiCaches
+      alias Minga.Frontend.Adapter.GUI.TaskReviewEncoder
+      alias Minga.RenderModel.UI.TaskReview
+
+      parent = self()
+      header_id = {:header, 1}
+      file_id = {:file, "lib/a.ex"}
+
+      review_nodes = [
+        %{
+          id: header_id,
+          parent: nil,
+          kind: :header,
+          line: 0,
+          data: %{},
+          fields: [
+            %{text: "Review", role: :title, range: {0, 6}, action: nil, requires_current?: false}
+          ]
+        },
+        %{
+          id: file_id,
+          parent: header_id,
+          kind: :file,
+          line: 1,
+          data: %{new_file: true},
+          fields: [
+            %{
+              text: "lib/a.ex",
+              role: :file,
+              range: {0, 8},
+              action: {:disclose, 1},
+              requires_current?: false
+            }
+          ]
+        }
+      ]
+
+      review_model = %TaskReview{
+        window_id: 1,
+        generation: 1,
+        offer: 10,
+        selected_line: 0,
+        nodes: review_nodes
+      }
+
+      {expected_full_cmd, _fresh_caches} =
+        TaskReviewEncoder.encode(review_model, GuiCaches.new())
+
+      assert <<0xB6, _payload_len::32, 1::16, 1::64, 10::64, 0::32, 0::32, 1::8, 2::32,
+               nodes_payload::binary>> = expected_full_cmd
+
+      assert byte_size(nodes_payload) > 0
+
+      pipeline = fn input ->
+        keyframe? =
+          input.intent.frame.force_keyframe? or input.caches.last_acknowledged_frame_seq == 0
+
+        base_frame_seq = if keyframe?, do: 0, else: input.caches.last_acknowledged_frame_seq
+
+        {review_cmd, gui_caches} =
+          TaskReviewEncoder.encode(review_model, input.caches.adapter_gui_caches)
+
+        gui_caches =
+          if keyframe? do
+            %{
+              gui_caches
+              | last_window_content_epochs: Map.put(gui_caches.last_window_content_epochs, 2, 77),
+                last_window_content_fps: Map.put(gui_caches.last_window_content_fps, 2, 888)
+            }
+          else
+            gui_caches
+          end
+
+        send(parent, {
+          :review_pipeline,
+          input.frame_seq,
+          input.caches.recovery_generation,
+          base_frame_seq,
+          review_cmd,
+          gui_caches.last_window_content_epochs,
+          gui_caches.last_window_content_fps
+        })
+
+        %{
+          input
+          | base_frame_seq: base_frame_seq,
+            frame_admission: :accepted,
+            caches: %{
+              input.caches
+              | adapter_gui_caches: gui_caches,
+                last_emitted_frame_seq: input.frame_seq,
+                last_frame_keyframe?: keyframe?
+            }
+        }
+      end
+
+      renderer = start_ack_renderer(parent, pipeline: pipeline)
+
+      base_intent = %{
+        stub_intent()
+        | windows: %{1 => manual_window_intent(), 2 => manual_window_intent()}
+      }
+
+      RendererServer.cast_snapshot(renderer, Submission.full(base_intent), 40)
+
+      assert_receive {:review_pipeline, 40, 1, 0, ^expected_full_cmd, %{2 => 77}, %{2 => 888}}
+
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 40})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 40}}
+
+      RendererServer.cast_snapshot(renderer, Submission.full(base_intent), 41)
+      assert_receive {:review_pipeline, 41, 1, 40, nil, %{2 => 77}, %{2 => 888}}
+
+      RendererServer.frame_status(renderer, {:window_ref_miss, 1, 41, 40, 1})
+
+      assert_receive {:review_pipeline, retry_seq, 1, 40, ^expected_full_cmd, %{2 => 77},
+                      %{2 => 888}}
+
+      assert retry_seq > 41
+      assert RendererServer.acknowledgement_state(renderer) == {1, 40}
+    end
+  end
+
+  for render_path <- [:async, :sync] do
+    @tag render_path: render_path
+    test "#{render_path} encoding refusal leaves credit free and keeps the acknowledged delta base",
+         %{
+           render_path: render_path
+         } do
+      {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
+      caps = <<1, 2, 1, 0, 2, 1, 1, 1, 8192::32, 0::32, 0::32, 2, 0, 0>>
+      send(manager_pid, {port, {:data, ready_packet(80, 24, caps)}})
+      assert Manager.ready?(manager)
+      :ok = Manager.subscribe(manager)
+
+      editor = build_editor_state(:gtk, nil, "\tlast good\n\t\tbody")
+
+      frontend = %{
+        editor.frontend
+        | port_manager: manager,
+          capabilities: Manager.capabilities(manager)
+      }
+
+      editor = %{editor | frontend: frontend}
+      buffer = editor.workspace.buffers.active
+      assert {:ok, false} = Minga.Buffer.set_option(buffer, :wrap, false)
+      assert {:ok, 4} = Minga.Buffer.set_option(buffer, :tab_width, 4)
+
+      parent = self()
+
+      renderer =
+        start_renderer(parent,
+          frontend_manager: manager,
+          require_ack?: true,
+          ack_timeout_ms: 60_000,
+          pipeline: fn input ->
+            output = RenderPipeline.run(input)
+            send(parent, {:encoding_render_finished, input.frame_seq})
+            output
+          end
+        )
+
+      submit = fn -> editor |> Intent.from_editor_state() |> Submission.full() end
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+
+      RendererServer.cast_snapshot(renderer, submit.(), 1)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = good}
+      assert {1, 0, generation} = frame_header(good)
+      assert_receive {:encoding_render_finished, 1}
+
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 1::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 1} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 1}}
+      acknowledged_caches = Call.state(renderer).caches
+
+      assert {:ok, 300} = Minga.Buffer.set_option(buffer, :tab_width, 300)
+
+      case render_path do
+        :async ->
+          :ok = RendererServer.cast_snapshot(renderer, submit.(), 2)
+
+        :sync ->
+          assert {:error, %Minga.Frontend.Adapter.GUI.EncodingError{actual: 300}} =
+                   RendererServer.render_sync(renderer, submit.(), 2)
+      end
+
+      assert_receive {:encoding_render_finished, 2}
+      refute RendererServer.rendering?(renderer)
+      assert Call.state(renderer).caches == acknowledged_caches
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+      refute_received {:render_done, %RenderReceipt{frame_seq: 2}}
+
+      assert {:ok, 4} = Minga.Buffer.set_option(buffer, :tab_width, 4)
+      assert :ok = Minga.Buffer.Process.replace_content(buffer, "\tnew state\n\t\tbody")
+      RendererServer.cast_snapshot(renderer, submit.(), 3)
+
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = next}
+      assert {3, 1, ^generation} = frame_header(next)
+      assert next =~ "new state"
+      assert_receive {:encoding_render_finished, 3}
+
+      assert RendererServer.rendering?(renderer)
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 1}
+      refute_received {:render_done, %RenderReceipt{frame_seq: 3}}
+
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 3::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 3} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 3}}
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 3}
+      refute RendererServer.rendering?(renderer)
+    end
+  end
+
+  describe "frontend frame byte ceiling" do
+    test "an oversized render never reaches the port and a smaller edit applies on the last good base" do
+      {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
+      byte_limit = 8_192
+      caps = <<1, 2, 1, 0, 2, 1, 1, 1, byte_limit::32, 0::32, 0::32, 2, 0, 0>>
+      send(manager_pid, {port, {:data, ready_packet(80, 24, caps)}})
+      assert Manager.ready?(manager)
+
+      capabilities = Manager.capabilities(manager)
+      assert capabilities.resource_policy.max_frame_bytes == byte_limit
+
+      state = build_editor_state(:gtk, nil, "last good")
+
+      state = %{
+        state
+        | frontend: %{state.frontend | port_manager: manager, capabilities: capabilities}
+      }
+
+      buffer = state.workspace.buffers.active
+      {:ok, false} = Minga.Buffer.Process.set_option(buffer, :wrap, false)
+      parent = self()
+
+      renderer =
+        start_ack_renderer(parent,
+          frontend_manager: manager,
+          ack_timeout_ms: 60_000,
+          pipeline: fn input ->
+            output = RenderPipeline.run(input)
+            send(parent, {:live_render_finished, input.frame_seq})
+            output
+          end
+        )
+
+      :ok = Manager.subscribe(manager)
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+
+      RendererServer.cast_snapshot(renderer, Submission.full(Intent.from_editor_state(state)), 1)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = good}
+      assert {1, 0, generation} = frame_header(good)
+      assert byte_size(good) <= byte_limit
+      assert good =~ "last good"
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 1::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 1} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 1}}
+      assert_receive {:live_render_finished, 1}
+
+      :ok =
+        Minga.Buffer.Process.replace_content(
+          buffer,
+          String.duplicate(String.duplicate("x", 80) <> "\n", 240)
+        )
+
+      RendererServer.cast_snapshot(renderer, Submission.full(Intent.from_editor_state(state)), 2)
+      assert_receive {:live_render_finished, 2}
+      refute RendererServer.rendering?(renderer)
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 1}
+      assert Manager.ready?(manager)
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+      refute_received {:render_done, %RenderReceipt{frame_seq: 2}}
+
+      :ok = Minga.Buffer.Process.replace_content(buffer, "fits again")
+      RendererServer.cast_snapshot(renderer, Submission.full(Intent.from_editor_state(state)), 3)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = recovered}
+      assert {3, 1, ^generation} = frame_header(recovered)
+      assert byte_size(recovered) <= byte_limit
+      assert recovered =~ "fits again"
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 3::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 3} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 3}}
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 3}
+      refute RendererServer.rendering?(renderer)
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+    end
   end
 
   describe "frontend readiness" do
+    test "an in-place reset does not resend a rejected frame but sends a material successor from base zero" do
+      {manager, manager_pid, port, _epoch, renderer, editor, rejection} =
+        terminal_readiness_editor()
+
+      %{
+        generation: generation,
+        frame_seq: rejected_seq,
+        last_good_frame_seq: base,
+        intent: intent
+      } =
+        rejection
+
+      # Lose the result for a different intent, leaving the Editor on the rejected material.
+      other = put_in(intent.frame.theme.editor.bg, 0x123456)
+      background = Protocol.encode_set_window_bg(0x123456)
+      RendererServer.cast_snapshot(renderer, Submission.full(other), rejected_seq + 1)
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = lost}
+      assert {lost_seq, ^base, ^generation} = frame_header(lost)
+      assert_receive {:wire_batch, ^background}
+      assert RendererServer.rendering?(renderer)
+
+      # Manager can probe without a renderer retry racing the Editor's Ready handling.
+      Manager.report_frame_timeout(manager, generation, lost_seq)
+      assert_receive {:wire_reset_probe, reset_epoch}
+
+      send(manager_pid, {port, {:data, ready_packet(80, 24, reset_epoch)}})
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}} = ready
+      assert {:noreply, editor} = MingaEditor.handle_info(ready, editor)
+
+      refute RendererServer.rendering?(renderer)
+      assert RendererServer.terminal_failure(renderer) == rejection
+      assert {reset_generation, 0} = RendererServer.acknowledgement_state(renderer)
+      assert reset_generation > generation
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+
+      :ok = Minga.Buffer.Process.replace_content(editor.workspace.buffers.active, "new material")
+      _editor = MingaEditor.Renderer.render_or_async(editor)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = successor}
+      assert {successor_seq, 0, ^reset_generation} = frame_header(successor)
+      assert successor_seq > lost_seq
+      assert successor =~ "new material"
+
+      send(manager_pid, {port, {:data, <<0x0A, reset_generation::32, successor_seq::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^reset_generation, ^successor_seq} = applied}
+      assert {:noreply, ^editor} = MingaEditor.handle_info({:minga_input, applied}, editor)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: ^successor_seq, keyframe?: true}}
+      assert RendererServer.terminal_failure(renderer) == nil
+    end
+
+    test "a new connected Manager clears the terminal rejection even though its Ready answers a probe" do
+      {manager, first_manager, _port, first_epoch, renderer, editor, rejection} =
+        terminal_readiness_editor()
+
+      Process.exit(first_manager, :kill)
+      assert_receive {:readiness_port, port}
+      assert_receive {:wire_reset_probe, epoch}
+      assert epoch != first_epoch
+      manager_pid = Process.whereis(manager)
+      :ok = Manager.subscribe(manager)
+
+      send(manager_pid, {port, {:data, ready_packet(80, 24, epoch)}})
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}} = ready
+      assert {:noreply, editor} = MingaEditor.handle_info(ready, editor)
+
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = retried}
+      assert {seq, 0, generation} = frame_header(retried)
+      assert seq > rejection.frame_seq
+      assert retried =~ "rejected material"
+      assert RendererServer.terminal_failure(renderer) == nil
+
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, seq::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, ^seq} = applied}
+      assert {:noreply, ^editor} = MingaEditor.handle_info({:minga_input, applied}, editor)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: ^seq, keyframe?: true}}
+    end
+
     test "a frame refused before ready starts no acknowledgement lease and no recovery" do
       {manager, _manager_pid, _port} =
         start_readiness_manager(fn _port, _batch, _opts -> true end)
@@ -1394,7 +2505,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     test "a frame refused after the transport disconnects starts no acknowledgement lease" do
       {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
-      send(manager_pid, {port, {:data, ready_packet(80, 24)}})
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
       assert Manager.ready?(manager)
       renderer = start_readiness_renderer(manager, ack_timeout_ms: 1)
 
@@ -1415,17 +2526,158 @@ defmodule MingaEditor.Renderer.ServerTest do
       {manager, manager_pid, port} =
         start_readiness_manager(fn _port, _batch, _opts -> false end)
 
-      send(manager_pid, {port, {:data, ready_packet(80, 24)}})
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
       assert Manager.ready?(manager)
       renderer = start_readiness_renderer(manager, ack_timeout_ms: 60_000)
 
       RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 10)
       assert_receive {:readiness_frame, 10, :unwritable, _revision, true}
 
-      assert {:awaiting_ack, %AckLease{attempt: %FrameAttempt{seq: 10}}, nil} =
+      assert {:awaiting_ack, %AckLease{attempt: %FrameAttempt{seq: 10}, timer_ref: nil}, nil} =
                Call.state(renderer).frame_credit
 
       assert Manager.output_pressure(manager).current_frame_seq == 10
+      # An unwritten lease cannot trip the acknowledgement deadline before Port admission.
+      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 50
+    end
+
+    test "unadmitted expiry recovers its matching lease while admitted expiry is stale and late Port admission arms timeout" do
+      {manager, manager_pid, port} =
+        start_readiness_manager(fn _port, _batch, _opts -> false end)
+
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
+      assert Manager.ready?(manager)
+      renderer = start_readiness_renderer(manager, ack_timeout_ms: 5_000)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 10)
+      assert_receive {:readiness_frame, 10, :unwritable, _revision, true}
+
+      # Stale expiry sequence or expired wrong generation is ignored; matching unadmitted attempt recovers
+      assert RendererServer.expire_unwritten_frame(renderer, 1, 9) == :stale
+      assert RendererServer.expire_unwritten_frame(renderer, 2, 10) == :stale
+      assert RendererServer.expire_unwritten_frame(renderer, 1, 10) == :recovery_started
+
+      assert_receive {:readiness_frame, retry_seq, :unwritable, _revision, true}
+      assert retry_seq > 10
+
+      # Once admitted at Manager, forwarding :frame_port_admitted arms the result deadline
+      RendererServer.frame_port_admitted(renderer, 2, retry_seq)
+
+      assert {:awaiting_ack, %AckLease{attempt: %FrameAttempt{seq: ^retry_seq}, timer_ref: ref},
+              nil} =
+               Call.state(renderer).frame_credit
+
+      assert is_reference(ref)
+      assert RendererServer.expire_unwritten_frame(renderer, 2, retry_seq) == :stale
+    end
+
+    test "lost Port-admitted write fences with ResetProbe before emitting the replacement keyframe" do
+      {manager, manager_pid, port} =
+        start_readiness_manager(fn _port, _batch, _opts -> true end)
+
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
+      assert Manager.ready?(manager)
+      renderer = start_readiness_renderer(manager, ack_timeout_ms: 25)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(revised_intent(1)), 10)
+      assert_receive {:readiness_frame, 10, :accepted, 1, true}
+      assert_receive {:wire_batch, _first}
+
+      # Deadline fires on lost (1, 10); recovery sends (2, 11) which Manager fences with {:refused, :not_ready}
+      assert_receive {:readiness_frame, _seq, {:refused, :not_ready}, 1, true}
+      refute Manager.ready?(manager)
+      manager_state = Call.state(manager)
+      assert manager_state.pending_probe == :sent
+      probe_epoch = manager_state.pending_probe_epoch
+
+      # Answering Ready(probe_epoch) unlocks Manager so Editor/Renderer can reset_connection cleanly
+      caps = <<1, 2, 1, 0, 1, 0, 1>>
+      version = Minga.Protocol.Opcodes.protocol_version()
+
+      send(
+        manager_pid,
+        {port,
+         {:data, <<0x03, 80::16, 24::16, 1, 7, caps::binary, version::16, 0::8, probe_epoch::32>>}}
+      )
+
+      assert Manager.ready?(manager)
+      :ok = RendererServer.reset_connection(renderer, Submission.full(revised_intent(2)), 20)
+      assert_receive {:readiness_frame, recovered_seq, :accepted, 2, true}
+      assert_receive {:wire_batch, recovered_batch}
+      assert {^recovered_seq, 0, _gen} = frame_header(recovered_batch)
+    end
+
+    test "Manager writes a due reset probe even when a stopped Renderer sends no recovery frame" do
+      {manager, manager_pid, port} =
+        start_readiness_manager(fn _port, _batch, _opts -> true end, frame_ack_timeout_ms: 25)
+
+      assert_receive {:wire_reset_probe, 1}
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
+      assert Manager.ready?(manager)
+
+      first_renderer = start_readiness_renderer(manager, ack_timeout_ms: 60_000)
+      timer_pid = manager_pid
+      :erlang.trace(timer_pid, true, [:receive])
+
+      on_exit(fn ->
+        if Process.alive?(timer_pid), do: :erlang.trace(timer_pid, false, [:receive])
+      end)
+
+      RendererServer.cast_snapshot(first_renderer, Submission.full(revised_intent(1)), 10)
+      assert_receive {:readiness_frame, 10, :accepted, 1, true}
+      assert_receive {:wire_batch, _first}
+      timeout_token = Call.state(manager_pid).output_pressure.in_flight_timeout_token
+      assert is_reference(timeout_token)
+
+      # Kill first RendererServer before its AckLease fires, then wait for Manager's own timeout
+      :ok = GenServer.stop(first_renderer, :normal)
+
+      assert_receive {:trace, ^timer_pid, :receive,
+                      {:in_flight_frame_timeout, ^timeout_token, 1, 10}}
+
+      :erlang.trace(timer_pid, false, [:receive])
+      assert_receive {:wire_reset_probe, probe_epoch}
+      assert probe_epoch > 1
+
+      # A replacement RendererServer is fenced until the probe is answered.
+      replacement_renderer =
+        start_readiness_renderer(manager,
+          ack_timeout_ms: 60_000,
+          id: :replacement_readiness_renderer
+        )
+
+      :ok =
+        RendererServer.reset_connection(
+          replacement_renderer,
+          Submission.full(revised_intent(2)),
+          20
+        )
+
+      assert_receive {:readiness_frame, 20, {:refused, :not_ready}, 2, true}
+      refute Manager.ready?(manager)
+      refute_received {:wire_reset_probe, _}
+
+      caps = <<1, 2, 1, 0, 1, 0, 1>>
+      version = Minga.Protocol.Opcodes.protocol_version()
+
+      send(
+        manager_pid,
+        {port,
+         {:data, <<0x03, 80::16, 24::16, 1, 7, caps::binary, version::16, 0::8, probe_epoch::32>>}}
+      )
+
+      assert Manager.ready?(manager)
+
+      :ok =
+        RendererServer.reset_connection(
+          replacement_renderer,
+          Submission.full(revised_intent(3)),
+          30
+        )
+
+      assert_receive {:readiness_frame, recovered_seq, :accepted, 3, true}
+      assert_receive {:wire_batch, recovered_batch}
+      assert {^recovered_seq, 0, _gen} = frame_header(recovered_batch)
     end
 
     test "the first frame after ready is one keyframe of the current intent" do
@@ -1438,7 +2690,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:readiness_frame, 10, {:refused, :not_ready}, 1, true}
 
-      send(manager_pid, {port, {:data, ready_packet(80, 24)}})
+      send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
       assert Manager.ready?(manager)
 
       # The Editor answers `ready` with a connection reset carrying its current intent.
@@ -1670,9 +2922,11 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert result.render.render_correlation.latest_intent_revision ==
                state.render.render_correlation.latest_intent_revision + 1
 
-      # The submission also tells the parser pool which buffers are shown; nothing else in the Editor state changes.
-      assert result.parser.visible_sent == MapSet.new([state.workspace.buffers.active])
-      assert %{result | render: state.render, parser: state.parser} == state
+      # The submission also tells the parser pool and language server coordinator which buffers are shown.
+      visible = MapSet.new([state.workspace.buffers.active])
+      assert result.parser.visible_sent == visible
+      assert result.lsp == %{state.lsp | visible_buffers: visible}
+      assert %{result | render: state.render, parser: state.parser, lsp: state.lsp} == state
 
       assert_receive {:render_done, %RenderReceipt{}}
     end
@@ -1886,7 +3140,9 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       result = MingaEditor.Renderer.render_or_async(state)
 
-      assert %{result | parser: state.parser} == state
+      visible = MapSet.new([state.workspace.buffers.active])
+      assert result.lsp == %{state.lsp | visible_buffers: visible}
+      assert %{result | parser: state.parser, lsp: state.lsp} == state
       refute_receive {:render_done, _writeback}, 50
     end
   end
@@ -2009,7 +3265,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       %{
         output
-        | caches: %{
+        | frame_admission: :accepted,
+          caches: %{
             output.caches
             | last_emitted_frame_seq: input.frame_seq,
               last_frame_keyframe?: keyframe?
@@ -2102,7 +3359,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       %{
         input
-        | caches: %{
+        | frame_admission: :accepted,
+          caches: %{
             input.caches
             | last_emitted_frame_seq: input.frame_seq,
               last_frame_keyframe?: keyframe?
@@ -2143,7 +3401,11 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp put_emitted_frame_seq(input),
-    do: %{input | caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}}
+    do: %{
+      input
+      | frame_admission: :accepted,
+        caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}
+    }
 
   defp adaptation_probe_pipeline(parent) do
     fn input ->
@@ -2161,7 +3423,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       %{
         input
-        | caches: %{
+        | frame_admission: :accepted,
+          caches: %{
             input.caches
             | last_emitted_frame_seq: input.frame_seq,
               last_frame_keyframe?: keyframe?
@@ -2171,7 +3434,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp lineage_probe_pipeline(parent) do
-    fn input -> update_lineage(input, parent) end
+    fn input -> %{update_lineage(input, parent) | frame_admission: :accepted} end
   end
 
   defp failing_lineage_probe_pipeline(parent, failure_mode) do
@@ -2199,9 +3462,9 @@ defmodule MingaEditor.Renderer.ServerTest do
     input_ids = if input_identity, do: LineIdentity.source_ids(input_identity), else: nil
     input_sequence = window.render_cache.applied_change_sequence
 
-    expected_version = Window.expected_buffer_version(window)
+    expected_revision = Window.expected_buffer_revision(window)
     {:buffer, buffer} = window.content
-    {:ok, snapshot} = Minga.Buffer.render_lines(buffer, expected_version, 0, 0)
+    {:ok, snapshot} = Minga.Buffer.render_lines(buffer, expected_revision, 0, 0)
     updated_window = Window.sync_line_identity(window, snapshot)
     output_identity = Window.line_identity(updated_window)
 
@@ -2230,11 +3493,13 @@ defmodule MingaEditor.Renderer.ServerTest do
       keyframe? =
         input.intent.frame.force_keyframe? or input.caches.last_acknowledged_frame_seq == 0
 
+      base_frame_seq = if keyframe?, do: 0, else: input.caches.last_acknowledged_frame_seq
+
       send(parent, {
         :targeted_pipeline,
         input.frame_seq,
         input.caches.recovery_generation,
-        input.caches.last_acknowledged_frame_seq,
+        base_frame_seq,
         keyframe?,
         reset_windows
       })
@@ -2246,7 +3511,9 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       %{
         input
-        | windows: %{input.windows | map: windows},
+        | base_frame_seq: base_frame_seq,
+          frame_admission: :accepted,
+          windows: %{input.windows | map: windows},
           caches: %{
             input.caches
             | last_emitted_frame_seq: input.frame_seq,
@@ -2328,15 +3595,18 @@ defmodule MingaEditor.Renderer.ServerTest do
       frame_seq = input.frame_seq
       base_frame_seq = input.caches.last_acknowledged_frame_seq
 
-      :accepted =
+      admission =
         Manager.send_render_commands(
           manager,
           connected_frame_commands(frame_seq, base_frame_seq, generation)
         )
 
+      true = admission in [:accepted, :unwritable]
+
       %{
         input
-        | caches: %{
+        | frame_admission: admission,
+          caches: %{
             input.caches
             | last_emitted_frame_seq: frame_seq,
               last_frame_keyframe?: base_frame_seq == 0
@@ -2345,7 +3615,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
   end
 
-  defp start_readiness_manager(commander) do
+  defp start_readiness_manager(commander, extra_opts \\ []) do
     parent = self()
     manager = unique_process_name(:readiness_manager)
 
@@ -2355,22 +3625,33 @@ defmodule MingaEditor.Renderer.ServerTest do
       port
     end
 
-    recording_commander = fn port, batch, opts ->
-      admitted? = commander.(port, batch, opts)
-      if admitted?, do: send(parent, {:wire_batch, batch})
-      admitted?
+    recording_commander = fn
+      _port, <<0x63, epoch::32>>, _opts ->
+        send(parent, {:wire_reset_probe, epoch})
+        true
+
+      port, batch, opts ->
+        admitted? = commander.(port, batch, opts)
+        if admitted?, do: send(parent, {:wire_batch, batch})
+        admitted?
     end
 
     manager_pid =
       start_supervised!(
         {Manager,
-         name: manager,
-         renderer_path: "/nonexistent",
-         port_mode: :connected,
-         port_opener: opener,
-         port_commander: recording_commander,
-         output_retry_ms: 60_000,
-         output_failure_ms: 60_000},
+         Keyword.merge(
+           [
+             name: manager,
+             renderer_path: "/nonexistent",
+             port_mode: :connected,
+             conn_epoch: 1,
+             port_opener: opener,
+             port_commander: recording_commander,
+             output_retry_ms: 60_000,
+             output_failure_ms: 60_000
+           ],
+           extra_opts
+         )},
         id: manager
       )
 
@@ -2378,8 +3659,83 @@ defmodule MingaEditor.Renderer.ServerTest do
     {manager, manager_pid, port}
   end
 
+  defp terminal_readiness_editor do
+    parent = self()
+    reset_probe = Minga.Protocol.Opcodes.reset_probe()
+    begin_frame = Minga.Protocol.Opcodes.begin_frame()
+
+    commander = fn
+      _port, <<^reset_probe, epoch::32>>, [:nosuspend] ->
+        send(parent, {:wire_reset_probe, epoch})
+        true
+
+      _port, batch, [:nosuspend] ->
+        send(parent, {:wire_batch, batch})
+        true
+    end
+
+    {manager, manager_pid, port} =
+      start_readiness_manager(commander,
+        conn_epoch: 0,
+        port_commander: commander,
+        frame_ack_timeout_ms: 60_000
+      )
+
+    renderer =
+      start_readiness_renderer(manager, ack_timeout_ms: 60_000, pipeline: &RenderPipeline.run/1)
+
+    state = build_editor_state(:tui, renderer)
+
+    editor = %{
+      state
+      | frontend: %{state.frontend | port_manager: manager},
+        session: MingaEditor.State.Session.complete_startup(state.session, state.session)
+    }
+
+    :ok = Manager.subscribe(manager)
+
+    assert_receive {:wire_reset_probe, epoch}
+    send(manager_pid, {port, {:data, ready_packet(80, 24, epoch)}})
+    assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}} = ready
+    assert {:noreply, editor} = MingaEditor.handle_info(ready, editor)
+
+    assert_receive {:wire_batch, <<^begin_frame, _::binary>> = first}
+    assert {base, 0, generation} = frame_header(first)
+    send(manager_pid, {port, {:data, <<0x0A, generation::32, base::32>>}})
+    assert_receive {:minga_input, {:frame_applied, ^generation, ^base} = applied}
+    assert {:noreply, ^editor} = MingaEditor.handle_info({:minga_input, applied}, editor)
+    assert_receive {:render_done, %RenderReceipt{frame_seq: ^base}} = receipt
+    assert {:noreply, editor} = MingaEditor.handle_info(receipt, editor)
+
+    :ok =
+      Minga.Buffer.Process.replace_content(editor.workspace.buffers.active, "rejected material")
+
+    editor = MingaEditor.Renderer.render_or_async(editor)
+    assert_receive {:wire_batch, <<^begin_frame, _::binary>> = rejected}
+    assert {rejected_seq, ^base, ^generation} = frame_header(rejected)
+    assert rejected =~ "rejected material"
+
+    send(
+      manager_pid,
+      {port, {:data, <<0x0B, generation::32, rejected_seq::32, base::32, 15, 4>>}}
+    )
+
+    assert_receive {:minga_input,
+                    {:frame_rejected, ^generation, ^rejected_seq, ^base, :resource_policy,
+                     :terminal_frontend_failure}} =
+                     rejected_event
+
+    assert {:noreply, editor} = MingaEditor.handle_info(rejected_event, editor)
+
+    assert %{frame_seq: ^rejected_seq, reason: :resource_policy} =
+             rejection = RendererServer.terminal_failure(renderer)
+
+    {manager, manager_pid, port, epoch, renderer, editor, rejection}
+  end
+
   defp start_readiness_renderer(manager, opts) do
     parent = self()
+    {id, server_opts} = Keyword.pop(opts, :id, RendererServer)
 
     start_supervised!(
       {RendererServer,
@@ -2391,8 +3747,9 @@ defmodule MingaEditor.Renderer.ServerTest do
            pipeline: readiness_pipeline(manager, parent),
            require_ack?: true
          ],
-         opts
-       )}
+         server_opts
+       )},
+      id: id
     )
   end
 
@@ -2441,10 +3798,26 @@ defmodule MingaEditor.Renderer.ServerTest do
        ),
        do: {frame_seq, base_frame_seq, generation}
 
-  defp ready_packet(width, height) do
+  defp ready_packet(width, height, capabilities) when is_binary(capabilities) do
+    version = Minga.Protocol.Opcodes.protocol_version()
+    capability_version = if byte_size(capabilities) == 23, do: 3, else: 2
+
+    <<0x03, width::16, height::16, capability_version, byte_size(capabilities),
+      capabilities::binary, version::16, 0::8, 1::32>>
+  end
+
+  defp ready_packet(width, height, conn_epoch)
+       when is_integer(conn_epoch) or is_nil(conn_epoch) do
     capabilities = <<0, 2, 1, 0, 0, 0, 1, 1, 64 * 1024 * 1024::32, 0::32, 0::32>>
     version = Minga.Protocol.Opcodes.protocol_version()
-    <<0x03, width::16, height::16, 2, 20, capabilities::binary, version::16>>
+
+    case conn_epoch do
+      nil ->
+        <<0x03, width::16, height::16, 2, 20, capabilities::binary, version::16>>
+
+      epoch ->
+        <<0x03, width::16, height::16, 2, 20, capabilities::binary, version::16, 0::8, epoch::32>>
+    end
   end
 
   defp unique_process_name(prefix),

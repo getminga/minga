@@ -230,5 +230,27 @@ defmodule Minga.Mode.Insert.UserOverrideTest do
 
       assert {:execute, :global_prev, _} = Insert.handle_key({?k, 0x02}, state_with_trie(:org))
     end
+
+    test "mode_trie takes precedence over built-in keys like Escape, Tab, and printable chars" do
+      trie =
+        Bindings.new()
+        |> Bindings.bind([{27, 0}], :custom_escape, "Custom escape")
+        |> Bindings.bind([{9, 0}], :custom_tab, "Custom tab")
+        |> Bindings.bind([{?j, 0}, {?k, 0}], :escape_chord, "Escape chord")
+
+      state = %{fresh_state() | mode_trie: trie}
+
+      assert {:execute, :custom_escape, _} = Insert.handle_key({27, 0}, state)
+      assert {:execute, :custom_tab, _} = Insert.handle_key({9, 0}, state)
+
+      assert {:continue, %{prefix_node: prefix_node} = j_state} =
+               Insert.handle_key({?j, 0}, state)
+
+      assert is_map(prefix_node)
+      assert {:execute, :escape_chord, %{prefix_node: nil}} = Insert.handle_key({?k, 0}, j_state)
+
+      assert {:execute, {:insert_char, "x"}, %{prefix_node: nil}} =
+               Insert.handle_key({?x, 0}, j_state)
+    end
   end
 end

@@ -4,6 +4,7 @@ defmodule MingaEditor.Integration.CharOperatorAdviceTest do
 
   alias Minga.Buffer
   alias Minga.Config.Advice
+  alias Minga.Test.ParserQueryFixture
   alias MingaEditor.Editing
   alias MingaEditor.State.Registers
 
@@ -201,6 +202,118 @@ defmodule MingaEditor.Integration.CharOperatorAdviceTest do
     send_keys_sync(ctx, "j=f,")
     assert buffer_content(ctx) == "  abc\n  c,d"
     assert buffer_cursor(ctx) == {1, 2}
+  end
+
+  test "overriding a structural change does not enter Insert or replace the last change" do
+    parent = self()
+    ctx = start_editor("abc def")
+    send_keys_sync(ctx, "x")
+
+    :ok =
+      Advice.register(:override, :change_text_object, fn state ->
+        send(parent, :structural_change_overridden)
+        state
+      end)
+
+    send_keys_sync(ctx, "cif")
+    assert_receive :structural_change_overridden
+    assert editor_mode(ctx) == :normal
+    assert unnamed_register(ctx) == {"a", :charwise}
+
+    send_keys_sync(ctx, ".")
+    assert buffer_content(ctx) == "c def"
+  end
+
+  test "an unresolvable reindent motion does not replace the last change" do
+    ctx = start_editor("abc def")
+    send_keys_sync(ctx, "x=fz.")
+    assert editor_mode(ctx) == :normal
+    assert buffer_content(ctx) == "c def"
+  end
+
+  test "around completion and after advice see the committed parser edit before queued Insert input" do
+    parent = self()
+    parser = start_supervised!({ParserQueryFixture, self()})
+    timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+    ctx = start_editor("one two", parser_manager: parser, parser_query_timeout: timeout)
+    buffer = ctx.buffer
+
+    report = fn state, phase ->
+      send(parent, {:change_advice, phase, Buffer.content(buffer), Minga.Editing.mode(state)})
+      state
+    end
+
+    :ok = Advice.register(:before, :change_text_object, &report.(&1, :before))
+
+    :ok =
+      Advice.register(:around, :change_text_object, fn execute, state, on_completion ->
+        state = report.(state, :before_around)
+        on_completion.(execute.(state), &report.(&1, :after_around))
+      end)
+
+    :ok = Advice.register(:after, :change_text_object, &report.(&1, :after))
+
+    send_keys_sync(ctx, "cif")
+    assert_receive {:parser_query, reply, ^buffer, _, {:textobject, {0, 0}, "function.inside"}, _}
+    send_keys_sync(ctx, "X<Esc>")
+    assert_receive {:change_advice, first, "one two", :operator_pending}
+    assert first == :before
+    assert_receive {:change_advice, second, "one two", :operator_pending}
+    assert second == :before_around
+    refute_received {:change_advice, _, _, _}
+
+    GenServer.reply(reply, {:ok, {0, 0, 0, 3}})
+    assert_receive {:change_advice, third, " two", :insert}
+    assert third == :after_around
+    assert_receive {:change_advice, fourth, " two", :insert}
+    assert fourth == :after
+    assert editor_mode(ctx) == :normal
+    assert buffer_content(ctx) == "X two"
+
+    send_keys_sync(ctx, "cif<C-g>")
+
+    assert_receive {:parser_query, canceled, ^buffer, _, {:textobject, {0, 0}, "function.inside"},
+                    _}
+
+    GenServer.reply(canceled, {:ok, {0, 0, 0, 1}})
+    assert editor_mode(ctx) == :normal
+    refute_received {:change_advice, :after_around, _, _}
+    refute_received {:change_advice, :after, _, _}
+    assert buffer_content(ctx) == "X two"
+  end
+
+  test "backend undo completes its advice immediately while a parser motion is held" do
+    parent = self()
+    parser = start_supervised!({ParserQueryFixture, self()})
+    timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+    ctx = start_editor("(a)", parser_manager: parser, parser_query_timeout: timeout)
+    buffer = ctx.buffer
+
+    report = fn state, phase ->
+      send(parent, {:undo_advice, phase, Buffer.content(buffer)})
+      state
+    end
+
+    :ok =
+      Advice.register(:around, :undo, fn execute, state, on_completion ->
+        on_completion.(execute.(state), &report.(&1, :around_completion))
+      end)
+
+    :ok = Advice.register(:after, :undo, &report.(&1, :after))
+
+    send_keys_sync(ctx, "A!<Esc>0%")
+    assert_receive {:parser_query, reply, ^buffer, _, {:match_item, {0, 0}}, _}
+    assert buffer_content(ctx) == "(a)!"
+
+    :ok = Minga.API.execute(:undo, ctx.editor)
+    assert_received {:undo_advice, :around_completion, "(a)"}
+    assert_received {:undo_advice, :after, "(a)"}
+    restored_cursor = buffer_cursor(ctx)
+
+    GenServer.reply(reply, {:ok, {0, 2}})
+    assert editor_mode(ctx) == :normal
+    assert buffer_cursor(ctx) == restored_cursor
+    refute_received {:undo_advice, _, _}
   end
 
   defp unnamed_register(ctx) do

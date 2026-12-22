@@ -207,6 +207,14 @@ defmodule MingaEditor.RenderModel.Window.SourceOffsetMap do
     choose_source_candidate(candidates, map, composed_utf16, affinity)
   end
 
+  @doc "Resolves a display cell of the composed line back to its source byte."
+  @spec source_byte_at_display_col(t(), String.t(), non_neg_integer()) :: non_neg_integer()
+  def source_byte_at_display_col(%__MODULE__{} = map, composed, col) do
+    composed_byte = Unicode.display_col_to_byte(composed, col)
+    composed_utf16 = composed |> binary_part(0, composed_byte) |> utf16_length()
+    composed_utf16_to_source_byte(map, composed_utf16, :start)
+  end
+
   @doc """
   Resolves nondecreasing composed boundaries in one forward scan.
 

@@ -250,7 +250,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
     {:ok, candidate} = ProjectFileCandidate.new(root, "notes.txt", id)
     File.write!(Path.join(root_path, "notes.txt"), "Original saved bytes\n")
 
-    {destination, revision} =
+    {:ok, destination, revision} =
       PickerUI.open_loading(state, FileAttachmentSource, %{
         file: candidate,
         origin: {1, {self(), "local-draft"}}
@@ -274,7 +274,8 @@ defmodule MingaEditor.PickerAsyncStaleTest do
 
     pickers =
       for context <- [list_context, %{file: candidate, origin: nil}] do
-        PickerUI.open_loading(state, FileAttachmentSource, context)
+        {:ok, picker, revision} = PickerUI.open_loading(state, FileAttachmentSource, context)
+        {picker, revision}
       end
 
     {:ok, reroot} = Root.directory(reroot_path)
@@ -307,10 +308,10 @@ defmodule MingaEditor.PickerAsyncStaleTest do
     list_context = Map.put(FindFileSession.project_context(session), :origin, nil)
     {:ok, candidate} = ProjectFileCandidate.new(root, "notes.txt", id)
 
-    {inventory, inventory_revision} =
+    {:ok, inventory, inventory_revision} =
       PickerUI.open_loading(state, FileAttachmentSource, list_context)
 
-    {destination, destination_revision} =
+    {:ok, destination, destination_revision} =
       PickerUI.open_loading(state, FileAttachmentSource, %{file: candidate, origin: nil})
 
     for {picker, revision, event_root, refreshed?} <- [

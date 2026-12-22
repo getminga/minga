@@ -25,10 +25,17 @@ defmodule MingaEditor.UI.Picker.DiagnosticAttachmentSourceTest do
     publish_warning(path)
     buffer = start_supervised!({BufferProcess, file_path: path})
     state = inactive_pane(buffer)
-    version = BufferProcess.version(buffer)
+    {version, sequence} = BufferProcess.sync_revision(buffer)
 
     target =
-      TextTarget.new(%{window_id: 2, buffer: buffer, source_version: version, line: 0, byte: 1})
+      TextTarget.new(%{
+        window_id: 2,
+        buffer: buffer,
+        source_version: version,
+        source_sequence: sequence,
+        line: 0,
+        byte: 1
+      })
 
     event =
       TextEvent.new(%{

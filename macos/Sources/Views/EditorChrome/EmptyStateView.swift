@@ -167,7 +167,7 @@ public struct EmptyStateView: View {
                 if focused {
                     RoundedRectangle(cornerRadius: Radius.accent)
                         .fill(theme.accent)
-                        .frame(width: TasksDrawerMetrics.selectionEdgeWidth)
+                        .frame(width: ListDrawerMetrics.selectionEdgeWidth)
                 }
             }
             .contentShape(Rectangle())

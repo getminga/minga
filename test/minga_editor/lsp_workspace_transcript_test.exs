@@ -75,7 +75,9 @@ defmodule MingaEditor.LspWorkspaceTranscriptTest do
       state = editor_state(buffer)
       state = MingaEditor.LspActions.rename(state, "bar")
 
-      assert_receive {:lsp_response, ref, {:ok, workspace_edit}}
+      assert_receive {:lsp_document_admitted, ref, _context} = admitted
+      {state, []} = LspEventHandler.handle(state, admitted)
+      assert_receive {:lsp_response, ^ref, {:ok, workspace_edit}}
 
       transcript_ref = Client.request(client, "mock/transcript", %{"includeBytes" => true})
       assert_receive {:lsp_response, ^transcript_ref, {:ok, transcript}}

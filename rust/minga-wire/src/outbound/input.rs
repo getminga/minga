@@ -32,12 +32,17 @@ impl KeyPress {
 pub struct Resize {
     pub width: u16,
     pub height: u16,
+    /// The columns at the end of every editor pane's text area that the frontend's gutter margins cover. `None` writes the shorter message.
+    pub text_inset: Option<u8>,
 }
 
 impl Resize {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u16(out, self.width);
         write_u16(out, self.height);
+        if let Some(text_inset) = self.text_inset {
+            out.push(text_inset);
+        }
         Ok(())
     }
 }
@@ -110,10 +115,19 @@ pub enum ReadyBody {
     Short,
     /// Capabilities without the protocol version tail. Also rejected as version 0.
     Unversioned(Capabilities),
-    /// Capabilities followed by the protocol version the frontend was built against.
+    /// Capabilities followed by the protocol version the frontend was built against, and the text inset when the frontend reports one.
     Versioned {
         capabilities: Capabilities,
         protocol_version: u16,
+        /// The columns the frontend's gutter margins cover, as in `Resize`. `None` writes the shorter message.
+        text_inset: Option<u8>,
+    },
+    /// Capabilities followed by protocol version, text inset, and echoed connection epoch (`reset_probe`).
+    VersionedWithEpoch {
+        capabilities: Capabilities,
+        protocol_version: u16,
+        text_inset: u8,
+        conn_epoch: u32,
     },
 }
 
@@ -135,9 +149,24 @@ impl Ready {
             ReadyBody::Versioned {
                 capabilities,
                 protocol_version,
+                text_inset,
             } => {
                 capabilities.encode(out);
                 write_u16(out, *protocol_version);
+                if let Some(text_inset) = text_inset {
+                    out.push(*text_inset);
+                }
+            }
+            ReadyBody::VersionedWithEpoch {
+                capabilities,
+                protocol_version,
+                text_inset,
+                conn_epoch,
+            } => {
+                capabilities.encode(out);
+                write_u16(out, *protocol_version);
+                out.push(*text_inset);
+                write_u32(out, *conn_epoch);
             }
         }
         Ok(())
@@ -268,22 +297,40 @@ pub enum ScrollDirection {
     Up,
 }
 
-/// `scroll_batch` (0x09): vertical displacement in display rows.
+/// `scroll_batch` (0x09): versioned, anchored vertical displacement in display rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrollBatch {
     pub window_id: u16,
+    pub flags: u8,
     pub delta_rows: i16,
     pub direction: ScrollDirection,
+    pub seq: u32,
+    pub anchor_line: u32,
+    pub anchor_offset: u16,
+    pub buffer_sequence: u64,
+    /// An opaque ordered token the frontend echoes from the last committed scroll presentation, compared and never computed on.
+    pub authoritative_scroll_seq: u64,
+    pub fold_generation: u32,
+    /// The content epoch of the window content the frontend scrolled, 0 when it has none.
+    pub content_epoch: u32,
 }
 
 impl ScrollBatch {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u16(out, self.window_id);
+        out.push(self.flags);
         write_u16(out, self.delta_rows as u16);
         match self.direction {
             ScrollDirection::Down => out.push(0),
             ScrollDirection::Up => out.push(1),
         }
+        write_u32(out, self.seq);
+        write_u32(out, self.anchor_line);
+        write_u16(out, self.anchor_offset);
+        write_u64(out, self.buffer_sequence);
+        write_u64(out, self.authoritative_scroll_seq);
+        write_u32(out, self.fold_generation);
+        write_u32(out, self.content_epoch);
         Ok(())
     }
 }
@@ -374,5 +421,43 @@ impl TerminalReport {
             index += 1;
         }
         crate::codec::patch_len16(out, length_at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_versioned_with_epoch_appends_text_inset_and_conn_epoch() {
+        let ready = Ready {
+            width: 120,
+            height: 40,
+            body: ReadyBody::VersionedWithEpoch {
+                capabilities: Capabilities {
+                    frontend_type: 1,
+                    color_depth: 2,
+                    unicode_width: 1,
+                    image_support: 0,
+                    float_support: 1,
+                    text_rendering: 1,
+                    semantic_ui: 1,
+                    resource_policy_version: 1,
+                    max_frame_bytes: 64 * 1024 * 1024,
+                    max_frame_commands: 131_072,
+                    max_window_rows: 131_072,
+                    v3: None,
+                },
+                protocol_version: crate::generated::opcodes::PROTOCOL_VERSION,
+                text_inset: 3,
+                conn_epoch: 0x0102_0304,
+            },
+        };
+        let mut out = Vec::new();
+        ready.encode(&mut out).unwrap();
+        let [ver_hi, ver_lo] = crate::generated::opcodes::PROTOCOL_VERSION.to_be_bytes();
+        assert_eq!(out.len(), 33);
+        assert_eq!(&out[0..4], &[0, 120, 0, 40]);
+        assert_eq!(&out[out.len() - 7..], &[ver_hi, ver_lo, 3, 1, 2, 3, 4]);
     }
 }

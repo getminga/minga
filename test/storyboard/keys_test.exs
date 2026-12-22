@@ -19,6 +19,9 @@ defmodule Minga.Storyboard.KeysTest do
     assert Keys.parse("SPC (pause)") == {:ok, [{:key, 32, 0}, :pause]}
     assert Keys.parse("SPC /") == {:ok, [{:key, 32, 0}, {:key, ?/, 0}]}
     assert Keys.parse(":") == {:ok, [{:key, ?:, 0}]}
+
+    assert Keys.parse("← → ↑ ↓") ==
+             {:ok, [{:key, 57_350, 0}, {:key, 57_351, 0}, {:key, 57_352, 0}, {:key, 57_353, 0}]}
   end
 
   test "exits that are not one key path" do

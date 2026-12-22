@@ -28,58 +28,27 @@ docker run --rm -i --platform "linux/$platform" -v "$packages:/packages:ro" \
   cd "$HOME"
 
   test "$(rpm --eval '%{_arch}')" = "$ARCH"
-  dnf -y -q install --setopt=install_weak_deps=False "/packages/minga-${VERSION}.${ARCH}.rpm"
+  dnf -y -q install --setopt=install_weak_deps=False "/packages/minga-headless-${VERSION}.${ARCH}.rpm"
   test "$(minga --version)" = "minga $VERSION"
   if rpm -q gtk4 >/dev/null; then
-    echo "Terminal package unexpectedly installed GTK4" >&2
+    echo "Headless package unexpectedly installed GTK4" >&2
     exit 1
   fi
-  if DISPLAY=:12345 minga +gui > missing.log 2>&1; then
-    echo "Terminal-only install accepted +gui" >&2
+  if DISPLAY=:12345 minga > missing.log 2>&1; then
+    echo "Headless-only install accepted graphical launch" >&2
     exit 1
   fi
   grep -F "GTK4 renderer not installed" missing.log
 
-  dnf -y -q install --setopt=install_weak_deps=False "/packages/minga-gtk-${VERSION}.${ARCH}.rpm"
+  dnf -y -q install --setopt=install_weak_deps=False "/packages/minga-${VERSION}.${ARCH}.rpm" \
+    xorg-x11-server-Xvfb xorg-x11-xauth xdotool dejavu-sans-mono-fonts desktop-file-utils diffutils
   rpm -q gtk4
-  test "$(rpm -q --qf '%{EVR}.%{ARCH}' minga-gtk)" = "$(rpm -q --qf '%{EVR}.%{ARCH}' minga)"
-  dnf -y -q install --setopt=install_weak_deps=False xorg-x11-server-Xvfb xorg-x11-xauth \
-    xdotool dejavu-sans-mono-fonts desktop-file-utils diffutils expect
+  test "$(rpm -q --qf '%{EVR}.%{ARCH}' minga)" = "$(rpm -q --qf '%{EVR}.%{ARCH}' minga-headless)"
   bash /smoke-installed-linux-gtk "$VERSION"
 
-  # A real PTY and an available X display: prove --tui opens and quits the
-  # terminal editor even though GTK would be picked by the ordinary launcher.
-  export TERM=xterm-256color
-  printf 'TuiOriginal\n' > 'terminal draft.txt'
-  smoke_tui() {
-    timeout 25 xvfb-run -a expect -f - "$@" <<'EXPECT'
-set timeout 15
-log_user 0
-spawn -noecho sh -c {stty rows 24 cols 80; exec minga "$@"} minga {*}$argv --safe --editor {terminal draft.txt}
-expect {
-  -exact TuiOriginal {}
-  eof { puts stderr "Minga exited before drawing the terminal editor: $expect_out(buffer)"; exit 1 }
-  timeout { puts stderr "Timed out waiting for the terminal editor"; exit 1 }
-}
-send -- ":q\r"
-expect {
-  eof {}
-  timeout { puts stderr "The terminal editor did not quit"; exit 1 }
-}
-set status [wait]
-if {[llength $status] != 4 || [lindex $status 2] != 0 || [lindex $status 3] != 0} {
-  puts stderr "The terminal editor failed: $status"
-  exit 1
-}
-EXPECT
-  }
-  smoke_tui --tui
-
-  dnf -y -q remove minga-gtk
+  dnf -y -q remove minga
   test ! -e "/usr/lib/minga/lib/minga-${VERSION}/priv/minga-renderer-gtk"
-  test ! -e /usr/share/applications/minga-gtk.desktop
+  test ! -e /usr/share/applications/dev.mingacode.Minga.desktop
+  test ! -e /usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg
   test "$(minga --version)" = "minga $VERSION"
-  # With the companion gone, the default launch uses the terminal in the
-  # same graphical environment, without needing the --tui override.
-  smoke_tui
 FEDORA

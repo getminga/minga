@@ -21,10 +21,16 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
           | {:error, term()}
           | {:error, {:checkpoint_failed, term()}, {:committed, value}}
 
+  @default_synchronous Application.compile_env(:minga, :storage_default_synchronous, :full)
+
+  @doc "Returns the compile-time default `:synchronous` mode (`:full` in production)."
+  @spec default_synchronous() :: synchronous()
+  def default_synchronous, do: @default_synchronous
+
   @doc "Reads the `:synchronous` durability option, defaulting to production `:full`."
   @spec synchronous_option(keyword()) :: {:ok, synchronous()} | {:error, :invalid_synchronous}
   def synchronous_option(opts) when is_list(opts) do
-    case Keyword.get(opts, :synchronous, :full) do
+    case Keyword.get(opts, :synchronous, @default_synchronous) do
       synchronous when synchronous in [:full, :off] -> {:ok, synchronous}
       _other -> {:error, :invalid_synchronous}
     end
@@ -152,7 +158,6 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
     statements = [
       "PRAGMA page_size=4096",
       "PRAGMA journal_mode=WAL",
-      synchronous_pragma(synchronous),
       "PRAGMA max_page_count=1024",
       "PRAGMA foreign_keys=ON",
       "PRAGMA cache_spill=OFF",
@@ -160,9 +165,10 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
     ]
 
     result =
-      with :ok <- acquire_lock(db, lock),
+      with :ok <- execute(db, synchronous_pragma(synchronous)),
+           :ok <- acquire_lock(db, lock),
            :ok <- execute_all(db, statements),
-           :ok <- execute_all(db, schema),
+           :ok <- install_schema(db, schema),
            :ok <- checkpoint(db),
            :ok <- ensure_private_files(path) do
         {:ok, db}
@@ -193,6 +199,22 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
     else
       {:ok, result} -> {:error, {:exclusive_lock_rejected, result}}
       {:error, _reason} = error -> error
+    end
+  end
+
+  @spec install_schema(db(), [String.t()]) :: :ok | {:error, term()}
+  defp install_schema(_db, []), do: :ok
+
+  defp install_schema(db, schema) do
+    with :ok <- execute(db, "BEGIN IMMEDIATE") do
+      case execute_all(db, schema) do
+        :ok ->
+          execute(db, "COMMIT")
+
+        {:error, reason} ->
+          _ = execute(db, "ROLLBACK")
+          {:error, reason}
+      end
     end
   end
 

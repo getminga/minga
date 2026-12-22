@@ -77,8 +77,7 @@ defmodule Minga.Project.WriteTarget do
   def file_stamp(path) do
     case File.lstat(path, time: :posix) do
       {:ok, %File.Stat{type: :regular} = stat} ->
-        {:ok,
-         {stat.major_device, stat.minor_device, stat.inode, stat.ctime, stat.mtime, stat.size}}
+        {:ok, regular_stamp(stat)}
 
       {:ok, _stat} ->
         {:error, :not_a_regular_file}
@@ -87,6 +86,11 @@ defmodule Minga.Project.WriteTarget do
         error
     end
   end
+
+  @doc "Returns the stamp of a regular file already observed by path or descriptor."
+  @spec regular_stamp(File.Stat.t()) :: stamp()
+  def regular_stamp(%File.Stat{type: :regular} = stat),
+    do: {stat.major_device, stat.minor_device, stat.inode, stat.ctime, stat.mtime, stat.size}
 
   @doc """
   Returns the directory entry that deleting `relative_path` must unlink.

@@ -171,7 +171,7 @@ defmodule MingaEditor.Commands.InlineAsk do
          },
          _fallback_line
        )
-       when mode in [:visual, :visual_line] and is_pid(buffer_pid) do
+       when mode == :visual and is_pid(buffer_pid) do
     {cursor_line, _col} = Buffer.cursor(buffer_pid)
     {anchor_line, _col} = ms.visual_anchor
     {min(cursor_line, anchor_line), max(cursor_line, anchor_line)}

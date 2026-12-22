@@ -27,10 +27,7 @@ class ScaleTest(unittest.TestCase):
     def test_the_scale_comes_from_the_token_sources(self):
         scale = audit.Scale()
         self.assertEqual(scale.mac("whichKeyColumnGap"), 24)
-        self.assertEqual(scale.cols("whichKeyColumnGap"), 3)
-        self.assertEqual(scale.cols("whichKeyKeyToLabel"), 1)
-        self.assertEqual(scale.cols("whichKeyMarginCols"), 0)
-        self.assertEqual(scale.rows("whichKeyInsetV"), 0)
+        self.assertEqual(scale.mac("modelineSegmentGap"), 8)
         self.assertEqual(scale.row_pitch, 24)
 
 
@@ -38,29 +35,31 @@ class RuleTest(unittest.TestCase):
     def setUp(self):
         self.audit = audit.Audit(audit.Scale())
 
-    def which_key(self, pitch=24, gap=8, inset=12):
-        panel = part("whichKey.panel", 100, 100, 400, 200)
+    def which_key(self, pitch=32, gap=8, inset=16, row_inset=10):
+        panel = part("whichKey.panel", 0, 100, 1440, 220)
         parts = [panel]
         for row in range(3):
-            y = 130 + row * pitch
-            parts.append(part("whichKey.entryKey", 100 + inset, y, 7, 14, baseline=y + 11))
-            parts.append(part("whichKey.entryLabel", 100 + inset + 7 + gap, y, 60, 14, baseline=y + 11))
+            y = 148 + row * pitch
+            parts.append(part("whichKey.entryIcon", inset + row_inset, y + 6, 14, 14))
+            parts.append(part("whichKey.entryLabel", inset + row_inset + 14 + gap, y + 5, 60, 16))
+            parts.append(part("whichKey.entryKey", inset + 200, y + 6, 12, 14))
         return parts
 
     def wrapped_which_key(self, column_gap=24):
         # Match the native 480pt export: three columns in the first band, and a wider column at the same x below.
-        parts = [part("whichKey.panel", 8, 526, 464, 274)]
-        columns = [(20, 558, 118.5), (138.5 + column_gap, 558, 117),
-                   (255.5 + 2 * column_gap, 558, 133.5), (20, 679, 130)]
+        parts = [part("whichKey.panel", 0, 500, 480, 360)]
+        columns = [(16, 548, 120), (136 + column_gap, 548, 120),
+                   (256 + 2 * column_gap, 548, 144), (16, 710, 130)]
         for x, y, width in columns:
-            parts.append(part("whichKey.column", x, y, width, 113))
-            parts.append(part("whichKey.groupName", x, y, 25, 13))
+            parts.append(part("whichKey.column", x, y, width, 150))
+            parts.append(part("whichKey.groupName", x, y, 25, 14))
             for row in range(4):
-                top = y + 17 + row * 24
-                parts.append(part("whichKey.entry", x, top, width, 24))
-                parts.append(part("whichKey.entryKey", x, top + 5.5, 7, 14, baseline=top + 16))
-                label_width = width - 15 if row == 3 else 30
-                parts.append(part("whichKey.entryLabel", x + 15, top + 4.5, label_width, 15, baseline=top + 16))
+                top = y + 22 + row * 32
+                parts.append(part("whichKey.entry", x, top, width, 26))
+                parts.append(part("whichKey.entryIcon", x + 10, top + 6, 14, 14))
+                label_width = width - 60 if row == 3 else 30
+                parts.append(part("whichKey.entryLabel", x + 10 + 14 + 8, top + 5, label_width, 16))
+                parts.append(part("whichKey.entryKey", x + width - 22, top + 6, 12, 14))
         return parts
 
     def rules(self):
@@ -72,7 +71,7 @@ class RuleTest(unittest.TestCase):
 
     def test_row_pitch_gap_and_inset_are_measured(self):
         audit.which_key(self.audit, FRAME, self.which_key(pitch=22, gap=6, inset=10), mac=True)
-        self.assertEqual(self.rules(), {("whichKey.entry", "entry pitch"), ("whichKey.entry", "key to label"),
+        self.assertEqual(self.rules(), {("whichKey.entry", "entry pitch"), ("whichKey.entry", "icon to label"),
                                         ("whichKey.panel", "inset")})
 
     def test_native_wrapped_columns_have_independent_gaps(self):
@@ -88,15 +87,15 @@ class RuleTest(unittest.TestCase):
     def test_native_wrapped_columns_still_measure_entries_and_clipping(self):
         parts = self.wrapped_which_key()
         for label in audit.by_part(parts, "whichKey.entryLabel"):
-            if label["frame"][1] > 679:
+            if label["frame"][1] > 710:
                 label["frame"][0] += 2
-        last_label = parts[-1]
+        last_label = parts[-2]
         last_label["frame"][0] += 2
         last_label["frame"][2] = 450
-        last_key = parts[-2]
+        last_key = parts[-1]
         last_key["frame"][1] += 1
         audit.which_key(self.audit, FRAME, parts, mac=True)
-        self.assertEqual(self.rules(), {("whichKey.entry", "entry pitch"), ("whichKey.entry", "key to label"),
+        self.assertEqual(self.rules(), {("whichKey.entry", "entry pitch"), ("whichKey.entry", "icon to label"),
                                         ("whichKey.entryLabel", "one leading edge per key column"),
                                         ("whichKey.entryLabel", "nothing clips")})
 
@@ -179,10 +178,9 @@ class RuleTest(unittest.TestCase):
             out = Path(tmp)
             (out / "manifest.json").write_text(json.dumps({"scenarios": [{"id": "s", "status": "built"}]}))
             (out / "renders/s").mkdir(parents=True)
-            (out / "renders/s/tui-t-4x1.parts.json").write_text(json.dumps(
-                {"frontend": "tui", "theme": "t", "size": "4x1", "parts": [{"part": "modeline", "text": "NORMAL", "missing": True}]}))
-            (out / "renders/s/tui-t-4x1.txt").write_text("# size: 4x1\n## text\n\n## styles (row start-end fg bg attrs)\n")
-            findings = audit.run_audit(out, ["tui"])
+            (out / "renders/s/macos-t-1440.json").write_text(json.dumps(
+                {"frontend": "macos", "theme": "t", "size": "1440", "parts": [{"part": "modeline", "text": "NORMAL", "missing": True}]}))
+            findings = audit.run_audit(out, ["macos"])
         self.assertEqual([(f["part"], f["rule"]) for f in findings], [("modeline", "part located")])
 
 

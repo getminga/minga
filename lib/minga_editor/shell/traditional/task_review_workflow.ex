@@ -1,5 +1,5 @@
 defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
-  @moduledoc "Loads one task's review offers off the editor mailbox and mounts their tree beside the file."
+  @moduledoc "Loads one task's review offers off the editor mailbox and mounts their tree beside the source or conversation."
 
   @behaviour MingaEditor.Effect
 
@@ -10,8 +10,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias Minga.Events.{BufferChangedEvent, BufferEvent}
   alias Minga.Session.ReviewIndex
   alias Minga.RenderModel.AgentLabel
-  alias Minga.RenderModel.Window, as: RenderWindow
+  alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.StatusBar.Segment
+  alias Minga.RenderModel.Window, as: RenderWindow
   alias MingaAgent.Session.ConnectionTarget
   alias MingaEditor.Agent.DiffReview
   alias MingaEditor.Agent.EditTimeline
@@ -29,6 +30,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Input
   alias MingaEditor.Layout
+  alias MingaEditor.MessageLog
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
   alias MingaEditor.PromptUI
   alias MingaEditor.Quickfix
@@ -36,7 +38,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ReviewWriteRelay
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State
@@ -47,24 +51,30 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.State.Windows
   alias MingaEditor.{Window, WindowFocus, WindowTree}
   alias MingaEditor.UI.Prompt.KeepTaskReview
+  alias MingaEditor.UI.Prompt.RejectTaskReview
 
   @buffer_name "*minga-review*"
+  @chrome_first 0xFFFFFFF0
   @terminal_review_width 52
   @native_review_width 60
 
   @type frame_labels :: {title :: String.t(), footer :: String.t(), keys :: String.t()}
 
-  @typep origin :: :manual | :conversation
+  @typep origin :: :manual | {:conversation, Window.id(), pos_integer()}
   @typep pane :: {Buffer.t(), Window.id(), Window.id(), ConnectionTarget.t(), origin()}
   @typep presentation :: {TaskReview.t(), pane()}
   @typep refresh_source :: :all | Buffer.t() | BufferEvent.t()
   @typep source :: {Window.id(), pid()}
+  @typep anchor_content :: {:buffer, Buffer.t()} | {:agent_chat, Conversation.id()}
   @type source_selection ::
           {Window.id(), pid(), Path.t(), BufferProcess.review_target(), pos_integer(),
            pos_integer()}
   @typep decision_job ::
            {Buffer.t(), BufferProcess.review_target()}
-           | {:at, Buffer.t(), Minga.Buffer.UndoHistory.review_location()}
+           | {:at, Buffer.t(), Path.t(), Minga.Buffer.UndoHistory.review_location()}
+           | {:listed, Buffer.t(), Path.t(),
+              {:ok, BufferProcess.review_target()} | {:error, :stale_review}}
+  @typep failed_file :: Path.t() | Buffer.t()
   @typep action ::
            :open
            | :open_with_quickfix
@@ -75,7 +85,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
            | {:source_projection, source_selection(), reference()}
   @typep result ::
            {:opened, TaskReview.t()}
-           | {:decided, TaskReview.t(), [{Buffer.t(), term()}]}
+           | {:decided, TaskReview.t(), [{failed_file(), term()}]}
            | {:diff, TaskReview.key(), BufferProcess.review_target(), [TaskReview.diff_line()]}
            | {:source_projection, TaskReview.SourceProjection.t() | nil}
   @type t :: %__MODULE__{
@@ -87,13 +97,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           mount_epoch: reference() | nil,
           origin: origin(),
           anchor: Window.id(),
-          anchor_buffer: Buffer.t(),
+          anchor_content: anchor_content(),
           review: TaskReview.t(),
           buffers: [Buffer.t()],
           paths: [String.t()],
           project_root: String.t() | nil,
           file_options: keyword(),
           action: action(),
+          writer: pid() | nil,
           deferred_open:
             {reference(), Minga.RenderModel.UI.FocusOwner.t(), atom(), Window.Content.t() | nil}
             | nil
@@ -106,7 +117,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     :generation,
     :mount_epoch,
     :anchor,
-    :anchor_buffer,
+    :anchor_content,
     :review,
     :buffers,
     :paths,
@@ -120,7 +131,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     :generation,
     :mount_epoch,
     :anchor,
-    :anchor_buffer,
+    :anchor_content,
     :review,
     :buffers,
     :paths,
@@ -128,6 +139,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     project_root: nil,
     origin: :manual,
     action: :open,
+    writer: nil,
     deferred_open: nil
   ]
 
@@ -271,7 +283,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   defp refresh_for_source(state, source) do
     with {review, pane} <- refresh_subject(state, source),
-         %Window{content: {:buffer, _}} = window <- anchor(state) do
+         %Window{} = window <- anchor(state) do
       schedule_refresh(state, window, review, pane)
     else
       _ -> if source == :all, do: mark_refresh(state, false), else: state
@@ -316,7 +328,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp quickfix_source?(list, %BufferEvent{buffer: buffer}), do: quickfix_source?(list, buffer)
 
   defp quickfix_source?(%Quickfix{} = list, buffer),
-    do: Enum.any?(Quickfix.entries(list), &match?({_, _, {:review_unit, ^buffer, _}}, &1))
+    do: Enum.any?(Quickfix.entries(list), &match?({_, _, {:review_unit, ^buffer, _, _}}, &1))
 
   @spec refresh_needed?(State.t()) :: boolean()
   defp refresh_needed?(state),
@@ -361,6 +373,20 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec open_file(State.t(), String.t()) :: State.t()
   def open_file(%State{} = state, path) when is_binary(path), do: open(state, {:open_file, path})
 
+  @doc "Opens Review for the exact Talk pane resolved from its committed footer."
+  @spec open_from_talk(State.t(), Window.t()) :: State.t()
+  def open_from_talk(state, %Window{content: {:agent_chat, task}} = conversation) do
+    case connection_target(state) do
+      %ConnectionTarget{session_id: ^task} = target ->
+        open_for_conversation(state, conversation, target, :open)
+
+      _changed ->
+        state
+    end
+  end
+
+  def open_from_talk(state, %Window{}), do: state
+
   @spec open(State.t(), :open | :open_with_quickfix | {:open_file, String.t()}) :: State.t()
   defp open(state, intent) do
     focused = Conversations.focused_id(state)
@@ -368,62 +394,78 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     case connection_target(state) do
       %ConnectionTarget{session_id: task} = target
       when is_binary(task) and (is_nil(focused) or focused == task) ->
-        open_for_target(state, focused, target, intent)
+        open_from_focus(state, focused, target, intent)
 
       _unconnected ->
         NoticeWorkflow.publish(state, "Open a task and a file to review its changes")
     end
   end
 
-  @spec open_for_target(
+  @spec open_from_focus(
           State.t(),
-          String.t() | nil,
+          Conversation.id() | nil,
           ConnectionTarget.t(),
           :open | :open_with_quickfix | {:open_file, String.t()}
         ) :: State.t()
-  defp open_for_target(state, focused, target, intent) do
-    case review_source(state, focused) do
-      %Window{content: {:buffer, _}} = parent ->
-        origin = if focused, do: :conversation, else: :manual
-        effect = capture(state, parent, current_or_new(state, target.session_id))
-        origin = retain_review_origin(state, target, origin)
-        schedule_open(state, %{effect | action: intent, origin: origin})
+  defp open_from_focus(state, nil, target, intent),
+    do: open_for_target(state, anchor(state), retain_manual_origin(state, target), target, intent)
 
-      _unavailable ->
-        NoticeWorkflow.publish(
-          state,
-          "Open a file in this task's workspace to review its changes"
-        )
+  defp open_from_focus(state, task, target, intent) when is_binary(task) do
+    case Windows.find_conversation(state.workspace.windows, task) do
+      {_id, conversation} -> open_for_conversation(state, conversation, target, intent)
+      nil -> open_for_target(state, nil, :manual, target, intent)
     end
   end
 
-  @spec review_source(State.t(), String.t() | nil) :: Window.t() | nil
-  defp review_source(state, nil), do: anchor(state)
+  @spec open_for_conversation(
+          State.t(),
+          Window.t(),
+          ConnectionTarget.t(),
+          :open | :open_with_quickfix | {:open_file, String.t()}
+        ) :: State.t()
+  defp open_for_conversation(state, conversation, target, intent) do
+    anchor = conversation_review_source(state.workspace.windows, conversation)
+    origin = {:conversation, conversation.id, Window.accessibility_generation(conversation)}
+    open_for_target(state, anchor, origin, target, intent)
+  end
 
-  defp review_source(state, task) do
-    windows = state.workspace.windows
+  @spec open_for_target(
+          State.t(),
+          Window.t() | nil,
+          origin(),
+          ConnectionTarget.t(),
+          :open | :open_with_quickfix | {:open_file, String.t()}
+        ) :: State.t()
+  defp open_for_target(state, %Window{} = anchor, origin, target, intent) do
+    effect = capture(state, anchor, current_or_new(state, target.session_id))
+    schedule_open(state, %{effect | action: intent, origin: origin})
+  end
 
-    with {_id, %Window{launched_from: source}} when is_integer(source) <-
-           Windows.find_conversation(windows, task),
-         {:ok, %Window{content: {:buffer, _}} = window} <- Windows.fetch(windows, source) do
-      window
-    else
-      _source_gone -> nil
+  defp open_for_target(state, nil, _origin, _target, _intent),
+    do:
+      NoticeWorkflow.publish(state, "Open a file in this task's workspace to review its changes")
+
+  @spec conversation_review_source(Windows.t(), Window.t()) :: Window.t() | nil
+  defp conversation_review_source(windows, %Window{launched_from: source} = conversation) do
+    case Windows.fetch(windows, source) do
+      {:ok, %Window{content: {:buffer, _}, buffer_role: :ordinary} = window} -> window
+      _missing -> if is_nil(Windows.first_ordinary(windows)), do: conversation
     end
   end
 
-  @spec retain_review_origin(State.t(), ConnectionTarget.t(), origin()) :: origin()
-  defp retain_review_origin(state, target, :manual) do
+  @spec retain_manual_origin(State.t(), ConnectionTarget.t()) :: origin()
+  defp retain_manual_origin(state, target) do
     case presentation(state) do
-      {_, {_, _, _, ^target, origin} = pane} ->
-        if pane_present?(state, pane), do: origin, else: :manual
+      {_, {_, _, _, ^target, {:conversation, _, _} = origin} = pane} ->
+        if pane_present?(state, pane) and
+             conversation_return(state, state.workspace.windows, target, origin) != nil,
+           do: origin,
+           else: :manual
 
       _ ->
         :manual
     end
   end
-
-  defp retain_review_origin(_state, _target, origin), do: origin
 
   @doc "Returns the review only when its exact generated buffer has keyboard focus."
   @spec focused(State.t()) :: {TaskReview.t(), {Buffer.t(), Window.id(), Window.id()}} | nil
@@ -450,11 +492,20 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
+  @doc "Focuses the mounted Review pane without rebuilding its state."
+  @spec focus_pane(State.t()) :: State.t()
+  def focus_pane(state) do
+    case presentation(state) do
+      {_, {_, window, _, _, _}} -> WindowFocus.focus(state, window)
+      nil -> state
+    end
+  end
+
   @doc "Returns to the exact visible conversation without replacing or closing Review."
   @spec focus_conversation(State.t()) :: State.t()
   def focus_conversation(state) do
     with {_, {_, _, _, %ConnectionTarget{session_id: id, session: session} = target, _}} <-
-           focused_pane(state),
+           focused_pane(state) || presentation(state),
          {:ok, %Conversation{session: ^session, ui: %{connection: %{target: ^target}}}} <-
            Conversations.fetch(state, id),
          {window, _} <- Windows.find_conversation(state.workspace.windows, id) do
@@ -513,9 +564,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def modeline_selection_target(state, {source, buffer, _, _, _, _}) do
     {_, {_, window, _, _, _}, _, view, _} = mounted_review(state.workspace)
     {:ok, pane} = Windows.fetch(state.workspace.windows, source)
+    {version, sequence} = Buffer.sync_revision(buffer)
 
-    {window, view.generation, view.offer, source, pane.accessibility_generation,
-     Buffer.version(buffer)}
+    {window, view.generation, view.offer, source, pane.accessibility_generation, version,
+     sequence}
   end
 
   @doc "Activates a native modeline action only while its presented selection and source are current."
@@ -527,7 +579,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def activate_modeline_selection(
         state,
         command,
-        {window, generation, offer, source, source_generation, version}
+        {window, generation, offer, source, source_generation, version, sequence}
       ) do
     with %{surface: :editor} <- FocusOwner.derive(state),
          :normal <- Minga.Editing.mode(state),
@@ -540,7 +592,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
             pane} <-
            Windows.fetch(state.workspace.windows, source),
          ^path <- Buffer.file_path(buffer),
-         :ok <- Buffer.review_offer_current(buffer, version, review_offer) do
+         :ok <- Buffer.review_offer_current(buffer, {version, sequence}, review_offer) do
       case command do
         :task_review_next -> MingaEditor.Commands.execute(state, :task_review_next)
         :diagnostics_list -> DiagnosticsDrawerWorkflow.open(state, pane)
@@ -813,7 +865,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         ) :: State.t()
   def press(state, window, generation, line, field, offer)
       when line >= 0 and field >= 0 do
-    with {review, {buffer, ^window, _, target, _} = pane, _, %{generation: ^generation} = view, _} <-
+    with {review, {buffer, ^window, _, _, _} = pane, _, %{generation: ^generation} = view, _} <-
            mounted(state.workspace),
          {:ok, %Window{content: {:buffer, ^buffer}} = review_window} <-
            Windows.fetch(state.workspace.windows, window),
@@ -821,7 +873,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       if action_offered?(view, action, offer) and
            action_available?(review, view, review_window.fold_map, action) and
            not FoldMap.folded?(review_window.fold_map, line) do
-        press_action(state, review, pane, target, action, 1)
+        press_action(state, review, pane, action, 1)
       else
         state
       end
@@ -981,7 +1033,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp press_painted_action(
          state,
          review,
-         {_, window, _, target, _} = pane,
+         {_, window, _, _, _} = pane,
          view,
          line,
          action,
@@ -991,7 +1043,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       {:ok, review_window} ->
         if action_available?(review, view, review_window.fold_map, action) and
              not FoldMap.folded?(review_window.fold_map, line),
-           do: {:handled, press_action(state, review, pane, target, action, count)},
+           do: {:handled, press_action(state, review, pane, action, count)},
            else: {:handled, state}
 
       _ ->
@@ -1003,14 +1055,59 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           State.t(),
           TaskReview.t(),
           pane(),
-          ConnectionTarget.t(),
+          ReviewPresentation.action(),
+          pos_integer()
+        ) ::
+          State.t()
+  defp press_action(state, review, pane, action, click_count) do
+    if Minga.Editing.mode(state) in [:normal, :insert],
+      do:
+        press_focused_action(FocusOwner.derive(state), state, review, pane, action, click_count),
+      else: state
+  end
+
+  @spec press_focused_action(
+          Minga.RenderModel.UI.FocusOwner.t(),
+          State.t(),
+          TaskReview.t(),
+          pane(),
           ReviewPresentation.action(),
           pos_integer()
         ) :: State.t()
-  defp press_action(state, review, {buffer, window, _, _, _} = pane, target, action, click_count) do
-    if action_current?(state, review, target, action) and
-         Minga.Editing.mode(state) in [:normal, :insert] and
-         match?(%{surface: :editor}, FocusOwner.derive(state)) do
+  defp press_focused_action(%{surface: :editor}, state, review, pane, action, click_count),
+    do: press_editor_action(state, review, pane, action, click_count)
+
+  defp press_focused_action(
+         %{surface: :agent, window_id: window},
+         state,
+         _review,
+         {_, _, _, target, _} = pane,
+         {:command, :task_review_close},
+         _click_count
+       ) do
+    # Tab already put focus in Talk. Close the matched pane without taking focus back.
+    if Conversations.window_id(state.workspace.windows, window) == target.session_id,
+      do: remove_pane(state, pane),
+      else: state
+  end
+
+  defp press_focused_action(_focus, state, _review, _pane, _action, _click_count), do: state
+
+  @spec press_editor_action(
+          State.t(),
+          TaskReview.t(),
+          pane(),
+          ReviewPresentation.action(),
+          pos_integer()
+        ) :: State.t()
+  defp press_editor_action(
+         state,
+         review,
+         {buffer, window, _, target, _} = pane,
+         action,
+         click_count
+       ) do
+    if action_current?(state, review, target, action) do
       {press, mouse} =
         MouseState.press_buffer_control(
           state.workspace.mouse,
@@ -1117,6 +1214,19 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
+  @spec mounted_current(State.t()) :: presentation() | nil
+  defp mounted_current(state) do
+    case presentation(state) do
+      {review, {_, _, _, target, _}} = presentation ->
+        if target == connection_target(state) and
+             review.task == UIState.task_id(state.workspace.agent_ui),
+           do: presentation
+
+      nil ->
+        nil
+    end
+  end
+
   @doc "Synchronizes logical Review selection after Vim motion, search, or folding."
   @spec sync_cursor(State.t()) :: State.t()
   def sync_cursor(state) do
@@ -1188,6 +1298,154 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
+  @doc "Moves the cursor and selection by one visible selectable row."
+  @spec step_row(State.t(), :next | :previous) :: State.t()
+  def step_row(state, direction) when direction in [:next, :previous] do
+    with {review, {buffer, window, _, _, _} = pane} <- focused_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace),
+         {:ok, review_window} <- Windows.fetch(state.workspace.windows, window) do
+      step_visible_row(state, review, pane, review_window, buffer, view, direction)
+    else
+      _ -> state
+    end
+  end
+
+  @spec step_visible_row(
+          State.t(),
+          TaskReview.t(),
+          pane(),
+          Window.t(),
+          Buffer.t(),
+          ReviewPresentation.t(),
+          :next | :previous
+        ) :: State.t()
+  defp step_visible_row(state, review, pane, review_window, buffer, view, direction) do
+    lines = selectable_lines(review, view, review_window.fold_map)
+    {cur_line, _col} = Buffer.cursor(buffer)
+    target_line = find_step_target(lines, cur_line, direction)
+
+    position = {target_line, 0}
+
+    if position != Buffer.cursor(buffer) do
+      :ok = Buffer.move_to(buffer, position)
+    end
+
+    node = ReviewPresentation.node_at(view, target_line)
+    key = cursor_selection(review, view, review_window.fold_map, node)
+    review_window = Window.set_cursor(review_window, position)
+    workspace = SessionState.replace_window(state.workspace, review_window.id, review_window)
+    state = %{state | workspace: workspace}
+
+    if key == review.selected do
+      state
+    else
+      display(state, pane, TaskReview.select(review, key), false, node_anchor(node, 0))
+    end
+  end
+
+  @spec find_step_target([non_neg_integer()], non_neg_integer(), :next | :previous) ::
+          non_neg_integer()
+  defp find_step_target([], cur_line, _direction), do: cur_line
+
+  defp find_step_target(lines, cur_line, :next) do
+    case Enum.find(lines, &(&1 > cur_line)) do
+      nil -> List.first(Enum.reverse(lines))
+      line -> line
+    end
+  end
+
+  defp find_step_target(lines, cur_line, :previous) do
+    lines
+    |> Enum.reverse()
+    |> Enum.find(&(&1 < cur_line))
+    |> Kernel.||(List.first(lines))
+  end
+
+  @spec selectable_lines(TaskReview.t(), ReviewPresentation.t(), FoldMap.t()) ::
+          [non_neg_integer()]
+  defp selectable_lines(review, view, folds) do
+    if empty_review?(review) do
+      empty_action_lines(view)
+    else
+      rows =
+        for %{kind: kind, line: line} <- view.nodes,
+            kind in [:file, :change],
+            line < @chrome_first,
+            not FoldMap.folded?(folds, line),
+            do: line
+
+      if rows == [], do: empty_action_lines(view), else: rows
+    end
+  end
+
+  @spec empty_action_lines(ReviewPresentation.t()) :: [non_neg_integer()]
+  defp empty_action_lines(view) do
+    for %{kind: :empty_action, line: line} <- view.nodes, line < @chrome_first, do: line
+  end
+
+  @doc "Expands every foldable section and file in the mounted Review."
+  @spec expand_all(State.t()) :: State.t()
+  def expand_all(state) do
+    with {_review, {_, window, _, _, _} = pane} <- mounted_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace),
+         {:ok, review_window} <- Windows.fetch(state.workspace.windows, window) do
+      unfolded =
+        review_window
+        |> Window.unfold_all()
+        |> Window.set_extension_fold_ranges(Map.values(view.groups), [])
+
+      %{state | workspace: SessionState.replace_window(state.workspace, window, unfolded)}
+    else
+      _ -> state
+    end
+  end
+
+  @doc "Collapses settled Kept and Rejected sections in the mounted Review."
+  @spec collapse_settled(State.t()) :: State.t()
+  def collapse_settled(state) do
+    with {_review, {buffer, window, _, _, _} = pane} <- mounted_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace),
+         {:ok, review_window} <- Windows.fetch(state.workspace.windows, window) do
+      folded =
+        Enum.reduce(view.groups, review_window, fn
+          {{:section, section}, range}, acc when section in [:kept, :rejected] ->
+            Window.fold_at(acc, range.start_line, [])
+
+          _other, acc ->
+            acc
+        end)
+
+      folded = clamp_folded_cursor(folded, buffer, view)
+      %{state | workspace: SessionState.replace_window(state.workspace, window, folded)}
+    else
+      _ -> state
+    end
+  end
+
+  @spec clamp_folded_cursor(Window.t(), Buffer.t(), ReviewPresentation.t()) :: Window.t()
+  defp clamp_folded_cursor(window, buffer, view) do
+    {cur_line, _col} = Buffer.cursor(buffer)
+
+    if FoldMap.folded?(window.fold_map, cur_line) do
+      safe_line = first_unfolded_line(view, window.fold_map)
+      :ok = Buffer.move_to(buffer, {safe_line, 0})
+      Window.set_cursor(window, {safe_line, 0})
+    else
+      window
+    end
+  end
+
+  @spec first_unfolded_line(ReviewPresentation.t(), FoldMap.t()) :: non_neg_integer()
+  defp first_unfolded_line(view, fold_map) do
+    case Enum.find(
+           view.nodes,
+           &(&1.line < @chrome_first and not FoldMap.folded?(fold_map, &1.line))
+         ) do
+      %{line: line} -> line
+      nil -> 0
+    end
+  end
+
   @spec navigate(State.t(), :next | :previous) :: State.t()
   def navigate(state, direction) do
     case focused_current(state) do
@@ -1219,9 +1477,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     target = connection_target(state)
 
     with {:task_review, ^task, ^tab_id, ^target} <- list.source,
-         %Window{content: {:buffer, _}} = parent <- anchor(state),
+         %Window{} = parent <- anchor(state),
          [_ | _] = entries <- Quickfix.entries(list) do
-      jobs = for {_, _, {:review_unit, buffer, unit}} <- entries, do: {:at, buffer, unit}
+      jobs = quickfix_decision_jobs(entries, decision)
 
       pane =
         case presentation(state) do
@@ -1235,6 +1493,21 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       [] -> NoticeWorkflow.publish(state, "The quickfix list is empty")
       _ -> NoticeWorkflow.publish(state, "The quickfix review belongs to a different task or tab")
     end
+  end
+
+  @spec quickfix_decision_jobs([Quickfix.entry()], TaskReview.decision()) :: [decision_job()]
+  defp quickfix_decision_jobs(entries, :keep) do
+    for {path, _, {:review_unit, buffer, unit, _target}} <- entries,
+        do: {:at, buffer, path, unit}
+  end
+
+  defp quickfix_decision_jobs(entries, :reject) do
+    entries
+    |> Enum.chunk_by(fn {_, _, {:review_unit, buffer, _, _}} -> buffer end)
+    |> Enum.map(fn [{path, _, {:review_unit, buffer, _, _}} | _] = rows ->
+      targets = for {_, _, {:review_unit, _, _, target}} <- rows, do: target
+      {:listed, buffer, path, BufferProcess.combine_review_targets(targets)}
+    end)
   end
 
   @spec confirm_keep_all(State.t()) :: State.t()
@@ -1272,6 +1545,39 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
       _ ->
         NoticeWorkflow.publish(state, "The review changed. Confirm Keep all again.")
+    end
+  end
+
+  @doc "Confirms rejecting every remaining pending change in the mounted Review."
+  @spec confirm_reject_all(State.t()) :: State.t()
+  def confirm_reject_all(state) do
+    with {%TaskReview{pending: [_ | _]} = review, pane} <- mounted_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace) do
+      changes = Plural.count(length(review.pending), "change", "changes")
+      files = Plural.count(length(review.all), "file", "files")
+
+      PromptUI.open(state, RejectTaskReview,
+        kind: :review_confirm,
+        label: "Reject remaining #{changes} in #{files}? Your edits stay.",
+        context: %{tab: tab(state), offer: view.offer, pane: pane}
+      )
+    else
+      _ -> state
+    end
+  end
+
+  @doc "Applies confirmed Reject remaining across the exact presented Review offer."
+  @spec reject_confirmed(State.t(), map()) :: State.t()
+  def reject_confirmed(state, %{tab: tab_id, offer: offer, pane: pane}) do
+    case {mounted_current(state), mounted(state.workspace)} do
+      {{review, ^pane}, {_, ^pane, _, %{offer: ^offer}, _}} when offer > 0 ->
+        if tab_id == tab(state),
+          do: schedule_action(state, review, pane, {:decide, pane, :reject, review.all}),
+          else:
+            NoticeWorkflow.publish(state, "The review changed. Confirm Reject remaining again.")
+
+      _ ->
+        NoticeWorkflow.publish(state, "The review changed. Confirm Reject remaining again.")
     end
   end
 
@@ -1353,11 +1659,31 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @spec jump_to_source(State.t(), Window.id(), ConnectionTarget.t(), origin(), TaskReview.entry()) ::
           State.t()
-  defp jump_to_source(state, parent, _target, :manual, {{buffer, unit}, _, _, _, _}) do
+  defp jump_to_source(state, parent, target, origin, {{buffer, _unit}, _, _, _, _} = entry) do
+    if InFileReview.rejecting_buffer?(state, buffer),
+      do: NoticeWorkflow.publish(state, "The review location is unavailable"),
+      else: visit_review_source(state, parent, target, origin, entry)
+  end
+
+  @spec visit_review_source(
+          State.t(),
+          Window.id(),
+          ConnectionTarget.t(),
+          origin(),
+          TaskReview.entry()
+        ) ::
+          State.t()
+  defp visit_review_source(state, parent, _target, :manual, {{buffer, unit}, _, _, _, _}) do
     state |> QuickfixWorkflow.jump_unit(parent, buffer, unit) |> bind_source(buffer)
   end
 
-  defp jump_to_source(state, parent, target, :conversation, {{buffer, unit}, path, _, _, _}) do
+  defp visit_review_source(
+         state,
+         parent,
+         target,
+         {:conversation, _, _},
+         {{buffer, unit}, path, _, _, _}
+       ) do
     case BufferRegistry.present_task_review_source(state, {target, parent}, buffer, path, unit) do
       {:ok, opened} ->
         bind_source(opened, buffer)
@@ -1425,19 +1751,25 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   end
 
   @spec remove_pane(State.t(), pane()) :: State.t()
-  defp remove_pane(state, {buffer, window, parent, _, _}) do
+  defp remove_pane(state, {_, window, _, _, _} = pane) do
     case Windows.remove_window(state.workspace.windows, window) do
       {:ok, windows} ->
-        close_pane(state, buffer, parent, windows)
+        close_pane(state, pane, windows)
 
       :error ->
         state
     end
   end
 
-  @spec close_pane(State.t(), Buffer.t(), Window.id(), Windows.t()) :: State.t()
-  defp close_pane(state, buffer, parent, windows) do
-    focused = WindowFocus.focus_surviving_window(state, windows, parent)
+  @spec close_pane(State.t(), pane(), Windows.t()) :: State.t()
+  defp close_pane(state, {buffer, review_window, parent, target, origin}, windows) do
+    focused =
+      if state.workspace.windows.active != review_window do
+        %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+      else
+        return = conversation_return(state, windows, target, origin) || parent
+        WindowFocus.focus_surviving_window(state, windows, return)
+      end
 
     _ =
       EffectScheduler.cancel_resource(
@@ -1457,10 +1789,36 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     Layout.invalidate(%{focused | workspace: workspace})
   end
 
+  @spec conversation_return(State.t(), Windows.t(), ConnectionTarget.t(), origin()) ::
+          Window.id() | nil
+  defp conversation_return(
+         state,
+         windows,
+         %ConnectionTarget{session_id: task},
+         {:conversation, id, generation}
+       ) do
+    with {:ok, %Conversation{}} <- Conversations.fetch(state, task),
+         {:ok, %Window{content: {:agent_chat, ^task}, accessibility_generation: ^generation}} <-
+           Windows.fetch(windows, id) do
+      id
+    else
+      _unavailable -> nil
+    end
+  end
+
+  defp conversation_return(_state, _windows, _target, :manual), do: nil
+
   @spec capture(State.t(), Window.t(), TaskReview.t()) :: t()
-  defp capture(state, %Window{id: anchor, content: {:buffer, buffer}}, review) do
+  defp capture(state, %Window{id: anchor, content: content}, review) do
     timeline = review_timeline(state, review.task)
     root = SessionState.project_root(state.workspace)
+    buffers = state.workspace.buffers.list
+
+    buffers =
+      case content do
+        {:buffer, buffer} -> [buffer | buffers]
+        {:agent_chat, _} -> buffers
+      end
 
     %__MODULE__{
       tab: tab(state),
@@ -1470,9 +1828,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       mount_epoch: mount_epoch(state),
       focus_origin: state.workspace.windows.active,
       anchor: anchor,
-      anchor_buffer: buffer,
+      anchor_content: content,
       review: describe_review(state, review, root),
-      buffers: [buffer | state.workspace.buffers.list],
+      buffers: buffers,
       paths: Enum.map(EditTimeline.file_summaries(timeline), &Path.expand(&1.path, root || ".")),
       project_root: root,
       file_options: [
@@ -1496,13 +1854,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   end
 
   @spec schedule_action(State.t(), TaskReview.t(), pane(), action()) :: State.t()
-  defp schedule_action(state, review, {_, _, parent, _, _}, action) do
-    case Windows.fetch(state.workspace.windows, parent) do
-      {:ok, %Window{content: {:buffer, _}} = window} ->
+  defp schedule_action(state, review, {_, _, parent, target, _}, action) do
+    case mounted_anchor(state.workspace.windows, parent, target) do
+      %Window{} = window ->
         schedule(state, %{capture(state, window, review) | action: action})
 
-      _ ->
-        failure(state, :file_split_unavailable)
+      nil ->
+        failure(state, :review_anchor_unavailable)
     end
   end
 
@@ -1511,12 +1869,131 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     do: failure(state, :scheduler_unavailable)
 
   defp schedule(%State{effect_scheduler: scheduler} = state, effect) do
-    request = request(effect)
-
-    case EffectScheduler.schedule(scheduler, request) do
-      {:ok, _, _} -> state
+    case reserve_reject_writer(state, effect) do
+      {:ok, state, effect} -> admit_effect(state, scheduler, effect)
       {:error, reason} -> failure(state, reason)
     end
+  end
+
+  @spec admit_effect(State.t(), EffectScheduler.server(), t()) :: State.t()
+  defp admit_effect(state, scheduler, effect) do
+    case EffectScheduler.schedule(scheduler, request(effect)) do
+      {:ok, _, _} -> state
+      {:error, reason} -> failure(close_reject_writer(state, effect, :reported), reason)
+    end
+  end
+
+  @spec reserve_reject_writer(State.t(), t()) :: {:ok, State.t(), t()} | {:error, term()}
+  defp reserve_reject_writer(state, %{action: {:decide, _, :reject, jobs}} = effect) do
+    writes = Enum.flat_map(jobs, &admitted_write/1)
+
+    case writes do
+      [] -> {:ok, state, effect}
+      _ -> start_reject_writer(state, effect, jobs, writes)
+    end
+  end
+
+  defp reserve_reject_writer(state, effect), do: {:ok, state, effect}
+
+  @spec admitted_write(decision_job()) :: [ReviewWriteRelay.write()]
+  defp admitted_write({buffer, target}), do: [{buffer, target, :reject_preserving_cursor}]
+
+  defp admitted_write({:listed, buffer, _, {:ok, target}}), do: [{buffer, target, :reject_listed}]
+  defp admitted_write({:listed, _, _, {:error, :stale_review}}), do: []
+
+  @spec start_reject_writer(State.t(), t(), [decision_job()], [ReviewWriteRelay.write()]) ::
+          {:ok, State.t(), t()} | {:error, term()}
+  defp start_reject_writer(state, effect, jobs, writes) do
+    if Enum.any?(writes, fn {buffer, _, _} ->
+         InFileReview.document_write_pending?(state, buffer)
+       end) do
+      {:error, :review_write_pending}
+    else
+      supervisor = EffectScheduler.task_supervisor(state.effect_scheduler)
+
+      with {:ok, relay} <- ReviewWriteRelay.start(supervisor, effect.editor, writes) do
+        files = admitted_file_paths(effect, jobs, writes)
+        {:ok, State.reserve_review_writer(state, relay, files), %{effect | writer: relay}}
+      end
+    end
+  end
+
+  @spec admitted_file_paths(t(), [decision_job()], [ReviewWriteRelay.write()]) :: %{
+          pid() => Path.t()
+        }
+  defp admitted_file_paths(effect, jobs, writes) do
+    paths =
+      Enum.reduce(jobs, review_paths(effect), fn
+        {:listed, buffer, path, _}, paths -> Map.put(paths, buffer, path)
+        _selected, paths -> paths
+      end)
+
+    for {buffer, _, _} <- writes, into: %{}, do: {buffer, Map.fetch!(paths, buffer)}
+  end
+
+  @spec close_reject_writer(State.t(), t(), :reported | :unconfirmed) :: State.t()
+  defp close_reject_writer(state, %{writer: nil}, _status), do: state
+
+  defp close_reject_writer(state, %{writer: relay}, status) do
+    if Map.has_key?(state.interaction.review_writers, relay) do
+      case ReviewWriteRelay.close(relay) do
+        {:released, receipts} when status == :unconfirmed ->
+          writer_settled(state, relay, receipts)
+
+        {:released, _receipts} ->
+          InFileReview.settle_writer(state, relay)
+
+        {:draining, active, receipts} ->
+          files = Map.fetch!(state.interaction.review_writers, relay)
+          state = log_writer_receipts(state, files, receipts)
+          InFileReview.restrict_writer(state, relay, %{active => Map.fetch!(files, active)})
+      end
+    else
+      state
+    end
+  end
+
+  @doc "Records late exact Reject outcomes after the scheduler retired their effect."
+  @spec writer_settled(State.t(), pid(), [ReviewWriteRelay.receipt()]) :: State.t()
+  def writer_settled(state, relay, receipts) do
+    case Map.fetch(state.interaction.review_writers, relay) do
+      {:ok, files} ->
+        state |> log_writer_receipts(files, receipts) |> InFileReview.settle_writer(relay)
+
+      :error ->
+        state
+    end
+  end
+
+  @spec log_writer_receipts(State.t(), %{pid() => Path.t()}, [ReviewWriteRelay.receipt()]) ::
+          State.t()
+  defp log_writer_receipts(state, files, receipts) do
+    Enum.reduce(receipts, state, fn {buffer, result}, current ->
+      late_reject_message(current, Map.fetch!(files, buffer), result)
+    end)
+  end
+
+  @spec late_reject_message(State.t(), Path.t(), term()) :: State.t()
+  defp late_reject_message(state, path, result) do
+    state =
+      case result do
+        {:ok, [_ | _]} ->
+          MessageLog.append_to_store(state, "Rejected Minga changes in #{path}.", :info)
+
+        {:listed, [_ | _], _} ->
+          MessageLog.append_to_store(state, "Rejected Minga changes in #{path}.", :info)
+
+        _ ->
+          state
+      end
+
+    Enum.reduce(decision_refusals(result), state, fn refusal, current ->
+      MessageLog.append_to_store(
+        current,
+        "Reject: #{path}. #{decision_failure_reason(refusal)}",
+        :warning
+      )
+    end)
   end
 
   @spec schedule_open(State.t(), t()) :: State.t()
@@ -1642,7 +2119,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
     review =
       if effect.review.pending == [],
-        do: select_anchor_change(review, effect.anchor_buffer),
+        do: select_anchor_change(review, effect.anchor_content),
         else: review
 
     {:ok, {:opened, review}}
@@ -1677,22 +2154,30 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def run(%__MODULE__{action: {:diff, _, entry}}), do: preview_entry(entry)
 
   def run(%__MODULE__{action: {:decide, _, decision, jobs}} = effect) do
+    paths = review_paths(effect)
+
     failures =
       for job <- jobs,
-          {buffer, refusal} = decide_job(job, decision),
-          refusal != :ok,
-          do: {buffer, refusal}
+          {file, refusals} = decide_job(job, decision, paths, effect.writer),
+          refusal <- refusals,
+          do: {file, refusal}
 
     {:ok, {:decided, inventory(effect), failures}}
   end
 
-  @spec select_anchor_change(TaskReview.t(), Buffer.t()) :: TaskReview.t()
-  defp select_anchor_change(review, buffer) do
+  @spec review_paths(t()) :: %{pid() => Path.t()}
+  defp review_paths(effect),
+    do: Map.new(effect.review.pending, fn {{buffer, _}, path, _, _, _} -> {buffer, path} end)
+
+  @spec select_anchor_change(TaskReview.t(), anchor_content()) :: TaskReview.t()
+  defp select_anchor_change(review, {:buffer, buffer}) do
     case Enum.find(review.pending, fn {{candidate, _}, _, _, _, _} -> candidate == buffer end) do
       {key, _, _, _, _} -> TaskReview.select(review, key)
       nil -> review
     end
   end
+
+  defp select_anchor_change(review, {:agent_chat, _}), do: review
 
   @spec preview_entry(TaskReview.entry()) :: {:ok, result()} | {:error, term()}
   defp preview_entry({{buffer, _} = key, path, _, target, _}) do
@@ -1705,31 +2190,56 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec decide_job(decision_job(), TaskReview.decision()) :: {Buffer.t(), term()}
-  defp decide_job({:at, buffer, unit}, decision) do
+  @spec decide_job(
+          decision_job(),
+          TaskReview.decision(),
+          %{optional(Buffer.t()) => Path.t()},
+          pid() | nil
+        ) ::
+          {failed_file(), [term()]}
+  defp decide_job({:at, buffer, path, unit}, decision, _paths, writer) do
     result =
       case Buffer.prepare_review(buffer, {:review_unit, unit}) do
-        {:ok, target, _, _} -> decision_result(decide_buffer(buffer, target, decision))
-        _ -> :stale_review
+        {:ok, target, _, _} -> decide_buffer(buffer, target, decision, writer)
+        _ -> {:error, :stale_review}
       end
 
-    {buffer, result}
+    {path, decision_refusals(result)}
   catch
-    :exit, reason -> {buffer, {:buffer_unavailable, reason}}
+    :exit, reason -> {path, [{:buffer_unavailable, reason}]}
   end
 
-  defp decide_job({buffer, target}, decision),
-    do: {buffer, decision_result(decide_buffer(buffer, target, decision))}
+  defp decide_job({:listed, buffer, path, target}, :reject, _paths, writer) do
+    result =
+      with {:ok, target} <- target,
+           do: decide_buffer(buffer, target, :reject_listed, writer)
 
-  @spec decision_result(term()) :: term()
-  defp decision_result({:ok, _rejected}), do: :ok
-  defp decision_result(result), do: result
+    {path, decision_refusals(result)}
+  end
 
-  @spec decide_buffer(Buffer.t(), BufferProcess.review_target(), TaskReview.decision()) :: term()
-  defp decide_buffer(buffer, target, decision) do
-    mode = if decision == :reject, do: :reject_preserving_cursor, else: :keep
+  defp decide_job({buffer, target}, decision, paths, writer),
+    do:
+      {Map.get(paths, buffer, buffer),
+       decision_refusals(decide_buffer(buffer, target, decision, writer))}
 
-    Buffer.decide_review(buffer, target, mode)
+  @spec decision_refusals(term()) :: [term()]
+  defp decision_refusals(:ok), do: []
+  defp decision_refusals({:ok, _rejected}), do: []
+  defp decision_refusals({:listed, _rejected, refusals}), do: refusals
+  defp decision_refusals(refusal), do: [refusal]
+
+  @spec decide_buffer(
+          Buffer.t(),
+          BufferProcess.review_target(),
+          TaskReview.decision() | :reject_listed,
+          pid() | nil
+        ) :: term()
+  defp decide_buffer(buffer, target, decision, writer) do
+    case decision do
+      :keep -> Buffer.decide_review(buffer, target, :keep)
+      :reject -> ReviewWriteRelay.reject(writer, {buffer, target, :reject_preserving_cursor})
+      :reject_listed -> ReviewWriteRelay.reject(writer, {buffer, target, :reject_listed})
+    end
   catch
     :exit, {:timeout, _details} -> :decision_unresolved
     :exit, reason -> {:buffer_unavailable, reason}
@@ -1855,12 +2365,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       do: apply_source_projection(state, outcome, effect)
 
   def apply(state, %Outcome{request: %Request{effect: effect}} = outcome) do
+    current? = current?(state, effect)
+    state = close_terminal_writer(state, effect, outcome, current?)
+
     if Outcome.terminal?(outcome) and effect.tab == tab(state) and
          (waiting_open?(state) or refresh_needed?(state)) do
       send(self(), {:retry_task_review_refresh, effect.tab})
     end
 
-    if current?(state, effect) do
+    if current? do
       case outcome.value do
         {:completed, result} -> apply_completed(state, outcome, effect, result)
         {:failed, :timeout} -> timeout(clear_open(state, effect), outcome, effect)
@@ -1875,6 +2388,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
       {state, Outcome.stale(outcome, :review_context_changed)}
     end
+  end
+
+  @spec close_terminal_writer(State.t(), t(), Outcome.t(), boolean()) :: State.t()
+  defp close_terminal_writer(state, effect, %Outcome{value: {:completed, _}}, true),
+    do: close_reject_writer(state, effect, :reported)
+
+  defp close_terminal_writer(state, effect, outcome, _current?) do
+    if Outcome.terminal?(outcome),
+      do: close_reject_writer(state, effect, :unconfirmed),
+      else: state
   end
 
   @spec reconcile_hidden_decision(State.t(), t(), Outcome.value()) :: State.t()
@@ -1915,8 +2438,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
     if elem(result, 0) != :diff and generation != effect.generation do
       case {result, effect.action} do
-        {{:decided, _, failures}, {:decide, pane, _, _}} ->
-          followup(decision_feedback(state, failures), outcome, effect, {:refresh, pane})
+        {{:decided, _, failures}, {:decide, pane, _, jobs}} ->
+          followup(decision_feedback(state, failures, jobs), outcome, effect, {:refresh, pane})
 
         _ ->
           followup(state, outcome, effect, effect.action)
@@ -1972,8 +2495,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     publish_quickfix(state, review)
   end
 
-  defp install_result(state, %{action: {:decide, pane, _, _}}, {:decided, review, failures}) do
-    state |> publish_inventory(review, pane) |> decision_feedback(failures)
+  defp install_result(state, %{action: {:decide, pane, _, jobs}}, {:decided, review, failures}) do
+    state |> publish_inventory(review, pane) |> decision_feedback(failures, jobs)
   end
 
   defp install_result(state, %{action: {:diff, pane, _}}, {:diff, key, target, lines}) do
@@ -2019,19 +2542,65 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp retain_current_selection(review, %TaskReview{pending: []}), do: review
   defp retain_current_selection(review, current), do: TaskReview.select(review, current.selected)
 
-  @spec decision_feedback(State.t(), [{Buffer.t(), term()}]) :: State.t()
-  defp decision_feedback(state, failures) do
-    case failures do
-      [] ->
-        state
+  @spec decision_feedback(State.t(), [{failed_file(), term()}], [decision_job()]) :: State.t()
+  defp decision_feedback(state, [], _jobs), do: state
 
-      [{_buffer, reason} | _] ->
+  defp decision_feedback(state, failures, jobs) do
+    files = Enum.group_by(failures, &elem(&1, 0), &decision_failure_reason(elem(&1, 1)))
+    count = Plural.count(map_size(files), "file", "files")
+    root = SessionState.project_root(state.workspace)
+
+    details =
+      files
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(fn {file, actions} ->
+        "#{decision_file_label(file, root)}: #{actions |> Enum.uniq() |> Enum.join(" ")}"
+      end)
+
+    case jobs do
+      [{kind, _, _, _} | _] when kind in [:at, :listed] ->
+        details
+        |> Enum.reduce(state, &MessageLog.append_to_store(&2, &1, :warning))
+        |> NoticeWorkflow.publish("Review not confirmed in #{count}.", [
+          %Action{id: "view_messages", label: "View Messages", key: ""}
+        ])
+
+      _pane ->
         NoticeWorkflow.publish(
           state,
-          "#{length(failures)} file decisions not confirmed: #{inspect(reason)}"
+          "Review decisions not confirmed in #{count}. #{Enum.join(details, " ")}"
         )
     end
   end
+
+  @spec decision_file_label(failed_file(), Path.t() | nil) :: String.t()
+  defp decision_file_label(file, root) when is_binary(file) and is_binary(root),
+    do: Path.relative_to(file, root)
+
+  defp decision_file_label(file, _root) when is_binary(file), do: file
+  defp decision_file_label(_buffer, _root), do: "Original buffer"
+
+  @spec decision_failure_reason(term()) :: String.t()
+  defp decision_failure_reason({:error, :unsaved_edits}),
+    do: "The file has unsaved edits. Save the file and try Reject again."
+
+  defp decision_failure_reason({:error, :review_move_in_progress}),
+    do: "The file is being moved or reviewed. Try Reject again."
+
+  defp decision_failure_reason({:error, :stale_review}),
+    do: "The file or its review changed. Review the current changes and try again."
+
+  defp decision_failure_reason({:blocked, {:overlaps, :you}}),
+    do: "Your edit overlaps a selected change. Resolve the overlap before retrying."
+
+  defp decision_failure_reason({:blocked, {:overlaps, _key}}),
+    do: "Another Minga change overlaps a selected change. Review the blocker before retrying."
+
+  defp decision_failure_reason(reason)
+       when reason in [:decision_unresolved, {:error, :write_outcome_unconfirmed}],
+       do: "Could not confirm the write. Check the file before retrying."
+
+  defp decision_failure_reason(reason), do: inspect(reason)
 
   @impl true
   @spec render?(Outcome.t()) :: boolean()
@@ -2159,29 +2728,39 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec action_current?(State.t(), t()) :: boolean()
   defp action_current?(state, %{action: action} = effect)
        when action in [:open, :open_with_quickfix] or elem(action, 0) == :open_file do
-    state.workspace.windows.active == effect.focus_origin and
+    windows = state.workspace.windows
+
+    windows.active == effect.focus_origin and
       mount_epoch(state) == effect.mount_epoch and
+      open_origin_current?(state, effect) and
       match?(
-        {:ok, %Window{content: {:buffer, buffer}}} when buffer == effect.anchor_buffer,
-        Windows.fetch(state.workspace.windows, effect.anchor)
+        {:ok, %Window{content: content}} when content == effect.anchor_content,
+        Windows.fetch(windows, effect.anchor)
       )
   end
 
   defp action_current?(state, %{action: action} = effect)
        when elem(action, 0) in [:decide, :refresh] do
-    file_anchor? =
-      match?(
-        {:ok, %Window{content: {:buffer, _}}},
-        Windows.fetch(state.workspace.windows, effect.anchor)
-      )
+    anchor = mounted_anchor(state.workspace.windows, effect.anchor, effect.target)
 
-    file_anchor? and
+    same_anchor_kind?(anchor, effect.anchor_content) and
       (pane_present?(state, elem(action, 1)) or
          state.interaction.quickfix.source ==
            {:task_review, effect.review.task, effect.tab, effect.target})
   end
 
   defp action_current?(state, %{action: {:diff, pane, _}}), do: pane_present?(state, pane)
+
+  @spec open_origin_current?(State.t(), t()) :: boolean()
+  defp open_origin_current?(_state, %{origin: :manual}), do: true
+
+  defp open_origin_current?(state, %{target: target, origin: origin}),
+    do: conversation_return(state, state.workspace.windows, target, origin) != nil
+
+  @spec same_anchor_kind?(Window.t() | nil, anchor_content()) :: boolean()
+  defp same_anchor_kind?(%Window{content: {:buffer, _}}, {:buffer, _}), do: true
+  defp same_anchor_kind?(%Window{content: content}, content), do: true
+  defp same_anchor_kind?(_anchor, _content), do: false
 
   @spec mount_epoch(State.t()) :: reference() | nil
   defp mount_epoch(state),
@@ -2201,22 +2780,46 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec anchor(State.t()) :: Window.t() | nil
   defp anchor(state) do
     case presentation(state) do
-      {_, {_buffer, _review, parent, _, _}} ->
-        case Windows.fetch(state.workspace.windows, parent) do
-          {:ok, window} -> window
-          :error -> file_window(state)
-        end
+      {_, {_, _, parent, target, _}} ->
+        mounted_anchor(state.workspace.windows, parent, target) || file_window(state)
 
-      _ ->
-        file_window(state)
+      nil ->
+        focused_anchor(state, Conversations.focused_id(state))
+    end
+  end
+
+  @spec focused_anchor(State.t(), Conversation.id() | nil) :: Window.t() | nil
+  defp focused_anchor(state, nil), do: file_window(state)
+
+  defp focused_anchor(state, task) do
+    windows = state.workspace.windows
+
+    case Windows.find_conversation(windows, task) do
+      {_, conversation} -> conversation_review_source(windows, conversation)
+      nil -> nil
+    end
+  end
+
+  @spec mounted_anchor(Windows.t(), Window.id(), ConnectionTarget.t()) :: Window.t() | nil
+  defp mounted_anchor(windows, id, %ConnectionTarget{session_id: task}) do
+    case Windows.fetch(windows, id) do
+      {:ok, %Window{content: {:buffer, _}} = window} -> window
+      {:ok, %Window{content: {:agent_chat, ^task}} = window} -> window
+      _unavailable -> nil
     end
   end
 
   @spec file_window(State.t()) :: Window.t() | nil
   defp file_window(%{workspace: %{windows: windows}}) do
     case Windows.active_struct(windows) do
-      %Window{content: {:buffer, _}} = window -> window
-      _ -> Enum.find(Map.values(windows.map), &match?(%Window{content: {:buffer, _}}, &1))
+      %Window{content: {:buffer, _}, buffer_role: :ordinary} = window ->
+        window
+
+      _ ->
+        Enum.find(
+          Map.values(windows.map),
+          &match?(%Window{content: {:buffer, _}, buffer_role: :ordinary}, &1)
+        )
     end
   end
 
@@ -2254,7 +2857,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       windows =
         windows
         |> Windows.set_tree(tree)
-        |> Windows.add_window(Window.new(id, buffer, viewport.rows, viewport.cols))
+        |> Windows.add_window(Window.new_task_review(id, buffer, viewport.rows, viewport.cols))
 
       state = %{state | workspace: SessionState.set_windows(state.workspace, windows)}
 
@@ -2267,7 +2870,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  # Review always opens in the sidebar before its file, whether or not it has anything to review.
+  # Review opens before the file launcher, or before Talk if it has no source pane.
   @spec review_split(State.t(), WindowTree.t(), Window.id(), Window.id()) ::
           {:ok, WindowTree.t()} | :error
   defp review_split(state, tree, anchor, id),
@@ -2345,7 +2948,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         _ -> {nil, nil, nil, nil}
       end
 
-    {view, revision} = update_review_view(prior, prior_view, review)
+    {view, revision} = update_review_view(prior, prior_view, review, native_gui?(state))
     anchor = display_anchor(anchor, prior, prior_view, review, revision, review_window.cursor)
     position = review_position(view, anchor)
 
@@ -2394,16 +2997,22 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @typep view_revision :: :rebuilt | :description | :selection | :unchanged
 
-  @spec update_review_view(TaskReview.t() | nil, ReviewPresentation.t() | nil, TaskReview.t()) ::
+  @spec update_review_view(
+          TaskReview.t() | nil,
+          ReviewPresentation.t() | nil,
+          TaskReview.t(),
+          boolean()
+        ) ::
           {ReviewPresentation.t(), view_revision()}
-  defp update_review_view(nil, nil, review), do: rebuild_review_view(review, nil, :rebuilt)
+  defp update_review_view(nil, nil, review, pin_summary?),
+    do: rebuild_review_view(review, nil, :rebuilt, pin_summary?)
 
-  defp update_review_view(prior, view, review) do
+  defp update_review_view(prior, view, review, pin_summary?) do
     cond do
       %{prior | selected: review.selected} != review ->
         if TaskReview.describe(prior, review.title, review.root, review.status) == review,
-          do: rebuild_review_view(review, view.offer, :description),
-          else: rebuild_review_view(review, nil, :rebuilt)
+          do: rebuild_review_view(review, view.offer, :description, pin_summary?),
+          else: rebuild_review_view(review, nil, :rebuilt, pin_summary?)
 
       prior.selected != review.selected ->
         view =
@@ -2418,10 +3027,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec rebuild_review_view(TaskReview.t(), pos_integer() | nil, view_revision()) ::
+  @spec native_gui?(State.t()) :: boolean()
+  defp native_gui?(%State{frontend: %{capabilities: %{frontend_type: :native_gui}}}), do: true
+  defp native_gui?(_state), do: false
+
+  @spec rebuild_review_view(TaskReview.t(), pos_integer() | nil, view_revision(), boolean()) ::
           {ReviewPresentation.t(), view_revision()}
-  defp rebuild_review_view(review, offer, revision) do
-    view = ReviewPresentation.build(review)
+  defp rebuild_review_view(review, offer, revision, pin_summary?) do
+    view = ReviewPresentation.build(review, pin_summary?: pin_summary?)
     view = ReviewPresentation.commit(view, next_identity(), offer || next_identity())
     {view, revision}
   end
@@ -2475,7 +3088,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         cursor: position
       )
 
-    Buffer.version(buffer)
+    {version, _sequence} = Buffer.sync_revision(buffer)
+    version
   end
 
   defp display_document(buffer, view, position, theme, revision, prior_version) do
@@ -2547,7 +3161,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           FoldMap.t()
         ) ::
           boolean()
+  defp previously_closed?(nil, {:section, _}, _fold_map), do: false
   defp previously_closed?(nil, _id, _fold_map), do: true
+
+  defp previously_closed?(prior_view, {:section, _} = id, fold_map) do
+    case Map.get(prior_view.groups, id) do
+      nil -> false
+      old -> FoldMap.fold_start?(fold_map, old.start_line)
+    end
+  end
 
   defp previously_closed?(prior_view, id, fold_map) do
     case Map.get(prior_view.groups, id) do
@@ -2655,6 +3277,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp tab(state), do: Runtime.state(state.shell_runtime).tab_bar.active_id
 
   @spec failure(State.t(), term()) :: State.t()
+  defp failure(state, :review_write_pending),
+    do: NoticeWorkflow.publish(state, "A review decision is still pending for one of these files")
+
   defp failure(state, :no_pending_change_in_file),
     do: NoticeWorkflow.publish(state, "That file has no pending changes for this task.")
 

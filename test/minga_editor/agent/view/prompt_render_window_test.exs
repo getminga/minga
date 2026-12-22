@@ -5,6 +5,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
   alias MingaEditor.Agent.ViewContext
   alias MingaEditor.Agent.UIState
   alias Minga.Buffer
+  alias Minga.Mode.VisualState
   alias Minga.RenderModel.Window.Row
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Renderer.TextPresentation
@@ -31,11 +32,11 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
       assert PromptRenderWindow.visible_rows(panel, 40) == 3
     end
 
-    test "clamps to max 8 visible rows" do
+    test "clamps to max 10 visible rows" do
       lines = Enum.map_join(1..20, "\n", fn i -> "line #{i}" end)
       {:ok, buf} = Buffer.start_link(content: lines)
       panel = %UIState.Panel{prompt_buffer: buf}
-      assert PromptRenderWindow.visible_rows(panel, 40) == 8
+      assert PromptRenderWindow.visible_rows(panel, 40) == 10
     end
 
     test "accounts for word wrap at narrow widths" do
@@ -115,7 +116,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           input_focused: true,
           cursor: {0, 4},
           mode: :visual,
-          mode_state: %{visual_start: {0, 1}}
+          mode_state: %VisualState{visual_type: :char, visual_anchor: {0, 1}}
         )
 
       model = PromptRenderWindow.build(ctx, 40, {0, 0, 40, 1})
@@ -144,7 +145,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           prompt_ctx(text,
             cursor: cursor,
             mode: :visual,
-            mode_state: %{visual_anchor: anchor, visual_type: :char}
+            mode_state: %VisualState{visual_type: :char, visual_anchor: anchor}
           )
 
         model = PromptRenderWindow.build(ctx, columns)
@@ -163,14 +164,14 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           prompt_ctx("abcdefghijklmnopqrst",
             cursor: cursor,
             mode: :visual,
-            mode_state: %{visual_anchor: anchor, visual_type: :char}
+            mode_state: %VisualState{visual_type: :char, visual_anchor: anchor}
           )
 
         panel = UIState.Panel.fit_prompt(ctx.ui_state.panel, 4, 2)
         ctx = %{ctx | ui_state: UIState.replace_panel(ctx.ui_state, panel)}
         model = PromptRenderWindow.build(ctx, 4)
 
-        assert Enum.count(model.rows) == 2
+        assert [_, _] = model.rows
         assert {model.selection.start_row, model.selection.start_col} == from
         assert {model.selection.end_row, model.selection.end_col} == to
       end
@@ -181,8 +182,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
         ctx =
           prompt_ctx("abcdef\n界éx",
             cursor: cursor,
-            mode: :visual_line,
-            mode_state: %{visual_anchor: anchor, visual_type: :line}
+            mode: :visual,
+            mode_state: %VisualState{visual_type: :line, visual_anchor: anchor}
           )
 
         model = PromptRenderWindow.build(ctx, 4)
@@ -206,8 +207,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
     end
 
     test "typed text sits on the editor background even when the theme's agent input colour differs" do
-      # The loader's documented override changes only editor.bg, so agent.input_bg keeps doom_one's colour.
-      theme = Builder.apply_overrides(Theme.get!(:doom_one), %{editor: %{bg: 0x282A36}})
+      # The loader's documented override changes only editor.bg, so agent.input_bg keeps catppuccin_frappe's colour.
+      theme = Builder.apply_overrides(Theme.get!(:catppuccin_frappe), %{editor: %{bg: 0x282A36}})
       assert theme.agent.input_bg != theme.editor.bg
 
       ctx =
@@ -277,7 +278,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           input_focused: true,
           cursor: {0, 17},
           mode: :visual,
-          mode_state: %{visual_start: {0, 4}}
+          mode_state: %VisualState{visual_type: :char, visual_anchor: {0, 4}}
         )
 
       model = PromptRenderWindow.build(ctx, 40, {0, 0, 40, 1}, project_files: ["lib/minga.ex"])
@@ -358,7 +359,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
     %ViewContext{
       ui_state: %UIState{panel: panel},
       capabilities: Capabilities.default(),
-      theme: Keyword.get_lazy(opts, :theme, fn -> Theme.get!(:doom_one) end),
+      theme: Keyword.get_lazy(opts, :theme, fn -> Theme.get!(:catppuccin_frappe) end),
       editing: editing,
       buffers: nil,
       agent_status: :idle,

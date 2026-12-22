@@ -7,6 +7,11 @@ on:
         description: 'Mix partition (1 or 2), isolated, or highlight'
         required: true
         type: string
+      changed_tests:
+        description: 'Space-separated changed *_test.exs files to stress-test'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -17,7 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MIX_ENV: test
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,7 +53,7 @@ jobs:
         run: tar -xf "$RUNNER_TEMP/elixir-test-build.tar"
       # The sandbox enforcement tests run the real Bubblewrap backend. Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, which Bubblewrap needs.
       - name: Install Bubblewrap for sandbox enforcement tests
-        if: inputs.lane != 'highlight'
+        if: inputs.lane == '1' || inputs.lane == '2'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap
@@ -57,7 +61,7 @@ jobs:
           # Bind the whole root read-only as Minga's backend does: on newer runners /usr/bin/true can resolve outside /usr.
           bwrap --ro-bind / / --proc /proc --dev /dev --unshare-net -- true
       - name: Run Elixir test partition
-        if: inputs.lane != 'isolated' && inputs.lane != 'highlight'
+        if: inputs.lane == '1' || inputs.lane == '2'
         env:
           MIX_TEST_PARTITION: ${{ inputs.lane }}
         run: |
@@ -69,8 +73,14 @@ jobs:
             tail -40 "$RUNNER_TEMP/elixir-test-stderr.log" >&2
           fi
           exit "$status"
+      - name: Stress-test changed Elixir test files
+        if: inputs.lane == '1' && inputs.changed_tests != ''
+        run: |
+          mix test --no-compile --repeat-until-failure 5 --warnings-as-errors --timeout 120000 \
+            --exclude system_clipboard --exclude conformance --exclude extension_compile_cache --exclude storyboard \
+            ${{ inputs.changed_tests }}
       - name: Retain Elixir test stderr
-        if: ${{ !cancelled() && inputs.lane != 'isolated' && inputs.lane != 'highlight' }}
+        if: ${{ !cancelled() && (inputs.lane == '1' || inputs.lane == '2') }}
         uses: actions/upload-artifact@v4
         with:
           name: elixir-test-stderr-${{ inputs.lane }}-${{ github.run_attempt }}
@@ -82,51 +92,99 @@ jobs:
       - name: Verify language server cleanup on quit and SIGKILL
         if: inputs.lane == 'isolated'
         run: python3 test/scripts/lsp_process_cleanup_test.py
+      - name: Restore Elan and Lynx cache
+        id: lynx-cache
+        if: inputs.lane == 'isolated'
+        uses: actions/cache/restore@v6
+        with:
+          path: &lynx-cache-paths |
+            ~/.elan
+            ~/.cache/mix/installs
+          key: &lynx-cache-key lynx-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'lean-toolchain', 'scripts/lynx/check.exs') }}
       - name: Install Elan for the Lean proofs
         if: inputs.lane == 'isolated'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends elan
+          toolchain="$(tr -d '[:space:]' < lean-toolchain)"
+          if ! elan toolchain list | awk '{print $1}' | grep -Fxq "$toolchain"; then
+            elan toolchain install "$toolchain"
+          fi
       - name: Verify Lynx laws against the test build
         if: inputs.lane == 'isolated'
-        run: elixir scripts/lynx/check.exs
+        run: |
+          set -euo pipefail
+          unset MIX_INSTALL_DIR
+          XDG_CACHE_HOME="$HOME/.cache" elixir scripts/lynx/check.exs --prepare-only
+          lynx_work=$(mktemp -d)
+          pids=()
+          for i in 1 2 3 4; do
+            mkdir -p "$lynx_work/w$i/mix"
+            if [ -d "$HOME/.cache/mix/installs" ]; then
+              cp -a "$HOME/.cache/mix/installs" "$lynx_work/w$i/mix/installs"
+            fi
+          done
+          for i in 1 2 3 4; do
+            (
+              rc=0
+              XDG_CACHE_HOME="$lynx_work/w$i" elixir scripts/lynx/check.exs --partition "$i/4" >"$lynx_work/$i.log" 2>&1 || rc=$?
+              printf '%s\n' "$rc" >"$lynx_work/$i.rc"
+            ) &
+            pids+=($!)
+          done
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          for i in 1 2 3 4; do
+            echo "::group::Lynx laws ($i/4)"
+            cat "$lynx_work/$i.log"
+            echo "::endgroup::"
+            if [ "$(cat "$lynx_work/$i.rc" 2>/dev/null || echo 1)" -ne 0 ]; then
+              failed=1
+            fi
+          done
+          rm -rf "$lynx_work"
+          test "$failed" -eq 0
+      - name: Save Elan and Lynx cache
+        if: inputs.lane == 'isolated' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.lynx-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *lynx-cache-paths
+          key: *lynx-cache-key
 
       - name: Identify highlight benchmark build inputs
         if: inputs.lane == 'highlight'
         id: highlight-inputs
         run: |
-          zig_tree=$(git rev-parse HEAD:zig)
-          # zig/src/queries links to priv/queries, whose contents are embedded in the executables.
           queries_tree=$(git rev-parse HEAD:priv/queries)
-          printf 'zig-tree=%s\nqueries-tree=%s\n' "$zig_tree" "$queries_tree" >> "$GITHUB_OUTPUT"
+          printf 'queries-tree=%s\n' "$queries_tree" >> "$GITHUB_OUTPUT"
 
-      - name: Restore ReleaseSafe parser and highlight benchmark
+      - name: Restore Release parser and highlight benchmark
         if: inputs.lane == 'highlight'
         id: highlight-binaries
         uses: actions/cache/restore@v6
         with: &highlight-binary-cache
           path: |
-            _build/highlight_bench/ReleaseSafe/bin/minga-parser
-            _build/highlight_bench/ReleaseSafe/bin/highlight-bench
-          key: elixir-highlight-binaries-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ steps.highlight-inputs.outputs.zig-tree }}-${{ steps.highlight-inputs.outputs.queries-tree }}-${{ hashFiles('.tool-versions', '.github/workflows/elixir-suite.yml') }}
+            _build/highlight_bench/release/bin/minga-parser
+            _build/highlight_bench/release/bin/highlight-bench
+          key: elixir-highlight-binaries-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ steps.highlight-inputs.outputs.queries-tree }}-${{ hashFiles('rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/minga-parser/**', 'rust/minga-parser-core/**', 'rust/minga-treesitter-sys/**', 'config/language_aliases.json', '.github/workflows/elixir-suite.yml') }}
 
-      - uses: mlugg/setup-zig@v2
+      - name: Install the pinned Rust toolchain
         if: inputs.lane == 'highlight' && steps.highlight-binaries.outputs.cache-hit != 'true'
-        with:
-          version: 0.17.1
-          cache-key: elixir-highlight
+        working-directory: rust
+        run: rustup toolchain install
 
-      - name: Build ReleaseSafe parser and highlight benchmark
+      - name: Build Release parser and highlight benchmark
         if: inputs.lane == 'highlight' && steps.highlight-binaries.outputs.cache-hit != 'true'
-        working-directory: zig
-        env:
-          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+        working-directory: rust
         run: |
-          zig build parser-install highlight-bench-install -Doptimize=ReleaseSafe -Dcpu=baseline \
-            --prefix "$GITHUB_WORKSPACE/_build/highlight_bench/ReleaseSafe" --summary all
+          cargo build --locked --release -p minga-parser --features work-counters
+          mkdir -p "$GITHUB_WORKSPACE/_build/highlight_bench/release/bin"
+          cp target/release/minga-parser target/release/highlight-bench "$GITHUB_WORKSPACE/_build/highlight_bench/release/bin/"
 
-      - name: Save ReleaseSafe parser and highlight benchmark
-        if: inputs.lane == 'highlight' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.highlight-binaries.outputs.cache-hit != 'true'
+      - name: Save Release parser and highlight benchmark
+        if: inputs.lane == 'highlight' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.highlight-binaries.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *highlight-binary-cache
 
@@ -136,8 +194,8 @@ jobs:
         shell: bash
         run: |
           mix run --no-compile bench/highlight_pipeline.exs --profile ci \
-            --parser _build/highlight_bench/ReleaseSafe/bin/minga-parser \
-            --bench-binary _build/highlight_bench/ReleaseSafe/bin/highlight-bench \
+            --parser _build/highlight_bench/release/bin/minga-parser \
+            --bench-binary _build/highlight_bench/release/bin/highlight-bench \
             --output highlight_pipeline.json | tee highlight_pipeline_metrics.txt
 
       - name: Check highlight pipeline counts

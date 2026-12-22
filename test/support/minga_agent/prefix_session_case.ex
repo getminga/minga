@@ -12,6 +12,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
   alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Test.NullEventLogBackend
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec
   alias ReqLLM.StreamChunk
@@ -27,59 +28,25 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   setup_all do
     # Native stream fixtures and cost calculation use the real catalog before tool events arrive.
     # Load it before tests start their event deadlines.
-    assert [_ | _] = LLMDB.models()
-    :ok
-  end
+    if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
 
-  setup do
-    dir = Minga.Test.TempDir.create!()
+    # The fixture OAuth file and resolver catalog are read-only across tests in a module.
+    shared_dir = Minga.Test.TempDir.create!()
+    {:ok, shared_dir} = Minga.Project.Root.canonical_path(shared_dir)
+    credentials_dir = Path.join(shared_dir, "credentials")
+    oauth_path = Path.join(credentials_dir, "oauth.json")
 
-    # The session retains the supplied project spelling, but reload canonicalizes plain folders.
-    # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
-    {:ok, dir} = Minga.Project.Root.canonical_path(dir)
-    suffix = System.unique_integer([:positive])
-    events = unique_name("Events", suffix)
-    start_supervised!({Registry, name: events, keys: :duplicate})
-    options_name = unique_name("Options", suffix)
-    options_opts = [name: options_name, events_registry: events]
-    options_child = {:options, suffix}
-    options = start_supervised!({Options, options_opts}, id: options_child)
-    assert {:ok, :none} = Options.set(options_name, :agent_tool_approval, :none)
-    registry = unique_name("Tools", suffix)
-    start_supervised!({ToolRegistry, name: registry})
-    journal = unique_name("Journal", suffix)
+    oauth_payload =
+      OAuth.oauth_file_payload(%{
+        access: "fixture-access",
+        refresh: "fixture-refresh",
+        expires: System.system_time(:millisecond) + 3_600_000,
+        account_id: "fixture-account"
+      })
 
-    start_supervised!(
-      {EventLog,
-       name: journal,
-       db_dir: Path.join(dir, "events"),
-       retention_sweep?: false,
-       health_check: :none},
-      id: {:journal, suffix}
-    )
-
-    artifact_opts = [
-      name: unique_name("Artifacts", suffix),
-      root: Path.join(dir, "artifacts"),
-      quota: unique_name("Quota", suffix),
-      registry: unique_name("ArtifactRegistry", suffix),
-      store_supervisor: unique_name("ArtifactStores", suffix)
-    ]
-
-    start_supervised!({ArtifactSupervisor, artifact_opts}, id: {:artifacts, suffix})
-    {:ok, runtime} = ArtifactSupervisor.runtime(artifact_opts)
-    oauth_path = Path.join(dir, "credentials/oauth.json")
-
-    assert :ok =
-             OAuth.write_oauth_file(
-               %{
-                 access: "fixture-access",
-                 refresh: "fixture-refresh",
-                 expires: System.system_time(:millisecond) + 3_600_000,
-                 account_id: "fixture-account"
-               },
-               oauth_path
-             )
+    File.mkdir_p!(credentials_dir)
+    File.write!(oauth_path, JSON.encode!(oauth_payload))
+    File.chmod!(oauth_path, 0o600)
 
     env =
       Map.new(Credentials.known_providers(), fn provider ->
@@ -87,7 +54,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       end)
 
     credential_opts = [
-      config_dir: Path.join(dir, "credentials"),
+      config_dir: credentials_dir,
       env: env,
       oauth_path: oauth_path
     ]
@@ -100,6 +67,60 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       |> Keyword.delete(:credential_snapshot)
       |> Keyword.update!(:models, &(&1 ++ other))
 
+    %{credential_opts: credential_opts, resolver_opts: resolver_opts}
+  end
+
+  setup %{credential_opts: shared_credential_opts, resolver_opts: resolver_opts} = context do
+    dir = Minga.Test.TempDir.create!()
+
+    # The session retains the supplied project spelling, but reload canonicalizes plain folders.
+    # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
+    {:ok, dir} = Minga.Project.Root.canonical_path(dir)
+
+    credential_opts =
+      maybe_private_credentials(dir, shared_credential_opts, context[:private_oauth])
+
+    suffix = System.unique_integer([:positive])
+    events = unique_name("Events", suffix)
+    start_supervised!({Registry, name: events, keys: :duplicate})
+    options_name = unique_name("Options", suffix)
+    options_opts = [name: options_name, events_registry: events]
+    options_child = {:options, suffix}
+    options = start_supervised!({Options, options_opts}, id: options_child)
+    assert {:ok, :none} = Options.set(options_name, :agent_tool_approval, :none)
+    registry = unique_name("Tools", suffix)
+    start_supervised!({ToolRegistry, name: registry})
+    journal = unique_name("Journal", suffix)
+
+    event_log_backend_opts =
+      if context[:with_event_log] do
+        [store_backend_opts: [synchronous: :off]]
+      else
+        [store_backend: NullEventLogBackend]
+      end
+
+    start_supervised!(
+      {EventLog,
+       [
+         name: journal,
+         db_dir: Path.join(dir, "events"),
+         retention_sweep?: false,
+         health_check: :none
+       ] ++ event_log_backend_opts},
+      id: {:journal, suffix}
+    )
+
+    artifact_opts = [
+      name: unique_name("Artifacts", suffix),
+      root: Path.join(dir, "artifacts"),
+      quota: unique_name("Quota", suffix),
+      registry: unique_name("ArtifactRegistry", suffix),
+      store_supervisor: unique_name("ArtifactStores", suffix),
+      synchronous: :off
+    ]
+
+    start_supervised!({ArtifactSupervisor, artifact_opts}, id: {:artifacts, suffix})
+    {:ok, runtime} = ArtifactSupervisor.runtime(artifact_opts)
     File.mkdir_p!(Path.join(dir, "project"))
 
     %{
@@ -118,6 +139,20 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       suffix: suffix
     }
   end
+
+  defp maybe_private_credentials(dir, shared_credential_opts, true) do
+    credentials_dir = Path.join(dir, "credentials")
+    oauth_path = Path.join(credentials_dir, "oauth.json")
+    File.mkdir_p!(credentials_dir)
+    File.cp!(Keyword.fetch!(shared_credential_opts, :oauth_path), oauth_path)
+    File.chmod!(oauth_path, 0o600)
+
+    shared_credential_opts
+    |> Keyword.put(:config_dir, credentials_dir)
+    |> Keyword.put(:oauth_path, oauth_path)
+  end
+
+  defp maybe_private_credentials(_dir, shared_credential_opts, _other), do: shared_credential_opts
 
   @spec install_write_tool(map(), binary(), (-> term()), String.t()) :: :ok
   def install_write_tool(
@@ -236,8 +271,9 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   defp transport_reply(owner, calls, opts, model, messages, options) do
     count = :atomics.add_get(calls, 1, 1)
     send(owner, {:transport_request, count, messages, options})
+    held = Keyword.get(opts, :hold_transport)
 
-    if Keyword.get(opts, :hold_transport) == count do
+    if held == count or (is_list(held) and count in held) do
       send(owner, {:transport_held, count, self()})
 
       receive do
@@ -268,16 +304,18 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       send(owner, {:wire_request, count, wire})
     end
 
-    if Keyword.get(opts, :fail_transport) == count do
-      {:error, :model_not_found}
-    else
-      call? =
-        Keyword.get(opts, :tool_call?, true) and
-          (count == 1 or
-             (Keyword.get(opts, :each_prompt?, false) and List.last(messages).role == :user))
+    with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+      if Keyword.get(opts, :fail_transport) == count do
+        {:error, :model_not_found}
+      else
+        call? =
+          Keyword.get(opts, :tool_call?, true) and
+            (count == 1 or
+               (Keyword.get(opts, :each_prompt?, false) and List.last(messages).role == :user))
 
-      chunks = response_chunks(call?, count, opts)
-      stream_response(model, chunks)
+        chunks = response_chunks(call?, count, opts)
+        stream_response(model, chunks)
+      end
     end
   end
 

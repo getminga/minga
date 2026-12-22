@@ -2,10 +2,7 @@ defmodule MingaEditor.Input.MentionCompletion do
   @moduledoc """
   Input handler for @-mention file completion in the agent prompt.
 
-  Active when `panel.mention_completion` is non-nil and the panel
-  input is focused. Handles Tab (next), Shift+Tab (prev), Enter
-  (accept), Escape (cancel), Backspace (narrow/cancel), and
-  printable chars (narrow candidates).
+  Active when `panel.mention_completion` is non-nil and the panel input is focused. Handles Up and Down (move), Tab (select: fill the row in without running it), Shift+Tab (previous), Enter (accept), Escape (cancel), Backspace (narrow/cancel), and printable chars (narrow candidates). `MingaEditor.Agent.MentionCompletion.key_hints/1` names these keys on the composer's border.
 
   Enter with a modifier (⌥↩ queue, ⌘↩ send) is the composer's own key, not the popup's: it closes the completion and passes through, so a press right after typing a mention is never swallowed (#4260).
   """
@@ -68,6 +65,24 @@ defmodule MingaEditor.Input.MentionCompletion do
        )
        when cp in [@enter, 9],
        do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
+
+  # In model completion, → opens the selected model's thinking levels, and ← returns from them.
+  defp complete_or_pass(
+         %{workspace: %{agent_ui: %{panel: %{mention_completion: %{model_level_choice: _}}}}} =
+           state,
+         cp,
+         0
+       )
+       when cp in [57_350, 0xF702, 0x445B1B],
+       do: {:handled, AgentCommands.handle_mention_key(state, cp, 0)}
+
+  defp complete_or_pass(
+         %{workspace: %{agent_ui: %{panel: %{mention_completion: %{model_session: _}}}}} = state,
+         cp,
+         0
+       )
+       when cp in [57_351, 0xF703, 0x435B1B],
+       do: {:handled, AgentCommands.handle_mention_key(state, cp, 0)}
 
   # Horizontal movement belongs to the composer, not the completion query.
   defp complete_or_pass(state, cp, _mods)

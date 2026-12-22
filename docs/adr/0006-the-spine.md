@@ -17,7 +17,7 @@ Minga's chrome follows one model on macOS and in the terminal, called the Spine:
 9. **The terminal UI and the GUI draw the same picture.** A design that cannot be drawn in a terminal with the same layout is probably wrong. Platform-native rendering is welcome; platform-specific interaction models are not.
 10. **A terminal is a buffer.** The built-in terminal uses the same modes, marks and yes/no grammar, with command blocks from shell integration.
 
-The detailed rules are in [`principles.md`](../design/principles.md), [`marks.md`](../design/marks.md), [`keys.md`](../design/keys.md), [`surfaces.md`](../design/surfaces.md), [`terminal.md`](../design/terminal.md) and [`tui.md`](../design/tui.md). How we keep both frontends honest is in [`storyboard.md`](../design/storyboard.md).
+The detailed rules are in [`principles.md`](../design/principles.md), [`marks.md`](../design/marks.md), [`keys.md`](../design/keys.md), [`surfaces.md`](../design/surfaces.md) and [`terminal.md`](../design/terminal.md) (the former `tui.md` design note was retired when the Go TUI was removed in #5639). How we keep both frontends honest is in [`storyboard.md`](../design/storyboard.md).
 
 ## Context
 

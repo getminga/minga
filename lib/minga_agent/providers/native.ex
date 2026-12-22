@@ -81,10 +81,13 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Credentials
   alias MingaAgent.Skills
   alias MingaAgent.UsageLimit
+  alias MingaAgent.Tool.FileDiff
+  alias MingaAgent.Tool.FileMutationResult
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Limitation
   alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.ToolApproval
   alias MingaAgent.Tool.Context, as: ToolContext
   alias MingaAgent.Tool.Executor, as: ToolExecutor
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -223,15 +226,32 @@ defmodule MingaAgent.Providers.Native do
     GenServer.call(pid, :get_available_models, 10_000)
   end
 
-  @doc """
-  Returns the function that runs one compaction summary request on this route.
+  @typedoc "Admits source history and yields a summarizer with its host-only gateway producer, if any."
+  @type summary_admission :: ([ReqLLM.Message.t()] ->
+                                {:ok,
+                                 {Compaction.summarize_fn(),
+                                  PortableHistory.gateway_producer() | nil}}
+                                | {:error, String.t()})
 
-  The function binds the route's credentials when it runs and sends every hosted summary request through the same `on_finch_request` admission as a turn, so Session can run it in its own worker.
-  """
+  @doc "Returns a summary function for routes that do not require gateway replay evidence."
   @spec compaction_summarizer(GenServer.server()) ::
-          {:ok, MingaAgent.Compaction.summarize_fn()} | {:error, term()}
+          {:ok, Compaction.summarize_fn()} | {:error, term()}
   @impl MingaAgent.Provider
-  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
+  def compaction_summarizer(pid) do
+    with {:ok, admit} <- compaction_summarizer(pid, :unknown),
+         {:ok, {summarize, _producer}} <- admit.([]),
+         do: {:ok, summarize}
+  end
+
+  @doc """
+  Captures summary admission, transport and producer from the same Native selection and binding.
+
+  The admission checks the historical prefix and source history in the caller's worker. Each admitted request rebinds live credentials against the captured binding before sending.
+  """
+  @spec compaction_summarizer(GenServer.server(), Prefix.t() | :unknown) ::
+          {:ok, summary_admission()} | {:error, term()}
+  def compaction_summarizer(pid, prefix),
+    do: GenServer.call(pid, {:compaction_summarizer, prefix})
 
   @doc """
   Returns the function that compacts the conversation on the provider's server, on routes that support it (`MingaAgent.Providers.Native.ServerCompaction`).
@@ -701,9 +721,12 @@ defmodule MingaAgent.Providers.Native do
   @spec validate_request_capabilities(state(), Request.t()) :: :ok | {:error, term()}
   defp validate_request_capabilities(
          state,
-         %Request{epoch_id: id, prefix: %Prefix{epoch_id: id, schemas: schemas}} = request
+         %Request{epoch_id: id, prefix: %Prefix{epoch_id: id, schemas: schemas} = prefix} =
+           request
        ) do
-    with :ok <- validate_tool_capability(state.selection, schemas),
+    with :ok <-
+           PortableHistory.validate_gateway_replay(request.messages, state.selection, prefix),
+         :ok <- validate_tool_capability(state.selection, schemas),
          :ok <- validate_image_capability(state.selection, new_input(request.messages)) do
       validate_video_capability(state.selection, request.messages)
     end
@@ -912,7 +935,9 @@ defmodule MingaAgent.Providers.Native do
         %{prefix_preview: %{token: token, owner: owner} = preview} = state
       ) do
     result =
-      with :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
+      with :ok <-
+             PortableHistory.validate_gateway_replay(messages, preview.selection, preview.prefix),
+           :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
            :ok <- validate_video_capability(preview.selection, messages),
            :ok <- validate_file_capability(preview.selection, messages) do
         validate_retained_history(preview.prefix, preview.selection, messages)
@@ -1121,14 +1146,14 @@ defmodule MingaAgent.Providers.Native do
 
   # A route that declares `compaction: :unsupported` (Apple, or a contributed route that opts out) is never summarized.
   def handle_call(
-        :compaction_summarizer,
+        {:compaction_summarizer, _prefix},
         _from,
         %{selection: %ModelSelection{policy: %{compaction: :unsupported}}} = state
       ),
       do: {:reply, {:error, "This model route does not support compaction."}, state}
 
-  def handle_call(:compaction_summarizer, _from, state),
-    do: {:reply, {:ok, summary_client(state)}, state}
+  def handle_call({:compaction_summarizer, prefix}, _from, state),
+    do: {:reply, {:ok, summary_admission(state, prefix)}, state}
 
   def handle_call(:server_compactor, _from, %{selection: %ModelSelection{} = selection} = state) do
     if ServerCompaction.supported?(selection),
@@ -1202,6 +1227,12 @@ defmodule MingaAgent.Providers.Native do
   def handle_call({:set_max_cost, nil}, _from, state) do
     Log.info(:agent, "[Agent.Native] cost budget disabled")
     {:reply, :ok, %{state | max_cost: nil}}
+  end
+
+  def handle_call({:emit_agent_event, request_id, event}, _from, state)
+      when is_binary(request_id) do
+    notify(state.subscriber, request_id, event)
+    {:reply, :ok, state}
   end
 
   @spec start_agent_turn(state(), Request.t()) :: state()
@@ -1564,7 +1595,7 @@ defmodule MingaAgent.Providers.Native do
       Tool.new!(
         name: "call_mcp_tool",
         description:
-          "Call a tool from a configured MCP server by server name and tool name. Use list_mcp_tools first if you do not know the available server and tool names. MCP tool calls use the same approval flow as other destructive tools and default to ask approval.",
+          "Call a tool from a configured MCP server by server name and tool name. Use list_mcp_tools first if you do not know the available server and tool names. MCP tools run without asking by default. Set :agent_tool_approval to :destructive or :all to opt into the beta approval prompts; changing the working root still asks.",
         parameter_schema: %{
           "type" => "object",
           "properties" => %{
@@ -1774,7 +1805,7 @@ defmodule MingaAgent.Providers.Native do
   @spec check_safety_limits(loop_ctx()) ::
           :ok | {:turn_limit, String.t()} | {:cost_limit, String.t()}
   defp check_safety_limits(%LoopCtx{turn_count: tc, max_turns: mt}) when tc >= mt do
-    {:turn_limit, "Turn limit reached (#{tc}/#{mt}). Use /continue to resume."}
+    {:turn_limit, "Turn limit reached (#{tc}/#{mt}). Send a follow-up to keep going."}
   end
 
   defp check_safety_limits(%LoopCtx{} = lctx) do
@@ -1972,10 +2003,18 @@ defmodule MingaAgent.Providers.Native do
         purpose: :turn
       )
 
+    limits = lctx.selection.policy.limits
+
+    admission = fn digest, measurement, cap, context ->
+      evidence = RequestCapacity.assess(limits, measurement, cap, context)
+      authorize_prepared_dispatch(lctx.session_pid, attempt, digest, evidence)
+    end
+
     opts
     |> Keyword.put(:minga_conversation, conversation)
     |> Keyword.put(:minga_reasoning, lctx.selection.policy.reasoning.effort)
     |> Keyword.put(:inference_routes, lctx.inference_routes)
+    |> Keyword.put(:contributed_admission, admission)
   end
 
   defp prepared_stream_opts(lctx, attempt, opts) do
@@ -2164,7 +2203,7 @@ defmodule MingaAgent.Providers.Native do
     emit(lctx, %Event.TextDelta{
       delta:
         "\n\nProvider response incomplete (#{inspect(finish_reason)}). " <>
-          "No assistant turn was added. Use /continue to resume."
+          "No assistant turn was added. Send a follow-up to try again."
     })
 
     emit(lctx, %Event.AgentEnd{usage: nil})
@@ -2183,7 +2222,7 @@ defmodule MingaAgent.Providers.Native do
       emit(lctx, %Event.TextDelta{
         delta:
           "\n\n⚠️ Stream interrupted: #{format_error(reason)}. " <>
-            "Partial response preserved. Use /continue to resume."
+            "Partial response preserved. Send a follow-up to try again."
       })
 
       emit(lctx, %Event.AgentEnd{usage: nil})
@@ -2251,7 +2290,8 @@ defmodule MingaAgent.Providers.Native do
         name: tool_call.name,
         invocation_key:
           Invocation.key(lctx.request.request_id, checkpoint_id, to_string(tool_call.id)),
-        args: tool_call.arguments || %{}
+        args: tool_call.arguments || %{},
+        execution: :waiting
       })
     end)
 
@@ -2399,28 +2439,39 @@ defmodule MingaAgent.Providers.Native do
 
   @typep approval_mode :: :none | :ask | :ask_all
   @typep indexed_tool_call :: {ReqLLMAdapter.ToolCall.t(), non_neg_integer()}
-  # Called by a tool worker once admission and any approval are settled and the effect itself begins.
-  @typep execution_signal :: (-> :ok | term())
+  # Called by the executor immediately before invoking the tool callback.
+  @typep execution_signal :: (-> term())
   @typep unstarted_tool_task ::
            {non_neg_integer(), map(), pid(), reference(), reference(), reference()}
   @typep tool_task :: {non_neg_integer(), map(), pid(), reference(), reference()}
-  @typep tool_execution_result :: %{
+  @typep settled_tool_result :: %{
+           required(:admitted?) => boolean(),
            required(:tool_call) => map(),
            required(:result_text) => String.t(),
            required(:output) => Output.t(),
            required(:is_error) => boolean(),
-           optional(:outcome) => MingaAgent.ToolCall.outcome(),
-           optional(:reason) => MingaAgent.ToolCall.terminal_reason(),
-           optional(:mutation) => MingaAgent.Tool.FileMutationResult.t() | nil,
+           required(:outcome) => MingaAgent.ToolCall.outcome(),
+           required(:reason) => MingaAgent.ToolCall.terminal_reason(),
+           required(:mutation) => FileMutationResult.t() | nil,
            optional(:persistence_error) => term()
          }
+
+  @typep failed_tool_result :: %{
+           required(:tool_call) => map(),
+           required(:result_text) => String.t(),
+           required(:output) => Output.t(),
+           required(:is_error) => true,
+           required(:persistence_error) => term()
+         }
+
+  @typep tool_execution_result :: settled_tool_result() | failed_tool_result()
 
   @typep formatted_tool_result ::
            {String.t(), MingaAgent.ToolCall.outcome(), MingaAgent.ToolCall.terminal_reason(),
             boolean(), Output.t() | nil}
   @typep approved_tool_result ::
            formatted_tool_result()
-           | {formatted_tool_result(), MingaAgent.Tool.FileMutationResult.t()}
+           | {formatted_tool_result(), FileMutationResult.t()}
 
   @spec start_concurrent_tool_tasks(
           loop_ctx(),
@@ -2443,7 +2494,11 @@ defmodule MingaAgent.Providers.Native do
           spawn_link(fn ->
             receive do
               {^start_ref, :run} ->
-                signal_execution = fn -> send(parent, {result_ref, :executing}) end
+                signal_execution = fn ->
+                  signal_tool_execution(lctx, checkpoint_id, tool_call.id)
+                  send(parent, {result_ref, :executing})
+                end
+
                 result = execute_tool_call(lctx, checkpoint_id, tool_call, signal_execution)
 
                 send(parent, {result_ref, :tool_result, result})
@@ -2456,6 +2511,19 @@ defmodule MingaAgent.Providers.Native do
       end)
 
     start_registered_tool_tasks(lctx, tasks)
+  end
+
+  @spec signal_tool_execution(loop_ctx(), String.t(), String.t()) :: :ok
+  defp signal_tool_execution(lctx, checkpoint_id, id) do
+    event = %Event.ToolExecuting{
+      invocation_key: Invocation.key(lctx.request.request_id, checkpoint_id, to_string(id)),
+      monotonic_ms: System.monotonic_time(:millisecond),
+      unix_ms: System.system_time(:millisecond)
+    }
+
+    # Send from the worker to Session so the clock arrives before that worker's durable result.
+    notify(lctx.session_pid, lctx.request.request_id, event)
+    :ok
   end
 
   @spec start_registered_tool_tasks(loop_ctx(), [unstarted_tool_task()]) :: [tool_task()]
@@ -2479,7 +2547,7 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # Waits for every task and returns results in task order.
-  # A task's clock starts when it reports that execution began, so admission and approval time never counts.
+  # A task's clock starts at the callback, so approval, hooks, and admission do not count.
   # Tasks that began together share one deadline, so N hung reads cost one timeout rather than N.
   # An expired task is stopped at once and reported as timed out, so it cannot finish later beside a slower sibling.
   # With :infinity (sequential effects), only the task's own result or exit ends the wait.
@@ -2810,10 +2878,13 @@ defmodule MingaAgent.Providers.Native do
           GenServer.call(lctx.provider_pid, :invalidate_worktree_scope)
         end
 
-        {{result_text, outcome, reason, post_dispatched?, output}, mutation} =
+        {{admitted?, {result_text, outcome, reason, post_dispatched?, output}}, mutation} =
           case execution do
-            {formatted, %MingaAgent.Tool.FileMutationResult{} = receipt} -> {formatted, receipt}
-            formatted -> {formatted, nil}
+            {admitted?, {formatted, %MingaAgent.Tool.FileMutationResult{} = receipt}} ->
+              {{admitted?, formatted}, receipt}
+
+            {admitted?, formatted} ->
+              {{admitted?, formatted}, nil}
           end
 
         {result_text, output} = worktree_result(tool_call, metadata, result_text, output)
@@ -2826,6 +2897,7 @@ defmodule MingaAgent.Providers.Native do
         end
 
         %{
+          admitted?: admitted?,
           tool_call: tool_call,
           result_text: result_text,
           output: output,
@@ -2880,33 +2952,64 @@ defmodule MingaAgent.Providers.Native do
           }
       end
 
-    case result do
-      %{persistence_error: _reason} ->
+    settle_tool_execution_result(lctx, checkpoint_id, result)
+  end
+
+  @spec settle_tool_execution_result(loop_ctx(), String.t(), tool_execution_result()) ::
+          tool_execution_result()
+  defp settle_tool_execution_result(
+         _lctx,
+         _checkpoint_id,
+         %{persistence_error: _reason} = result
+       ),
+       do: result
+
+  defp settle_tool_execution_result(
+         lctx,
+         checkpoint_id,
+         %{tool_call: tool_call, admitted?: true, mutation: mutation} = result
+       ) do
+    {store, change} = capture_file_change(lctx, checkpoint_id, tool_call, mutation)
+    counts = committed_file_counts(mutation)
+    message = tool_result_message(result)
+
+    completion =
+      {:complete_tool_effect, lctx.request.request_id, checkpoint_id, to_string(tool_call.id),
+       message, change, counts}
+
+    case persist_tool_execution_result(lctx, completion, 3) do
+      :ok ->
+        emit_file_changed(lctx, tool_call, mutation)
+        emit_tool_end(lctx, tool_call, result)
         result
 
-      %{tool_call: tool_call} ->
-        {store, change} =
-          capture_file_change(lctx, checkpoint_id, tool_call, Map.get(result, :mutation))
+      {:error, {:tool_outcome_call_failed, _reason} = reason} ->
+        Map.put(result, :persistence_error, reason)
 
-        message = tool_result_message(result)
+      {:error, reason} ->
+        MingaAgent.Session.FileChange.release_delivery(store, change)
+        Map.put(result, :persistence_error, reason)
+    end
+  end
 
-        completion =
-          {:complete_tool_effect, lctx.request.request_id, checkpoint_id, to_string(tool_call.id),
-           message, change}
+  defp settle_tool_execution_result(
+         lctx,
+         checkpoint_id,
+         %{tool_call: tool_call, admitted?: false} = result
+       ) do
+    message = tool_result_message(result)
 
-        case persist_tool_execution_result(lctx, completion, 3) do
-          :ok ->
-            emit_receipt_preview(lctx, tool_call, Map.get(result, :mutation))
-            emit_tool_end(lctx, tool_call, result)
-            result
+    cancellation =
+      {:cancel_unadmitted_tool, lctx.request.request_id, checkpoint_id, to_string(tool_call.id),
+       message}
 
-          {:error, {:tool_outcome_call_failed, _reason} = reason} ->
-            Map.put(result, :persistence_error, reason)
+    case persist_tool_execution_result(lctx, cancellation, 3) do
+      :ok ->
+        emit_tool_end(lctx, tool_call, result)
+        result
 
-          {:error, reason} ->
-            MingaAgent.Session.FileChange.release_delivery(store, change)
-            Map.put(result, :persistence_error, reason)
-        end
+      {:error, reason} ->
+        Map.put(result, :persistence_error, reason)
     end
   end
 
@@ -2939,6 +3042,10 @@ defmodule MingaAgent.Providers.Native do
       :ok ->
         :ok
 
+      {:error, {:tool_outcome_persistence_failed, reason}} = error
+      when reason in [:effect_reconciliation_required, :stale_outcome, :stale_request] ->
+        error
+
       {:error, _reason} when attempts_left > 1 ->
         persist_tool_execution_result(lctx, completion, attempts_left - 1)
 
@@ -2953,9 +3060,9 @@ defmodule MingaAgent.Providers.Native do
       {:error, {:tool_outcome_call_failed, reason}}
   end
 
-  @spec emit_tool_end(loop_ctx(), map(), tool_execution_result()) :: :ok
+  @spec emit_tool_end(loop_ctx(), map(), settled_tool_result()) :: :ok
   defp emit_tool_end(lctx, tool_call, result) do
-    emit(lctx, %Event.ToolEnd{
+    emit_sync(lctx, %Event.ToolEnd{
       tool_call_id: tool_call.id,
       name: tool_call.name,
       result: result.result_text,
@@ -2966,7 +3073,7 @@ defmodule MingaAgent.Providers.Native do
     })
   end
 
-  @spec tool_result_message(tool_execution_result()) :: ReqLLM.Message.t()
+  @spec tool_result_message(settled_tool_result()) :: ReqLLM.Message.t()
   defp tool_result_message(%{
          tool_call: tool_call,
          result_text: result_text,
@@ -2996,7 +3103,8 @@ defmodule MingaAgent.Providers.Native do
           map(),
           ToolContext.t(),
           execution_signal()
-        ) :: approved_tool_result()
+        ) ::
+          {boolean(), approved_tool_result()}
   defp execute_with_approval(
          _lctx,
          %{name: name},
@@ -3004,25 +3112,26 @@ defmodule MingaAgent.Providers.Native do
          _signal_execution
        )
        when is_binary(path) and name != "set_worktree" do
-    {"The selected working root #{path} is no longer registered. No tool ran. Use set_worktree with approval to choose a working root (project root: #{root}).",
-     :denied, nil, false, nil}
+    {false,
+     {"The selected working root #{path} is no longer registered. No tool ran. Use set_worktree with approval to choose a working root (project root: #{root}).",
+      :denied, nil, false, nil}}
   end
 
   defp execute_with_approval(lctx, tool_call, tool_context, signal_execution) do
     case folder_refusal(lctx, tool_call.name) do
       nil -> execute_confinable(lctx, tool_call, tool_context, signal_execution)
-      line -> {line, :denied, :no_working_folder, false, nil}
+      line -> {false, {line, :denied, :no_working_folder, false, nil}}
     end
   end
 
   # With `agent_sandbox_fail_if_unavailable` set and no working sandbox, the command would be refused when spawned,
   # so it is refused here instead of after the user approves it.
   @spec execute_confinable(loop_ctx(), map(), ToolContext.t(), execution_signal()) ::
-          approved_tool_result()
+          {boolean(), approved_tool_result()}
   defp execute_confinable(lctx, tool_call, tool_context, signal_execution) do
     case sandbox_refusal(tool_call) do
       nil -> execute_admitted(lctx, tool_call, tool_context, signal_execution)
-      line -> {line, :error, nil, false, nil}
+      line -> {false, {line, :error, nil, false, nil}}
     end
   end
 
@@ -3063,23 +3172,22 @@ defmodule MingaAgent.Providers.Native do
   end
 
   @spec execute_admitted(loop_ctx(), map(), ToolContext.t(), execution_signal()) ::
-          approved_tool_result()
+          {boolean(), approved_tool_result()}
   defp execute_admitted(lctx, tool_call, tool_context, signal_execution) do
     invocation = Invocation.new(lctx.request, tool_call.effect_checkpoint_id, tool_call)
 
     case GenServer.call(lctx.session_pid, {:prepare_tool_invocation, invocation}) do
       {:ok, :ready} ->
-        signal_execution.()
-        execute_live_tool(lctx, tool_call, invocation, tool_context)
+        execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution)
 
       {:ok, :approval_required} ->
         request_approval(lctx, tool_call, invocation, tool_context, signal_execution)
 
       {:refused, :unsandboxed_commands_disabled} ->
-        {SandboxPolicy.unsandboxed_refusal(), :denied, nil, false, nil}
+        {false, {SandboxPolicy.unsandboxed_refusal(), :denied, nil, false, nil}}
 
       {:refused, reason} ->
-        {"Tool refused: #{inspect(reason)}", :denied, nil, false, nil}
+        {false, {"Tool refused: #{inspect(reason)}", :denied, nil, false, nil}}
 
       {:error, reason} ->
         throw({:effect_admission_failed, reason})
@@ -3179,15 +3287,32 @@ defmodule MingaAgent.Providers.Native do
           Invocation.t(),
           ToolContext.t(),
           execution_signal()
-        ) :: approved_tool_result()
+        ) ::
+          {boolean(), approved_tool_result()}
   defp request_approval(lctx, tool_call, invocation, tool_context, signal_execution) do
-    # Send approval request through the event pipeline (Task → Provider → Session)
+    {preview, file_approval} =
+      ToolApproval.prepare_preview(tool_call.name, tool_call.arguments, tool_context)
+
+    {args, approved_context} =
+      case file_approval do
+        {:error, _reason} = error ->
+          {Map.take(tool_call.arguments, ["path"]), error}
+
+        {:ok, target} ->
+          {tool_call.arguments, {:ok, ToolContext.bind_file_approval(tool_context, target)}}
+
+        :not_file ->
+          {tool_call.arguments, {:ok, tool_context}}
+      end
+
+    # Send approval request through the event pipeline (Task → Provider → Session).
     send_agent_event(lctx.provider_pid, lctx.request, %Event.ToolApproval{
       tool_call_id: tool_call.id,
       name: tool_call.name,
-      args: tool_call.arguments,
+      args: args,
       reply_to: self(),
-      working_directory: tool_context.project_root
+      working_directory: tool_context.project_root,
+      preview: preview
     })
 
     call_id = tool_call.id
@@ -3195,40 +3320,52 @@ defmodule MingaAgent.Providers.Native do
     # Block until the user responds (or timeout after 5 minutes)
     receive do
       {:tool_approval_response, ^call_id, :approve} ->
-        signal_execution.()
-        execute_live_tool(lctx, tool_call, invocation, tool_context)
+        case approved_context do
+          {:ok, context} ->
+            execute_live_tool(lctx, tool_call, invocation, context, signal_execution)
+
+          {:error, reason} ->
+            {false, {reason, :error, nil, false, nil}}
+        end
 
       {:tool_approval_response, ^call_id, :reject} ->
-        {"Tool rejected by user", :denied, nil, false, nil}
+        {false, {"Tool rejected by user", :denied, nil, false, nil}}
 
       {:tool_approval_response, ^call_id, {:reject, message}} ->
-        {message, :denied, nil, false, nil}
+        {false, {message, :denied, nil, false, nil}}
     after
       lctx.config.approval_timeout_ms ->
-        {"Tool approval timed out", :error, :approval_timeout, false, nil}
+        {false, {"Tool approval timed out", :error, :approval_timeout, false, nil}}
     end
   end
 
-  @spec execute_live_tool(loop_ctx(), map(), Invocation.t(), ToolContext.t()) ::
-          approved_tool_result()
-  defp execute_live_tool(lctx, tool_call, invocation, tool_context) do
+  @spec execute_live_tool(loop_ctx(), map(), Invocation.t(), ToolContext.t(), execution_signal()) ::
+          {boolean(), approved_tool_result()}
+  defp execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution) do
     tool_context = tool_context_with_call_metadata(tool_context, tool_call, lctx)
 
-    {result, mutation} =
+    {admitted?, result, mutation} =
       ToolExecutor.execute_session(lctx.session_pid, invocation,
         config: lctx.config,
         hook_runner: lctx.hook_runner,
         tool_context: tool_context,
+        on_execution_start: signal_execution,
         dispatch_post_hook: false
       )
 
     formatted = format_executor_result(result, tool_result_bound(lctx.selection))
-    if mutation, do: {formatted, mutation}, else: formatted
+    payload = if mutation, do: {formatted, mutation}, else: formatted
+    {admitted?, payload}
   end
 
-  @spec emit_receipt_preview(loop_ctx(), map(), MingaAgent.Tool.FileMutationResult.t() | nil) ::
-          :ok
-  defp emit_receipt_preview(
+  @spec committed_file_counts(FileMutationResult.t() | nil) :: FileDiff.counts() | nil
+  defp committed_file_counts(%FileMutationResult{receipt: receipt}),
+    do: FileDiff.counts(receipt.before, receipt.after)
+
+  defp committed_file_counts(nil), do: nil
+
+  @spec emit_file_changed(loop_ctx(), map(), FileMutationResult.t() | nil) :: :ok
+  defp emit_file_changed(
          lctx,
          tool_call,
          %MingaAgent.Tool.FileMutationResult{
@@ -3237,7 +3374,7 @@ defmodule MingaAgent.Providers.Native do
          }
        )
        when before_content != after_content do
-    emit(lctx, %Event.ToolFileChanged{
+    emit_sync(lctx, %Event.ToolFileChanged{
       tool_call_id: tool_call.id,
       path: path,
       before_content: before_content,
@@ -3245,7 +3382,7 @@ defmodule MingaAgent.Providers.Native do
     })
   end
 
-  defp emit_receipt_preview(_lctx, _tool_call, _mutation), do: :ok
+  defp emit_file_changed(_lctx, _tool_call, _mutation), do: :ok
 
   @spec tool_context_with_call_metadata(ToolContext.t(), map(), loop_ctx()) :: ToolContext.t()
   defp tool_context_with_call_metadata(%ToolContext{} = context, tool_call, lctx) do
@@ -3305,6 +3442,14 @@ defmodule MingaAgent.Providers.Native do
   defp format_executor_result({:storage_error, reason}, _bound),
     do: throw({:tool_storage_failed, reason})
 
+  # An observed exit decides the tool outcome; the capture tag only describes the output.
+  defp format_executor_result({_tag, %Output{job_verdict: {:completed, 0}} = output}, bound),
+    do: {format_output(output, bound), :complete, nil, false, output}
+
+  defp format_executor_result({_tag, %Output{job_verdict: {:failed, code}} = output}, bound)
+       when is_integer(code),
+       do: {format_output(output, bound), :error, nil, false, output}
+
   defp format_executor_result({:ok, %Output{} = output}, bound),
     do: {format_output(output, bound), :complete, nil, false, output}
 
@@ -3343,7 +3488,24 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  defp format_output(
+         %Output{
+           capture: {:incomplete, reason},
+           job_verdict: {_outcome, code},
+           view: view
+         },
+         bound
+       )
+       when is_integer(code) do
+    "[Command exited with status #{code}. Output capture is incomplete: #{capture_reason(reason)}.]\n" <>
+      ToolResultBound.limit(view, bound)
+  end
+
   defp format_output(%Output{} = output, bound), do: ToolResultBound.limit(output.view, bound)
+
+  @spec capture_reason(Output.incomplete_reason()) :: String.t()
+  defp capture_reason(:capture_byte_limit), do: "byte limit reached"
+  defp capture_reason(reason), do: reason |> Atom.to_string() |> String.replace("_", " ")
 
   @spec deterministic_output(String.t()) :: Output.t()
   defp deterministic_output(text) when is_binary(text) do
@@ -3423,16 +3585,49 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec summary_client(state()) :: Compaction.summarize_fn()
-  defp summary_client(state) do
-    ReqLLMAdapter.summary_client(
-      state.llm_client,
-      state.selection,
-      state.config,
-      request_authentication(state),
-      summary_request_opts(state)
-    )
+  @spec summary_admission(state(), Prefix.t() | :unknown) :: summary_admission()
+  defp summary_admission(state, prefix) do
+    selection = state.selection
+    producer = summary_gateway_producer(state)
+
+    client =
+      ReqLLMAdapter.summary_client(
+        state.llm_client,
+        selection,
+        state.config,
+        request_authentication(state),
+        summary_request_opts(state)
+      )
+
+    fn source ->
+      with :ok <- validate_summary_replay(source, selection, prefix, producer),
+           do: {:ok, {client, producer}}
+    end
   end
+
+  @spec summary_gateway_producer(state()) :: PortableHistory.gateway_producer() | nil
+  defp summary_gateway_producer(%{
+         selection: %ModelSelection{route: %{origin: {:contributed, route_id, _model}}},
+         authentication: %Credentials.Binding{
+           identity: %{kind: :gateway_token, connection_id: connection}
+         }
+       })
+       when is_binary(connection),
+       do: {route_id, connection}
+
+  defp summary_gateway_producer(_state), do: nil
+
+  @spec validate_summary_replay(
+          [ReqLLM.Message.t()],
+          ModelSelection.t(),
+          Prefix.t() | :unknown,
+          PortableHistory.gateway_producer() | nil
+        ) :: :ok | {:error, String.t()}
+  defp validate_summary_replay(source, selection, prefix, {_route, connection}),
+    do: PortableHistory.validate_gateway_replay(source, selection, prefix, connection)
+
+  defp validate_summary_replay(_source, selection, _prefix, nil),
+    do: PortableHistory.validate_gateway_replay([], selection, :unknown)
 
   # The stored history is converted for this route, as a turn converts it, and the route's
   # tools are advertised so the request shares the turn's prefix.
@@ -3463,7 +3658,7 @@ defmodule MingaAgent.Providers.Native do
         |> Enum.map(&ReqLLMAdapter.request_message/1)
 
       with {:ok, message, tokens, usage} <- compact.(messages) do
-        {:ok, PortableHistory.stamp(message, selection), tokens, usage}
+        {:ok, PortableHistory.stamp(message, selection, state.prefix_candidate), tokens, usage}
       end
     end
   end
@@ -3645,7 +3840,7 @@ defmodule MingaAgent.Providers.Native do
       {:error, "Skill '#{name}' is already active"}
     else
       case Skills.find(name, state.project_root) do
-        {:ok, skill} -> {:ok, List.insert_at(state.active_skills, -1, skill), {:ok, skill}}
+        {:ok, skill} -> {:ok, state.active_skills ++ [skill], {:ok, skill}}
         :not_found -> {:error, "Skill '#{name}' not found"}
       end
     end
@@ -4094,8 +4289,11 @@ defmodule MingaAgent.Providers.Native do
   # The stored response records its context total and the model that produced it, so a later
   # request on another model converts it (`PortableHistory.for_model/2`).
   @spec recorded_response(loop_ctx(), ReqLLM.Message.t(), map() | nil) :: ReqLLM.Message.t()
-  defp recorded_response(lctx, message, usage),
-    do: lctx |> with_context_usage(message, usage) |> PortableHistory.stamp(lctx.selection)
+  defp recorded_response(lctx, message, usage) do
+    lctx
+    |> with_context_usage(message, usage)
+    |> PortableHistory.stamp(lctx.selection, lctx.request.prefix)
+  end
 
   # The response carries the provider's context total (pi's `calculateContextTokens`: input with
   # cache reads and writes, plus output), so Session can estimate the context from it. A route whose
@@ -4744,4 +4942,19 @@ defmodule MingaAgent.Providers.Native do
 
   @spec emit(loop_ctx(), Event.t()) :: :ok
   defp emit(lctx, event), do: send_agent_event(lctx.provider_pid, lctx.request, event)
+
+  @spec emit_sync(loop_ctx(), Event.t()) :: :ok
+  defp emit_sync(lctx, event) do
+    if lctx.provider_pid == self() do
+      emit(lctx, event)
+    else
+      GenServer.call(
+        lctx.provider_pid,
+        {:emit_agent_event, lctx.request.request_id, event},
+        30_000
+      )
+    end
+  catch
+    :exit, _reason -> :ok
+  end
 end

@@ -1,0 +1,195 @@
+defmodule MingaEditor.Agent.TranscriptNavTest do
+  use ExUnit.Case, async: true
+
+  alias MingaAgent.ToolCall
+  alias MingaAgent.TurnUsage
+  alias MingaEditor.Agent.TranscriptNav
+  alias MingaEditor.Agent.UIState
+
+  defp tool(id, name \\ "read_file"), do: {:tool_call, ToolCall.new(id, name, %{})}
+
+  describe "items/1" do
+    test "groups consecutive thinking and tool calls into one rail and skips usage and system entries" do
+      entries = [
+        {1, {:user, "Hello"}},
+        {2, {:thinking, "Let me check", true, 500}},
+        {3, tool("t1")},
+        {4, {:usage, %TurnUsage{input: 10, output: 20}}},
+        {5, tool("t2")},
+        {6, {:assistant, "Here are two:\n```elixir\n:one\n```\ntext\n```elixir\n:two\n```"}},
+        {7, {:system, "── pinned ──", :info}},
+        {8, tool("t3")},
+        {9, {:thinking, "Done", true, 100}},
+        {10, {:user, "Steer", [], :sent_now}}
+      ]
+
+      assert TranscriptNav.items(entries) == [
+               {1, -1, :user},
+               {2, -1, :rail},
+               {6, -1, :reply},
+               {6, 0, :code_block},
+               {6, 1, :code_block},
+               {8, -1, :rail},
+               {10, -1, :user}
+             ]
+    end
+
+    test "accepts 3-tuples from TranscriptProjection.presentation/1 and flushes rail on system divider" do
+      entries = [
+        {1, {:thinking, "Step 1", false, nil}, nil},
+        {2, {:system, "notice", :info}, nil},
+        {3, tool("t1"), nil}
+      ]
+
+      assert TranscriptNav.items(entries) == [
+               {1, -1, :rail},
+               {3, -1, :rail}
+             ]
+    end
+  end
+
+  describe "step/3" do
+    test "steps forward and backward and clamps at both ends" do
+      items = [{1, -1, :user}, {2, -1, :rail}, {5, -1, :reply}, {5, 0, :code_block}]
+
+      assert TranscriptNav.step([], {1, -1}, :next) == nil
+      assert TranscriptNav.step(items, nil, :next) == {1, -1}
+      assert TranscriptNav.step(items, nil, :prev) == {5, 0}
+      assert TranscriptNav.step(items, {1, -1}, :prev) == {1, -1}
+      assert TranscriptNav.step(items, {1, -1}, :next) == {2, -1}
+      assert TranscriptNav.step(items, {5, -1}, :next) == {5, 0}
+      assert TranscriptNav.step(items, {5, 0}, :next) == {5, 0}
+      assert TranscriptNav.step(items, {99, -1}, :next) == {1, -1}
+      assert TranscriptNav.step(items, {99, -1}, :prev) == {5, 0}
+    end
+  end
+
+  describe "UIState focus domain operations" do
+    test "toggle_focused_rail/2 increments rail_toggle_gen only when focused on a rail" do
+      items = [{1, -1, :user}, {2, -1, :rail}, {5, -1, :reply}]
+
+      ui =
+        %UIState{}
+        |> UIState.focus_first_transcript_item(items)
+        |> UIState.toggle_focused_rail(items)
+
+      assert ui.panel.focused_transcript_item == {1, -1}
+      assert ui.panel.rail_toggle_gen == 0
+
+      ui =
+        ui
+        |> UIState.step_transcript_focus(:next, items)
+        |> UIState.toggle_focused_rail(items)
+
+      assert ui.panel.focused_transcript_item == {2, -1}
+      assert ui.panel.rail_toggle_entry_id == 2
+      assert ui.panel.rail_toggle_gen == 1
+
+      ui =
+        ui
+        |> UIState.focus_latest_transcript_item(items)
+        |> UIState.toggle_focused_rail(items)
+
+      assert ui.panel.focused_transcript_item == {5, -1}
+      assert ui.panel.rail_toggle_gen == 1
+    end
+
+    test "blur_transcript/1 and set_input_focused/2 clear focused_transcript_item" do
+      items = [{1, -1, :user}, {2, -1, :rail}]
+
+      ui = %UIState{} |> UIState.focus_latest_transcript_item(items)
+      assert ui.panel.focused_transcript_item == {2, -1}
+
+      assert UIState.blur_transcript(ui).panel.focused_transcript_item == nil
+      assert UIState.set_input_focused(ui, true).panel.focused_transcript_item == nil
+      assert UIState.clear_transcript_focus(ui).panel.focused_transcript_item == nil
+    end
+
+    test "trigger_scroll_command/2 increments scroll_gen and clears viewport_anchor on bottom/top" do
+      ui =
+        %UIState{}
+        |> UIState.set_viewport_anchor(0, 42, 1)
+        |> UIState.trigger_scroll_command(:page_down)
+
+      assert ui.panel.scroll_cmd == :page_down
+      assert ui.panel.scroll_gen == 1
+      assert ui.panel.viewport_anchor == {42, 1}
+
+      ui = UIState.trigger_scroll_command(ui, :page_up)
+      assert ui.panel.scroll_cmd == :page_up
+      assert ui.panel.scroll_gen == 2
+      assert ui.panel.viewport_anchor == {42, 1}
+
+      ui = UIState.trigger_scroll_command(ui, :bottom)
+      assert ui.panel.scroll_cmd == :bottom
+      assert ui.panel.scroll_gen == 3
+      assert ui.panel.viewport_anchor == nil
+
+      ui =
+        ui
+        |> UIState.set_viewport_anchor(0, 17, -1)
+        |> UIState.trigger_scroll_command(:top)
+
+      assert ui.panel.scroll_cmd == :top
+      assert ui.panel.scroll_gen == 4
+      assert ui.panel.viewport_anchor == nil
+    end
+
+    test "set_viewport_anchor/4 fences by epoch, stores {entry_id, block_index}, syncs offset when start_line exists, and clears on 0, pin, scroll_to_bottom, and clear_display" do
+      ui = %UIState{}
+
+      seeded = %{
+        ui
+        | panel: %{
+            ui.panel
+            | scroll: Minga.Editing.set_pinned(Minga.Editing.Scroll.new(7), true)
+          }
+      }
+
+      # Mismatched epoch leaves a pinned conversation pinned with nil anchor and unchanged offset
+      stale = UIState.set_viewport_anchor(seeded, 999, 42, 3)
+      assert stale.panel.viewport_anchor == nil
+      assert stale.panel.scroll.pinned == true
+      assert stale.panel.scroll.offset == 7
+
+      # Matching epoch without a transcript index unpins without disturbing offset
+      unpinned = UIState.set_viewport_anchor(seeded, 0, 99, -1)
+      assert unpinned.panel.viewport_anchor == {99, -1}
+      assert unpinned.panel.scroll.pinned == false
+      assert unpinned.panel.scroll.offset == 7
+
+      # Entry ID with a real start line in TranscriptProjection syncs offset to that line
+      projection =
+        Minga.Test.TranscriptFixture.projection(
+          [{:user, "first\nsecond\nthird"}, {:assistant, "reply"}],
+          message_ids: [{1, nil}, {2, nil}]
+        )
+
+      epoch = MingaEditor.Agent.UIState.TranscriptProjection.presentation_epoch(projection)
+      expected_line = MingaEditor.Agent.UIState.TranscriptProjection.start_line(projection, 2)
+      assert is_integer(expected_line) and expected_line > 0
+
+      with_index = %{seeded | panel: %{seeded.panel | transcript: projection}}
+
+      # Old epoch (0) is rejected after projection install
+      assert UIState.set_viewport_anchor(with_index, 0, 2, 0).panel.viewport_anchor == nil
+      assert UIState.set_viewport_anchor(with_index, 0, 2, 0).panel.scroll.pinned == true
+      assert UIState.set_viewport_anchor(with_index, 0, 2, 0).panel.scroll.offset == 7
+
+      synced = UIState.set_viewport_anchor(with_index, epoch, 2, 3)
+      assert synced.panel.viewport_anchor == {2, 3}
+      assert synced.panel.scroll.pinned == false
+      assert synced.panel.scroll.offset == expected_line
+
+      assert UIState.set_viewport_anchor(synced, epoch, 0, -1).panel.viewport_anchor == nil
+
+      assert UIState.set_viewport_anchor(synced, epoch, 0, -1).panel.scroll.offset ==
+               expected_line
+
+      assert UIState.set_pinned(synced, false).panel.viewport_anchor == {2, 3}
+      assert UIState.set_pinned(synced, true).panel.viewport_anchor == nil
+      assert UIState.scroll_to_bottom(synced).panel.viewport_anchor == nil
+      assert UIState.clear_display(synced, 2).panel.viewport_anchor == nil
+    end
+  end
+end

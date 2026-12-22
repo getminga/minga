@@ -20,6 +20,7 @@ defmodule MingaEditor.Renderer.MixedLayout do
   @typep request :: %{
            buffer: pid(),
            version: non_neg_integer(),
+           sequence: non_neg_integer(),
            layout_identity: tuple(),
            decorations: Decorations.t(),
            wrap_options: keyword(),
@@ -55,7 +56,13 @@ defmodule MingaEditor.Renderer.MixedLayout do
     basis = wrap_basis(snapshot, decorations, width, oracle, cursor_line, preview)
 
     {retained, _builds} =
-      TextPresentation.matching_mixed_wrap(presentation, buffer, snapshot.version, basis)
+      TextPresentation.matching_mixed_wrap(
+        presentation,
+        buffer,
+        snapshot.version,
+        snapshot.change_sequence,
+        basis
+      )
 
     {projection, request} =
       prepare(buffer, snapshot, fold_map, decorations, geometry, preview, :page)
@@ -114,7 +121,15 @@ defmodule MingaEditor.Renderer.MixedLayout do
 
     counts =
       if basis,
-        do: Reader.windowed_wrap_counts(reader, window_id, buffer, snapshot.version, basis),
+        do:
+          Reader.windowed_wrap_counts(
+            reader,
+            window_id,
+            buffer,
+            snapshot.version,
+            snapshot.change_sequence,
+            basis
+          ),
         else: %{}
 
     {projection, request} =
@@ -137,6 +152,90 @@ defmodule MingaEditor.Renderer.MixedLayout do
         )
 
       {:ok, viewport, bottom?}
+    end
+  end
+
+  @doc "Seeks a wrapped DisplayMap pane toward `{target_line, target_offset}` at the observed version."
+  @spec seek_anchor(
+          pid(),
+          RenderSnapshot.t(),
+          {FoldMap.t(), Decorations.t()},
+          Viewport.t(),
+          geometry(),
+          {non_neg_integer(), non_neg_integer()},
+          preview(),
+          {Reader.t() | nil, pos_integer()}
+        ) :: {:ok, Viewport.t(), boolean(), boolean()} | layout_result()
+  def seek_anchor(
+        buffer,
+        snapshot,
+        {fold_map, decorations},
+        viewport,
+        {width, oracle, {cursor_line, _} = _cursor} = geometry,
+        {target_line, target_offset},
+        preview,
+        {reader, window_id}
+      ) do
+    basis = wrap_basis(snapshot, decorations, width, oracle, cursor_line, preview)
+
+    counts =
+      if basis,
+        do:
+          Reader.windowed_wrap_counts(
+            reader,
+            window_id,
+            buffer,
+            snapshot.version,
+            snapshot.change_sequence,
+            basis
+          ),
+        else: %{}
+
+    {projection, request} =
+      prepare(buffer, snapshot, fold_map, decorations, geometry, preview, :bounds)
+
+    groups =
+      seek_page_groups(
+        projection,
+        fold_map,
+        viewport,
+        target_line,
+        last_source(projection, snapshot)
+      )
+
+    missing =
+      for {line, :normal, _, _} = group <- groups, not Map.has_key?(counts, line), do: group
+
+    with {:ok, counts, _} <- fetch_missing(missing, request, counts) do
+      {viewport, bottom?, scrolled_down?} =
+        DisplayMap.visual_seek(
+          projection,
+          fold_map,
+          viewport,
+          &Map.fetch!(counts, &1),
+          {target_line, target_offset, RenderSnapshot.last_text_line(snapshot)}
+        )
+
+      {:ok, viewport, bottom?, scrolled_down?}
+    end
+  end
+
+  defp seek_page_groups(projection, fold_map, viewport, target_line, last_source) do
+    rows = Viewport.content_rows(viewport)
+    top = FoldMap.visible_to_buffer(fold_map, viewport.top)
+    target_source = DisplayMap.visible_source(projection, target_line)
+
+    if abs(target_source - top) <= 200 do
+      base = min(top, target_source)
+      span = max(top, max(target_source, last_source)) - base
+      DisplayMap.source_window(projection, base, rows, span + rows)
+    else
+      base =
+        if target_source >= max(last_source - rows, 0),
+          do: min(target_source, last_source),
+          else: target_source
+
+      DisplayMap.source_window(projection, base, rows, rows * 2)
     end
   end
 
@@ -182,6 +281,7 @@ defmodule MingaEditor.Renderer.MixedLayout do
     request = %{
       buffer: buffer,
       version: snapshot.version,
+      sequence: snapshot.change_sequence,
       layout_identity: layout_identity(snapshot),
       decorations: decorations,
       wrap_options: WrapLayout.options(width, oracle, snapshot.options),
@@ -280,7 +380,8 @@ defmodule MingaEditor.Renderer.MixedLayout do
   end
 
   defp fetch_source(request, first, count) do
-    with {:ok, snapshot} <- Buffer.render_lines(request.buffer, request.version, first, count) do
+    with {:ok, snapshot} <-
+           Buffer.render_lines(request.buffer, {request.version, request.sequence}, first, count) do
       if layout_identity(snapshot) == request.layout_identity,
         do: {:ok, snapshot},
         else: {:layout_changed, snapshot}

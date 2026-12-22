@@ -36,7 +36,11 @@ defmodule Minga.Buffer.Operation do
            original :: String.t()}
 
   @typedoc "One indentation level to insert at, or remove from, the start of each line."
-  @type line_shift :: {:indent, String.t()} | {:dedent, pos_integer()}
+  @type reindent_plan :: %{non_neg_integer() => {non_neg_integer(), String.t()}}
+  @type line_shift ::
+          {:indent, String.t()}
+          | {:dedent, pos_integer(), pos_integer()}
+          | {:reindent, reindent_plan()}
 
   @typedoc "Result of shifting lines: the new document, one delta per changed line, and one undo patch."
   @type shift_result ::
@@ -619,9 +623,9 @@ defmodule Minga.Buffer.Operation do
   end
 
   @doc """
-  Shifts each line in an inclusive range by one indentation level.
+  Shifts indentation for each line in an inclusive range.
 
-  `{:indent, unit}` inserts `unit` at the start of every line, including blank lines. `{:dedent, width}` removes one leading tab, or up to `width` leading spaces, from every line; see `dedent_bytes/2`. Lines past the end of the document are ignored.
+  `{:indent, unit}` inserts `unit` at the start of every line, including blank lines. `{:dedent, width, count}` removes `count` levels, each one leading tab or up to `width` leading spaces. Lines past the end of the document are ignored.
 
   Returns one delta per changed line, in application order: each delta describes the text as it stands after the previous delta, so parser and LSP clients replay them exactly as they would replay one edit per line. Only the selected lines are read and rewritten, and the single undo patch spans them, so undoing the shift is one patch application.
   """
@@ -647,12 +651,29 @@ defmodule Minga.Buffer.Operation do
     end
   end
 
-  @doc "Returns how many leading bytes one dedent level removes from `line`: one tab, or up to `width` spaces."
-  @spec dedent_bytes(String.t(), pos_integer()) :: non_neg_integer()
-  def dedent_bytes(<<"\t", _rest::binary>>, _width), do: 1
+  @doc "Counts the bytes removed by successive dedents, one tab or up to `width` spaces per level."
+  @spec dedent_bytes(String.t(), pos_integer(), pos_integer()) :: non_neg_integer()
+  def dedent_bytes(line, width, count \\ 1), do: dedent_levels(line, width, count, 0)
 
-  def dedent_bytes(line, width) when is_binary(line) and is_integer(width) and width > 0 do
-    count_leading_spaces(line, 0, width)
+  @spec dedent_levels(String.t(), pos_integer(), non_neg_integer(), non_neg_integer()) ::
+          non_neg_integer()
+  defp dedent_levels(_line, _width, 0, removed), do: removed
+
+  defp dedent_levels(<<"\t", rest::binary>>, width, count, removed),
+    do: dedent_levels(rest, width, count - 1, removed + 1)
+
+  defp dedent_levels(line, width, count, removed) do
+    case count_leading_spaces(line, 0, width) do
+      0 ->
+        removed
+
+      spaces when count == 1 ->
+        removed + spaces
+
+      spaces ->
+        <<_::binary-size(^spaces), rest::binary>> = line
+        dedent_levels(rest, width, count - 1, removed + spaces)
+    end
   end
 
   @spec count_leading_spaces(binary(), non_neg_integer(), pos_integer()) :: non_neg_integer()
@@ -679,7 +700,7 @@ defmodule Minga.Buffer.Operation do
       Enum.reduce(lines, {[], [], first_line, span_start, 0}, fn text,
                                                                  {pieces, deltas, line, start,
                                                                   growth} ->
-        {removed, inserted} = line_prefix_edit(shift, text)
+        {removed, inserted} = line_prefix_edit(shift, text, line)
         kept = binary_part(text, removed, byte_size(text) - removed)
         pieces = [kept, inserted, "\n" | pieces]
         next_start = start + byte_size(text) + 1
@@ -701,9 +722,14 @@ defmodule Minga.Buffer.Operation do
     {replacement, Enum.reverse(deltas)}
   end
 
-  @spec line_prefix_edit(line_shift(), binary()) :: {non_neg_integer(), String.t()}
-  defp line_prefix_edit({:indent, unit}, _line), do: {0, unit}
-  defp line_prefix_edit({:dedent, width}, line), do: {dedent_bytes(line, width), ""}
+  @spec line_prefix_edit(line_shift(), binary(), non_neg_integer()) ::
+          {non_neg_integer(), String.t()}
+  defp line_prefix_edit({:indent, unit}, _text, _line), do: {0, unit}
+
+  defp line_prefix_edit({:dedent, width, count}, text, _line),
+    do: {dedent_bytes(text, width, count), ""}
+
+  defp line_prefix_edit({:reindent, plan}, _text, line), do: Map.get(plan, line, {0, ""})
 
   @spec line_start_delta(non_neg_integer(), non_neg_integer(), non_neg_integer(), String.t()) ::
           EditDelta.t()

@@ -39,12 +39,12 @@ defmodule Mix.Tasks.App.Assemble do
           Resources/
             bin/
               minga                  # Launch Services-aware primary CLI
-              minga-tui              # Explicit standalone/TUI wrapper
+              minga-headless         # Standalone headless/remote/MCP CLI wrapper
               minga-ipc              # Authenticated AF_UNIX CLI helper
-              minga-mcp              # Lightweight Go MCP stdio bridge
+              minga-mcp              # Lightweight Rust MCP stdio bridge
             release/                 # Self-contained BEAM release
               bin/minga_macos        # Release entry script
-              lib/                   # BEAM modules and native support/TUI binaries
+              lib/                   # BEAM modules and native support binaries
               releases/              # Release metadata
               erts-*/                # Embedded Erlang runtime
             default.metallib         # Metal shaders (from Xcode)
@@ -110,8 +110,11 @@ defmodule Mix.Tasks.App.Assemble do
 
   defp build_inputs(false) do
     # The native tasks also request protocol.gen. Mix runs the alias once, here,
-    # before either branch starts reading its Swift, Elixir, Go or Zig outputs.
+    # before either branch starts reading its Swift, Elixir, or Zig outputs.
+    # Prebuild libminga_macos_core.a here too so the parallel Xcode and BEAM
+    # branches never contend on rust/target's Cargo lock.
     timed("Protocol generation", fn -> Mix.Task.run("protocol.gen", []) end)
+    timed("Rust macOS core build", &build_rust_macos_core/0)
 
     xcode = Task.async(fn -> build_branch("Xcode", &build_xcode_project/0) end)
     beam = build_branch("BEAM/native", &build_beam_release/0)
@@ -159,10 +162,36 @@ defmodule Mix.Tasks.App.Assemble do
     release_path
   end
 
+  @spec build_rust_macos_core() :: :ok
+  defp build_rust_macos_core do
+    prebuilt_release = Path.expand("rust/target/release/libminga_macos_core.a")
+
+    if System.get_env("MINGA_RUST_CORE_PREBUILT") == "1" and File.exists?(prebuilt_release) do
+      :ok
+    else
+      case System.cmd(
+             "cargo",
+             [
+               "build",
+               "--locked",
+               "--release",
+               "-p",
+               "minga-macos-core"
+             ],
+             # Run from rust/ so rustup picks the toolchain rust/rust-toolchain.toml pins.
+             cd: "rust",
+             stderr_to_stdout: true
+           ) do
+        {_output, 0} -> :ok
+        {output, _} -> Mix.raise("Rust macOS core build failed:\n#{output}")
+      end
+    end
+  end
+
   @spec build_beam_release() :: String.t()
   defp build_beam_release do
-    Mix.shell().info("Building native support and TUI binaries for the macOS release...")
-    Mix.Task.run("native.build.tui", [])
+    Mix.shell().info("Building native support binaries for the macOS release...")
+    Mix.Task.run("native.build.headless", [])
     Mix.shell().info("Building BEAM release (minga_macos)...")
     Mix.Task.run("release", ["minga_macos", "--overwrite"])
     Path.join([Mix.Project.build_path(), "rel", "minga_macos"])
@@ -222,13 +251,14 @@ defmodule Mix.Tasks.App.Assemble do
     # mode. A second Mix invocation would also share MIX_BUILD_PATH and its
     # dependency compilation with the BEAM branch.
     build_args =
-      List.insert_at(assembly_xcode_build_args(), -1, "MINGA_APP_PROTOCOL_PREGENERATED=1")
+      assembly_xcode_build_args() ++
+        ["MINGA_APP_PROTOCOL_PREGENERATED=1", "MINGA_RUST_CORE_PREBUILT=1"]
 
     settings = verified_release_build_settings!(build_args)
 
     Mix.shell().info("Building Xcode project (Release configuration)...")
 
-    case System.cmd("xcodebuild", List.insert_at(build_args, -1, "build"), stderr_to_stdout: true) do
+    case System.cmd("xcodebuild", build_args ++ ["build"], stderr_to_stdout: true) do
       {_output, 0} ->
         :ok
 
@@ -292,7 +322,7 @@ defmodule Mix.Tasks.App.Assemble do
     target_dir = Path.join([app_bundle_path, "Contents", "Resources", "bin"])
     File.mkdir_p!(target_dir)
 
-    Enum.each(["minga", "minga-tui"], fn launcher ->
+    Enum.each(["minga", "minga-headless"], fn launcher ->
       source = Path.join(source_dir, launcher)
       target = Path.join(target_dir, launcher)
       File.cp!(source, target)
@@ -366,9 +396,7 @@ defmodule Mix.Tasks.App.Assemble do
   @spec find_xcode_app_bundle([String.t()]) :: String.t() | nil
   defp find_xcode_app_bundle(build_args) do
     with {output, 0} <-
-           System.cmd("xcodebuild", List.insert_at(build_args, -1, "-showBuildSettings"),
-             stderr_to_stdout: true
-           ),
+           System.cmd("xcodebuild", build_args ++ ["-showBuildSettings"], stderr_to_stdout: true),
          {:ok, path} <- resolve_app_path(output) do
       path
     else

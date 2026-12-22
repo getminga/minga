@@ -1,0 +1,23 @@
+[package]
+name = "minga-macos-core"
+description = "Narrow C ABI staticlib wrapping minga-wire and minga-model for the macOS frontend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+minga-wire = { path = "../minga-wire" }
+minga-model = { path = "../minga-model" }
+minga-frontend-core = { path = "../minga-frontend-core" }
+
+[dev-dependencies]
+minga-reference = { path = "../reference" }
+# The golden fixture reader, so the core's tests read `test/fixtures/protocol_golden/` the way minga-wire does.
+minga-wire = { path = "../minga-wire", features = ["golden"] }
+
+[lints]
+workspace = true

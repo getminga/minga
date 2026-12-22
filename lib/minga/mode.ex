@@ -33,8 +33,6 @@ defmodule Minga.Mode do
           :normal
           | :insert
           | :visual
-          | :visual_line
-          | :visual_block
           | :operator_pending
           | :command
           | :eval
@@ -94,6 +92,14 @@ defmodule Minga.Mode do
   @typedoc "A key event: `{codepoint, modifiers}`."
   @type key :: {non_neg_integer(), non_neg_integer()}
 
+  @doc """
+  True when `codepoint` is a printable Unicode scalar value (excluding ASCII/C1 controls, UTF-16 surrogates, Kitty functional PUA keys, and macOS NSEvent keys).
+  """
+  defguard is_printable_codepoint(codepoint)
+           when is_integer(codepoint) and codepoint >= 32 and codepoint <= 0x10FFFF and
+                  codepoint not in 127..159 and codepoint not in 0xD800..0xDFFF and
+                  codepoint not in 57_344..57_454 and codepoint not in 0xF700..0xF747
+
   # ── Behaviour ────────────────────────────────────────────────────────────────
 
   @doc """
@@ -113,13 +119,16 @@ defmodule Minga.Mode do
   def initial_state, do: %Minga.Mode.State{}
 
   @doc """
-  Cancels a pending leader sequence in any mode state that can hold one.
+  Cancels a pending leader sequence and discards the count typed before it.
 
   The next `SPC` then starts a new sequence instead of continuing the old one. A state without a pending leader is returned unchanged.
   """
   @spec cancel_leader(state()) :: state()
   def cancel_leader(%Minga.Mode.State{leader_node: node} = state) when node != nil,
-    do: %{state | leader_node: nil, leader_keys: [], leader_stack: []}
+    do: %{state | leader_node: nil, leader_keys: [], leader_stack: [], count: nil}
+
+  def cancel_leader(%Minga.Mode.VisualState{leader_node: node} = state) when node != nil,
+    do: %{state | leader_node: nil, leader_keys: [], leader_stack: [], count: nil}
 
   def cancel_leader(%{leader_node: node, leader_keys: _keys} = state) when node != nil,
     do: %{state | leader_node: nil, leader_keys: []}
@@ -127,9 +136,35 @@ defmodule Minga.Mode do
   def cancel_leader(state), do: state
 
   @doc """
+  Resolves a key against an active `mode_trie` prefix (`prefix_node`) or the mode's `mode_trie`.
+  """
+  @spec resolve_mode_binding(state(), key()) ::
+          {:command, atom() | tuple(), state()}
+          | {:continue, state()}
+          | {:prefix_miss, state()}
+          | :not_found
+  def resolve_mode_binding(%{prefix_node: prefix} = state, key) when is_map(prefix) do
+    case Minga.Keymap.Bindings.lookup(prefix, key) do
+      {:command, command} -> {:command, command, %{state | prefix_node: nil}}
+      {:prefix, sub_node} -> {:continue, %{state | prefix_node: sub_node}}
+      :not_found -> {:prefix_miss, %{state | prefix_node: nil}}
+    end
+  end
+
+  def resolve_mode_binding(%{mode_trie: trie} = state, key) when is_map(trie) do
+    case Minga.Keymap.Bindings.lookup(trie, key) do
+      {:command, command} -> {:command, command, state}
+      {:prefix, sub_node} -> {:continue, %{state | prefix_node: sub_node}}
+      :not_found -> :not_found
+    end
+  end
+
+  def resolve_mode_binding(_state, _key), do: :not_found
+
+  @doc """
   Drops everything a Normal mode state has pending: a count, a leader sequence, a multi-key prefix, a single-key operation waiting for its target (`r`, `f`, `m`) and a describe-key walk. The next key then starts fresh, as if nothing had been typed.
 
-  A Visual selection keeps its anchor and type, but loses pending movement and text-object prefixes. Other modes only lose a pending leader sequence.
+  A Visual selection keeps its anchor and type, but loses pending movement, leader, and text-object prefixes. Operator-Pending keeps its operator and op_count, but loses sub-mode prefixes and motion count.
   """
   @spec clear_pending(state()) :: state()
   def clear_pending(%Minga.Mode.State{} = state) do
@@ -143,8 +178,37 @@ defmodule Minga.Mode do
     }
   end
 
-  def clear_pending(%Minga.Mode.VisualState{} = state) do
-    %{cancel_leader(state) | count: nil, pending_g: false, text_object_modifier: nil}
+  def clear_pending(%Minga.Mode.VisualState{
+        filetype: filetype,
+        visual_type: visual_type,
+        visual_anchor: visual_anchor,
+        anchor_source: anchor_source,
+        mode_trie: mode_trie,
+        leader_trie: leader_trie
+      }) do
+    %Minga.Mode.VisualState{
+      filetype: filetype,
+      visual_type: visual_type,
+      visual_anchor: visual_anchor,
+      anchor_source: anchor_source,
+      mode_trie: mode_trie,
+      leader_trie: leader_trie
+    }
+  end
+
+  def clear_pending(%Minga.Mode.OperatorPendingState{} = state) do
+    %{
+      state
+      | count: nil,
+        pending_g: false,
+        pending_find: nil,
+        text_object_modifier: nil,
+        prefix_node: nil
+    }
+  end
+
+  def clear_pending(%Minga.Mode.CommandState{} = state) do
+    %{state | count: nil, prefix_node: nil}
   end
 
   def clear_pending(state), do: cancel_leader(state)

@@ -180,6 +180,7 @@ defmodule MingaEditor.FocusTree do
       |> maybe_add(layout.tasks_drawer, &tasks_drawer_node/1)
       |> maybe_add(layout.diagnostics_drawer, &diagnostics_drawer_node/1)
       |> maybe_add(layout.quickfix_drawer, &quickfix_drawer_node/1)
+      |> maybe_add(layout.install_output_drawer, &install_output_drawer_node/1)
       |> maybe_add(layout.output_drawer, &output_drawer_node/1)
       |> maybe_add(layout.status_bar, &TreeNode.new(:status_bar, &1, handler: bottom_handler))
       |> Kernel.++([TreeNode.new(:minibuffer, layout.minibuffer, handler: bottom_handler)])
@@ -218,6 +219,11 @@ defmodule MingaEditor.FocusTree do
   @spec quickfix_drawer_node(Layout.rect()) :: TreeNode.t()
   defp quickfix_drawer_node(rect) do
     TreeNode.new(:quickfix_drawer, rect, handler: Input.OverlaySink, focusable?: true)
+  end
+
+  @spec install_output_drawer_node(Layout.rect()) :: TreeNode.t()
+  defp install_output_drawer_node(rect) do
+    TreeNode.new(:install_output_drawer, rect, handler: Input.OverlaySink, focusable?: true)
   end
 
   @spec output_drawer_node(Layout.rect()) :: TreeNode.t()
@@ -509,10 +515,11 @@ defmodule MingaEditor.FocusTree do
   end
 
   defp add_modal_overlays(%TreeNode{} = root, state, layout) do
-    case MingaEditor.Shell.Traditional.ModalWorkflow.completion(state) do
-      %Completion{} = completion -> add_completion_overlay(root, completion, state, layout)
-      _ -> add_agent_help_overlay(root, state, layout)
-    end
+    completion = MingaEditor.Shell.Traditional.ModalWorkflow.completion(state)
+
+    if Completion.has_candidates?(completion),
+      do: add_completion_overlay(root, completion, state, layout),
+      else: add_agent_help_overlay(root, state, layout)
   end
 
   @spec add_agent_help_overlay(t(), EditorState.t() | RenderInput.t(), Layout.t()) :: t()

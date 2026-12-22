@@ -7,7 +7,7 @@
 /// Architecture:
 ///   ProtocolReader (background thread) → decodes commands → dispatches to main thread
 ///   CommandDispatcher (main thread) → updates FrameState + GUIState → triggers CoreTextMetalRenderer
-///   EditorNSView (main thread) → keyboard/mouse → ProtocolEncoder → stdout
+///   EditorNSView (main thread) → keyboard/mouse → ProtocolWriter → stdout
 
 import MingaCore
 import MingaProtocol
@@ -613,7 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var beamManager: BEAMProcessManager?
     private var protocolConnection: ProtocolConnection?
-    private var encoder: ProtocolEncoder? { protocolConnection?.encoder }
+    private var encoder: ProtocolWriter? { protocolConnection?.encoder }
     private var dispatcher: CommandDispatcher?
     private var desktopAgentNotifications: DesktopAgentNotifications?
     /// Mirrors the leader keymap into the menu bar (docs/design/surfaces.md, Mouse).
@@ -637,9 +637,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coreLifecycle: EditorCoreLifecycle?
     fileprivate private(set) var pendingFileURLs: [URL] = []
     private var acceptsOpenRequests = false
-    private let frameResourcePolicy = FrameResourcePolicy.default
 
     override init() {
+        // Holding a key repeats it, as a modal editor needs for `j`/`k`, instead of opening macOS's accent popup. Registering the default (rather than setting it) leaves a user's own `defaults write com.minga.editor ApplePressAndHoldEnabled -bool true` in charge. It must happen before any view takes text input.
+        UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         let environment = ProcessInfo.processInfo.environment
         let appState = AppState(applicationEnvironment: environment)
 #if DEBUG
@@ -714,7 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recordStartupPhase("app_startup")
 
         // Protocol encoder and reader: in bundle mode, we spawn the BEAM
-        // and use pipe file handles. In dev mode, we use stdin/stdout.
+        // and use our end of its protocol socket. In dev mode, we use stdin/stdout.
         let handles: (input: FileHandle, output: FileHandle)?
 
         if BEAMProcessManager.isBundleMode {
@@ -786,7 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // CoreText renderer.
         guard let ctRenderer = CoreTextMetalRenderer(
-            resourcePolicy: frameResourcePolicy.nativeRenderer
+            resourcePolicy: .default
         ) else {
             beamManager?.abortStartup()
             presentStartupFailure("Minga could not initialize Metal. Check that this Mac supports Metal and reinstall Minga if its shader resources are missing.", canRetry: false)
@@ -805,10 +806,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         self.recoveryManager = recovery
 
+        // The one shared Rust core session: it decides and answers every frame, produces the shell effects, and runs the quit handshake.
+        let core = EditorCoreSession { [weak self] status in
+            self?.encoder?.sendCoreStatus(status)
+        }
+
         // Command dispatcher.
         let disp = CommandDispatcher(
             cols: cols, rows: rows, guiState: appState.gui,
-            resourcePolicy: frameResourcePolicy,
+            frameAuthority: core,
             applicationEffectSink: { [weak self] effect in
                 self?.handleApplicationCommitEffect(effect)
             }
@@ -829,6 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.dispatcher = disp
 
         let quitCoordinator = ApplicationQuitCoordinator(
+            core: core,
             sendRequest: { [weak self] requestID in
                 self?.encoder?.send(.applicationQuitRequest(requestID: requestID)).wasAccepted ?? false
             },
@@ -869,6 +876,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         disp.onFileDialogRequest = { [weak self] request in
             self?.presentFileDialog(request)
+        }
+        disp.onResetProbe = { [weak self] epoch in
+            self?.handleResetProbe(epoch: epoch)
         }
 
         // Wire the latency HUD (ticket #2215) to the recorder. The snapshot is
@@ -913,21 +923,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         disp.onFramePresented = { [weak recovery] in
             recovery?.onRenderReceived()
         }
-        // #2739 status is emitted at semantic publication/rejection, never from
-        // the old replay loop and never delayed until Metal presentation.
+        // The core writes every frame status at semantic publication or rejection, never delayed until Metal presentation; this only observes it.
         disp.onTransactionResult = { [weak self] result in
-            guard let self, let encoder = self.encoder else { return }
-            encoder.send(result.outboundAction)
+            guard let self else { return }
             if case .applied = result, self.coreConnectionIsLive {
                 self.protocolConnection?.startLogging()
             }
             if !self.appState.hasReceivedFirstFrame,
-               case .rejected(_, _, _, .resourcePolicy) = result {
+               case .rejected(_, _, _, GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue, _) = result {
                 self.presentStartupFailure("The editor’s first frame exceeds the macOS frontend’s resource limits.", canRetry: false)
             }
-        }
-        disp.onFrameReady = { [weak nsView] in
-            nsView?.renderFrame()
         }
         // The ready event is deferred: EditorNSView.setFrameSize sends it
         // once SwiftUI assigns the real frame dimensions. This avoids
@@ -989,6 +994,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             os_signpost(.end, log: startupLog, name: "AppStartup")
             recordStartupPhase("first_frame_committed")
             self.editorNSView?.focusPolicy.firstFrameDidRender()
+#if MINGA_VISIBLE_RESPONSE
+            if let editor = self.editorNSView { VisibleResponse.start(editor) }
+#endif
 
             let duration: Double = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
             withAnimation(.easeOut(duration: duration), completionCriteria: .removed) {
@@ -1058,9 +1066,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editorNSView?.setLinkCursorActive(active)
         case .lineSpacingChanged(let spacing):
             editorNSView?.lineSpacingChanged(spacing)
+        case .gutterMarginsChanged:
+            editorNSView?.gutterMarginsChanged()
         case .cursorAnimationChanged(let enabled):
-            editorNSView?.coreTextRenderer.setCursorAnimateConfigEnabled(enabled)
-            editorNSView?.renderFrame()
+            editorNSView?.setCursorAnimationEnabled(enabled)
         case .focusOwnerChanged(let owner):
             editorNSView?.focusPolicy.focusOwnerDidChange(owner)
         case .accessibilityModeChanged(let modeName):
@@ -1237,7 +1246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ request: NativeFileDialogRequest,
         response: NSApplication.ModalResponse,
         panel: NSSavePanel?,
-        encoder: ProtocolEncoder
+        encoder: ProtocolWriter
     ) {
         guard response == .OK, let panel else {
             encoder.send(.fileDialogResult(requestID: request.requestID, outcome: 0, paths: []))
@@ -1447,6 +1456,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sendCurrentPowerThermalState(reason: "Power state after BEAM connection")
     }
 
+    private func handleResetProbe(epoch: UInt32) {
+        recoveryManager?.transportDidReconnect()
+        dismissInputRejection()
+        coreConnectionIsLive = true
+        if !appState.hasReceivedFirstFrame {
+            appState.startup = .waiting
+            installStartupFrameCallback()
+        }
+        editorNSView?.respondToResetProbe(epoch: epoch)
+    }
+
     // MARK: - Font change
 
     private func currentBackingScaleFactor() -> CGFloat {
@@ -1540,12 +1560,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         readHandle: FileHandle,
         writeHandle: FileHandle
     ) -> ProtocolConnection? {
+        // Every packet this connection's reader hands over is prepared, so the dispatcher treats an unprepared one as a wiring fault.
+        dispatcher?.readerPrepares = true
         let connection = ProtocolConnection.replacing(
             protocolConnection,
             connectionID: connectionID,
             readHandle: readHandle,
             writeHandle: writeHandle,
-            resourcePolicy: frameResourcePolicy,
             invalidate: {
                 self.dismissInputRejection()
                 self.protocolConnection = nil
@@ -1560,14 +1581,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isCurrent: { [weak self] candidate in
                 self?.outboundConnectionState.isCurrent(candidate) == true
             },
-            consume: { [weak self] event, eventConnectionID in
-                guard let self else { return }
-                switch event {
-                case .frame(let frame):
-                    self.handleDecodedFrame(frame, connectionID: eventConnectionID)
-                case .failure(let failure):
-                    self.handleProtocolDecodeFailure(failure, connectionID: eventConnectionID)
-                }
+            consume: { [weak self] packet, eventConnectionID in
+                self?.handleInboundPacket(packet, connectionID: eventConnectionID)
             },
             onTransportFailure: { [weak self] report in
                 self?.handleOutboundTransportFailure(report, connectionID: connectionID)
@@ -1575,14 +1590,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onInputRejection: { [weak self] rejection in
                 self?.handleOutboundInputRejection(rejection, connectionID: connectionID)
             },
-            onReaderDisconnect: { [weak self] disconnectedEncoder, disconnectedConnectionID in
+            onReaderDisconnect: { [weak self] disconnectedEncoder, disconnectedConnectionID, disconnect in
                 self?.handleOutboundReaderDisconnect(
                     encoder: disconnectedEncoder,
-                    connectionID: disconnectedConnectionID
+                    connectionID: disconnectedConnectionID,
+                    disconnect: disconnect
                 )
             },
             onInitializationFailure: { [weak self] error in
                 self?.presentOutboundTransportInitializationFailure(error)
+            },
+            prepare: { [preparer = dispatcher?.preparer] deliveries in
+                // The reader thread settles each packet ahead of time and prepares it, so the main thread only installs it (#5804).
+                preparer?.prepare(deliveries)
             }
         )
         guard let connection else { return nil }
@@ -1594,27 +1614,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return connection
     }
 
-    private func handleDecodedFrame(_ frame: DecodedFrame, connectionID: UInt64) {
+    private func handleInboundPacket(_ packet: InboundPacket, connectionID: UInt64) {
+        // The framer measured the packet on the reader thread, and the handoff counted its actor hops.
         os_signpost(
             .event,
             log: protocolLog,
             name: "ProtocolPayloadDelivered",
             "bytes=%{public}d hops=%{public}d",
-            frame.metrics.packetBytes,
-            frame.metrics.actorHopCount
+            packet.packetBytes,
+            packet.actorHopCount
         )
         guard let dispatcher else { return }
-        dispatcher.dispatch(frame, connectionID: connectionID)
+        dispatcher.dispatch(packet, connectionID: connectionID)
         if !appState.hasReceivedFirstFrame, let message = appState.gui.protocolErrorState.message {
             coreLifecycle?.abandonStartup()
             beamManager?.abortStartup()
             presentStartupFailure(message, canRetry: false)
         }
-    }
-
-    private func handleProtocolDecodeFailure(_ failure: DecodedFrameFailure, connectionID: UInt64) {
-        // The packet is transactional: no command from it crossed actor isolation.
-        dispatcher?.decodedFrameFailed(failure, connectionID: connectionID)
     }
 
     private func handleOutboundInputRejection(_ rejection: OutboundInputRejection, connectionID: UInt64) {
@@ -1651,18 +1667,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleOutboundReaderDisconnect(
-        encoder: ProtocolEncoder,
-        connectionID: UInt64
+        encoder: ProtocolWriter,
+        connectionID: UInt64,
+        disconnect: ProtocolReaderDisconnect
     ) {
         guard outboundConnectionState.isCurrent(connectionID) else { return }
         encoder.disconnect(reason: .expectedTeardown)
         coreConnectionIsLive = false
         desktopAgentNotifications?.retireConnection()
-        coreLifecycle?.readerDidClose()
+        coreLifecycle?.readerDidClose(disconnect)
     }
 
     private func retireProtocolConnection() {
         coreConnectionIsLive = false
+        dispatcher?.retireConnection()
         desktopAgentNotifications?.retireConnection()
         outboundConnectionState.retire()
         recoveryManager?.transportDidReconnect()
@@ -1671,7 +1689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         protocolConnection = nil
         appState.encoder = nil
         appState.gui.settingsState.sendAction = nil
-        editorNSView?.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
+        editorNSView?.invalidateConnection()
     }
 
     func keepWaitingForStartup() {

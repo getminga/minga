@@ -1,6 +1,6 @@
 defmodule MingaEditor.Commands.TestingTest do
   # async: false - the test runner's output buffer is the global "*test*" CommandOutput.
-  use Minga.Test.EditorCase, async: false
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   @moduletag :heavy
 

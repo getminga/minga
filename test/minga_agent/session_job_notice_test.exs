@@ -127,7 +127,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       refute_received {:continuation_request, _request}
     end
 
-    test "a failed turn holds the notice until the next turn ends" do
+    test "a failed turn wakes to deliver a background notice" do
       session = start_session()
       assert :ok = Session.send_prompt(session, "build it")
       assert_receive {:continuation_request, _request}
@@ -136,13 +136,6 @@ defmodule MingaAgent.SessionJobNoticeTest do
       assert Session.status(session) == :error
 
       record = run_background(session, "make build")
-      await_notice(session, record.id, :pending)
-      refute_received {:continuation_request, _request}
-
-      assert :ok = Session.send_prompt(session, "try again")
-      assert_receive {:continuation_request, retry}
-      refute Enum.any?(retry.messages, &JobNotice.notice?/1)
-      complete(session, retry, Enum.concat(retry.messages, [Context.assistant("retried")]))
 
       assert_receive {:continuation_request, host}
 
@@ -150,9 +143,10 @@ defmodule MingaAgent.SessionJobNoticeTest do
                Enum.filter(host.messages, &JobNotice.notice?/1)
 
       assert job_id == record.id
+      assert {:ok, %Record{notice: :delivered}} = Session.job(session, record.id)
     end
 
-    test "after Stop a job that ends holds its notice and the queue waits for the next prompt" do
+    test "after Stop a job that ends wakes to deliver its notice while queued prompts wait for completion" do
       session = start_session()
       assert :ok = Session.send_prompt(session, "build it")
       assert_receive {:continuation_request, _request}
@@ -162,10 +156,14 @@ defmodule MingaAgent.SessionJobNoticeTest do
       assert Session.status(session) == :stopped
 
       record = run_background(session, "make build")
-      await_notice(session, record.id, :pending)
 
-      refute_received {:continuation_request, _request}
-      assert Session.status(session) == :stopped
+      assert_receive {:continuation_request, host}
+
+      assert [%{metadata: %{job_ids: [job_id]}}] =
+               Enum.filter(host.messages, &JobNotice.notice?/1)
+
+      assert job_id == record.id
+      assert {:ok, %Record{notice: :delivered}} = Session.job(session, record.id)
       assert Session.get_queued_messages(session) == {[], ["then test it"]}
     end
 
@@ -347,13 +345,15 @@ defmodule MingaAgent.SessionJobNoticeTest do
       MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
       |> Keyword.delete(:credential_snapshot)
 
-    client = fn _model, messages, _opts ->
-      call = :counters.get(calls, 1)
-      :counters.add(calls, 1, 1)
-      send(test_pid, {:model_call, call, self(), messages})
+    client = fn _model, messages, opts ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+        call = :counters.get(calls, 1)
+        :counters.add(calls, 1, 1)
+        send(test_pid, {:model_call, call, self(), messages})
 
-      receive do
-        :proceed -> build_stream_response(model_chunks(call))
+        receive do
+          :proceed -> build_stream_response(model_chunks(call))
+        end
       end
     end
 
@@ -442,7 +442,8 @@ defmodule MingaAgent.SessionJobNoticeTest do
       root: root,
       quota: Module.concat(__MODULE__, "ArtifactQuota#{suffix}"),
       registry: Module.concat(__MODULE__, "ArtifactRegistry#{suffix}"),
-      store_supervisor: Module.concat(__MODULE__, "ArtifactStores#{suffix}")
+      store_supervisor: Module.concat(__MODULE__, "ArtifactStores#{suffix}"),
+      synchronous: :off
     ]
 
     start_supervised!(

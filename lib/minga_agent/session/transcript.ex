@@ -33,10 +33,12 @@ defmodule MingaAgent.Session.Transcript do
 
   @typedoc "Decoded branch fields accepted by the canonical restore transition."
   @type restore_branch ::
-          {name :: String.t(), messages :: [Message.t()], message_ids :: [term()],
+          {name :: String.t(), messages :: [TranscriptEntry.payload()], message_ids :: [term()],
            created_at :: DateTime.t()}
 
   @typep pin_index :: :gb_trees.tree({non_neg_integer(), pos_integer()}, boolean())
+
+  @max_u32 0xFFFFFFFF
 
   @typedoc "Canonical transcript state owned by one Session process."
   @type t :: %__MODULE__{
@@ -52,7 +54,9 @@ defmodule MingaAgent.Session.Transcript do
           pin_changes: pin_index(),
           usage_revision: non_neg_integer(),
           timestamp_revision: non_neg_integer(),
-          last_changed_at: DateTime.t()
+          last_changed_at: DateTime.t(),
+          active_thinking: {pos_integer(), integer()} | nil,
+          request_start: {non_neg_integer(), pos_integer()} | nil
         }
 
   @enforce_keys [
@@ -68,7 +72,9 @@ defmodule MingaAgent.Session.Transcript do
     :pin_changes,
     :usage_revision,
     :timestamp_revision,
-    :last_changed_at
+    :last_changed_at,
+    :active_thinking,
+    :request_start
   ]
   defstruct @enforce_keys
 
@@ -99,7 +105,9 @@ defmodule MingaAgent.Session.Transcript do
       pin_changes: :gb_trees.empty(),
       usage_revision: 0,
       timestamp_revision: 0,
-      last_changed_at: changed_at
+      last_changed_at: changed_at,
+      active_thinking: nil,
+      request_start: nil
     }
   end
 
@@ -110,12 +118,13 @@ defmodule MingaAgent.Session.Transcript do
   """
   @spec restore(
           t(),
-          [Message.t()],
+          [TranscriptEntry.payload()],
           term(),
           [Branch.t() | restore_branch()],
           TurnUsage.t(),
           MapSet.t(pos_integer()),
-          DateTime.t()
+          DateTime.t(),
+          TranscriptEntry.facts_by_id()
         ) :: t()
   def restore(
         %__MODULE__{} = transcript,
@@ -124,12 +133,13 @@ defmodule MingaAgent.Session.Transcript do
         branches,
         %TurnUsage{} = usage,
         %MapSet{} = pinned_ids,
-        %DateTime{} = changed_at
+        %DateTime{} = changed_at,
+        facts \\ %{}
       )
       when is_list(messages) and is_list(branches) do
     message_ids = snapshot_ids(messages, message_ids)
     first_id = max(transcript.next_id, highest_candidate_id(message_ids, branches) + 1)
-    {entries, next_id} = normalize_messages(messages, message_ids, first_id)
+    {entries, next_id} = normalize_messages(messages, message_ids, first_id, facts)
     {branches, next_id} = normalize_branches(branches, next_id)
     install_restored(transcript, entries, next_id, branches, usage, pinned_ids, changed_at)
   end
@@ -137,7 +147,7 @@ defmodule MingaAgent.Session.Transcript do
   @doc "Restores legacy display snapshots after resolving identities across their branch history."
   @spec restore_legacy(
           t(),
-          [Message.t()],
+          [TranscriptEntry.payload()],
           term(),
           [restore_branch()],
           TurnUsage.t(),
@@ -290,10 +300,20 @@ defmodule MingaAgent.Session.Transcript do
   def messages(%__MODULE__{} = transcript),
     do: Active.messages(transcript.active)
 
-  @doc "Returns ordered active messages and their aligned stable IDs for saving."
-  @spec messages_and_ids(t()) :: {[Message.t()], [pos_integer()]}
-  def messages_and_ids(%__MODULE__{} = transcript),
-    do: Active.messages_and_ids(transcript.active)
+  @doc "Returns the presentation facts along with the saved display messages and stable IDs."
+  @spec persistence_rows(t()) ::
+          {[Message.t()], [pos_integer()], TranscriptEntry.facts_by_id()}
+  def persistence_rows(%__MODULE__{} = transcript),
+    do: Active.persistence_rows(transcript.active)
+
+  @doc "Returns the stable identity of the current tail."
+  @spec last_entry_id(t()) :: pos_integer() | nil
+  def last_entry_id(%__MODULE__{} = transcript) do
+    case Active.at(transcript.active, -1) do
+      nil -> nil
+      entry -> entry.id
+    end
+  end
 
   @doc "Returns the active tail message, or nil for an empty transcript."
   @spec last_message(t()) :: Message.t() | nil
@@ -322,6 +342,17 @@ defmodule MingaAgent.Session.Transcript do
   @spec pinned_ids(t()) :: MapSet.t(pos_integer())
   def pinned_ids(%__MODULE__{} = transcript), do: transcript.pinned_ids
 
+  @doc "Records where live rows start for a new turn or an explicit Continue."
+  @spec begin_request(t()) :: t()
+  def begin_request(%__MODULE__{} = transcript) do
+    %{transcript | request_start: {Active.size(transcript.active), transcript.next_id}}
+  end
+
+  @doc "Returns the first source ordinal that can belong to the live turn."
+  @spec request_start(t()) :: non_neg_integer() | nil
+  def request_start(%__MODULE__{request_start: {ordinal, _first_new_id}}), do: ordinal
+  def request_start(%__MODULE__{request_start: nil}), do: nil
+
   @doc "Returns the transcript mutation revision."
   @spec revision(t()) :: non_neg_integer()
   def revision(%__MODULE__{} = transcript), do: transcript.revision
@@ -331,31 +362,47 @@ defmodule MingaAgent.Session.Transcript do
   def last_changed_at(%__MODULE__{} = transcript), do: transcript.last_changed_at
 
   @doc "Appends one newly identified message without traversing retained entries."
-  @spec append(t(), Message.t()) :: t()
-  def append(%__MODULE__{} = transcript, message), do: append_many(transcript, [message])
+  @spec append(t(), TranscriptEntry.payload(), integer() | nil) :: t()
+  def append(%__MODULE__{} = transcript, message, now_ms \\ nil),
+    do: append_many(transcript, [message], now_ms)
 
   @doc "Appends a batch at one revision, allocating one stable ID per message."
-  @spec append_many(t(), [Message.t()]) :: t()
-  def append_many(%__MODULE__{} = transcript, []), do: transcript
+  @spec append_many(t(), [TranscriptEntry.payload()], integer() | nil) :: t()
+  def append_many(transcript, messages, now_ms \\ nil)
+  def append_many(%__MODULE__{} = transcript, [], _now_ms), do: transcript
 
-  def append_many(%__MODULE__{} = transcript, messages) when is_list(messages) do
+  def append_many(%__MODULE__{} = transcript, [first | _] = messages, now_ms)
+      when is_integer(now_ms) or is_nil(now_ms) do
+    transcript = fold_live_thinking(transcript, TranscriptEntry.message(first), now_ms)
     revision = transcript.revision + 1
 
-    {active, next_id, pin_changes, pin_revisions} =
+    {active, next_id, pin_changes, pin_revisions, last_id, last_message} =
       Enum.reduce(
         messages,
-        {transcript.active, transcript.next_id, transcript.pin_changes, transcript.pin_revisions},
-        fn message, {active, id, pin_changes, pin_revisions} ->
-          active = Active.append(active, TranscriptEntry.new(id, message), revision)
+        {transcript.active, transcript.next_id, transcript.pin_changes, transcript.pin_revisions,
+         nil, nil},
+        fn payload, {active, id, pin_changes, pin_revisions, _last_id, _last} ->
+          entry = TranscriptEntry.new(id, payload)
+          active = Active.append(active, entry, revision)
+          message = entry.message
 
           if MapSet.member?(transcript.pinned_ids, id) do
             pin_changes = :gb_trees.insert({revision, id}, true, pin_changes)
-            {active, id + 1, pin_changes, Map.put(pin_revisions, id, revision)}
+            {active, id + 1, pin_changes, Map.put(pin_revisions, id, revision), id, message}
           else
-            {active, id + 1, pin_changes, pin_revisions}
+            {active, id + 1, pin_changes, pin_revisions, id, message}
           end
         end
       )
+
+    active_thinking =
+      case last_message do
+        {:thinking, _text, false, nil} ->
+          transcript.active_thinking || if(is_integer(now_ms), do: {last_id, now_ms}, else: nil)
+
+        _other ->
+          nil
+      end
 
     %{
       transcript
@@ -363,27 +410,117 @@ defmodule MingaAgent.Session.Transcript do
         next_id: next_id,
         revision: revision,
         pin_changes: pin_changes,
-        pin_revisions: pin_revisions
+        pin_revisions: pin_revisions,
+        active_thinking: active_thinking
     }
   end
 
-  @doc "Replaces or appends the indexed streaming tail from a whole batch of chunks."
-  @spec append_stream_tail(t(), stream_kind(), iodata()) :: t()
-  def append_stream_tail(%__MODULE__{} = transcript, kind, chunks)
-      when kind in [:assistant, :thinking] do
-    stream_tail(transcript, kind, :erlang.iolist_to_binary(chunks), last_message(transcript))
+  # Live thinking folds to its one row as soon as Minga moves on to anything else (its answer, a tool call), so what
+  # follows reads from its first word. More thinking keeps it open.
+  defp fold_live_thinking(transcript, {:thinking, _text, _collapsed, _duration_ms}, _now_ms),
+    do: transcript
+
+  defp fold_live_thinking(transcript, _next, now_ms) do
+    transcript = finalize_active_thinking(transcript, now_ms)
+
+    case last_message(transcript) do
+      {:thinking, text, false, recorded} ->
+        update_at(transcript, -1, fn _ -> {:thinking, text, true, recorded} end)
+
+      _tail ->
+        transcript
+    end
   end
 
-  defp stream_tail(transcript, :assistant, fragment, {:assistant, text}) do
+  @doc "Replaces or appends the indexed streaming tail from a whole batch of chunks."
+  @spec append_stream_tail(t(), stream_kind(), iodata(), integer() | nil, (-> DateTime.t() | nil)) ::
+          t()
+  def append_stream_tail(
+        %__MODULE__{} = transcript,
+        kind,
+        chunks,
+        now_ms \\ nil,
+        occurred_at \\ fn -> nil end
+      )
+      when kind in [:assistant, :thinking] and (is_integer(now_ms) or is_nil(now_ms)) do
+    stream_tail(
+      transcript,
+      kind,
+      :erlang.iolist_to_binary(chunks),
+      Active.at(transcript.active, -1),
+      now_ms,
+      occurred_at
+    )
+  end
+
+  defp stream_tail(
+         transcript,
+         :assistant,
+         fragment,
+         %Entry{message: {:assistant, text}},
+         _now_ms,
+         _occurred_at
+       ) do
     update_at(transcript, -1, fn _ -> Message.assistant(text <> fragment) end)
   end
 
-  defp stream_tail(transcript, :thinking, fragment, {:thinking, text, _collapsed}) do
-    update_at(transcript, -1, fn _ -> Message.thinking(text <> fragment) end)
+  defp stream_tail(
+         transcript,
+         :thinking,
+         fragment,
+         %Entry{id: id, message: {:thinking, text, collapsed, nil}},
+         now_ms,
+         _occurred_at
+       ) do
+    transcript
+    |> update_at(-1, fn _ -> Message.thinking(text <> fragment, collapsed) end)
+    |> ensure_active_thinking(id, now_ms)
   end
 
-  defp stream_tail(transcript, kind, fragment, _tail),
-    do: append(transcript, stream_message(kind, fragment))
+  defp stream_tail(transcript, kind, fragment, _tail, now_ms, occurred_at) do
+    payload = TranscriptEntry.occurring(stream_message(kind, fragment), occurred_at.())
+    append(transcript, payload, now_ms)
+  end
+
+  @spec ensure_active_thinking(t(), pos_integer(), integer() | nil) :: t()
+  defp ensure_active_thinking(
+         %__MODULE__{active_thinking: nil} = transcript,
+         entry_id,
+         now_ms
+       )
+       when is_integer(now_ms),
+       do: %{transcript | active_thinking: {entry_id, now_ms}}
+
+  defp ensure_active_thinking(%__MODULE__{} = transcript, _entry_id, _now_ms), do: transcript
+
+  @spec finalize_active_thinking(t(), integer() | nil) :: t()
+  defp finalize_active_thinking(%__MODULE__{active_thinking: nil} = transcript, _now_ms),
+    do: transcript
+
+  defp finalize_active_thinking(
+         %__MODULE__{active_thinking: {entry_id, started_at}} = transcript,
+         now_ms
+       ) do
+    duration = compute_duration(started_at, now_ms)
+
+    updated =
+      transcript.active
+      |> Active.id_ordinals(entry_id)
+      |> Enum.reduce(transcript, fn ordinal, acc ->
+        update_at(acc, ordinal, fn
+          {:thinking, text, _collapsed, nil} -> {:thinking, text, true, duration}
+          {:thinking, text, _collapsed, recorded} -> {:thinking, text, true, recorded}
+          other -> other
+        end)
+      end)
+
+    %{updated | active_thinking: nil}
+  end
+
+  @spec compute_duration(integer() | nil, integer() | nil) :: pos_integer() | nil
+  defp compute_duration(nil, _now_ms), do: nil
+  defp compute_duration(_started_at, nil), do: nil
+  defp compute_duration(started_at, now_ms), do: min(max(now_ms - started_at, 1), @max_u32)
 
   @doc "Transforms every message while preserving entry identity and order."
   @spec transform_messages(t(), (Message.t() -> Message.t())) :: t()
@@ -415,7 +552,7 @@ defmodule MingaAgent.Session.Transcript do
   def toggle_message_collapse(%__MODULE__{} = transcript, _message_id), do: transcript
 
   defp collapsible?({:tool_call, %ToolCall{}}), do: true
-  defp collapsible?({:thinking, _, _}), do: true
+  defp collapsible?({:thinking, _, _, _}), do: true
   defp collapsible?(_message), do: false
 
   defp toggle_collapse_at(transcript, nil), do: transcript
@@ -425,8 +562,8 @@ defmodule MingaAgent.Session.Transcript do
       {:tool_call, %ToolCall{} = tool_call} ->
         {:tool_call, ToolCall.toggle_collapsed(tool_call)}
 
-      {:thinking, text, collapsed} ->
-        {:thinking, text, !collapsed}
+      {:thinking, text, collapsed, duration_ms} ->
+        {:thinking, text, !collapsed, duration_ms}
     end)
   end
 
@@ -482,39 +619,151 @@ defmodule MingaAgent.Session.Transcript do
     end
   end
 
-  @doc """
-  Revises the unique invocation from a checkpoint. Older unkeyed transcripts
-  can receive their usual result, but a keyed occurrence is never substituted.
-  """
+  @typep checkpoint_match :: {pos_integer(), (-> ToolCall.t())}
+  @typep checkpoint_fallback :: {:update | :insert, checkpoint_match()} | nil
+
+  @doc "Revises the exact checkpoint invocation, or an unkeyed row that matches the supplied checkpoint. Never adds a row."
   @spec update_checkpoint_tool_call(
           t(),
           MingaAgent.Tool.Invocation.key(),
-          (ToolCall.t() -> ToolCall.t())
-        ) ::
-          t()
-  def update_checkpoint_tool_call(%__MODULE__{} = transcript, {_, _, id} = key, update) do
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_match() | nil
+        ) :: t()
+  def update_checkpoint_tool_call(
+        %__MODULE__{} = transcript,
+        {_, _, _id} = key,
+        update,
+        accepted \\ nil
+      )
+      when is_function(update, 1) do
+    fallback = if accepted, do: {:update, accepted}
+    apply_checkpoint_tool_update(transcript, key, update, fallback)
+  end
+
+  @doc """
+  Revises the unique invocation from a checkpoint, or appends it if no matching row exists.
+  An unkeyed row must follow the checkpoint's display floor and match its call's name and arguments.
+  """
+  @spec upsert_checkpoint_tool_call(
+          t(),
+          MingaAgent.Tool.Invocation.key(),
+          pos_integer(),
+          (ToolCall.t() -> ToolCall.t()),
+          (-> ToolCall.t())
+        ) :: t()
+  def upsert_checkpoint_tool_call(
+        %__MODULE__{} = transcript,
+        {_, _, _id} = key,
+        floor,
+        update,
+        init
+      )
+      when is_integer(floor) and floor > 0 and is_function(update, 1) and is_function(init, 0) do
+    apply_checkpoint_tool_update(transcript, key, update, {:insert, {floor, init}})
+  end
+
+  @spec apply_checkpoint_tool_update(
+          t(),
+          MingaAgent.Tool.Invocation.key(),
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_fallback()
+        ) :: t()
+  defp apply_checkpoint_tool_update(transcript, {_, _, id} = key, update, fallback) do
     case Active.tool_ordinals(transcript.active, key) do
       [ordinal] ->
         update_at(transcript, ordinal, fn {:tool_call, tool} -> {:tool_call, update.(tool)} end)
 
       [] ->
-        update_tool_call(transcript, id, fn
-          %ToolCall{invocation_key: nil} = legacy -> update.(legacy)
-          keyed -> keyed
-        end)
+        fallback_checkpoint_tool_update(transcript, id, update, fallback)
 
       _ambiguous ->
         transcript
     end
   end
 
+  @spec fallback_checkpoint_tool_update(
+          t(),
+          String.t(),
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_fallback()
+        ) :: t()
+  defp fallback_checkpoint_tool_update(transcript, _id, _update, nil), do: transcript
+
+  defp fallback_checkpoint_tool_update(transcript, id, update, fallback) do
+    case Active.latest_tool_ordinal(transcript.active, id) do
+      nil -> append_checkpoint_tool(transcript, update, fallback)
+      ordinal -> update_unkeyed_checkpoint_tool(transcript, ordinal, update, fallback)
+    end
+  end
+
+  @spec update_unkeyed_checkpoint_tool(
+          t(),
+          non_neg_integer(),
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_fallback()
+        ) :: t()
+  defp update_unkeyed_checkpoint_tool(transcript, ordinal, update, fallback) do
+    case {Active.at(transcript.active, ordinal), fallback} do
+      {%{id: id, message: {:tool_call, %ToolCall{invocation_key: nil} = legacy}},
+       {action, {floor, init}}}
+      when id >= floor ->
+        reconcile_unkeyed_tool(transcript, ordinal, legacy, init.(), update, action)
+
+      _unrelated ->
+        append_checkpoint_tool(transcript, update, fallback)
+    end
+  end
+
+  @spec reconcile_unkeyed_tool(
+          t(),
+          non_neg_integer(),
+          ToolCall.t(),
+          ToolCall.t(),
+          (ToolCall.t() -> ToolCall.t()),
+          :update | :insert
+        ) :: t()
+  defp reconcile_unkeyed_tool(
+         transcript,
+         ordinal,
+         %ToolCall{name: name, args: args} = legacy,
+         %ToolCall{name: name, args: args},
+         update,
+         _action
+       ) do
+    update_at(transcript, ordinal, fn _message -> {:tool_call, update.(legacy)} end)
+  end
+
+  defp reconcile_unkeyed_tool(transcript, _ordinal, _legacy, call, update, :insert),
+    do: append(transcript, {:tool_call, update.(call)})
+
+  defp reconcile_unkeyed_tool(transcript, _ordinal, _legacy, _call, _update, :update),
+    do: transcript
+
+  @spec append_checkpoint_tool(t(), (ToolCall.t() -> ToolCall.t()), checkpoint_fallback()) :: t()
+  defp append_checkpoint_tool(transcript, update, {:insert, {_floor, init}}),
+    do: append(transcript, {:tool_call, update.(init.())})
+
+  defp append_checkpoint_tool(transcript, _update, _only_update), do: transcript
+
   @doc "Collapses every expanded thinking entry without changing identity."
-  @spec collapse_thinking(t()) :: t()
-  def collapse_thinking(%__MODULE__{} = transcript) do
-    transform_messages(transcript, fn
-      {:thinking, text, false} -> {:thinking, text, true}
+  @spec collapse_thinking(t(), integer() | nil) :: t()
+  def collapse_thinking(%__MODULE__{} = transcript, now_ms \\ nil)
+      when is_integer(now_ms) or is_nil(now_ms) do
+    transcript
+    |> finalize_active_thinking(now_ms)
+    |> transform_messages(fn
+      {:thinking, text, false, recorded} -> {:thinking, text, true, recorded}
       other -> other
     end)
+  end
+
+  @doc "Publishes a completed reply's summary as a presentation-only delta for its stable entry."
+  @spec summarize_reply(t(), pos_integer(), TranscriptEntry.reply_summary()) :: t()
+  def summarize_reply(%__MODULE__{} = transcript, id, summary) do
+    install_active(
+      transcript,
+      Active.summarize_reply(transcript.active, id, summary, transcript.revision + 1)
+    )
   end
 
   @doc "Adds one turn's usage to the transcript aggregate."
@@ -577,7 +826,7 @@ defmodule MingaAgent.Session.Transcript do
 
       # Branches are immutable user-created checkpoints in creation order.
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-      branches = List.insert_at(transcript.branches, -1, branch)
+      branches = transcript.branches ++ [branch]
       next = reset_active(transcript, entries)
       {:ok, %{next | branches: branches}, branch}
     end
@@ -617,7 +866,17 @@ defmodule MingaAgent.Session.Transcript do
     if Enum.count(entries) == Active.size(transcript.active) do
       transcript
     else
-      reset_active(transcript, entries)
+      next = reset_active(transcript, entries)
+
+      case transcript.request_start do
+        nil ->
+          next
+
+        # IDs minted before admission are all lower than the next ID at admission.
+        {_ordinal, first_new_id} ->
+          start = Enum.count(entries, &(&1.id < first_new_id))
+          %{next | request_start: {start, first_new_id}}
+      end
     end
   end
 
@@ -637,6 +896,15 @@ defmodule MingaAgent.Session.Transcript do
     }
   end
 
+  @doc "Advances `next_id` so subsequent entries never collide with recorded boundary IDs."
+  @spec advance_next_id(t(), pos_integer()) :: t()
+  def advance_next_id(%__MODULE__{next_id: current} = transcript, min_next_id)
+      when is_integer(min_next_id) and min_next_id > 0 do
+    if min_next_id > current,
+      do: %{transcript | next_id: min_next_id},
+      else: transcript
+  end
+
   @doc "Records the timestamp at which Session published transcript changes."
   @spec touch(t(), DateTime.t()) :: t()
   def touch(%__MODULE__{} = transcript, %DateTime{} = changed_at) do
@@ -650,7 +918,7 @@ defmodule MingaAgent.Session.Transcript do
     %{transcript | last_changed_at: changed_at, revision: revision, timestamp_revision: revision}
   end
 
-  @spec identified([Message.t()]) :: [TranscriptEntry.t()]
+  @spec identified([TranscriptEntry.payload()]) :: [TranscriptEntry.t()]
   defp identified(messages) do
     Enum.with_index(messages, fn message, index -> TranscriptEntry.new(index + 1, message) end)
   end
@@ -670,7 +938,9 @@ defmodule MingaAgent.Session.Transcript do
         generation: transcript.generation + 1,
         revision: revision,
         pin_changes: :gb_trees.empty(),
-        pin_revisions: %{}
+        pin_revisions: %{},
+        active_thinking: nil,
+        request_start: nil
     }
   end
 
@@ -720,38 +990,57 @@ defmodule MingaAgent.Session.Transcript do
   defp higher_id(id, highest) when is_integer(id) and id > highest, do: id
   defp higher_id(_id, highest), do: highest
 
-  @spec normalize_messages([Message.t()], [term()], pos_integer()) ::
-          {[TranscriptEntry.t()], pos_integer()}
-  defp normalize_messages(messages, ids, next_id) do
+  @spec normalize_messages(
+          [TranscriptEntry.payload()],
+          [term()],
+          pos_integer(),
+          TranscriptEntry.facts_by_id()
+        ) :: {[TranscriptEntry.t()], pos_integer()}
+  defp normalize_messages(messages, ids, next_id, facts \\ %{}) do
     {entries, next_id, _seen} =
-      normalize_message_entries(messages, ids, next_id, %{}, [])
+      normalize_message_entries(messages, ids, next_id, %{}, [], facts)
 
     {Enum.reverse(entries), next_id}
   end
 
   @spec normalize_message_entries(
-          [Message.t()],
+          [TranscriptEntry.payload()],
           [term()],
           pos_integer(),
           %{optional(pos_integer()) => true},
-          [TranscriptEntry.t()]
+          [TranscriptEntry.t()],
+          TranscriptEntry.facts_by_id()
         ) ::
           {[TranscriptEntry.t()], pos_integer(), %{optional(pos_integer()) => true}}
-  defp normalize_message_entries([], _ids, next_id, seen, entries),
+  defp normalize_message_entries([], _ids, next_id, seen, entries, _facts),
     do: {entries, next_id, seen}
 
-  defp normalize_message_entries([message | messages], [candidate | ids], next_id, seen, entries) do
+  defp normalize_message_entries(
+         [message | messages],
+         [candidate | ids],
+         next_id,
+         seen,
+         entries,
+         facts
+       ) do
     {id, next_id} = normalize_id(candidate, seen, next_id)
     seen = Map.put(seen, id, true)
-    entry = TranscriptEntry.new(id, message)
-    normalize_message_entries(messages, ids, next_id, seen, [entry | entries])
+
+    payload =
+      case Map.fetch(facts, candidate) do
+        {:ok, entry_facts} -> {TranscriptEntry.message(message), entry_facts}
+        :error -> message
+      end
+
+    entry = TranscriptEntry.new(id, payload)
+    normalize_message_entries(messages, ids, next_id, seen, [entry | entries], facts)
   end
 
-  defp normalize_message_entries([message | messages], [], next_id, seen, entries) do
+  defp normalize_message_entries([message | messages], [], next_id, seen, entries, facts) do
     {id, next_id} = normalize_id(nil, seen, next_id)
     seen = Map.put(seen, id, true)
     entry = TranscriptEntry.new(id, message)
-    normalize_message_entries(messages, [], next_id, seen, [entry | entries])
+    normalize_message_entries(messages, [], next_id, seen, [entry | entries], facts)
   end
 
   @spec normalize_branches([Branch.t() | restore_branch()], pos_integer()) ::
@@ -761,7 +1050,7 @@ defmodule MingaAgent.Session.Transcript do
       %Branch{} = branch, next ->
         normalize_branch(
           branch.name,
-          Branch.messages(branch),
+          Enum.map(branch.entries, &TranscriptEntry.payload/1),
           Branch.entry_ids(branch),
           branch.created_at,
           next
@@ -772,7 +1061,13 @@ defmodule MingaAgent.Session.Transcript do
     end)
   end
 
-  @spec normalize_branch(String.t(), [Message.t()], [term()], DateTime.t(), pos_integer()) ::
+  @spec normalize_branch(
+          String.t(),
+          [TranscriptEntry.payload()],
+          [term()],
+          DateTime.t(),
+          pos_integer()
+        ) ::
           {Branch.t(), pos_integer()}
   defp normalize_branch(name, messages, [], created_at, next_id),
     do: {Branch.new(name, identified(messages), created_at), next_id}

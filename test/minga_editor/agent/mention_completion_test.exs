@@ -36,4 +36,30 @@ defmodule MingaEditor.Agent.MentionCompletionTest do
     assert MentionCompletion.select_prev(comp) == comp
     assert MentionCompletion.selected_path(comp) == nil
   end
+
+  describe "key_hints/1" do
+    test "Tab always selects; Enter's word says what it does on that list" do
+      assert MentionCompletion.key_hints(completion()) ==
+               [{"↑↓", "move"}, {"⇥", "select"}, {"↩", "attach"}, {"esc", "close"}]
+
+      model = %{
+        prefix: "model gp",
+        candidates: ["model gpt"],
+        slash_candidates: [],
+        model_session: self()
+      }
+
+      assert MentionCompletion.key_hints(model) ==
+               [{"↑↓", "move"}, {"⇥", "select"}, {"↩", "switch"}, {"esc", "close"}]
+
+      thinking = %{prefix: "thinking ", candidates: ["thinking low"], slash_candidates: []}
+
+      assert MentionCompletion.key_hints(thinking) ==
+               [{"↑↓", "move"}, {"⇥", "select"}, {"↩", "set"}, {"esc", "close"}]
+    end
+
+    test "a popup with no rows only closes" do
+      assert MentionCompletion.key_hints(%{prefix: "", candidates: []}) == [{"esc", "close"}]
+    end
+  end
 end

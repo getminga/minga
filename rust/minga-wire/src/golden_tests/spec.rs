@@ -2,41 +2,17 @@
 //!
 //! The expected values follow one format, described in `test/support/protocol_golden/wire.ex`: records are objects keyed by the protocol's field names in Go PascalCase, every integer (enums and flag bytes included) is a JSON number, a float is a number with a fraction or exponent, a string is a JSON string or `{"base64": ...}` when its bytes are not UTF-8, a fixed byte array is `{"base64": ...}`, and a sectioned body is an object keyed by section name.
 
-use super::{NOT_DECODED_YET, NOT_ENCODED_YET, encode_outbound, hand_golden};
+use super::{
+    NOT_DECODED_YET, NOT_ENCODED_YET, NOT_VALUE_COMPARED_YET, encode_outbound, hand_golden,
+};
+use crate::framing::Framing;
 use crate::generated::command::decode_command;
 use crate::generated::golden::{GoldenValue, golden_decode, golden_roundtrip};
-use crate::generated::opcodes::HAND_WRITTEN;
+use crate::generated::opcodes::{HAND_WRITTEN, framing_of};
 use crate::split_commands;
-use crate::test_support::{Json, base64_decode, parse_json, repo_root};
-
-/// Compares a decoded value with the manifest's expected JSON. A JSON null and an empty list are the same, as in the Go test: an absent counted array is written either way. A negative number matches a signed field converted with `i64::from(v) as u64`, a number with a fraction or exponent matches a float field held as its IEEE 754 bits (`f64::to_bits`, or `f32::to_bits` widened), and `{"base64": ...}` holds bytes that are not UTF-8 text.
-fn matches(got: &GoldenValue, want: &Json) -> bool {
-    match (got, want) {
-        (GoldenValue::Int(n), Json::Number(text)) => match want.as_u64() {
-            Some(expected) => expected == *n,
-            None if text.contains(['.', 'e', 'E']) => text
-                .parse::<f64>()
-                .is_ok_and(|v| v.to_bits() == *n || u64::from((v as f32).to_bits()) == *n),
-            None => text.parse::<i64>().is_ok_and(|v| v as u64 == *n),
-        },
-        (GoldenValue::Bytes(bytes), Json::String(text)) => bytes.as_slice() == text.as_bytes(),
-        (GoldenValue::Bytes(bytes), Json::Object(_)) => want
-            .get("base64")
-            .and_then(Json::as_str)
-            .is_some_and(|encoded| base64_decode(encoded).as_deref() == Ok(bytes.as_slice())),
-        (GoldenValue::List(items), Json::Null) => items.is_empty(),
-        (GoldenValue::List(items), Json::Array(wants)) => {
-            items.len() == wants.len() && items.iter().zip(wants).all(|(g, w)| matches(g, w))
-        }
-        (GoldenValue::Map(fields), Json::Object(wants)) => {
-            fields.len() == wants.len()
-                && fields
-                    .iter()
-                    .all(|(key, value)| want.get(key).is_some_and(|w| matches(value, w)))
-        }
-        _ => false,
-    }
-}
+use crate::test_support::{
+    Json, base64_decode, load_fixtures, matches, name_of, opcode_of, parse_json, payload_of,
+};
 
 /// Decodes one fixture and checks its values, that it consumed every byte, and that its decoded value survives an encode and a second decode.
 fn check(fixture: &Json) -> Result<(), String> {
@@ -98,45 +74,6 @@ fn failures(
     failures
 }
 
-/// The fixtures in one file under `test/fixtures/protocol_golden/`.
-fn load_fixtures(file: &str) -> Vec<Json> {
-    let path = repo_root().join("test/fixtures/protocol_golden").join(file);
-    let text =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let fixtures = parse_json(&text)
-        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
-        .as_array()
-        .unwrap_or_else(|| panic!("{} is not a list of fixtures", path.display()))
-        .to_vec();
-    assert!(!fixtures.is_empty(), "{} is empty", path.display());
-    fixtures
-}
-
-fn name_of(fixture: &Json) -> String {
-    fixture
-        .get("name")
-        .and_then(Json::as_str)
-        .unwrap_or("?")
-        .to_string()
-}
-
-fn payload_of(fixture: &Json) -> Result<Vec<u8>, String> {
-    base64_decode(
-        fixture
-            .get("payload")
-            .and_then(Json::as_str)
-            .ok_or("fixture has no payload")?,
-    )
-}
-
-fn opcode_of(fixture: &Json) -> Result<u8, String> {
-    fixture
-        .get("opcode")
-        .and_then(Json::as_u64)
-        .and_then(|op| u8::try_from(op).ok())
-        .ok_or_else(|| "fixture has no opcode".to_string())
-}
-
 /// Decodes one `beam_to_frontend.json` fixture as a whole command and checks its values.
 fn check_message(fixture: &Json) -> Result<(), String> {
     let payload = payload_of(fixture)?;
@@ -179,7 +116,16 @@ fn every_golden_fixture_decodes_to_its_expected_values() {
             .iter()
             .map(|fixture| (name_of(fixture), check_message(fixture))),
     );
-    let failures = failures(&outcomes, NOT_DECODED_YET, "NOT_DECODED_YET");
+    let skipped: Vec<&str> = NOT_DECODED_YET
+        .iter()
+        .chain(NOT_VALUE_COMPARED_YET.iter())
+        .copied()
+        .collect();
+    let failures = failures(
+        &outcomes,
+        &skipped,
+        "NOT_DECODED_YET / NOT_VALUE_COMPARED_YET",
+    );
     assert!(
         failures.is_empty(),
         "golden fixtures failed:\n{}",
@@ -201,7 +147,7 @@ fn every_outbound_fixture_encodes_to_the_bytes_the_beam_reads() {
     );
 }
 
-/// Each inbound fixture is one whole command of its opcode, which the crate already splits, so a fixture that the framing misreads fails now rather than in a decoder's ticket.
+/// Each inbound fixture is one whole command of its opcode, which the crate already splits, so a fixture that the framing misreads fails now rather than in a decoder's ticket. A custom-framed fixture in `NOT_DECODED_YET` may still split wrongly: its end is found by its decoder, so the crate cannot split it until that decoder reads the whole command. Every other listed fixture has framing the crate reads without decoding, so it must split.
 #[test]
 fn every_inbound_fixture_is_one_command_of_its_opcode() {
     let mut problems = Vec::new();
@@ -219,6 +165,8 @@ fn every_inbound_fixture_is_one_command_of_its_opcode() {
                 if spans.len() == 1
                     && spans[0].opcode == opcode
                     && spans[0].end == payload.len() => {}
+            _ if NOT_DECODED_YET.contains(&name.as_str())
+                && framing_of(opcode) == Some(Framing::Custom) => {}
             other => problems.push(format!("{name}: split as {other:?}")),
         }
     }

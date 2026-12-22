@@ -38,12 +38,23 @@ defmodule MingaEditor.Agent.SemanticUI.BundledStatusNoteTest do
     assert action.payload == %{source: "agent-status-note"}
   end
 
-  test "default registry seeds the bundled transcript enrichment" do
+  test "default registry does not seed the bundled status note into live sessions" do
+    assert Registry.get(Registry.default_table(), BundledStatusNote.entry_id()) == nil
+  end
+
+  test "bundled transcript enrichment can be explicitly registered and dispatched", %{
+    table: table
+  } do
+    :ok = Registry.register_many(table, BundledStatusNote.source(), BundledStatusNote.entries())
+
     assert %Entry{
              source: {:bundle, :agent_status_note},
              id: "agent-status-note",
              actions: [%Action{id: "open_agent"}]
-           } = Registry.get(Registry.default_table(), BundledStatusNote.entry_id())
+           } = Registry.get(table, BundledStatusNote.entry_id())
+
+    assert [{_id, {:system, "Agent UI registry online", :info}}] =
+             Registry.transcript_enrichments(table)
   end
 
   test "source cleanup removes enrichments and actions", %{table: table} do

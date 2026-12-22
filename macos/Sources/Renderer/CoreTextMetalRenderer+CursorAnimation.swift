@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 extension CoreTextMetalRenderer {
     package func setCursorAnimateConfigEnabled(_ enabled: Bool) {
@@ -158,7 +159,11 @@ extension CoreTextMetalRenderer {
         displayCellH: Float,
         scale: Float,
         gutterLeftMarginPx: Float,
-        gutterPaddingPx: Float
+        gutterPaddingPx: Float,
+        metadata: EditorSnapshotMetadata = .empty,
+        frameCols: UInt16 = 0,
+        frameRows: UInt16 = 0,
+        viewportSizePx: CGSize = .zero
     ) -> RenderCursor? {
         let surfaces = preparedSurfaces.map(\.surface)
         let orderedSurfaces: [PresentedWindowSurface]
@@ -176,6 +181,17 @@ extension CoreTextMetalRenderer {
 
         for surface in orderedSurfaces {
             guard let prepared = preparedSurfaces.first(where: { $0.windowId == surface.windowId }) else { continue }
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameCols,
+                frameRows: frameRows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: viewportSizePx,
+                scale: scale
+            )
+            let surfaceOriginY = Float(surfaceBoundsPt.contentFrame.minY) * scale
             if let semantics = surface.residentSemantics {
                 let cursor = semantics.cursor
                 // The cursor names a store index. It shows only on a selected row that no fold hides.
@@ -188,7 +204,7 @@ extension CoreTextMetalRenderer {
                 let x = contentColOffset + Float(localCol) * cellW * scale
                 let y = viewportLocalRowY(
                     localRow: presentationRow,
-                    origin: Float(surface.paneGeometry.textRect.row) * displayCellH * scale,
+                    origin: surfaceOriginY,
                     cellHeight: displayCellH,
                     scale: scale
                 )
@@ -198,7 +214,7 @@ extension CoreTextMetalRenderer {
             let content = surface.content
             let contentColOffset = Float(surface.paneGeometry.textRect.col) * cellW * scale + gutterLeftMarginPx + gutterPaddingPx
             let x = contentColOffset + Float(resolvedSemanticCursorCol(content)) * cellW * scale - Float(content.scrollLeft) * cellW * scale
-            let y = viewportLocalRowY(localRow: Int(content.cursorRow), origin: Float(surface.paneGeometry.textRect.row) * displayCellH * scale, cellHeight: displayCellH, scale: scale)
+            let y = viewportLocalRowY(localRow: Int(content.cursorRow), origin: surfaceOriginY, cellHeight: displayCellH, scale: scale)
             return RenderCursor(x: x, y: y, shape: content.cursorShape, windowId: surface.windowId)
         }
         return nil
@@ -211,7 +227,11 @@ extension CoreTextMetalRenderer {
         displayCellH: Float,
         scale: Float,
         gutterLeftMarginPx: Float,
-        gutterPaddingPx: Float
+        gutterPaddingPx: Float,
+        metadata: EditorSnapshotMetadata = .empty,
+        frameCols: UInt16 = 0,
+        frameRows: UInt16 = 0,
+        viewportSizePx: CGSize = .zero
     ) -> RenderCursor? {
         let orderedSurfaces: [PresentedWindowSurface]
         if let activeWindowId,
@@ -227,6 +247,16 @@ extension CoreTextMetalRenderer {
         }
 
         for surface in orderedSurfaces where surface.content.cursorVisible {
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameCols,
+                frameRows: frameRows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: viewportSizePx,
+                scale: scale
+            )
             let content = surface.content
             let textCol = surface.paneGeometry.textRect.col
             let contentColOffset = Float(textCol) * cellW * scale + gutterLeftMarginPx + gutterPaddingPx
@@ -235,7 +265,7 @@ extension CoreTextMetalRenderer {
             let x = contentColOffset + Float(cursorCol) * cellW * scale - hScrollPx
             let y = viewportLocalRowY(
                 localRow: Int(content.cursorRow),
-                origin: Float(surface.paneGeometry.textRect.row) * displayCellH * scale,
+                origin: Float(surfaceBoundsPt.contentFrame.minY) * scale,
                 cellHeight: displayCellH,
                 scale: scale
             )
@@ -250,12 +280,10 @@ extension CoreTextMetalRenderer {
 
     /// Converts the semantic cursor column into the rendered column for the active cursor shape.
     /// Insert-mode beam cursors use the insertion point exactly. Normal-mode block cursors render over a character cell, so an end-of-line insertion point must draw over the final rendered character instead of the next empty cell.
-    package nonisolated static func resolvedSemanticCursorCol(_ content: GUIWindowContent) -> UInt16 {
+    package nonisolated static func resolvedSemanticCursorCol(_ content: CommittedWindow) -> UInt16 {
         guard content.cursorShape == .block else { return content.cursorCol }
         // The cursor row counts visible rows from the presentation origin; the lookup converts it to a store index.
-        guard let row = content.row(atPresentationRow: Int(content.cursorRow))?.row else { return content.cursorCol }
-
-        let width = displayWidth(row.text)
+        guard let width = content.cursorRowDisplayWidth(displayWidth) else { return content.cursorCol }
         guard width > 0, Int(content.cursorCol) >= width else { return content.cursorCol }
         return UInt16(width - 1)
     }

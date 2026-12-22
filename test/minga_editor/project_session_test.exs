@@ -340,13 +340,63 @@ defmodule MingaEditor.ProjectSessionTest do
       save_source_and_conversation(ctx, %Pane{session_id: id, server_name: "absent test server"})
 
     editor = open_project(ctx)
-    state = wait_until(editor, &(Enum.count(&1.workspace.buffers.list) == 1))
+    state = wait_until(editor, &(length(&1.workspace.buffers.list) == 1))
 
     assert :error = Conversations.fetch(state, id)
     assert is_nil(Conversations.focused_id(state))
     assert WindowTree.count(state.workspace.windows.tree) == 1
     assert Minga.Buffer.file_path(state.workspace.buffers.active) == ctx.lib_a
     assert Minga.Buffer.cursor(state.workspace.buffers.active) == {40, 2}
+  end
+
+  test "a conversation filling the editor restores full-view while keeping its hidden split",
+       ctx do
+    id = "session-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+    assert {:ok, ^id, pid} =
+             MingaAgent.SessionManager.start_or_get_session(id,
+               provider: Minga.Test.StubProvider,
+               conversation_title: "Full-view task",
+               session_store_dir: Path.join(ctx.tmp_dir, "agent")
+             )
+
+    on_exit(fn -> MingaAgent.SessionManager.stop_session(id) end)
+
+    :ok =
+      save_source_and_conversation(ctx, %Pane{
+        session_id: id,
+        launcher_pane: 0,
+        fills_editor: true
+      })
+
+    editor = open_project(ctx)
+
+    state =
+      wait_until(editor, fn s ->
+        Conversations.focused_id(s) == id and
+          match?(%{target: %{session: ^pid, session_id: ^id}}, s.workspace.agent_ui.connection)
+      end)
+
+    windows = state.workspace.windows
+    assert Windows.active_struct(windows).fills_editor
+    assert Windows.visible_tree(windows) == {:leaf, windows.active}
+    assert WindowTree.count(windows.tree) == 2
+
+    # Capturing the restored state preserves fills_editor on the focused conversation pane.
+    assert %Snapshot{
+             active_pane: 1,
+             layout:
+               {:split, :vertical, {:pane, %Pane{file: file, fills_editor: false}},
+                {:pane, %Pane{session_id: ^id, launcher_pane: 0, fills_editor: true}}, 0}
+           } = Capture.snapshot(state)
+
+    assert file == ctx.lib_a
+
+    # Closing the conversation returns to the hidden source split.
+    send_keys_sync(editor, "q")
+    source = active_window_buffer(editor)
+    assert Minga.Buffer.file_path(source) == ctx.lib_a
+    assert Minga.Buffer.cursor(source) == {40, 2}
   end
 
   defp save_source_and_conversation(ctx, pane) do

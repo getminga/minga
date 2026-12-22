@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Renders the Rust GTK frontend's editor sample to PNG files, with no display and no GPU.
+#
+# It starts a private X server (Xvfb) and GTK's software renderer, so it works over ssh, in CI and on a machine whose GPU is busy. Nothing it runs touches a GPU or your desktop session.
+#
+#   scripts/render_gtk_editor_sample [--out-dir DIR] [--check cache|theme|a11y|grid]
+#
+# Pick the desktop GTK theme the sample draws under with GTK_THEME, for example `GTK_THEME=Adwaita:dark`. To use a GTK theme that is not installed, point GTK_SAMPLE_THEME_DIRS at a directory that holds `themes/<name>/gtk-4.0`. Needs `Xvfb` and the pinned Rust toolchain; other arguments go to `rust/minga-gtk/src/bin/editor-sample/main.rs`.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+command -v Xvfb >/dev/null || { echo "render_gtk_editor_sample: Xvfb is not installed (Fedora: xorg-x11-server-Xvfb, Debian: xvfb)" >&2; exit 1; }
+
+args=(--out-dir "$PWD" "$@")
+for i in "${!args[@]}"; do
+  if [ "${args[$i]}" = "--out-dir" ] && [ "$((i+1))" -lt "${#args[@]}" ]; then args[$((i+1))]="$(realpath -m "${args[$((i+1))]}")"; fi
+done
+cd "$root/rust"
+cargo build --locked --quiet -p minga-gtk --bin editor-sample
+sample="${CARGO_TARGET_DIR:-$root/rust/target}/debug/editor-sample"
+
+if [ -n "${GTK_SAMPLE_THEME_DIRS:-}" ]; then
+  export XDG_DATA_DIRS="$GTK_SAMPLE_THEME_DIRS:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+fi
+
+# Xvfb picks a free display itself and writes its number to a file descriptor once it is listening, so this never collides with another X server.
+display_file="$(mktemp)"
+Xvfb -displayfd 3 -screen 0 1280x1024x24 -nolisten tcp 3>"$display_file" >/dev/null 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; rm -f "$display_file"' EXIT
+while [ ! -s "$display_file" ]; do
+  kill -0 "$server" 2>/dev/null || { echo "render_gtk_editor_sample: Xvfb exited before it was ready" >&2; exit 1; }
+  sleep 0.05
+done
+
+# GDK_BACKEND and GSK_RENDERER keep GTK off Wayland and off every GPU renderer; GDK_DISABLE, LIBGL_ALWAYS_SOFTWARE and GALLIUM_DRIVER cover anything that still asks for GL. The sample refuses to run on any renderer but Cairo.
+env -u WAYLAND_DISPLAY DISPLAY=":$(tr -d '[:space:]' <"$display_file")" \
+  GDK_BACKEND=x11 GDK_DISABLE=gl,vulkan GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe GTK_A11Y=none GSETTINGS_BACKEND=memory \
+  "$sample" "${args[@]}"

@@ -36,6 +36,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.BufferDecorations
   alias MingaEditor.FocusTree.Node, as: FocusNode
   alias MingaEditor.FoldMap
+  alias MingaEditor.Frontend.Protocol.ScrollBatch
   alias MingaEditor.Layout
   alias MingaEditor.Layout.SurfaceRegistry
   alias MingaEditor.Mouse.BufferScroll
@@ -46,6 +47,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
@@ -56,6 +58,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.Viewport
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
+  alias MingaEditor.WindowSync
   alias MingaEditor.WindowTree
 
   alias MingaEditor.Frontend.Capabilities
@@ -128,7 +131,7 @@ defmodule MingaEditor.Mouse do
 
   def handle_text_event(state, %TextEvent{button: :left, event_type: :drag}, nil) do
     case MouseState.active_text_drag(state.workspace.mouse) do
-      {:active, _, origin, _, _, _} when origin != 65_534 ->
+      {:active, _, origin, _, _, _, _} when origin != 65_534 ->
         if current_text_buffer_capture?(state),
           do: state,
           else: update_mouse(state, &MouseState.retire_drag/1)
@@ -194,8 +197,8 @@ defmodule MingaEditor.Mouse do
   end
 
   # A click on a closed fold's capsule opens the fold whose header it is: the window's closed fold on that line, else
-  # the closed decoration region that starts there. The header line is checked against the buffer's current version,
-  # so a stale presentation never toggles a moved line. Only the first press of a click series opens the fold; the
+  # the closed decoration region that starts there. The pane and exact text revision must still own the target.
+  # Only the first press of a click series opens the fold; the
   # rest of a double or triple click on the capsule, or on the header the opened fold leaves there, does nothing.
   @spec press_fold_capsule(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp press_fold_capsule(
@@ -203,8 +206,9 @@ defmodule MingaEditor.Mouse do
          %TextEvent{click_count: click_count},
          %TextTarget{window_id: window_id, buffer: buffer, line: line} = target
        ) do
-    with {:ok, _position} <- validate_target(target),
-         %Window{fold_map: fold_map} <- Map.get(state.workspace.windows.map, window_id) do
+    with %Window{content: {:buffer, ^buffer}, fold_map: fold_map} <-
+           Map.get(state.workspace.windows.map, window_id),
+         {:ok, _position} <- validate_target(target) do
       {press, mouse} =
         MouseState.press_fold_capsule(
           state.workspace.mouse,
@@ -256,10 +260,15 @@ defmodule MingaEditor.Mouse do
         ) ::
           state()
   defp visit_clicked_result(pressed, released, %TextTarget{} = target, 0) do
-    %TextTarget{window_id: window, buffer: buffer, source_version: version} = target
+    %TextTarget{
+      window_id: window,
+      buffer: buffer,
+      source_version: version,
+      source_sequence: sequence
+    } = target
 
-    with {^window, ^buffer, ^version, _list} <- ResultListWorkflow.focused(released),
-         {:active, {row, _}, ^window, ^buffer, ^version, 1} <-
+    with {^window, ^buffer, {^version, ^sequence}, _list} <- ResultListWorkflow.focused(released),
+         {:active, {row, _}, ^window, ^buffer, ^version, ^sequence, 1} <-
            MouseState.active_text_drag(pressed.workspace.mouse),
          {:ok, {^row, _}} <- validate_target(target) do
       if Minga.Editing.selecting?(released),
@@ -344,7 +353,7 @@ defmodule MingaEditor.Mouse do
         original.workspace.mouse,
         event.window_id,
         target.buffer,
-        target.source_version,
+        {target.source_version, target.source_sequence},
         event.row_id,
         event.utf16_offset,
         event.click_count,
@@ -405,11 +414,11 @@ defmodule MingaEditor.Mouse do
 
   @spec apply_plain_click(state(), text_target()) :: state()
   defp apply_plain_click(state, target) do
-    case focus_and_move_target(state, target, target_position(target)) do
-      {:ok, focused, position} ->
+    case focus_and_move_target_with_source(state, target, target_position(target)) do
+      {:ok, focused, position, source} ->
         focused
         |> normalize_mode_for_plain_click(target)
-        |> update_mouse(&start_target_drag(&1, position, target))
+        |> update_mouse(&start_target_drag(&1, position, target, source))
 
       _ ->
         state
@@ -423,18 +432,18 @@ defmodule MingaEditor.Mouse do
     {line, byte} = target_position(target)
 
     with {{start_line, start_byte}, {end_line, end_byte}} <-
-           word_boundaries_at(target_buffer(target), line, byte),
-         {:ok, focused, _position} <-
-           focus_and_move_target(state, target, {end_line, end_byte}) do
+           word_boundaries_for_target(target, line, byte),
+         {:ok, focused, _position, source} <-
+           focus_and_move_target_with_source(state, target, {end_line, end_byte}) do
       workspace =
         MingaEditor.Session.State.transition_mode(
           focused.workspace,
           :visual,
-          %VisualState{visual_anchor: {start_line, start_byte}, visual_type: :char}
+          VisualState.new(:char, {start_line, start_byte}, source)
         )
 
       %{focused | workspace: workspace}
-      |> update_mouse(&start_target_drag(&1, {start_line, start_byte}, target))
+      |> update_mouse(&start_target_drag(&1, {start_line, start_byte}, target, source))
     else
       _ -> state
     end
@@ -445,23 +454,22 @@ defmodule MingaEditor.Mouse do
   @spec apply_triple_click(state(), text_target()) :: state()
   defp apply_triple_click(state, target) do
     {line, _byte} = target_position(target)
-    line_text = cursor_line_text(target_buffer(target), line)
-    end_position = {line, max(byte_size(line_text) - 1, 0)}
 
-    case focus_and_move_target(state, target, end_position) do
-      {:ok, focused, _position} ->
-        workspace =
-          MingaEditor.Session.State.transition_mode(
-            focused.workspace,
-            :visual,
-            %VisualState{visual_anchor: {line, 0}, visual_type: :line}
-          )
+    with {:ok, line_text} <- line_for_target(target, line),
+         end_position = {line, Buffer.Document.last_grapheme_byte_offset(line_text)},
+         {:ok, focused, _position, source} <-
+           focus_and_move_target_with_source(state, target, end_position) do
+      workspace =
+        MingaEditor.Session.State.transition_mode(
+          focused.workspace,
+          :visual,
+          VisualState.new(:line, {line, 0}, source)
+        )
 
-        %{focused | workspace: workspace}
-        |> update_mouse(&start_target_drag(&1, {line, 0}, target))
-
-      _ ->
-        state
+      %{focused | workspace: workspace}
+      |> update_mouse(&start_target_drag(&1, {line, 0}, target, source))
+    else
+      _ -> state
     end
   catch
     :exit, _reason -> state
@@ -471,15 +479,14 @@ defmodule MingaEditor.Mouse do
   defp apply_shift_click(state, target) do
     with {:ok, position} <- validate_target(target),
          {:ok, focused} <- focus_target(state, target),
-         anchor = shift_anchor(state, target),
-         {:ok, _moved_position} <- move_target(target, position) do
+         {:ok, visual} <- shift_selection_and_move(state, target, position) do
       focused = follow_target_cursor(focused, target)
 
       workspace =
         MingaEditor.Session.State.transition_mode(
           focused.workspace,
           :visual,
-          %VisualState{visual_anchor: anchor, visual_type: :char}
+          visual
         )
 
       %{focused | workspace: workspace}
@@ -490,13 +497,60 @@ defmodule MingaEditor.Mouse do
     :exit, _reason -> state
   end
 
-  # Focus has restored the clicked pane's caret; the click has not moved it yet.
-  @spec shift_anchor(state(), text_target()) :: text_position()
-  defp shift_anchor(original, target) do
-    if Editing.mode(original) == :visual and selection_source_matches?(original, target),
-      do: MingaEditor.Editing.visual_anchor(original),
-      else: Buffer.cursor(target_buffer(target))
+  # Focus has restored the clicked pane's caret; move and bind provenance atomically.
+  @spec shift_selection_and_move(state(), text_target(), text_position()) ::
+          {:ok, VisualState.t()} | {:error, atom()}
+  defp shift_selection_and_move(
+         %{
+           workspace: %{
+             editing: %{
+               mode: :visual,
+               mode_state: %VisualState{anchor_source: {buffer, snapshot} = source} = visual
+             }
+           }
+         } = original,
+         target,
+         position
+       ) do
+    if buffer == target_buffer(target) and target_matches_snapshot?(target, snapshot) and
+         selection_source_matches?(original, target) do
+      with {:ok, _moved} <- Buffer.move_to_if_snapshot(buffer, snapshot, position) do
+        {:ok, VisualState.new(:char, visual.visual_anchor, source)}
+      end
+    else
+      shift_new_selection(target, position)
+    end
   end
+
+  defp shift_selection_and_move(_original, target, position),
+    do: shift_new_selection(target, position)
+
+  @spec shift_new_selection(text_target(), text_position()) ::
+          {:ok, VisualState.t()} | {:error, atom()}
+  defp shift_new_selection(target, position) do
+    buffer = target_buffer(target)
+    {{_path, version, sequence} = snapshot, anchor} = Buffer.file_cursor_marker(buffer)
+
+    if target_matches_snapshot?(target, snapshot) do
+      with {:ok, moved_snapshot} <-
+             Buffer.move_to_at_marker_with_revision(buffer, {version, sequence, anchor}, position) do
+        {:ok, VisualState.new(:char, anchor, {buffer, moved_snapshot})}
+      end
+    else
+      {:error, :stale}
+    end
+  end
+
+  @spec target_matches_snapshot?(text_target(), Minga.Buffer.TextSnapshot.identity()) :: boolean()
+  defp target_matches_snapshot?(%BufferTarget{snapshot: snapshot}, snapshot), do: true
+
+  defp target_matches_snapshot?(
+         %TextTarget{source_version: version, source_sequence: sequence},
+         {_path, version, sequence}
+       ),
+       do: true
+
+  defp target_matches_snapshot?(_target, _snapshot), do: false
 
   @spec apply_middle_press(state(), text_target()) :: state()
   defp apply_middle_press(state, target) do
@@ -576,16 +630,17 @@ defmodule MingaEditor.Mouse do
   @spec handle_text_drag(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp handle_text_drag(state, event, %TextTarget{} = target) do
     case MouseState.active_text_drag(state.workspace.mouse) do
-      {:active, anchor, origin_window, buffer, source_version, click_count} ->
+      {:active, anchor, origin_window, buffer, source_version, source_sequence, click_count} ->
         cond do
           origin_window != 65_534 and not live_text_buffer_owner?(state, origin_window, buffer) ->
             update_mouse(state, &MouseState.retire_drag/1)
 
           origin_window == target.window_id and buffer == target.buffer and
-              source_version == target.source_version ->
+            source_version == target.source_version and source_sequence == target.source_sequence ->
             apply_captured_text_drag(state, event, target, anchor, click_count)
 
-          origin_window != 65_534 and Buffer.version(buffer) != source_version ->
+          origin_window != 65_534 and
+              Buffer.sync_revision(buffer) != {source_version, source_sequence} ->
             update_mouse(state, &MouseState.retire_drag/1)
 
           true ->
@@ -666,7 +721,7 @@ defmodule MingaEditor.Mouse do
   @spec track_text_hover(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp track_text_hover(state, %TextEvent{mods: 0, anchor: {row, col}} = event, target)
        when target.window_id != 65_534 do
-    if within_hover_approach?(state, target.window_id, row, col) do
+    if within_hover_approach?(state, event) do
       state
     else
       state
@@ -681,14 +736,13 @@ defmodule MingaEditor.Mouse do
   # The popup surface already owns motion inside its frame. Keep one cell
   # around the source so the pointer can cross the placement gap without
   # arming another dwell.
-  @spec within_hover_approach?(state(), Window.id(), non_neg_integer(), non_neg_integer()) ::
-          boolean()
+  @spec within_hover_approach?(state(), TextEvent.t()) :: boolean()
   defp within_hover_approach?(
          %{
            shell_runtime: %{
              state: %{
                hover_popup: %{
-                 code_source: %{trigger: :pointer, window: window},
+                 code_source: %{trigger: :pointer, window: window} = source,
                  focused: false,
                  content_lines: [_ | _],
                  anchor_row: anchor_row,
@@ -697,14 +751,22 @@ defmodule MingaEditor.Mouse do
              }
            }
          },
-         window,
-         row,
-         col
+         %TextEvent{window_id: window, anchor: {row, col}} = event
        ) do
-    abs(row - anchor_row) <= 1 and abs(col - anchor_col) <= 1
+    abs(row - anchor_row) <= 1 and abs(col - anchor_col) <= 1 and
+      not replaced_hover_target?(source, event)
   end
 
-  defp within_hover_approach?(_state, _window, _row, _col), do: false
+  defp within_hover_approach?(_state, _event), do: false
+
+  @spec replaced_hover_target?(MingaEditor.HoverPopup.code_source(), TextEvent.t()) :: boolean()
+  defp replaced_hover_target?(
+         %{anchor: anchor, native_hit: original},
+         %TextEvent{anchor: anchor} = event
+       ),
+       do: not TextEvent.same_hit?(original, event)
+
+  defp replaced_hover_target?(_source, _event), do: false
 
   @spec dismiss_moved_hover(state()) :: state()
   defp dismiss_moved_hover(
@@ -756,18 +818,24 @@ defmodule MingaEditor.Mouse do
 
   defp navigable_link_at_text_target(_state, _target), do: nil
 
-  @spec start_target_drag(MouseState.t(), text_position(), text_target()) :: MouseState.t()
-  defp start_target_drag(mouse, anchor, %BufferTarget{} = target),
-    do: MouseState.start_drag(mouse, anchor, target.window_id, target.buffer)
+  @spec start_target_drag(
+          MouseState.t(),
+          text_position(),
+          text_target(),
+          VisualState.anchor_source()
+        ) ::
+          MouseState.t()
+  defp start_target_drag(mouse, anchor, %BufferTarget{} = target, source),
+    do: MouseState.start_drag(mouse, anchor, target.window_id, source)
 
-  defp start_target_drag(mouse, anchor, %TextTarget{} = target),
+  defp start_target_drag(mouse, anchor, %TextTarget{} = target, source),
     do:
       MouseState.start_text_drag(
         mouse,
         anchor,
         target.window_id,
-        target.buffer,
-        target.source_version
+        source,
+        {target.source_version, target.source_sequence}
       )
 
   @spec target_position(text_target()) :: text_position()
@@ -800,13 +868,22 @@ defmodule MingaEditor.Mouse do
   @spec focus_and_move_target(state(), text_target(), text_position()) ::
           {:ok, state(), text_position()} | {:error, atom()}
   defp focus_and_move_target(state, target, position) do
+    with {:ok, focused, moved_position, _source} <-
+           focus_and_move_target_with_source(state, target, position) do
+      {:ok, focused, moved_position}
+    end
+  end
+
+  @spec focus_and_move_target_with_source(state(), text_target(), text_position()) ::
+          {:ok, state(), text_position(), VisualState.anchor_source()} | {:error, atom()}
+  defp focus_and_move_target_with_source(state, target, position) do
     with {:ok, _position} <- validate_target(target),
          {:ok, focused} <- focus_target(state, target),
-         {:ok, moved_position} <- move_target(target, position) do
+         {:ok, moved_position, source} <- move_target_with_source(target, position) do
       # A source click leaves the old source just as a key does. A delayed
       # click on its now-retired echo action must not run on the new caret.
       {:ok, focused |> NoticeWorkflow.acknowledge() |> follow_target_cursor(target),
-       moved_position}
+       moved_position, source}
     end
   end
 
@@ -841,24 +918,46 @@ defmodule MingaEditor.Mouse do
 
   @spec move_target(text_target(), text_position()) ::
           {:ok, text_position()} | {:error, atom()}
-  defp move_target(%BufferTarget{buffer: buffer}, position) do
-    :ok = Buffer.move_to(buffer, position)
-    {:ok, position}
+  defp move_target(target, position) do
+    case move_target_with_source(target, position) do
+      {:ok, moved_position, _source} -> {:ok, moved_position}
+      {:error, _reason} = error -> error
+    end
   end
 
-  defp move_target(%TextTarget{} = target, position),
-    do: Buffer.move_to_if_version(target.buffer, target.source_version, position)
+  @spec move_target_with_source(text_target(), text_position()) ::
+          {:ok, text_position(), VisualState.anchor_source()} | {:error, atom()}
+  defp move_target_with_source(%BufferTarget{buffer: buffer, snapshot: snapshot}, position) do
+    case Buffer.move_to_if_snapshot(buffer, snapshot, position) do
+      {:ok, moved} -> {:ok, moved, {buffer, snapshot}}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp move_target_with_source(%TextTarget{} = target, position) do
+    case Buffer.move_to_if_sync_revision(
+           target.buffer,
+           {target.source_version, target.source_sequence},
+           position
+         ) do
+      {:ok, moved, snapshot} -> {:ok, moved, {target.buffer, snapshot}}
+      {:error, _reason} = error -> error
+    end
+  end
 
   @spec validate_target(text_target()) :: {:ok, text_position()} | {:error, atom()}
   defp validate_target(%BufferTarget{} = target), do: {:ok, BufferTarget.position(target)}
 
-  defp validate_target(%TextTarget{} = target),
-    do:
-      Buffer.resolve_position_if_version(
-        target.buffer,
-        target.source_version,
-        TextTarget.position(target)
-      )
+  defp validate_target(%TextTarget{} = target) do
+    case Buffer.resolve_position_if_sync_revision(
+           target.buffer,
+           {target.source_version, target.source_sequence},
+           TextTarget.position(target)
+         ) do
+      {:ok, position, _snapshot} -> {:ok, position}
+      {:error, _reason} = error -> error
+    end
+  end
 
   @doc "Dispatches a mouse event routed to a focus-tree node."
   @spec handle_at_node(
@@ -888,6 +987,11 @@ defmodule MingaEditor.Mouse do
 
   def handle_at_node(state, _node, row, col, button, mods, event_type, click_count) do
     handle(state, row, col, button, mods, event_type, click_count)
+  end
+
+  @spec handle_scroll_batch(state(), ScrollBatch.t()) :: state()
+  def handle_scroll_batch(state, %ScrollBatch{} = batch) do
+    apply_fenced_scroll_intent(state, batch)
   end
 
   @spec handle_scroll_batch(state(), non_neg_integer(), integer(), :down | :up) ::
@@ -920,34 +1024,149 @@ defmodule MingaEditor.Mouse do
   # the "no re-anchor storm" contract from #2661. The echo top is sticky and
   # editor-owned (never written back), so the async render round trip cannot
   # latch or clobber it.
-  @spec apply_scroll_intent(state(), non_neg_integer(), integer(), :down | :up) :: state()
-  defp apply_scroll_intent(state, window_id, delta_lines, _direction) do
+  @spec apply_fenced_scroll_intent(state(), ScrollBatch.t()) :: state()
+  defp apply_fenced_scroll_intent(state, %ScrollBatch{window_id: window_id} = batch) do
     case Map.fetch(state.workspace.windows.map, window_id) do
       {:ok, %Window{content: {:buffer, buf}} = window} when is_pid(buf) ->
-        now = System.monotonic_time(:millisecond)
-        {scrolled, cursor_pos} = BufferScroll.advance(state, window, buf, delta_lines)
+        updated = resolve_fenced_buffer_scroll(state, window, buf, batch)
 
-        updated =
-          scrolled
-          |> Window.mark_scroll_echo()
-          |> Window.record_scroll_event(now, cursor_pos)
-
-        %{
-          state
-          | workspace:
-              MingaEditor.Session.State.set_windows(
-                state.workspace,
-                MingaEditor.State.Windows.replace_window(
-                  state.workspace.windows,
-                  window_id,
-                  updated
-                )
-              )
-        }
+        state
+        |> replace_scroll_window(window_id, updated)
+        |> maybe_submit_scroll_intent(window, updated)
 
       _ ->
         state
     end
+  end
+
+  @spec resolve_fenced_buffer_scroll(state(), Window.t(), pid(), ScrollBatch.t()) :: Window.t()
+  defp resolve_fenced_buffer_scroll(state, window, buf, %ScrollBatch{} = batch) do
+    enforced_fences? = batch.anchored? or batch.seq > 0
+    accepted_epoch = Window.accepted_content_epoch(window)
+
+    stale_epoch? =
+      accepted_epoch > 0 and (enforced_fences? or batch.content_epoch > 0) and
+        batch.content_epoch < accepted_epoch
+
+    cond do
+      stale_epoch? ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      enforced_fences? and
+          batch.authoritative_scroll_seq < Window.authoritative_scroll_seq(window) ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      InFileReview.rejecting_buffer?(state, buf) ->
+        Window.force_scroll_resync(window, batch.seq)
+
+      true ->
+        active? = window.id == state.workspace.windows.active
+        window = WindowSync.sync_window(window, active?)
+        resolve_synced_buffer_scroll(state, window, buf, batch, enforced_fences?)
+    end
+  end
+
+  @spec resolve_synced_buffer_scroll(
+          state(),
+          Window.t(),
+          pid(),
+          ScrollBatch.t(),
+          boolean()
+        ) :: Window.t()
+  defp resolve_synced_buffer_scroll(state, window, buf, %ScrollBatch{} = batch, enforced_fences?) do
+    cond do
+      enforced_fences? and
+          batch.authoritative_scroll_seq < Window.authoritative_scroll_seq(window) ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      enforced_fences? and batch.fold_generation < Window.fold_generation(window) ->
+        Window.force_scroll_resync(window, batch.seq)
+
+      batch.anchored? ->
+        commit_anchored_seek(state, window, buf, batch)
+
+      batch.delta_rows == 0 ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      true ->
+        now = System.monotonic_time(:millisecond)
+        {scrolled, cursor_pos} = BufferScroll.advance(state, window, buf, batch.delta_rows)
+
+        scrolled
+        |> Window.mark_scroll_echo()
+        |> Window.record_scroll_event(now, cursor_pos, batch.authoritative_scroll_seq)
+        |> Window.acknowledge_scroll(batch.seq)
+    end
+  end
+
+  defp commit_anchored_seek(state, window, buf, batch) do
+    now = System.monotonic_time(:millisecond)
+
+    case BufferScroll.seek_anchor(state, window, buf, batch) do
+      {:ok, scrolled, cursor_pos} ->
+        if batch.anchor_offset > 0 and scrolled.viewport.visual_row_offset < batch.anchor_offset do
+          scrolled
+          |> Window.force_scroll_resync(batch.seq)
+          |> Window.record_scroll_event(now, cursor_pos, batch.authoritative_scroll_seq)
+        else
+          scrolled
+          |> Window.mark_scroll_echo()
+          |> Window.record_scroll_event(now, cursor_pos, batch.authoritative_scroll_seq)
+          |> Window.acknowledge_scroll(batch.seq)
+        end
+
+      :stale ->
+        Window.force_scroll_resync(window, batch.seq)
+    end
+  end
+
+  @spec apply_scroll_intent(state(), non_neg_integer(), integer(), :down | :up) :: state()
+  defp apply_scroll_intent(state, window_id, delta_lines, _direction) do
+    with {:ok, %Window{content: {:buffer, buf}} = window} when is_pid(buf) <-
+           Map.fetch(state.workspace.windows.map, window_id),
+         false <- InFileReview.rejecting_buffer?(state, buf) do
+      now = System.monotonic_time(:millisecond)
+      window = WindowSync.sync_window(window, window.id == state.workspace.windows.active)
+      {scrolled, cursor_pos} = BufferScroll.advance(state, window, buf, delta_lines)
+
+      updated =
+        scrolled
+        |> Window.mark_scroll_echo()
+        |> Window.record_scroll_event(now, cursor_pos)
+
+      state
+      |> replace_scroll_window(window_id, updated)
+      |> maybe_submit_scroll_intent(window, updated)
+    else
+      _unavailable -> state
+    end
+  end
+
+  @spec maybe_submit_scroll_intent(state(), Window.t(), Window.t()) :: state()
+  defp maybe_submit_scroll_intent(state, before, updated) do
+    if updated.wheel_gen != before.wheel_gen or
+         updated.authoritative_scroll_seq != before.authoritative_scroll_seq do
+      {next_state, _rev} = EditorState.submit_render_intent(state)
+      next_state
+    else
+      state
+    end
+  end
+
+  @spec replace_scroll_window(state(), non_neg_integer(), Window.t()) :: state()
+  defp replace_scroll_window(state, window_id, updated) do
+    %{
+      state
+      | workspace:
+          MingaEditor.Session.State.set_windows(
+            state.workspace,
+            MingaEditor.State.Windows.replace_window(
+              state.workspace.windows,
+              window_id,
+              updated
+            )
+          )
+    }
   end
 
   @spec native_gui?(state()) :: boolean()
@@ -982,11 +1201,11 @@ defmodule MingaEditor.Mouse do
       :idle ->
         finish_buffer_drag(state, valid_buffer_capture?(state))
 
-      {:active, _, 65_534, _, _, _} ->
+      {:active, _, 65_534, _, _, _, _} ->
         # The composer is not an editor-buffer selection.
         update_mouse(state, &MouseState.stop_drag/1)
 
-      {:active, _, _, _, _, _} ->
+      {:active, _, _, _, _, _, _} ->
         finish_buffer_drag(state, current_text_buffer_capture?(state))
     end
   end
@@ -1041,8 +1260,13 @@ defmodule MingaEditor.Mouse do
     state = record_left_press(state, row, col, cc)
 
     case MouseState.click_count(state.workspace.mouse) do
-      2 -> reset_split_or_keep(state, row, col)
-      _count -> maybe_start_separator_drag(state, row, col)
+      2 ->
+        reset_split_or_keep(state, row, col)
+
+      _count ->
+        state
+        |> maybe_start_separator_drag(row, col)
+        |> maybe_focus_from_bufferless(row, col)
     end
   end
 
@@ -1225,13 +1449,17 @@ defmodule MingaEditor.Mouse do
   defp navigable_link_at_pos(state, line, col) do
     buf = state.workspace.buffers.active
 
-    with text when is_binary(text) <- cursor_line_text(buf, line),
-         true <- identifier_char_at?(text, col),
-         {{sl, sc}, {el, ec}} <- word_boundaries_at(buf, line, col),
-         true <- navigable_scope?(state, buf, line, col) do
-      {{sl, sc}, {el, Unicode.next_grapheme_byte_offset(text, ec)}}
-    else
-      _ -> nil
+    if is_pid(buf) do
+      doc = Buffer.snapshot(buf)
+
+      with text when is_binary(text) <- Buffer.Document.line_at(doc, line),
+           true <- identifier_char_at?(text, col),
+           {{sl, sc}, {el, ec}} <- select_word_boundaries(doc, line, col),
+           true <- navigable_scope?(state, buf, line, col) do
+        {{sl, sc}, {el, Unicode.next_grapheme_byte_offset(text, ec)}}
+      else
+        _ -> nil
+      end
     end
   catch
     :exit, _ -> nil
@@ -1309,16 +1537,21 @@ defmodule MingaEditor.Mouse do
 
     mouse =
       if schedule? do
-        case CodeHoverWorkflow.dwell_view(state, row, col, Keyword.get(opts, :text_event)) do
+        case CodeHoverWorkflow.pointer_observation(
+               state,
+               row,
+               col,
+               Keyword.get(opts, :text_event)
+             ) do
           nil ->
             mouse
 
-          view ->
+          observation ->
             timer =
               :erlang.start_timer(
                 Config.get(:hover_delay_ms),
                 self(),
-                {:mouse_hover_timeout, view}
+                {:mouse_hover_timeout, observation}
               )
 
             MouseState.accept_hover_timer(mouse, timer)
@@ -1389,7 +1622,7 @@ defmodule MingaEditor.Mouse do
         state
 
       {line, byte} ->
-        buffer = state.workspace.buffers.active
+        {buffer, snapshot} = MouseState.drag_anchor_source(state.workspace.mouse)
 
         update_drag_selection(
           state,
@@ -1397,7 +1630,7 @@ defmodule MingaEditor.Mouse do
           anchor,
           dcc,
           {line, byte},
-          &move_buffer_position(buffer, &1)
+          &Buffer.move_to_if_snapshot(buffer, snapshot, &1)
         )
     end
   end
@@ -1421,13 +1654,6 @@ defmodule MingaEditor.Mouse do
       {:ok, _position} -> enter_visual_if_needed(state, anchor)
       {:error, _reason} -> state
     end
-  end
-
-  @spec move_buffer_position(pid(), text_position()) ::
-          {:ok, text_position()} | {:error, atom()}
-  defp move_buffer_position(buffer, position) do
-    :ok = Buffer.move_to(buffer, position)
-    {:ok, position}
   end
 
   @spec handle_buffer_scroll_at_window(
@@ -1482,28 +1708,52 @@ defmodule MingaEditor.Mouse do
 
   @spec scroll_window_horizontal(state(), term(), integer(), non_neg_integer()) :: state()
   defp scroll_window_horizontal(state, win_id, delta, input_seq \\ 0) do
-    with {:ok, %Window{content: {:buffer, buffer}} = window} when is_pid(buffer) <-
-           Map.fetch(state.workspace.windows.map, win_id),
-         false <- Buffer.get_option(buffer, :wrap) do
-      cursor =
-        if state.workspace.windows.active == win_id,
-          do: Buffer.cursor(buffer),
-          else: window.cursor
+    case Map.fetch(state.workspace.windows.map, win_id) do
+      {:ok, %Window{content: {:buffer, buffer}} = window} when is_pid(buffer) ->
+        cond do
+          InFileReview.rejecting_buffer?(state, buffer) ->
+            replace_scroll_window(
+              state,
+              win_id,
+              Window.acknowledge_horizontal_pan(window, input_seq)
+            )
 
-      window = Window.pan_horizontally(window, delta, cursor, input_seq)
-      windows = Windows.replace_window(state.workspace.windows, win_id, window)
-      %{state | workspace: MingaEditor.Session.State.set_windows(state.workspace, windows)}
-    else
-      _ -> state
+          Buffer.get_option(buffer, :wrap) ->
+            state
+
+          true ->
+            cursor = pan_cursor(state.workspace.windows.active, window, buffer)
+
+            replace_scroll_window(
+              state,
+              win_id,
+              Window.pan_horizontally(window, delta, cursor, input_seq)
+            )
+        end
+
+      _other ->
+        state
     end
   catch
     :exit, _ -> state
+  end
+
+  @spec pan_cursor(Window.id() | nil, Window.t(), pid()) :: Buffer.position()
+  defp pan_cursor(active, %Window{id: id, cursor: cursor}, buffer) do
+    if active == id, do: Buffer.cursor(buffer), else: cursor
   end
 
   # Native wheel events and the terminal's wrapped fallback use the same
   # targeted vertical movement as a scroll batch.
   @spec scroll_active_window_vertical(state(), pid(), integer(), :down | :up) :: state()
   defp scroll_active_window_vertical(state, buf, delta_lines, direction) do
+    if InFileReview.rejecting_buffer?(state, buf),
+      do: state,
+      else: apply_active_wheel(state, buf, delta_lines, direction)
+  end
+
+  @spec apply_active_wheel(state(), pid(), integer(), :down | :up) :: state()
+  defp apply_active_wheel(state, buf, delta_lines, direction) do
     case active_wheel_window(state, buf) do
       {:ok, win_id} ->
         apply_scroll_intent(state, win_id, delta_lines, direction)
@@ -1704,8 +1954,9 @@ defmodule MingaEditor.Mouse do
         ) :: state()
   defp snap_selection_to_words(state, buffer, anchor, {line, byte} = target, move) do
     {anchor_line, anchor_byte} = anchor
-    target_bounds = word_boundaries_at(buffer, line, byte)
-    anchor_bounds = word_boundaries_at(buffer, anchor_line, anchor_byte)
+    {doc, _revision} = Buffer.snapshot_with_revision(buffer)
+    target_bounds = select_word_boundaries(doc, line, byte)
+    anchor_bounds = select_word_boundaries(doc, anchor_line, anchor_byte)
 
     apply_word_drag(state, anchor, target, target_bounds, anchor_bounds, move)
   end
@@ -1792,12 +2043,13 @@ defmodule MingaEditor.Mouse do
 
   defp line_drag_endpoint(buffer, _anchor_line, {line, _byte}) do
     line_text = cursor_line_text(buffer, line)
-    {line, max(byte_size(line_text) - 1, 0)}
+    {line, Buffer.Document.last_grapheme_byte_offset(line_text)}
   end
 
   @spec set_line_visual_selection(state(), text_position()) :: state()
   defp set_line_visual_selection(state, anchor) do
-    visual_state = %VisualState{visual_anchor: anchor, visual_type: :line}
+    visual_state =
+      VisualState.new(:line, anchor, MouseState.drag_anchor_source(state.workspace.mouse))
 
     %{
       state
@@ -1808,14 +2060,45 @@ defmodule MingaEditor.Mouse do
 
   # ── Word boundary detection ────────────────────────────────────────────────
 
-  @spec word_boundaries_at(pid(), non_neg_integer(), non_neg_integer()) ::
+  @spec line_for_target(text_target(), non_neg_integer()) :: {:ok, String.t()} | {:error, atom()}
+  defp line_for_target(%TextTarget{} = target, line) do
+    case Buffer.line_if_sync_revision(
+           target.buffer,
+           {target.source_version, target.source_sequence},
+           line
+         ) do
+      {:ok, text, _snapshot} -> {:ok, text}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp line_for_target(%BufferTarget{buffer: buffer}, line),
+    do: {:ok, cursor_line_text(buffer, line)}
+
+  @spec word_boundaries_for_target(text_target(), non_neg_integer(), non_neg_integer()) ::
           {Minga.Editing.TextObject.position(), Minga.Editing.TextObject.position()} | nil
-  defp word_boundaries_at(buf, line, col) do
-    case Buffer.lines(buf, line, 1) do
-      [text] when byte_size(text) > 0 ->
-        buf
-        |> Buffer.snapshot()
-        |> Editing.select_inner_word({line, col})
+  defp word_boundaries_for_target(%TextTarget{} = target, line, col) do
+    case Buffer.snapshot_with_revision(target.buffer) do
+      {doc, {_path, version, sequence}}
+      when version == target.source_version and sequence == target.source_sequence ->
+        select_word_boundaries(doc, line, col)
+
+      _stale ->
+        nil
+    end
+  end
+
+  defp word_boundaries_for_target(%BufferTarget{buffer: buf}, line, col) do
+    {doc, _revision} = Buffer.snapshot_with_revision(buf)
+    select_word_boundaries(doc, line, col)
+  end
+
+  @spec select_word_boundaries(Buffer.Document.t(), non_neg_integer(), non_neg_integer()) ::
+          {Minga.Editing.TextObject.position(), Minga.Editing.TextObject.position()} | nil
+  defp select_word_boundaries(doc, line, col) do
+    case Buffer.Document.line_at(doc, line) do
+      text when is_binary(text) and byte_size(text) > 0 ->
+        Editing.select_inner_word(doc, {line, col})
 
       _ ->
         nil
@@ -1839,6 +2122,18 @@ defmodule MingaEditor.Mouse do
         state
     end
   end
+
+  # A pane without a buffer (an agent conversation) is focused, so this press reached no buffer: a press on another
+  # pane, its label row included, focuses that pane, as a click on a pane does from a file.
+  @spec maybe_focus_from_bufferless(state(), non_neg_integer(), non_neg_integer()) :: state()
+  defp maybe_focus_from_bufferless(
+         %{workspace: %{mouse: %MouseState{resize: {:active, _}}}} = state,
+         _row,
+         _col
+       ),
+       do: state
+
+  defp maybe_focus_from_bufferless(state, row, col), do: maybe_focus_window_at(state, row, col)
 
   @spec maybe_handle_content_click(state(), non_neg_integer(), non_neg_integer()) :: state()
   defp maybe_handle_content_click(
@@ -2070,8 +2365,10 @@ defmodule MingaEditor.Mouse do
   @spec current_text_buffer_capture?(state()) :: boolean()
   defp current_text_buffer_capture?(%{workspace: %{mouse: mouse}} = state) do
     case MouseState.active_text_drag(mouse) do
-      {:active, _, window_id, buffer, version, _} ->
-        live_text_buffer_owner?(state, window_id, buffer) and Buffer.version(buffer) == version
+      {:active, _, window_id, buffer, version, sequence, _} ->
+        live_text_buffer_owner?(state, window_id, buffer) and
+          not InFileReview.rejecting_buffer?(state, buffer) and
+          Buffer.sync_revision(buffer) == {version, sequence}
 
       :idle ->
         false
@@ -2136,7 +2433,16 @@ defmodule MingaEditor.Mouse do
     display_col = visible_col + window.viewport.left
 
     if local_row < 0 or local_row >= content_h do
-      resolve_drag_buffer_pos(buf, local_row, display_col, scroll_top, content_h, total_lines)
+      resolve_drag_buffer_pos(
+        state,
+        window,
+        buf,
+        local_row,
+        display_col,
+        scroll_top,
+        content_h,
+        total_lines
+      )
     else
       case HitTest.position(
              state,
@@ -2151,7 +2457,16 @@ defmodule MingaEditor.Mouse do
           pos
 
         _target_or_miss ->
-          resolve_drag_buffer_pos(buf, local_row, display_col, scroll_top, content_h, total_lines)
+          resolve_drag_buffer_pos(
+            state,
+            window,
+            buf,
+            local_row,
+            display_col,
+            scroll_top,
+            content_h,
+            total_lines
+          )
       end
     end
   catch
@@ -2159,6 +2474,8 @@ defmodule MingaEditor.Mouse do
   end
 
   @spec resolve_drag_buffer_pos(
+          state(),
+          Window.t(),
           pid(),
           integer(),
           non_neg_integer(),
@@ -2166,9 +2483,18 @@ defmodule MingaEditor.Mouse do
           pos_integer(),
           pos_integer()
         ) :: {non_neg_integer(), non_neg_integer()}
-  defp resolve_drag_buffer_pos(buf, local_row, local_col, scroll_top, content_h, total_lines) do
+  defp resolve_drag_buffer_pos(
+         state,
+         window,
+         buf,
+         local_row,
+         local_col,
+         scroll_top,
+         content_h,
+         total_lines
+       ) do
     line = drag_target_line(local_row, scroll_top, content_h, total_lines)
-    {line, HitTest.clamp_col_to_line(buf, line, local_col)}
+    {line, HitTest.source_byte_at_display_col(state, buf, window, line, local_col)}
   end
 
   @spec drag_target_line(integer(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
@@ -2300,7 +2626,8 @@ defmodule MingaEditor.Mouse do
 
   @spec set_char_visual_selection(state(), {non_neg_integer(), non_neg_integer()}) :: state()
   defp set_char_visual_selection(state, anchor) do
-    visual_state = %VisualState{visual_anchor: anchor, visual_type: :char}
+    visual_state =
+      VisualState.new(:char, anchor, MouseState.drag_anchor_source(state.workspace.mouse))
 
     %{
       state

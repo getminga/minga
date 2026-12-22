@@ -111,7 +111,7 @@ defmodule MingaEditor.RenderPipeline.DisplayedHighlightsTest do
          intent: intent,
          buffer: buffer
        } do
-    theme = Theme.get!(:one_light)
+    theme = Theme.get!(:catppuccin_latte)
     original = Intent.displayed_highlights(intent)[buffer]
 
     rethemed = %{

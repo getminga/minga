@@ -138,9 +138,7 @@ defmodule Minga.Keymap.Active do
   @spec leader_trie(GenServer.server()) :: Bindings.node_t()
   def leader_trie, do: leader_trie(__MODULE__)
 
-  def leader_trie(server) do
-    ets_get(server, @leader_trie_key, Defaults.leader_trie())
-  end
+  def leader_trie(server), do: stored_leader_trie(server)
 
   @doc """
   Returns the command the leader sequence `keys` (without the leader key) runs, or nil.
@@ -262,15 +260,16 @@ defmodule Minga.Keymap.Active do
   Resolves a key binding for a mode with filetype priority.
 
   Checks the filetype-scoped trie first, then falls back to the global
-  mode trie. Returns `{:command, atom()}` on match, or `:not_found`.
+  mode trie, preserving `{:prefix, sub_node}` entries and merging shared
+  prefix subtrees when both layers bind beneath the same key.
 
   This is the single lookup function mode modules should use instead of
   calling `mode_trie/1` directly.
   """
   @spec resolve_mode_binding(atom(), atom() | nil, Bindings.key()) ::
-          {:command, atom()} | :not_found
+          {:command, atom() | tuple()} | {:prefix, Bindings.node_t()} | :not_found
   @spec resolve_mode_binding(GenServer.server(), atom(), atom() | nil, Bindings.key()) ::
-          {:command, atom()} | :not_found
+          {:command, atom() | tuple()} | {:prefix, Bindings.node_t()} | :not_found
   def resolve_mode_binding(mode, filetype, key),
     do: resolve_mode_binding(__MODULE__, mode, filetype, key)
 
@@ -282,17 +281,18 @@ defmodule Minga.Keymap.Active do
       when is_atom(mode) and is_atom(filetype) and (is_atom(key) or is_tuple(key)) do
     ft_trie = filetype_mode_trie(server, filetype, mode)
 
-    case Bindings.lookup(ft_trie, key) do
-      {:command, _} = match -> match
-      # Prefix matches and :not_found both fall through to the global trie.
-      # A partial match in the filetype trie shouldn't block a direct command
-      # in the global trie (single-key insert bindings can't be prefixes).
-      _ -> lookup_global_mode(server, mode, key)
+    case {Bindings.lookup(ft_trie, key), lookup_global_mode(server, mode, key)} do
+      {{:command, _} = match, _global} -> match
+      {{:prefix, ft_sub}, {:prefix, global_sub}} -> {:prefix, Bindings.merge(global_sub, ft_sub)}
+      {{:prefix, _} = match, :not_found} -> match
+      # A partial prefix in the filetype trie does not block a direct command in the global trie.
+      {{:prefix, _ft_sub}, {:command, _} = match} -> match
+      {:not_found, global_result} -> global_result
     end
   end
 
   @spec lookup_global_mode(GenServer.server(), atom(), Bindings.key()) ::
-          {:command, atom()} | :not_found
+          {:command, atom() | tuple()} | {:prefix, Bindings.node_t()} | :not_found
   defp lookup_global_mode(server, mode, key) do
     trie = mode_trie(server, mode)
     Bindings.lookup(trie, key)
@@ -477,10 +477,20 @@ defmodule Minga.Keymap.Active do
     end
   end
 
+  # The defaults are built only when the table has no trie yet. The render path reads the trie every frame, and
+  # building the default trie as a fallback argument on every read would rebuild every leader binding each time.
+  @spec stored_leader_trie(GenServer.server()) :: Bindings.node_t()
+  defp stored_leader_trie(server) do
+    case :ets.lookup(table_name(server), @leader_trie_key) do
+      [{@leader_trie_key, trie}] -> trie
+      [] -> Defaults.leader_trie()
+    end
+  end
+
   @spec update_leader_trie(GenServer.server(), (Bindings.node_t() -> Bindings.node_t())) :: :ok
   defp update_leader_trie(server, fun) do
     table = table_name(server)
-    put_leader_trie(table, fun.(ets_get(server, @leader_trie_key, Defaults.leader_trie())))
+    put_leader_trie(table, fun.(stored_leader_trie(server)))
     :ok
   end
 

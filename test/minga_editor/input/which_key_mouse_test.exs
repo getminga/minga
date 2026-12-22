@@ -14,6 +14,32 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
   defp whichkey(ctx), do: Runtime.state(editor_state(ctx).shell_runtime).whichkey
   defp shown_path(ctx), do: WhichKey.path(whichkey(ctx))
 
+  test "Escape forgets the count before a Normal-mode leader sequence" do
+    ctx = start_editor("one\ntwo\nthree\nfour\nfive")
+
+    send_keys_sync(ctx, "3 <Esc>dd")
+
+    assert buffer_content(ctx) == "two\nthree\nfour\nfive"
+  end
+
+  test "Escape forgets the count before a Visual-mode leader without leaving Visual mode" do
+    ctx = start_editor("one\ntwo\nthree\nfour\nfive")
+
+    send_keys_sync(ctx, "V3 <Esc>")
+    assert editor_mode(ctx) == :visual
+
+    send_keys_sync(ctx, "jd")
+    assert buffer_content(ctx) == "three\nfour\nfive"
+  end
+
+  test "Escape closes an uncounted leader sequence and leaves the next command independent" do
+    ctx = start_editor("one\ntwo\nthree")
+
+    send_keys_sync(ctx, " f<Esc>dd")
+
+    assert buffer_content(ctx) == "two\nthree"
+  end
+
   test "the mode pill opens top-level which-key at once, without waiting for the pause" do
     ctx = start_editor("hello")
 
@@ -186,16 +212,14 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     assert buffer_content(ctx) == "hello"
   end
 
-  # Every mode the pill can be clicked in: it opens the leader in which-key, the key typed next walks it, Escape closes
-  # only the panel, and nothing reaches the buffer. An operator waiting for its motion does not survive the pill.
+  # Every leader-eligible mode the pill can open in starts the leader cleanly, and Escape closes only the panel.
   for {name, keys, mode_after} <- [
         {"Normal", "", :normal},
         {"Insert", "i", :insert},
         {"Visual", "v", :visual},
         {"Visual line", "V", :visual},
         {"Replace", "R", :replace},
-        {"Operator-pending", "d", :normal},
-        {"Search", "/", :search}
+        {"Operator-pending", "d", :normal}
       ] do
     test "in #{name} mode, the mode pill opens the leader and types nothing" do
       ctx = start_editor("hello")
@@ -214,7 +238,21 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     end
   end
 
-  test "over a completion popup in Insert mode, the mode pill closes the popup and opens the leader" do
+  test "in Search mode, the mode pill does not steal focus or open the leader" do
+    ctx = start_editor("hello")
+    send_keys_sync(ctx, "/")
+
+    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    assert shown_path(ctx) == nil
+    assert editor_mode(ctx) == :search
+
+    send_keys_sync(ctx, "l")
+    assert shown_path(ctx) == nil
+    assert editor_mode(ctx) == :search
+    assert buffer_content(ctx) == "hello"
+  end
+
+  test "over an active completion popup in Insert mode, the mode pill leaves completion focused" do
     ctx = start_editor("hello")
     send_keys_sync(ctx, "A")
 
@@ -240,8 +278,8 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
 
     send_gui_action(ctx, {:execute_command, "which_key_open"})
 
-    refute completion_visible?(ctx)
-    assert shown_path(ctx) == "SPC"
+    assert completion_visible?(ctx)
+    assert shown_path(ctx) == nil
     assert buffer_content(ctx) == "hello"
   end
 

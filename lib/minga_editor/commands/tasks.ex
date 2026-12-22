@@ -37,6 +37,34 @@ defmodule MingaEditor.Commands.Tasks do
     execute: &TaskReviewWorkflow.unwitnessed_decision/1
   )
 
+  command(:task_review_reject_all, "Reject remaining changes",
+    execute: &TaskReviewWorkflow.confirm_reject_all/1,
+    requires_buffer: false
+  )
+
+  command(:task_review_expand_all, "Expand all files",
+    execute: &TaskReviewWorkflow.expand_all/1,
+    requires_buffer: false
+  )
+
+  command(:task_review_collapse_settled, "Collapse settled",
+    execute: &TaskReviewWorkflow.collapse_settled/1,
+    requires_buffer: false
+  )
+
+  command(:task_review_focus, "Focus review",
+    execute: &TaskReviewWorkflow.focus_pane/1,
+    requires_buffer: false
+  )
+
+  command(:task_review_step_down, "Next review row",
+    execute: &TaskReviewWorkflow.step_row(&1, :next)
+  )
+
+  command(:task_review_step_up, "Previous review row",
+    execute: &TaskReviewWorkflow.step_row(&1, :previous)
+  )
+
   command(:task_review_next, "Next change", execute: &TaskReviewWorkflow.navigate(&1, :next))
 
   command(:task_review_previous, "Previous change",
@@ -46,9 +74,14 @@ defmodule MingaEditor.Commands.Tasks do
   command(:task_review_jump, "Go to change", execute: &TaskReviewWorkflow.jump/1)
 
   command(:task_review_conversation, "Focus agent",
-    execute: &TaskReviewWorkflow.focus_conversation/1
+    execute: &TaskReviewWorkflow.focus_conversation/1,
+    requires_buffer: false
   )
 
-  command(:task_review_close, "Close review", execute: &TaskReviewWorkflow.close/1)
+  command(:task_review_close, "Close review",
+    execute: &TaskReviewWorkflow.close/1,
+    requires_buffer: false
+  )
+
   command(:task_review_escape, "Dismiss review or preview", execute: &TaskReviewWorkflow.escape/1)
 end

@@ -15,15 +15,15 @@ def started_call(glyph,label,report,cur=False):
     return f'<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:#a5a39e;height:22px;{bg}"><span style="width:52px">Started</span>{glyph}<span style="color:#dcdce2">{label}</span><span style="flex:1"></span><span>{report}</span></div>'
 left=f'''<div style="flex:1;min-width:0;display:flex;flex-direction:column;background:#1e1f24">
   <div class="mono" style="height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 22px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;color:#a5a39e">{g(W,12)}<span style="color:#ecebe8;font-family:-apple-system,sans-serif">Review the marketing site for unfair claims</span><span style="flex:1"></span><span>8 min · GPT-6.2 Sol</span></div>
-  <div style="flex:1;padding:18px 28px 0;display:flex;flex-direction:column;gap:16px;font-size:14px;line-height:17px;max-width:720px">
-    <div><div style="color:#6cb8f5;font-size:11.5px;font-weight:600;margin-bottom:2px">You</div><div>Read the five site pages as a skeptical senior engineer coming from Hacker News. Any unfair claims about other editors? Any jargon that does not land?</div></div>
-    <div><div style="color:#b98cf0;font-size:11.5px;font-weight:600;margin-bottom:2px">Minga</div><div style="color:#dcdce2">I will split this four ways: facts, fairness, jargon, and how skeptics react to change. Then I will put the hardest hits in one list.</div></div>
+  <div style="flex:1;padding:18px 16px 0"><div style="max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:14px;font-size:13.5px;line-height:21.5px">
+    <div style="padding:9px 14px 11px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.10);color:#ecebe8">Read the five site pages as a skeptical senior engineer coming from Hacker News. Any unfair claims about other editors? Any jargon that does not land?</div>
+    <div style="color:rgba(236,235,232,0.85)">I will split this four ways: facts, fairness, jargon, and how skeptics react to change. Then I will put the hardest hits in one list.</div>
     <div style="display:flex;flex-direction:column;gap:2px">
       {started_call(W,"4 subagents","1 of 4 reports in",True)}
     </div>
-    <div><div style="color:#b98cf0;font-size:11.5px;font-weight:600;margin-bottom:2px">Minga</div><div style="color:#dcdce2">1 of 4 reports in, from the Editorial and Jargon Roaster. Waiting on the other three before I put the findings together.</div></div>
+    <div style="color:rgba(236,235,232,0.85)">1 of 4 reports in, from the Editorial and Jargon Roaster. Waiting on the other three before I put the findings together.</div>
     {step(W,'<span style="color:#b98cf0">3 subagents working</span>')}
-  </div>
+  </div></div>
   <div style="margin:0 22px 12px;border:1px dashed rgba(255,255,255,0.16);border-radius:8px;padding:10px 12px 10px">
     <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: the Started row opens the first subagent its <span class="mono" style="color:#b98cf0">task</span> call started; in the peek, <span class="mono" style="color:#6cb8f5">]]</span> and <span class="mono" style="color:#6cb8f5">[[</span> step through that call's 4 subagents, here to the third</div>
     <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: <span class="mono" style="color:#b98cf0">SPC a l</span> shows the same agent as a tree in the agents drawer</div>

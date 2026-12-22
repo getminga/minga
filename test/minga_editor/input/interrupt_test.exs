@@ -37,7 +37,6 @@ defmodule MingaEditor.Input.InterruptTest do
   alias MingaEditor.Window
 
   @ctrl_g 7
-  @modal_variants [:picker, :prompt, :completion, :conflict]
 
   defp base_state(opts \\ []) do
     buf_opts = Keyword.get(opts, :buffer_opts, content: "hello\nworld")
@@ -91,7 +90,9 @@ defmodule MingaEditor.Input.InterruptTest do
 
   defp open_modal_variant(state, :completion) do
     completion = %Completion{items: [], trigger_position: {0, 0}}
-    ModalWorkflow.open(state, {:completion, CompletionPayload.new(1, completion: completion)})
+
+    %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+    |> ModalWorkflow.open({:completion, CompletionPayload.new(1, completion: completion)})
   end
 
   defp open_modal_variant(state, :conflict) do
@@ -434,27 +435,79 @@ defmodule MingaEditor.Input.InterruptTest do
       assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
       assert new_state.workspace.editing.mode == :normal
     end
+
+    test "resets active register and change recorder on non-normal interrupt" do
+      state = base_state()
+      vim = state.workspace.editing
+      reg = MingaEditor.State.Registers.set_active(vim.reg, "a")
+      rec = MingaEditor.ChangeRecorder.start_recording(vim.change_recorder)
+
+      dirty_vim =
+        vim
+        |> VimState.transition(:operator_pending, %Minga.Mode.OperatorPendingState{
+          operator: :delete
+        })
+        |> VimState.set_registers(reg)
+        |> VimState.set_change_recorder(rec)
+
+      state = %{state | workspace: SessionState.set_editing(state.workspace, dirty_vim)}
+
+      assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert new_state.workspace.editing.mode == :normal
+      assert new_state.workspace.editing.mode_state == Mode.initial_state()
+      assert new_state.workspace.editing.reg.active == ""
+      assert new_state.workspace.editing.change_recorder.phase == :idle
+      assert new_state.workspace.editing.change_recorder.pending_keys == []
+    end
   end
 
   describe "overlay dismissal" do
-    test "closes open picker" do
+    test "cancels a picker without resetting the underlying Insert mode" do
       state = base_state()
-
-      picker =
-        MingaEditor.UI.Picker.new([
-          %MingaEditor.UI.Picker.Item{id: "a", label: "a"},
-          %MingaEditor.UI.Picker.Item{id: "b", label: "b"},
-          %MingaEditor.UI.Picker.Item{id: "c", label: "c"}
-        ])
-
-      state =
-        ModalWorkflow.open(
-          state,
-          {:picker, PickerPayload.new(%Picker{picker: picker, source: nil})}
-        )
+      workspace = SessionState.transition_mode(state.workspace, :insert)
+      state = open_modal_variant(%{state | workspace: workspace}, :picker)
 
       assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
       assert Runtime.state(new_state.shell_runtime).modal == :none
+      assert new_state.workspace.editing == workspace.editing
+    end
+
+    test "Ctrl-G after live picker preview restores both the original file and prior Vim state" do
+      preview = start_supervised!({Minga.Buffer.Process, content: "preview"})
+
+      state = base_state() |> with_active_buffer_window()
+      origin_buf = state.workspace.buffers.active
+      restore = MingaEditor.UI.Picker.Source.capture_origin(state)
+
+      buffers_with_preview = MingaEditor.State.Buffers.add(state.workspace.buffers, preview)
+      preview_buffers = MingaEditor.State.Buffers.switch_to_pid(buffers_with_preview, preview)
+      visual_state = %Minga.Mode.VisualState{visual_type: :char, visual_anchor: {0, 1}}
+
+      preview_workspace =
+        state.workspace
+        |> SessionState.activate_buffer(preview_buffers)
+        |> SessionState.transition_mode(:visual, visual_state)
+
+      picker =
+        MingaEditor.UI.Picker.new([
+          %MingaEditor.UI.Picker.Item{id: "p", label: "p"}
+        ])
+
+      picker_state = %Picker{
+        picker: picker,
+        source: MingaEditor.UI.Picker.BufferSource,
+        restore: restore
+      }
+
+      state =
+        %{state | workspace: preview_workspace}
+        |> ModalWorkflow.open({:picker, PickerPayload.new(picker_state)})
+
+      assert {:handled, canceled} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert Runtime.state(canceled.shell_runtime).modal == :none
+      assert canceled.workspace.buffers.active == origin_buf
+      assert canceled.workspace.editing.mode == :visual
+      assert canceled.workspace.editing.mode_state == visual_state
     end
 
     test "dismisses which-key popup" do
@@ -466,17 +519,21 @@ defmodule MingaEditor.Input.InterruptTest do
       assert Runtime.state(new_state.shell_runtime).whichkey.show == false
     end
 
-    test "dismisses conflict prompt" do
+    test "preserves conflict prompt instead of dismissing it" do
       state = base_state()
       buf = state.workspace.buffers.active
       state = ModalWorkflow.open(state, {:conflict, ConflictPayload.new(buf, "/tmp/test.txt")})
 
-      assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
-      refute ModalOverlay.match(Runtime.state(new_state.shell_runtime).modal, :conflict)
+      assert {:handled, ^state} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert ModalOverlay.match(Runtime.state(state.shell_runtime).modal, :conflict)
     end
 
     test "closes completion menu" do
-      state = base_state()
+      state = %{
+        base_state()
+        | workspace: SessionState.transition_mode(base_state().workspace, :insert)
+      }
+
       completion = %Completion{items: [], trigger_position: {0, 0}}
 
       payload =
@@ -516,7 +573,7 @@ defmodule MingaEditor.Input.InterruptTest do
   end
 
   describe "combined resets" do
-    for variant <- @modal_variants do
+    for variant <- [:prompt, :completion] do
       test "resets stale axes while dismissing #{variant} modal" do
         variant = unquote(variant)
 
@@ -529,12 +586,68 @@ defmodule MingaEditor.Input.InterruptTest do
         assert_known_good_after_interrupt(new_state, hover)
       end
     end
+
+    test "conflict modal freezes editor axes and preserves conflict on Ctrl-G" do
+      {state, _hover} =
+        base_state()
+        |> open_modal_variant(:conflict)
+        |> dirty_interrupt_axes()
+
+      assert {:handled, ^state} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert ModalOverlay.match(Runtime.state(state.shell_runtime).modal, :conflict)
+    end
   end
 
   describe "handler ordering" do
-    test "Interrupt is first in overlay_handlers" do
-      [first | _] = Input.overlay_handlers()
-      assert first == Interrupt
+    test "ConflictPrompt precedes Interrupt in overlay_handlers" do
+      [first, second | _] = Input.overlay_handlers()
+      assert first == MingaEditor.Input.ConflictPrompt
+      assert second == Interrupt
+    end
+  end
+
+  describe "retired buffer conflict cleanup" do
+    test "retiring a conflict's owning buffer clears only that conflict and keeps unrelated conflicts active" do
+      base = base_state()
+      buf_a = base.workspace.buffers.active
+      buf_b = start_supervised!({BufferProcess, content: "other"}, id: {:conflict_b, make_ref()})
+
+      buffers = Buffers.add_background(base.workspace.buffers, buf_b)
+      state = %{base | workspace: SessionState.set_buffers(base.workspace, buffers)}
+
+      # Retiring buf_a clears buf_a's conflict
+      conflict_a =
+        state
+        |> ModalWorkflow.open({:conflict, ConflictPayload.new(buf_a, "/tmp/a.txt")})
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("a.txt changed on disk")
+
+      retired_a = EditorState.remove_buffer(conflict_a, buf_a)
+      assert retired_a.shell_runtime.state.modal == :none
+      assert retired_a.shell_runtime.state.notice.message == nil
+
+      # Retiring buf_a leaves an unrelated conflict on buf_b intact
+      conflict_b =
+        ModalWorkflow.open(state, {:conflict, ConflictPayload.new(buf_b, "/tmp/b.txt")})
+
+      retired_other = EditorState.remove_buffer(conflict_b, buf_a)
+      assert {:conflict, %{buffer: ^buf_b}} = retired_other.shell_runtime.state.modal
+
+      # Even if a buffer exits directly before remove_buffer runs, ConflictPrompt and Interrupt
+      # dismiss the dead buffer's conflict cleanly instead of trapping Escape/Ctrl-G or crashing
+      {:ok, doomed_buf} = BufferProcess.start_link(content: "doomed")
+
+      dead_conflict =
+        ModalWorkflow.open(state, {:conflict, ConflictPayload.new(doomed_buf, "/tmp/doomed.txt")})
+
+      :ok = GenServer.stop(doomed_buf)
+
+      assert {:passthrough, after_key} =
+               MingaEditor.Input.ConflictPrompt.handle_key(dead_conflict, ?r, 0)
+
+      assert after_key.shell_runtime.state.modal == :none
+
+      assert {:handled, after_ctrl_g} = Interrupt.handle_key(dead_conflict, @ctrl_g, 0)
+      assert after_ctrl_g.shell_runtime.state.modal == :none
     end
   end
 end

@@ -110,6 +110,17 @@ defmodule MingaEditor.Agent.MentionRanking do
     end
   end
 
+  @doc """
+  Returns the grapheme indices of a row's `name` that the typed letters matched, for highlighting.
+
+  The name is matched the way the ranker weights it: by the query, or by its last segment once the query names a folder (`lib/ret` highlights `ret`).
+  """
+  @spec name_matches(String.t(), String.t()) :: [non_neg_integer()]
+  def name_matches(name, query) when is_binary(name) and is_binary(query) do
+    typed = query |> String.split("/") |> List.last()
+    MingaEditor.UI.Picker.match_positions(name, typed)
+  end
+
   @doc "Returns whether a completion path names a folder."
   @spec folder?(String.t()) :: boolean()
   def folder?(path), do: String.ends_with?(path, "/")

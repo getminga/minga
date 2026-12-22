@@ -42,7 +42,9 @@ defmodule Minga.Config.Loader do
   alias Minga.Config.Options
   alias Minga.Config.Writer
   alias Minga.Extension.ArtifactAdmission
+  alias Minga.Extension.BackgroundInstall
   alias Minga.Extension.ContributionCleanup
+  alias Minga.Extension.InstallPlan
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap
@@ -51,6 +53,9 @@ defmodule Minga.Config.Loader do
   alias Minga.Project.Trust
   alias Minga.Log
   alias Minga.Telemetry.StartupProgress
+
+  # Reloads and background activations take this lock, so neither runs in the middle of a reload.
+  @reload_lock {__MODULE__, :reload}
 
   @extracted_extensions [
     {:minga_adversarial, "minga-adversarial",
@@ -74,6 +79,7 @@ defmodule Minga.Config.Loader do
            options_server: options_server(),
            cleanup_callbacks: %{atom() => ContributionCleanup.cleanup_fun()} | nil,
            config_home: String.t() | nil,
+           gateway_registry: GenServer.server() | nil,
            project_root: String.t() | nil
          }
 
@@ -114,7 +120,8 @@ defmodule Minga.Config.Loader do
            gui_settings_path: String.t(),
            gui_settings_error: String.t() | nil,
            after_error: String.t() | nil,
-           lsp_settings: %{atom() => map()}
+           lsp_settings: %{atom() => map()},
+           pending_installs: [atom()]
          }
 
   @typedoc """
@@ -164,6 +171,7 @@ defmodule Minga.Config.Loader do
       options_server: options_server,
       cleanup_callbacks: Keyword.get(opts, :cleanup_callbacks),
       config_home: Keyword.get(opts, :config_home),
+      gateway_registry: Keyword.get(opts, :gateway_registry, default_gateway_registry(name)),
       project_root: Keyword.get(opts, :project_root)
     }
 
@@ -185,7 +193,8 @@ defmodule Minga.Config.Loader do
         :ok =
           maybe_seal_artifact_generation(
             artifact_admission,
-            Application.get_env(:minga, :seal_extension_artifact_generation, true)
+            Application.get_env(:minga, :seal_extension_artifact_generation, true),
+            report.pending_installs
           )
 
         %{
@@ -201,12 +210,25 @@ defmodule Minga.Config.Loader do
     )
   end
 
-  @spec maybe_seal_artifact_generation(GenServer.server(), boolean()) :: :ok
-  defp maybe_seal_artifact_generation(server, true) do
-    :ok = ArtifactAdmission.seal(server: server)
+  # Extensions still installing were declared at startup, so they keep the right to their first admission.
+  @spec maybe_seal_artifact_generation(GenServer.server(), boolean(), [atom()]) :: :ok
+  defp maybe_seal_artifact_generation(server, true, pending_installs) do
+    :ok =
+      ArtifactAdmission.seal(
+        server: server,
+        reserve: Enum.map(pending_installs, &{:extension, &1})
+      )
   end
 
-  defp maybe_seal_artifact_generation(_server, false), do: :ok
+  defp maybe_seal_artifact_generation(_server, false, _pending_installs), do: :ok
+
+  @doc """
+  Returns the extensions this config declares that were not installed when Minga started.
+
+  They are declared but not started; `Minga.Extension.BackgroundInstall` installs them after the editor opens and starts each one as it finishes. Empty when everything was installed, which is when every extension loads before the first frame.
+  """
+  @spec pending_installs(GenServer.server()) :: [atom()]
+  def pending_installs(server \\ __MODULE__), do: Agent.get(server, & &1.report.pending_installs)
 
   @doc """
   Returns the resolved global config file path.
@@ -366,14 +388,25 @@ defmodule Minga.Config.Loader do
   @doc "Runs a reload and reports whether the global config was evaluated."
   @spec reload_outcome(GenServer.server(), :same | {:root, String.t() | nil}) :: reload_outcome()
   def reload_outcome(server, target) do
-    Writer.set_reloading(true)
+    between_reloads(fn ->
+      Writer.set_reloading(true)
 
-    try do
-      do_reload(server, target)
-    after
-      Writer.set_reloading(false)
-    end
+      try do
+        do_reload(server, target)
+      after
+        Writer.set_reloading(false)
+      end
+    end)
   end
+
+  @doc """
+  Runs `fun` when no config reload is in progress, and holds the next reload off until it returns.
+
+  A reload stops, forgets and declares again every extension, so anything that starts an extension on its own, such as `Minga.Extension.BackgroundInstall` when an install finishes, runs through here. Reloads themselves take the same lock, so they never overlap either.
+  """
+  @spec between_reloads((-> result)) :: result when result: term()
+  def between_reloads(fun) when is_function(fun, 0),
+    do: :global.trans({@reload_lock, self()}, fun, [node()])
 
   @spec result(reload_outcome()) :: reload_result()
   defp result({:evaluated, result, _failure, _project_message}), do: result
@@ -764,7 +797,9 @@ defmodule Minga.Config.Loader do
          project_config_message(new_report.project_config)}
 
       {:error, message} ->
-        restart_error = maybe_start_all_extensions(inputs.cleanup_callbacks, [])
+        restart_error =
+          maybe_start_all_extensions(inputs.cleanup_callbacks, [], pending_installs_now())
+
         reject_reload(server, merge_error_messages([message, restart_error]))
     end
   end
@@ -830,6 +865,7 @@ defmodule Minga.Config.Loader do
       register_default_popup_rules()
 
       if safe_mode? do
+        :ok = install_model_gateways(inputs, [])
         safe_mode_report(config_path, config_dir)
       else
         alias Minga.Telemetry.StartupTimer
@@ -848,7 +884,8 @@ defmodule Minga.Config.Loader do
         # 3. Eval global config
         custom_config? = cli_config_file() != nil
 
-        config_eval_failure = eval_global_config(config_path, custom_config?, previous_failure)
+        config_eval_failure =
+          eval_global_config_with_gateways(inputs, config_path, custom_config?, previous_failure)
 
         load_error =
           if custom_config? and config_eval_failure == nil and
@@ -890,7 +927,10 @@ defmodule Minga.Config.Loader do
         # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
         # declaration: a missing one would terminate its tree mid-stream.
         restore_busy_declarations(busy)
-        start_all_error = maybe_start_all_extensions(inputs.cleanup_callbacks, busy)
+        pending_installs = pending_installs_now()
+
+        start_all_error =
+          maybe_start_all_extensions(inputs.cleanup_callbacks, busy, pending_installs)
 
         StartupTimer.mark(:config_extensions_started)
 
@@ -936,7 +976,8 @@ defmodule Minga.Config.Loader do
           gui_settings_path: gui_settings_path,
           gui_settings_error: gui_settings_error,
           after_error: after_error,
-          lsp_settings: lsp_settings
+          lsp_settings: lsp_settings,
+          pending_installs: pending_installs
         }
       end
     after
@@ -969,7 +1010,8 @@ defmodule Minga.Config.Loader do
       gui_settings_path: gui_settings_path,
       gui_settings_error: nil,
       after_error: nil,
-      lsp_settings: %{}
+      lsp_settings: %{},
+      pending_installs: []
     }
   end
 
@@ -1174,13 +1216,13 @@ defmodule Minga.Config.Loader do
   # contributions the reload reset, and says why it was not reloaded.
   @spec maybe_start_all_extensions(
           %{atom() => ContributionCleanup.cleanup_fun()} | nil,
-          [busy_extension()]
+          [busy_extension()],
+          [atom()]
         ) :: String.t() | nil
-  defp maybe_start_all_extensions(cleanup_callbacks, busy) do
+  defp maybe_start_all_extensions(cleanup_callbacks, busy, pending_installs) do
     start_error =
-      if Process.whereis(Minga.Extension.RootSupervisor) != nil &&
-           Application.get_env(:minga, :load_extensions, true) do
-        start_all_extensions(cleanup_callbacks)
+      if extensions_load?() do
+        start_all_extensions(cleanup_callbacks, pending_installs)
       end
 
     merge_error_messages([
@@ -1190,13 +1232,37 @@ defmodule Minga.Config.Loader do
     ])
   end
 
-  @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
+  @spec extensions_load?() :: boolean()
+  defp extensions_load? do
+    Process.whereis(Minga.Extension.RootSupervisor) != nil and
+      Application.get_env(:minga, :load_extensions, true)
+  end
+
+  # The split at startup: an extension that is not installed yet does not hold up the first frame. It is left
+  # declared but not started, and the background install picks it up once the editor is open. On a reload, what the
+  # background install owns decides it (`InstallPlan.reload_pending/2`).
+  @spec pending_installs_now() :: [atom()]
+  defp pending_installs_now do
+    if extensions_load?() and Application.get_env(:minga, :background_extension_installs, true),
+      do: InstallPlan.reload_pending(InstallPlan.missing(ExtRegistry), background_ownership()),
+      else: []
+  end
+
+  # Not running at startup, before the editor opens; nothing is installing in the background then.
+  @spec background_ownership() :: InstallPlan.ownership()
+  defp background_ownership do
+    BackgroundInstall.ownership()
+  catch
+    :exit, _not_running -> %{installing: [], installed: []}
+  end
+
+  @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil, [atom()]) ::
           String.t() | nil
-  defp start_all_extensions(cleanup_callbacks) do
+  defp start_all_extensions(cleanup_callbacks, pending_installs) do
     case ExtSupervisor.start_all(
            Minga.Extension.Supervisor,
            Minga.Extension.Registry,
-           cleanup_opts(cleanup_callbacks)
+           [pending_installs: pending_installs] ++ cleanup_opts(cleanup_callbacks)
          ) do
       :ok ->
         nil
@@ -1701,6 +1767,31 @@ defmodule Minga.Config.Loader do
 
       {:error, reason} ->
         reason
+    end
+  end
+
+  @spec default_gateway_registry(GenServer.name()) :: GenServer.server() | nil
+  defp default_gateway_registry(__MODULE__), do: MingaAgent.InferenceRouteRegistry
+  defp default_gateway_registry(_isolated_loader), do: nil
+
+  @spec install_model_gateways(inputs(), [MingaAgent.ModelGateway.t()]) :: :ok
+  defp install_model_gateways(%{gateway_registry: nil}, _gateways), do: :ok
+
+  defp install_model_gateways(%{gateway_registry: registry, config_home: home}, gateways),
+    do: MingaAgent.ModelGateway.install(registry, gateways, config_dir: home)
+
+  @spec eval_global_config_with_gateways(inputs(), String.t(), boolean(), LoadFailure.t() | nil) ::
+          LoadFailure.t() | nil
+  defp eval_global_config_with_gateways(inputs, path, custom?, previous_failure) do
+    previous = Process.put(:minga_config_model_gateways, %{})
+
+    try do
+      failure = eval_global_config(path, custom?, previous_failure)
+      gateways = if failure, do: [], else: Map.values(Process.get(:minga_config_model_gateways))
+      :ok = install_model_gateways(inputs, gateways)
+      failure
+    after
+      restore_pdict(:minga_config_model_gateways, previous)
     end
   end
 

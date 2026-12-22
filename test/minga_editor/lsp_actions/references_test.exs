@@ -25,7 +25,7 @@ defmodule MingaEditor.LspActions.ReferencesTest do
 
     for {response, status, message} <- cases do
       {state, operation} = start_operation()
-      state = LspActions.handle_references_response(state, response, operation.id)
+      {:failed, state} = LspActions.handle_references_response(state, response, operation.id)
       selected = OperationFeedback.selected(state.feedback.operation_feedback)
 
       assert selected.id == operation.id
@@ -37,7 +37,7 @@ defmodule MingaEditor.LspActions.ReferencesTest do
   test "no references answer in the echo line with the next step, never an empty list" do
     for response <- [{:ok, nil}, {:ok, []}] do
       {state, operation} = start_operation()
-      state = LspActions.handle_references_response(state, response, operation.id)
+      {:failed, state} = LspActions.handle_references_response(state, response, operation.id)
       notice = state.shell_runtime.state.notice
 
       assert notice.message =~ ~r/^No references to /
@@ -58,7 +58,9 @@ defmodule MingaEditor.LspActions.ReferencesTest do
     {state, operation} = start_operation(Path.dirname(path))
 
     locations = [location(path, 1), %{}, location(path, 0), location(path, 1)]
-    state = LspActions.handle_references_response(state, {:ok, locations}, operation.id)
+
+    {:applied, state} =
+      LspActions.handle_references_response(state, {:ok, locations}, operation.id)
 
     assert OperationFeedback.selected(state.feedback.operation_feedback).status == :success
 
@@ -139,7 +141,7 @@ defmodule MingaEditor.LspActions.ReferencesTest do
     File.write!(path, "first\nsecond\n")
     on_exit(fn -> File.rm(path) end)
 
-    result =
+    {:failed, result} =
       LspActions.handle_references_response(
         state,
         {:ok, [location(path, 0), location(path, 1)]},

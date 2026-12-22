@@ -51,6 +51,7 @@ defmodule Minga.LSP.Client do
   alias Minga.Config
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.Client.OpenDocument
   alias Minga.LSP.Client.RequestRegistry
   alias Minga.LSP.Client.State
@@ -84,6 +85,16 @@ defmodule Minga.LSP.Client do
     gen_opts = if name, do: [name: name], else: []
     GenServer.start_link(__MODULE__, opts, gen_opts)
   end
+
+  @doc "Sets the idle grace interval for this client. Zero keeps it alive while a source pane is visible or idle shutdown is disabled."
+  @spec set_idle_timeout(pid(), non_neg_integer(), :ets.tid()) :: :ok
+  def set_idle_timeout(client, timeout, journal)
+      when is_pid(client) and is_integer(timeout) and timeout >= 0,
+      do: GenServer.cast(client, {:idle_timeout, {self(), journal}, timeout})
+
+  @doc "Returns the request deadline in milliseconds."
+  @spec request_timeout() :: pos_integer()
+  def request_timeout, do: @request_timeout
 
   @doc "Returns the server's negotiated capabilities."
   @spec capabilities(GenServer.server()) :: map()
@@ -274,6 +285,33 @@ defmodule Minga.LSP.Client do
     )
   end
 
+  @doc "Queues document admission, delivering refusal or the server reply as an LSP response."
+  @spec request_document_async(
+          GenServer.server(),
+          String.t(),
+          pid(),
+          TextSnapshot.t(),
+          String.t(),
+          map(),
+          pid(),
+          reference()
+        ) :: :ok
+  def request_document_async(
+        server,
+        uri,
+        buffer,
+        %TextSnapshot{} = snapshot,
+        method,
+        params,
+        response_to,
+        ref
+      ) do
+    GenServer.cast(
+      server,
+      {:request_document_async, uri, buffer, snapshot, method, params, response_to, ref}
+    )
+  end
+
   @typedoc "The synchronized document identities when a workspace-edit request was sent."
   @type workspace_baselines :: %{String.t() => OpenDocument.t()}
 
@@ -319,20 +357,9 @@ defmodule Minga.LSP.Client do
     )
   end
 
-  @doc "Returns whether a captured request context still names the client's current snapshot."
+  @doc "Returns whether a captured request context still names the client's published snapshot."
   @spec context_current?(DocumentContext.t()) :: boolean()
-  def context_current?(%DocumentContext{} = context) do
-    validate_document_version(
-      context.client,
-      context.uri,
-      context.lsp_version,
-      context.buffer,
-      context.buffer_revision,
-      context.buffer_sequence
-    ) == :ok
-  catch
-    :exit, _ -> false
-  end
+  defdelegate context_current?(context), to: Metadata
 
   @doc "Queues cancellation of an asynchronous request by the reference returned from `request/3`."
   @spec cancel_request(GenServer.server(), reference()) :: :ok
@@ -404,9 +431,25 @@ defmodule Minga.LSP.Client do
           {:ok, term()} | {:error, term()}
   def request_sync(server, method, params, timeout \\ @request_timeout)
       when is_binary(method) and is_map(params) do
-    ref = request(server, method, params)
+    case GenServer.whereis(server) do
+      nil ->
+        {:error, :client_exited}
 
-    await_response(ref, timeout)
+      pid ->
+        monitor = Process.monitor(pid)
+        ref = request(pid, method, params)
+
+        try do
+          receive do
+            {:lsp_response, ^ref, result} -> result
+            {:DOWN, ^monitor, :process, ^pid, _reason} -> {:error, :client_exited}
+          after
+            timeout -> {:error, :timeout}
+          end
+        after
+          Process.demonitor(monitor, [:flush])
+        end
+    end
   end
 
   @doc "Sends a mutating command only if the client claims its live admission before Stop."
@@ -540,6 +583,13 @@ defmodule Minga.LSP.Client do
           started_at: System.monotonic_time(:second)
         }
 
+        Metadata.publish_lifecycle(
+          server_config.name,
+          root_path,
+          :starting,
+          state.started_at
+        )
+
         broadcast_status_changed(state, :starting)
         send(self(), :send_initialize)
         {:ok, state}
@@ -618,36 +668,34 @@ defmodule Minga.LSP.Client do
   def handle_call(
         {:request_document, uri, buffer, snapshot, method, params, caller, ref, scope},
         _from,
-        %{status: :ready} = state
-      ) do
-    with :ok <- require_formatting_uri(method, params, uri),
-         {:ok, state, doc} <- synchronize_document(state, uri, buffer, snapshot) do
-      {id, state} = send_request(state, method, params)
-      state = put_pending(state, id, method, {:async, caller, ref})
-
-      baseline =
-        if scope == :workspace do
-          state.open_documents
-        else
-          %{
-            document_context(state, doc)
-            | workspace_baselines: state.open_documents,
-              buffer_file_path: snapshot.file_path
-          }
-        end
-
-      {:reply, {:ok, ref, baseline}, state}
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
-    end
-  end
-
-  def handle_call(
-        {:request_document, _uri, _buffer, _snapshot, _method, _params, _caller, _ref, _scope},
-        _from,
         state
       ) do
-    {:reply, {:error, :client_not_ready}, state}
+    case admit_document_request(
+           state,
+           uri,
+           buffer,
+           snapshot,
+           method,
+           params,
+           {:async, caller, ref}
+         ) do
+      {:ok, state, doc} ->
+        baseline =
+          if scope == :workspace do
+            state.open_documents
+          else
+            %{
+              document_context(state, doc)
+              | workspace_baselines: state.open_documents,
+                buffer_file_path: snapshot.file_path
+            }
+          end
+
+        {:reply, {:ok, ref, baseline}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
   end
 
   def handle_call(
@@ -665,6 +713,17 @@ defmodule Minga.LSP.Client do
   end
 
   @impl true
+  def handle_cast(
+        {:idle_timeout, owner, timeout},
+        %{idle_owner: owner, idle_timeout_ms: timeout} = state
+      ),
+      do: {:noreply, state}
+
+  def handle_cast({:idle_timeout, owner, timeout}, state) do
+    state = cancel_idle_timer(state)
+    {:noreply, reconcile_idle_timer(%{state | idle_owner: owner, idle_timeout_ms: timeout})}
+  end
+
   def handle_cast({:did_open, uri, language_id, text}, %{status: :ready} = state) do
     {:noreply, open_document(state, uri, language_id, text, nil, nil)}
   end
@@ -786,6 +845,39 @@ defmodule Minga.LSP.Client do
     {:noreply, state}
   end
 
+  def handle_cast(
+        {:request_document_async, uri, buffer, snapshot, method, params, caller, ref},
+        state
+      ) do
+    if Process.alive?(caller) do
+      case admit_document_request(
+             state,
+             uri,
+             buffer,
+             snapshot,
+             method,
+             params,
+             {:async, caller, ref}
+           ) do
+        {:ok, state, doc} ->
+          baseline = %{
+            document_context(state, doc)
+            | workspace_baselines: state.open_documents,
+              buffer_file_path: snapshot.file_path
+          }
+
+          send(caller, {:lsp_document_admitted, ref, baseline})
+          {:noreply, state}
+
+        {:error, _reason} = error ->
+          send(caller, {:lsp_response, ref, error})
+          {:noreply, state}
+      end
+    else
+      {:noreply, state}
+    end
+  end
+
   def handle_cast({:cancel_request, ref}, state) do
     case cancel_request_by_ref(state, ref) do
       {:ok, state} ->
@@ -873,6 +965,21 @@ defmodule Minga.LSP.Client do
     stop_failed_server(state, {:initialize_failed, reason})
   end
 
+  def handle_info(
+        {:timeout, timer, :idle_shutdown},
+        %{idle_timer: timer, idle_owner: {owner, journal}} = state
+      ) do
+    if Process.alive?(owner) do
+      key = {state.server_config.name, state.root_path}
+      :ets.insert(journal, {key, self()})
+      {:stop, {:shutdown, :idle}, %{state | idle_timer: nil}}
+    else
+      {:noreply, %{state | idle_timer: nil, idle_owner: nil, idle_timeout_ms: 0}}
+    end
+  end
+
+  def handle_info({:timeout, _stale, :idle_shutdown}, state), do: {:noreply, state}
+
   def handle_info({:request_timeout, id}, state) do
     case RequestRegistry.pop(state.requests, id) do
       {nil, _requests} ->
@@ -921,7 +1028,7 @@ defmodule Minga.LSP.Client do
 
     fail_pending_requests(state, reason)
 
-    if reason in [:normal, :shutdown] do
+    if reason in [:normal, :shutdown, {:shutdown, :idle}] do
       broadcast_status_changed(state, :stopped)
       shutdown_server(state)
     else
@@ -1052,7 +1159,9 @@ defmodule Minga.LSP.Client do
             Log.debug(:lsp, "← #{method} (id: #{id}, error: #{inspect(err)})")
         end
 
-        handle_method_response(method, result, from, %{state | requests: requests})
+        method
+        |> handle_method_response(result, from, %{state | requests: requests})
+        |> reconcile_idle_timer()
     end
   end
 
@@ -1096,6 +1205,7 @@ defmodule Minga.LSP.Client do
           nil
       end
 
+    Metadata.publish(capabilities, encoding)
     broadcast_status_changed(state, :ready)
 
     state = %{
@@ -1412,9 +1522,11 @@ defmodule Minga.LSP.Client do
 
   @spec close_document(State.t(), String.t()) :: State.t()
   defp close_document(state, uri) do
+    open_documents = Map.delete(state.open_documents, uri)
+    Metadata.publish_open_documents(open_documents)
     send_notification(state, "textDocument/didClose", %{"textDocument" => %{"uri" => uri}})
     Diagnostics.clear(state.diagnostics, {state.server_config.name, self()}, uri)
-    %{state | open_documents: Map.delete(state.open_documents, uri)}
+    %{state | open_documents: open_documents}
   end
 
   @spec send_did_open(
@@ -1427,7 +1539,6 @@ defmodule Minga.LSP.Client do
         ) :: State.t()
   defp send_did_open(state, uri, language_id, text, buffer, snapshot) do
     doc = new_open_document(uri, buffer, snapshot)
-    state = put_open_document(state, doc)
 
     send_notification(state, "textDocument/didOpen", %{
       "textDocument" => %{
@@ -1438,6 +1549,7 @@ defmodule Minga.LSP.Client do
       }
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -1448,7 +1560,9 @@ defmodule Minga.LSP.Client do
 
   @spec put_open_document(State.t(), OpenDocument.t()) :: State.t()
   defp put_open_document(state, %OpenDocument{uri: uri} = doc) do
-    %{state | open_documents: Map.put(state.open_documents, uri, doc)}
+    open_documents = Map.put(state.open_documents, uri, doc)
+    Metadata.publish_open_documents(open_documents)
+    %{state | open_documents: open_documents}
   end
 
   @spec queue_document_open(
@@ -1539,14 +1653,46 @@ defmodule Minga.LSP.Client do
 
   defp require_formatting_uri(_method, _params, _uri), do: :ok
 
+  @spec admit_document_request(
+          State.t(),
+          String.t(),
+          pid(),
+          TextSnapshot.t(),
+          String.t(),
+          map(),
+          State.pending_from()
+        ) ::
+          {:ok, State.t(), OpenDocument.t()} | {:error, atom()}
+  defp admit_document_request(
+         %{status: :ready} = state,
+         uri,
+         buffer,
+         snapshot,
+         method,
+         params,
+         caller
+       ) do
+    with :ok <- require_formatting_uri(method, params, uri),
+         {:ok, state, doc} <- synchronize_document(state, uri, buffer, snapshot) do
+      {id, state} = send_request(state, method, params)
+      {:ok, put_pending(state, id, method, caller), doc}
+    end
+  end
+
+  defp admit_document_request(_state, _uri, _buffer, _snapshot, _method, _params, _caller),
+    do: {:error, :client_not_ready}
+
   # Admits a request for the buffer state in `snapshot`, sending the snapshot's text first when the server is behind.
   @spec synchronize_document(State.t(), String.t(), pid(), TextSnapshot.t()) ::
           {:ok, State.t(), OpenDocument.t()} | {:error, atom()}
   defp synchronize_document(state, uri, buffer, snapshot) do
     with {:ok, doc} <- fetch_open_document(state, uri) do
       case OpenDocument.admit(doc, buffer, snapshot) do
-        {:held, doc} ->
-          {:ok, put_open_document(state, doc), doc}
+        {:held, ^doc} ->
+          {:ok, state, doc}
+
+        {:held, updated} ->
+          {:ok, put_open_document(state, updated), updated}
 
         :behind ->
           state = maybe_send_full_change(state, uri, snapshot.content, buffer, snapshot)
@@ -1585,13 +1731,12 @@ defmodule Minga.LSP.Client do
 
   @spec send_full_change(State.t(), OpenDocument.t(), String.t()) :: State.t()
   defp send_full_change(state, %OpenDocument{} = doc, text) do
-    state = put_open_document(state, doc)
-
     send_notification(state, "textDocument/didChange", %{
       "textDocument" => %{"uri" => doc.uri, "version" => doc.version},
       "contentChanges" => [%{"text" => text}]
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -1644,8 +1789,6 @@ defmodule Minga.LSP.Client do
   @spec send_incremental_change(State.t(), OpenDocument.t(), [OpenDocument.change()]) ::
           State.t()
   defp send_incremental_change(state, %OpenDocument{} = doc, changes) do
-    state = put_open_document(state, doc)
-
     content_changes =
       Enum.map(changes, fn {sl, sc, el, ec, text} ->
         %{
@@ -1662,6 +1805,7 @@ defmodule Minga.LSP.Client do
       "contentChanges" => content_changes
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -1797,7 +1941,7 @@ defmodule Minga.LSP.Client do
       caller_monitor: caller_monitor
     }
 
-    %{state | requests: RequestRegistry.put(state.requests, id, entry)}
+    cancel_idle_timer(%{state | requests: RequestRegistry.put(state.requests, id, entry)})
   end
 
   @spec pending_identity(State.pending_from()) :: {reference() | nil, reference() | nil}
@@ -1831,7 +1975,31 @@ defmodule Minga.LSP.Client do
   defp cancel_popped_request(state, id, entry) do
     send_notification(state, "$/cancelRequest", %{"id" => id})
     release_pending(entry)
-    put_canceled_tombstone(state, id)
+    state |> put_canceled_tombstone(id) |> reconcile_idle_timer()
+  end
+
+  @spec reconcile_idle_timer(State.t()) :: State.t()
+  defp reconcile_idle_timer(
+         %{
+           status: :ready,
+           idle_timeout_ms: timeout,
+           idle_timer: nil,
+           requests: %{pending: pending}
+         } =
+           state
+       )
+       when timeout > 0 and map_size(pending) == 0 do
+    %{state | idle_timer: :erlang.start_timer(timeout, self(), :idle_shutdown)}
+  end
+
+  defp reconcile_idle_timer(state), do: state
+
+  @spec cancel_idle_timer(State.t()) :: State.t()
+  defp cancel_idle_timer(%{idle_timer: nil} = state), do: state
+
+  defp cancel_idle_timer(%{idle_timer: timer} = state) do
+    Process.cancel_timer(timer)
+    %{state | idle_timer: nil}
   end
 
   @spec release_pending(State.pending_entry()) :: :ok
@@ -2031,6 +2199,8 @@ defmodule Minga.LSP.Client do
 
   @spec broadcast_status_changed(State.t(), Minga.Events.LspStatusEvent.status(), term()) :: :ok
   defp broadcast_status_changed(state, status, failure \\ nil) do
+    Metadata.update_status(status)
+
     Minga.Events.LspStatusEvent.publish(
       {state.server_config.name, state.root_path},
       status,

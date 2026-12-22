@@ -30,7 +30,7 @@ public struct QuickfixDrawerView: View {
             header(drawer)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.rowGap) {
                         ForEach(drawer.rows) { row in
                             quickfixRow(
                                 row, offer: drawer.offer,
@@ -41,7 +41,6 @@ public struct QuickfixDrawerView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.sm)
                 }
                 .modifier(RetainListDrawerViewport(
@@ -52,7 +51,7 @@ public struct QuickfixDrawerView: View {
                 })
             }
         }
-        .frame(height: max(availableHeight * TasksDrawerMetrics.defaultShare, TasksDrawerMetrics.minimumHeight))
+        .frame(height: max(availableHeight * ListDrawerMetrics.defaultShare, ListDrawerMetrics.minimumHeight))
         .background(theme.editorBg)
         .anatomyPart("drawer")
         .accessibilityElement(children: .contain)
@@ -60,71 +59,73 @@ public struct QuickfixDrawerView: View {
     }
 
     private func header(_ drawer: Wire.QuickfixDrawer) -> some View {
-        HStack(spacing: Spacing.md) {
-            Text("*quickfix*")
-                .font(Typography.font(.small, weight: .semibold))
-                .foregroundStyle(theme.chromeSecondaryFg)
+        HStack(spacing: ListDrawerMetrics.headerGap) {
             Text(drawer.title)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.editorFg)
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .anatomyPart("drawer.title", text: drawer.title, font: .emphasis)
             Spacer(minLength: Spacing.md)
             ForEach(drawer.hints, id: \.key) { hint in
                 if hint.key == "q" {
-                    Button { sendAction?(.close(offer: drawer.offer)) } label: { hintLabel(hint) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Close Quickfix")
+                    Button { sendAction?(.close(offer: drawer.offer)) } label: {
+                        ListDrawerHintPill(key: hint.key, label: hint.label)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close Quickfix")
+                    .help("Close Quickfix (q)")
                 } else {
-                    hintLabel(hint)
+                    ListDrawerHintPill(key: hint.key, label: hint.label)
                 }
             }
+            .layoutPriority(1)
         }
-        .padding(.horizontal, Spacing.lg)
-        .frame(height: TasksDrawerMetrics.headerHeight)
-        .anatomyPart("drawer.header")
-    }
-
-    private func hintLabel(_ hint: Wire.TasksDrawer.Hint) -> some View {
-        HStack(spacing: Spacing.xs) {
-            Text(hint.key).fontWeight(.semibold).foregroundStyle(theme.editorFg)
-            Text(hint.label).foregroundStyle(theme.chromeSecondaryFg)
-        }
-        .font(Typography.font(.small))
+        .listDrawerHeader(surfaceFg: theme.editorFg)
     }
 
     private func quickfixRow(_ row: Wire.QuickfixDrawerRow, offer: UInt64, selected: Bool, current: Bool) -> some View {
-        let currentMark: String = current ? "→" : " "
-        let rowFill: Color = selected ? theme.treeSelectionBg.opacity(0.4) : Color.clear
-        let accessibilityLbl: String = row.text.isEmpty ? row.location : "\(row.location), \(row.text)"
-        let accessibilityVal: String = current ? "current" : ""
+        let currentMark = current ? "→" : ""
+        let accessibilityLbl = row.text.isEmpty ? row.location : "\(row.location), \(row.text)"
+        let accessibilityVal = current ? "current" : ""
         let selectedTraits: AccessibilityTraits = selected ? .isSelected : []
 
         return Button { sendAction?(.visit(offer: offer, row: row.id)) } label: {
-            HStack(spacing: Spacing.sm) {
+            HStack(alignment: .center, spacing: Spacing.lg) {
                 Text(currentMark)
-                    .font(Typography.font(.small, weight: .semibold))
+                    .font(Typography.font(.emphasis, weight: .semibold))
                     .foregroundStyle(theme.accent)
-                    .frame(width: TasksDrawerMetrics.markSize)
+                    .frame(width: ListDrawerMetrics.iconWidth)
+                    .accessibilityHidden(true)
                 Text(row.location)
-                    .font(Typography.font(.body))
+                    .font(Typography.font(.emphasis))
                     .foregroundStyle(theme.accent)
                     .lineLimit(1)
                     .truncationMode(.head)
-                    .anatomyPart("listRow.title", text: row.location, font: .body)
-                Text(row.text)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.chromeSecondaryFg)
-                    .lineLimit(1)
+                    .anatomyPart("listRow.title", text: row.location, font: .emphasis)
+                if !row.text.isEmpty {
+                    Text(row.text)
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.chromeSecondaryFg)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Spacer(minLength: Spacing.xl)
             }
-            .padding(.horizontal, Spacing.lg)
-            .frame(height: TasksDrawerMetrics.rowPitch)
-            .background(rowFill, in: RoundedRectangle(cornerRadius: Radius.sm))
+            .padding(.horizontal, ListDrawerMetrics.sideInset)
+            .padding(.vertical, Spacing.sm)
+            .frame(minHeight: ListDrawerMetrics.rowHeight)
+            .background {
+                ZStack {
+                    Rectangle().fill(theme.editorFg.opacity(ListDrawerFill.row))
+                    if selected {
+                        Rectangle().fill(theme.treeSelectionBg.opacity(ListDrawerFill.selected))
+                    }
+                }
+            }
             .overlay(alignment: .leading) {
                 if selected {
-                    Rectangle().fill(theme.accent).frame(width: TasksDrawerMetrics.selectionEdgeWidth)
-                        .padding(.leading, Spacing.xs)
+                    Rectangle().fill(theme.accent).frame(width: ListDrawerMetrics.selectionEdgeWidth)
                         .anatomyPart("listRow.selection", text: row.location)
                         .allowsHitTesting(false)
                 }

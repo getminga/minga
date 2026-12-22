@@ -57,6 +57,7 @@ defmodule Minga.Config.Options do
           | :format_on_save
           | :auto_save_delay_ms
           | :lsp_auto_start
+          | :lsp_idle_timeout_ms
           | :formatter
           | :title_format
           | :modeline_left_segments
@@ -276,18 +277,20 @@ defmodule Minga.Config.Options do
     {:format_on_save, :boolean, false, "Whether the configured formatter runs before saving."},
     {:auto_save_delay_ms, :non_neg_integer, 1000,
      "Delay before automatic save work runs; zero disables the timer."},
-    {:lsp_auto_start, :boolean, Application.compile_env(:minga, :lsp_auto_start_default, true),
-     "Whether buffer-open events automatically start configured language servers."},
+    {:lsp_auto_start, :boolean, false,
+     "Whether opening a file automatically starts its configured language servers."},
+    {:lsp_idle_timeout_ms, :non_neg_integer, 300_000,
+     "Milliseconds before stopping an unused language server; zero disables idle shutdown."},
     {:formatter, :string_or_nil, nil, "External formatter command for the current buffer."},
     {:title_format, :string, "{filename} {dirty}({directory}) - Minga",
      "Window title template with placeholder tokens."},
     {:modeline_left_segments, :atom_list,
      [
        :mode,
-       :needs_you,
        :filename,
        :change,
        :git,
+       :needs_you,
        :minga,
        :diagnostics,
        :config,
@@ -296,10 +299,9 @@ defmodule Minga.Config.Options do
        :background_agent,
        :plan_limit,
        :merge_conflict,
-       :mcp,
        :remote_hosts
      ], "Modeline segments shown on the left, in render order."},
-    {:modeline_right_segments, :atom_list, [:filetype, :position],
+    {:modeline_right_segments, :atom_list, [:mcp, :filetype, :position],
      "Modeline segments shown on the right, in render order."},
     {:modeline_separator, {:enum, [:powerline, :round, :slant, :none]}, :powerline,
      "Separator style between modeline color zones."},
@@ -323,7 +325,7 @@ defmodule Minga.Config.Options do
      "Per-model thinking levels keyed by \"provider/model\"; switching to that model starts at its level."},
     {:agent_model_favorites, :string_list, [],
      "Stable model-route ids or legacy provider:model ids pinned to the top of the picker."},
-    {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :destructive,
+    {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :none,
      "When agent tool calls require user approval."},
     {:agent_destructive_tools, :string_list,
      [

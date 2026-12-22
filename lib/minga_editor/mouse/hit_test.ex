@@ -2,6 +2,7 @@ defmodule MingaEditor.Mouse.HitTest do
   @moduledoc "Resolves mouse screen coordinates to editor targets."
 
   alias Minga.Buffer
+  alias Minga.Buffer.RenderSnapshot
   alias Minga.Core.Decorations
   alias Minga.Core.Unicode
   alias MingaEditor.BufferDecorations
@@ -13,10 +14,13 @@ defmodule MingaEditor.Mouse.HitTest do
   alias MingaEditor.Mouse.Target.Buffer, as: BufferTarget
   alias MingaEditor.RenderModel.Window.Builder, as: WindowModelBuilder
   alias MingaEditor.RenderModel.Window.RowLayout
+  alias MingaEditor.RenderModel.Window.SourceOffsetMap
+  alias MingaEditor.Renderer.Composition
   alias MingaEditor.Renderer.Context
   alias MingaEditor.Renderer.Gutter
   alias MingaEditor.Renderer.MixedLayout
   alias MingaEditor.Renderer.WrapLayout
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Viewport
   alias MingaEditor.Window
@@ -49,8 +53,10 @@ defmodule MingaEditor.Mouse.HitTest do
   defp resolve(state, row, col, mode) do
     with %{id: id, window: window, buffer: buffer, content: content} <-
            window_context_at(state, row, col),
+         false <- InFileReview.rejecting_buffer?(state, buffer),
          {content_row, content_col, content_width, content_height} = content,
-         total_lines = Buffer.line_count(buffer),
+         snapshot = Buffer.render_snapshot(buffer, 0, 0),
+         total_lines = snapshot.line_count,
          gutter_width = buffer_gutter_width(buffer, total_lines),
          local_col when mode != :text or local_col >= 0 <- col - content_col - gutter_width,
          {cursor_line, _cursor_col} = window.cursor,
@@ -65,13 +71,20 @@ defmodule MingaEditor.Mouse.HitTest do
              state,
              buffer,
              window,
-             local_row,
-             local_col,
+             {local_row, local_col},
              top,
              {content_height, content_width, total_lines},
-             fold_gutter?
+             fold_gutter?,
+             snapshot
            ) do
-      target_from_position_result(position_result, id, buffer, local_row, local_col, window)
+      target_from_position_result(
+        position_result,
+        id,
+        {buffer, {snapshot.file_path, snapshot.version, snapshot.change_sequence}},
+        local_row,
+        local_col,
+        window
+      )
     else
       _ -> :miss
     end
@@ -82,7 +95,7 @@ defmodule MingaEditor.Mouse.HitTest do
   @spec target_from_position_result(
           row_result(),
           term(),
-          pid(),
+          {pid(), Minga.Buffer.TextSnapshot.identity()},
           non_neg_integer(),
           non_neg_integer(),
           Window.t()
@@ -90,7 +103,7 @@ defmodule MingaEditor.Mouse.HitTest do
   defp target_from_position_result(
          {:position, {line, target_col}},
          id,
-         buffer,
+         {buffer, snapshot},
          local_row,
          local_col,
          window
@@ -99,6 +112,7 @@ defmodule MingaEditor.Mouse.HitTest do
      BufferTarget.new(%{
        window_id: id,
        buffer: buffer,
+       snapshot: snapshot,
        line: line,
        col: target_col,
        local_row: local_row,
@@ -110,8 +124,15 @@ defmodule MingaEditor.Mouse.HitTest do
   defp target_from_position_result({:window_fold, line}, id, _buffer, _row, _col, _window),
     do: {:window_fold, id, line}
 
-  defp target_from_position_result({:decoration_fold, id}, _win_id, buffer, _row, _col, _window),
-    do: {:decoration_fold, buffer, id}
+  defp target_from_position_result(
+         {:decoration_fold, id},
+         _win_id,
+         {buffer, _},
+         _row,
+         _col,
+         _window
+       ),
+       do: {:decoration_fold, buffer, id}
 
   defp target_from_position_result(
          {:command, command},
@@ -151,25 +172,38 @@ defmodule MingaEditor.Mouse.HitTest do
       do: :miss
 
   def position(state, buf, window, local_row, visible_col, scroll_top, dimensions) do
-    position_for_target(state, buf, window, local_row, visible_col, scroll_top, dimensions, false)
+    snapshot = Buffer.render_snapshot(buf, 0, 0)
+
+    position_for_target(
+      state,
+      buf,
+      window,
+      {local_row, visible_col},
+      scroll_top,
+      dimensions,
+      false,
+      snapshot
+    )
   end
 
   defp position_for_target(
          state,
          buf,
          window,
-         local_row,
-         visible_col,
+         {local_row, visible_col},
          scroll_top,
          {win_h, content_w, total_lines},
-         fold_gutter?
+         fold_gutter?,
+         snapshot
        ) do
-    decs = decorations_for_position(state, buf, window)
+    {decs, _, _} = presentation = grid_presentation(state, buf, window, snapshot)
     fold_map = if window, do: window.fold_map, else: FoldMap.new()
     display_col = visible_col + viewport_left(window)
 
     first_line = display_map_scroll_top(fold_map, scroll_top)
-    text_width = content_text_width(buf, total_lines, content_w)
+
+    text_width =
+      Layout.text_width(state, window, content_w, buffer_gutter_width(buf, total_lines))
 
     params = %{
       local_row: local_row,
@@ -178,6 +212,7 @@ defmodule MingaEditor.Mouse.HitTest do
       display_col: display_col,
       text_width: text_width,
       total_lines: total_lines,
+      presentation: presentation,
       fold_gutter?: fold_gutter?,
       fold_ranges: available_fold_ranges(state, window, fold_gutter?)
     }
@@ -192,7 +227,7 @@ defmodule MingaEditor.Mouse.HitTest do
           params
         )
 
-      Buffer.get_option(buf, :wrap) ->
+      snapshot.options.wrap ->
         mixed_position(state, buf, window, visible_col, params)
 
       Decorations.has_block_decorations?(decs) ->
@@ -212,15 +247,7 @@ defmodule MingaEditor.Mouse.HitTest do
         row_layout_position(buf, window, decs, visible_col, params)
     end
   catch
-    :exit, _ ->
-      direct_position(
-        buf,
-        local_row,
-        win_h,
-        local_row + scroll_top,
-        visible_col + viewport_left(window),
-        total_lines
-      )
+    :exit, _ -> :miss
   end
 
   # The display map of the rows below the top line's first row, or no map for a pane with one row per line.
@@ -312,27 +339,38 @@ defmodule MingaEditor.Mouse.HitTest do
 
   defp entry_position(entry, buf, visible_col, params) do
     fold_position(entry, params) ||
-      display_map_position(
-        entry,
-        buf,
-        params.local_row,
-        visible_col,
-        params.display_col,
-        params.win_h,
-        params.total_lines
-      )
+      display_map_position(entry, buf, visible_col, params)
   end
 
   @spec viewport_left(Window.t() | nil) :: non_neg_integer()
   defp viewport_left(%Window{viewport: viewport}), do: viewport.left
   defp viewport_left(nil), do: 0
 
-  @spec decorations_for_position(state() | nil, pid(), Window.t() | nil) :: Decorations.t()
-  defp decorations_for_position(nil, buf, _window), do: Buffer.decorations(buf)
-  defp decorations_for_position(state, buf, nil), do: BufferDecorations.compose(state, buf)
+  @typep presentation :: {Decorations.t(), non_neg_integer(), map()}
 
-  defp decorations_for_position(state, buf, window),
-    do: BufferDecorations.compose_window(state, window, Buffer.render_snapshot(buf, 0, 0))
+  @spec grid_presentation(state() | nil, pid(), Window.t() | nil, RenderSnapshot.t()) ::
+          presentation()
+  defp grid_presentation(nil, _buffer, _window, snapshot),
+    do: {snapshot.decorations, elem(snapshot.cursor, 0), snapshot.options}
+
+  defp grid_presentation(state, buffer, nil, snapshot) do
+    {BufferDecorations.compose(state, buffer, snapshot.decorations), elem(snapshot.cursor, 0),
+     snapshot.options}
+  end
+
+  defp grid_presentation(state, buffer, window, snapshot) do
+    cursor =
+      case state do
+        %{workspace: %{windows: %{active: id}, buffers: %{active: ^buffer}}}
+        when id == window.id ->
+          snapshot.cursor
+
+        _other ->
+          window.cursor
+      end
+
+    {BufferDecorations.compose_window(state, window, snapshot), elem(cursor, 0), snapshot.options}
+  end
 
   @spec scroll_top(Window.t() | nil, pos_integer(), pos_integer(), non_neg_integer(), pid()) ::
           non_neg_integer()
@@ -369,15 +407,60 @@ defmodule MingaEditor.Mouse.HitTest do
     )
   end
 
-  @spec content_text_width(pid(), non_neg_integer(), pos_integer()) :: pos_integer()
-  defp content_text_width(buffer, total_lines, content_width),
-    do: max(content_width - buffer_gutter_width(buffer, total_lines), 1)
+  @doc "Resolves an unwrapped display column to a selectable source byte on that line."
+  @spec source_byte_at_display_col(
+          state(),
+          pid(),
+          Window.t(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
+          non_neg_integer()
+  def source_byte_at_display_col(state, buffer, window, line, col) do
+    snapshot = Buffer.render_snapshot(buffer, 0, 0)
 
-  @spec clamp_col_to_line(pid(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
-  def clamp_col_to_line(buffer, line, col) do
+    source_byte_at_display_col(
+      buffer,
+      line,
+      col,
+      grid_presentation(state, buffer, window, snapshot)
+    )
+  end
+
+  @spec source_byte_at_display_col(pid(), non_neg_integer(), non_neg_integer(), presentation()) ::
+          non_neg_integer()
+  defp source_byte_at_display_col(buffer, line, display_col, {decorations, cursor_line, options}) do
     case Buffer.lines(buffer, line, 1) do
-      [text] when byte_size(text) > 0 -> min(col, Unicode.last_grapheme_byte_offset(text))
-      _ -> 0
+      [text] when byte_size(text) > 0 ->
+        decorations =
+          if line == cursor_line and Decorations.has_conceal_ranges?(decorations),
+            do: Decorations.without_conceals(decorations),
+            else: decorations
+
+        byte = hit_source_byte(line, display_col, text, decorations, options)
+
+        if byte == byte_size(text), do: Unicode.last_grapheme_byte_offset(text), else: byte
+
+      _ ->
+        0
+    end
+  end
+
+  @spec hit_source_byte(non_neg_integer(), non_neg_integer(), String.t(), Decorations.t(), map()) ::
+          non_neg_integer()
+  defp hit_source_byte(line, col, text, decorations, options) do
+    if :binary.match(text, "\t") == :nomatch and
+         Decorations.inline_virtual_texts_for_line(decorations, line) == [] and
+         Decorations.conceals_for_line(decorations, line) == [] do
+      Unicode.display_col_to_byte(text, col)
+    else
+      tab_width = Map.fetch!(options, :tab_width)
+
+      composed =
+        Composition.compose_text(text, line, decorations, tab_width, options.show_invisible)
+
+      map = SourceOffsetMap.new(text, composed, decorations, line, tab_width: tab_width)
+      SourceOffsetMap.source_byte_at_display_col(map, composed, col)
     end
   end
 
@@ -430,15 +513,7 @@ defmodule MingaEditor.Mouse.HitTest do
 
   defp fold_position(_entry, _params), do: nil
 
-  defp display_map_position(
-         entry,
-         buffer,
-         local_row,
-         visible_col,
-         display_col,
-         win_h,
-         total_lines
-       ) do
+  defp display_map_position(entry, buffer, visible_col, params) do
     case entry do
       {_line, {:virtual_line, _}} ->
         :miss
@@ -447,7 +522,7 @@ defmodule MingaEditor.Mouse.HitTest do
         click_block(block, line_index, visible_col)
 
       {target_line, _entry_type} ->
-        direct_position(buffer, local_row, win_h, target_line, display_col, total_lines)
+        direct_position(buffer, target_line, params)
 
       nil ->
         :miss
@@ -469,6 +544,7 @@ defmodule MingaEditor.Mouse.HitTest do
            required(:display_col) => non_neg_integer(),
            required(:text_width) => pos_integer(),
            required(:total_lines) => non_neg_integer(),
+           required(:presentation) => presentation(),
            required(:fold_gutter?) => boolean(),
            required(:fold_ranges) => [Minga.Editing.Fold.Range.t()]
          }
@@ -559,22 +635,16 @@ defmodule MingaEditor.Mouse.HitTest do
         end
 
       entry ->
-        display_map_position(
-          entry,
-          buffer,
-          params.local_row,
-          col,
-          col,
-          params.win_h,
-          params.total_lines
-        )
+        display_map_position(entry, buffer, col, %{params | display_col: col})
     end
   end
 
   @spec direct_or_wrapped_position(state() | nil, pid(), Window.t() | nil, position_params()) ::
           row_result()
   defp direct_or_wrapped_position(state, buf, %Window{} = window, params) do
-    if Buffer.get_option(buf, :wrap) do
+    {_, _, options} = params.presentation
+
+    if options.wrap do
       wrapped_position(state, buf, window, params)
     else
       line = params.local_row + params.scroll_top
@@ -583,27 +653,12 @@ defmodule MingaEditor.Mouse.HitTest do
         if params.fold_gutter? and line < params.total_lines,
           do: fold_position({line, :normal}, params)
 
-      target ||
-        direct_position(
-          buf,
-          params.local_row,
-          params.win_h,
-          line,
-          params.display_col,
-          params.total_lines
-        )
+      target || direct_position(buf, line, params)
     end
   end
 
   defp direct_or_wrapped_position(_state, buf, _window, params) do
-    direct_position(
-      buf,
-      params.local_row,
-      params.win_h,
-      params.local_row + params.scroll_top,
-      params.display_col,
-      params.total_lines
-    )
+    direct_position(buf, params.local_row + params.scroll_top, params)
   end
 
   @spec wrapped_position(state() | nil, pid(), Window.t(), position_params()) :: row_result()
@@ -693,17 +748,17 @@ defmodule MingaEditor.Mouse.HitTest do
 
   defp width_oracle(_state), do: %Minga.Core.WidthOracle.Monospace{}
 
-  defp direct_position(_buffer, row, visible_rows, _line, _col, _total_lines)
+  @spec direct_position(pid(), integer(), position_params()) :: position_result()
+  defp direct_position(_buffer, _line, %{local_row: row, win_h: visible_rows})
        when row < 0 or row >= visible_rows,
        do: :miss
 
-  defp direct_position(_buffer, _row, _visible_rows, target_line, _col, total_lines)
-       when target_line < 0 or target_line >= total_lines,
+  defp direct_position(_buffer, line, %{total_lines: total_lines})
+       when line < 0 or line >= total_lines,
        do: :miss
 
-  defp direct_position(buffer, row, visible_rows, target_line, target_col, total_lines) do
-    adjusted_col = adjust_col_for_virtual_text(buffer, target_line, target_col)
-    buffer_position(buffer, row, visible_rows, target_line, adjusted_col, total_lines)
+  defp direct_position(buffer, line, %{display_col: col, presentation: presentation}) do
+    {:position, {line, source_byte_at_display_col(buffer, line, col, presentation)}}
   end
 
   defp buffer_position(_buffer, row, visible_rows, _line, _col, _total_lines)
@@ -714,22 +769,13 @@ defmodule MingaEditor.Mouse.HitTest do
        when target_line < 0 or target_line >= total_lines,
        do: :miss
 
-  defp buffer_position(buffer, _row, _visible_rows, target_line, target_col, _total_lines) do
-    {:position, {target_line, clamp_col_to_line(buffer, target_line, target_col)}}
-  end
+  defp buffer_position(buffer, _row, _visible_rows, line, byte, _total_lines) do
+    byte =
+      case Buffer.lines(buffer, line, 1) do
+        [text] -> min(byte, Unicode.last_grapheme_byte_offset(text))
+        [] -> 0
+      end
 
-  defp adjust_col_for_virtual_text(buffer, line, display_col) do
-    line_len = line_length(buffer, line)
-    Decorations.display_col_to_buf_col(Buffer.decorations(buffer), line, display_col, line_len)
-  catch
-    :exit, _ -> display_col
-  end
-
-  @spec line_length(pid(), non_neg_integer()) :: non_neg_integer() | :infinity
-  defp line_length(buffer, line) do
-    case Buffer.lines(buffer, line, 1) do
-      [text] -> byte_size(text)
-      _ -> :infinity
-    end
+    {:position, {line, byte}}
   end
 end

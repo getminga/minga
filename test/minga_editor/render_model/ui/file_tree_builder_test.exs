@@ -228,16 +228,19 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilderTest do
       astrodark =
         FileTreeBuilder.build(build_minimal_context(file_tree: file_tree, theme: :astrodark))
 
-      doom = FileTreeBuilder.build(build_minimal_context(file_tree: file_tree, theme: :doom_one))
+      frappe =
+        FileTreeBuilder.build(
+          build_minimal_context(file_tree: file_tree, theme: :catppuccin_frappe)
+        )
 
       assert astrodark.local_navigation?
-      assert doom.local_navigation?
+      assert frappe.local_navigation?
       assert [%{icon_color: astrodark_color}] = astrodark.rows
-      assert [%{icon_color: doom_color}] = doom.rows
+      assert [%{icon_color: frappe_color}] = frappe.rows
 
-      # astrodark overrides Rust's icon color; doom_one keeps the language default.
+      # astrodark overrides Rust's icon color; catppuccin_frappe keeps the language default.
       assert astrodark_color == 0xDEA584
-      assert doom_color == Minga.Language.Devicon.color(:rust)
+      assert frappe_color == Minga.Language.Devicon.color(:rust)
     end
 
     test "loading and error content with retained tree emit state-only models" do
@@ -341,7 +344,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilderTest do
 
   defp build_minimal_context(opts \\ []) do
     file_tree = Keyword.get(opts, :file_tree, nil)
-    theme = Keyword.get(opts, :theme, :doom_one)
+    theme = Keyword.get(opts, :theme, :catppuccin_frappe)
 
     ctx =
       TestHelpers.base_state(port_manager: nil)

@@ -15,12 +15,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias Minga.FileWatcher.ReadyEvent
   alias Minga.LSP.DocumentSyncedEvent
   alias Minga.LSP.SyncServer
-  alias Minga.Mode.ExtensionConfirmState
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SubagentPeekSession
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Commands.Extensions
   alias MingaEditor.Effects.RemoteStatusCheck
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Frontend.Protocol
@@ -60,6 +60,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   @file_events [
     :git_status_changed,
     :buffer_saved,
+    :buffer_save_conflict,
     :buffer_path_changed,
     :buffer_changed,
     :file_written,
@@ -122,6 +123,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         |> Notifications.report_lsp_status(event)
         |> MingaEditor.schedule_render(16)
     end
+  end
+
+  def dispatch(state, :lsp_visibility_requested, %{coordinator: coordinator}, _msg) do
+    Renderer.resync_lsp_visibility(state, coordinator)
   end
 
   # A language server's copy of a buffer's document advanced: its semantic tokens can be requested for that text.
@@ -423,14 +428,26 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         %Minga.Extension.UpdatesAvailableEvent{updates: updates},
         _msg
       ) do
-    ms = %ExtensionConfirmState{updates: updates}
-
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.transition_mode(state.workspace, :extension_confirm, ms)
-    }
+    state
+    |> Extensions.offer_updates(updates)
+    |> MingaEditor.schedule_render(16)
   end
+
+  def dispatch(
+        state,
+        :extension_install_changed,
+        %Minga.Extension.InstallChangedEvent{} = event,
+        _msg
+      ),
+      do: MingaEditor.ExtensionInstallWorkflow.changed(state, event)
+
+  def dispatch(
+        state,
+        :extension_install_output,
+        %Minga.Extension.InstallOutputEvent{} = event,
+        _msg
+      ),
+      do: MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.output(state, event)
 
   def dispatch(state, _event, _payload, _msg), do: state
 

@@ -49,6 +49,21 @@ defmodule Minga.Frontend.Adapter.GUI.AgentQueueEncoder do
   end
 
   @spec row(Queue.row()) :: map()
-  defp row(%{kind: :steering} = row), do: %{row | kind: 0}
-  defp row(%{kind: :follow_up} = row), do: %{row | kind: 1}
+  defp row(row) do
+    %{
+      id: row.id,
+      revision: row.revision,
+      kind: kind_byte(row.kind),
+      label: row.label,
+      preview: row.preview,
+      attachment_count: row.attachment_count,
+      more_lines: row.more_lines,
+      send_now: if(row.send_now?, do: 1, else: 0),
+      attachments: Enum.map(row.attachments, &%{label: &1})
+    }
+  end
+
+  @spec kind_byte(:steering | :follow_up) :: 0 | 1
+  defp kind_byte(:steering), do: 0
+  defp kind_byte(:follow_up), do: 1
 end

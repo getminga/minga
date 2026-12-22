@@ -34,6 +34,7 @@ defmodule Minga.Parser.Protocol do
   @op_close_buffer Opcodes.close_buffer()
   @op_request_match_item Opcodes.request_match_item()
   @op_request_structural_nav Opcodes.request_structural_nav()
+  @op_request_ancestor_chain Opcodes.request_ancestor_chain()
   @op_set_tags_query Opcodes.set_tags_query()
   @op_request_textobject_target Opcodes.request_textobject_target()
   @op_request_document_symbols Opcodes.request_document_symbols()
@@ -50,24 +51,38 @@ defmodule Minga.Parser.Protocol do
   @op_request_reparse Opcodes.request_reparse()
   @op_match_item_result Opcodes.match_item_result()
   @op_node_info Opcodes.node_info()
+  @op_ancestor_chain_result Opcodes.ancestor_chain_result()
   @op_document_symbols_result Opcodes.document_symbols_result()
   @op_parse_complete Opcodes.parse_complete()
   @op_set_budget Opcodes.set_budget()
   @op_prepare_language Opcodes.prepare_language()
   @op_budget_exceeded Opcodes.budget_exceeded()
 
-  # Text-object kind ids: the TEXTOBJ_* constants in zig/src/highlighter.zig.
+  @max_ancestor_ranges div(64 * 1024 * 1024 - 9, 16)
+
+  @typedoc "A syntax range in byte coordinates with an exclusive end."
+  @type ancestor_range ::
+          {start_row :: non_neg_integer(), start_col :: non_neg_integer(),
+           end_row :: non_neg_integer(), end_col :: non_neg_integer()}
+
+  @typedoc "A parser event, including the request ID of a malformed ancestor-chain result when present."
+  @type decoded_event ::
+          {:ok, term()}
+          | :unknown
+          | {:error, :malformed | {:malformed_ancestor_chain, non_neg_integer()}}
+
+  # Text-object kind ids matching minga_parser_core::TextobjectKind.
   @textobject_kind_ids %{function: 0, class: 1, parameter: 2, block: 3, comment: 4, test: 5}
   @textobject_direction_ids %{next: 0, prev: 1}
 
-  # Well-known document symbol kind IDs (match Zig constants)
+  # Well-known document symbol kind IDs matching minga_parser_core::SymbolKind.
   @symbol_function 0
   @symbol_module 1
   @symbol_method 2
   @symbol_interface 3
   @symbol_test 4
 
-  # ── Encoding: incremental content sync (BEAM → Zig) ──
+  # ── Encoding: incremental content sync (BEAM → Parser) ──
 
   @typedoc "A single edit delta for incremental content sync."
   @type edit_delta :: %{
@@ -106,7 +121,7 @@ defmodule Minga.Parser.Protocol do
     <<header::binary, edit_data::binary>>
   end
 
-  # ── Encoding: highlight commands (BEAM → Zig) ──
+  # ── Encoding: highlight commands (BEAM → Parser) ──
 
   @doc "Encodes a set_language command with buffer_id."
   @spec encode_set_language(non_neg_integer(), String.t()) :: binary()
@@ -247,15 +262,8 @@ defmodule Minga.Parser.Protocol do
     <<@op_request_match_item, buffer_id::32, request_id::32, row::32, col::32>>
   end
 
-  @typedoc """
-  A structural navigation action: `0` parent, `1` first child, `2` next sibling, `3` previous sibling, or `16 + n` for the n-th meaningful named ancestor of the deepest named node at the point (`16` is the node itself).
-  """
-  @type structural_nav_action :: 0..3 | 16..255
-
-  @doc "The action value that names an ancestor depth (`16 + depth`)."
-  @spec ancestor_action(0..239) :: 16..255
-  def ancestor_action(depth) when is_integer(depth) and depth >= 0 and depth <= 239,
-    do: 16 + depth
+  @typedoc "A structural navigation action: `0` parent, `1` first child, `2` next sibling, `3` previous sibling."
+  @type structural_nav_action :: 0..3
 
   @doc "Encodes a request_structural_nav command: buffer_id(4) + request_id(4) + row(4) + col(4) + action(1)."
   @spec encode_request_structural_nav(
@@ -268,8 +276,21 @@ defmodule Minga.Parser.Protocol do
   def encode_request_structural_nav(buffer_id, request_id, row, col, action)
       when is_integer(buffer_id) and buffer_id >= 0 and
              is_integer(request_id) and is_integer(row) and is_integer(col) and
-             is_integer(action) and (action in 0..3 or action in 16..255) do
+             action in 0..3 do
     <<@op_request_structural_nav, buffer_id::32, request_id::32, row::32, col::32, action::8>>
+  end
+
+  @doc "Requests the full ancestor chain at a byte position, in one parser query."
+  @spec encode_request_ancestor_chain(
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: binary()
+  def encode_request_ancestor_chain(buffer_id, request_id, row, col)
+      when buffer_id in 0..0xFFFFFFFF and request_id in 0..0xFFFFFFFF and
+             row in 0..0xFFFFFFFF and col in 0..0xFFFFFFFF do
+    <<@op_request_ancestor_chain, buffer_id::32, request_id::32, row::32, col::32>>
   end
 
   @doc "Encodes a load_grammar command."
@@ -316,17 +337,17 @@ defmodule Minga.Parser.Protocol do
     <<@op_close_buffer, buffer_id::32>>
   end
 
-  # ── Decoding: parser events (Zig → BEAM) ──
+  # ── Decoding: parser events (Parser → BEAM) ──
 
   @doc """
   Decodes a parser event from a binary payload.
 
   Returns `{:ok, event}` for recognized parser opcodes, `:unknown` for
   unrecognized opcodes (which may be input events handled by
-  `MingaEditor.Frontend.Protocol`), or `{:error, :malformed}` for
-  truncated data.
+  `MingaEditor.Frontend.Protocol`), or a malformed error. A malformed
+  ancestor-chain result retains its request ID if the ID is complete.
   """
-  @spec decode_event(binary()) :: {:ok, term()} | :unknown | {:error, :malformed}
+  @spec decode_event(binary()) :: decoded_event()
 
   # A highlight result's spans, grouped by line (#4475). Only the framing is checked here: each line becomes a
   # sub-binary of the payload, and `Minga.Language.Highlight.LineSpans` owns its records.
@@ -374,6 +395,12 @@ defmodule Minga.Parser.Protocol do
     {:ok, {:indent_result, request_id, line, indent_level}}
   end
 
+  def decode_event(<<@op_indent_result, request_id::32>>) do
+    {:ok, {:indent_unavailable, request_id}}
+  end
+
+  def decode_event(<<@op_indent_result, _rest::binary>>), do: {:error, :malformed}
+
   def decode_event(
         <<@op_textobject_result, request_id::32, 1, start_row::32, start_col::32, end_row::32,
           end_col::32>>
@@ -404,6 +431,23 @@ defmodule Minga.Parser.Protocol do
   def decode_event(<<@op_node_info, request_id::32, 0>>) do
     {:ok, {:node_info, request_id, nil}}
   end
+
+  def decode_event(<<@op_ancestor_chain_result, request_id::32>>) do
+    {:ok, {:ancestor_chain_result, request_id, :unavailable}}
+  end
+
+  def decode_event(<<@op_ancestor_chain_result, request_id::32, count::32, rest::binary>>)
+      when count <= @max_ancestor_ranges and byte_size(rest) == count * 16 do
+    case decode_ancestor_ranges(rest, nil, []) do
+      {:ok, ranges} -> {:ok, {:ancestor_chain_result, request_id, ranges}}
+      :invalid -> {:error, {:malformed_ancestor_chain, request_id}}
+    end
+  end
+
+  def decode_event(<<@op_ancestor_chain_result, request_id::32, _rest::binary>>),
+    do: {:error, {:malformed_ancestor_chain, request_id}}
+
+  def decode_event(<<@op_ancestor_chain_result, _rest::binary>>), do: {:error, :malformed}
 
   def decode_event(<<@op_textobject_target_result, request_id::32, 1, row::32, col::32>>) do
     {:ok, {:textobject_target_result, request_id, {row, col}}}
@@ -544,6 +588,28 @@ defmodule Minga.Parser.Protocol do
   end
 
   defp decode_injection_ranges(_data, _remaining, _acc), do: :error
+
+  @spec decode_ancestor_ranges(binary(), ancestor_range() | nil, [ancestor_range()]) ::
+          {:ok, [ancestor_range()]} | :invalid
+  defp decode_ancestor_ranges(<<>>, _child, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp decode_ancestor_ranges(<<sr::32, sc::32, er::32, ec::32, rest::binary>>, child, acc)
+       when {sr, sc} <= {er, ec} do
+    range = {sr, sc, er, ec}
+
+    case child do
+      nil ->
+        decode_ancestor_ranges(rest, range, [range | acc])
+
+      {csr, csc, cer, cec} when {sr, sc} <= {csr, csc} and {cer, cec} <= {er, ec} ->
+        decode_ancestor_ranges(rest, range, [range | acc])
+
+      _ ->
+        :invalid
+    end
+  end
+
+  defp decode_ancestor_ranges(_data, _child, _acc), do: :invalid
 
   @spec symbol_kind_to_atom(non_neg_integer()) :: Symbol.kind()
   defp symbol_kind_to_atom(@symbol_function), do: :function

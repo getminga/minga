@@ -8,13 +8,20 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full reviewed source SHA from protected main history
-        required: true
+        description: Full reviewed source SHA from protected main history (defaults to main HEAD)
+        required: false
+        default: ""
         type: string
       version:
-        description: Exact source/app version from mix.exs (no v prefix)
-        required: true
+        description: Exact source/app version from mix.exs (no v prefix; ignored when publish is true)
+        required: false
+        default: ""
         type: string
+      publish:
+        description: Publish rolling release, Homebrew tap, and AUR (requires passing CI on main)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -24,8 +31,6 @@ env:
   MIX_ENV: prod
   ELIXIR_VERSION: "1.20.5-otp-29"
   OTP_VERSION: "29.1.3"
-  GO_VERSION: "1.27.4"
-  NATIVE_ZIG_VERSION: "0.17.1"
   RETENTION_DAYS: 14
 
 jobs:
@@ -33,11 +38,13 @@ jobs:
     name: Validate immutable reviewed source and trusted workflow
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.repository == 'getminga/minga' && github.event.workflow_run.event == 'push' &&
+      (github.repository == 'getminga/minga' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') &&
        github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     outputs:
+      should_run: ${{ steps.source.outputs.should_run }}
       source_sha: ${{ steps.source.outputs.source_sha }}
       version: ${{ steps.source.outputs.version }}
       context: ${{ steps.source.outputs.context }}
@@ -60,17 +67,32 @@ jobs:
           CI_RUN_ID: ${{ github.event.workflow_run.id }}
           CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           SOURCE_VERSION: ${{ inputs.version }}
+          PUBLISH_RELEASE: ${{ inputs.publish }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_SHA" = "$WORKFLOW_SHA"
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .protected)" = true
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -z "$SOURCE_SHA" ]; then
+            SOURCE_SHA=$(git rev-parse refs/remotes/origin/main)
+          fi
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/main
           if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            ci_run_event=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT" --jq .event)
+            coverage_conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Release coverage")] | .[0].conclusion // ""')
+            if [ "$ci_run_event" = schedule ] && [ "$coverage_conclusion" = skipped ]; then
+              echo "Skipping release preparation for no-op scheduled CI run."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
+          elif [ "${PUBLISH_RELEASE:-false}" = true ]; then
+            ci_match=$(python3 scripts/release_ci_coverage.py --resolve-latest "$GITHUB_REPOSITORY" "$SOURCE_SHA")
+            CI_RUN_ID=$(jq -er .id <<< "$ci_match")
+            CI_ATTEMPT=$(jq -er .run_attempt <<< "$ci_match")
           fi
           git show "$SOURCE_SHA:mix.exs" > "$RUNNER_TEMP/source-mix.exs"
           git show "$SOURCE_SHA:.tool-versions" > "$RUNNER_TEMP/source-tool-versions"
@@ -96,10 +118,10 @@ jobs:
           pins = read_toolchains(Path(os.environ["RUNNER_TEMP"], "source-tool-versions"))
           if not re.fullmatch(r"\d+\.\d+\.\d+-otp-\d+", pins["elixir"]):
               sys.exit("Unsupported Elixir pin")
-          if any(not re.fullmatch(r"\d+\.\d+\.\d+", pins[key]) for key in ("otp", "go", "native_zig")):
-              sys.exit("Unsupported OTP, Go, or Zig pin")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", pins["otp"]):
+              sys.exit("Unsupported OTP pin")
           if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-              expected = {"elixir": "ELIXIR_VERSION", "otp": "OTP_VERSION", "go": "GO_VERSION", "native_zig": "NATIVE_ZIG_VERSION"}
+              expected = {"elixir": "ELIXIR_VERSION", "otp": "OTP_VERSION"}
               if pins != {key: os.environ[name] for key, name in expected.items()}:
                   sys.exit("Source tool pins differ from trusted preparation pins")
           print(json.dumps(pins, separators=(",", ":")))
@@ -112,25 +134,28 @@ jobs:
           source = pathlib.Path(os.environ['RUNNER_TEMP'], 'source-mix.exs').read_text()
           versions = re.findall(r'^\s*@version "([^"]+)"', source, re.M)
           assert len(versions) == 1, 'Missing unique source version'
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_run" or os.environ.get("PUBLISH_RELEASE") == "true":
               assert re.fullmatch(r"\d+\.\d+\.\d+", versions[0]), "Rolling builds require a numeric source version"
               generation = rolling_generation(os.environ["SOURCE_SHA"], os.environ["WORKFLOW_SHA"], int(os.environ["GITHUB_RUN_NUMBER"]))
               print(f"{versions[0]}-dev.{generation}")
           else:
-              assert versions == [os.environ["SOURCE_VERSION"]], "Source/app version mismatch"
+              expected_version = os.environ["SOURCE_VERSION"]
+              if expected_version:
+                  assert versions == [expected_version], "Source/app version mismatch"
               print(versions[0])
           PY
           )
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/run.json"
           jq -e --arg sha "$WORKFLOW_SHA" --arg event "$GITHUB_EVENT_NAME" --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson number "$GITHUB_RUN_NUMBER" '.head_sha == $sha and .run_attempt == $attempt and .run_number == $number and .event == $event and .path == ".github/workflows/release.yml"' "$RUNNER_TEMP/run.json"
           context=$(jq -cn --arg repository "$GITHUB_REPOSITORY" --arg source_sha "$SOURCE_SHA" --arg version "$SOURCE_VERSION" --arg workflow_sha "$WORKFLOW_SHA" --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" --arg started "$(jq -r .run_started_at "$RUNNER_TEMP/run.json")" '{repository:$repository,source_sha:$source_sha,version:$version,workflow_path:".github/workflows/release.yml",workflow_sha:$workflow_sha,run_id:$run_id,run_attempt:$run_attempt,run_started_at:$started}')
-          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] || [ "${PUBLISH_RELEASE:-false}" = true ]; then
             context=$(jq -c --argjson ci_run "$CI_RUN_ID" --argjson ci_attempt "$CI_ATTEMPT" '. + {channel:"homebrew",coverage:{run_id:$ci_run,run_attempt:$ci_attempt}}' <<< "$context")
           fi
-          matrix=$(jq -c --arg event "$GITHUB_EVENT_NAME" '{include: (if $event == "workflow_run" then map(select((.os == "macos" and .arch == "aarch64") or .os == "linux")) else . end)}' .github/release-targets.json)
+          matrix=$(jq -c --arg rolling "$([ "$GITHUB_EVENT_NAME" = workflow_run ] || [ "${PUBLISH_RELEASE:-false}" = true ] && echo true || echo false)" '{include: (if $rolling == "true" then map(select((.os == "macos" and .arch == "aarch64") or .os == "linux")) else . end)}' .github/release-targets.json)
           {
+            printf 'should_run=true\n'
             printf 'matrix=%s\n' "$matrix"
-            if git cat-file -e "$SOURCE_SHA:go/gtk4/go.mod"; then
+            if git cat-file -e "$SOURCE_SHA:rust/minga-gtk/Cargo.toml"; then
               printf 'has_gtk=true\n'
             else
               printf 'has_gtk=false\n'
@@ -140,7 +165,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build:
-    name: Prepare ${{ matrix.filename }}
+    name: Prepare ${{ matrix.os }}_${{ matrix.arch }}
+    if: needs.validate.outputs.should_run == 'true'
     needs: validate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -156,22 +182,22 @@ jobs:
       XCODE_PATH: ${{ needs.validate.outputs.xcode_path }}
       ELIXIR_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).elixir }}
       OTP_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).otp }}
-      GO_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).go }}
-      NATIVE_ZIG_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).native_zig }}
       TARGET_OS: ${{ matrix.os }}
       TARGET_ARCH: ${{ matrix.arch }}
-      GOARCH: ${{ matrix.goarch }}
-      GOTOOLCHAIN: local
       CANDIDATE_CONTEXT: ${{ needs.validate.outputs.context }}
       PAYLOAD: ${{ matrix.filename }}
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: trusted
+          sparse-checkout: |
+            scripts
+            packaging
           persist-credentials: false
       - name: Verify the qualifying CI attempt before preparing this package
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' || inputs.publish == true
         working-directory: trusted
         env:
           GH_TOKEN: ${{ github.token }}
@@ -196,9 +222,9 @@ jobs:
           test "$(uname -m)" = '${{ matrix.uname }}'
           if [ "$TARGET_OS" = macos ]; then test "$(uname -s)" = Darwin; else test "$(uname -s)" = Linux; fi
           root="$RUNNER_TEMP/candidate-$PAYLOAD"
-          mkdir -p "$root"/{home,config,data,cache,state,tmp,mix,hex,rebar,zig,go-build,go-mod,out}
+          mkdir -p "$root"/{home,config,data,cache,state,tmp,mix,hex,rebar,rustup,cargo,erts-input,out-headless,out-dmg}
           printf 'CANDIDATE_RUNNER_HOME=%s\n' "$HOME" >> "$GITHUB_ENV"
-          for entry in "HOME=home" "XDG_CONFIG_HOME=config" "XDG_DATA_HOME=data" "XDG_CACHE_HOME=cache" "XDG_STATE_HOME=state" "TMPDIR=tmp" "MIX_HOME=mix" "HEX_HOME=hex" "REBAR_CACHE_DIR=rebar" "ZIG_GLOBAL_CACHE_DIR=zig" "GOCACHE=go-build" "GOMODCACHE=go-mod"; do
+          for entry in "HOME=home" "XDG_CONFIG_HOME=config" "XDG_DATA_HOME=data" "XDG_CACHE_HOME=cache" "XDG_STATE_HOME=state" "TMPDIR=tmp" "MIX_HOME=mix" "HEX_HOME=hex" "REBAR_CACHE_DIR=rebar" "RUSTUP_HOME=rustup" "CARGO_HOME=cargo"; do
             printf '%s=%s/%s\n' "${entry%%=*}" "$root" "${entry#*=}" >> "$GITHUB_ENV"
           done
           printf 'CANDIDATE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
@@ -216,18 +242,48 @@ jobs:
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.NATIVE_ZIG_VERSION }}
       - name: Select supported Xcode explicitly
         if: matrix.os == 'macos'
         run: |
           sudo xcode-select -s "$XCODE_PATH"
           xcodebuild -version
+      - name: Restore pinned Rust toolchain
+        id: release-rustup
+        uses: actions/cache/restore@v6
+        with:
+          path: &release-rustup-paths |
+            ${{ env.CANDIDATE_ROOT }}/rustup
+            ${{ env.CANDIDATE_ROOT }}/cargo/bin
+          key: &release-rustup-key release-rustup-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('source/rust/rust-toolchain.toml') }}
+      - name: Install the pinned Rust toolchain
+        working-directory: source/rust
+        run: |
+          set -euo pipefail
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          if ! command -v rustup > /dev/null; then
+            if ! command -v curl > /dev/null; then sudo apt-get update && sudo apt-get install -y --no-install-recommends curl ca-certificates; fi
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          fi
+          if ! rustc --version >/dev/null 2>&1; then
+            rustup toolchain install
+          fi
+      - name: Save pinned Rust toolchain
+        if: github.ref == 'refs/heads/main' && steps.release-rustup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-rustup-paths
+          key: *release-rustup-key
+      - name: Restore downloaded Rust crates
+        id: release-rust-crates
+        uses: actions/cache/restore@v6
+        with:
+          path: &release-rust-crates-paths |
+            ${{ env.CANDIDATE_ROOT }}/cargo/registry/index
+            ${{ env.CANDIDATE_ROOT }}/cargo/registry/cache
+            ${{ env.CANDIDATE_ROOT }}/cargo/git/db
+          key: &release-rust-crates-key release-cargo-crates-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('source/rust/Cargo.lock') }}
+          restore-keys: release-cargo-crates-v1-${{ matrix.os }}-${{ matrix.arch }}-
       - name: Verify actual native toolchains
         run: |
           set -euo pipefail
@@ -236,16 +292,11 @@ jobs:
           test "$otp" = "$OTP_VERSION"
           beam_arch=$(elixir -e 'IO.write(:erlang.system_info(:system_architecture))')
           case "$beam_arch" in "$TARGET_ARCH"-*) ;; *) echo "Wrong host ERTS architecture: $beam_arch" >&2; exit 1;; esac
-          test "$(go env GOVERSION)" = "go$GO_VERSION"
-          test "$(go env GOHOSTARCH)" = '${{ matrix.goarch }}'
-          test "$(go env GOARCH)" = '${{ matrix.goarch }}'
-          test "$(zig version)" = "$NATIVE_ZIG_VERSION"
           erts=$(elixir -e 'IO.write(:erlang.system_info(:version))')
           printf 'EXPECTED_ERTS=%s\n' "$erts" >> "$GITHUB_ENV"
-          jq -n --arg elixir "$(elixir -e 'IO.write(System.version())')-otp-$(elixir -e 'IO.write(:erlang.system_info(:otp_release))')" --arg otp "$otp" --arg go "$(go env GOVERSION | cut -c 3-)" --arg zig "$(zig version)" --arg host "$beam_arch" --arg erts "$erts" '{elixir:$elixir,otp:$otp,go:$go,native_zig:$zig,host_erts_arch:$host,erts:$erts}' > "$CANDIDATE_ROOT/toolchains.json"
+          jq -n --arg elixir "$(elixir -e 'IO.write(System.version())')-otp-$(elixir -e 'IO.write(:erlang.system_info(:otp_release))')" --arg otp "$otp" --arg host "$beam_arch" --arg erts "$erts" '{elixir:$elixir,otp:$otp,host_erts_arch:$host,erts:$erts}' > "$CANDIDATE_ROOT/toolchains.json"
           mix local.hex --force
           mix local.rebar --force
-          mix deps.get --only prod
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -255,7 +306,7 @@ jobs:
           python3 -c 'import os, platform, tarfile; assert platform.python_version() == os.environ["PYTHON_VERSION"]; assert callable(tarfile.data_filter)'
           jq --arg python "$(python3 -c 'import platform; print(platform.python_version())')" '. + {python:$python}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains.next.json"
           mv "$CANDIDATE_ROOT/toolchains.next.json" "$CANDIDATE_ROOT/toolchains.json"
-      - name: Install native Ubuntu build prerequisites
+      - name: Install native Ubuntu build and packaging prerequisites
         if: matrix.os == 'linux'
         run: |
           set -euo pipefail
@@ -264,106 +315,134 @@ jobs:
           test "$VERSION_ID" = 24.04
           test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.39'
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils perl ca-certificates
-      - name: Build native Go and Zig with repository pins
+          sudo apt-get install -y --no-install-recommends build-essential binutils perl ca-certificates pkg-config libgtk-4-dev dpkg-dev rpm
+      - name: Identify ERTS cache environment
+        id: erts-env
+        run: |
+          set -euo pipefail
+          if [ "$TARGET_OS" = macos ]; then
+            xcode_build=$(DEVELOPER_DIR="$XCODE_PATH" /usr/bin/xcodebuild -version | awk '/^Build version / {print $3}')
+            sdk_version=$(DEVELOPER_DIR="$XCODE_PATH" /usr/bin/xcrun --sdk macosx --show-sdk-version)
+            test -n "$xcode_build" && test -n "$sdk_version"
+            printf 'env_key=xcode-%s-sdk-%s\n' "$xcode_build" "$sdk_version" >> "$GITHUB_OUTPUT"
+          else
+            . /etc/os-release
+            glibc=$(getconf GNU_LIBC_VERSION | tr ' ' '-')
+            printf 'env_key=%s-%s-%s\n' "$ID" "$VERSION_ID" "$glibc" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore compiled Mix prod dependencies
+        id: release-mix-deps
+        uses: actions/cache/restore@v6
+        with:
+          path: &release-mix-deps-paths |
+            source/deps
+            source/_build/prod/lib
+          key: &release-mix-deps-key release-mix-prod-deps-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('source/mix.exs', 'source/mix.lock', 'source/config/**/*.exs') }}
+      - name: Prepare Mix prod dependencies
+        if: steps.release-mix-deps.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # A present but empty value disables Exqlite's precompiler while its
+          # Makefile still builds the vendored SQLite sources, not system libsqlite3.
+          if [ "$TARGET_OS" = linux ]; then export EXQLITE_USE_SYSTEM=; fi
+          mix deps.get --only prod
+          mix deps.compile
+      - name: Save compiled Mix prod dependencies
+        if: github.ref == 'refs/heads/main' && steps.release-mix-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-mix-deps-paths
+          key: *release-mix-deps-key
+      - name: Restore Rust release target
+        id: release-rust-target
+        uses: actions/cache/restore@v6
+        with:
+          path: source/rust/target
+          key: &release-rust-target-key release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}-${{ hashFiles('source/rust/**', '!source/rust/target/**', 'source/config/language_aliases.json', 'source/priv/queries/**') }}
+          restore-keys: |
+            release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}-
+            release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml') }}-
+      - name: Restore Rust input mtimes for cached target
+        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" restore "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
+      - name: Restore cached pinned local ERTS input
+        id: erts-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &release-erts-paths |
+            ${{ env.CANDIDATE_ROOT }}/erts-input/erts.tar.gz
+            ${{ env.CANDIDATE_ROOT }}/erts-input/receipt.json
+          key: &release-erts-key release-erts-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/scripts/release_erts_sources.json', 'source/scripts/build-release-erts.py') }}
+      - name: Build and qualify the pinned local ERTS input
+        run: |
+          set -euo pipefail
+          receipt="$CANDIDATE_ROOT/erts-input/receipt.json"
+          archive="$CANDIDATE_ROOT/erts-input/erts.tar.gz"
+          if [ ! -s "$receipt" ] || [ ! -s "$archive" ]; then
+            python3 scripts/build-release-erts.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/erts-input"
+          else
+            echo "Reusing cached pinned ERTS input for $TARGET_OS/$TARGET_ARCH (${{ steps.erts-env.outputs.env_key }})."
+          fi
+          test -s "$receipt"
+          test -s "$archive"
+          printf 'MINGA_RELEASE_ERTS_RECEIPT=%s\n' "$receipt" >> "$GITHUB_ENV"
+          jq --slurpfile runtime "$receipt" '. + {erts_source:$runtime[0]}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains-headless.json"
+      - name: Save cached pinned local ERTS input
+        if: github.ref == 'refs/heads/main' && steps.erts-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-erts-paths
+          key: *release-erts-key
+      - name: Build native headless binaries with repository pins
         if: '!matrix.gui'
         run: |
           set -euo pipefail
           # A present but empty value disables Exqlite's precompiler while its
           # Makefile still builds the vendored SQLite sources, not system libsqlite3.
           if [ "$TARGET_OS" = linux ]; then export EXQLITE_USE_SYSTEM=; fi
-          mix native.build.tui
+          mix native.build.headless
           mix compile --warnings-as-errors
-      - name: Build and qualify the pinned local ERTS input
-        if: '!matrix.gui'
-        run: |
-          set -euo pipefail
-          python3 scripts/build-release-erts.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/erts-input"
-          receipt="$CANDIDATE_ROOT/erts-input/receipt.json"
-          test -s "$receipt"
-          printf 'MINGA_RELEASE_ERTS_RECEIPT=%s\n' "$receipt" >> "$GITHUB_ENV"
-          jq --slurpfile runtime "$receipt" '. + {erts_source:$runtime[0]}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains.next.json"
-          mv "$CANDIDATE_ROOT/toolchains.next.json" "$CANDIDATE_ROOT/toolchains.json"
-      - name: Archive exactly one native Mix release
-        if: '!matrix.gui'
-        run: |
-          set -euo pipefail
-          mix release.tui --no-compile --overwrite
-          COPYFILE_DISABLE=1 tar -C _build/prod/rel -czf "$CANDIDATE_ROOT/out/$PAYLOAD" minga
-      - name: Extract, inspect, and boot final standalone tarball bytes
-        if: '!matrix.gui'
-        run: |
-          set -euo pipefail
-          unpacked="$CANDIDATE_ROOT/unpacked release"
-          mkdir "$unpacked"
-          python3 - "$CANDIDATE_ROOT/out/$PAYLOAD" "$unpacked" <<'PY'
-          import sys
-          import tarfile
-          from pathlib import PurePosixPath
-
-          def package_member(member, destination):
-              parts = PurePosixPath(member.name).parts
-              if parts[:1] != ("minga",) or ".." in parts:
-                  raise ValueError(f"Unexpected native release archive path: {member.name}")
-              if len(parts) == 1 and not member.isdir():
-                  raise ValueError("Native release archive root must be the minga directory")
-              return tarfile.data_filter(member, destination)
-
-          with tarfile.open(sys.argv[1], "r:gz") as archive:
-              archive.extractall(sys.argv[2], filter=package_member)
-          PY
-          package="$unpacked/minga"
-          "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-tree "$GITHUB_WORKSPACE/source" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT"
-          cd "$CANDIDATE_ROOT"
-          smoke_env=(env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR"
-            XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME"
-            XDG_CACHE_HOME="$XDG_CACHE_HOME" XDG_STATE_HOME="$XDG_STATE_HOME")
-          "${smoke_env[@]}" "$package/launchers/minga" --version > version.txt
-          grep -Fx "minga $(jq -r .version context.json)" version.txt
-          if [[ "$TARGET_OS" == linux ]]; then
-            parser=$(find "$package/lib" -type f -path '*/priv/minga-parser' -print)
-            test -x "$parser"
-            "${smoke_env[@]}" "$parser" < /dev/null > /dev/null
-          fi
-          export RELEASE_DISTRIBUTION=none
-          RELEASE_COOKIE=$(openssl rand -hex 32)
-          export RELEASE_COOKIE
-          "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'
-      - name: Build, install, and drive the native Linux GTK4 companion
-        if: matrix.gtk_debarch && needs.validate.outputs.has_gtk == 'true'
-        env:
-          DEB_ARCH: ${{ matrix.gtk_debarch }}
-          VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          set -euo pipefail
-          test "$(dpkg --print-architecture)" = "$DEB_ARCH"
-          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libgirepository1.0-dev dpkg-dev rpm
-          make native.gtk
-          packaging="$GITHUB_WORKSPACE/trusted/scripts"
-          "$packaging/build-tui-packages" "$CANDIDATE_ROOT/out/$PAYLOAD" --version "$VERSION" \
-            --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/debs" \
-            --gtk-renderer "$PWD/priv/minga-renderer-gtk"
-          "$packaging/smoke-linux-gtk-package" "$CANDIDATE_ROOT/debs" "$VERSION" "$DEB_ARCH"
-          "$packaging/smoke-fedora-gtk-package" "$CANDIDATE_ROOT/debs" "$VERSION" "$TARGET_ARCH"
-          cd "$CANDIDATE_ROOT/debs"
-          sha256sum "minga-gtk_${VERSION}_${DEB_ARCH}.deb" > "minga-gtk_${VERSION}_${DEB_ARCH}.deb.sha256"
-          sha256sum "minga-gtk-${VERSION}.${TARGET_ARCH}.rpm" > "minga-gtk-${VERSION}.${TARGET_ARCH}.rpm.sha256"
-      - name: Retain the exact installed and tested Linux GUI companion
-        if: matrix.gtk_debarch && needs.validate.outputs.has_gtk == 'true'
-        uses: actions/upload-artifact@v4
+      - name: Restore Xcode compiler results
+        if: matrix.gui
+        id: release-xcode-cas
+        uses: actions/cache/restore@v6
         with:
-          name: linux-gtk-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.gtk_debarch }}
-          path: |
-            ${{ env.CANDIDATE_ROOT }}/debs/minga-gtk_*
-            ${{ env.CANDIDATE_ROOT }}/debs/minga-gtk-*
-          if-no-files-found: error
-          retention-days: ${{ env.RETENTION_DAYS }}
-          overwrite: false
+          path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
+          key: &release-xcode-cas-key release-xcode-cas-v1-${{ runner.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/macos/**', '!source/macos/DerivedData/**', '!source/macos/.build/**', '!source/macos/Packages/*/.build/**', '!source/macos/Minga.xcodeproj/**', 'source/docs/protocol_schema.toml') }}
+          restore-keys: release-xcode-cas-v1-${{ runner.arch }}-${{ steps.erts-env.outputs.env_key }}-
+      - name: Restore SwiftPM packages
+        if: matrix.gui
+        id: release-swiftpm-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &release-swiftpm-path source/macos/.build/app-assembly/SourcePackages
+          key: &release-swiftpm-key release-swiftpm-v1-${{ runner.arch }}-${{ hashFiles('source/macos/project.yml', 'source/macos/Packages/MingaProtocol/Package.swift', 'source/macos/Packages/MingaRustCore/Package.swift', 'source/macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: release-swiftpm-v1-${{ runner.arch }}-
+      - name: Configure Xcode compiler cache
+        if: matrix.gui
+        run: |
+          set -euo pipefail
+          root=$(cd "$CANDIDATE_ROOT" && pwd -P)
+          mkdir -p "$root/swift-compiler-cas"
+          cat > "$root/release-swift-cache.xcconfig" <<EOF
+          MINGA_APP_PROTOCOL_PREGENERATED = 1
+          MINGA_RUST_CORE_PREBUILT = 1
+          COMPILATION_CACHE_ENABLE_CACHING = YES
+          COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS = YES
+          COMPILATION_CACHE_CAS_PATH = $root/swift-compiler-cas
+          COMPILATION_CACHE_KEEP_CAS_DIRECTORY = YES
+          COMPILATION_CACHE_LIMIT_SIZE = 4G
+          COMPILER_INDEX_STORE_ENABLE = NO
+          EOF
       - name: Install pinned XcodeGen
         if: matrix.gui
         run: '"$GITHUB_WORKSPACE/trusted/scripts/install_xcodegen" "$CANDIDATE_ROOT/xcodegen" >> "$GITHUB_PATH"'
+      - name: Prebuild Rust macOS core static library
+        if: matrix.gui
+        run: (cd rust && cargo build --locked --release -p minga-macos-core)
       - name: Assemble authoritative plain-release app product
         if: matrix.gui
+        env:
+          XCODE_XCCONFIG_FILE: ${{ env.CANDIDATE_ROOT }}/release-swift-cache.xcconfig
         run: |
           set -euo pipefail
           mix app.assemble --output-path-file "$CANDIDATE_ROOT/app-path"
@@ -376,8 +455,34 @@ jobs:
           if [ -n "${MINGA_ROLLING_VERSION:-}" ]; then version_args+=(--rolling-version "$MINGA_ROLLING_VERSION"); fi
           "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$app/Contents/Resources/release" "${version_args[@]}"
           xcodebuild -version > "$CANDIDATE_ROOT/xcode.txt"
-          jq --arg xcode "$(cat "$CANDIDATE_ROOT/xcode.txt")" '. + {xcode:$xcode}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains.next.json"
-          mv "$CANDIDATE_ROOT/toolchains.next.json" "$CANDIDATE_ROOT/toolchains.json"
+          jq --arg xcode "$(cat "$CANDIDATE_ROOT/xcode.txt")" '. + {xcode:$xcode}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains-dmg.json"
+      - name: Record Rust input mtimes for macOS target cache
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
+      - name: Save downloaded Rust crates (macOS)
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-rust-crates-paths
+          key: *release-rust-crates-key
+      - name: Save Rust release target (macOS)
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: source/rust/target
+          key: *release-rust-target-key
+      - name: Save SwiftPM packages
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-swiftpm-path
+          key: *release-swiftpm-key
+      - name: Save Xcode compiler results
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
+          key: *release-xcode-cas-key
       # Apple credentials exist only in these trusted, reviewed signing/notary steps.
       - name: Import temporary Developer ID signing identity
         if: matrix.gui
@@ -423,23 +528,83 @@ jobs:
           codesign --verify --strict "$probe/echo"
 
           entitlements="$GITHUB_WORKSPACE/source/macos/Entitlements.plist"
+          macho_list="$RUNNER_TEMP/macho-files.bin"
+          : > "$macho_list"
           while IFS= read -r -d '' file; do
             if file -b "$file" | grep -q 'Mach-O'; then
-              printf 'Signing native component: %s\n' "${file#"$app/"}"
+              printf '%s\0' "$file" >> "$macho_list"
+            fi
+          done < <(find "$app/Contents" -type f -not -path "$app/Contents/MacOS/Minga" -print0)
+          if [ -s "$macho_list" ]; then
+            xargs -0 -P 6 -n 1 bash -euo pipefail -c '
+              keychain=$1; entitlements=$2; identity=$3; app=$4; file=$5
+              printf "Signing native component: %s\n" "${file#"$app/"}"
               /usr/bin/codesign --force --keychain "$keychain" --options runtime --entitlements "$entitlements" --sign "$identity" "$file"
               codesign --verify --strict "$file"
-            fi
-          done < <(find "$app/Contents" -type f -print0)
+            ' _ "$keychain" "$entitlements" "$identity" "$app" < "$macho_list"
+          fi
+          rm -f "$macho_list"
           echo "Signing Minga.app"
           /usr/bin/codesign --force --keychain "$keychain" --options runtime --entitlements "$entitlements" --sign "$identity" "$app"
           codesign --verify --deep --strict "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | grep -F 'Authority=Developer ID Application'
           echo "Creating Minga.dmg"
-          hdiutil create -volname Minga -srcfolder "$app" -ov -format UDZO "$CANDIDATE_ROOT/out/Minga.dmg"
+          dmg_created=false
+          for attempt in 1 2 3 4 5; do
+            rm -f "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+            if hdiutil create -volname Minga -srcfolder "$app" -ov -format UDZO "$CANDIDATE_ROOT/out-dmg/Minga.dmg"; then
+              dmg_created=true
+              break
+            fi
+            echo "hdiutil create failed (attempt $attempt/5); retrying in 5s..." >&2
+            sleep 5
+          done
+          test "$dmg_created" = true
           echo "Signing Minga.dmg"
-          /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" "$CANDIDATE_ROOT/out/Minga.dmg"
-          codesign --verify --strict "$CANDIDATE_ROOT/out/Minga.dmg"
-      - name: Notarize and staple final DMG
+          /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+          codesign --verify --strict "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+      - name: Package and verify standalone headless release (Linux)
+        if: '!matrix.gui'
+        run: |
+          set -euo pipefail
+          mix release.headless --no-compile --overwrite
+          COPYFILE_DISABLE=1 tar -C _build/prod/rel -czf "$CANDIDATE_ROOT/out-headless/$PAYLOAD" minga
+          unpacked="$CANDIDATE_ROOT/unpacked release"
+          mkdir "$unpacked"
+          python3 - "$CANDIDATE_ROOT/out-headless/$PAYLOAD" "$unpacked" <<'PY'
+          import sys
+          import tarfile
+          from pathlib import PurePosixPath
+
+          def package_member(member, destination):
+              parts = PurePosixPath(member.name).parts
+              if parts[:1] != ("minga",) or ".." in parts:
+                  raise ValueError(f"Unexpected native release archive path: {member.name}")
+              if len(parts) == 1 and not member.isdir():
+                  raise ValueError("Native release archive root must be the minga directory")
+              return tarfile.data_filter(member, destination)
+
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              archive.extractall(sys.argv[2], filter=package_member)
+          PY
+          package="$unpacked/minga"
+          "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-tree "$GITHUB_WORKSPACE/source" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT"
+          cd "$CANDIDATE_ROOT"
+          smoke_env=(env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR"
+            XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME"
+            XDG_CACHE_HOME="$XDG_CACHE_HOME" XDG_STATE_HOME="$XDG_STATE_HOME")
+          "${smoke_env[@]}" "$package/launchers/minga" --version > version.txt
+          grep -Fx "minga $(jq -r .version context.json)" version.txt
+          parser=$(find "$package/lib" -type f -path '*/priv/minga-parser' -print)
+          test -x "$parser"
+          "${smoke_env[@]}" "$parser" < /dev/null > /dev/null
+          export RELEASE_DISTRIBUTION=none
+          RELEASE_COOKIE=$(openssl rand -hex 32)
+          export RELEASE_COOKIE
+          "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'
+          evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"package-runtime-abi","result":"passed"}]'
+          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
+      - name: Notarize and staple DMG while packaging standalone macOS release
         if: matrix.gui
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -447,11 +612,115 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          xcrun notarytool submit "$CANDIDATE_ROOT/out/Minga.dmg" --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > "$CANDIDATE_ROOT/notary.json"
+          xcrun notarytool submit "$CANDIDATE_ROOT/out-dmg/Minga.dmg" --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > "$CANDIDATE_ROOT/notary.json" 2> "$CANDIDATE_ROOT/notary.stderr" &
+          notary_pid=$!
+
+          set +e
+          (
+            set -euo pipefail
+            unset APPLE_ID APPLE_ID_PASSWORD APPLE_TEAM_ID
+            mix release.headless --no-compile --overwrite
+            COPYFILE_DISABLE=1 tar -C _build/prod/rel -czf "$CANDIDATE_ROOT/out-headless/$PAYLOAD" minga
+            unpacked="$CANDIDATE_ROOT/unpacked release"
+            mkdir "$unpacked"
+            python3 - "$CANDIDATE_ROOT/out-headless/$PAYLOAD" "$unpacked" <<'PY'
+          import sys
+          import tarfile
+          from pathlib import PurePosixPath
+
+          def package_member(member, destination):
+              parts = PurePosixPath(member.name).parts
+              if parts[:1] != ("minga",) or ".." in parts:
+                  raise ValueError(f"Unexpected native release archive path: {member.name}")
+              if len(parts) == 1 and not member.isdir():
+                  raise ValueError("Native release archive root must be the minga directory")
+              return tarfile.data_filter(member, destination)
+
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              archive.extractall(sys.argv[2], filter=package_member)
+          PY
+            package="$unpacked/minga"
+            "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-tree "$GITHUB_WORKSPACE/source" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT"
+            cd "$CANDIDATE_ROOT"
+            smoke_env=(env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR"
+              XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME"
+              XDG_CACHE_HOME="$XDG_CACHE_HOME" XDG_STATE_HOME="$XDG_STATE_HOME")
+            "${smoke_env[@]}" "$package/launchers/minga" --version > version.txt
+            grep -Fx "minga $(jq -r .version context.json)" version.txt
+            export RELEASE_DISTRIBUTION=none
+            RELEASE_COOKIE=$(openssl rand -hex 32)
+            export RELEASE_COOKIE
+            "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'
+            evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"package-runtime-abi","result":"passed"}]'
+            jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
+          )
+          headless_status=$?
+          notary_status=0
+          wait "$notary_pid"
+          notary_status=$?
+          set -e
+          if [ -s "$CANDIDATE_ROOT/notary.stderr" ]; then
+            cat "$CANDIDATE_ROOT/notary.stderr" >&2
+          fi
+          test "$headless_status" -eq 0
+          test "$notary_status" -eq 0
           jq -e '.status == "Accepted"' "$CANDIDATE_ROOT/notary.json"
-          xcrun stapler staple "$CANDIDATE_ROOT/out/Minga.dmg"
-          xcrun stapler validate "$CANDIDATE_ROOT/out/Minga.dmg"
-          spctl --assess --type open --context context:primary-signature --verbose=2 "$CANDIDATE_ROOT/out/Minga.dmg"
+          xcrun stapler staple "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+          xcrun stapler validate "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+      - name: Upload immutable headless payload and sanitized evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.filename }}
+          path: ${{ env.CANDIDATE_ROOT }}/out-headless/*
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          compression-level: 0
+          overwrite: false
+      - name: Build, install, and drive the native Linux GTK4 companion
+        if: matrix.gtk_debarch && needs.validate.outputs.has_gtk == 'true'
+        env:
+          DEB_ARCH: ${{ matrix.gtk_debarch }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = "$DEB_ARCH"
+          make native.gtk
+          packaging="$GITHUB_WORKSPACE/trusted/scripts"
+          "$packaging/build-linux-packages" "$CANDIDATE_ROOT/out-headless/$PAYLOAD" --version "$VERSION" \
+            --source-revision "$SOURCE_SHA" --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/debs" \
+            --gtk-renderer "$PWD/priv/minga-renderer-gtk"
+          smoke_dir=$(mktemp -d "$RUNNER_TEMP/gtk-smoke.XXXXXX")
+          "$packaging/smoke-linux-gtk-package" "$CANDIDATE_ROOT/debs" "$VERSION" "$DEB_ARCH" >"$smoke_dir/deb.log" 2>&1 &
+          pid_deb=$!
+          "$packaging/smoke-fedora-gtk-package" "$CANDIDATE_ROOT/debs" "$VERSION" "$TARGET_ARCH" >"$smoke_dir/rpm.log" 2>&1 &
+          pid_rpm=$!
+          status=0
+          wait "$pid_deb" || status=$?
+          wait "$pid_rpm" || status=$?
+          echo "::group::Debian/Ubuntu GTK package smoke"
+          cat "$smoke_dir/deb.log"
+          echo "::endgroup::"
+          echo "::group::Fedora GTK package smoke"
+          cat "$smoke_dir/rpm.log"
+          echo "::endgroup::"
+          rm -rf "$smoke_dir"
+          test "$status" -eq 0
+          cd "$CANDIDATE_ROOT/debs"
+          sha256sum "minga_${VERSION}_${DEB_ARCH}.deb" > "minga_${VERSION}_${DEB_ARCH}.deb.sha256"
+          sha256sum "minga-${VERSION}.${TARGET_ARCH}.rpm" > "minga-${VERSION}.${TARGET_ARCH}.rpm.sha256"
+      - name: Retain the exact installed and tested Linux GUI package
+        if: matrix.gtk_debarch && needs.validate.outputs.has_gtk == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-gtk-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.gtk_debarch }}
+          path: |
+            ${{ env.CANDIDATE_ROOT }}/debs/minga_*
+            ${{ env.CANDIDATE_ROOT }}/debs/minga-*
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          overwrite: false
       - name: Inspect and boot the final signed stapled DMG package
         if: matrix.gui
         run: |
@@ -469,7 +738,7 @@ jobs:
             return "$status"
           }
           trap cleanup EXIT
-          hdiutil attach "$CANDIDATE_ROOT/out/Minga.dmg" -mountpoint "$mount" -nobrowse -readonly
+          hdiutil attach "$CANDIDATE_ROOT/out-dmg/Minga.dmg" -mountpoint "$mount" -nobrowse -readonly
           app="$mount/Minga.app"
           codesign --verify --deep --strict "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | grep -F 'Authority=Developer ID Application'
@@ -498,30 +767,42 @@ jobs:
               exit 1
               ;;
           esac
-          MINGA_APP_PATH="$app" RELEASE_TMP="$CANDIDATE_ROOT/release-smoke" "$app/Contents/Resources/bin/minga-tui" --version > "$CANDIDATE_ROOT/version.txt"
+          MINGA_APP_PATH="$app" RELEASE_TMP="$CANDIDATE_ROOT/release-smoke" "$app/Contents/Resources/bin/minga-headless" --version > "$CANDIDATE_ROOT/version.txt"
           grep -Fx "minga $(jq -r .version "$CANDIDATE_ROOT/context.json")" "$CANDIDATE_ROOT/version.txt"
           MINGA_APP_PATH="$app" "$app/Contents/Resources/bin/minga" --version > "$CANDIDATE_ROOT/gui-version.txt"
           cmp "$CANDIDATE_ROOT/version.txt" "$CANDIDATE_ROOT/gui-version.txt"
           "$app/Contents/Resources/release/bin/minga_macos" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, "aarch64-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'
-      - name: Record actual successful package evidence
+      - name: Record actual successful DMG evidence
+        if: matrix.gui
         run: |
           set -euo pipefail
-          evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"}]'
-          if [ "$PAYLOAD" = Minga.dmg ]; then
-            evidence=$(jq -c '. + [{id:"signature",result:"passed"},{id:"notarization",result:"passed"},{id:"stapling",result:"passed"}]' <<< "$evidence")
-          else
-            evidence=$(jq -c '. + [{id:"package-runtime-abi",result:"passed"}]' <<< "$evidence")
-          fi
-          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out/$PAYLOAD.build.json"
-      - name: Upload immutable payload and sanitized evidence
+          evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"signature","result":"passed"},{"id":"notarization","result":"passed"},{"id":"stapling","result":"passed"}]'
+          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-dmg.json" --arg filename Minga.dmg --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-dmg/Minga.dmg.build.json"
+      - name: Upload immutable DMG payload and sanitized evidence
+        if: matrix.gui
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.filename }}
-          path: ${{ env.CANDIDATE_ROOT }}/out/*
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-Minga.dmg
+          path: ${{ env.CANDIDATE_ROOT }}/out-dmg/*
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
           compression-level: 0
           overwrite: false
+      - name: Record Rust input mtimes for Linux target cache
+        if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-rust-target.outputs.cache-hit != 'true'
+        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
+      - name: Save downloaded Rust crates (Linux)
+        if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-rust-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-rust-crates-paths
+          key: *release-rust-crates-key
+      - name: Save Rust release target (Linux)
+        if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-rust-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: source/rust/target
+          key: *release-rust-target-key
       - name: Preserve sanitized partial diagnostics only
         if: failure()
         uses: actions/upload-artifact@v4
@@ -530,6 +811,8 @@ jobs:
           path: |
             ${{ env.CANDIDATE_ROOT }}/context.json
             ${{ env.CANDIDATE_ROOT }}/toolchains.json
+            ${{ env.CANDIDATE_ROOT }}/toolchains-headless.json
+            ${{ env.CANDIDATE_ROOT }}/toolchains-dmg.json
             ${{ env.CANDIDATE_ROOT }}/version.txt
             ${{ env.CANDIDATE_ROOT }}/erts-input/**/command-*.log
           if-no-files-found: ignore
@@ -545,6 +828,7 @@ jobs:
 
   finalize:
     name: Verify uploaded final bytes and bind immutable candidate handle
+    if: needs.validate.outputs.should_run == 'true'
     needs: [validate, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -570,9 +854,14 @@ jobs:
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/.tool-versions?ref=$source_sha" > source.tool-versions
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/release_erts_sources.json?ref=$source_sha" > source.runtime-pins.json
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" | jq --arg prefix "candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-" '[.[].artifacts[] | select(.name | startswith($prefix))]' > artifacts.json
+          pids=()
           while IFS= read -r id; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "downloads/$id.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "downloads/$id.zip" &
+            pids+=("$!")
           done < <(jq -r '.[].id' artifacts.json)
+          for pid in "${pids[@]}"; do
+            wait "$pid"
+          done
           python3 scripts/release_candidate.py checksums --context context.json --artifacts artifacts.json --downloads downloads --source-tool-versions source.tool-versions --source-runtime-pins source.runtime-pins.json --output SHA256SUMS.txt
       - name: Upload exact final-payload checksums
         id: checksums
@@ -639,7 +928,7 @@ jobs:
           retention-days: ${{ env.RETENTION_DAYS }}
           overwrite: false
       - name: Render unpublished Homebrew recipes from verified payloads
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' || inputs.publish == true
         shell: bash
         run: |
           set -euo pipefail
@@ -654,7 +943,7 @@ jobs:
             --dmg homebrew-input/Minga.dmg --output homebrew-recipes
           cp preparation-receipt.json manifest.json homebrew-recipes/
       - name: Retain unpublished Homebrew recipes and candidate receipt
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' || inputs.publish == true
         id: homebrew-recipes
         uses: actions/upload-artifact@v4
         with:
@@ -664,76 +953,10 @@ jobs:
           retention-days: ${{ env.RETENTION_DAYS }}
           overwrite: false
 
-  # Linux packaging runs in its own job so that a Docker, mirror or distribution failure can be
-  # repaired with "Re-run failed jobs" instead of rebuilding and re-verifying the whole candidate.
-  # The publisher rebuilds these packages and requires identical bytes, so it uploads exactly
-  # the packages installed here.
-  linux-packages:
-    name: Build and install-test Linux packages
-    if: github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga'
-    needs: [validate, finalize]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-    env:
-      VERSION: ${{ needs.validate.outputs.version }}
-      SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
-      CANDIDATE_CONTEXT: ${{ needs.validate.outputs.context }}
-      MANIFEST_ID: ${{ needs.finalize.outputs.manifest_id }}
-      MANIFEST_SHA: ${{ needs.finalize.outputs.manifest_sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: ${{ needs.finalize.outputs.recipe_artifact_id }}
-          path: recipes
-          merge-multiple: true
-      - name: Stage the exact verified payloads
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/stage-homebrew-publication.py recipes bundle payload-downloads
-      - name: Build the .deb and .rpm for both architectures
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm
-          for arch in x86_64 aarch64; do
-            scripts/build-tui-packages "bundle/minga_${VERSION}_linux_$arch.tar.gz" --version "$VERSION" --arch "$arch" --output linux/packages
-          done
-          scripts/linux-packaging-toolchain > linux/toolchain.txt
-      - name: Install the x86_64 packages on clean distributions
-        run: |
-          set -euo pipefail
-          smoke="$RUNNER_TEMP/linux-smoke"
-          mkdir "$smoke"
-          cp "linux/packages/minga_${VERSION}_amd64.deb" "linux/packages/minga-$VERSION.x86_64.rpm" \
-            "bundle/minga_${VERSION}_linux_x86_64.tar.gz" "$smoke/"
-          sha() { sha256sum "$1" | cut -d ' ' -f 1; }
-          scripts/render-aur-pkgbuild --version "$VERSION" --source-sha "$SOURCE_SHA" --sources "$smoke" \
-            --x86-64-sha256 "$(sha "bundle/minga_${VERSION}_linux_x86_64.tar.gz")" \
-            --aarch64-sha256 "$(sha "bundle/minga_${VERSION}_linux_aarch64.tar.gz")" > "$smoke/PKGBUILD"
-          scripts/smoke-linux-packages "$smoke" "$VERSION"
-      - name: Retain the tested packages and the toolchain that built them
-        id: upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-packages-${{ github.run_id }}-${{ github.run_attempt }}
-          path: linux/
-          if-no-files-found: error
-          retention-days: ${{ env.RETENTION_DAYS }}
-          overwrite: false
-
   publish-homebrew:
     name: Publish the rolling release and Homebrew packages
-    if: github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga'
-    needs: [validate, finalize, linux-packages]
+    if: (github.event_name == 'workflow_run' || inputs.publish == true) && needs.validate.outputs.should_run == 'true' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga'
+    needs: [validate, finalize]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
@@ -762,58 +985,10 @@ jobs:
           artifact-ids: ${{ needs.finalize.outputs.recipe_artifact_id }}
           path: recipes
           merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: ${{ needs.linux-packages.outputs.artifact_id }}
-          path: tested-linux
-          merge-multiple: true
       - name: Stage the exact verified payloads and recipes
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/stage-homebrew-publication.py recipes bundle payload-downloads
-      - name: Rebuild the Linux packages and require the installed and tested bytes
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm
-          if ! scripts/linux-packaging-toolchain | diff tested-linux/toolchain.txt -; then
-            echo "::error::The packaging tools changed since the Linux packages were tested, so a rebuild cannot reproduce them. Re-run the whole workflow to build and test new packages."
-            exit 1
-          fi
-          for arch in x86_64 aarch64; do
-            scripts/build-tui-packages "bundle/minga_${VERSION}_linux_$arch.tar.gz" --version "$VERSION" --arch "$arch" --output linux-packages
-          done
-          diff <(ls linux-packages) <(ls tested-linux/packages)
-          for package in linux-packages/*; do
-            cmp "$package" "tested-linux/packages/${package##*/}"
-          done
-          cp linux-packages/* bundle/
-      - name: Download the installed and tested native GTK4 companions
-        if: needs.validate.outputs.has_gtk == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: linux-gtk-${{ github.run_id }}-${{ github.run_attempt }}-*
-          path: tested-gtk
-          merge-multiple: true
-      - name: Stage the exact tested GTK4 companion bytes
-        if: needs.validate.outputs.has_gtk == 'true'
-        run: |
-          set -euo pipefail
-          cd tested-gtk
-          for arch in amd64 arm64; do
-            package="minga-gtk_${VERSION}_${arch}.deb"
-            sha256sum --check --strict "$package.sha256"
-            test "$(dpkg-deb -f "$package" Package)" = minga-gtk
-            test "$(dpkg-deb -f "$package" Version)" = "${VERSION/-dev./~dev.}"
-            test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
-            cp "$package" ../bundle/
-          done
-          for arch in x86_64 aarch64; do
-            package="minga-gtk-${VERSION}.${arch}.rpm"
-            sha256sum --check --strict "$package.sha256"
-            test "$(rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}' "$package")" = "minga-gtk ${VERSION/-dev./~dev.} $arch"
-            cp "$package" ../bundle/
-          done
       - name: Check the released source and version and preflight the tap
         id: tap
         env:
@@ -829,6 +1004,57 @@ jobs:
           if [[ $state == stale ]]; then
             echo 'Skipped: this candidate does not advance the published source and version.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Build and install-test the Linux .deb and .rpm packages
+        if: steps.tap.outputs.state != 'stale'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+          for arch in x86_64 aarch64; do
+            scripts/build-linux-packages "bundle/minga_${VERSION}_linux_$arch.tar.gz" --version "$VERSION" \
+              --source-revision "$SOURCE_SHA" --arch "$arch" --output linux-packages &
+          done
+          wait_status=0
+          for job in $(jobs -p); do
+            wait "$job" || wait_status=$?
+          done
+          test "$wait_status" -eq 0
+          smoke="$RUNNER_TEMP/linux-smoke"
+          mkdir "$smoke"
+          cp "linux-packages/minga-headless_${VERSION}_amd64.deb" "linux-packages/minga-headless-$VERSION.x86_64.rpm" \
+            "bundle/minga_${VERSION}_linux_x86_64.tar.gz" "$smoke/"
+          sha() { sha256sum "$1" | cut -d ' ' -f 1; }
+          scripts/render-aur-pkgbuild --version "$VERSION" --source-sha "$SOURCE_SHA" --sources "$smoke" \
+            --x86-64-sha256 "$(sha "bundle/minga_${VERSION}_linux_x86_64.tar.gz")" \
+            --aarch64-sha256 "$(sha "bundle/minga_${VERSION}_linux_aarch64.tar.gz")" > "$smoke/PKGBUILD"
+          scripts/smoke-linux-packages "$smoke" "$VERSION"
+          cp linux-packages/* bundle/
+      - name: Download the installed and tested native GTK4 desktop packages
+        if: needs.validate.outputs.has_gtk == 'true' && steps.tap.outputs.state != 'stale'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: linux-gtk-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: tested-gtk
+          merge-multiple: true
+      - name: Stage the exact tested GTK4 desktop package bytes
+        if: needs.validate.outputs.has_gtk == 'true' && steps.tap.outputs.state != 'stale'
+        run: |
+          set -euo pipefail
+          cd tested-gtk
+          for arch in amd64 arm64; do
+            package="minga_${VERSION}_${arch}.deb"
+            sha256sum --check --strict "$package.sha256"
+            test "$(dpkg-deb -f "$package" Package)" = minga
+            test "$(dpkg-deb -f "$package" Version)" = "${VERSION/-dev./~dev.}"
+            test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
+            cp "$package" ../bundle/
+          done
+          for arch in x86_64 aarch64; do
+            package="minga-${VERSION}.${arch}.rpm"
+            sha256sum --check --strict "$package.sha256"
+            test "$(rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}' "$package")" = "minga ${VERSION/-dev./~dev.} $arch"
+            cp "$package" ../bundle/
+          done
       - name: Recheck the candidate's qualifying CI attempt before publication
         if: steps.tap.outputs.state != 'stale'
         env:
@@ -858,7 +1084,7 @@ jobs:
   publish-aur:
     name: Publish the AUR package
     # A stale candidate must not advance a downstream channel.
-    if: github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga' && needs.publish-homebrew.outputs.tap_state != 'stale'
+    if: (github.event_name == 'workflow_run' || inputs.publish == true) && needs.validate.outputs.should_run == 'true' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga' && needs.publish-homebrew.outputs.tap_state != 'stale'
     needs: [validate, publish-homebrew]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -976,7 +1202,7 @@ jobs:
   publish-package-repos:
     name: Publish the apt, dnf and pacman repositories
     # A stale candidate must not advance a downstream channel.
-    if: github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga' && needs.publish-homebrew.outputs.tap_state != 'stale'
+    if: (github.event_name == 'workflow_run' || inputs.publish == true) && needs.validate.outputs.should_run == 'true' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga' && needs.publish-homebrew.outputs.tap_state != 'stale'
     needs: [validate, publish-homebrew]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1029,18 +1255,26 @@ jobs:
           jq -e --arg sha "$SOURCE_SHA" '.draft == false and .prerelease == true and .target_commitish == $sha' release.json
           # The checkout already has an assets/ directory (icons), so download outside it.
           mkdir "$RUNNER_TEMP/release-assets"
-          assets=("minga_${VERSION}_amd64.deb" "minga_${VERSION}_arm64.deb"
-            "minga-$VERSION.x86_64.rpm" "minga-$VERSION.aarch64.rpm"
+          assets=("minga-headless_${VERSION}_amd64.deb" "minga-headless_${VERSION}_arm64.deb"
+            "minga-headless-$VERSION.x86_64.rpm" "minga-headless-$VERSION.aarch64.rpm"
             "minga_${VERSION}_linux_x86_64.tar.gz" "minga_${VERSION}_linux_aarch64.tar.gz")
           if [[ "$MINGA_RELEASE_WITH_GTK" == true ]]; then
-            assets+=("minga-gtk_${VERSION}_amd64.deb" "minga-gtk_${VERSION}_arm64.deb"
-              "minga-gtk-${VERSION}.x86_64.rpm" "minga-gtk-${VERSION}.aarch64.rpm")
+            assets+=("minga_${VERSION}_amd64.deb" "minga_${VERSION}_arm64.deb"
+              "minga-${VERSION}.x86_64.rpm" "minga-${VERSION}.aarch64.rpm")
           fi
+          pids=()
+          checksum_file="$RUNNER_TEMP/release-assets.sha256"
+          : > "$checksum_file"
           for name in "${assets[@]}"; do
             digest=$(jq -er --arg name "$name" '[.assets[] | select(.name == $name and .state == "uploaded")] | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")' release.json)
-            gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/release-assets"
-            printf '%s  %s/%s\n' "$digest" "$RUNNER_TEMP/release-assets" "$name" | sha256sum --check --strict
+            printf '%s  %s/%s\n' "$digest" "$RUNNER_TEMP/release-assets" "$name" >> "$checksum_file"
+            gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/release-assets" &
+            pids+=("$!")
           done
+          for pid in "${pids[@]}"; do
+            wait "$pid"
+          done
+          sha256sum --check --strict "$checksum_file"
       - name: Build the signed repositories
         if: steps.credentials.outputs.configured == 'true'
         env:
@@ -1087,7 +1321,7 @@ jobs:
   report:
     name: Report release preparation on the source commit
     if: ${{ always() && needs.validate.outputs.source_sha != '' }}
-    needs: [validate, build, finalize, linux-packages, publish-homebrew, publish-aur, publish-package-repos]
+    needs: [validate, build, finalize, publish-homebrew, publish-aur, publish-package-repos]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

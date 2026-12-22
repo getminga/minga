@@ -166,14 +166,13 @@ defmodule MingaEditor.State.TabSwitchTest do
         state
         | lsp:
             state.lsp
-            |> LSPState.track_response_request(
+            |> LSPState.track_navigation_request(
               make_ref(),
-              {:references, references.id, :utf16},
-              self(),
-              state.workspace.buffers.active,
-              0,
+              {:references, references.id},
+              context,
               tab_id,
-              {0, 0}
+              {0, 0},
+              MingaEditor.Input.Ordered.focus_stamp(state)
             )
             |> LSPState.track_workspace_operation_request(
               make_ref(),
@@ -287,6 +286,16 @@ defmodule MingaEditor.State.TabSwitchTest do
       state = base_state()
       ref = make_ref()
 
+      context = %Minga.LSP.DocumentContext{
+        client: self(),
+        buffer: state.workspace.buffers.active,
+        uri: "file:///launchpad",
+        buffer_revision: 0,
+        buffer_sequence: 0,
+        lsp_version: 1,
+        encoding: :utf16
+      }
+
       {feedback, operation} =
         OperationFeedback.start(
           state.feedback.operation_feedback,
@@ -301,15 +310,14 @@ defmodule MingaEditor.State.TabSwitchTest do
         state
         | feedback: Feedback.accept_operation_feedback(state.feedback, feedback),
           lsp:
-            LSPState.track_response_request(
+            LSPState.track_navigation_request(
               state.lsp,
               ref,
-              {:references, operation.id, :utf16},
-              self(),
-              state.workspace.buffers.active,
-              0,
+              {:references, operation.id},
+              context,
               nil,
-              {0, 0}
+              {0, 0},
+              MingaEditor.Input.Ordered.focus_stamp(state)
             )
       }
 
@@ -336,10 +344,7 @@ defmodule MingaEditor.State.TabSwitchTest do
       {switched, {:switched, %Tab{id: switched_id}}} = EditorState.switch_tab(state, tab.id)
       assert switched_id == tab.id
 
-      assert {:ok, {:response, {:references, operation_id, :utf16}, _, _, 0, nil, {0, 0}}} =
-               LSPState.fetch_pending_request(switched.lsp, ref)
-
-      assert operation_id == operation.id
+      assert {:ok, _request} = LSPState.fetch_pending_request(switched.lsp, ref)
 
       assert {:ok, pending_operation} =
                OperationFeedback.fetch(switched.feedback.operation_feedback, operation.id)
@@ -522,26 +527,35 @@ defmodule MingaEditor.State.TabSwitchTest do
               :code_lens,
               client,
               buf1,
-              0,
+              {Minga.Buffer.file_path(buf1), 0, 0},
               current_id,
               nil
             )
-            |> LSPState.track_inlay_hint_request(inlay_ref, client, buf1, 0, current_id, 0, 24)
+            |> LSPState.track_inlay_hint_request(
+              inlay_ref,
+              client,
+              buf1,
+              {Minga.Buffer.file_path(buf1), 0, 0},
+              current_id,
+              0,
+              24
+            )
       }
 
       {switched, _effects} = EditorState.switch_tab(state, target_id)
+      expected_snap = {Minga.Buffer.file_path(buf1), 0, 0}
 
-      assert {:ok, {:response, :code_lens, ^client, ^buf1, 0, ^current_id, nil}} =
+      assert {:ok, {:response, :code_lens, ^client, ^buf1, ^expected_snap, ^current_id, nil}} =
                LSPState.fetch_pending_request(switched.lsp, code_ref)
 
-      assert {:ok, {:inlay_hint, ^client, ^buf1, 0, ^current_id, 0, 24}} =
+      assert {:ok, {:inlay_hint, ^client, ^buf1, ^expected_snap, ^current_id, 0, 24}} =
                LSPState.fetch_pending_request(switched.lsp, inlay_ref)
 
       refute :lsp_pending in TabBar.get(switched.shell_runtime.state.tab_bar, current_id).context.present_fields
 
       {switched_back, _effects} = EditorState.switch_tab(switched, current_id)
 
-      assert {:ok, {:response, :code_lens, ^client, ^buf1, 0, ^current_id, nil}} =
+      assert {:ok, {:response, :code_lens, ^client, ^buf1, ^expected_snap, ^current_id, nil}} =
                LSPState.fetch_pending_request(switched_back.lsp, code_ref)
 
       refute :lsp_pending in TabBar.get(switched_back.shell_runtime.state.tab_bar, target_id).context.present_fields

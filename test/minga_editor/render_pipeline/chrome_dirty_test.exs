@@ -61,7 +61,10 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       fp_before = Input.chrome_fingerprint(input)
 
       input2 =
-        put_frame(input, %{input.intent.frame | theme: MingaEditor.UI.Theme.get!(:one_light)})
+        put_frame(input, %{
+          input.intent.frame
+          | theme: MingaEditor.UI.Theme.get!(:catppuccin_latte)
+        })
 
       fp_after = Input.chrome_fingerprint(input2)
 
@@ -203,6 +206,24 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       fp2 = Input.chrome_fingerprint(input2)
 
       assert fp1 != fp2
+    end
+
+    test "scroll-backed chrome fingerprint uses each render snapshot's sequence after edit and undo" do
+      state = base_state()
+      buffer = state.workspace.buffers.active
+      before = BufferProcess.render_snapshot(buffer, 0, 1)
+      :ok = BufferProcess.insert_text(buffer, "new ")
+      :ok = BufferProcess.undo(buffer)
+      restored = BufferProcess.render_snapshot(buffer, 0, 1)
+      assert before.version == restored.version
+      assert before.change_sequence < restored.change_sequence
+
+      input = Input.from_editor_state(state)
+      active = input.windows.active
+      scroll = %{cursor_line: 0, cursor_byte_col: 0}
+
+      assert Input.chrome_fingerprint(input, %{active => Map.put(scroll, :snapshot, before)}) !=
+               Input.chrome_fingerprint(input, %{active => Map.put(scroll, :snapshot, restored)})
     end
 
     test "generic fingerprint treats non-Traditional shell state as opaque" do

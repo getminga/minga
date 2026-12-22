@@ -55,7 +55,7 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilderTest do
 
       model = CompletionBuilder.build(ctx(completion))
 
-      assert model.documentation == "Applies fun to each element."
+      assert text(model.documentation) == "Applies fun to each element."
     end
 
     test "follows the selection when it moves to a different item" do
@@ -69,7 +69,20 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilderTest do
       model = CompletionBuilder.build(ctx(completion))
 
       assert model.selected_offset == 1
-      assert model.documentation == "Keeps matching elements."
+      assert text(model.documentation) == "Keeps matching elements."
+    end
+
+    test "renders Markdown as styled segments, not literal markers" do
+      model = build_with_docs("**Type:** `boolean`")
+
+      styles =
+        for line <- model.documentation,
+            segment <- line.segments,
+            do: {segment.text, segment.style}
+
+      assert {"Type:", :bold} in styles
+      assert {"boolean", :code} in styles
+      refute text(model.documentation) =~ "**"
     end
 
     test "documentation is empty when the selected item has no docs" do
@@ -77,7 +90,7 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilderTest do
 
       model = CompletionBuilder.build(ctx(completion))
 
-      assert model.documentation == ""
+      assert model.documentation == []
     end
 
     test "truncates oversized documentation to the byte cap on a codepoint boundary" do
@@ -87,10 +100,10 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilderTest do
 
       model = CompletionBuilder.build(ctx(completion))
 
-      assert byte_size(model.documentation) <= 4096
+      assert byte_size(text(model.documentation)) <= 4096
       # Truncation never splits a codepoint: the result stays valid UTF-8.
-      assert String.valid?(model.documentation)
-      assert String.starts_with?(long_doc, model.documentation)
+      assert String.valid?(text(model.documentation))
+      assert String.starts_with?(long_doc, text(model.documentation))
     end
 
     test "uses buffer cursor, viewport offset, and gutter width for popup anchor" do
@@ -145,6 +158,16 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilderTest do
       layout: %{window_layouts: %{1 => %{content: {row, col, 80, 24}}}}
     }
   end
+
+  defp build_with_docs(documentation) do
+    [item("alpha", :function, "", documentation)]
+    |> EditingCompletion.new({0, 0})
+    |> ctx()
+    |> CompletionBuilder.build()
+  end
+
+  defp text(lines),
+    do: Enum.map_join(lines, "\n", fn line -> Enum.map_join(line.segments, & &1.text) end)
 
   defp item(label, kind, detail, documentation \\ "") do
     %{

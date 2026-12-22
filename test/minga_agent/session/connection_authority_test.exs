@@ -6,7 +6,10 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.Event
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ModelGateway
   alias MingaAgent.OAuth.Flow
+  alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.Continuation
@@ -46,9 +49,141 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert_receive {:agent_event, ^session, {:connection_changed, %{operation: :idle}}}
   end
 
+  defp start_gateway_session(context) do
+    suffix = System.unique_integer([:positive])
+    events = :"connection_gateway_events_#{suffix}"
+    start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+    registry = :"connection_gateway_routes_#{suffix}"
+    start_supervised!({InferenceRouteRegistry, name: registry, events: events})
+
+    session =
+      start_session(context,
+        provider: Native,
+        events_registry: events,
+        provider_opts: [
+          mcp_enabled?: false,
+          credential_opts: context.credential_opts,
+          model_resolver_opts: [
+            models: [],
+            inference_routes: registry,
+            apple_availability_fn: fn -> {:error, :unsupported} end
+          ]
+        ]
+      )
+
+    assert :ok = Session.subscribe(session)
+    {session, registry}
+  end
+
+  test "gateway setup publishes the verified models even when another request would fail",
+       context do
+    {session, registry} = start_gateway_session(context)
+    target = target(session)
+    {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
+    :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+
+    {:ok, ref} = Session.begin_connection(session, target, {:gateway_token, gateway}, self())
+    :ok = Session.register_connection_worker(session, target, ref, self())
+
+    assert {:ok, %ConnectionSnapshot{operation: :idle}} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               ref,
+               gateway,
+               ["gpt-4o"],
+               Secret.new("fixture-work-token")
+             )
+
+    assert {:ok, %{models: [%{id: "gpt-4o"}], status: %{availability: {:ready, endpoint}}}} =
+             InferenceRouteRegistry.lookup(registry, ModelGateway.route_id(gateway))
+
+    assert endpoint == gateway.base_url
+    assert {:ok, candidates, _notice, _validity} = Session.discover_available_models(session)
+
+    assert Enum.any?(
+             candidates,
+             &(&1.selection.route.provider_label == "work" and
+                 &1.selection.route.model_id == "gpt-4o")
+           )
+  end
+
+  test "gateway setup rejects an obsolete endpoint before admission and again before storage",
+       context do
+    {session, registry} = start_gateway_session(context)
+    target = target(session)
+    {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
+
+    {:ok, replacement} =
+      ModelGateway.new(:work, base_url: "https://other.example.invalid/v1")
+
+    kind = {:gateway_token, gateway}
+
+    assert :ok = ModelGateway.install(registry, [replacement], context.credential_opts)
+    assert {:error, :stale_gateway} = Session.begin_connection(session, target, kind, self())
+
+    assert :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+    assert {:ok, ref} = Session.begin_connection(session, target, kind, self())
+    assert :ok = Session.register_connection_worker(session, target, ref, self())
+
+    assert :ok = ModelGateway.install(registry, [replacement], context.credential_opts)
+
+    assert {:error, :stale_gateway} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               ref,
+               gateway,
+               ["test-model"],
+               Secret.new("synthetic-test-input")
+             )
+
+    assert {:error, :enoent} = File.read(context.credential_path)
+  end
+
+  test "re-registering the same declaration makes a pending replacement leave the saved gateway intact",
+       context do
+    {session, registry} = start_gateway_session(context)
+    {:ok, gateway} = ModelGateway.new(:work, base_url: "https://work.example.invalid/v1")
+    :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+
+    kind = {:gateway_token, gateway}
+    target = target(session)
+    {:ok, installed} = Session.begin_connection(session, target, kind, self())
+    :ok = Session.register_connection_worker(session, target, installed, self())
+
+    assert {:ok, %ConnectionSnapshot{target: target}} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               installed,
+               gateway,
+               ["original-model"],
+               Secret.new("synthetic-original-token")
+             )
+
+    installed_file = File.read!(context.credential_path)
+    {:ok, replacement} = Session.begin_connection(session, target, kind, self())
+    :ok = Session.register_connection_worker(session, target, replacement, self())
+    :ok = ModelGateway.install(registry, [gateway], context.credential_opts)
+
+    assert {:error, :stale_gateway} =
+             Session.commit_gateway_token(
+               session,
+               target,
+               replacement,
+               gateway,
+               ["replacement-model"],
+               Secret.new("synthetic-replacement-token")
+             )
+
+    assert File.read!(context.credential_path) == installed_file
+  end
+
   test "cancel before commit refuses storage and cancels only the bound worker reference",
        context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
     {:ok, first} = Session.begin_connection(session, target, {:api_key, "openai"}, self())
     worker = cancellation_worker()
@@ -106,6 +241,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
   test "manual OAuth retries malformed input and commits only from the admitted worker",
        context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
     owner = self()
     path = Keyword.fetch!(context.credential_opts, :oauth_path)
@@ -159,6 +295,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert :ok = Credentials.store("openai", "synthetic-prior", context.credential_opts)
     before = File.read!(context.credential_path)
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
     {:ok, first} = Session.begin_connection(session, target, {:api_key, "openai"}, self())
     worker = cancellation_worker()
@@ -222,6 +359,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
         ]
       )
 
+    assert :ok = Session.subscribe(session)
     original = target(session)
     {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
     assert :ok = Session.set_model(session, model_b, Call.timeout())
@@ -250,6 +388,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
   test "failed load preserves the live target, committed same-record loads always invalidate",
        context do
     session = start_session(context, session_store_dir: context.tmp_dir)
+    assert :ok = Session.subscribe(session)
     original = target(session)
     {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
     assert {:error, _reason} = Session.load_session(session, "missing-record")
@@ -283,6 +422,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
   test "new conversation makes even an earlier committed operation stale", context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     original = target(session)
     {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
     assert :ok = Session.register_connection_worker(session, original, ref, self())
@@ -312,6 +452,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
     previous = Session.editor_snapshot(session)
     assert previous.model_selection != nil
+    assert :ok = Session.subscribe(session)
     directory = Path.dirname(context.credential_path)
     File.chmod!(directory, 0o500)
 
@@ -358,6 +499,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     session = start_session(context)
     target = target(session)
     owner = start_supervised!({Agent, fn -> nil end})
+    assert :ok = Session.subscribe(session, owner, role: :driver)
     worker = cancellation_worker()
     {:ok, ref} = Session.begin_connection(session, target, {:api_key, "openai"}, owner)
 
@@ -401,6 +543,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     end
 
     first = start_session(context, credentials_snapshot_fn: snapshot)
+    assert :ok = Session.subscribe(first)
     second = start_session(context, credentials_snapshot_fn: snapshot)
     assert_receive {:acquired, ^first, false}
     assert_receive {:acquired, ^second, false}
@@ -426,6 +569,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
   test "method mismatch and malformed material never persist or replace the selection", context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
 
     assert {:error, :unsupported_method} =
@@ -544,6 +688,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
       )
 
     before = Session.editor_snapshot(session).connection
+    assert :ok = Session.subscribe(session)
     assert %{credential: %{account_id: "original-account"}} = before.model_selection
     assert {:ok, ref} = Session.begin_connection(session, before.target, :oauth_manual, self())
     assert :ok = Session.register_connection_worker(session, before.target, ref, self())
@@ -726,6 +871,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
         ]
       )
 
+    assert :ok = Session.subscribe(session)
     original = target(session)
     assert original.selection_id == nil
     assert {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
@@ -890,6 +1036,70 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert connection.credential_readiness == :configured
     assert :ok = Session.retry_connection(session, connection.target)
     assert Session.editor_snapshot(session).connection.problem == nil
+  end
+
+  test "begin_connection requires an active driver and rejects viewer owners", context do
+    session = start_session(context)
+    target = target(session)
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, self())
+
+    driver = Process.whereis(:init)
+    assert :ok = Session.subscribe(session, driver, role: :driver)
+    assert :ok = Session.subscribe(session, self(), role: :viewer)
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, self())
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, self(), {driver, 1})
+
+    unsubscribed = spawn_link(fn -> receive do: (:stop -> :ok) end)
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, unsubscribed)
+
+    assert {:ok, _ref} =
+             Session.begin_connection(
+               session,
+               target,
+               {:api_key, "openai"},
+               unsubscribed,
+               {driver, 1}
+             )
+
+    send(unsubscribed, :stop)
+  end
+
+  test "session credential commit enforces exact registered writer and admitted method without dropping pending work",
+       context do
+    session = start_session(context)
+    assert :ok = Session.subscribe(session)
+    current = target(session)
+    {:ok, ref} = Session.begin_connection(session, current, {:api_key, "openai"}, self())
+    assert :ok = Session.register_connection_worker(session, current, ref, self())
+
+    wrong_caller_task =
+      Task.async(fn ->
+        Session.commit_api_key(session, current, ref, "openai", Secret.new("wrong-writer"))
+      end)
+
+    assert {:error, :not_connection_actor} = Task.await(wrong_caller_task)
+
+    assert {:error, :method_mismatch} =
+             Session.commit_api_key(
+               session,
+               current,
+               ref,
+               "anthropic",
+               Secret.new("wrong-method")
+             )
+
+    assert {:ok, snapshot} =
+             Session.commit_api_key(session, current, ref, "openai", Secret.new("valid-key"))
+
+    assert snapshot.operation == :idle
   end
 
   defp resolver_opts do

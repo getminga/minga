@@ -1,4 +1,4 @@
-//! The agent conversation's shared payload: the resident transcript that `gui_agent_transcript` (0x86) and `gui_subagent_peek_transcript` (0xB0) both carry, its 15 message body types, and the small readers `gui_agent_chat` (0x78) uses too.
+//! The agent conversation's shared payload: the resident transcript that `gui_agent_transcript` (0x86) and `gui_subagent_peek_transcript` (0xB0) both carry, its 16 message body types, and the small readers `gui_agent_chat` (0x78) uses too.
 //!
 //! The layout is `docs/GUI_PROTOCOL.md` "0x86 — gui_agent_transcript", written by `Minga.Frontend.Adapter.GUI.AgentChatMessageCodec`. Every tag on the wire (the transcript mode, a body's type, a markdown block's kind, a run's link flag, a source link's retained-output byte) is a Rust `enum` or `Option`, so a reader cannot reach a field its tag left out. Vocabularies this payload owns are closed enums. Two bytes stay raw because another owner defines them: a tool call's `state` is a design-token state id (`docs/design_tokens.toml`), and an approval card's `status` is always 0 today.
 //!
@@ -41,15 +41,19 @@ pub struct TranscriptMessage {
     pub body: MessageBody,
 }
 
-/// A message body, one variant per body type byte (0x01 to 0x0F).
+/// A message body, one variant per body type byte (0x01 to 0x10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MessageBody {
     /// 0x01.
     User { text: Vec<u8> },
     /// 0x02.
     Assistant { text: Vec<u8> },
-    /// 0x03.
-    Thinking { collapsed: bool, text: Vec<u8> },
+    /// 0x03. `duration_ms` is how long the model thought (protocol 114); an older body without it decodes as 0.
+    Thinking {
+        collapsed: bool,
+        text: Vec<u8>,
+        duration_ms: u32,
+    },
     /// 0x04.
     ToolCall(ToolCall),
     /// 0x05.
@@ -88,6 +92,8 @@ pub enum MessageBody {
         source: SourceLink,
         call: StyledToolCall,
     },
+    /// 0x10.
+    UserSentNow { text: Vec<u8> },
 }
 
 /// The in-app file link a finished tool call carries in bodies 0x0E and 0x0F.
@@ -372,6 +378,7 @@ impl MessageBody {
             MessageBody::ToolCallWithFolderRecovery { .. } => 0x0D,
             MessageBody::ToolCallWithSource { .. } => 0x0E,
             MessageBody::StyledToolCallWithSource { .. } => 0x0F,
+            MessageBody::UserSentNow { .. } => 0x10,
         }
     }
 }
@@ -586,6 +593,10 @@ pub fn read_body(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
         0x0D => read_tool_call_with_folder_recovery(cursor),
         0x0E => read_tool_call_with_source(cursor),
         0x0F => read_styled_tool_call_with_source(cursor),
+        0x10 => match cursor.read_string32() {
+            Ok(text) => Ok(MessageBody::UserSentNow { text }),
+            Err(e) => Err(e),
+        },
         _ => Err(ErrorKind::UnknownEnumValue),
     }
 }
@@ -595,8 +606,25 @@ fn read_thinking(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match cursor.read_string32() {
-        Ok(text) => Ok(MessageBody::Thinking { collapsed, text }),
+    let text = match cursor.read_string32() {
+        Ok(text) => text,
+        Err(e) => return Err(e),
+    };
+    // A u32 `duration_ms` follows the text. A body that stops after the text is the older shape and decodes with a duration of 0, so the decoder accepts both.
+    if cursor.is_at_end() {
+        return Ok(MessageBody::Thinking {
+            collapsed,
+            text,
+            duration_ms: 0,
+        });
+    }
+    // Explicit `match` rather than `?`, like the rest of this file: the Aeneas totality proof cannot split the `?` desugaring.
+    match cursor.read_u32() {
+        Ok(duration_ms) => Ok(MessageBody::Thinking {
+            collapsed,
+            text,
+            duration_ms,
+        }),
         Err(e) => Err(e),
     }
 }
@@ -1270,12 +1298,19 @@ pub(crate) mod golden {
     fn body(b: &MessageBody) -> GoldenValue {
         let mut fields = vec![("Type", int(b.type_byte()))];
         match b {
-            MessageBody::User { text } | MessageBody::Assistant { text } => {
+            MessageBody::User { text }
+            | MessageBody::Assistant { text }
+            | MessageBody::UserSentNow { text } => {
                 fields.push(("Text", bytes(text)));
             }
-            MessageBody::Thinking { collapsed, text } => {
+            MessageBody::Thinking {
+                collapsed,
+                text,
+                duration_ms,
+            } => {
                 fields.push(("Collapsed", flag(*collapsed)));
                 fields.push(("Text", bytes(text)));
+                fields.push(("DurationMs", int(*duration_ms)));
             }
             MessageBody::ToolCall(call) => tool_call(&mut fields, call),
             MessageBody::System { level, text } => {

@@ -110,6 +110,20 @@ struct EditorCoreLifecycleTests {
         #expect(fixture.events.failures.isEmpty)
     }
 
+    @Test("a bundled core that writes stray output before its first frame names it in the startup error")
+    func unexpectedOutputBeforeFirstFrame() {
+        let fixture = Fixture(managed: true)
+        fixture.lifecycle.waitForFirstFrame { fixture.events.startupTimeouts += 1 }
+        fixture.lifecycle.readerDidClose(.unexpectedOutput(preview: "Resolving Hex dependencies...\\n"))
+        runLifecycleModalLoop(until: { !fixture.events.failures.isEmpty })
+
+        #expect(fixture.events.failures == [
+            "The editor core wrote unexpected output instead of a protocol frame, so the connection closed. The output began: \"Resolving Hex dependencies...\\n\""
+        ])
+        #expect(fixture.events.startupTimeouts == 0)
+        #expect(fixture.manager?.exitIntent == .startupFailed)
+    }
+
     @Test("a dev pipe that closes before the first frame offers native recovery")
     func devEOFBeforeFirstFrame() {
         let fixture = Fixture(managed: false)
@@ -321,7 +335,7 @@ struct EditorCoreLifecycleTests {
 
         init(managed: Bool) {
             let events = Observations()
-            let quit = ApplicationQuitCoordinator(
+            let quit = ApplicationQuitCoordinator(core: EditorCoreSession(),
                 sendRequest: { requestID in
                     events.quitRequests.append(requestID)
                     return true

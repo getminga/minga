@@ -15,16 +15,18 @@ defmodule Minga.Parser.ManagerRegistryTest do
     %{server: server}
   end
 
-  test "registration owns stable parser identity", %{server: server} do
+  test "registration allocates a fresh parser identity on re-registration", %{server: server} do
     first = tracked_pid()
     second = tracked_pid()
 
     first_id = register(server, first)
-    assert register(server, first) == first_id
-    assert Minga.Parser.Worker.resolve_buffer(first_id, server) == first
+    re_id = register(server, first)
+    assert re_id != first_id
+    assert Minga.Parser.Worker.resolve_buffer(first_id, server) == nil
+    assert Minga.Parser.Worker.resolve_buffer(re_id, server) == first
 
     second_id = register(server, second)
-    assert second_id == first_id + 1
+    assert second_id == re_id + 1
     assert Minga.Parser.Worker.resolve_buffer(second_id, server) == second
   end
 
@@ -62,12 +64,13 @@ defmodule Minga.Parser.ManagerRegistryTest do
   } do
     buffer = tracked_pid()
     id = register(server, buffer)
-    assert register(server, buffer) == id
+    re_id = register(server, buffer)
+    assert re_id != id
     assert monitored?(server, buffer)
 
     send(server, {:DOWN, make_ref(), :process, buffer, :fake})
     Call.state(server)
-    assert Manager.buffer_id(buffer, server) == id
+    assert Manager.buffer_id(buffer, server) == re_id
 
     assert :ok = Manager.unregister_buffer(buffer, server)
     refute monitored?(server, buffer)
@@ -85,7 +88,8 @@ defmodule Minga.Parser.ManagerRegistryTest do
          token: make_ref(),
          version: 1,
          sequence: 1,
-         changes: {:full, "ignored"}
+         changes: {:full, "ignored"},
+         revision_handle: Minga.Buffer.RenderRevision.new()
        }}
     )
 

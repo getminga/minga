@@ -100,11 +100,23 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
   defp segment_model({text, {:hover_link, link}}, id, last_link, selected) when link <= last_link,
     do: {%Segment{text: text, style: {:link, link, link == selected}}, id}
 
-  defp segment_model({text, {:link, _url}}, id, last_link, selected) when id <= last_link,
-    do: {%Segment{text: text, style: {:link, id, id == selected}}, id + 1}
+  defp segment_model({text, {kind, _url}}, id, last_link, selected)
+       when kind in [:link, :bold_link, :code_link] and id <= last_link,
+       do: {%Segment{text: text, style: {:link, id, id == selected}}, id + 1}
 
   defp segment_model({text, style}, id, _last_link, _selected),
     do: {%Segment{text: text, style: segment_style(style)}, id}
+
+  @doc "Converts parsed Markdown lines into the semantic lines every documentation surface draws."
+  @spec lines([MingaAgent.Markdown.parsed_line()]) :: [Line.t()]
+  def lines(parsed) do
+    Enum.map(parsed, fn {runs, type} ->
+      segments =
+        Enum.map(runs, fn {text, style} -> %Segment{text: text, style: segment_style(style)} end)
+
+      %Line{segments: segments, line_type: line_type(type)}
+    end)
+  end
 
   @spec line_type(term()) :: Line.line_type()
   defp line_type(type)
@@ -132,6 +144,9 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
             ],
        do: style
 
+  defp segment_style(:bold_code), do: :code
+  defp segment_style({:bold_link, _url}), do: :bold
+  defp segment_style({:code_link, _url}), do: :code
   defp segment_style({:code_content, language}), do: {:code_content, normalize_language(language)}
   defp segment_style({:syntax, %Minga.Core.Face{} = face}), do: {:syntax, face}
   defp segment_style(_style), do: :plain

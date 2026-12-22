@@ -25,8 +25,8 @@ defmodule MingaEditor.Input.Picker do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  def handle_key(state, codepoint, modifiers) do
-    if ModalOverlay.match(state.shell_runtime.state.modal, :picker) do
+  def handle_key(%{shell_runtime: %{state: %{modal: modal}}} = state, codepoint, modifiers) do
+    if ModalOverlay.match(modal, :picker) do
       new_state =
         case PickerUI.handle_key(state, codepoint, modifiers) do
           {s, {:execute_command, cmd}} -> MingaEditor.dispatch_command(s, cmd)
@@ -39,15 +39,19 @@ defmodule MingaEditor.Input.Picker do
     end
   end
 
+  def handle_key(state, _codepoint, _modifiers), do: {:passthrough, state}
+
   @impl true
   @spec handle_paste(state(), String.t()) :: MingaEditor.Input.Handler.result()
-  def handle_paste(state, text) do
-    if ModalOverlay.match(state.shell_runtime.state.modal, :picker) do
+  def handle_paste(%{shell_runtime: %{state: %{modal: modal}}} = state, text) do
+    if ModalOverlay.match(modal, :picker) do
       {:handled, PickerUI.append_query(state, text)}
     else
       {:passthrough, state}
     end
   end
+
+  def handle_paste(state, _text), do: {:passthrough, state}
 
   @impl true
   @spec handle_mouse_at_node(

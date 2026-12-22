@@ -84,13 +84,13 @@ def gen_hosts_drawer():
       <span style="font-family:ui-monospace,monospace;font-size:11.5px;color:#7a7c85">0.1.0-dev.142</span>
     </div>'''
 
-    counts = f'<span style="color:{R};font-size:11.5px">◆ 1 upgrade</span><span style="color:{P};font-size:11.5px">◐ 1 working</span><span style="color:{GR};font-size:11.5px">○ 1 draining</span><span style="color:#7a7c85;font-size:11.5px">○ 1 offline</span>'
+    counts = f'<span style="color:{R};font-size:11.5px">⊗ 1 upgrade</span><span style="color:{P};font-size:11.5px">◐ 1 working</span><span style="color:{GR};font-size:11.5px">○ 1 draining</span><span style="color:#7a7c85;font-size:11.5px">○ 1 offline</span>'
     hints = " &nbsp; ".join([hint("j/k", "move"), hint("s", "setup host"), hint("g.", "act"), hint("q", "close")])
     drw = drawer(("*minga-hosts*", "Remote Hosts"), counts, hints, row1 + row2 + row3 + row4, h=206, focus=True)
 
     ml = modeline_hosts(
         minga=f'{B.st("Working", 13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">working on basement</span><span style="color:#8f8d88">2/3</span>',
-        problem=f'<span style="color:{R}">◆ dev-gpu: upgrade required</span>',
+        problem=f'<span style="color:{R}">⊗ dev-gpu: upgrade required</span>',
     )
     mac = macwin(editor_area(code(8, minga="pending", dim=True)) + drw + ml, h=398)
 
@@ -99,14 +99,14 @@ def gen_hosts_drawer():
     d = G.Grid(118, 15, bg=G.SURF)
     d.box(0, 0, 15, 118, G.FOCUS, G.SURF,
           title=[("*minga-hosts*", G.SUB), ("  Remote Hosts", G.TXT, "b")],
-          right=[("◆ 1 upgrade", G.RED), ("  ", G.SUB), ("◐ 1 working", G.PURPLE), ("  ", G.SUB), ("○ 1 draining", G.SUB), ("  ", G.SUB), ("○ 1 offline", G.DIM)],
+          right=[("⊗ 1 upgrade", G.RED), ("  ", G.SUB), ("◐ 1 working", G.PURPLE), ("  ", G.SUB), ("○ 1 draining", G.SUB), ("  ", G.SUB), ("○ 1 offline", G.DIM)],
           bottom=[("j/k", G.TXT), (" move  ", G.DIM), ("s", G.TXT), (" setup  ", G.DIM), ("g.", G.TXT), (" act  ", G.DIM), ("q", G.TXT), (" close", G.DIM)],
           bottom_right=[("SPC a h", G.FAINT)])
     SEL = "#312529"
     for y in (2, 3, 4):
         d.bgrow(y, 1, 116, SEL)
         d.put(y, 1, "▌", G.RED, SEL)
-    d.segs(2, 3, [("◆ ", G.RED), ("dev-gpu     ", G.TXT, None, "b"), ("linux x86_64 · 16c   ", G.DIM), ("Upgrade required", G.RED, None, "b"), (" · API v1", G.SUB)])
+    d.segs(2, 3, [("⊗ ", G.RED), ("dev-gpu     ", G.TXT, None, "b"), ("linux x86_64 · 16c   ", G.DIM), ("Upgrade required", G.RED, None, "b"), (" · API v1", G.SUB)])
     d.put(2, 103, "0.1.0-dev.138", G.DIM, SEL)
     d.segs(4, 5, [("u", G.RED, None, "b"), (" Upgrade     ", G.TXT), ("m", G.TXT, None, "b"), (" Messages     ", G.SUB), ("d", G.TXT, None, "b"), (" Disconnect     ", G.SUB), ("x", G.SUB, None, "b"), (" Stop daemon", G.DIM)])
 
@@ -127,7 +127,7 @@ def gen_hosts_drawer():
     tmode(g, 19, "NORMAL", [
         (" *minga-hosts* ", G.TXT, "#30313a", "b"),
         (" ◐ Minga on basement 2/3 ", G.PURPLE, "#25262c"),
-        (" ◆ dev-gpu: upgrade required ", G.RED, "#3a2328", "b"),
+        (" ⊗ dev-gpu: upgrade required ", G.RED, "#3a2328", "b"),
     ], right=" 1:1 ")
     tui = tterm(g, "TUI: *minga-hosts* drawer", "same state order, tokens, and single-letter actions on 128 cols")
 
@@ -286,7 +286,7 @@ def gen_hosts_tasks():
     g.blit(d, 6, 5); g.shadow(6, 5, 12, 118)
     tmode(g, 19, "NORMAL", [
         (" *minga-tasks* ", G.TXT, "#30313a", "b"),
-        (" ◐ Minga working on basement 2/3 ", G.PURPLE, "#25262c"),
+        (" ◐ 1 working ", G.PURPLE, "#25262c"),
     ], right=" 2:1 ")
     tui = tterm(g, "TUI: tasks with remote host attribution", "local tasks show no host tag; remote tasks append muted '· basement'")
 

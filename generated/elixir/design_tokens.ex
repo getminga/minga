@@ -35,7 +35,7 @@ defmodule Minga.Design.Tokens do
   @type state_id :: :working | :needs_you | :waiting | :stopped | :failed | :done
 
   @typedoc "A state's shape. Waiting and Stopped share the hollow dot."
-  @type state_shape :: :orbit | :halo_dot | :hollow_dot | :diamond | :solid_dot
+  @type state_shape :: :orbit | :halo_dot | :hollow_dot | :circled_cross | :solid_dot
 
   @typedoc "An Agent status the BEAM reports, as `MingaEditor.Agent.WorkspaceStatus` resolves it or a workspace stores it."
   @type agent_status ::
@@ -227,10 +227,10 @@ defmodule Minga.Design.Tokens do
     do: %{
       id: :failed,
       word: "Failed",
-      shape: :diamond,
+      shape: :circled_cross,
       role: :failure,
-      tui_glyph: "◆",
-      tui_frames: ["◆"],
+      tui_glyph: "⊗",
+      tui_frames: ["⊗"],
       accessibility_label: "Minga failed"
     }
 
@@ -296,7 +296,7 @@ defmodule Minga.Design.Tokens do
   @doc """
   The state an Agent status speaks as, or nil when it shows none.
 
-  Every surface that shows Minga's state reads it through this table, in Elixir, Swift and Go, so no two surfaces name the same status differently.
+  Every surface that shows Minga's state reads it through this table, in Elixir, Swift and Rust, so no two surfaces name the same status differently.
   """
   @spec agent_status_state(agent_status() | atom() | nil) :: state_id() | nil
   def agent_status_state(:idle), do: nil

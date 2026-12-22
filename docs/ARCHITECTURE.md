@@ -31,7 +31,7 @@ graph LR
     end
 
     subgraph SWIFT["Swift + Metal (macOS)"]
-        SW_PROTO["Protocol<br/>decoder/encoder"]
+        SW_PROTO["Shared Rust core<br/>(minga-macos-core)"]
         SW_CHROME["SwiftUI<br/>native chrome"]
         SW_RENDER["Metal<br/>editor surface"]
         SW_WIN["NSWindow"]
@@ -43,23 +43,12 @@ graph LR
     end
 
     subgraph GTK["GTK4 (Linux)"]
-        GTK_PROTO["Protocol<br/>decoder/encoder"]
+        GTK_PROTO["Shared Rust crates<br/>decode/commit/encode"]
         GTK_CHROME["GTK4<br/>native chrome"]
         GTK_RENDER["Pango + Cairo<br/>editor surface"]
 
         GTK_PROTO --> GTK_CHROME
         GTK_PROTO --> GTK_RENDER
-    end
-
-    subgraph GO["Go + Bubble Tea (TUI)"]
-        EVLOOP["Event Loop"]
-        GO_PROTO["Protocol<br/>decoder/encoder"]
-        RENDER["Renderer<br/>semantic UI"]
-        TTY["/dev/tty"]
-
-        EVLOOP <--> GO_PROTO
-        EVLOOP <--> RENDER
-        RENDER <--> TTY
     end
 
     PORT -- "render commands + GUI chrome" --> SW_PROTO
@@ -68,16 +57,14 @@ graph LR
     PORT -- "render commands + GUI chrome" --> GTK_PROTO
     GTK_PROTO -- "input events" --> PORT
 
-    PORT -- "render commands + GUI chrome" --> GO_PROTO
-    GO_PROTO -- "input events" --> PORT
-
     style BEAM fill:#1a1a2e,stroke:#6c3483,color:#fff
     style SWIFT fill:#1a2e1a,stroke:#1e8449,color:#fff
     style GTK fill:#2e1a1a,stroke:#844935,color:#fff
-    style GO fill:#1a1a1a,stroke:#666666,color:#fff
 ```
 
-All frontends communicate with the BEAM over the same binary protocol on stdin/stdout. They share no memory. The BEAM is the single source of truth for all editor state; frontends are "dumb" renderers and input sources. Every internal component (each buffer, the editor, the port manager, each future plugin) runs as its own lightweight BEAM process with its own state. They can't interfere with each other because the VM enforces the boundaries.
+All frontends communicate with the BEAM over the same binary protocol. A frontend the BEAM spawns uses its own stdin and stdout; the bundled macOS app, which launches the BEAM itself (connected mode), passes the BEAM one end of a socketpair as stdin and runs the protocol in both directions on it, so the core's stdout stays an ordinary output the app logs and a stray print can never corrupt a frame. They share no memory. The BEAM is the single source of truth for all editor state; frontends are "dumb" renderers and input sources. Every internal component (each buffer, the editor, the port manager, each future plugin) runs as its own lightweight BEAM process with its own state. They can't interfere with each other because the VM enforces the boundaries.
+
+Native transcript details travel beside the resident transcript delta, not as a second store. The frontend attaches them to the emitted rows before it applies the update, so an edit's counts and the row they describe appear together.
 
 The "needs you" alert uses an out-of-band instruction with a kind and an opaque alert identity. The Editor decides when to alert: a task started needing you while the frontend reports that Minga is in the background. It withdraws the alert when the task stops needing you. The macOS app uses its bundle identity to post or remove the matching notification, and a click sends the identity back so the Editor opens the tasks drawer on that task. The terminal frontend rings its bell when the user asked for it. No conversation content crosses this notification boundary.
 
@@ -192,8 +179,8 @@ graph TD
     SUP --> SVC["Services.Supervisor<br/><i>LSP, extensions, diagnostics, agents</i>"]
     SUP --> RT["Runtime.Supervisor<br/><i>renderer, parser, editor orchestration</i>"]
 
-    RT -. "stdin/stdout" .-> FE["Frontend Process<br/><i>Swift/Metal, GTK4, or Go/Bubble Tea</i>"]
-    RT -. "stdin/stdout" .-> PARSER["Parser Process<br/><i>Zig + tree-sitter</i>"]
+    RT -. "stdin/stdout" .-> FE["Frontend Process<br/><i>Swift/Metal or GTK4</i>"]
+    RT -. "stdin/stdout" .-> PARSER["Parser Process<br/><i>Rust + tree-sitter</i>"]
 
     style SUP fill:#6c3483,stroke:#4a235a,color:#fff
     style CLEANUP fill:#6c3483,stroke:#4a235a,color:#fff
@@ -231,6 +218,8 @@ graph TD
 One process per open file, plus per-buffer git tracking. `one_for_one` means each buffer is independent: one buffer crashing doesn't affect any other.
 
 Quit must not wait on buffers that write swaps into another directory. Both the editor and headless runtimes start `Minga.Buffer.SwapRegistry` before `Minga.Buffer.Supervisor`. Each file buffer registers its own directory and current path by process. The quit command selects writers for its directory before calling them. A failed or expired release leaves the writer registered and its swap recoverable.
+
+Rejecting a task holds it stopped across every save and reject, including when format on save waits for a reply. The editor and agent sessions register with `Minga.Buffer.CancellationGate.Registry` by task ID before rejecting changes or starting requests, respectively. The editor's registration ends when the reject finishes or the editor exits; replacing the agent session does not release it. File writers also register before they can commit, so the reject can refuse if an authorized write could still finish after its session or buffer exits. For a local write, the buffer checks permission and a separate worker keeps the registration until the filesystem replies.
 
 ```mermaid
 graph TD
@@ -285,12 +274,16 @@ graph TD
     SVC --> LOADER["Config.Loader"]
     SVC --> MODELDISCSUP["ModelDiscovery.Supervisor<br/><i>DynamicSupervisor</i>"]
     MODELDISCSUP --> MODELDISC["ModelDiscovery<br/><i>lazy resident model inventory</i>"]
+    SVC --> LSPMETA["LSP.Client.Metadata<br/><i>negotiated client metadata registry</i>"]
     SVC --> LSPSUP["LSP.Supervisor<br/><i>DynamicSupervisor</i>"]
     LSPSUP --> LSP1["LSP Client: elixir-ls"]
     LSPSUP --> LSP2["LSP Client: lua-ls"]
     SVC --> SYNC["LSP.SyncServer"]
     SVC --> PROJ["Project"]
     PROJ -. "one per active inventory" .-> DISC["Project.FileFind.Worker<br/><i>monitored, cancellable</i>"]
+    SVC --> BGINSTSUP["Extension.BackgroundInstallSupervisor<br/><i>one_for_all, last child</i>"]
+    BGINSTSUP --> BGTASKS["BackgroundInstall.Tasks<br/><i>Task.Supervisor</i>"]
+    BGINSTSUP --> BGINST["Extension.BackgroundInstall<br/><i>installs missing extensions after the first frame</i>"]
 
     style SVC fill:#6c3483,stroke:#4a235a,color:#fff
     style INDEP fill:#6c3483,stroke:#4a235a,color:#fff
@@ -306,9 +299,13 @@ graph TD
     style TASKSUP fill:#1a5276,stroke:#154360,color:#fff
     style RIXSUP fill:#1a5276,stroke:#154360,color:#fff
     style DISC fill:#1a5276,stroke:#154360,color:#fff
+    style BGINSTSUP fill:#6c3483,stroke:#4a235a,color:#fff
+    style BGTASKS fill:#1a5276,stroke:#154360,color:#fff
     style LSP1 fill:#2471a3,stroke:#1a5276,color:#fff
     style LSP2 fill:#2471a3,stroke:#1a5276,color:#fff
 ```
+
+`LSP.Client.Metadata` starts before `LSP.Supervisor`. A client publishes its negotiated position encoding and trigger characters there when initialization succeeds. The registry removes that entry when the client exits, and input handlers can read it without waiting for a busy client. A client still initializing has no entry, so it does not receive cursor-based completion requests until it is ready.
 
 Each extension declaration gets one ordered root beneath `Minga.Extension.RootSupervisor`. The root starts its local `RuntimeSupervisor` before its permanent `Instance`, using `rest_for_one` so replacing the runtime supervisor also replaces the Instance only after an empty local runtime supervisor exists. An Instance crash leaves its own runtime supervisor in place, allowing the replacement Instance to adopt only that extension's local runtime. Runtime children never serve as lifecycle identities.
 
@@ -319,6 +316,8 @@ Each extension declaration gets one ordered root beneath `Minga.Extension.RootSu
 The runtime tier handles rendering and user interaction. `rest_for_one` keeps the render path ordered: if Frontend.Manager fails, Renderer.Server and the Editor generation restart because both depend on the frontend port. If Renderer.Server fails, the Editor generation restarts because Editor holds the renderer pid. The generation is a `one_for_all` boundary around Editor, its effect scheduler, and supervised effect workers. An Editor crash therefore stops every old formatting or git mutation worker before replacement authority starts. Buffers remain outside this boundary, so undo history, cursor positions, and unsaved changes are preserved.
 
 Credential input uses a private `ConnectionInput` task under the Editor generation's `EffectTaskSupervisor`. The Editor sends sealed input directly to this task, not through the effect scheduler or the renderer. The task can write only after the scheduled effect joins it and Session confirms that the original Editor registered it as the writer. The authorized task loads the model catalog before submitting the key, so first-time catalog parsing does not hold Session or block rendering. Canceling the join stops the task; detaching the original Session driver or canceling setup revokes its write authority. Session orders credential writes against those changes and sends a successful save notice after the connection snapshot for the resulting conversation.
+
+Reject from Task Review or Quickfix sends an exact file operation through a supervised `ReviewWriteRelay`. The Buffer serializes the file write and its review record. If the effect worker is canceled, the relay stops taking new work but still waits for the admitted Buffer call to settle. The Editor can keep handling independent input, but defers any operation that would read the held Buffer until it receives that settlement.
 
 ```mermaid
 graph TD
@@ -341,8 +340,8 @@ graph TD
     ED -. "bounded RenderIntent" .-> RENDER
     RENDER -. "focused RenderReceipt" .-> ED
     RENDER -. "render commands" .-> PM
-    PM -. "stdin/stdout<br/>Port protocol" .-> FE["Frontend<br/><i>Swift/Metal, GTK4, or Go/Bubble Tea</i>"]
-    PWORKERS -. "stdin/stdout<br/>Port protocol" .-> ZIG_P["minga-parser × n<br/><i>Zig + tree-sitter</i>"]
+    PM -. "stdin/stdout<br/>Port protocol" .-> FE["Frontend<br/><i>Swift/Metal or GTK4</i>"]
+    PWORKERS -. "stdin/stdout<br/>Port protocol" .-> PARSER_P["minga-parser × n<br/><i>Rust + tree-sitter</i>"]
 
     style RT fill:#b7950b,stroke:#9a7d0a,color:#fff
     style EDSUP fill:#6c3483,stroke:#4a235a,color:#fff
@@ -356,7 +355,7 @@ graph TD
     style WD fill:#b7950b,stroke:#9a7d0a,color:#fff
     style FW fill:#b7950b,stroke:#9a7d0a,color:#fff
     style FE fill:#1e8449,stroke:#196f3d,color:#fff
-    style ZIG_P fill:#1e8449,stroke:#196f3d,color:#fff
+    style PARSER_P fill:#1e8449,stroke:#196f3d,color:#fff
 ```
 
 The parser runs as a pool of programs (`Minga.Parser.Pool`), so several files parse at once and a grammar that kills its program costs only the files on that program. The pool starts `clamp(div(System.schedulers_online(), 2), 1, 4)` workers, 4 on an 8-core Mac, or `config :minga, parser_pool_size`; tests run 1. Each `Minga.Parser.Worker` owns one `minga-parser` Port and handles its program's death or stall itself, by restarting the Port. The pool is `one_for_all` with no restarts: an Elixir crash in a worker loses every worker's registrations, so the pool stops and `rest_for_one` restarts the frontend, renderer and Editor after it, and the Editor registers and subscribes again. One idle program uses about 3 MB, each language it parses adds about 6 MB, and a tree is held only by the program that parsed it.
@@ -380,19 +379,19 @@ The BEAM is excellent at concurrency and isolation. It is terrible at putting pi
 Minga's frontends use the best native toolkit for their rendering surface, but they consume one BEAM-owned Semantic UI contract for shared visible UI:
 
 - **macOS: Swift + Metal.** SwiftUI renders chrome (breadcrumb, file tree, status bar, popups) as native views. Metal renders the editor text surface with GPU-accelerated glyph rasterization via CoreText. This gives macOS users native scrolling, system fonts, trackpad gestures, and full accessibility support.
-- **Linux: Go + GTK4.** GTK renders the editing controls and exposes named panes and visible document text to screen readers. Pango lays out the editor text and Cairo draws it. The GTK and terminal frontends share the Go protocol decoder, frame transaction and resident row store. On Wayland or X11, `minga` opens the GTK frontend when installed; use `minga --tui` for the terminal.
-- **Terminal: Go + Bubble Tea.** The terminal frontend is a semantic Charm/Bubble Tea client that renders the same Semantic UI models as native GUI clients, and it is the only terminal frontend. The launch path is BEAM-owned: Minga starts the editor core, spawns the Go renderer as a Port, and passes `MINGA_TTY` so Go can drive the real terminal while stdin/stdout remain the packet protocol. See [Charm TUI Renderer](CHARM_TUI.md).
-- **Parser: Zig + tree-sitter.** Zig remains parser infrastructure (the `minga-parser` Port); it embeds the tree-sitter C grammars directly and stays in place regardless of the terminal frontend choice.
+- **Linux: Rust + GTK4.** GTK renders the editing controls and exposes named panes and visible document text to screen readers. Pango lays out the editor text and Cairo draws it, backed by the `minga-wire` and `minga-model` Rust crates (`rust/minga-gtk`). On Wayland or X11, `minga` opens the GTK frontend when installed; use `minga --tui` for the terminal.
+- **Terminal (retired in #5639).** The former Go/Bubble Tea terminal frontend was removed in #5639; Minga targets native GUI frontends (Swift/Metal on macOS, Rust/GTK4 on Linux) and headless BEAM sessions (`minga --headless`).
+- **Parser: Rust + tree-sitter.** `minga-parser` (`rust/minga-parser` and `rust/minga-parser-core`) owns tree-sitter parsing and query execution; it embeds the tree-sitter C grammars directly via `minga-treesitter-sys` and stays in place across all frontends.
 - **Run helper: Zig + POSIX.** `minga-run` is a native prerequisite for the future run worker. One helper owns a PTY and a session guard per command. The guard owns the command's background process group and cleans it up independently of output demand. See the [private run protocol](https://github.com/getminga/minga/blob/main/docs/RUN_PROTOCOL.md). It is packaged beside the parser, but no editor command uses it yet.
 
 Each frontend is a "dumb" renderer and input source: it reads Semantic UI and protocol commands, draws them using its own surface primitives, and writes input events back to stdout. All editor state and product policy live in the BEAM.
 
-### Why keep Zig for the parser?
+### Why Rust for the parser?
 
-Zig currently owns the tree-sitter parser process. It remains a good fit for that code while the parser is still implemented there because:
+Rust owns the tree-sitter parser process (`minga-parser`). It is a good fit for that code because:
 
-- **Compiles C natively:** tree-sitter grammars (written in C) compile as part of the Zig build with zero FFI overhead
-- **No hidden allocations:** important for the parser's memory-sensitive hot loop
+- **Compiles C natively:** tree-sitter grammars (written in C) compile as part of the Cargo build (`minga-treesitter-sys`) with zero FFI overhead to Elixir
+- **Bounded protocol core:** `minga-parser-core` shares the framing, codec, and lifecycle state machine with machine-checked Aeneas/Lean proofs and fuzz harnesses
 - **Single binary output:** no dynamic linking, no runtime dependencies
 
 ### Why not a NIF?
@@ -447,15 +446,17 @@ graph LR
 
 For the full specification with byte-level field descriptions, sequencing rules, and implementation guidance, see **[docs/PROTOCOL.md](PROTOCOL.md)**. For the Semantic UI opcodes historically named GUI chrome, see **[docs/GUI_PROTOCOL.md](GUI_PROTOCOL.md)**.
 
+The Talk reply footer sends the pane identity from its frame in the reserved `task_review_open` action. A click on a replaced Talk pane has no effect. The Review keyboard shortcut still follows the current conversation.
+
 The subagent peek keeps the parent transcript and its result intact while the selected child keeps working. `0xAF` carries the pane geometry, sibling identities and composer state; `0xB0` carries the child's independent resident transcript. The peek shows the children a `task` call started: the parent's transcript draws one Started row per call, and the peek names a child by its parent task and the id the parent's `ChildLedger` gave it. The frontend sends the displayed window and child token back with `subagent_peek_action` (`0x77`). The Editor resolves those against the live split and checks current focus before admitting keyboard activation or a composition commit. A message from the peek goes through the parent Session, as the parent's `task_message` tool sends one. The child's `Subagent.Runner` owns its lifetime. Closing the peek drops only the reader, not the child conversation or its work.
 
 Completed single-file edits attach an admitted local source receipt to the exact transcript invocation. The resident `gui_agent_transcript` stream (`0x86`) carries the verified filename and an opaque source offer separately from retained tool output. Both frontends echo the message ID and offer with `agent_open_transcript_source` (`0x81`); the Editor revalidates the conversation, projection and current project before using the ordinary file opener. The frontend never supplies a local pathname.
 
-Any process that implements the frontend behavior and speaks this protocol can serve as a Minga rendering backend. Frontend identity is opaque to product behavior; capabilities describe the surface and feature support. The macOS Swift frontend is the polish reference, GTK4 is the native Linux editor, and the Go terminal frontend is the only terminal frontend.
+Any process that implements the frontend behavior and speaks this protocol can serve as a Minga rendering backend. Frontend identity is opaque to product behavior; capabilities describe the surface and feature support. The macOS Swift frontend is the polish reference, and GTK4 is the native Linux frontend.
 
 ### The Render Model and the rendering pipeline
 
-The BEAM does not paint cells. It builds a **semantic render model** (`Minga.RenderModel`) and hands it to per-frontend adapter encoders, which serialize it to the wire. Every live frontend (macOS GUI and Go TUI) decodes that model and draws it with its own native primitives. There is no shared cell grid, no styled-text-run IR sitting between editor state and the protocol, and no last-mile text-run translation on any frontend. The TUI decodes the same semantic models as the GUI; it is a semantic client, not a terminal-cell renderer (the legacy cell-grid TUI was removed in #2223).
+The BEAM does not paint cells. It builds a **semantic render model** (`Minga.RenderModel`) and hands it to per-frontend adapter encoders, which serialize it to the wire. Every live frontend (macOS Swift and Linux GTK4) decodes that model and draws it with its own native primitives. Both decode, commit and encode through the same Rust crates (`minga-wire`, `minga-model`, `minga-frontend-core`). On macOS the shared Rust core (`rust/minga-macos-core`, wrapped by the `MingaRustCore` Swift package) is the only protocol path: it frames and decodes every packet, decides each commit, and builds every outbound packet, and Swift reads the committed snapshots and effects it publishes. No Swift code decodes protocol bytes; `ProtocolWriter` only queues the packets the core encodes onto stdout. There is no shared cell grid, no styled-text-run IR sitting between editor state and the protocol, and no last-mile text-run translation on any frontend.
 
 The render path runs as an explicit pipeline whose stages narrow editor intent down to the literal product the adapters encode. The Editor and Renderer are separate BEAM processes with an explicit ownership boundary: the Editor sends a bounded `MingaEditor.RenderPipeline.Intent` containing window/buffer identities, observed versions, viewport/cursor/chrome state, and immutable semantic inputs. It never sends resident row stores, full document line lists, adapter caches, font registration, or acknowledgement state. `MingaEditor.Renderer.State` is the single writer for those values, with one `ResidentWindowState` per stable window/buffer pair. The Renderer returns only a `RenderReceipt` containing layout/focus/click-region and shell transitions plus frame correlation metadata; stale receipt sequences and replaced shell identities are side-effect free.
 
@@ -488,6 +489,8 @@ Chrome and shared UI (breadcrumbs, file trees, status bars, which-key popups, co
 The [Diagnostics drawer](GUI_PROTOCOL.md#0xb3-gui_diagnostics_drawer) sends one resident row list for a specific pane, buffer version and diagnostic publication. Moving selection updates metadata without resending the rows. A frontend click names the offer and row it displayed; the BEAM checks that source before it moves the cursor.
 
 The [quickfix drawer](GUI_PROTOCOL.md#0xb5-gui_quickfix_drawer) is a view of the editor's one shared quickfix list (`MingaEditor.Quickfix`), never a copy. The list's identity is the drawer's offer, and each row's label is built once when the list is published. Visits go through `MingaEditor.QuickfixWorkflow`, the same path `]q` / `[q` take, so the list keeps working after the drawer closes.
+
+The [Show output drawer](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) is a view of one extension's background install. `Minga.Extension.BackgroundInstall` owns the install and keeps each install's output, capped, which it publishes in numbered chunks as `:extension_install_output`; `MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow` seeds the drawer from `BackgroundInstall.output/2`, applies the chunks after it as cleaned, numbered lines (at most 10,000, oldest dropped first), keeps the failing line and selection in step with the install's state, and a retry gives the drawer a new offer so the next run's output starts on a clean page. The drawer is not a buffer: `y` copies the selected line and there is no search.
 
 Because the model carries character offsets, not pixel positions, the same model drives both monospaced and variable-width font rendering in GUI frontends: a monospaced frontend multiplies by cell width; a proportional frontend measures preceding characters to find the pixel X. The `measure_text` opcode handles the cases where the BEAM needs the frontend to measure precise display widths.
 
@@ -529,13 +532,13 @@ A frame is atomic on the wire. The Emit stage brackets every frame's semantic an
 
 **Keyframe-as-attach.** There is no separate keyframe opcode. A keyframe is just a transaction whose `base_frame_seq == 0`: it depends on no prior frame, so it carries full snapshots (every window as full `gui_window_content`, every chrome surface re-emitted, title and window background re-sent) instead of deltas against a base the client may never have seen. A keyframe is forced when the frontend sends `request_keyframe`, and it is also the first-frame state by construction (`last_emitted_frame_seq == 0`). Because a fresh client re-readies and any `ready` zeroes the emit cache, the first frame after any reconnect is full for free. This doubles as the attach handshake: a frontend that connects mid-session decodes one self-contained keyframe and is immediately consistent. See [Attach protocol](#attach-protocol-how-a-frontend-joins-a-running-session) for the daemon-scope details and the honest single-port limitation.
 
-**Debounced resync.** Four conditions invalidate the in-flight frame on the frontend: truncation (a new `begin_frame` before the open transaction commits), seq mismatch, an unsizable/unknown opcode inside a transaction, and a base mismatch (a delta whose `base_frame_seq` names a frame the client never committed). On any of these the frontend discards its staged frame and sends `request_keyframe(last_good_frame_seq)`. The request is **debounced**: after an invalidation, every stale in-flight frame also fails its base check, so the Go model latches a `resyncPending` flag and sends exactly one keyframe request per resync window (`go/tui/internal/ui/model.go`), clearing it when a clean commit applies. The BEAM responds by setting `keyframe_pending?` and forcing the next frame to a keyframe (`MingaEditor.handle_info({:request_keyframe, _})`).
+**Debounced resync.** Four conditions invalidate the in-flight frame on the frontend: truncation (a new `begin_frame` before the open transaction commits), non-increasing sequence/generation, an unsizable/unknown opcode or structural/reference error inside a transaction, and a delta base mismatch (a delta whose generation or `base_frame_seq` does not match the last committed frame). On invalidation, the frontend discards its staged frame and emits a rejection (`frame_rejected` on keyframe/structural failures or `window_ref_miss` on delta reference misses), entering bounded resync (`ResyncState` on macOS and GTK4) until a clean keyframe commits or a terminal failure latches; users can also trigger a manual retry (`request_keyframe`). The BEAM handles these rejections and manual requests via `MingaEditor.Renderer.RecoveryHandler` and forces keyframe or targeted replacement recovery.
 
 **The out-of-band allowlist.** A small set of commands is sanctioned to ride outside the transaction bracket. `set_title` and `set_window_bg` are side-channel writes the Emit stage sends only when they change (`send_title`/`send_window_bg`); if one happens to arrive inside an open transaction it still stages so the swap stays atomic, otherwise it applies directly. `protocol_error` is out-of-band by design: the BEAM rejected the frontend's handshake `protocol_version`, so it never enters a transaction; the frontend latches the reason and renders a blocking error surface. Everything else (semantic and chrome commands) is a protocol violation outside a transaction and triggers a resync rather than a partial paint.
 
 **Frontend presentation between commits.** The BEAM owns semantic content, placement, stacking, and authoritative editor state. A frontend may apply cursor blink, spinners, smooth scroll, and local scrollback between commits. It must resolve pointer targets from the exact presentation it displays, including those local transforms. A committed frame is not proof that a native renderer has displayed it.
 
-**Keyboard ownership.** The BEAM owns the focused surface and names it in each changed frame and every keyframe through [`gui_focus_owner`](GUI_PROTOCOL.md#0xaa-gui_focus_owner). Frontends own responder mechanics, not another focus derivation. The native focus policy resolves that committed owner with local lifecycle state, deferring during native modals, native text editing, IME composition, frontend-local text leases, and while a visible window is not key. Lifecycle events reapply the last committed fact. Go retains the same fact to resolve its focused component without a native responder chain. The shared focus corpus checks both frontends and the BEAM oracle; a production `ContentView` window replay checks the macOS applier and accessibility identity.
+**Keyboard ownership.** The BEAM owns the focused surface and names it in each changed frame and every keyframe through [`gui_focus_owner`](GUI_PROTOCOL.md#0xaa-gui_focus_owner). Frontends own responder mechanics, not another focus derivation. The native focus policy resolves that committed owner with local lifecycle state, deferring during native modals, native text editing, IME composition, frontend-local text leases, and while a visible window is not key. Lifecycle events reapply the last committed fact. Both native frontends retain the committed focus owner, and the shared focus corpus checks frontend behavior against the BEAM oracle; a production `ContentView` window replay checks the macOS applier and accessibility identity.
 
 Native Space chords use `space_leader_gesture` (`0x82`). The native key-down reports a nonediting begin, then physical release, repeat, chord, or cancellation resolves the press. The BEAM retains the original focused target and selection checkpoint; a held gesture never inserts text speculatively and cannot apply to a different owner.
 
@@ -576,7 +579,7 @@ Connection continuity belongs to the surviving frontend Manager's existing outpu
 
 An explicit `recovery_reserver` supplies the complete `{generation, next_frame_seq}` result without consulting any Manager. The deterministic conformance driver uses that boundary; independent/headless renderers default to `{1, 1}`. Production acknowledgement-enabled renderers without an explicit callback reserve through their configured Manager.
 
-The `framed` transcript kind carries an actual begin/commit batch, required transaction-result and last-committed expectations, resident rows, and cell-space pane rectangles. Swift uses the production decoded-frame dispatcher and Go the production transaction fixture. The BEAM re-decodes the recorded bytes and checks lineage, rows and geometry. Resize inputs first pass through the real Editor mailbox and then through real Layout; frontend-reported row fit remains authoritative under ADR-0001. Wheel-during-commit and click-after-settle steps exercise the input corpus's local-presentation and pointer seams.
+The `framed` transcript kind carries an actual begin/commit batch, required transaction-result and last-committed expectations, resident rows, and cell-space pane rectangles. Swift feeds the batch to the production dispatcher, which settles it through the shared Rust core, and Go uses the production transaction fixture. The BEAM re-decodes the recorded bytes and checks lineage, rows and geometry. Resize inputs first pass through the real Editor mailbox and then through real Layout; frontend-reported row fit remains authoritative under ADR-0001. Wheel-during-commit and click-after-settle steps exercise the input corpus's local-presentation and pointer seams.
 
 Targeted recovery is recorded against a warmed, acknowledged two-pane base. The missed pane receives full content without changing generation or dropping the nonzero base; the sibling's rows and content epoch stay unchanged. Captured lifecycle side channels remain attached to their original delivery, including rejected frames, but are not repeated when an old frame is replayed as stale input. Both frontend runners check those background/title effects and every pane's row identities and epochs.
 
@@ -634,7 +637,7 @@ Here's what happens when you press `dd` (delete a line) in normal mode. The meas
 
 ```mermaid
 sequenceDiagram
-    participant FE as Frontend<br/>(Swift or Go TUI)
+    participant FE as Frontend<br/>(Swift or GTK4)
     participant PM as Frontend.Manager
     participant Ed as Editor
     participant Render as Renderer.Server
@@ -752,7 +755,7 @@ When the lockfile, Mix project, toolchain pins, and configuration match, the run
 
 ## Syntax Highlighting Pipeline
 
-Tree-sitter parsing runs in the Zig process to avoid sending parse trees across the protocol boundary. The BEAM controls *what* to parse and *how* to color it; Zig does the actual parsing. Each `Parser.Worker` is the only process that talks to its parser program: the Editor registers a buffer's language and queries with it, and it reads the buffer's text or edits from the buffer process itself.
+Tree-sitter parsing runs in the Rust `minga-parser` process to avoid sending parse trees across the protocol boundary. The BEAM controls *what* to parse and *how* to color it; `minga-parser` does the actual parsing. Each `Parser.Worker` is the only process that talks to its parser program: the Editor registers a buffer's language and queries with it, and it reads the buffer's text or edits from the buffer process itself.
 
 **One program per buffer.** `Minga.Parser.Manager` is a stateless facade over the workers of the pool. A call about one buffer goes to worker `:erlang.phash2(buffer_pid, n)`, so a buffer reaches the same program for its whole life, across registrations, and no assignment table exists; a snippet highlight goes to the worker its canonical grammar name hashes to. Calls about the parser as a whole (subscribing, grammar loads, the dynamic-grammar setup, `:parser-restart`, eviction, the shown set) go to every worker. Every worker hears `:buffer_changed` and ignores buffers that are not registered with it. Two shown buffers share a program about one time in n; assignment lives only in `Manager.worker_for/2`, so it can change if a measurement shows imbalance.
 
@@ -763,7 +766,7 @@ sequenceDiagram
     participant Ed as Editor
     participant Buf as Buffer
     participant Parser as Parser.Worker
-    participant Zig as minga-parser
+    participant ParserProc as minga-parser
     participant Render as Renderer.Server
     participant FE as Frontend
 
@@ -771,21 +774,21 @@ sequenceDiagram
     Ed->>Parser: register_buffer (language, user queries)
     Parser->>Buf: request_sync_snapshot(:full)
     Buf-->>Parser: the whole text
-    Parser->>Zig: 0x20 set_language, query setup, 0x21 parse_buffer
-    Note over Zig: parse from nothing, run the full highlight query
+    Parser->>ParserProc: 0x20 set_language, query setup, 0x21 parse_buffer
+    Note over ParserProc: parse from nothing, run the full highlight query
 
-    Zig->>Parser: 0x31 highlight_names
-    Zig->>Parser: 0x41 highlight_line_spans (the result's spans, by line)
+    ParserProc->>Parser: 0x31 highlight_names
+    ParserProc->>Parser: 0x41 highlight_line_spans (the result's spans, by line)
     opt the result has conceal spans
-        Zig->>Parser: 0x3A conceal_spans
+        ParserProc->>Parser: 0x3A conceal_spans
     end
     opt the result has injected regions, or has just lost them
-        Zig->>Parser: 0x34 injection_ranges
+        ParserProc->>Parser: 0x34 injection_ranges
     end
     opt the language has a fold query
-        Zig->>Parser: 0x36 fold_ranges
+        ParserProc->>Parser: 0x36 fold_ranges
     end
-    Zig->>Parser: 0x3F parse_complete
+    ParserProc->>Parser: 0x3F parse_complete
     Parser->>Buf: names, line spans, conceals, injected regions, fold ranges and completion, tagged with the parse
     Buf->>Ed: buffer_syntax_changed (records, fold ranges, edits since)
 
@@ -795,9 +798,9 @@ sequenceDiagram
     Buf->>Parser: buffer_changed (sequence)
     Parser->>Buf: request_sync_snapshot(since the last parse)
     Buf-->>Parser: the edit deltas
-    Parser->>Zig: 0x26 edit_buffer
-    Note over Zig: incremental reparse of the outer tree, then the full highlight query
-    Zig->>Parser: the same messages as for parse_buffer, ending with 0x3F parse_complete
+    Parser->>ParserProc: 0x26 edit_buffer
+    Note over ParserProc: incremental reparse of the outer tree, then the full highlight query
+    ParserProc->>Parser: the same messages as for parse_buffer, ending with 0x3F parse_complete
     Parser->>Buf: each result
     Buf->>Ed: buffer_syntax_changed
 
@@ -810,7 +813,7 @@ sequenceDiagram
 
 The same parse can stop early: a time budget, a parser that dies, or an edit the parser cannot apply. [When the parser fails](#when-the-parser-fails) covers those paths, and [PROTOCOL.md](PROTOCOL.md#0x26-edit_buffer) has the messages of each.
 
-Bundled grammars are compiled into the Zig binary (`zig/build.zig`). Queries are embedded via `@embedFile`, compiled when a language is first used, and cached for the parser process lifetime. Production support binaries use Zig's `ReleaseSafe` mode, which keeps runtime safety checks without the Debug allocator overhead.
+Bundled grammars are compiled into the Rust binary (`rust/minga-treesitter-sys/build.rs` and `rust/minga-parser`). Queries are embedded at build time via `rust/minga-parser/build.rs`, compiled when a language is first used, and cached for the parser process lifetime. Production support binaries use Cargo's `release` profile with tree-sitter C sources compiled at `-O3 -DNDEBUG`.
 
 Users can override queries by placing `.scm` files in `~/.config/minga/queries/{lang}/highlights.scm`.
 
@@ -828,7 +831,7 @@ Nothing else registers. Making a buffer active, a frontend connecting, and a res
 
 The parser keeps no highlight results between parses. For each buffer it keeps the text, the syntax tree, the trees of the buffer's injected languages, and the injection ranges of its last highlight. Every edit runs an incremental reparse of the outer tree and then the full highlight query over the whole tree. `edit_buffer` makes the reparse cheaper; it never makes the query smaller.
 
-The reason is correctness. An earlier version queried only the edited lines again and reused the cached spans of every other line. Each defect of that shortcut returned spans that differed from a full parse of the same text ([#4454](https://github.com/getminga/minga/issues/4454), [#4471](https://github.com/getminga/minga/issues/4471)), because a quote or a comment opener on one line can change the meaning of lines far below it. Correctness must not depend on reuse being exact. `zig/src/highlight_equivalence_test.zig` guards this rule: it applies generated edits to a fixture for every grammar and compares each incremental result with a parse from nothing of the same bytes.
+The reason is correctness. An earlier version queried only the edited lines again and reused the cached spans of every other line. Each defect of that shortcut returned spans that differed from a full parse of the same text ([#4454](https://github.com/getminga/minga/issues/4454), [#4471](https://github.com/getminga/minga/issues/4471)), because a quote or a comment opener on one line can change the meaning of lines far below it. Correctness must not depend on reuse being exact. `test/minga/parser/` binary tests and `rust/minga-parser` tests guard this rule by comparing incremental parses against full parses from scratch.
 
 #### One record per line
 
@@ -874,7 +877,7 @@ The renderer can also build a frame before the Editor has handled the buffer eve
 
 #### Injected languages
 
-An Elixir doc string is Markdown, a Markdown file's fenced block is the language its info string names, and that block can hold its own doc strings. The parser highlights every level. Each language's `injections.scm` finds the regions it embeds; each region (or every region of one pattern that sets `injection.combined`, within one host) is an injected layer, a tree parsed over just those ranges. The parser then runs that layer's own injection query on its tree, and so on, one depth at a time, until a depth finds nothing or reaches `max_injection_depth` (8) in `zig/src/highlighter.zig`. A language injects itself only once in a row, so a Rust macro inside a macro's token tree is not another layer. One highlight builds at most `max_nested_layers` (10,000) layers at depth 2 or deeper; past that, deeper layers and those near the end of the file are left uncolored. The time budget covers every depth.
+An Elixir doc string is Markdown, a Markdown file's fenced block is the language its info string names, and that block can hold its own doc strings. The parser highlights every level. Each language's `injections.scm` finds the regions it embeds; each region (or every region of one pattern that sets `injection.combined`, within one host) is an injected layer, a tree parsed over just those ranges. The parser then runs that layer's own injection query on its tree, and so on, one depth at a time, until a depth finds nothing or reaches `MAX_INJECTION_DEPTH` (8) in `rust/minga-parser/src/highlighter.rs`. A language injects itself only once in a row, so a Rust macro inside a macro's token tree is not another layer. One highlight builds at most `MAX_NESTED_LAYERS` (10,000) layers at depth 2 or deeper; past that, deeper layers and those near the end of the file are left uncolored. The time budget covers every depth.
 
 A span's `layer` is its depth: 0 for the file's own language, 1 for what it embeds, 2 for what that embeds. The painter's rule that a higher layer wins makes the innermost language win wherever two overlap, and text no embedded language colors keeps its host's color, so a doc string's prose stays the documentation color while its inline code is Markdown's. Semantic tokens sit at layer 65,535, above every depth. `injection_ranges` lists the regions innermost first, so the language at a position, which comment toggling asks the buffer for, is the first region that holds it.
 
@@ -887,6 +890,8 @@ Injected trees follow the outer tree: each edit is applied to them in the same o
 #### Text objects and symbols are asked for
 
 A parse does not compute text object targets or document symbols. The structural motions (`]f`, `[t`, `]a` and the rest) and the symbol picker ask for them with `request_textobject_target` (0x42) and `request_document_symbols` (0x43) when the user presses the key. The buffer's `Parser.Worker` holds each request until the parser has every edit made before it, so a motion pressed right after typing sees the edit ([#4477](https://github.com/getminga/minga/issues/4477)). The Editor waits for the answer, as it does for `vif` and `%`, so keys typed after the motion apply at the moved cursor.
+
+Smart selection (`SPC c v`) uses the language server when one supplies selection ranges. Its parser fallback uses `request_ancestor_chain` (0x47) and `ancestor_chain_result` (0x48) to fetch every enclosing range from one tree. The Editor holds later input in order without blocking its mailbox, and applies the chain only while the original pane, caret and buffer revision still match. Shrink and subsequent expansions use the stored chain, so walking a chain does not query the parser again.
 
 #### Semantic tokens are a second store
 
@@ -906,7 +911,7 @@ A change too large to describe, and opening another file in the same buffer, pub
 
 Grammars are C code running inside the parser process, so a generated or hostile file can crash it or keep it busy forever. One such file should cost that file its colors, not the session's ([#4476](https://github.com/getminga/minga/issues/4476)).
 
-**Knowing what the parser was doing.** Each `Parser.Worker` writes every unit of work (a buffer's parse, a request, a snippet highlight, a setup command, a closed buffer) as its own frame followed by a barrier frame: a `query_language_at` for a buffer ID that is never registered, which the parser always answers after everything written before it. `Minga.Parser.InFlight` keeps the units in the order they were written, and a barrier answer removes the oldest. The parser reads frames in order and handles one command at a time, so the oldest unanswered unit is exactly what it was doing when it died. The barrier is needed because some commands answer nothing, `request_indent` answers nothing for a missing buffer, and a command the parser cannot decode ends its frame.
+**Knowing what the parser was doing.** Each `Parser.Worker` writes every unit of work (a buffer's parse, a request, a snippet highlight, a setup command, a closed buffer) as its own frame followed by a barrier frame: a `query_language_at` for a buffer ID that is never registered, which the parser always answers after everything written before it. `Minga.Parser.InFlight` keeps the units in the order they were written, and a barrier answer removes the oldest. The parser reads frames in order and handles one command at a time, so the oldest unanswered unit is exactly what it was doing when it died. The barrier is needed because setup and close commands answer nothing, an indent request stopped by its budget or truncated before its `request_id` cannot return `indent_result` (whereas a decodable or full-ID `request_indent` on a missing or unparsed buffer returns the 5-byte unavailable `indent_result`), and an unrecoverable decode failure (`UnknownOpcode` or truncated header) ends the rest of its frame while known-length decode failures advance past the bad command via `next_command`.
 
 **Too slow.** Every buffer parse, request and snippet highlight is written with a time budget (`Minga.Parser.Budgets`): a `set_budget` command right before the command it covers, which lasts until the end of that frame. The parser checks the budget's deadline, on a monotonic clock that stops while the machine sleeps (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on Linux), from tree-sitter's progress callbacks, which `ts_parser_parse_with_options` calls every 100 parse actions and `ts_query_cursor_exec_with_options` every 100 steps of a query's tree walk, and every 16th injected layer. Every parse and every query that grows with the document is covered: the outer tree and each injected layer, highlights, injections, injected highlights, folds, indent, text objects and symbols. Work that runs past the deadline stops, and the parser answers `budget_exceeded` in place of `parse_complete` or the request's answer. A parse writes its highlights as soon as the highlight queries finish and runs the fold query after them, so highlights never wait for folds: a parse stopped before its highlights were complete sends nothing else, and one stopped in the fold query has sent its highlights but sends no folds. Either way the worker's syntax-off signal follows on the same path and clears what the buffer took. A stopped parse drops that buffer's trees, injected trees and injection ranges, because `edit_buffer` has already patched the source the parse would have described; the worker sends a full parse next time. The parser resets its tree-sitter parser, so the next buffer's parse does not resume the stopped one, and reads the next command: no other buffer's tree is touched. Measured on the fault corpus's deep nesting, a stop lands 0 to 45 ms after the deadline. The defaults are 2 seconds for a parse and 1 second for a request or a snippet; the slowest human-written file measured, a 7,000-line Markdown fixture, takes 129 ms cold.
 
@@ -1125,13 +1130,13 @@ An agent hands work to background child agents with the `task` tool. The parent 
 
 ## Semantic render and command path
 
-Render and command code does **not** branch on `Capabilities.gui?`. Every live frontend (the macOS GUI and the Go TUI) advertises `semantic_ui` in its `ready` handshake and takes a single semantic path: the BEAM builds a semantic render model (`Chrome.GUI`, `Layout.GUI`, the `RenderModel.UI.*` builders) and the frontend renders it natively. There is no cell path left to branch against.
+Render and command code does **not** branch on `Capabilities.gui?`. Every live frontend (macOS Swift and Linux GTK4) advertises `semantic_ui` in its `ready` handshake and takes a single semantic path: the BEAM builds a semantic render model (`Chrome.GUI`, `Layout.GUI`, the `RenderModel.UI.*` builders) and the frontend renders it natively. There is no cell path left to branch against.
 
 Historical note (recorded 2026-10-29): #2223 removed the legacy Zig cell-grid TUI, leaving Zig as parser infrastructure. #2235 deleted the BEAM-side cell chrome/layout builders (`Chrome.TUI`, `Layout.TUI`, `tree_renderer.ex`, and `sidebar_renderer.ex`). #2236 removed the cell renderer from `picker_ui.ex` while retaining its picker orchestration API (`open/3`, `handle_key/3`, `close/1`, `refresh_items/1`, and `update_picker/2`); the semantic `RenderModel.UI.PickerBuilder` consumes that state. `ProtocolGUI.encode_gui_*` remains only as a byte-for-byte parity oracle, not a path for adding shared chrome.
 
 Historical note (recorded 2026-10-29): #2113 established the Semantic UI cross-frontend inventory. Changes to chrome model fields must reach both the macOS SwiftUI client and the Charm/Go TUI, including schema, adapter, decoder, and rendering coverage.
 
-**The predicate is `Capabilities.semantic_ui?`, not `gui?`.** `gui?` (true only for `frontend_type: :native_gui`) remains available for genuinely native-window-only concerns that are not render/command dispatch: native-renderer config (line spacing, cursor animation), GUI defaults (absolute line numbers), the native-window title, GUI-only key bindings, and the GUI settings-panel config push. Do not use `gui?` to gate semantic chrome or semantic-capable features (e.g. the BEAM observatory, which the Go TUI renders), or you will strand the Go TUI.
+**The predicate is `Capabilities.semantic_ui?`, not `gui?`.** `gui?` (true only for `frontend_type: :native_gui`) remains available for genuinely native-window-only concerns that are not render/command dispatch: native-renderer config (line spacing, cursor animation), GUI defaults (absolute line numbers), the native-window title, GUI-only key bindings, and the GUI settings-panel config push. Do not use `gui?` to gate semantic chrome or semantic-capable features (such as the BEAM observatory), because `semantic_ui?` is the contract for shared UI capabilities.
 
 **Command dispatch is single-path.** Shared chrome commands (bottom panel, message tray) live directly in their command module with no `Commands.Foo.GUI` / `Commands.Foo.TUI` submodules and no `Frontend` behaviour. The chrome and layout builders call `Chrome.GUI` / `Layout.GUI` unconditionally.
 
@@ -1145,7 +1150,7 @@ These guide what we build and how:
 - **Fault tolerance over speed.** The BEAM's supervision model means crashes are recoverable events, not catastrophes.
 - **Process isolation.** Editor and renderer processes own their mutable state independently. The renderer may publish immutable interaction data through a protected ETS table with one writer and generation-scoped readers. Renderer failure invalidates those readers; it never transfers editing authority. Frontends remain separated from the BEAM by the protocol.
 - **Vim grammar, modern UX.** Modal editing with discoverable leader-key menus.
-- **Elixir for logic, platform-native rendering.** The BEAM handles everything a text editor needs to think about. Swift/Metal, Go/Bubble Tea, and the planned GTK4 frontend handle everything a display needs to draw; Zig is parser infrastructure, not a display.
+- **Elixir for logic, platform-native rendering.** The BEAM handles everything a text editor needs to think about. Swift/Metal and Rust/GTK4 handle everything a display needs to draw, and Rust runs the `minga-parser` Port rather than a display.
 - **Test everything.** Property-based tests for data structures, snapshot tests for UI, integration tests for the full pipeline.
 - **Convention over configuration.** Minga ships working defaults for everything: theme, keybindings, tab width, formatters, LSP servers. A fresh install with no config file should feel like Doom Emacs on day one. Your `config.exs` is a diff, not a manifest; it contains only what you've changed. Defaults are inspectable (`:set` shows current values, `SPC h k` shows bindings and whether they're defaults or overrides) and never hidden so deep that users can't find them.
 - **Core vs. extension.** If a Doom Emacs user installs Minga with zero configuration, would they expect this feature to work? If yes, it ships built-in. If it's a power-user addition, a niche workflow, or a matter of taste, it's an extension. Built-in features that touch only public APIs should be architected as if they were extensions (clean boundary, no internal coupling) so extraction is possible later. See `docs/AUTHORING_EXTENSIONS.md` for the full philosophy.
@@ -1204,7 +1209,7 @@ File tools use `MingaAgent.ProjectView` to read the current buffer or project fi
 
 ### Agent conversation persistence and recovery
 
-`MingaAgent.Session` is the sole writer of a session's lossless ReqLLM continuation and its separate display transcript. Native providers receive an immutable `MingaAgent.Session.Request` snapshot and return a versioned outcome; they do not own a second mutable conversation. `MingaAgent.SessionStore` persists the completed continuation boundary, display entries and their stable identities, branches, pins, usage, provider selection, and memory snapshot together. Display-only transformations such as collapsing thinking do not alter the next request.
+`MingaAgent.Session` is the sole writer of a session's lossless ReqLLM continuation and its separate display transcript. Native providers receive an immutable `MingaAgent.Session.Request` snapshot and return a versioned outcome; they do not own a second mutable conversation. `MingaAgent.SessionStore` persists the completed continuation boundary, display entries and their stable identities, branches, pins, usage, and provider selection together. The profile's `MEMORY.md` is independent of conversation persistence. Display-only transformations such as collapsing thinking do not alter the next request.
 
 `MingaAgent.Session.Transcript` is the pure canonical display-source owner. Active
 order lives only in an Erlang `:array`; derived ID/tool occurrence indexes preserve
@@ -1264,6 +1269,7 @@ The lifecycle order is explicit and owned rather than inferred from registry sna
 | Explicit stop or source disable | `Minga.Extension.Instance` | publish `:stopping`; quiesce and drain leases while Editor effect cancellation runs; run unload callbacks; close unload admission; terminate the runtime child; remove contributions and callback registrations once; publish `:stopped`; acknowledge waiters |
 | Terminal runtime exit | `Minga.Extension.Instance` | interpret the declared restart policy; either start one replacement child and publish it, or run the same quiesce, finalization, cleanup, and terminal publication order with distinct normal-exit or crash diagnostics |
 | Config reload | `MingaEditor.EffectScheduler`, then `Minga.Config.Loader` | serialize one typed reload effect; reject changed user-module or extension source; ask every Instance to stop unless its code is in use, which leaves a busy extension running; reset config-owned registries; re-evaluate data declarations without recompiling resident modules; ask the same Instances to start from admitted artifacts and the busy ones to register their reset commands, keybindings and options again; apply one Editor outcome |
+| Background install | `Minga.Config.Loader`, then `Minga.Extension.BackgroundInstall` | at startup the loader lists the declared extensions that are not on disk yet (`Minga.Extension.InstallPlan`: every Hex extension when Mix's install of the Hex set is missing, a Git extension while its checkout is missing), leaves them declared but not started, and seals the artifact generation with their sources reserved, so the first frame never waits on the network; once the services are up, `BackgroundInstall` installs them one batch at a time (all Hex extensions together, then each Git extension), reads Mix's step lines as stages, keeps each install's output for the Show output drawer, and starts each extension through `Minga.Extension.Supervisor.activate/4` as soon as it is on disk; every change is published as `:extension_install_changed`, which the editor turns into the modeline's Installing chip, the stage rows of `SPC h e l` and a failure card |
 | Git update and rollback | `Minga.Extension.Updater` | stage the accepted checkout for the next OS process; restore the previous checkout if staging fails; emit restart-required state; never stop, compile, or replace the active artifact |
 
 `Minga.Extension.ContributionCleanup` is the only upward-dependency seam for source cleanup. It removes core registries directly and invokes registered higher-layer cleanup callbacks without enumerating extension manifests a second time. `MingaEditor.Extension.SourceFinalizer` is retained only as that layer-safe Editor endpoint adapter. It owns no lifecycle state: the Instance owns correlation and ordering, while the adapter casts a request to the Editor, waits outside the Instance mailbox, and returns the acknowledgement to the Instance-owned bounded transition worker.
@@ -1367,7 +1373,7 @@ Honest accounting of what this architecture costs:
 | Trade-off | Why we accept it |
 |-----------|-----------------|
 | **Serialization overhead** (every render frame crosses a process boundary) | Frames are semantic and delta-encoded inside a transaction, so a typical keystroke emits only the rows that changed, not a full repaint. Even a full keyframe is a few KB; steady-state editing is well under that. Trivial for a pipe, and the two-tier caches keep both sides from re-doing the work. |
-| **Multiple binaries to ship** (Elixir release + platform frontend + parser) | Standalone TUI archives ship a native Mix release with its runtime and helper binaries. The macOS GUI embeds a Mix release in its `.app` bundle. The Go terminal frontend and Zig parser run as Ports. |
+| **Multiple binaries to ship** (Elixir release + platform frontend + parser) | Standalone archives ship a native Mix release with its runtime and helper binaries. The macOS GUI embeds a Mix release in its `.app` bundle. Platform frontends (Swift/Metal, GTK4) and the Rust `minga-parser` binary run as Ports. |
 | **BEAM startup time** (the Erlang VM isn't instant) | ~200ms cold start. Acceptable for an editor you keep open. |
 | **Memory overhead** (the BEAM VM has a baseline footprint) | ~30MB for the VM + processes. Comparable to Neovim with plugins. |
 | **Latency floor** (message passing adds microseconds vs direct function calls) | Measured end-to-end keystroke latency is ~1.0–1.1ms p50 locally (`bench/baselines/keystroke_latency.json`), below human perception. The relative CI gate keeps it from regressing. See [Latency](#latency-measured-not-asserted). |

@@ -1,0 +1,5 @@
+[
+{"name":"indent_unavailable.zero_id","direction":"parser_to_beam","message":"indent_unavailable","opcode":55,"source":"protocol_docs","payload":"NwAAAAA=","expected":{"RequestID":0}},
+{"name":"indent_unavailable.mixed_id","direction":"parser_to_beam","message":"indent_unavailable","opcode":55,"source":"protocol_docs","payload":"NwECAwQ=","expected":{"RequestID":16909060}},
+{"name":"indent_unavailable.max_id","direction":"parser_to_beam","message":"indent_unavailable","opcode":55,"source":"protocol_docs","payload":"N/////8=","expected":{"RequestID":4294967295}}
+]

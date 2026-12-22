@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   alias MingaAgent.ModelResolver
   alias MingaAgent.ModelCandidate
   alias MingaAgent.ModelDiscovery
+  alias MingaAgent.ModelGateway
   alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Credential.ApiKey
   alias MingaAgent.ModelSelection.Credential.OAuth
@@ -28,14 +29,17 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
   alias MingaEditor.PickerUI
+  alias MingaEditor.PromptUI
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Picker, as: PickerState
+  alias MingaEditor.State.Prompt, as: PromptState
   alias MingaEditor.State.Search
   alias MingaEditor.State.{Conversation, Conversations, Windows}
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.AgentConnectionSource
+  alias MingaEditor.UI.Picker.AgentModelLevelSource
   alias MingaEditor.UI.Picker.AgentModelSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
@@ -188,8 +192,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     assert [completion] = SlashCommand.completion_candidates(opened, "model apple")
     assert completion.insert == "model #{apple.id}"
-    assert completion.description =~ "On device"
-    assert completion.description =~ "No credentials"
+    assert completion.group == "On device"
+    assert completion.description == "4k context"
     refute_received {:apple_probe, _}
 
     opened = AgentModelSource.on_select(apple, opened)
@@ -256,7 +260,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert api_row.status == ItemStatus.new(:ready, "Ready")
       assert codex_row.status == ItemStatus.new(:error, "Limit reached")
       assert codex_row.description =~ ~r/\A7d limit resets \w{3} \d{1,2}:\d{2} (AM|PM)/
-      assert AgentModelSource.selection_disposition(codex_row, ctx.picker_ui.context) == :accept
+
+      # Choosing it still works: it opens its thinking levels, as any model with more than one does.
+      assert {:stay_open, {:nested, AgentModelLevelSource, %{choice: %{levels: [_, _ | _]}}}} =
+               AgentModelSource.selection_disposition(codex_row, ctx.picker_ui.context)
 
       # A limit without a known reset names no time.
       unknown = ModelCandidate.limited_by(codex, MingaAgent.UsageLimit.unknown("ChatGPT"))
@@ -737,6 +744,49 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert ready.meta.intent == {:check_route, ctx.setup_id, "Setup Fixture"}
 
       assert Enum.all?(rows, &match?({:check_route, _id, _name}, &1.meta.intent))
+    end
+
+    @tag :tmp_dir
+    test "connecting a configured gateway from the child picker opens masked input", ctx do
+      endpoint = "https://work.example.invalid/v1"
+      {:ok, gateway} = ModelGateway.new(:work, base_url: endpoint)
+
+      assert :ok =
+               ModelGateway.install(ctx.registry, [gateway], config_dir: ctx.tmp_dir, env: %{})
+
+      %{session: session} = route_session(ctx)
+      assert :ok = Session.subscribe(session)
+      %{connection: connection} = Session.editor_snapshot(session)
+
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+      :ok = EffectScheduler.attach(scheduler, self())
+      {state, id} = editor_state(connection, "Prior Model", scheduler)
+      picker_context = context(connection, id)
+
+      rows =
+        picker_context
+        |> AgentModelSource.candidates()
+        |> connect_row()
+        |> child_items(picker_context)
+
+      row = Enum.find(rows, &(&1.label == "Connect work"))
+      assert row.description =~ endpoint
+
+      state = AgentConnectionSource.on_select(row, state)
+
+      assert_receive {:agent_event, ^session,
+                      {:connection_changed, %{operation: {:connecting, ref}}}} = change
+
+      assert_receive {:agent_event, ^session, {:connection_input_requested, ^id, _, ^ref, _}} =
+                       input
+
+      assert {:noreply, state} = MingaEditor.handle_info(change, state)
+      assert {:noreply, state} = MingaEditor.handle_info(input, state)
+      state = PromptUI.insert_text(state, "dummy")
+      assert {:prompt, %{prompt_ui: prompt}} = state.shell_runtime.state.modal
+      assert {label, "•••••", 5} = PromptState.render_data(prompt)
+      assert label =~ endpoint
     end
 
     test "selecting a setup row checks the route on the effect worker and reports the result",
@@ -1417,6 +1467,81 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert Enum.all?(items, &String.contains?(&1.search_text, "api.openai.example"))
   end
 
+  defmodule RecordingSession do
+    use GenServer
+
+    @spec start_link({[ModelCandidate.t()], pid()}) :: GenServer.on_start()
+    def start_link(fixture), do: GenServer.start_link(__MODULE__, fixture)
+
+    @impl GenServer
+    def init(fixture), do: {:ok, fixture}
+
+    @impl GenServer
+    def handle_call(:inference_route_context, _from, fixture),
+      do: {:reply, {:error, :unsupported}, fixture}
+
+    def handle_call(:get_available_models, _from, {candidates, _test} = fixture),
+      do: {:reply, {:ok, candidates}, fixture}
+
+    def handle_call(
+          {:set_model_for_target, _target, _selection, _level} = call,
+          _from,
+          {_c, test} = fixture
+        ) do
+      send(test, {:session_call, call})
+      {:reply, :ok, fixture}
+    end
+  end
+
+  test "choosing a model opens its thinking levels, and choosing a level sets the model and the level together" do
+    selection =
+      ModelSelectionFixture.selection(
+        model_provider: "anthropic",
+        model_id: "claude-sonnet-5",
+        display_name: "Claude Sonnet 5",
+        reasoning: %{effort: "medium", options: ["off", "low", "medium", "high"]}
+      )
+
+    fixed =
+      ModelSelectionFixture.selection(
+        model_id: "fixed-model",
+        display_name: "Fixed",
+        reasoning: %{effort: "high", options: ["high"]}
+      )
+
+    candidates = [
+      %ModelCandidate{selection: selection, favorite: false, current: true},
+      %ModelCandidate{selection: fixed, favorite: false, current: false}
+    ]
+
+    session = start_supervised!({RecordingSession, {candidates, self()}})
+    task_supervisor = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+    :ok = EffectScheduler.attach(scheduler, self())
+    connection = connection(session)
+    {state, workspace_id} = editor_state(connection, "Claude Sonnet 5", scheduler)
+    ctx = context(connection, workspace_id)
+    [sonnet, fixed_row] = model_items(ctx)
+
+    # A model with one level switches at once; a model with several opens them.
+    assert fixed_row.description =~ "thinking fixed"
+    assert AgentModelSource.selection_disposition(fixed_row, ctx.picker_ui.context) == :accept
+
+    assert {:stay_open, {:nested, AgentModelLevelSource, child}} =
+             AgentModelSource.selection_disposition(sonnet, ctx.picker_ui.context)
+
+    levels = AgentModelLevelSource.candidates(%{ctx | picker_ui: %{context: child}})
+    assert Enum.map(levels, & &1.label) == ["Off", "Low", "Medium", "High"]
+    assert Enum.all?(levels, &(&1.group == "Thinking · Claude Sonnet 5 on openai API"))
+    assert [%{label: "Medium"}] = Enum.filter(levels, & &1.active)
+
+    high = Enum.find(levels, &(&1.id == "high"))
+    _state = AgentModelLevelSource.on_select(high, state)
+
+    assert_receive {:session_call, {:set_model_for_target, target, ^selection, "high"}}
+    assert target == connection.target
+  end
+
   test "rejected picker selection preserves the prior visible model" do
     selection = ModelSelectionFixture.selection(display_name: "Rejected Model")
     candidate = %ModelCandidate{selection: selection, favorite: false, current: false}
@@ -1443,18 +1568,23 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     session = start_supervised!({ModelPickerSession, []})
     committed = connection(session)
     {state, id} = editor_state(committed, "Active Model", nil)
-    saved = {:agent_event, session, {:connection_api_key_saved, id, committed.target, make_ref()}}
-
-    assert {:noreply, notified} = MingaEditor.handle_info(saved, state)
-    assert notified.shell_runtime.state.notice.message == "API key saved."
 
     replacement_session = start_supervised!({ModelPickerSession, []}, id: :replacement)
     replacement = connection(replacement_session)
     assert replacement.target.session_id == committed.target.session_id
     {replaced, ^id} = editor_state(replacement, "Restored Model", nil)
 
-    assert {:noreply, ignored} = MingaEditor.handle_info(saved, replaced)
-    refute ignored.shell_runtime.state.notice.message
+    for {event, message} <- [
+          {:connection_api_key_saved, "API key saved."},
+          {:connection_gateway_saved, "Gateway connected. Reopen /model to choose a model."}
+        ] do
+      saved = {:agent_event, session, {event, id, committed.target, make_ref()}}
+      assert {:noreply, notified} = MingaEditor.handle_info(saved, state)
+      assert notified.shell_runtime.state.notice.message == message
+
+      assert {:noreply, ignored} = MingaEditor.handle_info(saved, replaced)
+      refute ignored.shell_runtime.state.notice.message
+    end
   end
 
   test "a delayed authorization link failure cannot notify a replacement sign-in" do
@@ -1614,7 +1744,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
         }
       },
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 

@@ -10,14 +10,19 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias Minga.RenderModel.UI.TasksDrawer
   alias Minga.RenderModel.UI.TasksDrawer.Row
   alias MingaEditor.Agent.PendingApproval
+  alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskFiles
   alias MingaEditor.Agent.TaskOutput
+  alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
+  alias MingaEditor.Agent.WorkspaceStatus
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State, as: EditorState
   alias MingaAgent.ToolApproval.Preview
 
   # A request's decisions come from the card the Session offered; these follow them.
@@ -31,9 +36,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   # Each state offers its one relevant action (docs/design/surfaces.md, "Agents").
   @state_actions %{
     working: [{"i", "Inspect"}, {"↩", "Open"}],
-    waiting: [{"r", "Retry now"}],
-    failed: [{"o", "Output"}, {"r", "Retry"}],
-    stopped: [{"r", "Continue"}, {"o", "Output"}],
+    failed: [{"o", "Output"}],
+    stopped: [{"o", "Output"}],
     done: [{"↩", "Review"}]
   }
 
@@ -73,6 +77,32 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @max_view_lines 5_000
   @max_line_bytes 16_384
 
+  @doc "Builds the drawer using the editor's current tasks, conversations and refused starts."
+  @spec build_for_editor(EditorState.t(), boolean()) :: TasksDrawer.t()
+  def build_for_editor(
+        %EditorState{shell_runtime: %{state: %TraditionalState{} = shell}} = state,
+        focused?
+      ) do
+    drawers = TraditionalState.drawers(shell)
+
+    if Drawers.showing?(drawers, :tasks) do
+      build(
+        WorkspaceStatus.tasks_for_drawer(state),
+        drawers,
+        TaskWorkflow.task_time(state),
+        focused?,
+        TraditionalState.tasks_cover_title(shell),
+        conversations: state.conversations,
+        width: TaskOutput.width(state.frontend),
+        retryable_starts: SessionFollowUp.retryable_attached_tasks(state)
+      )
+    else
+      TasksDrawer.hidden()
+    end
+  end
+
+  def build_for_editor(%EditorState{}, _focused?), do: TasksDrawer.hidden()
+
   @doc "Builds the drawer with the frame's effective keyboard focus and covered title."
   @spec build(
           Tasks.t(),
@@ -80,8 +110,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
           integer(),
           boolean(),
           String.t() | nil,
-          map(),
-          TaskOutput.width()
+          keyword()
         ) ::
           TasksDrawer.t()
   def build(
@@ -90,8 +119,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         now,
         focused?,
         covered_title,
-        conversations \\ %{},
-        width \\ nil
+        opts \\ []
       )
       when is_integer(now) do
     if Drawers.showing?(drawers, :tasks) do
@@ -99,18 +127,19 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       selected = selected_id(nodes, drawers.selected)
       view = current_view(tasks, drawers.view)
       empty = list_empty(nodes, drawers)
+      retryable_starts = Keyword.get(opts, :retryable_starts, MapSet.new())
 
       %TasksDrawer{
         visible?: true,
         focused?: focused?,
         note: note(covered_title, drawers.task_filter),
         counts: counts(tasks),
-        rows: rows(nodes, selected, now),
+        rows: rows(nodes, selected, now, retryable_starts),
         hints: if(focused?, do: hints(view, empty, drawers.task_filter), else: []),
         prompt: prompt(tasks, drawers.pending),
         empty: empty
       }
-      |> with_view(tasks, view, {drawers.offset, drawers.reference}, now, conversations, width)
+      |> with_view(tasks, view, {drawers.offset, drawers.reference}, now, opts, retryable_starts)
       |> with_key_offer(drawers.pending)
     else
       TasksDrawer.hidden()
@@ -320,15 +349,25 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     if Enum.any?(nodes, &(row_id(&1) == remembered)), do: remembered, else: row_id(first)
   end
 
-  @spec rows([Tasks.node_t()], String.t() | nil, integer()) :: [Row.t()]
-  defp rows(nodes, selected, now) do
+  @spec rows([Tasks.node_t()], String.t() | nil, integer(), MapSet.t({pid(), String.t()})) ::
+          [Row.t()]
+  defp rows(nodes, selected, now, retryable_starts) do
     last_children = last_children(nodes)
     mixed_parents = mixed_host_parents(nodes)
 
     Enum.map(nodes, fn node ->
       id = row_id(node)
       mixed? = MapSet.member?(mixed_parents, Map.get(node, :parent))
-      row(node, id, id == selected, MapSet.member?(last_children, id), mixed?, now)
+
+      row(
+        node,
+        id,
+        id == selected,
+        MapSet.member?(last_children, id),
+        mixed?,
+        now,
+        retryable_starts
+      )
     end)
   end
 
@@ -369,8 +408,24 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     |> Enum.join(" · ")
   end
 
-  @spec row(Tasks.node_t(), String.t(), boolean(), boolean(), boolean(), integer()) :: Row.t()
-  defp row(%{item: %Entry{} = entry, depth: depth}, id, selected?, last?, mixed_hosts?, now) do
+  @spec row(
+          Tasks.node_t(),
+          String.t(),
+          boolean(),
+          boolean(),
+          boolean(),
+          integer(),
+          MapSet.t({pid(), String.t()})
+        ) :: Row.t()
+  defp row(
+         %{item: %Entry{} = entry, depth: depth},
+         id,
+         selected?,
+         last?,
+         mixed_hosts?,
+         now,
+         retries
+       ) do
     state = Entry.state(entry)
 
     %Row{
@@ -382,14 +437,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       words: fit(entry_words(entry, depth, mixed_hosts?, now)),
       age: age(now - entry.changed_at),
       detail: detail(state, entry, selected?),
-      actions: actions(state, entry, selected?),
+      actions: actions(state, entry, selected?, retries),
       approval_offer:
         if(selected? and request_fits?(entry), do: PendingApproval.offer(entry.approval), else: 0),
       selected?: selected?
     }
   end
 
-  defp row(%{item: %Starting{} = start}, id, selected?, _last?, _mixed_hosts?, now) do
+  defp row(%{item: %Starting{} = start}, id, selected?, _last?, _mixed_hosts?, now, _retries) do
     %Row{
       id: id,
       state: Starting.state(start),
@@ -401,7 +456,15 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     }
   end
 
-  defp row(%{item: %JobRecord{} = job, depth: depth}, id, selected?, last?, _mixed_hosts?, now) do
+  defp row(
+         %{item: %JobRecord{} = job, depth: depth},
+         id,
+         selected?,
+         last?,
+         _mixed_hosts?,
+         now,
+         _retries
+       ) do
     %Row{
       id: id,
       depth: depth,
@@ -468,24 +531,41 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   # A task that waits for you to save a file asks nothing to answer here: you save the file, or stop the task.
-  @spec actions(Entry.state() | nil, Entry.t(), boolean()) :: [TasksDrawer.hint()]
-  defp actions(:needs_you, %Entry{approval: %PendingApproval{approval: approval}} = entry, true) do
+  @spec actions(Entry.state() | nil, Entry.t(), boolean(), MapSet.t({pid(), String.t()})) ::
+          [TasksDrawer.hint()]
+  defp actions(
+         :needs_you,
+         %Entry{approval: %PendingApproval{approval: approval}} = entry,
+         true,
+         _retries
+       ) do
     if request_fits?(entry),
       do: Enum.map(approval.offer.actions, &{&1.key, &1.label}) ++ @request_actions,
       else: [{"↩", "Open agent"}]
   end
 
-  defp actions(:needs_you, %Entry{approval: %PendingApproval{}}, false), do: []
+  defp actions(:needs_you, %Entry{approval: %PendingApproval{}}, false, _retries), do: []
 
-  defp actions(:needs_you, %Entry{question: {_, _}}, _selected?),
+  defp actions(:needs_you, %Entry{question: {_, _}}, _selected?, _retries),
     do: [{"↩", "Answer"}, {"x", "Stop"}]
 
-  defp actions(:needs_you, %Entry{approval: nil}, _selected?), do: @save_wait_actions
+  defp actions(:needs_you, %Entry{approval: nil}, _selected?, _retries), do: @save_wait_actions
 
-  defp actions(_state, %Entry{spawn: %{child_id: child}}, _selected?) when is_binary(child),
-    do: @child_actions
+  defp actions(_state, %Entry{spawn: %{child_id: child}}, _selected?, _retries)
+       when is_binary(child),
+       do: @child_actions
 
-  defp actions(state, _entry, _selected?), do: Map.get(@state_actions, state, [])
+  defp actions(state, entry, _selected?, retries) do
+    actions = Map.get(@state_actions, state, [])
+    retry = entry |> Entry.retry_action(retries) |> retry_hint()
+    if state == :failed, do: actions ++ retry, else: retry ++ actions
+  end
+
+  @spec retry_hint(Entry.retry_action() | nil) :: [TasksDrawer.hint()]
+  defp retry_hint(:retry_start), do: [{"r", "Retry"}]
+  defp retry_hint({:retry_waiting, _target}), do: [{"r", "Retry now"}]
+  defp retry_hint({:continue, _target}), do: [{"r", "Continue"}]
+  defp retry_hint(nil), do: []
 
   @spec counts(Tasks.t()) :: [TasksDrawer.count()]
   # Needs-you first, like the rows, then the design tokens' state order.
@@ -546,13 +626,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
           Drawers.view(),
           TaskOutput.position(),
           integer(),
-          map(),
-          TaskOutput.width()
+          keyword(),
+          MapSet.t({pid(), String.t()})
         ) ::
           TasksDrawer.t()
   # The approval document (board Batch2_minga_approval_diff): who asks and that it needs you, the operation on the
   # exact path with its exact size, the numbered lines, and the question the answer keys answer.
-  defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, _now, _conversations, _width) do
+  defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, _now, _opts, _retries) do
     entry = entry_for(tasks, row)
     {numbers, lines} = entry |> diff_rows() |> Enum.unzip()
 
@@ -571,13 +651,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     }
   end
 
-  defp with_view(drawer, tasks, {:output, row}, {offset, reference}, now, conversations, width) do
+  defp with_view(drawer, tasks, {:output, row}, {offset, reference}, now, opts, retries) do
     entry = entry_for(tasks, row)
-    conversation = Map.get(conversations, entry.task_id)
-    rows = TaskOutput.rows(entry, conversation, width)
+    conversation = Map.get(Keyword.get(opts, :conversations, %{}), entry.task_id)
+    rows = TaskOutput.rows(entry, conversation, Keyword.get(opts, :width))
     lines = Enum.map(rows, &elem(&1, 0))
     offset = min(offset, max(length(lines) - 1, 0))
-    offer = TaskOutput.offer(entry, {offset, reference}, conversation, rows)
+    retry = Entry.retry_action(entry, retries)
+    offer = TaskOutput.offer(entry, {offset, reference}, conversation, rows, retry)
     state = Entry.state(entry)
 
     location =
@@ -586,7 +667,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         nil -> "No valid local file:line in the remaining output"
       end
 
-    summary = if state == :failed, do: "◆ Failed", else: Entry.words(entry, now)
+    summary =
+      if state == :failed do
+        token = Tokens.state(:failed)
+        "#{token.tui_glyph} #{token.word}"
+      else
+        Entry.words(entry, now)
+      end
+
     summary = "#{summary} · #{fit(Entry.title(entry))}"
 
     summary =
@@ -594,14 +682,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
     actions =
       for {true, action} <- [
-            {offer.retry?, {"r", "Retry"}},
             {offer.ask?, {"f", "Ask Minga to fix"}},
             {not is_nil(offer.location), {"↩", "Open file:line"}}
           ],
           do: action
 
     navigation = if drawer.focused?, do: [{"j/k", "scroll"}, {"q", "Back"}], else: [{"q", "Back"}]
-    hints = actions ++ navigation
+    hints = retry_hint(offer.retry) ++ actions ++ navigation
 
     %{
       drawer
@@ -617,7 +704,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     }
   end
 
-  defp with_view(drawer, _tasks, :list, _position, _now, _conversations, _width), do: drawer
+  defp with_view(drawer, _tasks, :list, _position, _now, _opts, _retries), do: drawer
 
   @spec with_key_offer(TasksDrawer.t(), Drawers.pending_stop() | nil) :: TasksDrawer.t()
   defp with_key_offer(%TasksDrawer{view: :output} = drawer, _pending), do: drawer

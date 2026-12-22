@@ -141,6 +141,30 @@ This isolation protects the host VM's validation boundary; it is not a sandbox f
 
 Git updates stage the accepted checkout and report that restart is required. Development source edits follow the same rule; there is no same-VM hot-reload compiler path.
 
+### Declaring SDK compatibility
+
+Extensions declare which version of `minga_sdk` they need so Minga can pick a compatible Hex release at install time and refuse incompatible git or path extensions before starting them.
+
+For a Mix package extension, add `:minga_sdk` to `deps/0` in `mix.exs`:
+
+```elixir
+def deps do
+  [
+    {:minga_sdk, "~> 0.2", only: [:dev, :test], runtime: false}
+  ]
+end
+```
+
+When Minga installs Hex extensions, it pins `minga_sdk` to the exact version the running editor implements, so Hex selects the newest release whose requirement matches. For git and path extensions, Minga reads that `:minga_sdk` requirement from `mix.exs` before compiling or starting the extension.
+
+For a single-file extension without a `mix.exs`, define an optional `sdk_version/0` callback on your extension module:
+
+```elixir
+def sdk_version, do: "~> 0.2"
+```
+
+If the running Minga does not satisfy the declared requirement, the extension is not started and Minga reports both the version the extension needs and the version Minga provides.
+
 ### Load Policies
 
 By default, every extension loads eagerly at boot: compile, init, start child process, register contributions. This is correct for extensions that contribute first-paint UI (modeline segments, themes, dashboard widgets), but it means every installed extension adds to startup time, even ones the user rarely invokes.
@@ -399,12 +423,12 @@ Minga.Config.Advice.register(:after, :save, fn state ->
   state
 end)
 
-# Intercept a command with full control over whether it runs
-Minga.Config.Advice.register(:around, :insert_newline, fn execute, state ->
+# Let the normal newline run outside an Org list, then refresh the marker.
+Minga.Config.Advice.register(:around, :insert_newline, fn execute, state, on_completion ->
   if org_list_context?(state) do
     insert_list_continuation(state)
   else
-    execute.(state)
+    on_completion.(execute.(state), &refresh_line_marker/1)
   end
 end)
 ```
@@ -415,10 +439,12 @@ Four phases are available:
 |-------|-------|--------------|
 | `:before` | 1 | Transforms state before the command runs |
 | `:after` | 1 | Transforms state after the command finishes |
-| `:around` | 2 | Receives `(execute_fn, state)`. You decide if and how the command runs |
+| `:around` | 2 or 3 | Receives `(execute_fn, state)` and, for editor commands, optionally `on_completion`. You decide if and how the command runs |
 | `:override` | 1 | Replaces the command entirely. The original never executes |
 
-Editor command advice uses a state-to-state contract. Tool advice uses the same registration API but has an explicit result contract for `:around` and `:override` callbacks:
+Editor command advice receives and returns editor state. A synchronous command returns its completed state from `execute.(state)`. A parser-backed command, such as `:insert_newline`, may return before it has applied the edit. If your advice needs the result, return `on_completion.(execute.(state), callback)`. The callback receives the completed state before later input runs. It runs immediately for a synchronous command and is skipped if a suspended command is canceled or its target becomes stale. In the example, `refresh_line_marker/1` can read the newline and its indentation.
+
+Tool advice uses the same registration API, but `:around` still takes two arguments and both `:around` and `:override` return an explicit invocation result:
 
 ```elixir
 Minga.Config.Advice.register(:around, :read_file, fn execute, state ->
@@ -942,6 +968,8 @@ An unavailable route cannot become the active model. Selecting it shows your rem
 
 Your route's model list can depend on things outside Minga. The user installs your CLI, signs in, or upgrades a plan, and new models become available. You do not need to re-register. Every time Minga checks your route's availability, for example when the user opens `/model`, it calls `models/1` again with the `:config` you registered, in the same worker and under the same deadline as `availability/2`. If the new list is invalid or the call fails, Minga keeps the previous list and writes the reason to `*Messages*`. A saved selection whose model disappears restores as unavailable instead of falling back.
 
+If one request checks the connection and discovers its models, implement `discover(config, credential)` instead of `availability/2`. It returns `{availability, models}`, where `models` can be `[]` to clear the list or `:keep_models` to retain the previous list on failure. Minga still calls `models/1` at registration for the initial list, which can be empty on a route that implements `discover/2`. If your route keeps a local catalog and wants to defer reading it at startup, implement `saved_catalog(config)` to return `{availability, models}` without a network request. Minga can call it when restoring an exact saved model without opening the picker. The configuration you registered is also available as `Request.config` when your route streams a reply.
+
 ### A setup row in `/model`
 
 A subscription route has states an API-key model does not: the CLI might be missing, or the user might be signed out. Declare a setup action and `/model` shows a row for your route while it is registered:
@@ -1072,6 +1100,14 @@ When models are reported, `/model` emits one selectable item per model under you
 When `MingaAgent.Session` starts your provider via `start_link/1`, `opts` includes `session_id: session_id` (Minga's stable session identifier) alongside `:subscriber`, optional `:workdir`, and optional `:model`. Minga persists `provider_id` with the session record so `/resume` can restore your provider with `session_id` and `model`. Minga restarts your provider when the conversation changes, for example on `/new`, so read `session_id` at every start.
 
 Users can branch an external provider's conversation only from its latest answer, because `fork_session/1` does not say where to cut. To keep your remote state separate for the new branch, implement the optional `c:MingaAgent.Provider.fork_session/1` callback (`fork_session(pid) :: {:ok, String.t()} | {:error, term()}`). Minga calls it before committing the branch.
+
+### Interactive questions from external providers
+
+During an active turn (after emitting `%MingaAgent.Event.AgentStart{}`), a provider can ask the user structured multiple-choice or free-text questions through Minga's native question card by delivering `{:agent_provider_event, request_id, %MingaAgent.Event.QuestionRequest{tool_call_id: id, question: question, reply_to: self()}}` to its subscriber. `question` may be a `MingaAgent.Question.t()` or a raw argument map matching `MingaAgent.Question.from_arguments/1` (either `%{"questions" => [...]}` with 1 to 4 steps and 2 to 8 options per step, or `%{"prompt" => ..., "choices" => [...]}` for a legacy single prompt with optional choices). `Session` validates both struct and map payloads via `MingaAgent.Question.validate/1` before publishing a card.
+
+When the user answers or cancels, `MingaAgent.Session` sends `{:question_response, tool_call_id, outcome}` to `reply_to`, where `outcome` is `{:answered, String.t()}` (legacy), `{:answered, [resolved_answer]}` (structured), `:cancelled`, or `:declined`. If the request cannot be shown (no subscriber supports questions, invalid payload, inactive turn, another interaction is already pending, or stale `request_id`), or if the turn is interrupted, `Session` sends `{:question_error, tool_call_id, reason}` to `reply_to` with reasons including `:no_question_driver`, `{:invalid_question, message}`, `:turn_not_active`, `:interaction_pending`, `:stale_request`, and `:question_interrupted`.
+
+Each admitted card receives a fresh Session-owned `question_id` on `MingaAgent.Question.Target`, so a stale driver answer can never resolve a replacement card even if a provider reuses `tool_call_id` sequentially. Providers should still assign a distinct `tool_call_id` to each emitted request so concurrent `:interaction_pending` or `:stale_request` errors cannot collide with an active wait in the provider. Provider `ToolStart` and `ToolEnd` events continue independently while a provider question is pending, and both `Event.AgentEnd` (even if a provider tool has not settled) and orderly Session shutdown retire the pending card and send `{:question_error, tool_call_id, :question_interrupted}` to a still-live `reply_to`.
 
 ---
 

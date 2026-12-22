@@ -134,6 +134,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   @section_wc_review_frame 0x10
   @section_wc_minga_cursor 0x11
   @section_wc_minga_cursors 0x12
+  @section_wc_file_icon 0x13
 
   @section_gutter_window 0x01
   @section_gutter_config 0x02
@@ -738,20 +739,11 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     rows_section = encode_section(command, row_section_id, rows_payload)
     overlay = overlay_sections(sw, command)
 
-    accessibility =
-      accessibility_sections(
-        sw.accessibility_label,
-        sw.accessibility_generation,
-        sw.accessibility_cursor,
-        sw.accessibility_selection_ranges,
-        command
-      )
-
     [header_section, rows_section | overlay.sections] ++
       overlay.geometry ++
       overlay.cursorline ++
       overlay.scroll_presentation ++
-      accessibility ++
+      accessibility_sections(sw, command) ++
       hidden_rows_sections(sw, command) ++
       pane_label_sections(sw, identity, command)
   end
@@ -806,11 +798,29 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     [encode_section(command, @section_wc_file_identity, payload)]
   end
 
+  @spec file_icon_sections(RenderWindow.t(), file_identity_update(), atom()) :: [binary()]
+  defp file_icon_sections(%RenderWindow{file_icon: nil}, :if_present, _command), do: []
+
+  defp file_icon_sections(%RenderWindow{file_icon: nil}, :replace, command),
+    do: [encode_section(command, @section_wc_file_icon, <<0, 0::24>>)]
+
+  defp file_icon_sections(%RenderWindow{file_icon: {icon, color}}, _update, command) do
+    payload =
+      command
+      |> Writer.new()
+      |> Writer.string8(:file_icon_glyph, icon)
+      |> Writer.rgb24(:file_icon_color, color)
+      |> Writer.finish()
+
+    [encode_section(command, @section_wc_file_icon, payload)]
+  end
+
   @spec pane_label_sections(RenderWindow.t(), file_identity_update(), atom()) :: [binary()]
   defp pane_label_sections(_window, :retain, _command), do: []
 
   defp pane_label_sections(window, update, command) do
     file_identity_sections(window, update, command) ++
+      file_icon_sections(window, update, command) ++
       review_source_sections(window.review_source, update, command) ++
       review_frame_sections(window.review_frame, update, command) ++
       minga_cursor_sections(effective_minga_cursors(window), update, command)
@@ -1175,6 +1185,10 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     |> Writer.uint32(:scroll_seq, presentation.scroll_seq)
     |> Writer.uint32(:horizontal_pan_ack, presentation.horizontal_pan_ack)
     |> Writer.uint16(:horizontal_pan_limit, presentation.horizontal_pan_limit)
+    |> Writer.uint32(:scroll_ack, presentation.scroll_ack)
+    |> Writer.uint64(:authoritative_scroll_seq, presentation.authoritative_scroll_seq)
+    |> Writer.uint32(:fold_generation, presentation.fold_generation)
+    |> Writer.uint64(:buffer_sequence, presentation.buffer_sequence)
     |> Writer.finish()
   end
 

@@ -26,7 +26,8 @@ defmodule Minga.Storyboard.SubagentPeekTest do
              "Minga"
 
     assert model.ui.status_bar.content_kind == :agent
-    refute Enum.any?(Model.modeline_segments(model), &(&1.id == :filename))
+    assert %{icon: nil} = Enum.find(Model.modeline_segments(model), &(&1.id == :filename))
+    assert %{text: "1 working"} = Enum.find(Model.modeline_segments(model), &(&1.id == :minga))
     assert model.ui.subagent_peek.pane.title == "Editorial and Jargon Roaster"
 
     Session.stop(keyboard)
@@ -129,7 +130,8 @@ defmodule Minga.Storyboard.SubagentPeekTest do
 
         with %{token: ^first, prompt: "", sending?: false} <- peek.pane,
              {_, messages, _} <- peek.transcript do
-          Enum.any?(messages, &match?({_, {:user, "exact child follow-up"}}, &1))
+          # A transcript row is `{id, body}` or, for a turn row, `{id, body, presentation}`.
+          Enum.any?(messages, &match?({:user, "exact child follow-up"}, elem(&1, 1)))
         else
           _ -> false
         end

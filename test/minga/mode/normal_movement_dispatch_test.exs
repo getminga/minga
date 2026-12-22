@@ -145,7 +145,18 @@ defmodule Minga.Mode.NormalMovementDispatchTest do
     end
 
     test "a key that cannot be a find target cancels the find instead of leaving it pending" do
-      for key <- [{13, 0}, {?a, @ctrl}, {@arrow_left, 0}] do
+      for key <- [
+            {13, 0},
+            {?a, @ctrl},
+            {@arrow_left, 0},
+            {128, 0},
+            {159, 0},
+            {0xD800, 0},
+            {0xDFFF, 0},
+            {57_364, 0},
+            {0xF704, 0},
+            {0x110000, 0}
+          ] do
         {:normal, [], waiting} = Mode.process(:normal, {?F, 0}, Mode.initial_state())
         assert {:normal, [], cancelled} = Mode.process(:normal, key, waiting)
         assert Mode.pending_keys(:normal, cancelled) == ""

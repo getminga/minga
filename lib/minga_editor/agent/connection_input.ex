@@ -6,6 +6,7 @@ defmodule MingaEditor.Agent.ConnectionInput do
   """
 
   alias MingaAgent.Credentials.Secret
+  alias MingaAgent.ModelGateway
   alias MingaAgent.OAuth.Flow
   alias MingaAgent.Session
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
@@ -13,15 +14,19 @@ defmodule MingaEditor.Agent.ConnectionInput do
   @join_window 5_000
   @await_time 160_000
 
-  @type input_kind :: {:api_key, String.t()} | {:oauth_manual, pid(), String.t()}
+  @type input_kind ::
+          {:api_key, String.t()}
+          | {:gateway_token, ModelGateway.t()}
+          | {:oauth_manual, pid(), String.t()}
   @type receipt :: reference()
   @type result :: {:ok, ConnectionSnapshot.t() | :openai} | {:error, atom()}
   @typep input_context :: {ConnectionTarget.t(), reference(), input_kind(), receipt()}
 
   @doc "Checks the only hosts that may receive credential input."
   @spec local?(ConnectionTarget.t(), input_kind()) :: boolean()
-  def local?(%ConnectionTarget{session: session}, {:api_key, _}),
-    do: is_pid(session) and node(session) == node()
+  def local?(%ConnectionTarget{session: session}, {kind, _})
+      when kind in [:api_key, :gateway_token],
+      do: is_pid(session) and node(session) == node()
 
   def local?(%ConnectionTarget{session: session}, {:oauth_manual, worker, _}),
     do: is_pid(session) and is_pid(worker) and node(session) == node() and node(worker) == node()
@@ -196,16 +201,11 @@ defmodule MingaEditor.Agent.ConnectionInput do
   end
 
   @spec submit(input_context(), Secret.t()) :: result()
-  defp submit(
-         {%ConnectionTarget{session: session} = target, operation_ref, {:api_key, provider},
-          _receipt},
-         secret
-       ) do
+  defp submit({target, operation_ref, {kind, _} = method, _receipt}, secret)
+       when kind in [:api_key, :gateway_token] do
     receive do
       {:connection_worker_binding, ^operation_ref, :ok} ->
-        with :ok <- prepare_model_catalog() do
-          Session.commit_api_key(session, target, operation_ref, provider, secret)
-        end
+        submit_bound(target, operation_ref, method, secret)
 
       {:connection_worker_binding, ^operation_ref, {:error, reason}} ->
         {:error, reason}
@@ -230,8 +230,22 @@ defmodule MingaEditor.Agent.ConnectionInput do
 
   defp submit(_context, _secret), do: {:error, :local_credentials_only}
 
+  @spec submit_bound(ConnectionTarget.t(), reference(), input_kind(), Secret.t()) :: result()
+  defp submit_bound(target, ref, {:api_key, provider}, secret) do
+    with :ok <- prepare_model_catalog() do
+      Session.commit_api_key(target.session, target, ref, provider, secret)
+    end
+  end
+
+  defp submit_bound(target, ref, {:gateway_token, gateway}, secret) do
+    with {:ok, ids} <- Secret.verify_gateway(secret, gateway),
+         :ok <- prepare_model_catalog() do
+      Session.commit_gateway_token(target.session, target, ref, gateway, ids, secret)
+    end
+  end
+
   @spec bind_input_worker(input_kind(), ConnectionTarget.t(), reference(), pid()) :: :ok
-  defp bind_input_worker({:api_key, _provider}, target, ref, worker),
+  defp bind_input_worker({kind, _}, target, ref, worker) when kind in [:api_key, :gateway_token],
     do: Session.request_connection_worker(target.session, target, ref, worker)
 
   defp bind_input_worker({:oauth_manual, _acquisition, _flow_ref}, _target, _ref, _worker),

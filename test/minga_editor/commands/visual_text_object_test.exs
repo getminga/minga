@@ -11,7 +11,7 @@ defmodule MingaEditor.Commands.VisualTextObjectTest do
     start_supervised!({BufferProcess, content: content})
   end
 
-  defp build_state(buf, anchor \\ {0, 0}) do
+  defp build_state(buf, anchor \\ {0, 0}, anchor_source \\ nil) do
     state = %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: nil},
       workspace: %SessionState{buffers: %MingaEditor.State.Buffers{active: buf, list: [buf]}}
@@ -24,6 +24,7 @@ defmodule MingaEditor.Commands.VisualTextObjectTest do
             then(state.workspace, fn workspace ->
               MingaEditor.Session.State.transition_mode(workspace, :visual, %VisualState{
                 visual_anchor: anchor,
+                anchor_source: anchor_source,
                 visual_type: :char
               })
             end)
@@ -55,12 +56,14 @@ defmodule MingaEditor.Commands.VisualTextObjectTest do
     test "vaw with no following object leaves the existing visual selection intact" do
       buf = start_buffer("one   ")
       BufferProcess.move_to(buf, {0, 4})
-      state = build_state(buf, {0, 3})
+      source = {buf, BufferProcess.file_sync_revision(buf)}
+      state = build_state(buf, {0, 3}, source)
 
       result = Visual.execute(state, {:visual_text_object, :around, :word})
 
       assert result.workspace.editing.mode_state.visual_anchor == {0, 3}
       assert result.workspace.editing.mode_state.visual_type == :char
+      assert result.workspace.editing.mode_state.anchor_source == source
       assert BufferProcess.cursor(buf) == {0, 4}
     end
   end
@@ -100,6 +103,10 @@ defmodule MingaEditor.Commands.VisualTextObjectTest do
 
       assert new_state.workspace.editing.mode_state.visual_anchor == {0, 0}
       assert new_state.workspace.editing.mode_state.visual_type == :line
+
+      assert new_state.workspace.editing.mode_state.anchor_source ==
+               {buf, BufferProcess.file_sync_revision(buf)}
+
       assert BufferProcess.cursor(buf) == {1, 2}
     end
 

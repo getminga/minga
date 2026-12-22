@@ -235,6 +235,33 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     assert receipt.operation_id |> Integer.to_string() == result["receipt"]["operation_id"]
   end
 
+  test "packaged goto-location preserves the v1 invocation without an explicit sequence", ctx do
+    args = [
+      "goto-location",
+      "--app-instance-id=#{ctx.descriptor["app_instance_id"]}",
+      "--core-instance-id=#{ctx.descriptor["core_instance_id"]}",
+      "--target-token=12345",
+      "--tab-id=7",
+      "--pane-id=11",
+      "--buffer-id=34567",
+      "--buffer-revision=4",
+      "--line=2",
+      "--column=3"
+    ]
+
+    for {extra, sequence} <- [{[], nil}, {["--buffer-sequence=9"], 9}] do
+      assert {output, 0} = run_helper(ctx, args ++ extra)
+      assert %{"version" => 1, "type" => "completed", "receipt" => receipt} = JSON.decode!(output)
+      assert receipt["kind"] == "goto_location"
+
+      assert_receive {:navigated, _, command, _}
+      assert command.buffer_sequence == sequence
+      assert command.buffer_id == 34_567
+      assert command.target_token == 12_345
+      assert {command.line, command.column} == {2, 3}
+    end
+  end
+
   test "packaged wait observes acceptance, completion, and acknowledgement", ctx do
     target = Path.join(ctx.runtime_parent, "minga-ipc-helper-completion.txt")
     task = Task.async(fn -> run_helper(ctx, ["wait", target]) end)

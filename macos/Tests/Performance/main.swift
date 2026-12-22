@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
+import MingaCore
 import MingaProtocol
+import MingaRustCore
 
 private let warmupIterations = 200
 private let measuredIterations = 1_000
@@ -9,11 +11,16 @@ private let visibleRows = 160
 private let overscanRows = 2
 private let editIndex = fixtureRows / 2
 
-private struct Fixture {
-    let base: GUIWindowContent
-    let deltaPayload: Data
+/// The shared Rust core holding the fixture window: the commit authority the app reads every frame from.
+private final class CoreFixture {
+    var session = MingaCoreSession()
+    /// The rows the last draw prepared, which the renderer keeps across draws, so each edit is prepared as the app prepares it.
+    var preparedRows = PreparedRowCache()
+    private var frameSeq: UInt32 = 0
+    private var edited = false
 
-    static func make() throws -> Fixture {
+    /// Commits the 65,536-row window as one keyframe, as the BEAM sends it.
+    init() throws {
         let rows = (0..<fixtureRows).map { index in
             let indexText = String(index)
             return GUIVisualRow(
@@ -35,17 +42,47 @@ private struct Fixture {
             overscanEndLine: UInt32(editIndex + visibleRows / 2 + overscanRows),
             contentEpoch: 7, layoutGeneration: 1
         )
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 7,
             cursorRow: UInt16(visibleRows / 2), cursorCol: 0, cursorShape: .block,
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], scrollPresentation: presentation
         )
+        // The harness runs on the main thread, as the app's frame commit does.
+        let slots = MainActor.assumeIsolated { CommandDispatcher.requiredThemeSlots }
+        var theme = Data([OP_GUI_THEME, UInt8(slots.count)])
+        for slot in slots { theme.append(contentsOf: [slot, 0x20, 0x20, 0x20]) }
+        let status = session.feedData(packet(frameSeq: 1, base: 0, body: theme + WindowWire.encode(content)))
+        guard status.framesCommitted == 1 else { throw BenchmarkError.keyframeRefused }
+        frameSeq = 1
+    }
+
+    /// The next ordinary-edit frame: one row replaced in the middle of the window, alternating its text so every frame changes it.
+    func nextEditPacket() -> (payload: Data, packet: Data) {
+        edited.toggle()
         let replacement = GUIVisualRow(
             kind: .normal, rowId: UInt64(editIndex + 1), bufLine: UInt32(editIndex),
-            contentHash: UInt32(editIndex + 2), text: "edited production row", spans: []
+            contentHash: UInt32(editIndex + (edited ? 2 : 1)),
+            text: edited ? "edited production row" : "row-\(editIndex) let value = fixture[\(editIndex)]", spans: []
         )
-        return Fixture(base: content, deltaPayload: encodeRowsDelta(replacement))
+        let payload = encodeRowsDelta(replacement)
+        frameSeq += 1
+        return (payload, packet(frameSeq: frameSeq, base: frameSeq - 1, body: payload))
+    }
+
+    private func packet(frameSeq: UInt32, base: UInt32, body: Data) -> Data {
+        var frame = Data([OP_BEGIN_FRAME])
+        appendU32(frameSeq, to: &frame)
+        appendU32(base, to: &frame)
+        appendU32(1, to: &frame)
+        frame.append(body)
+        frame.append(OP_COMMIT_FRAME)
+        appendU32(frameSeq, to: &frame)
+        appendU32(0, to: &frame)
+        var framed = Data()
+        appendU32(UInt32(frame.count), to: &framed)
+        framed.append(frame)
+        return framed
     }
 }
 
@@ -108,28 +145,29 @@ private func encodeRowsDelta(_ row: GUIVisualRow) -> Data {
     return payload
 }
 
-private func decodeAndApply(_ fixture: Fixture) throws -> GUIWindowContent {
-    let (command, size) = try decodeCommand(data: fixture.deltaPayload, offset: 0)
-    guard size == fixture.deltaPayload.count, let command,
-          case .guiWindowRowsDelta(let delta) = command else {
-        throw BenchmarkError.invalidDelta
+/// Apply, as the app does for one A2 frame: the core reads the packet the reader thread framed and settles it, and the window is read back from the committed snapshot. Swift decodes nothing (#5957).
+private func applyFrame(_ fixture: CoreFixture, _ edit: (payload: Data, packet: Data)) throws -> CommittedWindow {
+    guard fixture.session.feedData(edit.packet).framesCommitted == 1,
+          let projection = MingaWindowProjection(snapshot: fixture.session.editorSnapshot(), windowID: 1) else {
+        throw BenchmarkError.deltaRefused
     }
-    return try fixture.base.applyingRowsDeltaChecked(delta).get()
+    return CommittedWindow(projection: projection)
 }
 
-private func prepareVisibleCommands(_ content: GUIWindowContent) -> ResidentRenderPreparationResult {
-    ResidentRenderPreparation.prepare(
-        content: content,
+private func prepareVisibleCommands(_ window: CommittedWindow, _ fixture: CoreFixture) -> RenderPreparationResult {
+    RenderRowPreparation.prepare(
+        window: window,
         fallbackVisibleRows: visibleRows,
         overscanRows: overscanRows,
-        scrollLeft: Int(content.scrollLeft),
-        viewportCols: 160
+        scrollLeft: Int(window.scrollLeft),
+        viewportCols: 160,
+        cache: &fixture.preparedRows
     )
 }
 
-private func consumePreparedCommands(_ prepared: ResidentRenderPreparationResult) -> UInt64 {
+private func consumePreparedCommands(_ prepared: RenderPreparationResult) -> UInt64 {
     prepared.commands.reduce(UInt64(prepared.decorationsVisited)) { value, command in
-        value &+ command.row.rowId &+ UInt64(command.row.text.utf8.count)
+        value &+ command.row.rowId &+ UInt64(command.row.textByteCount)
             &+ UInt64(command.row.spans.count) &+ UInt64(command.gutterBufferLine)
     }
 }
@@ -158,10 +196,10 @@ private func percentile(_ samples: [Double], _ ratio: Double) -> Double {
     return sorted[index]
 }
 
-private func measureBatch(_ fixture: Fixture, sink: inout UInt64) throws -> RenderPerformanceMeasurement {
+private func measureBatch(_ fixture: CoreFixture, sink: inout UInt64) throws -> RenderPerformanceMeasurement {
     for _ in 0..<warmupIterations {
-        let content = try decodeAndApply(fixture)
-        _ = consumePreparedCommands(prepareVisibleCommands(content))
+        let window = try applyFrame(fixture, fixture.nextEditPacket())
+        _ = consumePreparedCommands(prepareVisibleCommands(window, fixture))
     }
 
     var decodeSamples: [Double] = []
@@ -172,14 +210,17 @@ private func measureBatch(_ fixture: Fixture, sink: inout UInt64) throws -> Rend
     combinedSamples.reserveCapacity(measuredIterations)
 
     for _ in 0..<measuredIterations {
-        var content = fixture.base
-        decodeSamples.append(try elapsedMs { content = try decodeAndApply(fixture) })
+        let edit = fixture.nextEditPacket()
+        var window: CommittedWindow?
+        decodeSamples.append(try elapsedMs { window = try applyFrame(fixture, edit) })
+        guard let window else { throw BenchmarkError.deltaRefused }
         preparationSamples.append(elapsedMs {
-            sink &+= consumePreparedCommands(prepareVisibleCommands(content))
+            sink &+= consumePreparedCommands(prepareVisibleCommands(window, fixture))
         })
+        let combinedEdit = fixture.nextEditPacket()
         combinedSamples.append(try elapsedMs {
-            let combinedContent = try decodeAndApply(fixture)
-            sink &+= consumePreparedCommands(prepareVisibleCommands(combinedContent))
+            let combinedWindow = try applyFrame(fixture, combinedEdit)
+            sink &+= consumePreparedCommands(prepareVisibleCommands(combinedWindow, fixture))
         })
     }
 
@@ -195,7 +236,7 @@ private func measureBatch(_ fixture: Fixture, sink: inout UInt64) throws -> Rend
 
 private func summary(_ measurement: RenderPerformanceMeasurement) -> String {
     String(
-        format: "decode+apply p50 %.3fms p95 %.3fms | command-prep p50 %.3fms p95 %.3fms | combined p50 %.3fms p95 %.3fms",
+        format: "apply p50 %.3fms p95 %.3fms | command-prep p50 %.3fms p95 %.3fms | combined p50 %.3fms p95 %.3fms",
         measurement.decodeApplyP50Ms,
         measurement.decodeApplyP95Ms,
         measurement.commandPreparationP50Ms,
@@ -205,7 +246,7 @@ private func summary(_ measurement: RenderPerformanceMeasurement) -> String {
     )
 }
 
-enum BenchmarkError: Error { case invalidDelta }
+enum BenchmarkError: Error { case keyframeRefused, deltaRefused }
 
 private enum BenchmarkMode {
     case baseline(URL)
@@ -261,7 +302,7 @@ private func emitFailures(_ failures: [String]) {
 
 private func collectMeasurement() throws -> RenderPerformanceMeasurement {
     requireInteractiveQoS()
-    let fixture = try Fixture.make()
+    let fixture = try CoreFixture()
     var sink: UInt64 = 0
     var batches: [RenderPerformanceMeasurement] = []
     batches.reserveCapacity(RenderPerformanceGate.requiredBatchCount)
@@ -278,7 +319,7 @@ private func collectMeasurement() throws -> RenderPerformanceMeasurement {
     let output = try JSONEncoder().encode(measurement)
     print(String(decoding: output, as: UTF8.self))
     print("aggregate \(summary(measurement))")
-    print("fixture=resident-ordinary-edit-v2 clock=thread_cpu rows=\(fixtureRows) visible=\(visibleRows) overscan=\(overscanRows * 2) batches=\(RenderPerformanceGate.requiredBatchCount) warmup_per_batch=\(warmupIterations) iterations_per_batch=\(measuredIterations) compiler=swiftc-O os=\(ProcessInfo.processInfo.operatingSystemVersionString) sink=\(sink)")
+    print("fixture=resident-ordinary-edit-v2 path=core-apply clock=thread_cpu rows=\(fixtureRows) visible=\(visibleRows) overscan=\(overscanRows * 2) batches=\(RenderPerformanceGate.requiredBatchCount) warmup_per_batch=\(warmupIterations) iterations_per_batch=\(measuredIterations) compiler=swiftc-O os=\(ProcessInfo.processInfo.operatingSystemVersionString) sink=\(sink)")
     return measurement
 }
 

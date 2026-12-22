@@ -147,6 +147,19 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(%AgentChat{visible?: true}), 0x15) == nil
     end
 
+    test "pane label section says whether the conversation is focused, and is omitted while it fills the window" do
+      assert section!(encode(%AgentChat{visible?: true, pane_label: :focused}), 0x16) == <<1>>
+      assert section!(encode(%AgentChat{visible?: true, pane_label: :unfocused}), 0x16) == <<0>>
+      assert section!(encode(%AgentChat{visible?: true}), 0x16) == nil
+    end
+
+    test "model pill section carries the label as authored, and is omitted when empty" do
+      assert section!(encode(%AgentChat{visible?: true, model_pill: "Sonnet 5 · Low"}), 0x17) ==
+               <<byte_size("Sonnet 5 · Low")::16, "Sonnet 5 · Low">>
+
+      assert section!(encode(%AgentChat{visible?: true}), 0x17) == nil
+    end
+
     test "question card encodes the whole option and removes the offer when resolved" do
       option = %{
         label: "Choose λ",
@@ -181,12 +194,198 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(resolved, 0x0B) == nil
     end
 
+    test "lifecycle section carries the kind, reason, remedy and notice copy, and is omitted for a live conversation" do
+      alias Minga.RenderModel.UI.AgentChat.StartRemedy
+
+      retry = %StartRemedy{kind: :retry, label: "Retry", key_hint: "r"}
+      setup = %StartRemedy{kind: :set_up_provider, label: "Set up provider", key_hint: "s"}
+      headline = "Agent héadline"
+      note = "Your draft is saved. SPC a n starts a new session."
+
+      for {lifecycle, kind, reason, remedy, action, key} <- [
+            {:starting, 1, "", 0, "", ""},
+            {{:failed, "Could not connect to café.", retry}, 2, "Could not connect to café.", 1,
+             "Retry", "r"},
+            {{:failed, "No Agent provider is set up yet.", setup}, 2,
+             "No Agent provider is set up yet.", 2, "Set up provider", "s"},
+            {{:failed, "The composer is unavailable.", nil}, 2, "The composer is unavailable.", 0,
+             "", ""},
+            {:unavailable, 3, "", 0, "", ""}
+          ] do
+        model = %AgentChat{
+          visible?: true,
+          prompt: "unfinished",
+          lifecycle: lifecycle,
+          lifecycle_headline: headline,
+          draft_note: note
+        }
+
+        expected =
+          <<kind, byte_size(reason)::16, reason::binary, remedy, byte_size(action)::16,
+            action::binary, byte_size(key)::16, key::binary, byte_size(headline)::16,
+            headline::binary, byte_size(note)::16, note::binary>>
+
+        assert section!(encode(model), 0x0F) == expected
+
+        assert <<10::16, "unfinished", _::binary>> = section!(encode(model), 0x03)
+      end
+
+      live = %AgentChat{visible?: true, lifecycle: :conversation, lifecycle_headline: headline}
+      assert section!(encode(live), 0x0F) == nil
+    end
+
+    test "conversation title section carries the title, and is omitted without one" do
+      chat = %AgentChat{visible?: true, model_name: "Human brain", title: "Investigate cache"}
+      assert section!(encode(chat), 0x12) == <<17::16, "Investigate cache">>
+      assert section!(encode(chat), 0x02) == <<11::16, "Human brain">>
+      assert section!(encode(%{chat | title: nil}), 0x12) == nil
+      assert section!(encode(%{chat | title: ""}), 0x12) == nil
+    end
+
+    test "stop and continue sections each name the displayed turn, and are omitted without one" do
+      working = %AgentChat{
+        visible?: true,
+        status: :thinking,
+        stop_target: {"session-a", "turn-b"}
+      }
+
+      stopped = %AgentChat{visible?: true, continue_target: {"session-a", "turn-b"}}
+      target = <<9::16, "session-a", 6::16, "turn-b">>
+
+      assert section!(encode(working), 0x0C) == target
+      assert section!(encode(working), 0x11) == nil
+      assert section!(encode(stopped), 0x11) == target
+      assert section!(encode(stopped), 0x0C) == nil
+    end
+
+    test "the stop key hint section carries the key, and is omitted without one" do
+      working = %AgentChat{
+        visible?: true,
+        status: :thinking,
+        stop_target: {"session-a", "turn-b"}
+      }
+
+      assert section!(encode(%{working | stop_key_hint: "⌘."}), 0x1A) ==
+               <<byte_size("⌘.")::16, "⌘.">>
+
+      assert section!(encode(working), 0x1A) == nil
+    end
+
+    test "the transcript focus section encodes focus target, rail toggle, and scroll command, and omits when empty" do
+      code_block_focus = %{
+        focused_entry_id: 42,
+        focused_block_index: 1,
+        rail_toggle_entry_id: 17,
+        rail_toggle_gen: 3,
+        scroll_cmd: :page_up,
+        scroll_gen: 5
+      }
+
+      assert section!(
+               encode(%AgentChat{visible?: true, transcript_focus: code_block_focus}),
+               0x1B
+             ) ==
+               <<42::32, 1::32, 17::32, 3::32, 2::8, 5::32>>
+
+      entry_focus = %{
+        focused_entry_id: 7,
+        focused_block_index: -1,
+        rail_toggle_entry_id: 0,
+        rail_toggle_gen: 0,
+        scroll_cmd: :none,
+        scroll_gen: 0
+      }
+
+      assert section!(encode(%AgentChat{visible?: true, transcript_focus: entry_focus}), 0x1B) ==
+               <<7::32, 0xFFFF_FFFF::32, 0::32, 0::32, 0::8, 0::32>>
+
+      rail_toggle_only = %{
+        focused_entry_id: 0,
+        focused_block_index: -1,
+        rail_toggle_entry_id: 17,
+        rail_toggle_gen: 2,
+        scroll_cmd: :none,
+        scroll_gen: 0
+      }
+
+      assert section!(
+               encode(%AgentChat{visible?: true, transcript_focus: rail_toggle_only}),
+               0x1B
+             ) ==
+               <<0::32, 0xFFFF_FFFF::32, 17::32, 2::32, 0::8, 0::32>>
+
+      for {cmd, byte} <- [page_down: 1, page_up: 2, bottom: 3, top: 4] do
+        scroll_only = %{
+          focused_entry_id: 0,
+          focused_block_index: -1,
+          rail_toggle_entry_id: 0,
+          rail_toggle_gen: 0,
+          scroll_cmd: cmd,
+          scroll_gen: 9
+        }
+
+        assert section!(
+                 encode(%AgentChat{visible?: true, transcript_focus: scroll_only}),
+                 0x1B
+               ) ==
+                 <<0::32, 0xFFFF_FFFF::32, 0::32, 0::32, byte::8, 9::32>>
+      end
+
+      empty_focus = %{
+        focused_entry_id: 0,
+        focused_block_index: -1,
+        rail_toggle_entry_id: 0,
+        rail_toggle_gen: 0,
+        scroll_cmd: :none,
+        scroll_gen: 0
+      }
+
+      assert section!(encode(%AgentChat{visible?: true, transcript_focus: empty_focus}), 0x1B) ==
+               nil
+
+      assert section!(encode(%AgentChat{visible?: true}), 0x1B) == nil
+    end
+
+    test "the reply chrome section carries the clock anchor and the review key, and is omitted with neither" do
+      chat = %AgentChat{visible?: true, status: :thinking}
+
+      assert section!(
+               encode(%{
+                 chat
+                 | session_started_at_unix_ms: 1_800_000_000_000,
+                   reply_review_key: "SPC c r"
+               }),
+               0x19
+             ) == <<1_800_000_000_000::64, byte_size("SPC c r")::16, "SPC c r">>
+
+      assert section!(encode(%{chat | reply_review_key: "SPC c r"}), 0x19) ==
+               <<0::64, byte_size("SPC c r")::16, "SPC c r">>
+
+      assert section!(encode(chat), 0x19) == nil
+    end
+
+    test "draft attachment section carries the count and offer, and is omitted with neither" do
+      for {count, offer} <- [{2, 90_000_000_000}, {0, 90_000_000_001}] do
+        chat = %AgentChat{
+          visible?: true,
+          draft_attachment_count: count,
+          draft_attachment_offer: offer
+        }
+
+        assert section!(encode(chat), 0x0A) == <<count, offer::64>>
+      end
+
+      assert section!(encode(%AgentChat{visible?: true, draft_attachment_count: 0}), 0x0A) ==
+               nil
+    end
+
     test "header carries the status byte" do
       for {status, byte} <- [
             {:idle, 0},
             {:thinking, 1},
             {:tool_executing, 2},
             {:error, 3},
+            {:needs_you, 6},
             {:bogus, 0}
           ] do
         binary = encode(%AgentChat{visible?: true, status: status})
@@ -262,15 +461,21 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
   end
 
   describe "prompt completion section" do
-    test "encodes each candidate's name, detail, id and tag, then the note" do
+    test "encodes each candidate's name, detail, id, tag, group and matches, then the note" do
       candidates = [
         %PromptCompletion.Candidate{
           id: "macos/Sources/Views/Agent/AgentPromptView.swift",
           name: "AgentPromptView.swift",
           detail: "macos/Sources/Views/Agent",
-          tag: "open"
+          tag: "open",
+          matches: [0, 5]
         },
-        %PromptCompletion.Candidate{id: "help", name: "/help", detail: "Show help"}
+        %PromptCompletion.Candidate{
+          id: "help",
+          name: "help",
+          detail: "Show help",
+          group: "Account"
+        }
       ]
 
       binary =
@@ -291,8 +496,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert decode_rows(rows, 2) == {
                [
                  {"AgentPromptView.swift", "macos/Sources/Views/Agent",
-                  "macos/Sources/Views/Agent/AgentPromptView.swift", "open"},
-                 {"/help", "Show help", "help", ""}
+                  "macos/Sources/Views/Agent/AgentPromptView.swift", "open", "", [0, 5]},
+                 {"help", "Show help", "help", "", "Account", []}
                ],
                "+40 more"
              }
@@ -328,11 +533,13 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
 
   defp decode_rows(
          <<nlen::16, name::binary-size(nlen), dlen::16, detail::binary-size(dlen), ilen::16,
-           id::binary-size(ilen), tlen::16, tag::binary-size(tlen), rest::binary>>,
+           id::binary-size(ilen), tlen::16, tag::binary-size(tlen), glen::16,
+           group::binary-size(glen), mcount::8, matches::binary-size(mcount * 2), rest::binary>>,
          count
        ) do
     {rows, note} = decode_rows(rest, count - 1)
-    {[{name, detail, id, tag} | rows], note}
+    positions = for <<position::16 <- matches>>, do: position
+    {[{name, detail, id, tag, group, positions} | rows], note}
   end
 
   describe "pending approval section" do
@@ -393,7 +600,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
         access_lines: ["Network access", "Why: read the PR"],
         rule_text: "`gh pr view` with network",
         actions: [
-          %{key: "y", decision: :approve, label: "Approve once"},
+          %{key: "y", decision: :approve, label: "Allow once"},
           %{key: "l", decision: :approve_rule_session, label: "Trust it"},
           %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
           %{key: "n", decision: :reject, label: "Deny"},
@@ -407,7 +614,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert <<0x09, 0, 5::16, "shell", 19::16, "Run `gh pr view 1`?", 4::16, "tc-7", 9::16,
                "session-A", 9::16, "request-B", 2, 1::16, 14::16, "$ gh pr view 1", 2::16, 14::16,
                "Network access", 16::16, "Why: read the PR", 25::16, "`gh pr view` with network",
-               6, 1, "y", 1, 12::16, "Approve once", 1, "l", 5, 8::16, "Trust it", 1, "a", 6,
+               6, 1, "y", 1, 10::16, "Allow once", 1, "l", 5, 8::16, "Trust it", 1, "a", 6,
                23::16, "Always for this project", 1, "n", 4, 4::16, "Deny", 1, "s", 2, 7::16,
                "Session", 1, "t", 3, 4::16, "Turn", 0::16, 0::16>> = body
     end
@@ -417,7 +624,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
         tool_call_id: "tc-7",
         session_id: "session-A",
         request_id: "request-B",
-        actions: [%{key: "y", decision: :approve, label: "Approve once"}],
+        actions: [%{key: "y", decision: :approve, label: "Allow once"}],
         key_hint: {"esc esc", "answer with keys"}
       }
 

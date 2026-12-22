@@ -9,14 +9,14 @@ defmodule Minga.Config.WriterTest do
       path = tmp_path("gui_settings.exs")
       {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10})
 
-      assert :ok = Writer.persist(writer, :theme, :doom_one)
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
       assert :ok = Writer.persist(writer, :font_size, 16)
       assert :ok = Writer.persist(writer, :wrap, true)
       assert :ok = Writer.flush(writer)
 
       content = File.read!(path)
       assert content =~ "use Minga.Config"
-      assert content =~ "set :theme, :doom_one"
+      assert content =~ "set :theme, :astrodark"
       assert content =~ "set :font_size, 16"
       assert content =~ "set :wrap, true"
     end

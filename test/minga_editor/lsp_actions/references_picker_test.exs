@@ -4,6 +4,7 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
   # async: false because these tests register fake clients in the singleton LSP SyncServer ETS table.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
+  alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
   alias Minga.Test.Call
   alias MingaEditor.LspActions
@@ -90,11 +91,14 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
 
       state = %{state | feedback: Feedback.accept_operation_feedback(state.feedback, feedback)}
 
-      LspActions.handle_references_response(
-        state,
-        {:ok, [location(path, 4, 11, 17)]},
-        operation.id
-      )
+      {:applied, state} =
+        LspActions.handle_references_response(
+          state,
+          {:ok, [location(path, 4, 11, 17)]},
+          operation.id
+        )
+
+      state
     end)
 
     assert Minga.Buffer.cursor(ctx.buffer) == {4, 13}
@@ -109,8 +113,21 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     File.write!(target_path, @content)
     ctx = start_editor(@content, file_path: source_path)
     parent = self()
-    client = spawn_link(fn -> reference_client(parent, :utf16) end)
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+           send(parent, {:references_client_ready, self()})
+           reference_client(parent, :utf16)
+         end},
+        id: {:reference_client, make_ref()}
+      )
+
+    assert_receive {:references_client_ready, ^client}
     SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
     Minga.Buffer.move_to(ctx.buffer, {4, 13})
 
     Call.replace_state(ctx.editor, &LspActions.find_references/1)
@@ -141,8 +158,21 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     File.write!(target_path, @content)
     ctx = start_editor(@content, file_path: source_path)
     parent = self()
-    client = spawn_link(fn -> reference_client(parent, :utf8) end)
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf8)
+           send(parent, {:references_client_ready, self()})
+           reference_client(parent, :utf8)
+         end},
+        id: {:reference_client, make_ref()}
+      )
+
+    assert_receive {:references_client_ready, ^client}
     SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
     Minga.Buffer.move_to(ctx.buffer, {4, 13})
 
     Call.replace_state(ctx.editor, &LspActions.find_references/1)
@@ -185,18 +215,27 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     File.write!(path, content)
     ctx = start_editor(content, file_path: path)
     parent = self()
-    client = spawn_link(fn -> utf8_client(parent) end)
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf8)
+           send(parent, {:references_client_ready, self()})
+           reference_client(parent, :utf8)
+         end},
+        id: {:reference_client, make_ref()}
+      )
+
+    assert_receive {:references_client_ready, ^client}
     Minga.Buffer.move_to(ctx.buffer, {0, 12})
     SyncServer.put_clients(ctx.buffer, [client])
 
-    on_exit(fn ->
-      SyncServer.remove_buffer(ctx.buffer)
-      Process.exit(client, :normal)
-    end)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
 
     Call.replace_state(ctx.editor, &LspActions.find_references/1)
 
-    assert_receive {:references_request, %{"position" => %{"line" => 0, "character" => 12}}}
+    assert_receive {:references_request, %{"position" => %{"line" => 0, "character" => 12}}, _ref}
   end
 
   test "UTF-8 source positions and ordinary location rows keep byte columns", %{
@@ -248,7 +287,8 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
         )
 
       state = %{state | feedback: Feedback.accept_operation_feedback(state.feedback, feedback)}
-      LspActions.handle_references_response(state, {:ok, refs}, operation.id)
+      {:applied, state} = LspActions.handle_references_response(state, {:ok, refs}, operation.id)
+      state
     end)
   end
 
@@ -258,25 +298,48 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
         GenServer.reply(from, encoding)
         reference_client(parent, encoding)
 
+      {:"$gen_call", from, :ready_encoding} ->
+        GenServer.reply(from, {:ok, encoding})
+        reference_client(parent, encoding)
+
+      {:"$gen_call", from, :sync_kind} ->
+        GenServer.reply(from, :full)
+        reference_client(parent, encoding)
+
       {:set_encoding, next_encoding} ->
+        Minga.LSP.Client.Metadata.publish(%{}, next_encoding)
         send(parent, {:encoding_changed, next_encoding})
         reference_client(parent, next_encoding)
 
-      {:"$gen_cast", {:async_request, "textDocument/references", params, _caller, ref}} ->
+      {:"$gen_cast",
+       {:request_document_async, uri, buffer, snapshot, "textDocument/references", params, caller,
+        ref}} ->
+        {context, _documents} =
+          Minga.Test.WorkspaceLsp.publish_document(uri, buffer, snapshot, encoding)
+
+        send(caller, {:lsp_document_admitted, ref, context})
         send(parent, {:references_request, params, ref})
         reference_client(parent, encoding)
-    end
-  end
 
-  defp utf8_client(parent) do
-    receive do
-      {:"$gen_call", from, :encoding} ->
-        GenServer.reply(from, :utf8)
-        utf8_client(parent)
+      {:"$gen_call", from,
+       {:request_document, uri, buffer, snapshot, "textDocument/references", params, _caller, ref}} ->
+        context = %DocumentContext{
+          client: self(),
+          buffer: buffer,
+          uri: uri,
+          buffer_file_path: snapshot.file_path,
+          buffer_revision: snapshot.version,
+          buffer_sequence: snapshot.sequence,
+          lsp_version: 1,
+          encoding: encoding
+        }
 
-      {:"$gen_cast", {:async_request, "textDocument/references", params, _caller, _ref}} ->
-        send(parent, {:references_request, params})
-        utf8_client(parent)
+        send(parent, {:references_request, params, ref})
+        GenServer.reply(from, {:ok, ref, context})
+        reference_client(parent, encoding)
+
+      _message ->
+        reference_client(parent, encoding)
     end
   end
 

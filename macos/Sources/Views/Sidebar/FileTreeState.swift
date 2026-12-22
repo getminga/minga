@@ -44,6 +44,10 @@ public struct FileTreeEntry: Identifiable {
     public let editingType: UInt8
     /// Pre-filled text for the editing field. Only meaningful when isEditing is true.
     public let editingText: String
+    /// Whether `editingText` was not valid UTF-8 as the BEAM sent it, so it shows U+FFFD and does not stand for the original name.
+    public let editingTextIsLossy: Bool
+    /// Whether the BEAM's `path` or `relPath` was not valid UTF-8, so it reads as "" and no local URL can be built from it.
+    public let pathIsLossy: Bool
     /// BEAM-owned token for the admitted inline edit. The frontend only echoes it on confirmation.
     public let editingToken: UInt32
     /// Extension-contributed familiarity/heat bucket 0...4, or 255 for none.
@@ -75,6 +79,8 @@ public struct FileTreeEntry: Identifiable {
         path: String,
         editingType: UInt8,
         editingText: String,
+        editingTextIsLossy: Bool = false,
+        pathIsLossy: Bool = false,
         editingToken: UInt32 = 0,
         heatLevel: UInt8 = 255
     ) {
@@ -103,6 +109,8 @@ public struct FileTreeEntry: Identifiable {
         self.path = path
         self.editingType = editingType
         self.editingText = editingText
+        self.editingTextIsLossy = editingTextIsLossy
+        self.pathIsLossy = pathIsLossy
         self.editingToken = editingToken
         self.heatLevel = heatLevel
     }
@@ -134,9 +142,16 @@ public struct FileTreeEntry: Identifiable {
             path: path,
             editingType: editingType,
             editingText: editingText,
+            editingTextIsLossy: editingTextIsLossy,
+            pathIsLossy: pathIsLossy,
             editingToken: editingToken,
             heatLevel: heatLevel
         )
+    }
+
+    /// The text an inline edit field confirms for this row. When `editingText` was not valid UTF-8 it shows U+FFFD in place of the BEAM's bytes, so confirming it unchanged (Return or clicking away) would rename the file to the replacement characters. That confirmation sends empty text instead: the BEAM cancels the edit its token names for empty text and ignores a stale token, so a late callback from an old field never closes a newer edit.
+    public func inlineEditCommit(_ text: String) -> String {
+        editingTextIsLossy && text == editingText ? "" : text
     }
 
     /// Familiarity tint for the row background, or nil when the row carries no
@@ -261,6 +276,8 @@ public final class FileTreeState {
     public var closeHint: Wire.EmptyListAction? = nil
     /// Project root path sent by the BEAM (e.g., "/Users/foo/myproject").
     public var projectRoot: String = ""
+    /// Whether the BEAM's project root was not valid UTF-8, so `projectRoot` reads as "" and does not name the folder.
+    public private(set) var projectRootIsLossy: Bool = false
     /// Index of the entry currently being edited, or nil if no editing is active.
     public var editingIndex: Int? = nil
 
@@ -279,6 +296,7 @@ public final class FileTreeState {
         focused: Bool,
         treeWidth: UInt16,
         rootPath: String,
+        rootPathIsLossy: Bool = false,
         rawEntries: [Wire.FileTreeEntry],
         treeState: UInt8 = FileTreeVisibilityState.ready.rawValue,
         errorReason: String = "",
@@ -293,6 +311,7 @@ public final class FileTreeState {
         self.committedSelectedId = selectedId
         self.treeWidth = Int(treeWidth)
         self.projectRoot = rootPath
+        self.projectRootIsLossy = rootPathIsLossy
         self.visible = decodedState != .hidden
         self.focused = focused
         self.localNavigationEnabled = treeFlags & FileTreeProtocolConstants.localNavigationFlag != 0
@@ -329,6 +348,8 @@ public final class FileTreeState {
                 path: entry.path,
                 editingType: entry.editingType,
                 editingText: entry.editingText,
+                editingTextIsLossy: entry.editingTextIsLossy,
+                pathIsLossy: entry.pathIsLossy,
                 editingToken: entry.editingToken,
                 heatLevel: entry.heatLevel
             )
@@ -412,13 +433,19 @@ public final class FileTreeState {
         return (projectRoot as NSString).appendingPathComponent(entry.relPath)
     }
 
+    /// The local file URL a drag out of the tree carries for `entry`, or nil when its path, or the project root it is joined with, was not valid UTF-8: the shell reads such a path as "", and a URL built from it would name another file or folder, so the row is not draggable.
+    public func localFileURL(for entry: FileTreeEntry) -> URL? {
+        guard !entry.pathIsLossy, !entry.path.isEmpty || !projectRootIsLossy else { return nil }
+        return URL(fileURLWithPath: fullPath(for: entry))
+    }
+
     /// Resolves the current entry for a stable row identifier.
     public func entry(withID id: String) -> FileTreeEntry? {
         entries.first { $0.id == id }
     }
 
     /// Hide the file tree (BEAM toggled it off) and keep the shared window chrome in sync with the latest project root.
-    public func hide(rootPath: String = "") {
+    public func hide(rootPath: String = "", rootPathIsLossy: Bool = false) {
         localPresentationStore.discard(.fileTree)
         visible = false
         focused = false
@@ -433,5 +460,6 @@ public final class FileTreeState {
         generation = 0
         editingIndex = nil
         projectRoot = rootPath
+        projectRootIsLossy = rootPathIsLossy
     }
 }

@@ -17,6 +17,7 @@ defmodule MingaEditor.Handlers.SessionHandler do
   alias MingaEditor.Session.State, as: WorkspaceState
   alias MingaEditor.Session.Recovery
   alias MingaEditor.Session.Save
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Session, as: SessionState
 
@@ -167,11 +168,16 @@ defmodule MingaEditor.Handlers.SessionHandler do
   Saves the session now, in the calling process.
 
   Used on quit, where the periodic save would be too late. Does nothing outside a project or with persistence off.
+
+  It first stops the saves already scheduled for the file, because each holds an older snapshot and would overwrite this one if it landed later.
   """
   @spec save_now(EditorState.t()) :: :ok
   def save_now(%EditorState{} = state) do
     if persists_project?(state) do
-      case Session.save(snapshot(state), project_session_opts(state)) do
+      opts = project_session_opts(state)
+      :ok = Save.cancel(state.effect_scheduler, opts)
+
+      case Session.save(snapshot(state), opts) do
         :ok -> :ok
         {:error, reason} -> Minga.Log.warning(:editor, "Session save failed: #{inspect(reason)}")
       end
@@ -208,15 +214,28 @@ defmodule MingaEditor.Handlers.SessionHandler do
         _backend -> {:restart_session_timer}
       end
 
-    # Outside a project, or in an editor started on one file, this editor has no session to save.
-    # The pins are read once and kept, so later saves do not read the session file again.
-    if persists_project?(state) do
-      state = MingaEditor.PinWorkflow.ensure_loaded(state)
+    {state, effects} = capture_session(state)
+    {state, [timer_effect | effects]}
+  end
 
-      {state,
-       [{:save_session_async, Capture.snapshot(state), project_session_opts(state)}, timer_effect]}
-    else
-      {state, [timer_effect]}
+  @spec capture_session(EditorState.t()) :: {EditorState.t(), [session_effect()]}
+  defp capture_session(state) do
+    cond do
+      not persists_project?(state) ->
+        {state, []}
+
+      InFileReview.writing?(state) ->
+        state =
+          EditorState.hold_review_operation(state, :capture_session, fn current ->
+            {current, effects} = capture_session(current)
+            apply_effects(current, effects)
+          end)
+
+        {state, []}
+
+      true ->
+        state = MingaEditor.PinWorkflow.ensure_loaded(state)
+        {state, [{:save_session_async, Capture.snapshot(state), project_session_opts(state)}]}
     end
   end
 end

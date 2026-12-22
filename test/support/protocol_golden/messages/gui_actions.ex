@@ -68,6 +68,24 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {:agent_tool_toggle, 0xFFFF_FFFF}
         ),
         a(
+          "chat_visible_anchor",
+          "typical",
+          record(epoch: u32(7), entry_id: u32(42), block_index: u32(3)),
+          {:chat_visible_anchor, 7, 42, 3}
+        ),
+        a(
+          "chat_visible_anchor",
+          "whole_entry",
+          record(epoch: u32(7), entry_id: u32(42), block_index: u32(0xFFFF_FFFF)),
+          {:chat_visible_anchor, 7, 42, -1}
+        ),
+        a(
+          "chat_visible_anchor",
+          "clear",
+          record(epoch: u32(7), entry_id: u32(0), block_index: u32(0xFFFF_FFFF)),
+          {:chat_visible_anchor, 7, 0, -1}
+        ),
+        a(
           "execute_command",
           "typical",
           record(name: str16("buffer_next")),
@@ -103,6 +121,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           "typical",
           record(window_id: u16(0xFFFF), generation: u64(@max64)),
           {:focus_window, 0xFFFF, @max64}
+        ),
+        a(
+          "pane_row_fit",
+          "typical",
+          record(window_id: u16(2), generation: u64(9), rows: u16(24)),
+          {:pane_row_fit, 2, 9, 24}
         ),
         a(
           "empty_state_activate",
@@ -575,6 +599,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         {0, 0},
         {0, 0},
         {:agent_queue_action, {4, "rec-1"}, :composer, nil, nil}
+      ),
+      queue(
+        "send_now",
+        7,
+        {5, 6},
+        {0, 0},
+        {:agent_queue_action, {4, "rec-1"}, :send_now, {5, 6}, nil}
       )
     ]
 
@@ -803,7 +834,25 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       )
     ]
 
-    tasks ++ diagnostics ++ quickfix ++ outputs
+    tasks ++ diagnostics ++ quickfix ++ outputs ++ install_output()
+  end
+
+  # From docs/GUI_PROTOCOL.md (0x87), which lands before the BEAM decodes the kind (#5792).
+  defp install_output do
+    for {label, offer, kind, line, term} <- [
+          {"close", 7, 0, 0, :close},
+          {"retry", 7, 1, 0, :retry},
+          {"select", 7, 2, 4, {:select, 4}},
+          {"select_limits", @max64, 2, 0xFFFF_FFFF, {:select, 0xFFFF_FFFF}}
+        ] do
+      Messages.documented_gui_action(
+        "install_output_drawer_action",
+        label,
+        record(offer: u64(offer), kind: u8(kind), line: u32(line)),
+        &Protocol.decode_event/1,
+        {:ok, {:gui_action, {:install_output_drawer_action, offer, term}}}
+      )
+    end
   end
 
   defp menus_and_review do

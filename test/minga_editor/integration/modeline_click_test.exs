@@ -17,12 +17,12 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   alias MingaEditor.StatusBar.Data
 
   test "the keyboard and More inspect the same rich facts without losing a visual selection" do
-    session =
-      Registry.drive("edit.modeline.essential", rendering: :enabled, width: 80, height: 24)
+    session = Registry.drive("edit.modeline.essential", width: 80, height: 24)
 
     try do
       visual = Session.press(session, "v l")
       before = Session.model(visual)
+      before_cursor = visual.ctx |> EditorCase.active_window_buffer() |> Buffer.cursor()
       assert before.mode == :visual
 
       keyboard = Session.press(visual, "SPC h m")
@@ -44,7 +44,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       restored = Session.model(Session.press(pointer, "esc"))
       assert restored.mode == :visual
       assert restored.focus == before.focus
-      assert restored.window.cursor == before.window.cursor
+      assert pointer.ctx |> EditorCase.active_window_buffer() |> Buffer.cursor() == before_cursor
       assert restored.ui.status_bar.data.selection == before.ui.status_bar.data.selection
     after
       Session.stop(session)
@@ -137,9 +137,9 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     try do
       before = Session.model(session)
       facts = Map.new(Model.modeline_segments(before), &{&1.id, &1})
-      assert %{text: "change 1/2"} = facts.change
+      assert %{text: "Minga's edit 1 of 2"} = facts.change
 
-      assert %{text: "Minga here 2/3", target: {:toggle_agent_conversation, "limits"}} =
+      assert %{text: "1 working", target: {:open_agent_conversation, "limits"}} =
                facts.minga
 
       compact = Session.resize(session, 80, 24)
@@ -149,11 +149,11 @@ defmodule MingaEditor.Integration.ModelineClickTest do
                Map.take(facts, [:mode, :filename, :change, :needs_you, :minga])
 
       next = Session.press(compact, "] h")
-      assert %{text: "change 2/2"} = change_segment(next)
+      assert %{text: "Minga's edit 2 of 2"} = change_segment(next)
       first = Session.press(next, "[ h")
-      assert %{text: "change 1/2"} = change_segment(first)
+      assert %{text: "Minga's edit 1 of 2"} = change_segment(first)
       next = Session.click(first, {:gui_action, {:execute_command, encoded_review_target(first)}})
-      assert %{text: "change 2/2"} = change_segment(next)
+      assert %{text: "Minga's edit 2 of 2"} = change_segment(next)
 
       source = Session.model(next)
       inspected = Session.press(next, "SPC h m")
@@ -175,32 +175,37 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       refute Map.has_key?(other_facts, :change)
 
       assert %{
-               text: "Minga editing project_search.ex 2/3",
-               target: {:toggle_agent_conversation, "limits"}
+               text: "1 working",
+               target: {:open_agent_conversation, "limits"}
              } = other_facts.minga
 
-      opened = Session.press(other, "SPC a v")
+      opened =
+        Session.click(
+          other,
+          {:gui_action, {:execute_command, "open_agent_conversation:limits"}}
+        )
 
       assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(opened.ctx)) ==
                "limits"
 
-      closed =
+      # Inside the conversation, the modeline names the chat and clicking working opens Agents (never closes the chat).
+      chat_facts = Map.new(Model.modeline_segments(Session.model(opened)), &{&1.id, &1})
+      assert %{text: "Update the usage limit"} = chat_facts.filename
+      assert %{text: "1 working", target: :agent_tasks, key: "SPC a l"} = chat_facts.minga
+
+      # Even a stale open_agent_conversation click while already focused never closes the conversation.
+      still_open =
         Session.click(
           opened,
-          {:gui_action, {:execute_command, "toggle_agent_conversation:limits"}}
+          {:gui_action, {:execute_command, "open_agent_conversation:limits"}}
         )
 
-      assert Session.model(closed).focus.surface == :editor
-      assert Session.model(closed).ui.status_bar.data.file.name == "companion.ex"
-
-      reopened =
-        Session.click(
-          closed,
-          {:gui_action, {:execute_command, "toggle_agent_conversation:limits"}}
-        )
-
-      assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(reopened.ctx)) ==
+      assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(still_open.ctx)) ==
                "limits"
+
+      with_drawer = Session.click(still_open, {:gui_action, {:execute_command, "agent_tasks"}})
+      assert Session.model(with_drawer).ui.tasks_drawer.visible?
+      assert Session.model(with_drawer).ui.tasks_drawer.focused?
     after
       Session.stop(session)
     end
@@ -219,13 +224,13 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
     buffer = EditorCase.active_window_buffer(session.ctx)
 
-    assert %{text: "change 1/2", key: "]h"} = change_segment(session)
+    assert %{text: "Minga's edit 1 of 2", key: "]h"} = change_segment(session)
     target = encoded_review_target(session)
     click = {:gui_action, {:execute_command, target}}
 
     session = Session.click(session, click)
     assert Buffer.cursor(buffer) == {2, 0}
-    assert %{text: "change 2/2"} = change_segment(session)
+    assert %{text: "Minga's edit 2 of 2"} = change_segment(session)
 
     keep_and_wait(session, buffer, "gg:Minga keep<CR>")
     refute change_segment(session)
@@ -260,7 +265,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
         {inspected, first_reject} = source_action(session, :review_reject)
         Session.press(inspected, "esc")
-        assert %{text: "change 1/2"} = change_segment(session)
+        assert %{text: "Minga's edit 1 of 2"} = change_segment(session)
 
         opened = source_gesture(session, path, "g.", :review_diff)
         assert Model.open?(Session.model(opened), :act_menu)
@@ -271,7 +276,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
         assert Buffer.cursor(buffer) == {0, 0}
 
         second = source_gesture(closed, path, "] h", :review_next)
-        assert %{text: "change 2/2"} = change_segment(second)
+        assert %{text: "Minga's edit 2 of 2"} = change_segment(second)
         assert Buffer.cursor(buffer) == {2, 0}
 
         # The pointer action from the former cursor must not reject the second change.
@@ -332,7 +337,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       {_, _, {:modeline, %{segment: %{target: target}}}} =
         elem(inspection(inspected).links, id - 2)
 
-      assert {:in_file_review, :reject, window, buffer, _, _, _} = target
+      assert {:in_file_review, :reject, window, buffer, _, _, _, _} = target
 
       closed = Session.press(inspected, "esc")
       normal = EditorCase.editor_state(closed.ctx)
@@ -468,10 +473,48 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     session |> Session.model() |> Model.modeline_segments() |> Enum.find(&(&1.id == :change))
   end
 
+  test "a presented reject rejects an edit+undo that aliases Buffer.version back to the presented revision" do
+    session =
+      Session.start(
+        content: "abc",
+        review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
+      )
+      |> Session.press("gg")
+
+    try do
+      {inspected, {:hover_open_action, _, {:link, id}}} = source_action(session, :review_reject)
+
+      {_, _, {:modeline, %{segment: %{target: target}}}} =
+        elem(inspection(inspected).links, id - 2)
+
+      closed = Session.press(inspected, "esc")
+      buffer = EditorCase.active_buffer(closed.ctx)
+      {ver0, seq0} = Buffer.sync_revision(buffer)
+
+      :ok = Buffer.insert_text(buffer, "!")
+      :ok = Buffer.undo(buffer)
+      {^ver0, seq_after} = Buffer.sync_revision(buffer)
+      assert seq_after > seq0
+
+      stale_state = EditorCase.editor_state(closed.ctx)
+      refused = MingaEditor.Handlers.GuiActionHandler.execute_modeline_target(stale_state, target)
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
+               "The change moved. Inspect it again."
+
+      assert Buffer.content(buffer) == "ABC"
+    after
+      Session.stop(session)
+    end
+  end
+
   defp encoded_review_target(session) do
     model = Session.model(session)
     packet = StatusBarEncoder.encode_command(model.ui.status_bar)
-    [target] = Regex.run(~r/next_minga_change_at:\d+:<\d+\.\d+\.\d+>:\d+:\d+:\d+/, packet)
+
+    [target] =
+      Regex.run(~r/next_minga_change_at:\d+:<\d+\.\d+\.\d+>:\d+:\d+:\d+:\d+/, packet)
+
     target
   end
 end

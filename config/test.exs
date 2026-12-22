@@ -61,9 +61,6 @@ config :minga, draft_image_open_dir: Path.join(System.tmp_dir!(), "minga-test-dr
 # inference opt in with `infer_project_root: true`.
 config :minga, infer_startup_project_root: false
 
-# Keep unrelated buffer opens from spawning installed language servers, even after Options.reset/1.
-config :minga, lsp_auto_start_default: false
-
 # Use a lightweight stub provider for agent sessions in tests.
 # The real native provider takes ~700ms to start because it loads tools
 # and resolves API keys. The stub starts instantly and satisfies the
@@ -105,3 +102,12 @@ config :minga, whichkey_timeout_ms: :infinity
 # Show message times in UTC so drawer rows, `*Messages*` stamps and Storyboard renders do not depend on the host's zone.
 # Production shows the host's local time, as `minga.log` does.
 config :minga, message_utc_offset: 0
+
+# Skip fsync in test SQLite/file writes by default so tests do not wait on disk barriers.
+# Production compiles with `:full` (`:normal` for EventLog); durability tests pass `synchronous: :full`.
+config :minga, storage_default_synchronous: :off
+config :minga, event_log_default_synchronous: :off
+
+# Restrict the test LLMDB catalog to the providers Minga and its test fixtures use instead of
+# loading all ~11,600 models across ~200 providers (~21s cold load -> ~2.7s).
+config :llm_db, allow: ~w(anthropic openai google openrouter groq mistral deepseek helicone)a

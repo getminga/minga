@@ -3,7 +3,6 @@ defmodule MingaEditor.Renderer.WrapLayout do
 
   alias Minga.Buffer.RenderSnapshot
   alias Minga.Core.Decorations
-  alias Minga.Core.Face
   alias Minga.Core.PositionEncoding
   alias Minga.Core.WidthOracle
   alias Minga.Core.WrapMap
@@ -101,7 +100,7 @@ defmodule MingaEditor.Renderer.WrapLayout do
   def row_count(text, line, decorations, cursor_line, options, show_invisible?) do
     decorations = visible_decorations(decorations, cursor_line, line)
     tab_width = Keyword.fetch!(options, :tab_width)
-    composed = compose_text(text, line, decorations, tab_width, show_invisible?)
+    composed = Composition.compose_text(text, line, decorations, tab_width, show_invisible?)
     WrapMap.count_rows(composed, Keyword.fetch!(options, :content_width), options)
   end
 
@@ -117,7 +116,7 @@ defmodule MingaEditor.Renderer.WrapLayout do
   def measure(text, line, decorations, options, show_invisible?, cursor_line) do
     decorations = visible_decorations(decorations, cursor_line, line)
     tab_width = Keyword.fetch!(options, :tab_width)
-    composed = compose_text(text, line, decorations, tab_width, show_invisible?)
+    composed = Composition.compose_text(text, line, decorations, tab_width, show_invisible?)
 
     {composed, wrap_composed(composed, options)}
   end
@@ -140,13 +139,6 @@ defmodule MingaEditor.Renderer.WrapLayout do
       PositionEncoding.from_lsp(%{"line" => line, "character" => character}, composed, :utf16)
 
     WrapMap.row_index_at_byte(rows, composed_byte)
-  end
-
-  defp compose_text(text, line, decorations, tab_width, show_invisible?) do
-    [{text, Face.new()}]
-    |> Composition.compose_segments(decorations, line)
-    |> Composition.present_whitespace(tab_width, show_invisible?, nil)
-    |> Enum.map_join(&elem(&1, 0))
   end
 
   @spec wrap_composed(String.t(), keyword()) :: WrapMap.wrap_entry()

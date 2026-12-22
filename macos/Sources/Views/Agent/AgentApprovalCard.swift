@@ -35,8 +35,8 @@ public struct AgentApprovalCard: View {
     public var body: some View {
         let visiblePreviewLines = Array(previewLines.prefix(8))
 
-        VStack(alignment: .leading, spacing: Spacing.md) {
-            approvalToolCallHeader(headline: summary)
+        VStack(alignment: .leading, spacing: ConversationMetrics.approvalSectionGap) {
+            approvalToolCallHeader
 
             if !visiblePreviewLines.isEmpty {
                 approvalPreviewLines(visiblePreviewLines)
@@ -48,6 +48,7 @@ public struct AgentApprovalCard: View {
 
             if !offer.actions.isEmpty {
                 approvalButtons
+                    .padding(.top, Spacing.hairline)
             }
 
             if let keyHint = offer.keyHint {
@@ -62,52 +63,103 @@ public struct AgentApprovalCard: View {
 
     // MARK: - Header
 
-    /// The card's title is the question the BEAM wrote ("Write notes.txt?"). The frontend adds no words of its own and never shows the tool's raw name.
-    private func approvalToolCallHeader(headline: String) -> some View {
+    @ViewBuilder
+    private var approvalToolCallHeader: some View {
+        if offer.filename != nil || offer.diffCounts != nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
+                    approvalQuestion
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    approvalEditMetadata
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    approvalQuestion
+                    approvalEditMetadata
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        } else {
+            approvalQuestion
+        }
+    }
+
+    /// The BEAM's question stays intact when metadata no longer fits on the same line.
+    private var approvalQuestion: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Image(systemName: "exclamationmark.shield")
                 .font(Typography.font(.emphasis))
-                .foregroundStyle(theme.roleColor(.needsYou))
+                .foregroundStyle(isFocused ? theme.roleColor(.needsYou) : theme.agentMutedFg)
                 .accessibilityHidden(true)
 
-            Text(headline)
-                .font(Typography.font(.body, weight: .semibold))
+            Text(summary)
+                .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.agentTextFg)
                 .lineLimit(2)
+                .anatomyPart("conversation.approvalQuestion", text: summary, font: .emphasis)
         }
+    }
+
+    private var approvalEditMetadata: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+            if let filename = offer.filename {
+                Text(filename)
+                    .font(Typography.font(.body, design: .monospaced))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(filename)
+            }
+            if let counts = offer.diffCounts {
+                AgentLineDiffCountLabel(counts: counts)
+            }
+        }
+        .anatomyPart("conversation.approvalChange")
     }
 
     // MARK: - Preview lines
 
     private func approvalPreviewLines(_ lines: [String]) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.hairline) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 approvalPreviewLine(line)
             }
         }
-        .padding(Spacing.md)
+        .padding(.vertical, Spacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(approvalPreviewBackground)
-        .overlay(approvalPreviewBorder)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.md))
     }
 
     /// A preview line wraps to the card and is never cut: a command is the decision itself, and a part of it that is not drawn is a part approved unread.
+    /// A diff is shaded across the card's width, added lines in the done role and removed lines in the failure role, so the change reads at a glance.
     private func approvalPreviewLine(_ line: String) -> some View {
-        Text(line)
-            .font(Typography.font(.caption, design: .monospaced))
-            .foregroundStyle(approvalPreviewLineColor(line))
+        let role = Self.diffRole(line)
+        return Text(line)
+            .font(Typography.font(.body, design: .monospaced))
+            .foregroundStyle(role.map { theme.roleColor($0) } ?? theme.agentTextFg.opacity(0.85))
+            .lineSpacing(ConversationMetrics.approvalDiffLineSpacing)
             .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, ConversationMetrics.insetCodePaddingH)
+            .padding(.vertical, ConversationMetrics.approvalDiffRowPaddingV)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(role.map { theme.roleColor($0).opacity(Self.diffShade) } ?? Color.clear)
     }
 
-    private func approvalPreviewLineColor(_ line: String) -> Color {
-        if line.hasPrefix("+") {
-            return Color.green.opacity(0.75)
-        }
-        if line.hasPrefix("-") {
-            return Color.red.opacity(0.75)
-        }
-        return theme.agentTextFg.opacity(0.65)
+    /// How strongly an added or removed line's role shades its row.
+    static let diffShade = 0.14
+    /// Subtle needs-you fill tint for the approval card.
+    static let cardTint = 0.10
+    static let cardBorderOpacity = 0.75
+
+    /// The colour role of a diff line: added, removed, or neither (context and file headers).
+    static func diffRole(_ line: String) -> ColorRole? {
+        if line.hasPrefix("+++") || line.hasPrefix("---") { return nil }
+        if line.hasPrefix("+") { return .done }
+        if line.hasPrefix("-") { return .failure }
+        return nil
     }
 
     // MARK: - Access lines
@@ -117,7 +169,7 @@ public struct AgentApprovalCard: View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 Text(line)
-                    .font(Typography.font(.caption))
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.agentTextFg)
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
@@ -129,15 +181,23 @@ public struct AgentApprovalCard: View {
     // MARK: - Buttons
 
     private var approvalButtons: some View {
+        // Deny is set apart from the ways to allow: at the trailing edge of a wide card, after a larger gap in a narrow one.
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.sm) {
-                approvalButtonContent
+            HStack(spacing: Spacing.md) {
+                approvalButtonContent(allowing)
+                if !denying.isEmpty {
+                    Spacer(minLength: Spacing.xl)
+                    approvalButtonContent(denying)
+                }
             }
             VStack(alignment: .leading, spacing: Spacing.sm) {
-                approvalButtonContent
+                approvalButtonContent(allowing)
+                if !denying.isEmpty {
+                    approvalButtonContent(denying)
+                        .padding(.top, Spacing.sm)
+                }
             }
         }
-        .controlSize(.small)
         .contentShape(Rectangle())
         .overlay {
             SecondaryClick {
@@ -150,60 +210,146 @@ public struct AgentApprovalCard: View {
         }
     }
 
-    /// The offer's controls in the BEAM's order, each sending its own decision. The first is the card's primary control. Each is drawn as `[key] label` while its key answers the card, and as its label alone while the composer holds the keys.
+    /// The offer's controls in the BEAM's order with their place on the card: the first is the primary control (`Allow once`).
+    private var indexedActions: [(index: Int, action: Wire.ApprovalAction)] {
+        offer.actions.enumerated().map { (index: $0.offset, action: $0.element) }
+    }
+
+    private var allowing: [(index: Int, action: Wire.ApprovalAction)] { indexedActions.filter { $0.action.decision != .reject } }
+    private var denying: [(index: Int, action: Wire.ApprovalAction)] { indexedActions.filter { $0.action.decision == .reject } }
+
+    /// Each control sends its own decision, drawn as `[key] label` while its key answers the card and as its label alone
+    /// while the composer holds the keys.
     @ViewBuilder
-    private var approvalButtonContent: some View {
-        ForEach(Array(offer.actions.enumerated()), id: \.offset) { index, action in
-            approvalButton(action, prominent: index == 0)
+    private func approvalButtonContent(_ actions: [(index: Int, action: Wire.ApprovalAction)]) -> some View {
+        ForEach(actions, id: \.index) { entry in
+            approvalButton(entry.action, prominent: entry.index == 0)
         }
     }
 
     @ViewBuilder
     private func approvalButton(_ action: Wire.ApprovalAction, prominent: Bool) -> some View {
         // A String title is drawn verbatim; a literal would be read as a localized, Markdown-styled key and restyle the BEAM's backticks.
-        let title: String = offer.keyHint == nil ? "[\(action.key)] \(action.label)" : action.label
-        let button = Button(title) {
+        let accessibleTitle: String = offer.keyHint == nil ? "[\(action.key)] \(action.label)" : action.label
+        Button {
             sendAction?(.decide(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: action.decision))
+        } label: {
+            HStack(spacing: ConversationMetrics.pillContentGap) {
+                if prominent {
+                    Image(systemName: "checkmark")
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .accessibilityHidden(true)
+                } else if action.decision == .reject {
+                    Image(systemName: "xmark")
+                        .font(Typography.font(.body, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.failure))
+                        .accessibilityHidden(true)
+                }
+                Text(action.label)
+                    .font(Typography.font(.body, weight: prominent ? .medium : .regular))
+                    .lineLimit(1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.92)
+                if offer.keyHint == nil {
+                    Text(action.key)
+                        .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(prominent ? theme.editorBg.opacity(0.75) : theme.accent)
+                }
+            }
+            .foregroundStyle(prominent ? theme.editorBg : theme.agentTextFg)
+            .padding(.horizontal, ConversationMetrics.pillPaddingH)
+            .frame(minHeight: ConversationMetrics.pillHeight)
+            .background(Capsule().fill(prominent ? theme.accent : theme.agentTextFg.opacity(0.12)))
+            .overlay(
+                Capsule().strokeBorder(
+                    prominent ? Color.clear : theme.agentTextFg.opacity(0.16),
+                    lineWidth: Spacing.pixel
+                )
+            )
+            .contentShape(Capsule())
         }
-        if prominent {
-            button.buttonStyle(.borderedProminent)
-        } else {
-            button.buttonStyle(.bordered)
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibleTitle)
     }
 
     // MARK: - Key hint
 
-    /// How to reach the card's keys from the composer, exactly as the BEAM wrote it: the keys, then what they let you do ("esc esc answer with keys").
+    /// How to reach the card's keys from the composer, split into individual keycap pills so repeated tokens like "esc esc" read clearly instead of as a typo.
     private func approvalKeyHint(_ hint: AgentComposerHint) -> some View {
-        HStack(spacing: Spacing.xs) {
-            Text(hint.keys)
-                .font(Typography.font(.caption, weight: .medium))
-                .foregroundStyle(theme.agentTextFg)
+        let keyTokens = hint.keys.split(whereSeparator: \.isWhitespace).map(String.init)
+        let keycapShape = RoundedRectangle(cornerRadius: Radius.sm)
+        let keycapFillOpacity = theme.isLightSurface
+            ? ConversationMetrics.userCardFillOpacityLight
+            : ConversationMetrics.userCardFillOpacity
+        let keycapBorderOpacity = theme.isLightSurface
+            ? ConversationMetrics.userCardBorderOpacityLight
+            : ConversationMetrics.userCardBorderOpacity
+
+        return HStack(spacing: Spacing.sm) {
+            HStack(spacing: Spacing.xs) {
+                ForEach(Array(keyTokens.enumerated()), id: \.offset) { _, token in
+                    Text(token)
+                        .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.agentTextFg)
+                        .padding(.horizontal, Spacing.sm)
+                        .padding(.vertical, Spacing.hairline)
+                        .background(keycapShape.fill(theme.roleColor(.surfaceRaised).opacity(keycapFillOpacity)))
+                        .overlay(
+                            keycapShape.strokeBorder(
+                                theme.roleColor(.border).opacity(keycapBorderOpacity),
+                                lineWidth: Spacing.pixel
+                            )
+                        )
+                }
+            }
             Text(hint.action)
-                .font(Typography.font(.caption))
+                .font(Typography.font(.body))
                 .foregroundStyle(theme.agentMutedFg)
         }
         .lineLimit(1)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(hint.keys) \(hint.action)")
     }
 
     // MARK: - Card chrome
 
+    private var isFocused: Bool { offer.keyHint == nil }
+
     private var approvalCardBackground: some View {
-        RoundedRectangle(cornerRadius: Radius.lg).fill(theme.agentCodeBg.opacity(0.9))
+        let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+        let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
+        return shape
+            .fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
+            .overlay {
+                if isFocused {
+                    shape.fill(theme.roleColor(.needsYou).opacity(ConversationMetrics.approvalFocusedTintOpacity))
+                }
+            }
+            .overlay(alignment: .leading) {
+                if isFocused {
+                    Rectangle()
+                        .fill(theme.roleColor(.needsYou))
+                        .frame(width: ConversationMetrics.approvalEdgeWidth)
+                }
+            }
+            .clipShape(shape)
     }
 
     private var approvalCardBorder: some View {
-        RoundedRectangle(cornerRadius: Radius.lg).stroke(Color.orange.opacity(0.5), lineWidth: 1)
+        let unfocusedBorderOpacity = theme.isLightSurface
+            ? ConversationMetrics.userCardBorderOpacityLight
+            : ConversationMetrics.approvalUnfocusedBorderOpacity
+        return RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+            .strokeBorder(
+                isFocused
+                    ? theme.roleColor(.needsYou).opacity(Self.cardBorderOpacity)
+                    : theme.roleColor(.border).opacity(unfocusedBorderOpacity),
+                lineWidth: Spacing.pixel
+            )
     }
 
     private var approvalPreviewBackground: some View {
-        RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(0.8))
-    }
-
-    private var approvalPreviewBorder: some View {
-        RoundedRectangle(cornerRadius: Radius.md).stroke(theme.agentCodeBorder.opacity(0.35), lineWidth: 1)
+        RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg)
     }
 
     private func approvalPreviewLabel(_ kind: UInt8) -> String {

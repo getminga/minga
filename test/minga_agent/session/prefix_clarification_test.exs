@@ -38,6 +38,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
                Session.respond_to_question_as(session, self(), target, :cancel)
 
       assert :ok = Session.claim_driver(session, self())
+      assert :ok = Session.subscribe(session, self(), questions?: true)
 
       assert {:error, :invalid_answer} =
                Session.respond_to_question_as(session, self(), target, {:choice, 12})
@@ -350,23 +351,14 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     calls = :atomics.new(1, [])
     owner = self()
 
-    client = fn model, messages, _options ->
-      count = :atomics.add_get(calls, 1, 1)
-      send(owner, {:recovery_request, count, messages})
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(calls, 1, 1)
+        send(owner, {:recovery_request, count, messages})
 
-      chunks =
-        if count == 2 do
-          response_chunks(true, count,
-            tool_calls: [
-              {"task_stop", %{"id" => "missing-child"}, "failed-child"},
-              {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
-            ]
-          )
-        else
-          response_chunks(false, count, [])
-        end
-
-      stream_response(model, chunks)
+        chunks = recovery_chunks(count)
+        stream_response(model, chunks)
+      end
     end
 
     # Stopping a child that does not exist fails before any child or model route can start.
@@ -382,7 +374,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     record = Session.session_id(session)
     previous = load_continuation(context, record)
 
-    assert :ok = Session.continue(session)
+    assert :ok = Session.send_prompt(session, "Clarify next")
 
     assert_receive {:agent_event, ^session,
                     {:tool_ended, %MingaAgent.Event.ToolEnd{name: "task_stop", is_error: true}}}
@@ -425,7 +417,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
              checkpointed.tool_checkpoint.messages
 
     assert Enum.at(saved.messages, -2) == failure
-    result = Enum.at(saved.messages, -1)
+    result = List.last(saved.messages)
     assert result.tool_call_id == "pending-question"
     assert Enum.map_join(result.content, "", & &1.text) =~ "Clarification interrupted"
 
@@ -450,7 +442,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     await_idle(session)
     completed = load_continuation(context, record)
     assert Enum.take(completed.messages, length(saved.messages)) == saved.messages
-    assert %{role: :assistant, content: [%{text: "finished"}]} = Enum.at(completed.messages, -1)
+    assert %{role: :assistant, content: [%{text: "finished"}]} = List.last(completed.messages)
   end
 
   test "reopening a waiting clarification makes the interruption explicit without asking again",
@@ -483,6 +475,28 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     refute_receive {:transport_request, _, _, _}, 0
   end
 
+  test "AgentEnd while ask_user is active does not retire the pending question", context do
+    session =
+      start_session(context,
+        questions?: true,
+        tool_calls: [{"ask_user", %{"prompt" => "Which output?"}, "active-question"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "Clarify the behavior")
+    assert_receive {:transport_request, 1, _, _}
+    assert_receive {:agent_event, ^session, {:question_requested, target, question}}
+
+    send(session, {:agent_provider_event, target.request_id, %MingaAgent.Event.AgentEnd{}})
+
+    assert {^target, ^question} = Session.pending_question(session)
+    assert Session.editor_snapshot(session).status == :tool_executing
+    assert Session.TurnExecution.phase(Call.state(session).turn_execution) == :question_waiting
+
+    assert :ok = Session.respond_to_question_as(session, self(), target, {:text, "Keep output"})
+    assert_receive {:transport_request, 2, _, _}
+    await_done(session, "ask_user")
+  end
+
   defp load_continuation(context, record) do
     assert {:ok, saved} =
              MingaAgent.SessionStore.load(record, context.store_dir,
@@ -497,4 +511,15 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     Process.exit(worker, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
   end
+
+  defp recovery_chunks(2) do
+    response_chunks(true, 2,
+      tool_calls: [
+        {"task_stop", %{"id" => "missing-child"}, "failed-child"},
+        {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
+      ]
+    )
+  end
+
+  defp recovery_chunks(count), do: response_chunks(false, count, [])
 end

@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
   # Completion includes durable checkpoints and shared filesystem waits, not a five-second event SLA.
   @durable_workflow_timeout 30_000
+  alias Minga.Config.Options
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.UsageLimits
   alias MingaAgent.ModelCandidate
@@ -64,56 +65,62 @@ defmodule MingaAgent.SessionProviderErrorTest do
       start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts})
       {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
 
-      llm_client = fn _model, _messages, opts ->
-        count = :counters.get(call_count, 1)
-        :counters.add(call_count, 1, 1)
-        send(test_pid, {:session_mcp_tools, count, Enum.map(opts[:tools], & &1.name)})
+      llm_client = fn _model, messages, opts ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+          count = :counters.get(call_count, 1)
+          :counters.add(call_count, 1, 1)
+          send(test_pid, {:session_mcp_tools, count, Enum.map(opts[:tools], & &1.name)})
 
-        chunks =
-          case count do
-            0 ->
-              [
-                ReqLLM.StreamChunk.tool_call("list_mcp_tools", %{}, %{id: "tc_list", index: 0}),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-              ]
+          chunks =
+            case count do
+              0 ->
+                [
+                  ReqLLM.StreamChunk.tool_call("list_mcp_tools", %{}, %{id: "tc_list", index: 0}),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+                ]
 
-            1 ->
-              [
-                ReqLLM.StreamChunk.text("listed"),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
-              ]
+              1 ->
+                [
+                  ReqLLM.StreamChunk.text("listed"),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ]
 
-            2 ->
-              [
-                ReqLLM.StreamChunk.tool_call("builtin_echo", %{}, %{id: "tc_builtin", index: 0}),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-              ]
+              2 ->
+                [
+                  ReqLLM.StreamChunk.tool_call("builtin_echo", %{}, %{id: "tc_builtin", index: 0}),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+                ]
 
-            _done ->
-              [
-                ReqLLM.StreamChunk.text("still works"),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
-              ]
-          end
+              _done ->
+                [
+                  ReqLLM.StreamChunk.text("still works"),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ]
+            end
 
-        # Only successful enumeration signals exhaustion; cancellation must not satisfy the wait.
-        stream =
-          Stream.transform(
-            chunks,
-            fn -> count end,
-            fn chunk, call -> {[chunk], call} end,
-            fn call ->
-              send(test_pid, {:mcp_response_stream_exhausted, call})
-              {[], call}
-            end,
-            fn _call -> :ok end
-          )
+          # Only successful enumeration signals exhaustion; cancellation must not satisfy the wait.
+          stream =
+            Stream.transform(
+              chunks,
+              fn -> count end,
+              fn chunk, call -> {[chunk], call} end,
+              fn call ->
+                send(test_pid, {:mcp_response_stream_exhausted, call})
+                {[], call}
+              end,
+              fn _call -> :ok end
+            )
 
-        mcp_session_stream(stream)
+          mcp_session_stream(stream)
+        end
       end
+
+      options_server = start_supervised!({Options, name: nil})
+      assert {:ok, :destructive} = Options.set(options_server, :agent_tool_approval, :destructive)
 
       session =
         start_test_session(
+          options_server: options_server,
           persist?: true,
           session_store_dir: Path.join(dir, "sessions"),
           event_log_server: event_log,
@@ -125,6 +132,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
             project_root: dir,
             tools: [mcp_session_builtin_tool()],
             config: %MingaAgent.Config{
+              tool_approval: :destructive,
               mcp_servers: [%ServerConfig{name: "Local Tools", command: "ignored"}]
             },
             model_resolver_opts: resolver_opts,
@@ -238,14 +246,21 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
       session =
         start_failing_native_session(dir, fn
-          0, _model, _messages, _opts ->
-            build_stream_response([
-              ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
-                id: "tc_read",
-                index: 0
-              }),
-              ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-            ])
+          0, _model, _messages, opts ->
+            # Admit round 0 with a compact body so round 1 hits the gate on the oversized prompt.
+            with :ok <-
+                   Minga.Test.SessionCase.admit_mock_request!(
+                     [%{role: :user, content: "round-0"}],
+                     opts
+                   ) do
+              build_stream_response([
+                ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+                  id: "tc_read",
+                  index: 0
+                }),
+                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+              ])
+            end
 
           _next_round, model, messages, opts ->
             # The real ReqLLM build and Minga's on_finch_request gate; transport would reach the listener.
@@ -591,8 +606,8 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
   describe "provider error presentation" do
     test "provider errors preserve running tools until matching completion" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run command")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(session, %Event.ToolStart{
@@ -827,9 +842,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
       :counters.add(call_count, 1, 1)
 
       # A four-argument responder also receives the prepared SDK call, so it can run the real ReqLLM build.
-      if is_function(respond, 4),
-        do: respond.(count, model, messages, opts),
-        else: respond.(count)
+      dispatch_mock_responder(respond, count, model, messages, opts)
     end
 
     session =
@@ -879,4 +892,14 @@ defmodule MingaAgent.SessionProviderErrorTest do
   # route; these assertions are about the stubbed remote route only.
   defp remote_candidates(candidates),
     do: Enum.reject(candidates, &(&1.selection.route.request_provider == :apple))
+
+  defp dispatch_mock_responder(respond, count, model, messages, opts)
+       when is_function(respond, 4) do
+    respond.(count, model, messages, opts)
+  end
+
+  defp dispatch_mock_responder(respond, count, _model, messages, opts) do
+    with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts),
+         do: respond.(count)
+  end
 end

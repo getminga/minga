@@ -44,6 +44,76 @@ defmodule MingaEditor.Input.Scoped do
   @cmd 0x08
   @tab 9
   @space 32
+  @native_stop {?., @cmd}
+
+  @doc "Names Stop only when the focused native Talk surface routes the platform chord to it."
+  @spec agent_stop_key_hint(EditorState.t(), Minga.RenderModel.UI.FocusOwner.t()) ::
+          String.t() | nil
+  def agent_stop_key_hint(
+        %{workspace: %{keymap_scope: :agent}} = state,
+        %{surface: :agent, responder: :editor_view}
+      ) do
+    if agent_shortcut(state, @native_stop) == {:command, :agent_abort},
+      do: Minga.Keymap.Defaults.platform_key(:agent_abort)
+  end
+
+  def agent_stop_key_hint(
+        %{workspace: %{keymap_scope: :editor}} = state,
+        %{surface: :editor, responder: :editor_view}
+      ) do
+    cua? = cua_active?(state)
+    binding_state = if cua?, do: :cua, else: :normal
+
+    if cua? or not Minga.Editing.owns_next_key?(state) do
+      case Keymap.resolve_scoped_key(:editor, binding_state, @native_stop,
+             keymap_server: state.interaction.keymap_server
+           ) do
+        {:command, :agent_abort} -> Minga.Keymap.Defaults.platform_key(:agent_abort)
+        _not_routed -> nil
+      end
+    end
+  end
+
+  def agent_stop_key_hint(_state, _owner), do: nil
+
+  @spec agent_shortcut(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
+          {:command, atom()} | {:prefix, Keymap.Bindings.node_t()} | :not_found
+  defp agent_shortcut(state, key) do
+    composer? = state.workspace.agent_ui.panel.input_focused
+
+    cond do
+      not composer? and Minga.Editing.owns_next_key?(state) -> :not_found
+      cua_active?(state) -> agent_scope_binding(state, :cua, key)
+      not composer? -> agent_scope_binding(state, :normal, key)
+      Minga.Editing.inserting?(state) -> agent_scope_binding(state, :insert, key)
+      true -> AgentPanel.composer_normal_binding(state, key)
+    end
+  end
+
+  @spec agent_scope_binding(
+          EditorState.t(),
+          Scope.vim_state(),
+          {non_neg_integer(), non_neg_integer()}
+        ) ::
+          {:command, atom()} | {:prefix, Keymap.Bindings.node_t()} | :not_found
+  defp agent_scope_binding(state, vim_state, key) do
+    case pending_agent_binding(state, key) do
+      :not_found ->
+        Keymap.resolve_scoped_key(:agent, vim_state, key, AgentPanel.keymap_context(state))
+
+      bound ->
+        bound
+    end
+  end
+
+  @spec pending_agent_binding(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
+          {:command, atom()} | {:prefix, Keymap.Bindings.node_t()} | :not_found
+  defp pending_agent_binding(state, key) do
+    case UIState.pending_prefix(state.workspace.agent_ui) do
+      nil -> :not_found
+      prefix -> Keymap.Bindings.lookup(prefix, key)
+    end
+  end
 
   # ── Handler callback ───────────────────────────────────────────────────────
 
@@ -64,7 +134,10 @@ defmodule MingaEditor.Input.Scoped do
       Minga.Editing.active_model(state) == Minga.Editing.Model.CUA ->
         resolve_editor_key(state, :cua, {cp, mods})
 
-      Bitwise.band(mods, @cmd) != 0 ->
+      Minga.Editing.owns_next_key?(state) ->
+        {:passthrough, state}
+
+      Bitwise.band(mods, @cmd) != 0 or (Bitwise.band(mods, @ctrl) != 0 and cp in [13, 127]) ->
         resolve_editor_key(state, :normal, {cp, mods})
 
       true ->
@@ -244,9 +317,7 @@ defmodule MingaEditor.Input.Scoped do
            keymap_server: state.interaction.keymap_server
          ) do
       {:command, command} ->
-        if MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command),
-          do: {:handled, Commands.execute(state, command)},
-          else: {:handled, state}
+        dispatch_editor_command(state, vim_state, command)
 
       {:prefix, _node} ->
         {:handled, state}
@@ -255,6 +326,26 @@ defmodule MingaEditor.Input.Scoped do
         {:passthrough, state}
     end
   end
+
+  @spec dispatch_editor_command(EditorState.t(), :cua | :normal, atom()) ::
+          MingaEditor.Input.Handler.result()
+  defp dispatch_editor_command(state, vim_state, command) do
+    cond do
+      MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command) ->
+        state = clear_normal_pending(state, vim_state)
+        {:handled, Commands.execute(state, command)}
+
+      Minga.Editing.owns_next_key?(state) ->
+        {:passthrough, state}
+
+      true ->
+        {:handled, state}
+    end
+  end
+
+  @spec clear_normal_pending(EditorState.t(), :cua | :normal) :: EditorState.t()
+  defp clear_normal_pending(state, :normal), do: MingaEditor.KeyDispatch.cancel_pending(state)
+  defp clear_normal_pending(state, :cua), do: state
 
   @spec resolve_scope_key(
           EditorState.t(),

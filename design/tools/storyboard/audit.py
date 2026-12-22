@@ -1,14 +1,13 @@
 """Layout audit: measures every rendered storyboard scenario against docs/design/anatomy.md (#4036, AC 5).
 
-Usage, from the repository root, after `renders.py render` (and `render-macos` for macOS):
+Usage, from the repository root, after `renders.py render` and `renders.py render-macos`:
 
-  python3 design/tools/storyboard/audit.py [--out DIR] [--frontends tui,macos] [--check]
+  python3 design/tools/storyboard/audit.py [--out DIR] [--frontends macos] [--check]
 
-It reads the parts each frontend measured in its renders (macOS: the views tagged with `anatomyPart`; TUI: the parts
-the Go renderer found in its cell grid by their semantic text), and the pixel inks macOS sampled under the text parts
-whose visibility a rule checks. It reads every measurement it expects from the token scales,
-`macos/Sources/Views/Shared/ChromeTokens.swift` and `go/tui/internal/ui/chrome_tokens.go`, and the row pitch from
-`docs/design/anatomy.md`, so it carries no numbers of its own.
+It reads the parts macOS measured in its renders (the views tagged with `anatomyPart`), and the pixel inks macOS
+sampled under the text parts whose visibility a rule checks. It reads every measurement it expects from the token scale
+in `macos/Sources/Views/Shared/ChromeTokens.swift`, the component spacing constants in `StatusBarView.swift` and
+`WhichKeyOverlay.swift`, and the row pitch from `docs/design/anatomy.md`, so it carries no numbers of its own.
 
 It writes DIR/audit.json, one row per finding:
 
@@ -37,7 +36,8 @@ import selection  # noqa: E402
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = ROOT / "_build" / "storyboard"
 SWIFT_TOKENS = ROOT / "macos/Sources/Views/Shared/ChromeTokens.swift"
-GO_TOKENS = ROOT / "go/tui/internal/ui/chrome_tokens.go"
+STATUS_BAR = ROOT / "macos/Sources/Views/EditorChrome/StatusBarView.swift"
+WHICH_KEY_OVERLAY = ROOT / "macos/Sources/Views/Overlays/WhichKeyOverlay.swift"
 ANATOMY = ROOT / "docs/design/anatomy.md"
 EXCEPTIONS = ROOT / "test/storyboard/audit_exceptions.toml"
 MAC_TOLERANCE = 0.5
@@ -50,48 +50,55 @@ class Failure(Exception):
 # -- the scales -------------------------------------------------------------------------------------------------
 
 
+def _spacing_expr(points, source, name, default=None):
+    match = re.search(rf"static let {name}: CGFloat = ([^\n]+)", source)
+    if not match:
+        if default is not None:
+            return default
+        raise Failure(f"missing static let {name} in {WHICH_KEY_OVERLAY}")
+    expr = match.group(1).strip()
+    if re.fullmatch(r"[\d.]+", expr):
+        return float(expr)
+    steps = re.findall(r"Spacing\.(\w+)", expr)
+    if steps and re.fullmatch(r"(?:Spacing\.\w+\s*\+\s*)*Spacing\.\w+", expr):
+        return sum(points[step] for step in steps)
+    raise Failure(f"unsupported spacing expression for {name}: {expr}")
+
+
 class Scale:
-    """Every measurement the audit expects, read from the two token sources and the anatomy."""
+    """Every measurement the audit expects, read from the Swift token sources and the anatomy."""
 
     def __init__(self):
         swift = SWIFT_TOKENS.read_text()
         spacing = re.search(r"enum Spacing \{(.*?)\n\}", swift, re.S).group(1)
         self.points = {name: float(value) for name, value in re.findall(r"static let (\w+): CGFloat = ([\d.]+)", spacing)}
-        go = GO_TOKENS.read_text()
-        self.cell_width = int(re.search(r"cellWidthPoints = (\d+)", go).group(1))
-        self.cell_height = int(re.search(r"cellHeightPoints = (\d+)", go).group(1))
-        self.go_steps = {name.lower(): int(value) for name, value in re.findall(r"\bspace(\w+) space = (\d+)", go)}
-        self.metrics = {}
-        for name, value in re.findall(r"^\t(\w+)\s+= (space\w+|\d+)", go, re.M):
-            self.metrics[name] = value
+        sb_source = STATUS_BAR.read_text()
+        side_inset = re.search(r"static let sideInset: CGFloat = Spacing\.(\w+)", sb_source).group(1)
+        self.modeline_mac_inset = self.points[side_inset]
+        sb_gap = re.search(r"gap: Spacing\.(\w+)", sb_source).group(1)
+        wk_source = WHICH_KEY_OVERLAY.read_text()
+        wk_row_pitch = _spacing_expr(self.points, wk_source, "rowPitch")
+        wk_row_spacing = _spacing_expr(self.points, wk_source, "rowSpacing", default=0.0)
+        self.which_key_mac_pitch = wk_row_pitch + wk_row_spacing
+        self.which_key_mac_inset = _spacing_expr(self.points, wk_source, "sideInset")
+        self.which_key_mac_row_inset = _spacing_expr(self.points, wk_source, "rowInsetH", default=0.0)
+        self.which_key_mac_icon_to_label = _spacing_expr(self.points, wk_source, "iconToLabelGap")
+        wk_col_gap = re.search(r"columnGap: Spacing\.(\w+)", wk_source).group(1)
+        self.metrics = {"whichKeyColumnGap": wk_col_gap, "modelineSegmentGap": sb_gap}
         anatomy = ANATOMY.read_text()
         self.row_pitch = float(re.search(r"every clickable row is (\d+) pt", anatomy).group(1))
-        if set(self.go_steps) != set(self.points):
-            raise Failure(f"the macOS and TUI spacing scales name different steps: {sorted(set(self.points) ^ set(self.go_steps))}")
+        pane_header_block = re.search(r"enum PaneHeaderMetrics \{(.*?)\n\}", swift, re.S).group(1)
+        self.pane_header_height = _spacing_expr(self.points, pane_header_block, "height")
+        self.pane_header_inset = _spacing_expr(self.points, pane_header_block, "railPaddingH")
 
     def step(self, metric):
-        """The spacing step a part metric names in chrome_tokens.go (whichKeyColumnGap -> panel)."""
-        value = self.metrics[metric]
-        if not value.startswith("space"):
-            raise Failure(f"{metric} is not a spacing step")
-        return value[len("space"):].lower()
+        """The spacing step a part metric names in the Swift views (whichKeyColumnGap -> panel)."""
+        if metric not in self.metrics:
+            raise Failure(f"unknown spacing metric {metric}")
+        return self.metrics[metric]
 
     def mac(self, metric):
         return self.points[self.step(metric)]
-
-    def cols(self, metric):
-        literal = self.metrics[metric]
-        if literal.isdigit():
-            return int(literal)
-        points = self.go_steps[self.step(metric)]
-        cols = points // self.cell_width
-        return 1 if cols == 0 and points >= self.go_steps["xs"] else cols
-
-    def rows(self, metric):
-        literal = self.metrics[metric]
-        if literal.isdigit():
-            return int(literal)
-        return self.go_steps[self.step(metric)] // self.cell_height
 
 
 # -- findings --------------------------------------------------------------------------------------------------------
@@ -131,26 +138,42 @@ def by_part(parts, name):
 
 
 def which_key(audit, frame, parts, mac):
+    if not mac:
+        return
     panel = by_part(parts, "whichKey.panel")
     keys, labels = by_part(parts, "whichKey.entryKey"), by_part(parts, "whichKey.entryLabel")
     if not panel or not keys:
         return
     panel = panel[0]["frame"]
     scale = audit.scale
-    tolerance = MAC_TOLERANCE if mac else 0
+    tolerance = MAC_TOLERANCE
     trailing = by_part(parts, "whichKey.entryCount") + by_part(parts, "whichKey.platformKey")
+    icons = by_part(parts, "whichKey.entryIcon")
     headings = by_part(parts, "whichKey.groupName")
     bands = which_key_bands(parts, keys, labels, mac)
-    pitch = scale.row_pitch if mac else scale.rows("whichKeyEntryRows")
-    key_to_label = scale.mac("whichKeyKeyToLabel") if mac else scale.cols("whichKeyKeyToLabel")
-    column_gap = scale.mac("whichKeyColumnGap") if mac else scale.cols("whichKeyColumnGap")
-    inset = scale.mac("whichKeyInsetH") if mac else scale.cols("whichKeyInsetH")
+    pitch = scale.which_key_mac_pitch
+    column_gap = scale.mac("whichKeyColumnGap")
+    inset = scale.which_key_mac_inset
     for column, next_column in (pair for cols in bands for pair in zip(cols, cols[1:] + [None])):
         key_edge = max(k["frame"][0] + k["frame"][2] for k, _ in column)
         label_edges = {l["frame"][0] for _, l in column}
         label_edge = min(label_edges)
-        audit.check(frame, "whichKey.entry", "key to label", key_to_label, label_edge - key_edge, tolerance)
-        audit.record(frame, "whichKey.entry", "key to label", label_edge - key_edge)
+        if mac:
+            col_icons = []
+            for k, l in column:
+                k_mid = k["frame"][1] + k["frame"][3] / 2
+                row_icons = [ic for ic in icons if abs((ic["frame"][1] + ic["frame"][3] / 2) - k_mid) <= 2 and ic["frame"][0] < l["frame"][0]]
+                if row_icons:
+                    col_icons.append(max(row_icons, key=lambda ic: ic["frame"][0]))
+            if col_icons:
+                icon_right = max(ic["frame"][0] + ic["frame"][2] for ic in col_icons)
+                audit.check(frame, "whichKey.entry", "icon to label", scale.which_key_mac_icon_to_label, label_edge - icon_right, tolerance)
+            key_rights = [k["frame"][0] + k["frame"][2] for k, _ in column]
+            if max(key_rights) - min(key_rights) > tolerance:
+                audit.flag(frame, "whichKey.entryKey", "one trailing edge per key column", max(key_rights), min(key_rights))
+        else:
+            audit.check(frame, "whichKey.entry", "key to label", key_to_label, label_edge - key_edge, tolerance)
+            audit.record(frame, "whichKey.entry", "key to label", label_edge - key_edge)
         if max(label_edges) - label_edge > tolerance:
             audit.flag(frame, "whichKey.entryLabel", "one leading edge per key column", label_edge, max(label_edges))
         for (key, _), (next_key, _) in zip(column, column[1:]):
@@ -164,15 +187,50 @@ def which_key(audit, frame, parts, mac):
             for key, label in column:
                 if key.get("baseline") is not None and label.get("baseline") is not None:
                     audit.check(frame, "whichKey.entry", "one baseline per row", key["baseline"], label["baseline"], MAC_TOLERANCE)
-        if next_column is not None:
+                else:
+                    key_mid = key["frame"][1] + key["frame"][3] / 2
+                    label_mid = label["frame"][1] + label["frame"][3] / 2
+                    audit.check(frame, "whichKey.entry", "row alignment", key_mid, label_mid, 1.0)
+        if not mac and next_column is not None:
+            col_left = min(k["frame"][0] for k, _ in column)
             next_left = min(k["frame"][0] for k, _ in next_column)
-            # The column ends after its longest entry: the label and, when shown, its count and ⌘ key.
+            band_top = min(k["frame"][1] for k, _ in column) - 1
+            # The column ends after its longest entry (label, count, ⌘ key) or its section heading when wider.
             right = max(row_right(label, trailing, next_left, mac) for _, label in column)
+            for heading in headings:
+                hx, hy, hw, _ = heading["frame"]
+                if col_left <= hx < next_left and hy == band_top:
+                    right = max(right, hx + hw)
             audit.check(frame, "whichKey.column", "column gap", column_gap, next_left - right, tolerance)
-    first = min(k["frame"][0] for cols in bands if cols for k, _ in cols[0])
-    border = 0 if mac else 1
-    audit.check(frame, "whichKey.panel", "inset", inset, first - panel[0] - border, tolerance)
-    for part in keys + labels + trailing:
+    if mac:
+        mac_cols = by_part(parts, "whichKey.column")
+        if mac_cols:
+            by_band = defaultdict(list)
+            for col in mac_cols:
+                band_y = round(col["frame"][1] * 2) / 2
+                by_band[band_y].append(col["frame"])
+            for band_cols in by_band.values():
+                band_cols.sort(key=lambda c: c[0])
+                for col_f, next_col_f in zip(band_cols, band_cols[1:]):
+                    audit.check(frame, "whichKey.column", "column gap", column_gap, next_col_f[0] - (col_f[0] + col_f[2]), tolerance)
+        else:
+            for column, next_column in (pair for cols in bands for pair in zip(cols, cols[1:] + [None])):
+                if next_column is not None:
+                    next_left = min(l["frame"][0] for _, l in next_column)
+                    right = max(k["frame"][0] + k["frame"][2] for k, _ in column)
+                    audit.check(frame, "whichKey.column", "column gap", column_gap, next_left - right, tolerance)
+    if mac:
+        mac_cols = by_part(parts, "whichKey.column")
+        if mac_cols:
+            first = min(c["frame"][0] for c in mac_cols)
+        else:
+            leading_candidates = [ic["frame"][0] for ic in icons] or [l["frame"][0] for cols in bands if cols for _, l in cols[0]]
+            first = min(leading_candidates) - scale.which_key_mac_row_inset
+        audit.check(frame, "whichKey.panel", "inset", inset, first - panel[0], tolerance)
+    else:
+        first = min(k["frame"][0] for cols in bands if cols for k, _ in cols[0])
+        audit.check(frame, "whichKey.panel", "inset", inset, first - panel[0] - 1, tolerance)
+    for part in keys + labels + trailing + icons:
         x, y, w, h = part["frame"]
         if x < panel[0] or y < panel[1] or x + w > panel[0] + panel[2] or y + h > panel[1] + panel[3]:
             audit.flag(frame, part["part"], "nothing clips", "inside the panel", part["frame"])
@@ -183,11 +241,13 @@ def which_key(audit, frame, parts, mac):
 
 def row_right(label, trailing, before, mac):
     """The right edge of an entry: its label, or the count or ⌘ key after it on the same row, before the next column."""
-    x, y, w, _ = label["frame"]
+    x, y, w, h = label["frame"]
+    y_mid = y + h / 2
     right = x + w
     for part in trailing:
-        px, py, pw, _ = part["frame"]
-        if abs(py - y) <= (2 if mac else 0) and right <= px < before:
+        px, py, pw, ph = part["frame"]
+        same_y = abs((py + ph / 2) - y_mid) <= 2 if mac else py == y
+        if same_y and right <= px < before:
             right = max(right, px + pw)
     return right
 
@@ -200,9 +260,27 @@ def heading_between(headings, key, next_key):
 
 
 def which_key_bands(parts, keys, labels, mac):
-    """Native column frames identify the top of each band, even when columns reuse the same x in another band."""
+    """Native column frames (macOS) or group headings (TUI) identify each band and column."""
     columns = by_part(parts, "whichKey.column") if mac else []
-    tops = sorted({column["frame"][1] for column in columns})
+    if mac and columns:
+        by_band = defaultdict(list)
+        for col in columns:
+            by_band[round(col["frame"][1] * 2) / 2].append(col["frame"])
+        bands = []
+        for band_y in sorted(by_band):
+            band = []
+            for cx, cy, cw, ch in sorted(by_band[band_y], key=lambda c: c[0]):
+                col_keys = [k for k in keys if cx - 1 <= k["frame"][0] <= cx + cw + 1 and cy - 1 <= k["frame"][1] <= cy + ch + 1]
+                col_labels = [l for l in labels if cx - 1 <= l["frame"][0] <= cx + cw + 1 and cy - 1 <= l["frame"][1] <= cy + ch + 1]
+                pairs = _pair_entries(col_keys, col_labels, mac=True)
+                if pairs:
+                    band.append(sorted(pairs, key=lambda e: e[0]["frame"][1]))
+            if band:
+                bands.append(band)
+        return bands
+
+    headings = by_part(parts, "whichKey.groupName") if not mac else []
+    tops = sorted({h["frame"][1] for h in headings})
     if len(tops) <= 1:
         return [cluster_columns(keys, labels, mac)]
 
@@ -218,24 +296,43 @@ def which_key_bands(parts, keys, labels, mac):
     ]
 
 
-def cluster_columns(keys, labels, mac):
+def _pair_entries(keys, labels, mac):
     entries = []
     for key in keys:
-        same_row = [l for l in labels if abs(l["frame"][1] - key["frame"][1]) <= (2 if mac else 0) and l["frame"][0] > key["frame"][0]]
+        k_mid = key["frame"][1] + key["frame"][3] / 2
+        same_row = [
+            l for l in labels
+            if (abs((l["frame"][1] + l["frame"][3] / 2) - k_mid) <= 2 if mac else l["frame"][1] == key["frame"][1])
+            and (l["frame"][0] < key["frame"][0] if mac else l["frame"][0] > key["frame"][0])
+        ]
         if same_row:
-            entries.append((key, min(same_row, key=lambda l: l["frame"][0])))
+            matched = max(same_row, key=lambda l: l["frame"][0]) if mac else min(same_row, key=lambda l: l["frame"][0])
+            entries.append((key, matched))
+    return entries
+
+
+def cluster_columns(keys, labels, mac):
+    entries = _pair_entries(keys, labels, mac)
     entries.sort(key=lambda e: e[1]["frame"][0])
     groups = []
     for entry in entries:
-        # A new column starts where a label's leading edge is past the previous column's widest label.
-        if groups and entry[0]["frame"][0] < max(l["frame"][0] + l["frame"][2] for _, l in groups[-1]):
-            groups[-1].append(entry)
+        if mac:
+            if groups and entry[1]["frame"][0] < max(k["frame"][0] + k["frame"][2] for k, _ in groups[-1]):
+                groups[-1].append(entry)
+            else:
+                groups.append([entry])
         else:
-            groups.append([entry])
+            # A new column starts where a label's leading edge is past the previous column's widest label.
+            if groups and entry[0]["frame"][0] < max(l["frame"][0] + l["frame"][2] for _, l in groups[-1]):
+                groups[-1].append(entry)
+            else:
+                groups.append([entry])
     return [sorted(group, key=lambda e: e[0]["frame"][1]) for group in groups]
 
 
 def modeline(audit, frame, parts, mac):
+    if not mac:
+        return
     bar = by_part(parts, "modeline")
     segments = sorted(by_part(parts, "modeline.segment"), key=lambda p: p["frame"][0])
     controls = by_part(parts, "modeline.control")
@@ -243,9 +340,9 @@ def modeline(audit, frame, parts, mac):
         return
     bar = bar[0]["frame"]
     scale = audit.scale
-    tolerance = MAC_TOLERANCE if mac else 0
-    inset = scale.mac("modelineInset") if mac else scale.cols("modelineInset")
-    gap = scale.mac("modelineSegmentGap") if mac else scale.cols("modelineSegmentGap")
+    tolerance = MAC_TOLERANCE
+    inset = scale.modeline_mac_inset
+    gap = scale.mac("modelineSegmentGap")
     leading = min(p["frame"][0] for p in segments + controls)
     audit.check(frame, "modeline", "leading inset", inset, leading - bar[0], tolerance)
     left = [s for s in segments if s["frame"][0] < bar[0] + bar[2] / 2]
@@ -266,7 +363,7 @@ def modeline(audit, frame, parts, mac):
 def queue_header(audit, frame, parts, mac):
     titles = by_part(parts, "queue.title")
     summaries = by_part(parts, "queue.summary")
-    if frame["scenario"] in {"minga.queue", "minga.queue.empty"}:
+    if frame["scenario"] == "minga.queue" or (frame["scenario"] == "minga.queue.empty" and not mac):
         for name, found in [("queue.title", titles), ("queue.summary", summaries)]:
             if not found:
                 audit.flag(frame, name, "part tagged", "shown in the focused queue header", "none")
@@ -358,6 +455,36 @@ def act_menu(audit, frame, parts, samples, mac):
             audit.flag(frame, "actMenu.decision", "aligned decisions", "two equal boxes on the same top edge", decisions)
 
 
+def pane_headers(audit, frame, parts, mac):
+    """Shared 32 pt split pane header rail: fixed height, shared leading inset, non-overlapping body (#5571)."""
+    if not mac:
+        return
+    headers = [p for p in by_part(parts, "pane.header") if not p.get("missing")]
+    if not headers:
+        return
+    scale = audit.scale
+    icons = [p for p in by_part(parts, "pane.header.icon") if not p.get("missing")]
+    conv_panes = [p for p in by_part(parts, "conversation.pane") if not p.get("missing")]
+    for header in headers:
+        hx, hy, hw, hh = header["frame"]
+        audit.check(frame, "pane.header", "rail height", scale.pane_header_height, hh, MAC_TOLERANCE)
+        audit.record(frame, "pane.header", "height", hh)
+        in_header = [
+            icon for icon in icons
+            if hx - MAC_TOLERANCE <= icon["frame"][0] <= hx + hw
+            and hy - MAC_TOLERANCE <= icon["frame"][1] <= hy + hh
+        ]
+        if in_header:
+            icon = min(in_header, key=lambda p: p["frame"][0])
+            audit.check(frame, "pane.header.icon", "shared leading inset", scale.pane_header_inset, icon["frame"][0] - hx, MAC_TOLERANCE)
+        for cp in conv_panes:
+            cx, cy, cw, ch = cp["frame"]
+            overlaps_x = cx < hx + hw - MAC_TOLERANCE and hx < cx + cw - MAC_TOLERANCE
+            overlaps_y = cy < hy + hh - MAC_TOLERANCE and hy < cy + ch - MAC_TOLERANCE
+            if overlaps_x and overlaps_y:
+                audit.flag(frame, "pane.header", "non-overlapping body", f"body starts at >= {hy + hh}", cp["frame"])
+
+
 def same_component(audit):
     for (frontend, theme, size, part, rule), values in audit.metrics.items():
         if len(set(values.values())) > 1:
@@ -426,7 +553,7 @@ def run_audit(out, frontends, chosen=None):
         if scenario["status"] != "built" or not selection.selected(chosen, scenario["id"]):
             continue
         sid = scenario["id"]
-        exports = sorted((renders / sid).glob("macos-*.json")) + sorted((renders / sid).glob("tui-*.parts.json"))
+        exports = sorted((renders / sid).glob("macos-*.json"))
         for path in exports:
             export = json.loads(path.read_text())
             frontend = export["frontend"]
@@ -441,6 +568,7 @@ def run_audit(out, frontends, chosen=None):
             which_key(audit, frame, parts, mac)
             modeline(audit, frame, parts, mac)
             queue_header(audit, frame, parts, mac)
+            pane_headers(audit, frame, parts, mac)
             act_menu(audit, frame, parts, export.get("samples", []), mac)
             fold_summary(audit, frame, parts, export.get("samples", []), mac)
     same_component(audit)
@@ -466,7 +594,7 @@ def evaluate(out, frontends, quarantine_native_tooltip=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    parser.add_argument("--frontends", default="tui,macos")
+    parser.add_argument("--frontends", default="macos")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--quarantine-native-tooltip", action="store_true", help="do not require macOS chrome.tooltip exception hits pending #4614")
     args = parser.parse_args(argv)

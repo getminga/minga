@@ -137,7 +137,9 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
 
     actions =
       case Enum.find(segments, &(&1.id == :change)) do
-        %Segment{target: {:next_minga_change, window, buffer, version, revision, point} = next} =
+        %Segment{
+          target: {:next_minga_change, window, buffer, version, sequence, revision, point} = next
+        } =
             change
         when state.workspace.editing.mode == :normal ->
           for {id, label, command, action} <- [
@@ -156,7 +158,8 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
               target:
                 if(action == :next,
                   do: next,
-                  else: {:in_file_review, action, window, buffer, version, revision, point}
+                  else:
+                    {:in_file_review, action, window, buffer, version, sequence, revision, point}
                 )
             }
           end

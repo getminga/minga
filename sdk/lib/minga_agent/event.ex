@@ -16,10 +16,12 @@ defmodule MingaAgent.Event do
           | retry_scheduled()
           | thinking_delta()
           | tool_start()
+          | tool_executing()
           | tool_update()
           | tool_waiting_for_save()
           | tool_end()
           | tool_approval()
+          | question_request()
           | tool_file_changed()
           | system_message()
           | context_usage()
@@ -40,7 +42,13 @@ defmodule MingaAgent.Event do
           name: String.t(),
           args: map(),
           invocation_key: term(),
-          entry_id: pos_integer() | nil
+          entry_id: pos_integer() | nil,
+          execution: :waiting | :running
+        }
+  @type tool_executing :: %__MODULE__.ToolExecuting{
+          invocation_key: {String.t(), String.t(), String.t()},
+          monotonic_ms: integer(),
+          unix_ms: non_neg_integer()
         }
   @type tool_update :: %__MODULE__.ToolUpdate{
           tool_call_id: String.t(),
@@ -66,6 +74,11 @@ defmodule MingaAgent.Event do
           tool_call_id: String.t(),
           name: String.t(),
           args: map(),
+          reply_to: pid()
+        }
+  @type question_request :: %__MODULE__.QuestionRequest{
+          tool_call_id: String.t(),
+          question: map() | struct(),
           reply_to: pid()
         }
   @type tool_file_changed :: %__MODULE__.ToolFileChanged{
@@ -145,14 +158,27 @@ defmodule MingaAgent.Event do
   defmodule ToolStart do
     @moduledoc false
     @enforce_keys [:tool_call_id, :name]
-    defstruct [:tool_call_id, :name, :invocation_key, :entry_id, args: %{}]
+    defstruct [:tool_call_id, :name, :invocation_key, :entry_id, args: %{}, execution: :running]
 
     @type t :: %__MODULE__{
             tool_call_id: String.t(),
             name: String.t(),
             args: map(),
             invocation_key: term(),
-            entry_id: pos_integer() | nil
+            entry_id: pos_integer() | nil,
+            execution: :waiting | :running
+          }
+  end
+
+  defmodule ToolExecuting do
+    @moduledoc false
+    @enforce_keys [:invocation_key, :monotonic_ms, :unix_ms]
+    defstruct [:invocation_key, :monotonic_ms, :unix_ms]
+
+    @type t :: %__MODULE__{
+            invocation_key: {String.t(), String.t(), String.t()},
+            monotonic_ms: integer(),
+            unix_ms: non_neg_integer()
           }
   end
 
@@ -205,14 +231,27 @@ defmodule MingaAgent.Event do
   defmodule ToolApproval do
     @moduledoc false
     @enforce_keys [:tool_call_id, :name, :reply_to]
-    defstruct [:tool_call_id, :name, :reply_to, :working_directory, args: %{}]
+    defstruct [:tool_call_id, :name, :reply_to, :working_directory, :preview, args: %{}]
 
     @type t :: %__MODULE__{
             tool_call_id: String.t(),
             name: String.t(),
             args: map(),
             reply_to: pid(),
-            working_directory: String.t() | nil
+            working_directory: String.t() | nil,
+            preview: term()
+          }
+  end
+
+  defmodule QuestionRequest do
+    @moduledoc false
+    @enforce_keys [:tool_call_id, :question, :reply_to]
+    defstruct [:tool_call_id, :question, :reply_to]
+
+    @type t :: %__MODULE__{
+            tool_call_id: String.t(),
+            question: map() | struct(),
+            reply_to: pid()
           }
   end
 

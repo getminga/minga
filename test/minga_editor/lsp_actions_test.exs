@@ -41,7 +41,7 @@ defmodule MingaEditor.LspActionsTest do
 
   describe "definition and hover responses" do
     test "definition response reports errors and empty results" do
-      failed =
+      {:failed, failed} =
         LspActions.handle_definition_response(
           fake_state(),
           {:error, %{"message" => "fail"}},
@@ -58,7 +58,7 @@ defmodule MingaEditor.LspActionsTest do
       ]
 
       for {response, expected_status} <- cases do
-        result = LspActions.handle_definition_response(fake_state(), response, :utf16)
+        {:failed, result} = LspActions.handle_definition_response(fake_state(), response, :utf16)
         assert result.shell_runtime.state.notice.message == expected_status
       end
     end
@@ -72,7 +72,7 @@ defmodule MingaEditor.LspActionsTest do
 
       uri = "file://#{path}"
 
-      result =
+      {:applied, result} =
         LspActions.handle_peek_definition_response(
           fake_state(),
           {:ok, location(uri, 1, 6)},
@@ -243,40 +243,6 @@ defmodule MingaEditor.LspActionsTest do
     end
   end
 
-  describe "prepare rename response" do
-    test "opens rename command with placeholders or range text" do
-      cases = [
-        {{:ok, %{"placeholder" => "myVar"}}, nil, "rename myVar"},
-        {{:ok, %{"range" => range(0, 4, 15), "placeholder" => "hello_world"}}, nil,
-         "rename hello_world"},
-        {{:ok, flat_range(0, 4, 15)}, "def hello_world do\n  :ok\nend", "rename hello_world"},
-        {{:ok, %{"range" => range(0, 4, 15)}}, "def hello_world do\n  :ok\nend",
-         "rename hello_world"},
-        {{:ok, flat_range(0, 0, 5)}, nil, "rename "}
-      ]
-
-      for {response, buffer_content, expected_input} <- cases do
-        state =
-          if buffer_content,
-            do: fake_state_with_buffer(start_buffer!(buffer_content)),
-            else: fake_state_with_vim()
-
-        state = %{state | workspace: %{state.workspace | editing: VimState.new()}}
-        result = LspActions.handle_prepare_rename_response(state, response)
-
-        assert result.workspace.editing.mode == :command
-        assert result.workspace.editing.mode_state.input == expected_input
-      end
-    end
-
-    test "reports cannot-rename for failed responses" do
-      for response <- [{:error, "not renameable"}, {:ok, nil}] do
-        result = LspActions.handle_prepare_rename_response(fake_state_with_vim(), response)
-        assert result.shell_runtime.state.notice.message == "Cannot rename at this position"
-      end
-    end
-  end
-
   describe "CodeActionSource" do
     test "candidates expose quickfix labels, preferred marker, and empty context behavior" do
       actions = [
@@ -304,13 +270,6 @@ defmodule MingaEditor.LspActionsTest do
   end
 
   defp range(line, start_col, end_col) do
-    %{
-      "start" => %{"line" => line, "character" => start_col},
-      "end" => %{"line" => line, "character" => end_col}
-    }
-  end
-
-  defp flat_range(line, start_col, end_col) do
     %{
       "start" => %{"line" => line, "character" => start_col},
       "end" => %{"line" => line, "character" => end_col}
@@ -355,7 +314,7 @@ defmodule MingaEditor.LspActionsTest do
       viewport: Viewport.new(24, 80),
       picker_ui: %{context: %{actions: actions}},
       capabilities: %{},
-      theme: MingaEditor.UI.Theme.get!(:doom_one)
+      theme: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
     }
   end
 
@@ -372,10 +331,5 @@ defmodule MingaEditor.LspActionsTest do
   defp fake_state_with_buffer(buf) do
     state = fake_state()
     %{state | workspace: %{state.workspace | buffers: %Buffers{active: buf, list: [buf]}}}
-  end
-
-  defp fake_state_with_vim do
-    state = fake_state()
-    %{state | workspace: %{state.workspace | editing: VimState.new()}}
   end
 end

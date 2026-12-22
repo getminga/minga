@@ -371,6 +371,22 @@ defmodule MingaEditor.RenderModel.Window.RowLayout do
   @spec total_rows(t()) :: non_neg_integer()
   def total_rows(%__MODULE__{total_rows: total_rows}), do: total_rows
 
+  @doc "Returns the visible rank of `{line, offset}` clamped within `line`'s display group."
+  @spec anchor_rank(t(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
+  def anchor_rank(%__MODULE__{lines: 0}, _line, _offset), do: 0
+
+  def anchor_rank(
+        %__MODULE__{folds: folds, decorated: decorated, lines: lines} = layout,
+        line,
+        offset
+      )
+      when is_integer(line) and line >= 0 and is_integer(offset) and offset >= 0 do
+    head = header_line(folds, min(line, lines - 1))
+    {above, below} = virtual_rows(decorated, head)
+    group_size = length(above) + 1 + length(below)
+    group_start(layout, head) + min(offset, max(group_size - 1, 0))
+  end
+
   @doc """
   Returns the rank of the row that carries `line`'s count: the line's own row, or its closed fold's header. A line
   a closed fold hides answers with its fold's header.

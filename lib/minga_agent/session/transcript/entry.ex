@@ -13,7 +13,7 @@ defmodule MingaAgent.Session.Transcript.Entry do
   alias MingaAgent.TranscriptEntry
 
   @enforce_keys [:id, :ordinal, :message, :created_revision, :content_revision, :change_revision]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [:occurred_at, :reply_summary]
 
   @type t :: %__MODULE__{
           id: pos_integer(),
@@ -21,16 +21,20 @@ defmodule MingaAgent.Session.Transcript.Entry do
           message: Message.t(),
           created_revision: non_neg_integer(),
           content_revision: non_neg_integer(),
-          change_revision: non_neg_integer()
+          change_revision: non_neg_integer(),
+          occurred_at: DateTime.t() | nil,
+          reply_summary: TranscriptEntry.reply_summary() | nil
         }
 
   @doc "Creates the current facts for an identified source entry."
   @spec new(TranscriptEntry.t(), non_neg_integer(), non_neg_integer()) :: t()
-  def new(%TranscriptEntry{id: id, message: message}, ordinal, revision) do
+  def new(%TranscriptEntry{} = entry, ordinal, revision) do
     %__MODULE__{
-      id: id,
+      id: entry.id,
       ordinal: ordinal,
-      message: message,
+      message: entry.message,
+      occurred_at: entry.occurred_at,
+      reply_summary: entry.reply_summary,
       created_revision: revision,
       content_revision: revision,
       change_revision: revision
@@ -48,11 +52,25 @@ defmodule MingaAgent.Session.Transcript.Entry do
     %{entry | message: message, content_revision: content_revision, change_revision: revision}
   end
 
+  @doc "Records a completed reply footer without making it a content revision."
+  @spec summarize_reply(t(), TranscriptEntry.reply_summary(), non_neg_integer()) :: t()
+  def summarize_reply(%__MODULE__{} = entry, summary, revision) do
+    %{entry | reply_summary: summary, change_revision: revision}
+  end
+
   @doc "Freezes the identified payload at the explicit branch/persistence list boundary."
   @spec freeze(t()) :: TranscriptEntry.t()
-  def freeze(%__MODULE__{id: id, message: message}), do: TranscriptEntry.new(id, message)
+  def freeze(%__MODULE__{} = entry) do
+    TranscriptEntry.new(entry.id, {entry.message, facts(entry)})
+  end
 
-  defp same_content?({:thinking, text, _}, {:thinking, text, _}), do: true
+  @doc "Returns the presentation facts stored alongside a message."
+  @spec facts(t()) :: TranscriptEntry.facts()
+  def facts(%__MODULE__{} = entry),
+    do: %{occurred_at: entry.occurred_at, reply_summary: entry.reply_summary}
+
+  defp same_content?({:thinking, text, _, duration_ms}, {:thinking, text, _, duration_ms}),
+    do: true
 
   defp same_content?({:tool_call, %ToolCall{} = old}, {:tool_call, %ToolCall{} = new}) do
     same_tool_identity?(old, new) and

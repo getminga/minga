@@ -218,7 +218,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
              drawer.rows
 
     assert [
-             {"y", "Approve once"},
+             {"y", "Allow once"},
              {"l", "Trust `gh pr` with network for this session"},
              {"a", "Always for this project"},
              {"n", "Deny"} | _request_actions
@@ -336,6 +336,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
       Tasks.new()
       |> Tasks.follow(waiting, 0, title: title)
       |> Tasks.observe(waiting, {:status_changed, :thinking}, 1)
+      |> Tasks.observe(waiting, {:stop_target_changed, {"record", "turn"}}, 1)
       |> Tasks.observe(
         waiting,
         {:retry_scheduled, 123_000, String.duplicate("provider overloaded ", 80)},

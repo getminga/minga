@@ -200,13 +200,13 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       [%{"text" => err_json}] = rejected["result"]["content"]
       err_payload = JSON.decode!(err_json)
       assert err_payload["code"] == "instance_not_selected"
-      assert Enum.count(err_payload["candidates"]) == 2
+      assert length(err_payload["candidates"]) == 2
       refute err_json =~ info_a.identity.token
       refute err_json =~ info_b.identity.token
 
       listed = rpc_call(port, 3, "tools/call", %{"name" => "list_instances", "arguments" => %{}})
       instances = listed["result"]["structuredContent"]["instances"]
-      assert Enum.count(instances) == 2
+      assert length(instances) == 2
 
       selected =
         rpc_call(port, 4, "tools/call", %{
@@ -235,29 +235,30 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     if File.regular?(priv_bin) do
       priv_bin
     else
-      case System.find_executable("go") do
-        nil ->
-          flunk(
-            "priv/minga-mcp missing and `go` executable not found; run `mix native.build.go_mcp`"
-          )
-
-        _go ->
-          tmp_bin =
-            Path.join(
-              System.tmp_dir!(),
-              "minga-mcp-test-bin-#{System.unique_integer([:positive])}"
-            )
-
-          {out, 0} =
-            System.cmd("go", ["build", "-o", tmp_bin, "./mcp/cmd/minga-mcp"],
-              cd: Path.join(File.cwd!(), "go"),
-              stderr_to_stdout: true
-            )
-
-          _ = out
-          tmp_bin
-      end
+      build_rust_mcp_binary!()
     end
+  end
+
+  defp build_rust_mcp_binary! do
+    unless System.find_executable("cargo") do
+      flunk("priv/minga-mcp missing and `cargo` executable not found; run `mix native.build.mcp`")
+    end
+
+    rust_dir = Path.join(File.cwd!(), "rust")
+
+    {_out, 0} =
+      System.cmd("cargo", ["build", "--locked", "-p", "minga-mcp"],
+        cd: rust_dir,
+        stderr_to_stdout: true
+      )
+
+    target_dir =
+      case System.get_env("CARGO_TARGET_DIR") do
+        dir when is_binary(dir) and dir != "" -> Path.expand(dir)
+        _ -> Path.join(rust_dir, "target")
+      end
+
+    Path.join([target_dir, "debug", "minga-mcp"])
   end
 
   defp start_options!(ctx, tag) do

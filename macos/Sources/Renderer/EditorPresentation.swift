@@ -1,5 +1,6 @@
 import Foundation
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 
 /// Frontend-local transform captured with the Metal draw that produced a visible editor frame.
@@ -21,7 +22,7 @@ package struct EditorLocalPresentationTransform: Sendable, Equatable {
 package struct FoldMotionFrame: Sendable {
     let windowId: UInt16
     /// The rows to draw: the committed content with the moving fold's first `bodyRows` rows shown.
-    package let content: GUIWindowContent
+    package let content: CommittedWindow
     /// Presentation row of the fold header in `content`.
     package let headerRow: Int
     /// Fold rows `content` shows below the header: the fold's rows, at most the rows below the header in the viewport.
@@ -31,7 +32,7 @@ package struct FoldMotionFrame: Sendable {
     /// Height of the gap in rows, from 0 (closed) to `bodyRows` (open).
     package let gapRows: Float
     /// The closed fold's header row, whose capsule and closing word fade.
-    package let closedHeader: GUIVisualRow
+    package let closedHeader: RenderRow
     /// Opacity of the capsule, its ellipsis, the closer and the count: 1 closed, 0 open.
     package let capsuleOpacity: Float
     /// Size of the capsule and its ellipsis against their full size: 1 closed, 0.6 open.
@@ -141,11 +142,11 @@ package struct FoldTransition: Sendable {
     /// Identity of the committed content the transition ends on.
     let targetIdentity: UUID
     /// The committed content with the moving fold's first `bodyRows` rows shown.
-    package let content: GUIWindowContent
+    package let content: CommittedWindow
     package let headerRow: Int
     package let bodyRows: Int
     package let committedBodyRows: Int
-    package let closedHeader: GUIVisualRow
+    package let closedHeader: RenderRow
 
     /// Elapsed share of the duration at `now`, from 0 to 1.
     func progress(at now: CFTimeInterval) -> Double {
@@ -158,7 +159,7 @@ package struct FoldTransition: Sendable {
     }
 
     /// Whether `content` is still the content the transition ends on.
-    package func continues(with content: GUIWindowContent?) -> Bool {
+    package func continues(with content: CommittedWindow?) -> Bool {
         content?.renderIdentity == targetIdentity
     }
 
@@ -183,7 +184,7 @@ package struct FoldTransition: Sendable {
     ///
     /// It animates only when exactly one fold opened or closed in an A2 row splice that kept the epoch, the layout and the scroll position, with the fold's header in the viewport, no local scroll in the window, and Reduce Motion off.
     package static func begin(
-        from previous: GUIWindowContent, to next: GUIWindowContent, at now: CFTimeInterval,
+        from previous: CommittedWindow, to next: CommittedWindow, at now: CFTimeInterval,
         localMotion: Bool, reduceMotion: Bool
     ) -> FoldTransition? {
         guard !reduceMotion, !localMotion, sameScrollPosition(previous, next),
@@ -194,8 +195,9 @@ package struct FoldTransition: Sendable {
               let headerRank = next.hiddenRows.visibleRank(ofStoreIndex: header) else { return nil }
         let headerRow = headerRank - next.presentationRowOrigin
         guard (0..<viewportRows).contains(headerRow),
-              let closedHeader = (change.opens ? previous : next).rowStore.row(at: header),
-              closedHeader.rowType == .foldStart else { return nil }
+              let closedRow = (change.opens ? previous : next).row(at: header),
+              closedRow.rowType == GUIVisualRowType.foldStart.rawValue else { return nil }
+        let closedHeader = RenderRow(closedRow)
         let bodyRows = min(change.range.count, viewportRows - headerRow - 1)
         // Only the fold's first rows can show; the rest stay hidden, so a long fold costs what a short one does.
         let presented = next.hiddenRows.replacing(
@@ -209,9 +211,9 @@ package struct FoldTransition: Sendable {
     }
 
     /// Whether `next` is an A2 row splice of `previous` that kept the epoch, the layout, the horizontal scroll and the scroll sequence.
-    private static func sameScrollPosition(_ previous: GUIWindowContent, _ next: GUIWindowContent) -> Bool {
-        guard next.windowId == previous.windowId, next.rowsUpdate == .splices,
-              previous.rowStore.mode == .resident, next.rowStore.mode == .resident,
+    private static func sameScrollPosition(_ previous: CommittedWindow, _ next: CommittedWindow) -> Bool {
+        guard next.windowId == previous.windowId, next.sourceLineShiftsKnown,
+              previous.rowStoreMode == .resident, next.rowStoreMode == .resident,
               next.contentEpoch == previous.contentEpoch, next.scrollLeft == 0, previous.scrollLeft == 0,
               let before = previous.scrollPresentation, let after = next.scrollPresentation else { return false }
         return before.layoutGeneration == after.layoutGeneration && before.scrollSeq == after.scrollSeq
@@ -220,7 +222,7 @@ package struct FoldTransition: Sendable {
     /// The one fold that opened or closed between the two contents, with its store rows, or nil when none or several did.
     ///
     /// A fold is known by its first hidden row's identity and its size, so an edit above a fold, which only moves its store indices, changes nothing. The fold's rows must sit at the same store indices in both stores.
-    package static func changedFold(from previous: GUIWindowContent, to next: GUIWindowContent) -> (range: Range<Int>, opens: Bool)? {
+    package static func changedFold(from previous: CommittedWindow, to next: CommittedWindow) -> (range: Range<Int>, opens: Bool)? {
         let before = previous.hiddenRows.storeRanges, after = next.hiddenRows.storeRanges
         guard abs(before.count - after.count) == 1 else { return nil }
         let beforeFolds = foldKeys(before, in: previous), afterFolds = foldKeys(after, in: next)
@@ -235,8 +237,8 @@ package struct FoldTransition: Sendable {
             return nil
         }
         let firstRow = change.range.lowerBound
-        guard let beforeRow = previous.rowStore.row(at: firstRow), let afterRow = next.rowStore.row(at: firstRow),
-              beforeRow.rowId == afterRow.rowId else { return nil }
+        guard let beforeRow = previous.row(at: firstRow), let afterRow = next.row(at: firstRow),
+              beforeRow.rowID == afterRow.rowID else { return nil }
         return change
     }
 
@@ -247,25 +249,25 @@ package struct FoldTransition: Sendable {
     }
 
     /// Each hidden range of `content` by its fold identity.
-    private static func foldKeys(_ ranges: [Range<Int>], in content: GUIWindowContent) -> [FoldKey: Range<Int>] {
+    private static func foldKeys(_ ranges: [Range<Int>], in content: CommittedWindow) -> [FoldKey: Range<Int>] {
         var keys: [FoldKey: Range<Int>] = [:]
         for range in ranges {
-            guard let row = content.rowStore.row(at: range.lowerBound) else { continue }
-            keys[FoldKey(firstRowId: row.rowId, rowCount: range.count)] = range
+            guard let row = content.row(at: range.lowerBound) else { continue }
+            keys[FoldKey(firstRowId: row.rowID, rowCount: range.count)] = range
         }
         return keys
     }
 
     /// Whether both contents anchor their top on the same row. The fold header's row is replaced when a fold opens or closes, so an anchor on the header counts as the same row.
-    private static func sameAnchorRow(_ previous: GUIWindowContent, _ next: GUIWindowContent, header: Int) -> Bool {
+    private static func sameAnchorRow(_ previous: CommittedWindow, _ next: CommittedWindow, header: Int) -> Bool {
         guard let before = previous.scrollPresentation, let after = next.scrollPresentation,
               let beforeIndex = previous.residentStoreIndex(anchorLine: before.anchorTop, visualRowOffset: Int(before.anchorVisualRowOffset)),
               let afterIndex = next.residentStoreIndex(anchorLine: after.anchorTop, visualRowOffset: Int(after.anchorVisualRowOffset)) else {
             return false
         }
         if beforeIndex == header && afterIndex == header { return true }
-        guard let beforeRow = previous.rowStore.row(at: beforeIndex), let afterRow = next.rowStore.row(at: afterIndex) else { return false }
-        return beforeRow.rowId == afterRow.rowId
+        guard let beforeRow = previous.row(at: beforeIndex), let afterRow = next.row(at: afterIndex) else { return false }
+        return beforeRow.rowID == afterRow.rowID
     }
 }
 
@@ -468,9 +470,9 @@ package struct AgentPromptPresentationTransform: Equatable, Sendable {
 /// Immutable gutter state owned by one committed editor surface.
 package enum GutterPresentation: Sendable {
     case none
-    case present(Wire.WindowGutter)
+    case present(CommittedGutter)
 
-    package var gutter: Wire.WindowGutter? {
+    package var gutter: CommittedGutter? {
         switch self {
         case .none: nil
         case .present(let gutter): gutter
@@ -485,13 +487,7 @@ package enum GutterPresentation: Sendable {
     }
 }
 
-/// Focused editor render metadata that no single window surface owns.
-///
-/// After AC6 (#2999) removed the editor-global cursor shape, active gutter
-/// column, and split-separator geometry from mutable `FrameState`, this value is
-/// their committed home inside `CommittedEditorSnapshot`. Production draw and
-/// input read these only through the committed or visible snapshot; the next
-/// transaction seeds from this value rather than a live `FrameState` mirror.
+/// Focused editor render metadata that no single window surface owns, read from the core's editor chrome when a frame publishes.
 package struct EditorSnapshotMetadata: Sendable {
     /// Editor-global cursor shape from `set_cursor_shape` (0x05).
     package var cursorShape: CursorShape = .block
@@ -504,6 +500,7 @@ package struct EditorSnapshotMetadata: Sendable {
     package var horizontalSeparators: [Wire.HorizontalSeparator] = []
     /// Core-scoped identity and semantic revision for the exact active editor target in this frame.
     package var presentationTarget: PresentationTarget?
+    /// Each window's text presentation id, kept by the core until the window's next one.
     package var textPresentations: [UInt16: UInt64] = [:]
 
     package init() {}
@@ -511,62 +508,60 @@ package struct EditorSnapshotMetadata: Sendable {
     package static let empty = EditorSnapshotMetadata()
 }
 
-/// Fixed editor chrome whose cell coordinates are independent of document scroll.
-package struct PresentedFileLabel {
-    let identity: GUIFileIdentity
-    let cells: GUICellRect
-
-    package func rect(cellWidth: CGFloat, rowPitch: CGFloat) -> CGRect {
-        CGRect(x: CGFloat(cells.col) * cellWidth, y: CGFloat(cells.row) * rowPitch,
-               width: CGFloat(cells.width) * cellWidth, height: CGFloat(cells.height) * rowPitch)
-    }
-}
-
 /// One complete editor pane surface captured at transaction publication.
 package struct PresentedWindowSurface: Sendable {
     package let review: Wire.TaskReviewDocument?
-    package let content: GUIWindowContent
-    package let residentSemantics: ResidentSemanticStore?
+    package let content: CommittedWindow
     package let gutter: GutterPresentation
     package let paneGeometry: GUIPaneGeometry
     package let indentGuides: IndentGuideData?
+    /// The authorship strands the shared Rust core committed for this pane, borrowed from the chrome snapshot of the frame that published it. Swift no longer decodes them.
+    package let authorship: MingaAuthorship?
 
-    package init(content: GUIWindowContent, review: Wire.TaskReviewDocument? = nil, residentSemantics: ResidentSemanticStore? = nil, gutter: GutterPresentation, paneGeometry: GUIPaneGeometry, indentGuides: IndentGuideData?) {
-        self.content = content; self.review = review; self.residentSemantics = residentSemantics; self.gutter = gutter; self.paneGeometry = paneGeometry; self.indentGuides = indentGuides
+    /// The window's resident semantics, as the core holds them.
+    package var residentSemantics: CommittedSemantics? { content.semantics }
+
+    /// Whether this pane draws gutter chrome (line numbers, signs or entries); when any pane does, the renderer pads every pane's text by the gutter margins.
+    package var hasGutterChrome: Bool {
+        let gutter = renderGutter
+        return gutter.lineNumberWidth > 0 || gutter.signColWidth > 0 || gutter.hasEntries
+    }
+
+    package init(content: CommittedWindow, review: Wire.TaskReviewDocument? = nil, gutter: GutterPresentation, paneGeometry: GUIPaneGeometry, indentGuides: IndentGuideData?, authorship: MingaAuthorship? = nil) {
+        self.content = content; self.review = review; self.gutter = gutter; self.paneGeometry = paneGeometry; self.indentGuides = indentGuides; self.authorship = authorship
+    }
+
+    /// The surface of `window` with the gutter and indent guides `chrome` (the window in the frame's core snapshot) holds, or nil when the core holds no pane geometry for the window, so it has no place to draw. A window with no gutter draws as no gutter.
+    nonisolated package init?(window: CommittedWindow, chrome projection: MingaWindowProjection, previous: PresentedWindowSurface?) {
+        guard let paneGeometry = window.paneGeometry else { return nil }
+        let gutter = CommittedGutter(projection: projection, previous: previous?.gutter.gutter)
+        self.init(
+            content: window,
+            gutter: gutter.map { .present($0) } ?? .none,
+            paneGeometry: paneGeometry,
+            indentGuides: projection.indentGuides.map {
+                IndentGuideData(windowId: window.windowId, tabWidth: $0.tabWidth, activeGuideCol: $0.activeGuideCol,
+                                guideCols: $0.guideCols, lineIndentLevels: $0.indentLevels ?? [])
+            }
+        )
+    }
+
+    /// This surface with what `chrome` holds for its window: the authorship strands, and `review` when the core's open task review is for this window. A pane with no gutter draws no strands.
+    package func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> PresentedWindowSurface {
+        let authorship = gutter.gutter == nil ? nil : chrome?.authorship(windowID: windowId)
+        return PresentedWindowSurface(
+            content: content, review: review?.windowID == windowId ? review : nil, gutter: gutter,
+            paneGeometry: paneGeometry, indentGuides: indentGuides, authorship: authorship
+        )
     }
 
     package var windowId: UInt16 { content.windowId }
 
-    package var fileLabel: PresentedFileLabel? { Self.fileLabel(in: content, geometry: paneGeometry) }
-
-    package static func fileLabel(in content: GUIWindowContent, geometry: GUIPaneGeometry) -> PresentedFileLabel? {
-        guard let identity = content.fileIdentity, identity.showsLabel,
-              let region = geometry.hitRegions.first(where: {
-                  $0.kind == .fileLabel && $0.windowId == content.windowId && $0.rect.height == 1 && $0.rect.width > 0
-              }) else { return nil }
-        return PresentedFileLabel(identity: identity, cells: region.rect)
-    }
-
-    /// Renderer compatibility projection for code that needs a concrete gutter geometry value.
-    /// `.none` stays semantic in the snapshot; this value is derived only after freeze accepted explicit zero-width gutter geometry.
-    package var renderGutter: Wire.WindowGutter {
+    /// The gutter the renderer draws: the committed one, or a zero-width gutter over the pane's content area.
+    package var renderGutter: CommittedGutter {
         switch gutter {
-        case .present(let gutter):
-            gutter
-        case .none:
-            Wire.WindowGutter(
-                windowId: windowId,
-                contentRow: paneGeometry.contentRect.row,
-                contentCol: paneGeometry.contentRect.col,
-                contentHeight: paneGeometry.contentRect.height,
-                isActive: false,
-                contentWidth: paneGeometry.contentRect.width,
-                cursorLine: UInt32(content.cursorRow),
-                lineNumberStyle: .absolute,
-                lineNumberWidth: 0,
-                signColWidth: 0,
-                entries: []
-            )
+        case .present(let gutter): gutter
+        case .none: CommittedGutter(placeholderFor: content, geometry: paneGeometry)
         }
     }
 
@@ -579,9 +574,7 @@ package struct PresentedWindowSurface: Sendable {
 
     /// Resolves a gutter entry at a row-store index, including rows outside the committed viewport.
     package func gutterEntry(atRowIndex rowIndex: Int) -> Wire.GutterEntry? {
-        guard case .present(let gutter) = gutter else { return nil }
-        guard let row = content.rowStore.row(at: rowIndex) else { return nil }
-        return gutter.entries.entry(visualRow: row, rowIndex: rowIndex)
+        gutter.gutter?.entry(atStoreIndex: rowIndex)
     }
 
     var cursorLineOffset: Int {
@@ -589,12 +582,122 @@ package struct PresentedWindowSurface: Sendable {
     }
 }
 
-extension Wire.GutterEntries {
-    /// Dense gutters follow their payload's visual rows. A resident gutter draws a line's entry only on the row that carries the line's count, never on continuations, virtual rows or block rows.
-    package func entry(visualRow row: GUIVisualRow, rowIndex: Int) -> Wire.GutterEntry? {
-        guard residentIdentity != nil else { return entry(rowIndex: rowIndex) }
-        guard row.sourceLineCount > 0 else { return nil }
-        return entry(rowIndex: Int(row.bufLine))
+/// The editor panes one committed frame draws: every window surface with its gutter, guides and authorship, the active window and the editor metadata no window owns. They are read from the core's editor snapshot by nonisolated code, so the reader thread prepares them (#5804) and the main thread joins them to its frame state and theme (`CommittedEditorSnapshot.init(panes:frameState:themeColors:)`).
+package struct CommittedEditorPanes: Sendable {
+    package let generation: UInt32
+    package let frameSeq: UInt32
+    package let surfaces: [PresentedWindowSurface]
+    package let activeWindowId: UInt16?
+    /// Editor render metadata that no single window surface owns.
+    package let metadata: EditorSnapshotMetadata
+    /// The frame state colours the core's editor chrome committed with these panes; nil for panes a later frame republished, which keep the frame state's.
+    package let chromeColors: ChromeColors?
+
+    /// The gutter separator colour the frame committed (0 draws none), and the scroll indicator colour when it sent one.
+    package struct ChromeColors: Sendable, Equatable {
+        package let gutterSeparator: UInt32
+        package let scrollIndicator: UInt32?
+    }
+
+    package init(
+        generation: UInt32, frameSeq: UInt32, surfaces: [PresentedWindowSurface], activeWindowId: UInt16?,
+        metadata: EditorSnapshotMetadata, chromeColors: ChromeColors?
+    ) {
+        self.generation = generation
+        self.frameSeq = frameSeq
+        self.surfaces = surfaces
+        self.activeWindowId = activeWindowId
+        self.metadata = metadata
+        self.chromeColors = chromeColors
+    }
+
+    /// These panes with what the core chrome their frame committed holds for them: the gutter authorship, and the open task review (`review`, built from that chrome) on the pane of its window. A review whose window these panes do not hold matches no pane.
+    package func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> CommittedEditorPanes {
+        CommittedEditorPanes(
+            generation: generation, frameSeq: frameSeq, surfaces: surfaces.map { $0.withChrome(chrome, review: review) },
+            activeWindowId: activeWindowId, metadata: metadata, chromeColors: chromeColors
+        )
+    }
+
+    /// These panes published again by a later frame that changed none of them (only the core chrome they join, such as the task review), with that frame's identity. They keep no presentation target, which belongs to the frame that sent it, and no chrome colours, so the frame state keeps its own.
+    package func republished(generation: UInt32, frameSeq: UInt32) -> CommittedEditorPanes {
+        var metadata = metadata
+        metadata.presentationTarget = nil
+        return CommittedEditorPanes(
+            generation: generation, frameSeq: frameSeq, surfaces: surfaces, activeWindowId: activeWindowId,
+            metadata: metadata, chromeColors: nil
+        )
+    }
+
+    /// The editor the core committed in `editor`, read through `MingaWindowProjection`.
+    ///
+    /// A window whose content the frame did not change (`contentChangedWindowIds`, nil for every window) keeps its committed surface from `prior`, so its identity, and the overlays already converted for it, carry over; when only its gutter, indent guides or text presentation changed (`chromeChangedWindowIds`), those are read again from `editor`. Every other window is read from `editor`. A window the core holds no pane geometry for has no place to draw and is left out. The active window is the one whose gutter is active; the gutter column is that gutter's width, or else the gutter separator's column.
+    nonisolated package static func make(
+        generation: UInt32,
+        frameSeq: UInt32,
+        editor: MingaEditorSnapshot,
+        reusing prior: [PresentedWindowSurface]? = nil,
+        contentChangedWindowIds: Set<UInt16>? = nil,
+        chromeChangedWindowIds: Set<UInt16> = [],
+        fullRefreshWindowIds: Set<UInt16> = [],
+        rowsChangedWindowIds: Set<UInt16>? = nil,
+        stateChangedWindowIds: Set<UInt16>? = nil
+    ) -> CommittedEditorPanes {
+        let chrome = editor.editorChrome
+        var surfaces: [PresentedWindowSurface] = []
+        let windowIDs = editor.windowIDs.sorted()
+        surfaces.reserveCapacity(windowIDs.count)
+        for windowID in windowIDs {
+            let previous = prior?.first { $0.windowId == windowID }
+            if let previous, let contentChangedWindowIds, !contentChangedWindowIds.contains(windowID) {
+                if chromeChangedWindowIds.contains(windowID), let projection = MingaWindowProjection(snapshot: editor, windowID: windowID),
+                   let surface = PresentedWindowSurface(window: previous.content, chrome: projection, previous: previous) {
+                    surfaces.append(surface)
+                } else {
+                    surfaces.append(previous)
+                }
+                continue
+            }
+            guard let projection = MingaWindowProjection(snapshot: editor, windowID: windowID) else { continue }
+            // Rows keep their identity only when the frame is known to have left them, in the same content epoch.
+            let keptRows = rowsChangedWindowIds.map { !$0.contains(windowID) } == true && contentChangedWindowIds != nil
+                && previous?.content.contentEpoch == projection.contentEpoch
+            // A frame that changed only the window's resident semantics leaves its rows, overlays and viewport, so it keeps the render identity too.
+            let keptState = keptRows && stateChangedWindowIds.map { !$0.contains(windowID) } == true
+            let window = CommittedWindow(
+                projection: projection, fullRefresh: fullRefreshWindowIds.contains(windowID),
+                rowsIdentity: keptRows ? previous?.content.rowsIdentity : nil,
+                renderIdentity: keptState ? previous?.content.renderIdentity : nil
+            )
+            guard let surface = PresentedWindowSurface(window: window, chrome: projection, previous: previous) else { continue }
+            surfaces.append(surface)
+        }
+
+        let active = surfaces.first { $0.gutter.isActive }
+        var metadata = EditorSnapshotMetadata()
+        metadata.cursorShape = chrome.cursorShape.flatMap(CursorShape.init(rawValue:)) ?? .block
+        if let gutter = active?.gutter.gutter {
+            metadata.gutterCol = UInt16(gutter.lineNumberWidth) + UInt16(gutter.signColWidth)
+        } else {
+            metadata.gutterCol = chrome.gutterSeparator?.col ?? 0
+        }
+        if let separators = chrome.splitSeparators {
+            metadata.splitBorderColor = separators.rgb
+            metadata.verticalSeparators = separators.verticals.map { Wire.VerticalSeparator(col: $0.col, startRow: $0.startRow, endRow: $0.endRow) }
+            metadata.horizontalSeparators = separators.horizontals.map { Wire.HorizontalSeparator(row: $0.row, col: $0.col, width: $0.width) }
+        }
+        metadata.presentationTarget = chrome.presentationTarget.map {
+            PresentationTarget(token: $0.token, windowID: $0.windowID, applicationRevision: $0.revision, focusRequired: $0.focusRequired)
+        }
+        for surface in surfaces {
+            if let id = editor.paneChrome(windowID: surface.windowId)?.presentationID { metadata.textPresentations[surface.windowId] = id }
+        }
+
+        return CommittedEditorPanes(
+            generation: generation, frameSeq: frameSeq, surfaces: surfaces, activeWindowId: active?.windowId,
+            metadata: metadata,
+            chromeColors: ChromeColors(gutterSeparator: chrome.gutterSeparator?.rgb ?? 0, scrollIndicator: chrome.gutterSeparator?.rgb)
+        )
     }
 }
 
@@ -627,9 +730,55 @@ package struct CommittedEditorSnapshot {
         self.metadata = metadata
     }
 
+    /// `panes` drawn with `frameState`, and the colours the panes' frame committed, and `themeColors`. This only assigns, so the main thread joins panes the reader thread prepared.
+    package init(panes: CommittedEditorPanes, frameState: FrameState, themeColors: ThemeColors?) {
+        var state = frameState
+        // A keyframe clears the gutter separator in the core, so it draws none, and the scroll indicator takes its default colour, until a frame sends one.
+        if let colors = panes.chromeColors {
+            state.gutterSeparatorColor = colors.gutterSeparator
+            if let rgb = colors.scrollIndicator { state.scrollIndicatorColor = rgb }
+        }
+        self.init(
+            generation: panes.generation, frameSeq: panes.frameSeq, frameState: state, themeColors: themeColors,
+            surfaces: panes.surfaces, activeWindowId: panes.activeWindowId, metadata: panes.metadata
+        )
+    }
+
+    /// The panes this snapshot draws, without its frame state and theme.
+    package var panes: CommittedEditorPanes {
+        CommittedEditorPanes(
+            generation: generation, frameSeq: frameSeq, surfaces: surfaces, activeWindowId: activeWindowId,
+            metadata: metadata, chromeColors: nil
+        )
+    }
+
+    /// This snapshot with the window background the core committed alongside it.
+    func withDefaultBackground(_ rgb: UInt32) -> CommittedEditorSnapshot {
+        var state = frameState
+        state.defaultBg = rgb
+        return CommittedEditorSnapshot(
+            generation: generation, frameSeq: frameSeq, frameState: state, themeColors: themeColors,
+            surfaces: surfaces, activeWindowId: activeWindowId, metadata: metadata
+        )
+    }
+
+    /// This snapshot with what the core chrome its frame committed holds for its panes: the gutter authorship, and the open task review (`review`, built from that chrome) on the pane of its window. A review whose window this snapshot does not hold matches no pane.
+    package func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> CommittedEditorSnapshot {
+        CommittedEditorSnapshot(
+            generation: generation, frameSeq: frameSeq, frameState: frameState, themeColors: themeColors,
+            surfaces: surfaces.map { $0.withChrome(chrome, review: review) }, activeWindowId: activeWindowId, metadata: metadata
+        )
+    }
+
     /// Active gutter column count. Derived from the active window's committed
     /// gutter, matching the value AC6 removed from mutable `FrameState`.
     package var gutterCol: UInt16 { metadata.gutterCol }
+
+    /// Whether the renderer draws the gutter margins (`CoreTextMetalRenderer.gutterPixelPaddingPt`) beside every pane's text in this frame.
+    /// Review panes measure their own fit and are left out, as the renderer leaves them out. The frontend reports a text inset only while this holds (#5436).
+    package var drawsGutterMargins: Bool {
+        gutterCol > 0 || surfaces.contains { $0.review == nil && $0.hasGutterChrome }
+    }
 
     package var activeSurface: PresentedWindowSurface? {
         if let activeWindowId, let surface = surface(for: activeWindowId) { return surface }
@@ -646,15 +795,11 @@ package struct CommittedEditorSnapshot {
 
     var focusedFileIdentity: GUIFileIdentity? { focusedFileSurface?.content.fileIdentity }
 
-    var windowReviews: [UInt16: Wire.TaskReviewDocument] {
-        Dictionary(uniqueKeysWithValues: surfaces.compactMap { surface in surface.review.map { (surface.windowId, $0) } })
-    }
-
-    package var windowContents: [UInt16: GUIWindowContent] {
+    package var windowContents: [UInt16: CommittedWindow] {
         Dictionary(uniqueKeysWithValues: surfaces.map { ($0.windowId, $0.content) })
     }
 
-    package var windowGutters: [UInt16: Wire.WindowGutter] {
+    package var windowGutters: [UInt16: CommittedGutter] {
         Dictionary(uniqueKeysWithValues: surfaces.compactMap { surface in
             surface.gutter.gutter.map { (surface.windowId, $0) }
         })
@@ -666,13 +811,9 @@ package struct CommittedEditorSnapshot {
         })
     }
 
-    var windowResidentSemantics: [UInt16: ResidentSemanticStore] {
-        Dictionary(uniqueKeysWithValues: surfaces.compactMap { surface in surface.residentSemantics.map { (surface.windowId, $0) } })
-    }
-
     package var windowIds: Set<UInt16> { Set(surfaces.map(\.windowId)) }
 
-    package func content(for windowId: UInt16) -> GUIWindowContent? {
+    package func content(for windowId: UInt16) -> CommittedWindow? {
         surfaces.first { $0.windowId == windowId }?.content
     }
 
@@ -680,81 +821,28 @@ package struct CommittedEditorSnapshot {
         surfaces.first { $0.windowId == windowId }
     }
 
-    package static func make(
+    /// The editor the core committed in `editor`, drawn with `frameState` and `themeColors` (`CommittedEditorPanes.make`).
+    nonisolated package static func make(
         generation: UInt32,
         frameSeq: UInt32,
         frameState: FrameState,
         themeColors: ThemeColors?,
-        windowContents: [UInt16: GUIWindowContent],
-        windowReviews: [UInt16: Wire.TaskReviewDocument] = [:],
-        windowResidentSemantics: [UInt16: ResidentSemanticStore] = [:],
-        windowGutters: [UInt16: Wire.WindowGutter],
-        windowIndentGuides: [UInt16: IndentGuideData],
-        metadata: EditorSnapshotMetadata = .empty
-    ) -> Result<CommittedEditorSnapshot, PreparedFrameRejection> {
-        let liveWindowIds = Set(windowContents.keys)
-        if let orphanGutter = Set(windowGutters.keys).subtracting(liveWindowIds).min() {
-            return .failure(.missingWindowReference(windowId: orphanGutter))
-        }
-        if let orphanGuides = Set(windowIndentGuides.keys).subtracting(liveWindowIds).min() {
-            return .failure(.missingWindowReference(windowId: orphanGuides))
-        }
-        if let orphanSemantics = Set(windowResidentSemantics.keys).subtracting(liveWindowIds).min() { return .failure(.missingWindowReference(windowId: orphanSemantics)) }
-
-        var surfaces: [PresentedWindowSurface] = []
-        surfaces.reserveCapacity(windowContents.count)
-
-        for content in windowContents.values.sorted(by: { $0.windowId < $1.windowId }) {
-            guard let paneGeometry = content.paneGeometry else {
-                return .failure(.missingWindowGeometry(windowId: content.windowId))
-            }
-
-            let gutterPresentation: GutterPresentation
-            if let gutter = windowGutters[content.windowId] {
-                guard gutter.contentRow == paneGeometry.contentRect.row,
-                      gutter.contentCol == paneGeometry.contentRect.col,
-                      gutter.contentHeight == paneGeometry.contentRect.height,
-                      gutter.contentWidth == paneGeometry.contentRect.width,
-                      gutter.lineNumberWidth == paneGeometry.gutterMetrics.lineNumberWidth,
-                      gutter.signColWidth == paneGeometry.gutterMetrics.signColWidth else {
-                    return .failure(.incompatibleWindowGeometry(windowId: content.windowId))
-                }
-                gutterPresentation = .present(gutter)
-            } else if paneGeometry.gutterMetrics.lineNumberWidth == 0,
-                      paneGeometry.gutterMetrics.signColWidth == 0,
-                      !paneGeometry.hitRegions.contains(where: { $0.kind == .gutter || $0.kind == .foldControl }) {
-                gutterPresentation = .none
-            } else {
-                return .failure(.missingWindowGutter(windowId: content.windowId))
-            }
-
-            surfaces.append(PresentedWindowSurface(
-                content: content,
-                review: windowReviews[content.windowId],
-                residentSemantics: windowResidentSemantics[content.windowId],
-                gutter: gutterPresentation,
-                paneGeometry: paneGeometry,
-                indentGuides: windowIndentGuides[content.windowId]
-            ))
-        }
-
-        let activeGutters = windowGutters.values.filter(\.isActive)
-        if activeGutters.count > 1 {
-            return .failure(.invalidActiveWindow(windowId: activeGutters.sorted(by: { $0.windowId < $1.windowId })[1].windowId))
-        }
-        let activeWindowId = activeGutters.first?.windowId
-        if let activeWindowId, !windowContents.keys.contains(activeWindowId) {
-            return .failure(.invalidActiveWindow(windowId: activeWindowId))
-        }
-
-        return .success(CommittedEditorSnapshot(
-            generation: generation,
-            frameSeq: frameSeq,
-            frameState: frameState,
-            themeColors: themeColors,
-            surfaces: surfaces,
-            activeWindowId: activeWindowId,
-            metadata: metadata
-        ))
+        editor: MingaEditorSnapshot,
+        reusing prior: CommittedEditorSnapshot? = nil,
+        contentChangedWindowIds: Set<UInt16>? = nil,
+        chromeChangedWindowIds: Set<UInt16> = [],
+        fullRefreshWindowIds: Set<UInt16> = [],
+        rowsChangedWindowIds: Set<UInt16>? = nil,
+        stateChangedWindowIds: Set<UInt16>? = nil
+    ) -> CommittedEditorSnapshot {
+        CommittedEditorSnapshot(
+            panes: CommittedEditorPanes.make(
+                generation: generation, frameSeq: frameSeq, editor: editor, reusing: prior?.surfaces,
+                contentChangedWindowIds: contentChangedWindowIds, chromeChangedWindowIds: chromeChangedWindowIds,
+                fullRefreshWindowIds: fullRefreshWindowIds, rowsChangedWindowIds: rowsChangedWindowIds,
+                stateChangedWindowIds: stateChangedWindowIds
+            ),
+            frameState: frameState, themeColors: themeColors
+        )
     }
 }

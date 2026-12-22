@@ -162,7 +162,7 @@ defmodule MingaEditor.PromptUITest do
       assert prompt_state(state).context == %{template: "todo"}
     end
 
-    test "replaces an active picker via the gate's replacement policy" do
+    test "does not silently overwrite an active picker" do
       alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
 
       picker_struct = %MingaEditor.State.Picker{
@@ -181,9 +181,9 @@ defmodule MingaEditor.PromptUITest do
         |> ModalWorkflow.open({:picker, PickerPayload.new(picker_struct)})
         |> PromptUI.open(TestHandler)
 
-      assert prompt_state(state).handler == TestHandler
+      refute PromptUI.open?(state)
 
-      refute ModalOverlay.match(
+      assert ModalOverlay.match(
                MingaEditor.Shell.Runtime.state(state.shell_runtime).modal,
                :picker
              )

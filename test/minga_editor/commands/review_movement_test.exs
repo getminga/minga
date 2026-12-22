@@ -7,6 +7,28 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
   alias Minga.Events
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
 
+  setup context do
+    case context do
+      %{tmp_dir: root} -> on_exit(fn -> cleanup_tmp_buffers(root) end)
+      _other -> :ok
+    end
+
+    :ok
+  end
+
+  @spec cleanup_tmp_buffers(String.t()) :: :ok
+  defp cleanup_tmp_buffers(root) do
+    prefix = Path.expand(root) <> "/"
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if is_binary(path) and String.starts_with?(path, prefix) do
+        DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
+  end
+
   test "counted motions skip contiguous pieces and reach a deletion-only head at EOF" do
     ctx = start_editor("prefix\nabcdef\nmiddle\nTAIL")
     buffer = active_buffer(ctx)
@@ -349,7 +371,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     assert {:ok, [{:text, _, {1, 0}, 3}]} = Buffer.render_review_regions(buffer, lease, [{2, 2}])
 
     :ok = Buffer.move_to(buffer, {2, 0})
-    assert {{2, 0}, {{1, 2}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{2, 0}, {{1, 2}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
     send_keys_sync(ctx, "]h")
     assert buffer_cursor(ctx) == {5, 0}
     send_keys_sync(ctx, "[h")
@@ -358,7 +380,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     assert {:ok, target, {:minga, "task"}, 3} = Buffer.prepare_review(buffer, {:cursor, 1})
     assert :ok = Buffer.decide_review(buffer, target, :keep)
     assert {:ok, {5, 0}} = Buffer.move_to_review_change(buffer, :next, 1)
-    assert {{5, 0}, {{1, 1}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{5, 0}, {{1, 1}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
   end
 
   test "removing an untouched row joins pending ribbons in a warm index" do
@@ -368,13 +390,13 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     edit(buffer, {2, 0}, 2, "CD", EditSource.minga("task", "second"))
     edit(buffer, {3, 0}, 2, "GH", EditSource.minga("other", "separate"))
     :ok = Buffer.move_to(buffer, {2, 0})
-    assert {{2, 0}, {{2, 3}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{2, 0}, {{2, 3}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
 
     :ok = Buffer.move_to(buffer, {1, 0})
     send_keys_sync(ctx, "dd")
     assert buffer_content(ctx) == "AB\nCD\nGH\n"
     :ok = Buffer.move_to(buffer, {1, 0})
-    assert {{1, 0}, {{1, 2}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{1, 0}, {{1, 2}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
 
     send_keys_sync(ctx, "vih")
     assert buffer_cursor(ctx) == {1, 1}
@@ -429,13 +451,13 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     edit(buffer, {9, 0}, 2, "ZZ", EditSource.minga("task", "tail"))
     edit(buffer, {4, 0}, 1, "", EditSource.minga("other", "barrier"))
     :ok = Buffer.move_to(buffer, {9, 0})
-    assert {{9, 0}, {{3, 3}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{9, 0}, {{3, 3}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
 
     assert {:ok, target, {:minga, "other"}, 1} =
              Buffer.prepare_review(buffer, {:task, {:minga, "other"}})
 
     assert :ok = Buffer.decide_review(buffer, target, :keep)
-    assert {{9, 0}, {{1, 1}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{9, 0}, {{1, 1}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
     %{review_lease: lease} = Buffer.renderer_consume(buffer)
     assert {:ok, [{:text, _, {0, 0}, 9}]} = Buffer.render_review_regions(buffer, lease, [{9, 9}])
   end
@@ -484,11 +506,14 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     edit(buffer, {0, 0}, 2, "AB", EditSource.minga("task", "first"))
     edit(buffer, {1, 0}, 2, "CD", EditSource.minga("other", "second"))
     :ok = Buffer.move_to(buffer, {0, 0})
-    {{0, 0}, {{1, 2}, version, revision, point}} = Buffer.cursor_with_review_position(buffer)
+
+    {{0, 0}, {{1, 2}, version, sequence, revision, point}} =
+      Buffer.cursor_with_review_position(buffer)
+
     owner = inspect(buffer) |> String.replace_prefix("#PID", "")
 
     target =
-      "next_minga_change_at:#{active_window_id(ctx)}:#{owner}:#{version}:#{revision}:#{point}"
+      "next_minga_change_at:#{active_window_id(ctx)}:#{owner}:#{version}:#{sequence}:#{revision}:#{point}"
 
     send_keys_sync(ctx, "<SPC>ay.")
     assert_receive {:reading_keep, observer}

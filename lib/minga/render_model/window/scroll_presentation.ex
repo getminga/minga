@@ -7,6 +7,8 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
   `visible_end_line` and `overscan_end_line` are exclusive bounds. The visible and overscan ranges are half-open line ranges: `start_line <= line < end_line`.
 
   `scroll_seq` (#2661) is the monotonic scroll-authority sequence stamped from the render cache via `MingaEditor.Window.settle_scroll_seq/1`. It advances when the committed viewport top moves to a value that is neither the previous committed top nor the frontend-reported free-scroll top (a genuine BEAM-initiated anchor move: a jump or a cursor-must-stay-visible re-attach), OR when an authoritative viewport-jump command explicitly marked the window (#2652; the command set is defined by `MingaEditor.Commands` `@authoritative_scroll_commands` plus the success-branch marks in the search/marks/match-bracket/LSP handlers — failable jumps mark only when they actually land). The marker closes the same-top gap: a jump that lands on exactly the previous or echoed top (a `zz` while already centered, a search hit already on screen) still bumps `scroll_seq`, so a frontend racing a wheel report against such a jump discards its local offset. A jump that also moves the top bumps exactly once.
+
+  `authoritative_scroll_seq` is the window's authoritative scroll token (`Minga.RenderModel.Window.ScrollAuthority`), which frontends stamp on their wheel reports so the BEAM can drop a report sent before a jump or re-anchor. It is not one counter: it packs the editor's jump count and the renderer's cursor-follow count since that jump as `(editor <<< 32) ||| renderer`, so the editor and the renderer never issue the same value. Frontends treat it as one opaque ordered number, and numeric order on it is the order of the moves.
   """
 
   alias Minga.RenderModel.Window
@@ -41,7 +43,11 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
             layout_generation: 0,
             scroll_seq: 0,
             horizontal_pan_ack: 0,
-            horizontal_pan_limit: 0
+            horizontal_pan_limit: 0,
+            scroll_ack: 0,
+            authoritative_scroll_seq: 0,
+            fold_generation: 0,
+            buffer_sequence: 0
 
   @type t :: %__MODULE__{
           window_id: non_neg_integer(),
@@ -59,7 +65,11 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
           layout_generation: non_neg_integer(),
           scroll_seq: non_neg_integer(),
           horizontal_pan_ack: non_neg_integer(),
-          horizontal_pan_limit: non_neg_integer()
+          horizontal_pan_limit: non_neg_integer(),
+          scroll_ack: non_neg_integer(),
+          authoritative_scroll_seq: non_neg_integer(),
+          fold_generation: non_neg_integer(),
+          buffer_sequence: non_neg_integer()
         }
 
   @doc "Builds scroll presentation metadata from a render window when geometry is available."
@@ -75,7 +85,7 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
 
     %__MODULE__{
       window_id: window.window_id,
-      reset_required: window.full_refresh,
+      reset_required: reset_required?(window),
       wrapped: window.wrapped,
       can_pan_horizontally: window.content_kind == :buffer and not window.wrapped,
       anchor_top: geometry.viewport.top,
@@ -89,9 +99,19 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
       layout_generation: layout_generation(geometry),
       scroll_seq: window.scroll_seq,
       horizontal_pan_ack: window.horizontal_pan_ack,
-      horizontal_pan_limit: window.horizontal_pan_limit
+      horizontal_pan_limit: window.horizontal_pan_limit,
+      scroll_ack: window.scroll_ack,
+      authoritative_scroll_seq: window.authoritative_scroll_seq,
+      fold_generation: window.fold_generation,
+      buffer_sequence: window.buffer_sequence
     }
   end
+
+  @spec reset_required?(Window.t()) :: boolean()
+  defp reset_required?(%Window{scroll_reset_required: nil, full_refresh: full_refresh}),
+    do: full_refresh
+
+  defp reset_required?(%Window{scroll_reset_required: reset_required}), do: reset_required
 
   # The row store can begin partway through the anchor's wrapped source line.
   # Frontends skip only the continuation rows still present in that store.

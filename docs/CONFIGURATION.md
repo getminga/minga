@@ -16,7 +16,7 @@ set :line_numbers, :relative
 set :scroll_margin, 8
 ```
 
-That's it. Save the file and press `SPC h r`. The status bar shows "Config reloaded". Buffers you open after the reload use the new options, and `:tab_width` and `:line_numbers` also change in buffers that are already open. Minga also reads the file every time it starts. [Config reload](#config-reload) lists the few changes that need a restart.
+That's it. Save the file and Minga offers to reload it: choose **Reload** on that card, or press `SPC h r`. The status bar shows "Config reloaded". Buffers you open after the reload use the new options, and `:tab_width` and `:line_numbers` also change in buffers that are already open. Minga also reads the file every time it starts. [Config reload](#config-reload) lists the few changes that need a restart.
 
 ## Options
 
@@ -49,9 +49,9 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:persist_recent_files` | boolean | `true` | Write recent file history to disk (see [Projects](PROJECTS.md)) |
 | `:agent_model` | string or `nil` | `nil` | Default model intent; resolves to one exact executable route before activation (see [Agent model selection](AGENT-MODEL-SELECTION.md)) |
 | `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
-| `:agent_thinking_level_model_overrides` | map or `nil` | `nil` | Per-model thinking levels keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => "high"}`. Switching to a model starts at its level here, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels the model supports |
+| `:agent_thinking_level_model_overrides` | map or `nil` | `nil` | Per-model thinking levels keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => "high"}`. Switching to a model starts at its level here, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels the model supports. Choosing a model and level from the model pill or `/model` writes that model's entry here |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
-| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:destructive` | When to prompt before executing agent tools |
+| `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:none` | When to prompt before executing agent tools |
 | `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]` | Which tools are classified as destructive |
 | `:agent_session_retention_days` | positive integer | `30` | Days to keep saved agent sessions before auto-pruning |
 | `:agent_session_idle_timeout_ms` | non-negative integer | `14_400_000` | Milliseconds before an idle detached remote agent session is reclaimed; `0` disables idle reclamation |
@@ -80,7 +80,7 @@ set :line_numbers, :hybrid
 set :autopair, true
 set :autopair_block, true
 set :scroll_margin, 5
-set :theme, :catppuccin_mocha
+set :theme, :astrodark
 set :font_family, "JetBrains Mono"
 set :font_size, 14
 set :font_weight, :regular
@@ -122,35 +122,37 @@ In a terminal, Minga asks what the terminal can do and falls back quietly where 
 set :terminal_features, %{styled_underlines: :on, underline_color: :on}
 ```
 
-Three features can be forced `:on` or `:off`: `:true_color`, `:styled_underlines` and `:underline_color`. Those are the ones Minga decides how to draw. The others (the Kitty keyboard protocol, synchronized output, focus reporting) are turned on by the terminal, which answers for them reliably, so they cannot be forced. Any other name is an error, so a typo cannot look like a setting that does nothing. The option applies when Minga starts; after changing it, restart Minga and run `:checkhealth terminal` to see the feature listed as forced by you. The details are in [the terminal design notes](design/tui.md#terminal-capabilities).
+Three features can be forced `:on` or `:off`: `:true_color`, `:styled_underlines` and `:underline_color`. Those are the ones Minga decides how to draw. The others (the Kitty keyboard protocol, synchronized output, focus reporting) are turned on by the terminal, which answers for them reliably, so they cannot be forced. Any other name is an error, so a typo cannot look like a setting that does nothing. The option applies when Minga starts; after changing it, restart Minga and run `:checkhealth terminal` to see the feature listed as forced by you.
 
 ## Modeline
 
 The modeline is the one place Minga's state is always visible. It is built from named segments, so you can hide information, move it, or add your own project-specific status. The same segments drive the macOS status bar and the terminal modeline: both draw the words the editor sends, in the order it sends them.
 
-By default it reads, left to right: the mode, needs-you (only when a task needs you), the file with a dot when unsaved, your position among Minga's changes, git, Minga's state in words, diagnostics or a persistent problem, then the filetype and position on the right. Every segment you can click does what its key does, and hovering it names the key (in the terminal, the echo line says it when your terminal reports pointer motion).
+By default it reads, left to right: the mode, the file (with a dot when unsaved) or focused conversation title, your position among Minga's changes, git, the unified session-wide Agents cluster (`:needs_you` and `:minga`), diagnostics or a persistent problem, then MCP (while its server is on), the filetype and position on the right. Every segment you can click does what its key does, and hovering it names the key (in the terminal, the echo line says it when your terminal reports pointer motion).
 
 ### Built-in segments
 
 | Segment | Shows |
 |---------|-------|
 | `:mode` | Current editing mode, such as `NORMAL`, `INSERT`, or `VISUAL` |
-| `:needs_you` | How many agents need you, only when one does. Click or `SPC a l` opens them. It is the only segment that says "needs you": the `:minga` segment then shows just its mark and "Minga", so without `:needs_you` only that mark says it |
-| `:filename` | Buffer name, with a dot when unsaved. Click or `SPC ,` opens the switcher |
-| `:change` | Your position among Minga's changes in this file ("change 1/2"), while the cursor is inside one |
-| `:git` | Git branch and changed-line count ("main +11"). Click runs whatever `SPC g g` runs |
-| `:minga` | Minga's state with its mark and words: "Minga here 2/3" while it works in the file you are in, "Minga editing retry.ex 2/3" while it works in another, otherwise the state's word ("Minga needs you"). Click or `SPC a v` opens the conversation. `:agent` is its old name and still works |
-| `:background_agent` | Running background subagent count and active background task label |
+| `:filename` | In a file buffer, the buffer name, a dot when unsaved, and its folder in a dimmer colour ("server.ex lib/minga/mcp"); click or `SPC ,` opens the switcher. In a focused conversation window, the conversation's goal title (or `"New agent"` before the first prompt) without a file icon |
+| `:change` | Your position among Minga's changes in this file ("Minga's edit 1 of 2"), while the cursor is inside one |
+| `:git` | Git branch ("main"); its tooltip says how many lines changed. Click runs whatever `SPC g g` runs |
+| `:needs_you` | Count of top-level agents that need you (`"1 needs you"`, `"2 needs you"`), only when non-zero, never dropped. Click or `SPC a l` opens the Agents drawer |
+| `:minga` | Session-wide counts of top-level agents in fixed urgency order (`"1 working"`, `"3 working"`, `"1 failed"`, `"1 waiting"` when zero are working, or `"3 to review"` when idle with unreviewed files; quiet when settled). From a code buffer with one working agent, clicking opens that conversation; from inside a conversation, with 2+ working agents, or on failed/waiting, clicking opens the Agents drawer (`SPC a l`). `:agent` is its old name and still works |
+| `:background_agent` | Running background subagent count and active background task label ("2 background agents · tests") |
 | `:plan_limit` | Subscription plan usage for the active agent model, only at 80% or more of a limit window (`Claude 82% · 5h`) or once the limit is reached (`Claude limit · resets 3:40 PM`). Click it to choose another model. Hidden under normal usage and when the route reports no usage. |
 | `:diagnostics` | Error and warning counts. Click or `SPC c x` opens the list |
 | `:config` | A config that did not load, as a persistent problem ("config: defaults") until a reload succeeds. Click or `SPC f p` opens the config file |
 | `:parser` | A failed tree-sitter parser, as a persistent problem, or a restart in progress |
 | `:lsp` | A failed language server, as a persistent problem ("elixir_ls failed"). Nothing while servers are healthy |
 | `:filetype` | Filetype label |
-| `:position` | Cursor line and column, always as `240:31` |
+| `:position` | Cursor line and column, always as `Ln 240, Col 31` |
 | `:percent` | Cursor position as a file percentage (not shown by default) |
 | `:indent` | Indentation style and width (not shown by default) |
 | `:selection` | Reserved for visual selection details |
+| `:mcp` | Minga's MCP server and how many clients are connected ("MCP on · 1 client", "MCP on · no clients"), only while the server is on |
+| `:merge_conflict` | Merge conflicts in the file ("3 merge conflicts"), only when there are some |
 
 ### Choosing segment order
 
@@ -158,23 +160,23 @@ Use `:modeline_left_segments` and `:modeline_right_segments` to choose which seg
 
 ```elixir
 set :modeline_left_segments, [
-  :mode, :needs_you, :filename, :change, :git, :minga, :diagnostics, :config, :lsp, :parser,
+  :mode, :filename, :change, :git, :needs_you, :minga, :diagnostics, :config, :lsp, :parser,
   :background_agent, :plan_limit, :merge_conflict
 ]
-set :modeline_right_segments, [:filetype, :position]
+set :modeline_right_segments, [:mcp, :filetype, :position]
 ```
 
 Move any built-in segment by putting it on the other side:
 
 ```elixir
 # Put cursor position beside the filename and show indentation on the right.
-set :modeline_left_segments, [:mode, :needs_you, :filename, :position, :git, :minga, :diagnostics]
+set :modeline_left_segments, [:mode, :filename, :position, :git, :needs_you, :minga, :diagnostics]
 set :modeline_right_segments, [:indent, :filetype]
 ```
 
 ### Agent status command
 
-Set `:agent_status_command` to add stdout from a shell command to the `:minga` segment, after Minga's state ("Minga working sonnet | 42k"). The state word always stays, so the modeline never disagrees with the rest of the screen; while Minga has no state the command's text stands alone. Minga reruns it every `:agent_status_interval_ms` milliseconds, default `5000`; values below `1000` are treated as `1000`. Failed commands or empty output fall back to the built-in words and log one `*Messages*` entry.
+Set `:agent_status_command` to add stdout from a shell command to the first chip in the `:minga` cluster, after its state count ("1 working sonnet | 42k", "1 waiting sonnet | 42k"). The state count always stays, so the modeline never disagrees with the rest of the screen; while Minga has no active agent chip the command's text stands alone. Minga reruns it every `:agent_status_interval_ms` milliseconds, default `5000`; values below `1000` are treated as `1000`. Failed commands or empty output fall back to the built-in words and log one `*Messages*` entry.
 
 ```elixir
 set :agent_status_command, ~s(echo "$MINGA_MODEL | $MINGA_STATUS")
@@ -265,9 +267,39 @@ Set `:agent_model` to a provider/model intent such as `"anthropic:claude-sonnet-
 
 Selecting a model or changing its thinking level in a local conversation updates the defaults in `gui_settings.exs`, the generated settings overlay. This leaves your hand-written config intact. If you want configuration to take precedence over remembered choices, set the model and thinking level in `after.exs`.
 
-Minga supports named hosted providers from its pinned catalog and `apple:system` on eligible Macs with the bundled inference helper. Custom local servers, endpoints, and provider endpoint overrides are not configurable. Minga rejects unavailable routes instead of silently falling back. See [Agent model selection](AGENT-MODEL-SELECTION.md) for runtime requirements and the model's compact tool set.
+Minga supports named hosted providers from its pinned catalog, named HTTPS gateways, and `apple:system` on eligible Macs with the bundled inference helper. A gateway adds a route and never overrides a built-in provider's endpoint. Minga rejects unavailable routes instead of silently falling back. See [Agent model selection](AGENT-MODEL-SELECTION.md) for runtime requirements and the Apple model's compact tool set.
 
 Extensions can add their own model routes, such as a subscription bridge or a company proxy. Their models appear in `/model` with the route's own readiness text, and they are reached as `"<route_id>:<model_id>"`. See [Model routes](EXTENSION_API.md#model-routes).
+
+### Connect an OpenAI-compatible gateway
+
+If your team provides a gateway for model access, add it to your main `~/.config/minga/config.exs`:
+
+```elixir
+use Minga.Config
+
+model_gateway :work, base_url: "https://gateway.example.com/v1"
+```
+
+Use the gateway's HTTPS API base URL, not the URL of its web site or the full completion endpoint. Minga calls `/models` and `/chat/completions` under that URL. The gateway must accept `max_completion_tokens` in streaming Chat Completions requests.
+
+1. Reload your config or restart Minga. Open a conversation and run `/model`.
+2. Choose **Connect work**. If you already have models, look under **Connect another provider…**. Paste the bearer token into the masked prompt. Minga stores it separately in `~/.config/minga/credentials.json` and reuses it across restarts.
+3. Reopen `/model` and select a model under **work**. If another gateway lists the same model ID, each gateway has its own row. Minga remembers the exact choice for new conversations and sends prompts only to that gateway.
+
+If you change the base URL, connect again. Minga does not reuse the old token at the new URL. If your token is rejected, use the same connection action to replace it. After replacing a token, start a new conversation; Minga keeps the old conversation but will not send its retained context under the replacement credential. A failed connection attempt leaves the previously saved token untouched and does not send your draft anywhere.
+
+You normally do not need to list models. A gateway's model list provides IDs, not evidence about capabilities or context limits. For discovered models, Minga budgets 32,768 tokens of context and at most 4,096 output tokens locally, and leaves tools off. These are Minga's limits, not a claim about what the gateway supports, even when an ID matches a familiar OpenAI model. If the gateway omits a model or you know its limits and tool support, declare just that entry alongside discovery:
+
+```elixir
+model_gateway :work,
+  base_url: "https://gateway.example.com/v1",
+  models: [
+    {"team-coder", context_window: 65_536, max_output: 8_192, tools: true}
+  ]
+```
+
+Use limits documented by your gateway and set `tools: true` only if the model accepts Chat Completions function calls. Minga's normal tool approvals still apply. Minga keeps the first 512 distinct usable IDs a gateway advertises, and you can declare up to 512 entries of your own. IDs must be at most 255 UTF-8 bytes. An explicit entry overrides discovery for the same ID; other discovered models stay searchable.
 
 ### Route credentials
 
@@ -300,7 +332,7 @@ When enabled, the agent chat gets the file, position, and diagnostic message. Th
 
 ## Agent tool approval
 
-When the AI agent wants to run a destructive tool (writing a file, editing a file, or running a shell command), Minga pauses and shows a confirmation prompt:
+When the approval beta is enabled, Minga pauses before a destructive tool (writing a file, editing a file, or running a shell command) and shows a confirmation prompt:
 
 ```
 ⚠ Execute shell: mix test?  [y]es  [a]ll for session  [t]his turn  [n]o
@@ -317,10 +349,10 @@ Use `/trust list` to inspect trusted tools, `/trust revoke <tool>` to remove one
 
 ### Controlling when approval is required
 
-The `:agent_tool_approval` option controls the gate. Set it to `:destructive` to prompt only for destructive tools, `:all` to prompt for every tool call, or `:none` to auto-approve tools. Changing the working root with `set_worktree` always requires approval:
+Approvals are off by default, and the approval system is a beta you can opt into. Set `:agent_tool_approval` to `:destructive` to prompt for destructive tools, `:all` to prompt for every tool call, or `:none` to turn prompts off. Changing the working root with `set_worktree` always requires approval:
 
 ```elixir
-# Default: prompt only for destructive tools
+# Opt in to beta approvals: prompt for destructive tools
 set :agent_tool_approval, :destructive
 
 # Prompt for every tool call (read_file, list_directory, etc.)
@@ -348,7 +380,7 @@ set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell"
 set :agent_destructive_tools, []
 ```
 
-Approval never changes what a command can access. With `:agent_sandbox_enabled` on, every command the agent runs is confined by an operating-system sandbox (no network, writes only to the project and a temp directory), whatever the approval mode. The sandbox is off by default. With it on, a shell command that stays inside the sandbox runs without asking, and one that needs network, an extra write path or to run without the sandbox asks with a card that names the access and offers to trust that kind of command. `:agent_allow_unsandboxed_commands` (default `true`) set to `false` refuses every request to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
+Approval controls prompting, not access. `:agent_sandbox_enabled` is off by default. When it is on, commands that run inside the operating-system sandbox have no network access and writes limited to the project and a temp directory; it does not guarantee every command is confined. Commands listed in `:agent_sandbox_excluded_commands`, commands that fall back when the sandbox is unavailable, and requests allowed to run without the sandbox can run unconfined. Those paths follow `:agent_tool_approval`, which defaults to no prompts; the approval beta shows cards when enabled. Set `:agent_sandbox_fail_if_unavailable` to `true` to refuse fallback when the sandbox cannot start, and set `:agent_allow_unsandboxed_commands` to `false` to refuse requests to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
 
 The two options are orthogonal. `:agent_tool_approval` controls *whether* to prompt. `:agent_destructive_tools` controls *which tools* count as destructive when the mode is `:destructive`.
 
@@ -374,6 +406,18 @@ After a crash, opening the same project gives the text back: the session is rest
 After approval, an agent file edit waits if that file has unsaved text. Shell commands see files on disk and do not save your buffers first. See [Buffer-Aware Agents](BUFFER-AWARE-AGENTS.md).
 
 ## LSP settings
+
+Opening or restoring a file does not start a language server by default. Run `:LspStart` from a file to start its configured server for the project. If you want servers to start automatically when you open files, add this to `config.exs`:
+
+```elixir
+set :lsp_auto_start, true
+```
+
+The modeline shows when a language server is starting or running. Run `:LspStop` from a file to stop its servers, or from chat to stop the current project's servers without switching panes.
+
+Minga stops a language server after five minutes with no visible source pane for that server and no pending requests. A file hidden behind a full-window chat does not keep the server running, but a file visible next to chat does. Showing a matching file again resumes a server stopped for idleness, not one you stopped explicitly. Set `:lsp_idle_timeout_ms` to change the grace period in milliseconds, or to `0` to keep servers running.
+
+Minga's edits to hidden files do not reset the idle timer. Automatic diagnostic feedback on those edits only uses a running server, so it stops when the server shuts down and does not restart it. To keep that feedback during a long chat session, leave a matching file visible next to chat or disable idle shutdown.
 
 Some language servers ask the editor for project settings with `workspace/configuration`. Use `lsp_settings/2` when you want Minga to answer those requests for a server.
 
@@ -440,22 +484,17 @@ Both layouts respond to mouse clicks. In float mode, clicking outside the popup 
 
 ## Themes
 
-Minga ships 7 built-in color themes. Set one in your config and restart, or browse them live with `SPC h t`.
+Minga ships 3 built-in color themes. Set one in your config and restart, or browse them live with `SPC h t`.
 
 ```elixir
-set :theme, :catppuccin_mocha
+set :theme, :astrodark
 ```
 
 | Theme | Style |
 |-------|-------|
-| `:astrodark` | Dark, AstroNvim |
-| `:doom_one` | Dark, Doom Emacs |
 | `:catppuccin_frappe` | Dark (default), Catppuccin family |
 | `:catppuccin_latte` | Light, Catppuccin family |
-| `:catppuccin_macchiato` | Dark, Catppuccin family |
-| `:catppuccin_mocha` | Dark, Catppuccin family |
-| `:one_dark` | Dark, Atom |
-| `:one_light` | Light, Atom |
+| `:astrodark` | Dark, AstroNvim |
 
 The theme picker (`SPC h t`) live-previews each theme as you navigate the list. Selecting one applies it for the current session. To make it permanent, add the `set :theme` line to your config file.
 
@@ -721,7 +760,7 @@ Each row is one grammar, except Markdown, which uses two: one for block structur
 
 ### Customizing highlight colors
 
-Highlight colors come from your theme. Switching themes (`set :theme, :catppuccin_mocha`) changes all syntax colors at once. See [Themes](#themes) above.
+Highlight colors come from your theme. Switching themes (`set :theme, :astrodark`) changes all syntax colors at once. See [Themes](#themes) above.
 
 ### Overriding highlight queries
 
@@ -737,7 +776,7 @@ For example, to customize Elixir highlighting:
 ~/.config/minga/queries/elixir/highlights.scm
 ```
 
-Your custom query completely replaces the built-in one for that language. Start by copying the default query from the Minga source (`zig/src/queries/{language}/highlights.scm`) and modifying it.
+Your custom query completely replaces the built-in one for that language. Start by copying the default query from the Minga source (`priv/queries/{language}/highlights.scm`) and modifying it.
 
 Queries use tree-sitter's [query syntax](https://tree-sitter.github.io/tree-sitter/syntax-highlighting/). The capture names Minga recognizes include: `@keyword`, `@string`, `@comment`, `@function`, `@type`, `@number`, `@operator`, `@punctuation`, `@variable`, `@constant`, and more. Each maps to a color slot in the active theme.
 
@@ -810,13 +849,13 @@ This tells Minga the filetype, but highlighting only works if a grammar for that
 
 Adding a grammar for a language Minga doesn't ship requires building from source. This involves five steps:
 
-1. **Vendor the grammar**: copy the tree-sitter grammar's `src/` directory into `zig/vendor/grammars/{lang}/src/`. You need `parser.c` and optionally `scanner.c`.
-2. **Add a highlight query**: place a `highlights.scm` at `zig/src/queries/{lang}/highlights.scm`. The grammar's upstream repo usually has one you can start from.
-3. **Register in the Zig build**: add an entry to the `grammars` array in `zig/build.zig` with `has_scanner` set appropriately.
-4. **Register in the highlighter**: in `zig/src/highlighter.zig`, add an `extern fn tree_sitter_{lang}()` declaration and an entry in the `languages` array.
+1. **Vendor the grammar**: copy the tree-sitter grammar's `src/` directory into `rust/minga-treesitter-sys/vendor/grammars/{lang}/src/`. You need `parser.c` and optionally `scanner.c`.
+2. **Add a highlight query**: place a `highlights.scm` at `priv/queries/{lang}/highlights.scm`. The grammar's upstream repo usually has one you can start from.
+3. **Register in the build**: add an entry to the `GRAMMARS` array in `rust/minga-treesitter-sys/build.rs` with `has_scanner` set appropriately.
+4. **Register in the FFI table**: in `rust/minga-treesitter-sys/src/languages.rs`, add an `extern "C"` `fn tree_sitter_{lang}()` declaration and an entry in `BUILTIN_LANGUAGES` and `builtin_language`.
 5. **Register the language in a pack**: create a language module that returns `%Minga.Language{}` with its extensions, filenames, shebangs, grammar name, icon, formatter, and LSP defaults, then add that module to the bundled language pack's `language_modules/0` list.
 
-After rebuilding (`mix compile`), the grammar is compiled into the binary and the language pack makes it available immediately.
+After rebuilding (`mix native.build.support`), the grammar is compiled into the binary and the language pack makes it available immediately.
 
 If you add a grammar for a popular language, consider opening a PR so everyone gets it.
 
@@ -991,10 +1030,10 @@ Four phases are supported, matching Emacs's advice system:
 |-------|-----------|----------|
 | `:before` | `fn state -> state end` | Transforms state before the command |
 | `:after` | `fn state -> state end` | Transforms state after the command |
-| `:around` | `fn execute, state -> state end` | Receives the original command; decides whether/how to call it |
+| `:around` | `fn execute, state -> state end` or `fn execute, state, on_completion -> state end` | Decides whether to run the command and can attach work to its completion |
 | `:override` | `fn state -> state end` | Completely replaces the command |
 
-`:around` is the most powerful. It receives the original command as a function, so you can conditionally skip it, call it multiple times, or wrap it with custom logic:
+`:around` receives the original command as a function. You can skip the command, wrap it with custom logic, or call a synchronous command more than once:
 
 ```elixir
 # Only format if there are no diagnostics errors. If the buffer has
@@ -1013,6 +1052,8 @@ advise :around, :format_buffer, fn execute, state ->
   end
 end
 ```
+
+A parser-backed command can return from `execute.(state)` before applying its result. If your around advice needs to see the completed edit, use the three-argument form and return `on_completion.(execute.(state), callback)`. Minga runs `callback` on the editor with the completed state before handling later input. For a synchronous command the callback runs immediately. If a suspended command is canceled or its target becomes stale, the callback does not run. See the [newline example](EXTENSION_API.md#config-advice).
 
 `:override` replaces a command entirely. `:before` and `:after` still run around an overridden command, so you can override the core behavior while keeping other advice intact:
 
@@ -1075,13 +1116,13 @@ advise :around, :read_file, fn execute, state ->
 end
 ```
 
-An around or override callback can replace the result with an explicit `{:returned, state, replacement}`. If it fails or returns an invalid value, Minga skips that invocation and does not retry a core that already ran. Before or after failure preserves the prior advice state and retained tool result. Editor command advice behavior is unchanged.
+An around or override callback can replace the result with an explicit `{:returned, state, replacement}`. If it fails or returns an invalid value, Minga skips that invocation and does not retry a core that already ran. Before or after failure preserves the prior advice state and retained tool result. These tagged results apply only to tools.
 
 ### When to use advice vs. hooks
 
 **Hooks** (`on/2`) are for fire-and-forget side effects: running an external tool after save, logging, sending notifications. They run asynchronously and can't change editor state.
 
-**Advice** (`advise/3`) is for changing how a command behaves: conditionally skipping it, transforming editor state before or after it runs, or replacing the command entirely. Advice runs synchronously as part of the command, so it can affect what happens next.
+**Advice** (`advise/3`) is for changing how a command behaves: conditionally skipping it, transforming editor state before or after it runs, or replacing the command entirely. Advice runs on the editor as part of the command or its completion, so keep callbacks short.
 
 For the advice API, see `Minga.Config.Advice`.
 
@@ -1411,7 +1452,7 @@ Omitting both `branch:` and `ref:` defaults to whatever the remote's default bra
 
 ### Hex extensions
 
-Hex extensions are fetched and compiled via `Mix.install/2`, the same mechanism Livebook uses for notebook dependencies. This handles dependency resolution (including transitive deps), downloading, compilation, and code path setup.
+Hex extensions are fetched and compiled via `Mix.install/2`, the same mechanism Livebook uses for notebook dependencies. This handles dependency resolution (including transitive deps), downloading and compilation. Minga never runs `Mix.install/2` inside the editor: it runs it in a separate, short-lived BEAM process, then loads the result through admission checks (see below).
 
 ```elixir
 # Latest stable release, when the config name matches the package and OTP app
@@ -1428,36 +1469,41 @@ extension :tools, hex: "minga_tools", app: :minga_tools, version: "== 0.3.1"
 
 Omitting `version:` fetches the latest stable release. If the extension config name differs from the Hex package and OTP app name, pass `app:` explicitly so Minga can build the Mix dependency and start the correct application without atomizing package strings at runtime.
 
-All hex extensions are installed in a single `Mix.install/2` call at startup. The results are cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work. The cache lives at `~/.cache/mix/installs/`.
+All hex extensions are installed in a single `Mix.install/2` call. The build is cached (keyed on the dep list hash), so the second boot with the same extensions skips all network and compilation work and loads the build before the first frame. The cache lives in Minga's data directory, at `$XDG_DATA_HOME/minga/hex_extension_installs/` (or `~/.local/share/minga/hex_extension_installs/`), and Minga keeps it private to your user. A build counts as cached only once it finished and passed the admission checks; a build that failed or was refused is installed again. Because the cache holds the whole set, adding one Hex extension installs every Hex extension again on that launch; the ones you already had come from Hex's package cache, but they start when the install finishes rather than before the first frame.
 
-#### Hex extensions under the development launcher
+Admission applies to every launch, cached or not:
 
-If you work on Minga itself and run it with `bin/minga`, Minga runs inside its own Mix project (`mix minga`), and `Mix.install/2` refuses to run there. Minga handles this for you: it runs the install in a separate, short-lived BEAM process that has no Mix project, then loads the result through the same admission checks a release build uses. You declare the extension exactly as above, and it loads the way it does for users.
-
-A few things differ from a release build:
-
-- The build and install directory lives in Minga's data directory, at `$XDG_DATA_HOME/minga/hex_extension_installs/` (or `~/.local/share/minga/hex_extension_installs/`), and Minga keeps it private to your user. `bin/minga` points that directory at its private development profile, so the build never lands in your Mix project or in `~/.cache/mix/installs/`. The Hex package cache (`HEX_HOME`) and `MIX_HOME`, where the Hex client lives, are still shared with the rest of your machine.
-- The extension compiles against the Minga modules from your checkout, so `minga_sdk` compiles no stubs. A dependency that Minga already ships (for example `jason`) uses Minga's copy.
+- A dependency that Minga already ships (for example `jason`) uses Minga's copy, and the extension compiles against Minga's own modules, so `minga_sdk` compiles no stubs.
 - Minga refuses to load a dependency that would replace a Minga module. The install fails and names the conflicting module.
 - The installer process does not receive Minga's provider keys (`OPENAI_API_KEY` and the other provider variables, `ANTHROPIC_*`, and `MINGA_GATEWAY_TOKEN`), because a package's compile-time code runs there.
 - Loaded extension code stays in memory until Minga exits. If you change an extension's `version:` and reload your config, the reload fails with a message asking you to restart Minga to switch versions.
 
-If the install fails (no network, a compile error, or a module conflict), `*Messages*` shows the reason with the tail of the installer's output (with credentials in URLs redacted), and `:extensions` lists the extension as `load_error`. To work around a failure, clone the extension and load it with `path:` instead:
+If the install fails (no network, a compile error, or a module conflict), the failure card and its Show output drawer show the reason and the installer's output (with credentials in URLs redacted), and `SPC h e l` lists the extension as Failed. To work around a failure, clone the extension and load it with `path:` instead:
 
 ```elixir
 extension :claude_bridge, path: "~/code/minga-claude-bridge"
 ```
 
+If you work on Minga itself and run it with `bin/minga`, it works the same way; `bin/minga` points the install directory at its private development profile, so the build never lands in your Mix project. The Hex package cache (`HEX_HOME`) and `MIX_HOME`, where the Hex client lives, are shared with the rest of your machine.
+
+### Installing in the background
+
+When you add a Git or Hex extension that is not on disk yet, Minga does not make you wait for it. The window opens and you can edit right away while Minga installs the extension in the background:
+
+- The modeline's right side starts with "Installing 2 extensions" (a narrow window shows "Installing 2"). It counts the installs that are waiting or running and goes away when the last one finishes. Click it, or press `SPC h e l`, to see each one.
+- `SPC h e l` lists your extensions in the order your config declares them. An installed extension shows its version; one that is installing shows its stage instead: Waiting, Resolving, Downloading, Compiling, Ready or Failed. The rows change in place while the list is open, and the title counts what is installing and what failed. Press `↩` on an installing row to read the installer's output.
+- When an extension is ready, its commands, keys and panels start working, and `*Messages*` gets one line, such as "minga_org 0.4.2 installed in 8 s."
+- When an install fails, an error card says which extension failed and why in one line, with two actions: Retry (`SPC ! r`) runs that extension's install again, and Show output (`SPC ! o`) opens the installer's own output in a bottom drawer, where `j` and `k` move between lines, `y` copies the selected line, `r` retries and `q` closes. Clicking the card opens `*Messages*` on its error. A retry that succeeds says "<name> installed" in the echo line; another failure brings the card back with ×2. The failure stays in the list as a Failed row and in `*Messages*` as an Error line after you dismiss the card.
+
+`SPC !` and a letter always act on the newest error card, using the letters its buttons show.
+
+Launches where every extension is already installed load them before the first frame, as before. An extension that installs in the background starts as soon as it is ready, even if it would otherwise wait for its first command, key or deferred start.
+
+A background install never runs inside the editor's own process: each one runs in a short-lived process of its own, so Retry works as often as you need it. A Hex retry installs your whole Hex list again (packages that already downloaded come from the cache), so the next launch finds every Hex extension built and loads them before the first frame.
+
 ### Listing extensions
 
-`SPC h e l` or `:extensions` (`:ext`) in command mode lists all loaded extensions with their source type:
-
-```
-Extensions:
-  minga_todo v0.1.0 [running] (path: ~/code/minga_todo)
-  snippets v0.2.0 [running] (git: https://github.com/user/minga-snippets)
-  tools v0.3.1 [running] (hex: minga_tools)
-```
+`SPC h e l` or `:extensions` (`:ext`) in command mode lists your extensions in config order, each with its version, or with its install stage while it installs in the background. Press `↩` on an installed row to see its version, status and source in the echo line.
 
 ### Updating extensions
 
@@ -1484,7 +1530,7 @@ After you confirm, Minga stages accepted updates in the background by fast-forwa
 
 **Update a single extension:** Press `SPC h e U` (or run `:ExtUpdate`). A picker opens listing all extensions. Select one to check and update just that extension.
 
-**Hex extensions:** Hex packages are cached by `Mix.install/2`. Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM.
+**Hex extensions:** Hex builds are cached in Minga's data directory (see Hex extensions above). Dependency or version-constraint changes require a fresh Minga process; config reload does not reinstall or replace Hex code in the running VM.
 
 ### Staging failures
 
@@ -1513,7 +1559,7 @@ set :line_numbers, :relative
 set :scroll_margin, 5
 set :autopair, true
 set :autopair_block, true
-set :theme, :catppuccin_mocha
+set :theme, :astrodark
 set :whichkey_layout, :float        # centered floating window (or :bottom)
 
 # Font (GUI backend only; no effect in TUI mode)

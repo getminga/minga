@@ -156,6 +156,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
     %{
       record
       | status: {:terminal, outcome, exit_code},
+        readiness: finished_readiness(record.readiness),
         output_ref: Map.get(output, :reference),
         preview: bounded_preview(Map.get(output, :preview)),
         finished_at: now,
@@ -172,7 +173,13 @@ defmodule MingaAgent.Session.JobLedger.Record do
   @spec interrupt(t(), interrupt_reason(), DateTime.t()) :: t()
   def interrupt(%__MODULE__{status: :running} = record, reason, now)
       when reason in [:owner_down, :restart] do
-    %{record | status: {:interrupted, reason}, finished_at: now, notice: finished_notice(record)}
+    %{
+      record
+      | status: {:interrupted, reason},
+        readiness: finished_readiness(record.readiness),
+        finished_at: now,
+        notice: finished_notice(record)
+    }
   end
 
   def interrupt(%__MODULE__{status: {:terminal, _outcome, _exit_code}} = record, _reason, _now),
@@ -243,7 +250,8 @@ defmodule MingaAgent.Session.JobLedger.Record do
   def decode(%{"service" => service, "input" => input?} = encoded)
       when map_size(encoded) == 14 and is_boolean(input?) do
     with {:ok, record} <- encoded |> Map.drop(["service", "input"]) |> decode(),
-         {:ok, {name, ready, readiness}} <- decode_service(service) do
+         {:ok, {name, ready, readiness}} <- decode_service(service),
+         :ok <- validate_service(record, name, ready, readiness) do
       {:ok, %{record | name: name, ready: ready, readiness: readiness, input?: input?}}
     else
       _invalid -> {:error, :invalid_job_record}
@@ -273,7 +281,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
          {:ok, notice} <- decode_notice(notice),
          {:ok, %DateTime{} = started_at} <- decode_datetime(started_at),
          {:ok, finished_at} <- decode_datetime(finished_at),
-         :ok <- validate_finish(status, finished_at, notice),
+         :ok <- validate_finish(status, finished_at, notice, background?),
          {:ok, output_ref} <- decode_reference(output_ref) do
       {:ok,
        %__MODULE__{
@@ -325,13 +333,16 @@ defmodule MingaAgent.Session.JobLedger.Record do
           {:ok, {String.t() | nil, ready_condition() | nil, readiness()}} | :error
   defp decode_service(nil), do: {:ok, {nil, nil, :none}}
 
-  defp decode_service(%{
-         "name" => name,
-         "pattern" => pattern,
-         "port" => port,
-         "readiness" => readiness
-       })
-       when is_binary(name) and name != "" and (is_nil(pattern) or is_binary(pattern)) and
+  defp decode_service(
+         %{
+           "name" => name,
+           "pattern" => pattern,
+           "port" => port,
+           "readiness" => readiness
+         } = encoded
+       )
+       when map_size(encoded) == 4 and is_binary(name) and name != "" and
+              (is_nil(pattern) or is_binary(pattern)) and
               (is_nil(port) or port in 1..65_535) do
     ready = if pattern == nil and port == nil, do: nil, else: %{pattern: pattern, port: port}
 
@@ -342,6 +353,25 @@ defmodule MingaAgent.Session.JobLedger.Record do
   end
 
   defp decode_service(_invalid), do: :error
+
+  @spec validate_service(t(), String.t() | nil, ready_condition() | nil, readiness()) ::
+          :ok | :error
+  defp validate_service(_record, nil, nil, :none), do: :ok
+
+  defp validate_service(
+         %__MODULE__{background?: true, timeout_secs: :infinity, status: status},
+         name,
+         ready,
+         readiness
+       )
+       when is_binary(name) and
+              ((is_nil(ready) and readiness == :none) or
+                 (not is_nil(ready) and
+                    (readiness in [:ready, :timed_out] or
+                       (status == :running and readiness == :waiting)))),
+       do: :ok
+
+  defp validate_service(_record, _name, _ready, _readiness), do: :error
 
   @spec decode_readiness(term()) :: {:ok, readiness()} | :error
   defp decode_readiness("none"), do: {:ok, :none}
@@ -363,19 +393,23 @@ defmodule MingaAgent.Session.JobLedger.Record do
   defp decode_status(%{"state" => "running"} = encoded) when map_size(encoded) == 1,
     do: {:ok, :running}
 
-  defp decode_status(%{"state" => "terminal", "outcome" => outcome, "exit_code" => exit_code})
-       when is_nil(exit_code) or is_integer(exit_code) do
+  defp decode_status(
+         %{"state" => "terminal", "outcome" => outcome, "exit_code" => exit_code} = encoded
+       )
+       when map_size(encoded) == 3 and (is_nil(exit_code) or is_integer(exit_code)) do
     case decode_outcome(outcome) do
       {:ok, outcome} -> {:ok, {:terminal, outcome, exit_code}}
       :error -> :error
     end
   end
 
-  defp decode_status(%{"state" => "interrupted", "reason" => "owner_down"}),
-    do: {:ok, {:interrupted, :owner_down}}
+  defp decode_status(%{"state" => "interrupted", "reason" => "owner_down"} = encoded)
+       when map_size(encoded) == 2,
+       do: {:ok, {:interrupted, :owner_down}}
 
-  defp decode_status(%{"state" => "interrupted", "reason" => "restart"}),
-    do: {:ok, {:interrupted, :restart}}
+  defp decode_status(%{"state" => "interrupted", "reason" => "restart"} = encoded)
+       when map_size(encoded) == 2,
+       do: {:ok, {:interrupted, :restart}}
 
   defp decode_status(_invalid), do: :error
 
@@ -393,12 +427,14 @@ defmodule MingaAgent.Session.JobLedger.Record do
   defp decode_notice("delivered"), do: {:ok, :delivered}
   defp decode_notice(_invalid), do: :error
 
-  # A running record has no end time and owes no notice yet; an ended record has an end time.
-  @spec validate_finish(status(), DateTime.t() | nil, notice()) :: :ok | :error
-  defp validate_finish(:running, nil, :none), do: :ok
-  defp validate_finish(:running, _finished_at, _notice), do: :error
-  defp validate_finish(_ended, %DateTime{}, _notice), do: :ok
-  defp validate_finish(_ended, nil, _notice), do: :error
+  # A running record has no end time and owes no notice yet; an ended foreground record owes no notice.
+  @spec validate_finish(status(), DateTime.t() | nil, notice(), boolean()) :: :ok | :error
+  defp validate_finish(:running, nil, :none, _background?), do: :ok
+  defp validate_finish(:running, _finished_at, _notice, _background?), do: :error
+  defp validate_finish(_ended, %DateTime{}, :none, false), do: :ok
+  defp validate_finish(_ended, %DateTime{}, _notice, false), do: :error
+  defp validate_finish(_ended, %DateTime{}, _notice, true), do: :ok
+  defp validate_finish(_ended, nil, _notice, _background?), do: :error
 
   @spec encode_datetime(DateTime.t() | nil) :: String.t() | nil
   defp encode_datetime(nil), do: nil
@@ -423,6 +459,10 @@ defmodule MingaAgent.Session.JobLedger.Record do
       {:error, _reason} -> :error
     end
   end
+
+  @spec finished_readiness(readiness()) :: readiness()
+  defp finished_readiness(:waiting), do: :timed_out
+  defp finished_readiness(readiness), do: readiness
 
   @spec finished_notice(t()) :: notice()
   defp finished_notice(%__MODULE__{background?: true}), do: :pending

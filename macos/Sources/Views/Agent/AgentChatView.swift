@@ -19,10 +19,163 @@ private struct AgentConversationListEvaluationProbeKey: EnvironmentKey {
     static let defaultValue: AgentConversationListEvaluationProbe? = nil
 }
 
+private struct AgentConversationReferenceNowKey: EnvironmentKey {
+    static let defaultValue: Date? = nil
+}
+
 extension EnvironmentValues {
     var agentConversationListEvaluationProbe: AgentConversationListEvaluationProbe? {
         get { self[AgentConversationListEvaluationProbeKey.self] }
         set { self[AgentConversationListEvaluationProbeKey.self] = newValue }
+    }
+
+    var agentConversationReferenceNow: Date? {
+        get { self[AgentConversationReferenceNowKey.self] }
+        set { self[AgentConversationReferenceNowKey.self] = newValue }
+    }
+}
+
+/// Folded token usage and reported cost attached to the closing segment of a Minga reply.
+struct AgentTurnUsage: Sendable, Equatable {
+    let input: UInt32
+    let output: UInt32
+    let cacheRead: UInt32
+    let cacheWrite: UInt32
+    let costMicros: UInt32
+
+    func adding(_ other: AgentTurnUsage) -> AgentTurnUsage {
+        AgentTurnUsage(
+            input: Self.saturatingAdd(input, other.input),
+            output: Self.saturatingAdd(output, other.output),
+            cacheRead: Self.saturatingAdd(cacheRead, other.cacheRead),
+            cacheWrite: Self.saturatingAdd(cacheWrite, other.cacheWrite),
+            costMicros: Self.saturatingAdd(costMicros, other.costMicros)
+        )
+    }
+
+    private static func saturatingAdd(_ lhs: UInt32, _ rhs: UInt32) -> UInt32 {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? UInt32.max : sum
+    }
+}
+
+/// Pure formatting and gap-detection rules for conversation relative-time dividers and hover metadata.
+enum AgentConversationTime {
+    static let gapThresholdMs: UInt64 = ConversationMetrics.timeGapThresholdMs
+    static let secondsPerMinute: TimeInterval = 60
+
+    static func shouldInsertDivider(
+        previousUnixMs: UInt64,
+        currentUnixMs: UInt64,
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard previousUnixMs > 0, currentUnixMs > previousUnixMs else { return false }
+        if currentUnixMs - previousUnixMs > gapThresholdMs {
+            return true
+        }
+        let prevDate = Date(timeIntervalSince1970: Double(previousUnixMs) / 1_000)
+        let currDate = Date(timeIntervalSince1970: Double(currentUnixMs) / 1_000)
+        return !calendar.isDate(prevDate, inSameDayAs: currDate)
+    }
+
+    static func relativeLabel(
+        for date: Date,
+        now: Date,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        let elapsedSeconds = now.timeIntervalSince(date)
+        if elapsedSeconds < secondsPerMinute {
+            return "Just now"
+        }
+        if calendar.isDate(date, inSameDayAs: now) {
+            let minutes = Int(elapsedSeconds / secondsPerMinute)
+            if minutes < 60 {
+                return "\(minutes)m ago"
+            }
+            let hours = Int(elapsedSeconds / 3_600)
+            return "\(hours)h ago"
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now)),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Yesterday, \(exactLocalTime(for: date, calendar: calendar, locale: locale))"
+        }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = locale
+        formatter.dateFormat = "MMM d"
+        return formatter.string(from: date)
+    }
+
+    static func exactLocalTime(
+        for date: Date,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = locale
+        formatter.dateFormat = "h:mm a"
+        formatter.amSymbol = "AM"
+        formatter.pmSymbol = "PM"
+        return formatter.string(from: date)
+    }
+
+    static func reportedCost(_ micros: UInt32) -> String {
+        let dollars = micros / 1_000_000
+        var fraction = micros % 1_000_000
+        var places: Int32 = 6
+        while places > 2 && fraction.isMultiple(of: 10) {
+            fraction /= 10
+            places -= 1
+        }
+        return String(format: "$%u.%0*u", dollars, places, fraction)
+    }
+
+    static func formattedTokenCount(_ count: UInt32) -> String {
+        let digits = Array(String(count))
+        var out = ""
+        out.reserveCapacity(digits.count + digits.count / 3)
+        for (index, ch) in digits.enumerated() {
+            if index > 0 && (digits.count - index).isMultiple(of: 3) {
+                out.append(",")
+            }
+            out.append(ch)
+        }
+        return out
+    }
+
+    static func hoverMetadataParts(
+        occurredAtUnixMs: UInt64,
+        usage: AgentTurnUsage?,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> [String] {
+        var parts: [String] = []
+        if occurredAtUnixMs > 0 {
+            let date = Date(timeIntervalSince1970: Double(occurredAtUnixMs) / 1_000)
+            parts.append(exactLocalTime(for: date, calendar: calendar, locale: locale))
+        }
+        if let usage {
+            parts.append("↑ \(formattedTokenCount(usage.input)) ↓ \(formattedTokenCount(usage.output))")
+            if usage.costMicros > 0 {
+                parts.append(reportedCost(usage.costMicros))
+            }
+        }
+        return parts
+    }
+}
+
+extension View {
+    /// Centers conversation layers in a shared `760 pt` reading column in wide windows,
+    /// and expands to full width minus `16 pt` side insets in narrow splits.
+    func conversationColumn(inset: CGFloat = ConversationMetrics.outerInset) -> some View {
+        self
+            .frame(maxWidth: ConversationMetrics.readingMaxWidth, alignment: .leading)
+            .padding(.horizontal, inset)
+            .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 
@@ -40,6 +193,7 @@ public struct AgentChatView: View {
         case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
         case question(AgentQuestionRequest)
         case stopTurn(AgentStopTarget)
+        case reviewChanges(AgentPaneTarget)
         case continueTurn(AgentStopTarget)
         /// Runs the remedy a failed start offers, as sent by the BEAM.
         case startRemedy(AgentStartRemedy.Kind)
@@ -63,6 +217,18 @@ public struct AgentChatView: View {
     }
     public let state: AgentChatState
     private let queueState: AgentQueueState?
+
+    /// Shared header wording for a non-live thinking entry across the standalone thinking block and the activity rail.
+    nonisolated static func foldedThoughtLabel(durationMs: UInt32) -> String {
+        switch durationMs {
+        case 0:
+            return "Thought"
+        case 1..<1_000:
+            return "Thought for <1 s"
+        default:
+            return "Thought for \(durationMs / 1_000) s"
+        }
+    }
     private let peekState: SubagentPeekState?
     /// Drag feedback over the conversation, drawn on top of it.
     private let dropState: ConversationDropState?
@@ -72,21 +238,14 @@ public struct AgentChatView: View {
     public let sendAction: ViewActionHandler<Action>?
 
     @State private var availableHeight: CGFloat = 0
-    @State private var headerHeight: CGFloat = 0
     @State private var questionHeight: CGFloat = 0
     @State private var composerHeight: CGFloat = 0
 
     public var body: some View {
         let queue = state.lifecycle == .conversation ? queueState?.snapshot : nil
+        // No header inside AgentChatView: beside another window the shared 32 pt split header rail sits above this
+        // view (`SplitPaneHeaderView`), and a conversation that fills the window needs none. Its controls are at the composer's foot.
         VStack(spacing: 0) {
-            // Header bar
-            AgentChatHeaderView(state: state, sendAction: childAction { action in
-                switch action {
-                case .executeCommand(let name): .executeCommand(name: name)
-                }
-            })
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-
             if state.lifecycle != .conversation {
                 lifecycleNoticeView
             }
@@ -96,9 +255,9 @@ public struct AgentChatView: View {
 
             if let queue {
                 // Leave the composer its own allocation, then share the rest with the transcript.
-                let spareHeight = max(0, availableHeight - headerHeight - questionHeight - composerHeight)
+                let spareHeight = max(0, availableHeight - questionHeight - composerHeight)
                 AgentQueueView(
-                    queue: queue, maximumHeight: min(156, spareHeight * 0.55),
+                    queue: queue, maximumHeight: min(260, spareHeight * 0.55),
                     sendAction: childAction { .queue($0) }
                 )
                 .id(queue.origin)
@@ -125,9 +284,10 @@ public struct AgentChatView: View {
                     case .abort(let target): .stopTurn(target)
                     case .resume(let target): .continueTurn(target)
                     case .attachments: .executeCommand(name: "agent_draft_attachments")
+                    case .executeCommand(let name): .executeCommand(name: name)
                     case .acceptCompletion(let id): .acceptPromptCompletion(id: id)
                     }
-                }, maximumHeight: max(0, availableHeight - headerHeight))
+                }, maximumHeight: max(0, availableHeight))
                 .layoutPriority(state.question != nil ? 3 : (queue == nil ? 0 : 2))
                 .background { Color.clear.anatomyPart("conversation.composer").accessibilityHidden(true).allowsHitTesting(false) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
@@ -191,8 +351,8 @@ public struct AgentChatView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(Spacing.lg)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Spacing.lg)
+        .conversationColumn()
         .accessibilityElement(children: .combine)
         .accessibilityActions {
             if let remedy = lifecycleRemedy, sendAction != nil {
@@ -236,48 +396,84 @@ public struct AgentChatView: View {
 }
 
 /// The conversation transcript, the follow-output gating, and the Follow
-/// output pill. Its body reads only transcript state, so chrome and composer
-/// frames do not re-evaluate it.
+/// output pill. Tool rows also read whether the displayed turn may be stopped.
 struct AgentConversationList: View {
     let state: AgentChatState
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     var peekState: SubagentPeekState? = nil
     var followStreamingRevisions = false
 
+    private struct RailChoiceUpdate: Equatable {
+        let transcriptRevision: UInt64
+        let showWorkingTail: Bool
+        let peekSteps: [Wire.SubagentPeek.Step]?
+    }
+
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionPaused) private var motionPaused
     @Environment(\.agentConversationListEvaluationProbe) private var evaluationProbe
     /// When true, auto-scroll is paused to let the user read earlier content.
     @State private var userHasScrolledUp: Bool = false
     @State private var position = ScrollPosition()
+    @State private var activePromptScrolledPastTop: Bool = false
+    @State private var activePromptLastMaxY: CGFloat?
+    @State private var isTranscriptOverflowing: Bool = false
+    @State private var scrollOffsetY: CGFloat = 0
+    @State private var transcriptViewportHeight: CGFloat = 0
+    @State private var hoveredUserID: AgentTranscriptSegment.ID?
+    @State private var hoveredReplySegments: [AgentTranscriptSegment.ID: AgentTranscriptSegment.ID] = [:]
     /// Whether auto-scroll should follow streaming output.
     private var shouldAutoScroll: Bool { !userHasScrolledUp }
+    private var animationsDisabled: Bool { reduceMotion || motionPaused }
 
     var body: some View {
         let _ = evaluationProbe?.record()
+        let messages = state.messages
+        let showWorkingTail = state.hasActiveTurn && state.status.isWorking && state.question == nil
+        let segmentation = AgentTranscriptSegmentation.build(
+            messages,
+            peekState: peekState,
+            showWorkingTail: showWorkingTail
+        )
+        let liveRailID = segmentation.segments.last.flatMap { $0.isLiveActivity ? $0.id : nil }
+
         ZStack {
             ScrollView(.vertical) {
-                LazyVStack(spacing: Spacing.lg) {
+                // Rows meet without spacing: each segment adds the gap its turn placement asks for, so one reply's rows form one box.
+                LazyVStack(spacing: 0) {
                     if state.transcriptTruncated {
                         olderMessagesOmittedIndicator
                     }
 
-                    // One immutable snapshot per body: row identities, contents, and divider predecessors all come from it, so a row SwiftUI evaluates later still describes this snapshot.
-                    let rows = AgentTranscriptRows(state.messages)
-                    ForEach(rows, id: \.id) { row in
-                        messageViewWithDivider(rows.message(at: row), showsDivider: rows.showsDivider(before: row), index: row.offset)
+                    ForEach(segmentation.segments) { segment in
+                        segmentRow(
+                            segment,
+                            messages: messages,
+                            activeUserID: segmentation.activeUserID
+                        )
+                        .id(segment.id)
+                        .transition(segment.isLiveActivity && !animationsDisabled ? .opacity : .identity)
                     }
-
                 }
-                .padding(.horizontal, Spacing.xl)
                 .padding(.top, Spacing.lg)
                 .padding(.bottom, Spacing.xl)
+                .conversationColumn()
+                .animation(liveRailID != nil && !animationsDisabled ? AgentActivityRailView.liveAnimation : nil, value: liveRailID)
             }
+            .coordinateSpace(name: "transcriptScroll")
             .scrollPosition($position)
             // Open at the newest message, and sit a conversation shorter
             // than the pane directly above the composer.
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .alignment)
+            .onChange(of: RailChoiceUpdate(
+                transcriptRevision: state.transcriptRevision,
+                showWorkingTail: showWorkingTail,
+                peekSteps: peekState?.metadata.steps
+            ), initial: true) {
+                state.reconcileRailChoices(in: segmentation.segments, messages: messages)
+            }
             .onScrollGeometryChange(for: TranscriptScrollGeometry.self) { geometry in
                 TranscriptScrollGeometry(
                     offsetY: geometry.contentOffset.y.rounded(),
@@ -286,6 +482,9 @@ struct AgentConversationList: View {
                     rowCount: state.messages.count
                 )
             } action: { old, new in
+                transcriptViewportHeight = new.visibleHeight
+                scrollOffsetY = new.offsetY
+                isTranscriptOverflowing = new.contentHeight > new.visibleHeight + Spacing.xl
                 // Output that outruns the view is not a scroll, so it never shows the pill or tells the BEAM that you scrolled away.
                 switch TranscriptFollow.decide(following: shouldAutoScroll, turnActive: state.hasActiveTurn, from: old, to: new) {
                 case .following(let catchUp):
@@ -294,6 +493,10 @@ struct AgentConversationList: View {
                 case .holding:
                     setScrolledUp(true)
                 }
+            }
+            .onChange(of: segmentation.activeUserID) { _, _ in
+                activePromptScrolledPastTop = false
+                activePromptLastMaxY = nil
             }
             .onChange(of: state.messages.count) { _, _ in
                 if shouldAutoScroll {
@@ -308,6 +511,27 @@ struct AgentConversationList: View {
                     scrollToBottom()
                 }
             }
+
+            if let activeUserID = segmentation.activeUserID,
+               let activeUserText = segmentation.activeUserText,
+               isTranscriptOverflowing,
+               activePromptScrolledPastTop || (activePromptLastMaxY == nil && !userHasScrolledUp && scrollOffsetY > Spacing.section) {
+                VStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        stickyPromptBar(id: activeUserID, text: activeUserText)
+                            .padding(.vertical, Spacing.sm)
+                            .conversationColumn()
+                        Rectangle()
+                            .fill(theme.roleColor(.border).opacity(0.45))
+                            .frame(height: Spacing.pixel)
+                    }
+                    .background(theme.editorBg)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .animation(animationsDisabled ? nil : .easeOut(duration: 0.14), value: activePromptScrolledPastTop)
+            }
+
             // Keep the latest-output action available after generation finishes.
             if userHasScrolledUp {
                 VStack {
@@ -325,7 +549,7 @@ struct AgentConversationList: View {
                 }
                 .transition(.opacity)
                 .animation(
-                    reduceMotion ? nil : .easeOut(duration: 0.2),
+                    animationsDisabled ? nil : .easeOut(duration: 0.2),
                     value: userHasScrolledUp
                 )
             }
@@ -352,21 +576,221 @@ struct AgentConversationList: View {
     }
 
 
-    /// Wraps each message with an optional divider in a single VStack.
-    /// Keeping one view per ForEach iteration prevents LazyVStack from
-    /// miscalculating tap targets due to variable-height implicit Groups.
     @ViewBuilder
-    private func messageViewWithDivider(_ msg: ChatMessageEntry, showsDivider: Bool, index: Int) -> some View {
-        VStack(spacing: Spacing.md) {
-            if showsDivider {
-                Rectangle()
-                    .fill(theme.agentCodeBorder.opacity(0.15))
-                    .frame(height: 1)
-                    .padding(.horizontal, Spacing.xs)
+    private func segmentRow(
+        _ segment: AgentTranscriptSegment,
+        messages: AgentTranscriptMessages,
+        activeUserID: Int?
+    ) -> some View {
+        let placement = segment.placement
+        if placement.speaker == .system {
+            systemSegmentView(segment, messages: messages)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, placement.gap.height)
+        } else if placement.speaker == .you {
+            let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+            let hoverMetaText = AgentConversationTime.hoverMetadataParts(
+                occurredAtUnixMs: segment.occurredAtUnixMs,
+                usage: nil
+            ).joined(separator: " · ")
+            let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
+                switch segment.kind {
+                case .message(let offset):
+                    messageView(messages[offset], index: offset)
+                default:
+                    EmptyView()
+                }
             }
-            messageView(msg, index: index)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, ConversationMetrics.turnPaddingH)
+            .padding(.top, ConversationMetrics.turnPaddingTop)
+            .padding(.bottom, ConversationMetrics.turnPaddingBottom)
+            .background {
+                let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
+                let borderOpacity = theme.isLightSurface ? ConversationMetrics.userCardBorderOpacityLight : ConversationMetrics.userCardBorderOpacity
+                shape.fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
+                    .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(borderOpacity), lineWidth: Spacing.pixel))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if hoveredUserID == segment.id, segment.occurredAtUnixMs > 0 {
+                    AgentHoverMetaPill(occurredAtUnixMs: segment.occurredAtUnixMs, usage: nil)
+                }
+            }
+            .onHover { hovering in
+                if hovering {
+                    hoveredUserID = segment.id
+                } else if hoveredUserID == segment.id {
+                    hoveredUserID = nil
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("You")
+            .accessibilityValueIfPresent(hoverMetaText)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, placement.gap.height)
+
+            if case .message(let offset) = segment.kind,
+               let activeUserID,
+               messages[offset].id == activeUserID {
+                baseRow
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("transcriptScroll")).maxY
+                    } action: { _, maxY in
+                        activePromptLastMaxY = maxY
+                        activePromptScrolledPastTop = maxY < Spacing.lg
+                    }
+                    .onDisappear {
+                        if let lastMaxY = activePromptLastMaxY {
+                            let midpoint = max(transcriptViewportHeight / 2, Spacing.section)
+                            activePromptScrolledPastTop = lastMaxY < midpoint
+                        }
+                    }
+            } else {
+                baseRow
+            }
+        } else {
+            let hoverMetaText = AgentConversationTime.hoverMetadataParts(
+                occurredAtUnixMs: segment.occurredAtUnixMs,
+                usage: segment.usage
+            ).joined(separator: " · ")
+            VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
+                switch segment.kind {
+                case .message(let offset):
+                    messageView(messages[offset], index: offset)
+                case .rail(let range, let isActivePhase, let followedByProse):
+                    let railEntries = range.map { messages[$0] }
+                    AgentActivityRailView(
+                        entries: railEntries,
+                        state: state,
+                        isActivePhase: isActivePhase,
+                        followedByProse: followedByProse,
+                        canStop: state.stopTarget?.keyHint != nil,
+                        sendAction: toolCallAction
+                    )
+                case .milestoneGroup(_, let labels):
+                    milestoneDivider(labels: labels)
+                case .timeDivider:
+                    EmptyView()
+                case .workingPlaceholder:
+                    AgentActivityRailView(
+                        entries: [],
+                        state: state,
+                        isActivePhase: true,
+                        followedByProse: false,
+                        sendAction: nil
+                    )
+                }
+                if let footer = segment.footer {
+                    AgentReplyFooterView(footer: footer, state: state, sendAction: sendAction)
+                        .padding(.top, Spacing.xs)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, placement.opens ? placement.gap.height : Spacing.xs)
+            .padding(.bottom, placement.closes ? Spacing.xs : 0)
+            .overlay(alignment: .bottomTrailing) {
+                if placement.closes,
+                   let groupID = segment.replyGroupID,
+                   hoveredReplySegments.values.contains(groupID),
+                   segment.occurredAtUnixMs > 0 || segment.usage != nil {
+                    AgentHoverMetaPill(
+                        occurredAtUnixMs: segment.occurredAtUnixMs,
+                        usage: segment.usage
+                    )
+                }
+            }
+            .onHover { hovering in
+                guard let groupID = segment.replyGroupID else { return }
+                if hovering {
+                    hoveredReplySegments[segment.id] = groupID
+                } else {
+                    hoveredReplySegments.removeValue(forKey: segment.id)
+                }
+            }
+            .mingaTurnAccessibility(closes: placement.closes, value: hoverMetaText)
         }
     }
+
+    @ViewBuilder
+    private func systemSegmentView(_ segment: AgentTranscriptSegment, messages: AgentTranscriptMessages) -> some View {
+        switch segment.kind {
+        case .milestoneGroup(_, let labels):
+            milestoneDivider(labels: labels)
+        case .timeDivider(let occurredAtUnixMs):
+            AgentTimeDividerView(occurredAtUnixMs: occurredAtUnixMs)
+        case .message(let offset):
+            if case .system(_, let text, let isError) = messages[offset] {
+                systemMessage(text, isError: isError)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func milestoneDivider(labels: [String]) -> some View {
+        HStack(spacing: Spacing.md) {
+            milestoneRule
+            Text(labels.joined(separator: " · "))
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+                .textSelection(.enabled)
+            milestoneRule
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Spacing.xs)
+    }
+
+    private var milestoneRule: some View {
+        Rectangle()
+            .fill(theme.agentTextFg.opacity(ConversationMetrics.dividerRuleOpacity))
+            .frame(height: Spacing.pixel)
+            .frame(minWidth: Spacing.lg, maxWidth: .infinity)
+    }
+
+    private func stickyPromptBar(id: Int, text: String) -> some View {
+        let firstLine = text
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? text
+        let shape = RoundedRectangle(cornerRadius: Radius.lg)
+
+        return Button {
+            let anim: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.2)
+            withAnimation(anim) {
+                position.scrollTo(id: AgentTranscriptSegment.ID.message(id), anchor: .top)
+            }
+        } label: {
+            HStack(spacing: Spacing.md) {
+                Text(AgentInlineCode.attributedString(firstLine, step: .body, color: theme.agentSecondaryFg, theme: theme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text("Jump to prompt ↑")
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(theme.agentMutedFg)
+                    .fixedSize()
+            }
+            .padding(.horizontal, ConversationMetrics.stickyBarPaddingH)
+            .padding(.vertical, ConversationMetrics.stickyBarPaddingV)
+            .background(theme.roleColor(.surfaceRaised).opacity(0.95), in: shape)
+            .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.userCardBorderOpacity), lineWidth: Spacing.pixel))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .accessibilityLabel("Jump to prompt: \(firstLine)")
+    }
+
+    /// The accent bar width kept for quiet `sent now` notices.
+    static let turnEdgeWidth: CGFloat = Spacing.pixel * 3
+    static let youFill = 0.08
+    static let mingaFill = 0.035
 
     @ViewBuilder
     private func messageView(_ msg: ChatMessageEntry, index: Int) -> some View {
@@ -417,126 +841,278 @@ struct AgentConversationList: View {
         switch msg {
         case .user(_, let text):
             userMessage(text)
+        case .sentNow(_, let text):
+            sentNowMessage(text)
         case .assistant(_, let text):
             assistantMessage { assistantBlock(text) }
         case .styledAssistant(_, let lines):
             assistantMessage { styledAssistantBlock(lines) }
         case .assistantMarkdown(_, let blocks):
             assistantMessage { assistantMarkdownBlock(blocks) }
-        case .thinking(_, let text, let collapsed):
-            thinkingBlock(text, collapsed: collapsed)
-        case .toolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, _, let result, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, sendAction: toolCallAction)
-        case .styledToolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, _, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, sendAction: toolCallAction)
+        case .thinking(let id, let text, let collapsed, let durationMs):
+            // Thinking is live while it is the newest untimed row of a running turn and has not folded yet.
+            thinkingBlock(
+                id: id,
+                text: text,
+                collapsed: collapsed,
+                durationMs: durationMs,
+                live: !collapsed && durationMs == 0 && state.hasActiveTurn && index == state.messages.count - 1
+            )
+        case .toolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let result, _, let previewLines, let offer, let sourceOffer, let step):
+            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, canStop: state.stopTarget?.keyHint != nil, sendAction: toolCallAction)
+        case .styledToolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
+            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, canStop: state.stopTarget?.keyHint != nil, sendAction: toolCallAction)
         case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
             AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
         case .system(_, let text, let isError):
             systemMessage(text, isError: isError)
-        case .usage(_, let input, let output, _, _, let costMicros):
-            usageRow(input: input, output: output, costMicros: costMicros)
+        case .usage:
+            EmptyView()
         }
     }
 
-    // Calm messages: the speaker's label in its colour role above plain text, with no bubble (docs/design/surfaces.md, Conversation and composer).
+    // Turn boxes (docs/design/surfaces.md, Conversation and composer): the box around a row names its speaker, so a reply's text is plain text inside it.
     private func assistantMessage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text("Minga")
-                .font(Typography.font(.small, weight: .medium))
-                .foregroundStyle(theme.roleColor(.minga))
-
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.sm)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Minga")
+        VStack(alignment: .leading, spacing: 0) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Minga")
     }
 
-    @ViewBuilder
     private func userMessage(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text("You")
-                .font(Typography.font(.small, weight: .medium))
-                .foregroundStyle(theme.roleColor(.you))
+        // The enclosing card provides the VoiceOver "You" label. Overriding the label on
+        // selectable Text can recurse through its AppKit view when a row is recreated.
+        Text(AgentInlineCode.attributedString(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme))
+            .textSelection(.enabled)
+            .lineSpacing(ConversationMetrics.proseLineSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
-            Text(text)
-                .font(Typography.font(.emphasis))
-                .foregroundStyle(theme.agentTextFg)
+    // A message sent into a working turn stays inside Minga's reply, where Minga read it, under a quiet "You ↑ sent now" state label.
+    private func sentNowMessage(_ text: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md)
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.sm) {
+                Text("You")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                Spacer(minLength: Spacing.sm)
+                HStack(spacing: Spacing.hairline) {
+                    Image(systemName: "arrow.up")
+                        .font(Typography.font(.small))
+                    Text("sent now")
+                        .font(Typography.font(.small))
+                }
+                .foregroundStyle(theme.roleColor(.warning))
+            }
+            .accessibilityHidden(true)
+            Text(AgentInlineCode.attributedString(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme))
                 .textSelection(.enabled)
+                .lineSpacing(ConversationMetrics.proseLineSpacing)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Spacing.lg)
         .padding(.vertical, Spacing.sm)
+        .padding(.horizontal, Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
+            let borderOpacity = theme.isLightSurface ? ConversationMetrics.userCardBorderOpacityLight : ConversationMetrics.userCardBorderOpacity
+            shape.fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
+                .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(borderOpacity), lineWidth: Spacing.pixel))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("You, sent now: \(text)")
     }
 
     @ViewBuilder
     private func assistantBlock(_ text: String) -> some View {
-        HStack {
-            Text(text)
-                .font(Typography.font(.emphasis))
-                .foregroundStyle(theme.agentTextFg)
-                .textSelection(.enabled)
-                .lineSpacing(4)
-            Spacer(minLength: 40)
-        }
+        Text(text)
+            .font(Typography.relative(to: ConversationMetrics.proseFontSize))
+            .foregroundStyle(theme.agentTextFg.opacity(ConversationMetrics.proseOpacity))
+            .textSelection(.enabled)
+            .lineSpacing(ConversationMetrics.proseLineSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private func styledAssistantBlock(_ lines: [[Wire.StyledTextRun]]) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: Spacing.hairline) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                    styledLineView(runs, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
-                }
+        VStack(alignment: .leading, spacing: ConversationMetrics.proseLineSpacing) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
+                styledLineView(runs, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
             }
-            Spacer(minLength: 40)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    enum MarkdownLayoutItem: Identifiable {
+        case block(Wire.AgentMarkdownBlock, topSpacing: CGFloat)
+        case extraSpace(id: String, height: CGFloat)
+
+        var id: String {
+            switch self {
+            case .block(let block, _): "block-\(block.id)"
+            case .extraSpace(let id, _): id
+            }
+        }
+    }
+
+    static func markdownBlockTopSpacing(
+        previous: Wire.AgentMarkdownBlockKind?,
+        current: Wire.AgentMarkdownBlockKind
+    ) -> CGFloat {
+        guard let previous else { return 0 }
+        switch (previous, current) {
+        case (.listItem, .listItem):
+            return ConversationMetrics.listItemGap
+        case (_, .heading):
+            return ConversationMetrics.headingBeforeGap
+        case (.heading, _):
+            return ConversationMetrics.headingAfterGap
+        case (_, .listItem):
+            return ConversationMetrics.listBeforeGap
+        case (.listItem, _):
+            return ConversationMetrics.listAfterGap
+        case (_, .codeBlock), (_, .blockquote), (_, .rule):
+            return Spacing.md
+        default:
+            return ConversationMetrics.paragraphGap
+        }
+    }
+
+    static func layoutMarkdownBlocks(_ blocks: [Wire.AgentMarkdownBlock]) -> [MarkdownLayoutItem] {
+        var items: [MarkdownLayoutItem] = []
+        items.reserveCapacity(blocks.count)
+        var previous: Wire.AgentMarkdownBlockKind?
+        for (index, block) in blocks.enumerated() {
+            if block.kind == .spacer {
+                let height = Int(block.height)
+                if height > 1 {
+                    items.append(.extraSpace(id: "spacer-\(block.id)-\(index)", height: CGFloat(height - 1) * Spacing.sm))
+                }
+                continue
+            }
+            let topSpacing = markdownBlockTopSpacing(previous: previous, current: block.kind)
+            items.append(.block(block, topSpacing: topSpacing))
+            previous = block.kind
+        }
+        return items
+    }
+
+    static func headingFontSize(for level: UInt8) -> CGFloat {
+        switch level {
+        case 0, 1: Typography.Step.heading.rawValue
+        case 2: Typography.Step.toolbar.rawValue
+        default: Typography.Step.title.rawValue
         }
     }
 
     @ViewBuilder
     private func assistantMarkdownBlock(_ blocks: [Wire.AgentMarkdownBlock]) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: Spacing.md) {
-                ForEach(blocks) { block in
+        let items = Self.layoutMarkdownBlocks(blocks)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
+                switch item {
+                case .block(let block, let topSpacing):
                     markdownBlockView(block)
+                        .padding(.top, topSpacing)
+                case .extraSpace(_, let height):
+                    Spacer().frame(height: height)
                 }
             }
-            Spacer(minLength: 40)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private func markdownBlockView(_ block: Wire.AgentMarkdownBlock) -> some View {
         switch block.kind {
         case .paragraph:
-            markdownLines(block.lines, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
         case .heading:
-            markdownLines(block.lines, baseFontSize: block.level == 1 ? Typography.Step.toolbar.rawValue : Typography.Step.title.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: Self.headingFontSize(for: block.level), monospaced: false, softenProse: false)
         case .listItem:
-            markdownLines(block.lines, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
-                .padding(.leading, CGFloat(block.indent) * Spacing.lg)
+            markdownListItemView(block)
         case .blockquote:
-            markdownLines(block.lines, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
                 .padding(.leading, Spacing.md)
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(theme.agentToolBorder.opacity(0.35)).frame(width: 2)
+                    Rectangle().fill(theme.agentToolBorder.opacity(0.35)).frame(width: ConversationMetrics.thinkingRuleWidth)
                 }
         case .rule:
             Rectangle().fill(theme.agentToolBorder.opacity(0.25)).frame(height: 1)
         case .spacer:
-            Spacer().frame(height: CGFloat(max(block.height, 1)) * 6)
+            EmptyView()
         case .codeBlock:
             agentCodeCard(block)
         }
     }
 
+    private func markdownListItemView(_ block: Wire.AgentMarkdownBlock) -> some View {
+        let fallbackMarker = block.ordered ? "\(block.ordinal)." : "•"
+        let firstLine = block.lines.first ?? []
+        let (marker, strippedFirst) = Self.extractListMarker(from: firstLine, fallback: fallbackMarker)
+        let bodyLines = block.lines.isEmpty ? [] : ([strippedFirst] + block.lines.dropFirst())
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(marker)
+                .font(Typography.relative(to: ConversationMetrics.proseFontSize, weight: .medium))
+                .foregroundStyle(theme.agentTextFg.opacity(ConversationMetrics.listMarkerOpacity))
+                .frame(minWidth: ConversationMetrics.listIndentStep, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, block.ordered ? Spacing.xs : 0)
+            markdownLines(bodyLines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, CGFloat(block.indent) * ConversationMetrics.listIndentStep)
+    }
+
+    static func extractListMarker(from runs: [Wire.StyledTextRun], fallback: String) -> (marker: String, runs: [Wire.StyledTextRun]) {
+        guard let first = runs.first else { return (fallback, runs) }
+        var text = first.text
+        // Strip indentation spaces added by markdown_highlight.ex for nested lists.
+        while text.hasPrefix(" ") {
+            text.removeFirst()
+        }
+        let marker: String
+        if text.hasPrefix("• ") {
+            marker = "•"
+            text.removeFirst(2)
+        } else if text.hasPrefix("- ") || text.hasPrefix("* ") {
+            marker = "•"
+            text.removeFirst(2)
+        } else if let dotRange = text.range(of: #"^\d+\. "#, options: .regularExpression) {
+            marker = String(text[dotRange]).trimmingCharacters(in: .whitespaces)
+            text.removeSubrange(dotRange)
+        } else {
+            return (fallback, runs)
+        }
+        var updated = runs
+        if text.isEmpty {
+            updated.removeFirst()
+        } else {
+            updated[0] = Wire.StyledTextRun(
+                text: text,
+                fgR: first.fgR,
+                fgG: first.fgG,
+                fgB: first.fgB,
+                bgR: first.bgR,
+                bgG: first.bgG,
+                bgB: first.bgB,
+                bold: first.bold,
+                italic: first.italic,
+                underline: first.underline,
+                code: first.code,
+                linkURL: first.linkURL
+            )
+        }
+        return (marker, updated)
+    }
+
     @ViewBuilder
-    private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.hairline) {
+    private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool, softenProse: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: monospaced ? Spacing.hairline : ConversationMetrics.proseLineSpacing) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                styledLineView(runs, baseFontSize: baseFontSize, monospaced: monospaced)
+                styledLineView(runs, baseFontSize: baseFontSize, monospaced: monospaced, softenProse: softenProse)
             }
         }
     }
@@ -585,76 +1161,110 @@ struct AgentConversationList: View {
         return "Code block, \(language), \(block.lines.count) lines, \(state)"
     }
 
-    private func styledLineView(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat, monospaced: Bool, allowHorizontalScroll: Bool = true) -> AgentStyledLine {
-        AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll)
+    private func styledLineView(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat, monospaced: Bool, allowHorizontalScroll: Bool = true, softenProse: Bool = false) -> AgentStyledLine {
+        AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll, softenProse: softenProse)
     }
 
+    /// Live thinking shows its last few lines under "Thinking…" as they arrive. When the answer starts or the turn stops, the
+    /// BEAM folds it to one row showing how long Minga thought, and a click opens or folds it again.
     @ViewBuilder
-    private func thinkingBlock(_ text: String, collapsed: Bool) -> some View {
+    private func thinkingBlock(id: Int, text: String, collapsed: Bool, durationMs: UInt32, live: Bool) -> some View {
+        let foldedLabel = AgentChatView.foldedThoughtLabel(durationMs: durationMs)
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(spacing: Spacing.xs) {
-                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                    .font(Typography.font(.micro))
-                Text("Thinking...")
-                    .font(Typography.font(.small, weight: .medium))
-                Spacer()
+            Button {
+                if !live, let messageID = UInt32(exactly: id), messageID != 0 {
+                    sendAction?(.agentToolToggle(messageID: messageID))
+                }
+            } label: {
+                HStack(spacing: ConversationMetrics.stepMarkGap) {
+                    Group {
+                        if live {
+                            StateMark(state: .working)
+                                .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
+                        } else {
+                            Image(systemName: "brain")
+                                .font(Typography.font(.emphasis))
+                        }
+                    }
+                    .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
+                    Text(live ? "Thinking…" : foldedLabel)
+                        .font(Typography.font(.emphasis, weight: .medium))
+                    Spacer(minLength: 0)
+                    if !live {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(Typography.font(.small, weight: .medium))
+                            .foregroundStyle(theme.agentMutedFg)
+                    }
+                }
+                .frame(minHeight: ConversationMetrics.thinkingHeaderMinHeight)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(theme.agentTextFg.opacity(0.4))
+            .buttonStyle(.plain)
+            .disabled(live || sendAction == nil)
+            .foregroundStyle(theme.roleColor(live ? .minga : .textMuted))
+            .accessibilityLabel(live ? "Thinking" : (collapsed ? "\(foldedLabel), folded" : foldedLabel))
+            .accessibilityHint(live ? "" : (collapsed ? "Opens what Minga thought" : "Folds what Minga thought"))
 
             if !collapsed && !text.isEmpty {
-                Text(text)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.agentTextFg.opacity(0.35))
+                Text(live ? Self.lastLines(of: text, count: Self.liveThinkingLines) : text)
+                    .font(Typography.font(.emphasis))
+                    .foregroundStyle(theme.roleColor(.textMuted))
                     .textSelection(.enabled)
-                    .lineSpacing(3)
-                    .padding(.leading, Spacing.lg)
+                    .lineSpacing(ConversationMetrics.thinkingLineSpacing)
+                    .lineLimit(live ? Self.liveThinkingLines : nil)
+                    .truncationMode(.head)
+                    .padding(.vertical, Spacing.hairline)
+                    .padding(.leading, ConversationMetrics.outerInset)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(theme.roleColor(live ? .minga : .border).opacity(live ? 0.65 : 0.85))
+                            .frame(width: ConversationMetrics.thinkingRuleWidth)
+                    }
+                    .padding(.leading, ConversationMetrics.thinkingRuleLeadingOffset)
+                    .padding(.bottom, Spacing.xs)
             }
         }
+    }
+
+    /// How many of its newest lines live thinking shows.
+    static let liveThinkingLines = 3
+
+    /// The newest `count` non-empty lines of `text`, so live thinking follows what Minga is thinking now.
+    static func lastLines(of text: String, count: Int) -> String {
+        text.split(whereSeparator: \.isNewline).suffix(count).joined(separator: "\n")
     }
 
     @ViewBuilder
     private func systemMessage(_ text: String, isError: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-            Image(systemName: isError ? "exclamationmark.triangle" : "info.circle")
-                .font(Typography.font(.caption))
-            Text(text)
-                .font(Typography.font(.small))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        // A notice is quiet, not faint: "Stopped" and a notice that names the next step are read, so it draws in the theme's muted text role. At 40% of the text colour it drew at about 2:1.
-        .foregroundStyle(theme.roleColor(isError ? .failure : .textMuted))
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func usageRow(input: UInt32, output: UInt32, costMicros: UInt32) -> some View {
-        HStack(spacing: Spacing.lg) {
-            Spacer()
-            Label("\(input)", systemImage: "arrow.up")
-                .accessibilityLabel("\(input) input tokens")
-            Label("\(output)", systemImage: "arrow.down")
-                .accessibilityLabel("\(output) output tokens")
-            if costMicros > 0 {
-                let amount = reportedCost(costMicros)
-                Text(amount)
-                    .accessibilityLabel("Reported cost \(amount)")
+        if isError {
+            let shape = RoundedRectangle(cornerRadius: Radius.md)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(Typography.font(.caption))
+                Text(text)
+                    .font(Typography.font(.small))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .foregroundStyle(theme.roleColor(.failure))
+            .padding(.horizontal, Spacing.lg)
+            .padding(.vertical, Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.roleColor(.failure).opacity(0.075), in: shape)
+            .overlay(shape.strokeBorder(theme.roleColor(.failure).opacity(0.28), lineWidth: Spacing.pixel))
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                Image(systemName: "info.circle")
+                    .font(Typography.font(.caption))
+                Text(text)
+                    .font(Typography.font(.small))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .padding(.horizontal, Spacing.xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(Typography.font(.caption))
-        .foregroundStyle(theme.agentTextFg.opacity(0.3))
-        .lineLimit(1)
-    }
-
-    private func reportedCost(_ micros: UInt32) -> String {
-        let dollars = micros / 1_000_000
-        var fraction = micros % 1_000_000
-        var places: Int32 = 6
-        while places > 2 && fraction.isMultiple(of: 10) {
-            fraction /= 10
-            places -= 1
-        }
-        return String(format: "$%u.%0*u", dollars, places, fraction)
     }
 
     // MARK: - Follow output pill
@@ -712,10 +1322,171 @@ struct AgentConversationList: View {
 
     /// Scrolls to the bottom edge with a short ease-out, or none under Reduce Motion.
     private func scrollToBottom() {
-        let animation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.15)
+        let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
         withAnimation(animation) {
             position.scrollTo(edge: .bottom)
         }
+    }
+}
+
+private struct AgentTimeDividerView: View {
+    let occurredAtUnixMs: UInt64
+    @Environment(\.themeColors) private var theme
+    @Environment(\.motionPaused) private var motionPaused
+    @Environment(\.agentConversationReferenceNow) private var referenceNow
+    @State private var frozenNow = Date()
+
+    var body: some View {
+        let date = Date(timeIntervalSince1970: Double(occurredAtUnixMs) / 1_000)
+        if motionPaused {
+            dividerContent(label: AgentConversationTime.relativeLabel(for: date, now: referenceNow ?? frozenNow))
+        } else {
+            TimelineView(.periodic(from: date, by: AgentConversationTime.secondsPerMinute)) { context in
+                dividerContent(label: AgentConversationTime.relativeLabel(for: date, now: referenceNow ?? context.date))
+            }
+        }
+    }
+
+    private func dividerContent(label: String) -> some View {
+        HStack(spacing: Spacing.md) {
+            rule
+            Text(label)
+                .font(Typography.font(.caption))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .fixedSize()
+            rule
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Spacing.sm)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var rule: some View {
+        Rectangle()
+            .fill(theme.agentTextFg.opacity(ConversationMetrics.dividerRuleOpacity))
+            .frame(height: Spacing.pixel)
+            .frame(minWidth: Spacing.lg, maxWidth: .infinity)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func accessibilityValueIfPresent(_ value: String) -> some View {
+        if value.isEmpty {
+            self
+        } else {
+            self.accessibilityValue(value)
+        }
+    }
+
+    @ViewBuilder
+    func mingaTurnAccessibility(closes: Bool, value: String) -> some View {
+        if closes, !value.isEmpty {
+            self
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Minga")
+                .accessibilityValue(value)
+        } else {
+            self
+        }
+    }
+}
+
+private struct AgentHoverMetaPill: View {
+    let occurredAtUnixMs: UInt64
+    let usage: AgentTurnUsage?
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        let parts = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
+        if !parts.isEmpty {
+            let label = parts.joined(separator: " · ")
+            Text(label)
+                .font(Typography.font(.caption))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .padding(.horizontal, Spacing.sm)
+                .padding(.vertical, Spacing.hairline)
+                .background(Capsule().fill(theme.editorBg.opacity(ConversationMetrics.hoverMetaPillOpacity)))
+                .overlay(Capsule().strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.hoverMetaBorderOpacity), lineWidth: Spacing.pixel))
+                .padding(.trailing, Spacing.xs)
+                .padding(.bottom, Spacing.xs)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct AgentReplyFooterView: View {
+    let footer: Wire.AgentReplyFooter
+    let state: AgentChatState
+    let sendAction: ViewActionHandler<AgentChatView.Action>?
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md)
+        Group {
+            switch footer {
+            case .waiting(let label):
+                HStack(spacing: Spacing.sm) {
+                    StateMark(state: .needsYou)
+                        .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
+                        .accessibilityHidden(true)
+                    Text(label)
+                        .foregroundStyle(theme.stateColor(.needsYou))
+                }
+
+            case let .changed(label, duration):
+                // Capture the target with this button, not from state when the click arrives.
+                changedSummary(label: label, duration: duration,
+                               reviewKey: state.replyReviewKey, target: state.paneTarget)
+            }
+        }
+        .font(Typography.font(.small))
+        .foregroundStyle(theme.roleColor(.textMuted))
+        .padding(.horizontal, Spacing.md)
+        .padding(.vertical, Spacing.xs)
+        .background(theme.roleColor(.surfaceBar).opacity(ConversationMetrics.replyFooterBgOpacity), in: shape)
+        .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.replyFooterBorderOpacity), lineWidth: Spacing.pixel))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .anatomyPart("conversation.replyFooter")
+    }
+
+    private func changedSummary(label: String, duration: String, reviewKey: String?, target: AgentPaneTarget?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+            Text(label).fixedSize()
+            Text("·").accessibilityHidden(true)
+            reviewButton(key: reviewKey, target: target).fixedSize()
+            if !duration.isEmpty {
+                Text("·").accessibilityHidden(true)
+                Text(duration).fixedSize()
+            }
+        }
+    }
+
+    private func reviewButton(key: String?, target: AgentPaneTarget?) -> some View {
+        Button {
+            if let target {
+                sendAction?(.reviewChanges(target))
+            }
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                if let key {
+                    Text(key)
+                        .font(Typography.monospacedSmall)
+                        .foregroundStyle(theme.roleColor(.minga))
+                }
+                Text("review")
+            }
+            .lineLimit(1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(sendAction == nil || target == nil)
+        .pointingHandCursor()
+        .accessibilityLabel("Review changes")
+        .accessibilityHint(key ?? "")
     }
 }
 
@@ -778,10 +1549,426 @@ struct AgentTranscriptRows: @MainActor RandomAccessCollection {
         messages[row.offset]
     }
 
-    /// Whether a divider separates this row from its predecessor in the same snapshot: before a user message that starts a new turn, never between consecutive user messages, and never before the first row.
-    func showsDivider(before row: AgentTranscriptRow) -> Bool {
-        guard row.offset > 0, case .user = messages[row.offset] else { return false }
-        if case .user = messages[row.offset - 1] { return false }
-        return true
+    /// Where this row sits in its turn, read from its neighbours in the same snapshot. Each user message is its own box,
+    /// and a reply is one box made of every row from the end of a user message to the next one. A new exchange (a user
+    /// message after a reply) is set further apart than a reply is from the message it answers.
+    func turnPlacement(of row: AgentTranscriptRow) -> AgentTurnPlacement {
+        let offset = row.offset
+        let isUser = Self.isUser(messages[offset])
+        let afterUser = offset > 0 && Self.isUser(messages[offset - 1])
+        let beforeUser = offset + 1 < messages.count && Self.isUser(messages[offset + 1])
+        let gap: AgentTurnPlacement.Gap
+        if offset == 0 {
+            gap = .none
+        } else if isUser {
+            gap = afterUser ? .withinExchange : .betweenExchanges
+        } else {
+            gap = afterUser ? .withinExchange : .none
+        }
+        if isUser {
+            return AgentTurnPlacement(speaker: .you, opens: true, closes: true, gap: gap)
+        }
+        return AgentTurnPlacement(speaker: .minga, opens: offset == 0 || afterUser, closes: offset + 1 == messages.count || beforeUser, gap: gap)
+    }
+
+    private static func isUser(_ message: ChatMessageEntry) -> Bool {
+        if case .user = message { return true }
+        return false
+    }
+}
+
+/// One transcript row's place in the turn boxes: whose box it is, whether it opens or closes that box, and the space above it.
+struct AgentTurnPlacement: Equatable {
+    enum Speaker: Equatable { case you, minga, system }
+    enum Gap: Equatable {
+        /// Inside a reply box, or the first row.
+        case none
+        /// Between a message and the reply to it, or between two messages in a row.
+        case withinExchange
+        /// Before a message that starts a new exchange.
+        case betweenExchanges
+
+        var height: CGFloat {
+            switch self {
+            case .none: 0
+            case .withinExchange: Spacing.md
+            case .betweenExchanges: Spacing.section
+            }
+        }
+    }
+
+    let speaker: Speaker
+    let opens: Bool
+    let closes: Bool
+    let gap: Gap
+}
+
+/// One top-level visual segment in `AgentConversationList`: a standalone message, a grouped activity rail,
+/// or the immediate `Working…` rail shown right after prompt submission before the first step arrives.
+struct AgentTranscriptSegment: Identifiable {
+    nonisolated enum ID: Hashable, Sendable {
+        case message(Int)
+        case rail(Int)
+        case milestoneGroup(Int)
+        case timeDivider(Int)
+        case workingPlaceholder
+    }
+
+    enum Kind {
+        case message(offset: Int)
+        case rail(range: Range<Int>, isActivePhase: Bool, followedByProse: Bool)
+        case milestoneGroup(firstID: Int, labels: [String])
+        case timeDivider(occurredAtUnixMs: UInt64)
+        case workingPlaceholder
+    }
+
+    let id: ID
+    let kind: Kind
+    let placement: AgentTurnPlacement
+
+    let timestamp: String?
+    let occurredAtUnixMs: UInt64
+    let footer: Wire.AgentReplyFooter?
+    let usage: AgentTurnUsage?
+    let replyGroupID: ID?
+
+    var isLiveActivity: Bool {
+        switch kind {
+        case .rail(_, let active, _): active
+        case .workingPlaceholder: true
+        default: false
+        }
+    }
+}
+
+/// Groups contiguous non-prose activity (`Thought` and `Tool` steps) between narrative replies into
+/// single-fold rails in one sequential pass over `AgentTranscriptMessages`.
+enum AgentTranscriptSegmentation {
+    struct Result {
+        let segments: [AgentTranscriptSegment]
+        let activeUserID: Int?
+        let activeUserText: String?
+    }
+
+    private struct RawSegment {
+        let id: AgentTranscriptSegment.ID
+        let anchorMessageID: Int
+        let speaker: AgentTurnPlacement.Speaker
+        let kind: AgentTranscriptSegment.Kind
+        var timestamp: String? = nil
+        var occurredAtUnixMs: UInt64 = 0
+        var footer: Wire.AgentReplyFooter? = nil
+        var usage: AgentTurnUsage? = nil
+    }
+
+    @MainActor
+    static func build(
+        _ messages: AgentTranscriptMessages,
+        peekState: SubagentPeekState?,
+        showWorkingTail: Bool,
+        calendar: Calendar = .current
+    ) -> Result {
+        var raw: [RawSegment] = []
+        var activeUserID: Int?
+        var activeUserText: String?
+
+        var railStartOffset: Int?
+        var railFirstID: Int?
+        var railTimestamp: String?
+        var railOccurredAtMs: UInt64 = 0
+        var railFooter: Wire.AgentReplyFooter?
+        var milestoneFirstID: Int?
+        var milestoneLabels: [String] = []
+        var lastMessage: ChatMessageEntry?
+
+        func flushRail(endingAt endOffset: Int, followedByProse: Bool, isActivePhase: Bool) {
+            guard let start = railStartOffset, let firstID = railFirstID else { return }
+            raw.append(RawSegment(
+                id: .rail(firstID),
+                anchorMessageID: firstID,
+                speaker: .minga,
+                kind: .rail(range: start..<endOffset, isActivePhase: isActivePhase, followedByProse: followedByProse),
+                timestamp: railTimestamp,
+                occurredAtUnixMs: railOccurredAtMs,
+                footer: railFooter
+            ))
+            railStartOffset = nil
+            railFirstID = nil
+            railTimestamp = nil
+            railOccurredAtMs = 0
+            railFooter = nil
+        }
+
+        func flushMilestones() {
+            guard let firstID = milestoneFirstID, !milestoneLabels.isEmpty else { return }
+            raw.append(RawSegment(
+                id: .milestoneGroup(firstID),
+                anchorMessageID: firstID,
+                speaker: .system,
+                kind: .milestoneGroup(firstID: firstID, labels: milestoneLabels)
+            ))
+            milestoneFirstID = nil
+            milestoneLabels = []
+        }
+
+        func foldUsage(_ usage: AgentTurnUsage) {
+            for index in raw.indices.reversed() {
+                if raw[index].speaker == .minga {
+                    raw[index].usage = raw[index].usage.map { $0.adding(usage) } ?? usage
+                    return
+                }
+                if raw[index].speaker == .you {
+                    return
+                }
+            }
+        }
+
+        var offset = 0
+        var rows = messages.makeIterator()
+        while let (msg, presentation) = rows.nextWithPresentation() {
+            lastMessage = msg
+            if case .user(let id, let text) = msg {
+                activeUserID = id
+                activeUserText = text
+            }
+
+            if case .usage(_, let input, let output, let cacheRead, let cacheWrite, let costMicros) = msg {
+                flushRail(endingAt: offset, followedByProse: false, isActivePhase: false)
+                foldUsage(AgentTurnUsage(
+                    input: input,
+                    output: output,
+                    cacheRead: cacheRead,
+                    cacheWrite: cacheWrite,
+                    costMicros: costMicros
+                ))
+                offset += 1
+                continue
+            }
+
+            let isRailActivity: Bool = {
+                if let peekState, peekState.stepsByEntryID[msg.id] != nil {
+                    return false
+                }
+                switch msg {
+                case .thinking, .toolCall, .styledToolCall:
+                    return true
+                default:
+                    return false
+                }
+            }()
+
+            if isRailActivity {
+                flushMilestones()
+                if railStartOffset == nil {
+                    railStartOffset = offset
+                    railFirstID = msg.id
+                    railTimestamp = presentation?.timestamp
+                    railOccurredAtMs = presentation?.occurredAtUnixMs ?? 0
+                } else if let ms = presentation?.occurredAtUnixMs, ms > 0 {
+                    railOccurredAtMs = ms
+                }
+                if let footer = presentation?.footer { railFooter = footer }
+            } else {
+                let isProse = isNarrativeProse(msg)
+                flushRail(endingAt: offset, followedByProse: isProse, isActivePhase: false)
+
+                if case .system(let id, let text, let isError) = msg {
+                    if let label = shortMilestoneLabel(for: text, isError: isError) {
+                        milestoneFirstID = milestoneFirstID ?? id
+                        milestoneLabels.append(label)
+                    } else {
+                        flushMilestones()
+                        raw.append(RawSegment(
+                            id: .message(id),
+                            anchorMessageID: id,
+                            speaker: .system,
+                            kind: .message(offset: offset)
+                        ))
+                    }
+                } else {
+                    flushMilestones()
+                    let speaker: AgentTurnPlacement.Speaker = {
+                        if case .user = msg { return .you }
+                        return .minga
+                    }()
+                    raw.append(RawSegment(
+                        id: .message(msg.id),
+                        anchorMessageID: msg.id,
+                        speaker: speaker,
+                        kind: .message(offset: offset),
+                        timestamp: presentation?.timestamp,
+                        occurredAtUnixMs: presentation?.occurredAtUnixMs ?? 0,
+                        footer: presentation?.footer
+                    ))
+                }
+            }
+            offset += 1
+        }
+
+        // Flush any trailing activity rail. If the turn is actively working, this rail is live.
+        let hasTrailingRail = railStartOffset != nil
+        flushRail(endingAt: offset, followedByProse: false, isActivePhase: showWorkingTail)
+        flushMilestones()
+
+        if showWorkingTail, !hasTrailingRail, needsImmediateWorkingPlaceholder(lastMessage: lastMessage) {
+            raw.append(RawSegment(
+                id: .workingPlaceholder,
+                anchorMessageID: 0,
+                speaker: .minga,
+                kind: .workingPlaceholder
+            ))
+        }
+
+        var segments: [AgentTranscriptSegment] = []
+        segments.reserveCapacity(raw.count)
+        var hasSpokenMingaSinceLastYou = false
+        var replyFooter: Wire.AgentReplyFooter?
+        var replyUsage: AgentTurnUsage?
+        var replyOccurredAtMs: UInt64 = 0
+        var activeReplyGroupID: AgentTranscriptSegment.ID?
+        var previousExchangeOccurredAtMs: UInt64 = 0
+
+        for index in raw.indices {
+            let item = raw[index]
+            let prevSpeaker = index > 0 ? raw[index - 1].speaker : nil
+            let nextSpeaker = index + 1 < raw.count ? raw[index + 1].speaker : nil
+
+            let isExchangeBoundary =
+                (item.speaker == .you && index > 0)
+                || (item.speaker == .minga && prevSpeaker != .minga && prevSpeaker != .you && index > 0)
+            var insertedDivider = false
+            if isExchangeBoundary,
+               AgentConversationTime.shouldInsertDivider(
+                   previousUnixMs: previousExchangeOccurredAtMs,
+                   currentUnixMs: item.occurredAtUnixMs,
+                   calendar: calendar
+               ) {
+                segments.append(AgentTranscriptSegment(
+                    id: .timeDivider(item.anchorMessageID),
+                    kind: .timeDivider(occurredAtUnixMs: item.occurredAtUnixMs),
+                    placement: AgentTurnPlacement(speaker: .system, opens: true, closes: true, gap: .betweenExchanges),
+                    timestamp: nil,
+                    occurredAtUnixMs: item.occurredAtUnixMs,
+                    footer: nil,
+                    usage: nil,
+                    replyGroupID: nil
+                ))
+                insertedDivider = true
+            }
+
+            let gap: AgentTurnPlacement.Gap
+            if insertedDivider {
+                gap = .withinExchange
+            } else if index == 0 {
+                gap = .none
+            } else {
+                switch item.speaker {
+                case .system:
+                    gap = .withinExchange
+                case .you:
+                    gap = hasSpokenMingaSinceLastYou ? .betweenExchanges : .withinExchange
+                case .minga:
+                    gap = prevSpeaker == .minga ? .none : .withinExchange
+                }
+            }
+
+            let placement: AgentTurnPlacement
+            switch item.speaker {
+            case .you:
+                hasSpokenMingaSinceLastYou = false
+                activeReplyGroupID = nil
+                if item.occurredAtUnixMs > 0 {
+                    previousExchangeOccurredAtMs = item.occurredAtUnixMs
+                } else {
+                    previousExchangeOccurredAtMs = 0
+                }
+                placement = AgentTurnPlacement(speaker: .you, opens: true, closes: true, gap: gap)
+            case .system:
+                activeReplyGroupID = nil
+                placement = AgentTurnPlacement(speaker: .system, opens: true, closes: true, gap: gap)
+            case .minga:
+                hasSpokenMingaSinceLastYou = true
+                let opens = prevSpeaker != .minga
+                let closes = nextSpeaker != .minga
+                if opens {
+                    activeReplyGroupID = item.id
+                    replyOccurredAtMs = item.occurredAtUnixMs
+                } else if item.occurredAtUnixMs > 0 {
+                    replyOccurredAtMs = item.occurredAtUnixMs
+                }
+                if closes, replyOccurredAtMs > 0 {
+                    previousExchangeOccurredAtMs = replyOccurredAtMs
+                }
+                placement = AgentTurnPlacement(
+                    speaker: .minga,
+                    opens: opens,
+                    closes: closes,
+                    gap: gap
+                )
+            }
+
+            if let footer = item.footer { replyFooter = footer }
+            if let usage = item.usage { replyUsage = replyUsage.map { $0.adding(usage) } ?? usage }
+            let resolvedOccurredAtMs: UInt64 = switch item.speaker {
+            case .you: item.occurredAtUnixMs
+            case .minga: placement.closes ? replyOccurredAtMs : item.occurredAtUnixMs
+            case .system: 0
+            }
+            segments.append(AgentTranscriptSegment(
+                id: item.id,
+                kind: item.kind,
+                placement: placement,
+                timestamp: placement.opens ? item.timestamp : nil,
+                occurredAtUnixMs: resolvedOccurredAtMs,
+                footer: item.speaker == .minga && placement.closes ? replyFooter : nil,
+                usage: item.speaker == .minga && placement.closes ? replyUsage : nil,
+                replyGroupID: item.speaker == .minga ? activeReplyGroupID : nil
+            ))
+            if placement.closes {
+                replyFooter = nil
+                replyUsage = nil
+                replyOccurredAtMs = 0
+                activeReplyGroupID = nil
+            }
+        }
+
+        return Result(segments: segments, activeUserID: activeUserID, activeUserText: activeUserText)
+    }
+
+    static func shortMilestoneLabel(for text: String, isError: Bool) -> String? {
+        guard !isError, !text.contains("\n"), !text.contains("\r") else { return nil }
+        var stripped = text.trimmingCharacters(in: .whitespaces)
+        while stripped.hasPrefix("──") {
+            stripped = String(stripped.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        }
+        while stripped.hasSuffix("──") {
+            stripped = String(stripped.dropLast(2)).trimmingCharacters(in: .whitespaces)
+        }
+        guard !stripped.isEmpty, stripped.count <= ConversationMetrics.milestoneMaxLength else { return nil }
+        return stripped
+    }
+
+    private static func isNarrativeProse(_ message: ChatMessageEntry) -> Bool {
+        switch message {
+        case .assistant, .styledAssistant, .assistantMarkdown:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func needsImmediateWorkingPlaceholder(lastMessage: ChatMessageEntry?) -> Bool {
+        guard let lastMessage else { return true }
+        switch lastMessage {
+        case .assistant, .styledAssistant, .assistantMarkdown, .approvalToolCall:
+            return false
+        case .thinking(_, _, let collapsed, let durationMs):
+            return collapsed || durationMs > 0
+        case .toolCall(_, _, _, let status, let isError, _, _, _, _, _, _, _, _, let step),
+             .styledToolCall(_, _, _, let status, let isError, _, _, _, _, _, _, _, _, let step):
+            return AgentToolCallCard.resolvedState(step: step, status: status, isError: isError) != .working
+        case .user, .sentNow, .system, .usage:
+            return true
+        }
     }
 }

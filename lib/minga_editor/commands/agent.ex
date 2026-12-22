@@ -99,6 +99,22 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
+  @doc "Opens or focuses the conversation named by the presented modeline without ever closing an open conversation."
+  @spec open_presented_conversation(state(), String.t()) :: state()
+  def open_presented_conversation(state, id) when is_binary(id) do
+    cond do
+      not MingaEditor.Agent.WorkspaceStatus.presented_conversation?(state, id) ->
+        state
+
+      Conversations.focused_id(state) == id ->
+        state
+
+      true ->
+        opened = open_session(state, id)
+        if Conversations.focused_id(opened) == id, do: scope_focus_input(opened), else: opened
+    end
+  end
+
   @doc """
   Opens the split for the exact conversation, attaching to its saved session if necessary.
 
@@ -264,13 +280,8 @@ defmodule MingaEditor.Commands.Agent do
   @spec submit_prompt(state(), Panel.t(), boolean(), pid() | nil) :: state()
   defp submit_prompt(state, _panel, true, _session), do: state
 
-  defp submit_prompt(state, panel, false, nil) do
-    if model_configured?(panel.model_name) do
-      NoticeWorkflow.publish(state, "No agent session, try closing and reopening the panel")
-    else
-      NoticeWorkflow.publish(state, no_model_status())
-    end
-  end
+  defp submit_prompt(state, _panel, false, nil),
+    do: NoticeWorkflow.publish(state, unbound_prompt_status(state.workspace.agent_ui))
 
   defp submit_prompt(state, _panel, false, _session) do
     text = pressed_text(state)
@@ -292,11 +303,16 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Executes explicitly selected slash input without dispatching the composer's Continue action."
   @spec submit_slash_command(state(), String.t()) :: state()
   def submit_slash_command(state, text) do
-    if SlashCommand.known_command?(text) do
-      state = clear_submitted_slash_input(state, text)
-      execute_slash_command(state, text)
-    else
-      report_unknown_slash_command(state, text)
+    cond do
+      SlashCommand.bare_model_command?(text) ->
+        AgentSubStates.open_model_completion(state)
+
+      SlashCommand.known_command?(text) ->
+        state = clear_submitted_slash_input(state, text)
+        execute_slash_command(state, text)
+
+      true ->
+        report_unknown_slash_command(state, text)
     end
   end
 
@@ -506,6 +522,17 @@ defmodule MingaEditor.Commands.Agent do
   def settle_turn_request(state, %TurnRequest{work: {:stop, _target}}, {:error, :stale_turn}),
     do: NoticeWorkflow.publish(state, "That Agent turn is no longer active.")
 
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:stop, _target}},
+        {:error, :effect_reconciliation_failed}
+      ),
+      do:
+        NoticeWorkflow.publish(
+          state,
+          MingaEditor.Agent.ErrorWords.describe(:effect_reconciliation_failed)
+        )
+
   def settle_turn_request(state, %TurnRequest{work: {:stop, _target}}, _unanswered),
     do: NoticeWorkflow.publish(state, "Could not confirm the Agent stop request.")
 
@@ -607,7 +634,7 @@ defmodule MingaEditor.Commands.Agent do
   defp composer_send_outcome(_send, :ok), do: {{:sent, nil}, nil}
 
   defp composer_send_outcome(_send, {:queued, :steering}),
-    do: {{:sent, "⏳ Queued (steer). Ctrl-C to cancel."}, nil}
+    do: {{:sent, "⏳ Sent now: Minga reads it after this step. Ctrl-C to cancel."}, nil}
 
   defp composer_send_outcome(_send, {:queued, :follow_up}),
     do: {{:sent, "⏳ Queued (follow-up). Ctrl-C to cancel."}, nil}
@@ -1075,6 +1102,23 @@ defmodule MingaEditor.Commands.Agent do
 
   defp connection_prompt_readiness(%ConnectionSnapshot{}, _, _), do: :starting
 
+  # Why a draft with no Session behind it stays in the composer. A starting tab is told to wait, even
+  # without a configured model, because the Session reports its model once it starts (#3641), as
+  # `awaiting_session_model?/2` says. A failed start names its cause, and a tab with no start says the
+  # session is unavailable or, without a model, how to configure one.
+  @spec unbound_prompt_status(UIState.t()) :: String.t()
+  defp unbound_prompt_status(%UIState{chat_lifecycle: :starting}), do: agent_starting_status()
+
+  defp unbound_prompt_status(%UIState{panel: panel, chat_lifecycle: lifecycle}) do
+    if model_configured?(panel.model_name),
+      do: unbound_lifecycle_status(lifecycle),
+      else: no_model_status()
+  end
+
+  @spec unbound_lifecycle_status(UIState.chat_lifecycle()) :: String.t()
+  defp unbound_lifecycle_status({:failed, failure}), do: start_failed_status(failure)
+  defp unbound_lifecycle_status(_lifecycle), do: session_unavailable_status()
+
   @spec model_configured?(String.t()) :: boolean()
   defp model_configured?(model) when model in ["", "unknown"], do: false
   defp model_configured?(model), do: model != AgentConfig.unconfigured_model()
@@ -1091,17 +1135,14 @@ defmodule MingaEditor.Commands.Agent do
 
   defp prompt_readiness_submit_status(:starting), do: {:blocked, provider_starting_status()}
 
-  defp prompt_readiness_submit_status(:unavailable) do
-    {:blocked, "Agent session unavailable. Your prompt was preserved."}
-  end
+  defp prompt_readiness_submit_status(:unavailable), do: {:blocked, session_unavailable_status()}
 
   defp prompt_readiness_submit_status({:startup_failed, error}) do
     {:blocked, provider_startup_failed_status(error)}
   end
 
-  defp prompt_readiness_submit_status({:start_failed, failure}) do
-    {:blocked, "#{failure.message} Your prompt was preserved."}
-  end
+  defp prompt_readiness_submit_status({:start_failed, failure}),
+    do: {:blocked, start_failed_status(failure)}
 
   @spec no_model_status() :: String.t()
   defp no_model_status do
@@ -1116,6 +1157,16 @@ defmodule MingaEditor.Commands.Agent do
   @spec credentials_pending_status() :: String.t()
   defp credentials_pending_status,
     do: "Checking hosted provider credentials. Your prompt was preserved."
+
+  @spec session_unavailable_status() :: String.t()
+  defp session_unavailable_status, do: "Agent session unavailable. Your prompt was preserved."
+
+  @spec start_failed_status(MingaEditor.Agent.StartFailure.t()) :: String.t()
+  defp start_failed_status(failure), do: "#{failure.message} Your prompt was preserved."
+
+  @spec agent_starting_status() :: String.t()
+  defp agent_starting_status,
+    do: "The Agent is still starting. Your prompt was preserved; send it again once it is ready."
 
   @spec provider_starting_status() :: String.t()
   defp provider_starting_status do
@@ -1386,13 +1437,24 @@ defmodule MingaEditor.Commands.Agent do
     do: restore.(state, steering ++ follow_up)
 
   @doc """
-  The composer's Enter, as in Claude Code: while Minga works the draft queues for after the current turn; otherwise it is sent the way `submit_prompt/1` sends it, which also continues a stopped turn and runs a failed start's remedy.
+  The composer's Enter, as in Claude Code: while Minga works the draft queues for after the current turn, and on an empty composer Enter sends the first queued message now; otherwise it is sent the way `submit_prompt/1` sends it, which also continues a stopped turn and runs a failed start's remedy.
   """
   @spec scope_send_or_queue(state()) :: state()
   def scope_send_or_queue(state) do
     if working?(state),
-      do: scope_queue_follow_up(state),
+      do: queue_or_send_queued(state),
       else: submit_prompt(state)
+  end
+
+  # While Minga works, ↩ queues the draft; a second ↩, on the emptied composer, sends the first queued message now.
+  @spec queue_or_send_queued(state()) :: state()
+  defp queue_or_send_queued(state) do
+    with "" <- String.trim(pressed_text(state)),
+         {:ok, state} <- MingaEditor.Agent.QueueWorkflow.send_first_now(state) do
+      state
+    else
+      _draft_or_nothing_waiting -> scope_queue_follow_up(state)
+    end
   end
 
   @doc "Queues the current input as a follow-up; submits normally when agent is idle."
@@ -1405,10 +1467,7 @@ defmodule MingaEditor.Commands.Agent do
         state
 
       MingaEditor.State.Conversations.session(state) == nil ->
-        NoticeWorkflow.publish(
-          state,
-          "No agent session, try closing and reopening the panel"
-        )
+        NoticeWorkflow.publish(state, unbound_prompt_status(state.workspace.agent_ui))
 
       working?(state) ->
         case {SlashCommand.indented_credential_command?(text), SlashCommand.slash_command?(text)} do
@@ -1416,8 +1475,7 @@ defmodule MingaEditor.Commands.Agent do
             reject_indented_credential_command(state)
 
           {false, true} ->
-            state = clear_submitted_slash_input(state, text)
-            execute_slash_command(state, text)
+            submit_slash_command(state, text)
 
           {false, false} ->
             send_follow_up_to_llm(state, text)
@@ -1430,11 +1488,12 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   # A turn that is thinking or running a tool takes queued input after it; any other status sends.
+  # An offer to continue a stopped turn outranks a working status (`AgentState.composer_working?/1`).
   @spec working?(state()) :: boolean()
   defp working?(state),
     do:
-      MingaAgent.RuntimeState.busy?(
-        MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).runtime
+      AgentState.composer_working?(
+        MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
       )
 
   @doc "Dequeues all pending messages back into the prompt input without aborting."
@@ -2082,6 +2141,8 @@ defmodule MingaEditor.Commands.Agent do
     dismiss_agent_hover_or_input(state, state.shell_runtime.state.hover_popup)
   end
 
+  defp dismiss_agent_modal_or_hover(state, {:conflict, _payload}), do: state
+
   defp dismiss_agent_modal_or_hover(state, _modal),
     do: MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(state)
 
@@ -2119,14 +2180,15 @@ defmodule MingaEditor.Commands.Agent do
 
   CUA mode has a single trie for all agent states (no normal/insert
   distinction). This command provides the natural Enter behavior:
-  first Enter focuses the input field, subsequent Enter submits.
+  first Enter focuses the input field, subsequent Enter sends, or queues
+  while Minga works, as `scope_send_or_queue/1` does.
   """
   @spec scope_focus_or_submit(state()) :: state()
   def scope_focus_or_submit(state) do
     panel = state.workspace.agent_ui.panel
 
     if panel.input_focused do
-      submit_prompt(state)
+      scope_send_or_queue(state)
     else
       scope_focus_input(state)
     end

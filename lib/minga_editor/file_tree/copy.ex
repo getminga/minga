@@ -10,6 +10,7 @@ defmodule MingaEditor.FileTree.Copy do
 
   @behaviour MingaEditor.Effect
 
+  alias Minga.Buffer
   alias Minga.Log
   alias Minga.Project.FileTree
   alias Minga.Project.Root
@@ -150,18 +151,10 @@ defmodule MingaEditor.FileTree.Copy do
     if same_path?(source, destination) do
       {:unchanged, source}
     else
-      case rename_without_collision(source, destination) do
+      case Buffer.rename_local_entry(source, destination) do
         :ok -> {:moved, source, destination}
         {:error, reason} -> {:move_failed, source, destination, reason}
       end
-    end
-  end
-
-  @spec rename_without_collision(String.t(), String.t()) :: :ok | {:error, term()}
-  defp rename_without_collision(source, destination) do
-    case File.lstat(destination) do
-      {:error, :enoent} -> File.rename(source, destination)
-      _existing_or_unverified -> {:error, {:destination_exists, destination}}
     end
   end
 

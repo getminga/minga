@@ -576,8 +576,8 @@ defmodule Mix.Tasks.Conformance.Gen do
     win1 =
       window(window_id: 1, rows: rows1, top: 0, epoch: 1, full_refresh: true, content_width: 40)
 
-    # A width change alters layout_generation, so the anchor key mismatches and the
-    # frontend must replace content and discard any local offset.
+    # A width change alters layout_generation without advancing authoritative scroll_seq,
+    # so the frontend replaces rows while preserving any local offset.
     rows2 = for i <- 0..4, do: row(i, "rewrapped #{i}")
 
     win2 =
@@ -587,7 +587,7 @@ defmodule Mix.Tasks.Conformance.Gen do
       "layout_generation_full_replace",
       "store",
       %{swift: true, go: true},
-      "A layout_generation change (width/wrap) mismatches the offset-transform anchor key, so the frontend discards its local offset and fully replaces the resident rows.",
+      "A layout_generation change (width/wrap) without an authoritative scroll_seq bump replaces the resident rows while preserving any active local scroll offset.",
       [
         frame(
           @op_window_content,
@@ -1055,7 +1055,8 @@ defmodule Mix.Tasks.Conformance.Gen do
   # A NEW transcript family. The frames are produced by the real
   # AgentTranscriptEncoder (so an encoder change regenerates the corpus and drift
   # is caught) and folded through the frontends' real resident-store apply
-  # functions (Swift AgentChatState.applyTranscript, Go residentTranscript.apply).
+  # functions (the shared Rust core read back by the macOS dispatcher, Go
+  # residentTranscript.apply).
   #
   # Two things are asserted per transcript:
   #
@@ -1857,14 +1858,23 @@ defmodule Mix.Tasks.Conformance.Gen do
        when n > p,
        do: true
 
-  defp discarded?(%ScrollPresentation{} = prev, %ScrollPresentation{} = next),
-    do: not same_anchor_key?(prev, next)
+  defp discarded?(
+         %ScrollPresentation{authoritative_scroll_seq: p},
+         %ScrollPresentation{authoritative_scroll_seq: n}
+       )
+       when n > p,
+       do: true
 
-  @spec same_anchor_key?(sp(), sp()) :: boolean()
-  defp same_anchor_key?(%ScrollPresentation{} = a, %ScrollPresentation{} = b) do
-    a.content_epoch == b.content_epoch and a.layout_generation == b.layout_generation and
-      a.anchor_top == b.anchor_top and a.anchor_left == b.anchor_left
-  end
+  defp discarded?(%ScrollPresentation{wrapped: p}, %ScrollPresentation{wrapped: n}) when p != n,
+    do: true
+
+  defp discarded?(
+         %ScrollPresentation{can_pan_horizontally: true},
+         %ScrollPresentation{can_pan_horizontally: false}
+       ),
+       do: true
+
+  defp discarded?(%ScrollPresentation{}, %ScrollPresentation{}), do: false
 
   # ── Render-model builders ─────────────────────────────────────────────────
 

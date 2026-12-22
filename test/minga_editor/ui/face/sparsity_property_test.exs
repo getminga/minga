@@ -107,11 +107,11 @@ defmodule Minga.Core.Face.SparsityPropertyTest do
   end
 
   property "style_for on a theme registry produces sparse styles" do
-    theme = MingaEditor.UI.Theme.get!(:doom_one)
+    theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
     reg = Registry.from_theme(theme)
     base = Registry.resolve(reg, "default")
 
-    # All capture names from doom_one's syntax map
+    # All capture names from catppuccin_frappe's syntax map
     names = Registry.names(reg)
 
     check all(name <- member_of(names)) do

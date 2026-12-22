@@ -32,8 +32,6 @@ WORKFLOW = """jobs:
 """
 LOG = """=== scroll: Scroll.cfg must pass
 PASS scroll/Scroll.cfg (29 s)
-=== scroll: checks/slice.cfg must pass
-PASS scroll/checks/slice.cfg (3 s)
 === scroll: bugs/x.cfg must violate P
 PASS bugs/x.cfg violates P as required (1 s)
 === scroll: no findings configs
@@ -133,14 +131,18 @@ class TlaResultsTest(unittest.TestCase):
         return run, out.getvalue()
 
     def test_a_model_main_proved_on_the_same_input_is_reused_with_its_run(self):
-        self.record()
-        self.write("lib/scroll.ex", "a source file the model describes changed\n")
-        self.commit()
-        run, out = self.select()
-        self.assertEqual(run, ["live-edits"])
-        self.assertIn("REUSE scroll", out)
-        self.assertIn("https://github.com/getminga/minga/actions/runs/100/attempts/1", out)
-        self.assertIn("PASS scroll/checks/slice.cfg (3 s)", out)
+        for event in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.git("reset", "-q", "--hard", self.main_sha)
+                self.github.add(100, self.main_sha, event=event)
+                self.record()
+                self.write("lib/scroll.ex", "a source file the model describes changed\n")
+                self.commit()
+                run, out = self.select()
+                self.assertEqual(run, ["live-edits"])
+                self.assertIn("REUSE scroll", out)
+                self.assertIn("https://github.com/getminga/minga/actions/runs/100/attempts/1", out)
+                self.assertIn("PASS scroll/Scroll.cfg (29 s)", out)
 
     def test_the_run_a_record_names_must_be_mains_successful_ci_run_for_that_commit(self):
         cases = {
@@ -269,7 +271,8 @@ class TlaResultsTest(unittest.TestCase):
     def test_only_a_log_that_passes_every_config_exactly_once_is_recorded(self):
         cases = {
             "a fail line": LOG + "FAIL bugs/x.cfg passes: the model no longer catches this bug.\n",
-            "a missing checks slice": LOG.replace("PASS scroll/checks/slice.cfg (3 s)\n", ""),
+            "a missing main config": LOG.replace("PASS scroll/Scroll.cfg (29 s)\n", ""),
+            "a checks slice, which only the nightly checks": LOG + "PASS scroll/checks/slice.cfg (3 s)\n",
             "a missing bug config": LOG.replace("PASS bugs/x.cfg violates P as required (1 s)\n", ""),
             "a repeated config": LOG + "PASS scroll/Scroll.cfg (29 s)\n",
             "an unexpected config": LOG + "PASS variants/idea.cfg violates P as required (1 s)\n",
@@ -282,7 +285,7 @@ class TlaResultsTest(unittest.TestCase):
                     self.record()
 
     def test_expected_configs_follow_what_scripts_tlc_checks(self):
-        self.assertEqual(tla.expected_configs(self.root, "scroll"), ["Scroll.cfg", "bugs/x.cfg", "checks/slice.cfg"])
+        self.assertEqual(tla.expected_configs(self.root, "scroll"), ["Scroll.cfg", "bugs/x.cfg"])
 
     def test_the_job_block_stops_before_the_next_job_and_its_comment(self):
         block = tla.job_block(WORKFLOW)

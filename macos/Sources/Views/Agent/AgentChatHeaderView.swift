@@ -1,6 +1,8 @@
 import SwiftUI
 
-public struct AgentChatHeaderView: View {
+/// The conversation's model, thinking and command controls, at the composer's foot. They sit with the prompt rather
+/// than in a header, so a conversation that fills the window needs no header, and beside a file its label stays a name.
+public struct AgentChatControls: View {
     public enum Action: Equatable, Sendable {
         case executeCommand(name: String)
     }
@@ -12,182 +14,26 @@ public struct AgentChatHeaderView: View {
     public let state: AgentChatState
     public let sendAction: ViewActionHandler<Action>?
     @Environment(\.themeColors) private var theme
+    @Environment(\.motionPaused) private var motionPaused
 
     @State private var isModelHovered: Bool = false
-    @State private var isThinkingHovered: Bool = false
-    @State private var isHelpHovered: Bool = false
+    @State private var isOverflowHovered: Bool = false
+    @State private var showModelPopover: Bool = false
+    @State private var hoverTask: Task<Void, Never>?
 
     public var body: some View {
-        VStack(spacing: 0) {
-            if !state.title.isEmpty {
-                HStack {
-                    if let status = state.status.spineState {
-                        Text(status.word)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.agentSecondaryFg)
-                            .fixedSize()
-                    }
-                    Text(state.title)
-                        .font(Typography.font(.emphasis))
-                        .foregroundStyle(theme.agentTextFg)
-                        .lineLimit(1)
-                        .help(state.title)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, Spacing.lg)
-                .padding(.top, Spacing.sm)
-            }
-            // Wide panes keep labelled controls; narrower ones drop labels before using the menu.
-            ViewThatFits(in: .horizontal) {
-                fullRow
-                iconRow
-                compactRow
-            }
-            .padding(.top, state.title.isEmpty ? 0 : Spacing.xs)
-
-            pendingModelChangeNote
-
-            Color.clear.frame(height: Self.ruleHeight)
-        }
-        .background { Surface() }
-        .background { Color.clear.anatomyPart("conversation.header").accessibilityHidden(true).allowsHitTesting(false) }
-    }
-
-    private static let ruleHeight: CGFloat = 1
-
-    /// The header's background and bottom rule.
-    private struct Surface: View {
-        @Environment(\.themeColors) private var theme
-
-        var body: some View {
-            VStack(spacing: 0) {
-                theme.agentHeaderBg
-                theme.agentCodeBorder.opacity(0.3)
-                    .frame(height: AgentChatHeaderView.ruleHeight)
-                    .background(theme.agentPanelBg)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-
-    private var fullRow: some View {
-        HStack(spacing: Spacing.md) {
-            modelPickerButton
-
-            if !state.thinkingOptions.isEmpty {
-                Text("·")
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.agentDisabledFg)
-
-                thinkingLevelMenu(compact: false)
-            }
-
-            contextUsageLabel
-
-            Spacer()
-
-            Button {
-                send(.checklist)
-            } label: {
-                Label(HeaderCommand.checklist.title, systemImage: HeaderCommand.checklist.systemImage)
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.agentMutedFg)
-                    .lineLimit(1)
-                    .padding(Spacing.xs)
-            }
-            .buttonStyle(.plain)
-            .help(HeaderCommand.checklist.help)
-            .accessibilityLabel(HeaderCommand.checklist.accessibilityLabel)
-
-            iconButton(.queuedInputs)
-            iconButton(.retainedHistory)
-
-            Button {
-                send(.help)
-            } label: {
-                Image(systemName: HeaderCommand.help.systemImage)
-                    .font(Typography.font(.emphasis))
-                    .foregroundStyle(theme.agentMutedFg)
-                    .padding(.horizontal, Spacing.xs)
-                    .padding(.vertical, Spacing.xs)
-                    .background(RoundedRectangle(cornerRadius: Radius.sm).fill(isHelpHovered ? theme.agentTextFg.opacity(0.06) : Color.clear))
-            }
-            .buttonStyle(.plain)
-            .help(HeaderCommand.help.help)
-            .accessibilityLabel(HeaderCommand.help.accessibilityLabel)
-            .accessibilityHint("Shows keybinding cheatsheet")
-            .accessibilityAddTraits(.isButton)
-            .onHover { hovering in
-                isHelpHovered = hovering
-                if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-            }
-            iconButton(.close)
-        }
-        .padding(.horizontal, Spacing.xl)
-        .padding(.vertical, Spacing.md)
-    }
-
-    /// Keeps each command as its own labelled icon button when labels no longer fit.
-    private var iconRow: some View {
+        // Every control stays reachable in a narrow pane: the model pill truncates first.
         HStack(spacing: Spacing.sm) {
-            modelPickerButton
+            modelPill
                 .layoutPriority(-1)
-
-            if !state.thinkingOptions.isEmpty {
-                thinkingLevelMenu(compact: true)
-            }
-
-            contextUsageLabel
-                .layoutPriority(-2)
-
-            Spacer(minLength: 0)
-
-            ForEach(HeaderCommand.allCases, id: \.self) { command in
-                iconButton(command)
-            }
-        }
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.md)
-    }
-
-    /// Keeps every control reachable in a narrow pane: the model name truncates,
-    /// the thinking menu shows its icon, and the remaining commands share one menu.
-    private var compactRow: some View {
-        HStack(spacing: Spacing.sm) {
-            modelPickerButton
-                .layoutPriority(-1)
-
-            if !state.thinkingOptions.isEmpty {
-                thinkingLevelMenu(compact: true)
-            }
-
-            Spacer(minLength: 0)
-
             overflowMenu
-            iconButton(.close)
         }
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.md)
-    }
-
-    private func iconButton(_ command: HeaderCommand) -> some View {
-        Button {
-            send(command)
-        } label: {
-            Image(systemName: command.systemImage)
-                .foregroundStyle(theme.agentMutedFg)
-                .padding(Spacing.xs)
-        }
-        .buttonStyle(.plain)
-        .help(command.help)
-        .accessibilityLabel(command.accessibilityLabel)
-        .accessibilityHint(command.accessibilityHint)
+        .background { Color.clear.anatomyPart("conversation.controls").accessibilityHidden(true).allowsHitTesting(false) }
     }
 
     private var overflowMenu: some View {
         Menu {
-            ForEach(HeaderCommand.allCases.filter { $0 != .close }, id: \.self) { command in
+            ForEach(HeaderCommand.allCases, id: \.self) { command in
                 Button {
                     send(command)
                 } label: {
@@ -196,14 +42,18 @@ public struct AgentChatHeaderView: View {
                 .accessibilityLabel(command.accessibilityLabel)
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(Typography.font(.emphasis))
+            Image(systemName: "ellipsis")
+                .font(Typography.font(.body, weight: .medium))
                 .foregroundStyle(theme.agentMutedFg)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
-        .help("More Agent actions")
+        .frame(width: ConversationMetrics.composerControlHeight, height: ConversationMetrics.composerControlHeight)
+        .background(Circle().fill(theme.agentTextFg.opacity(isOverflowHovered ? 0.08 : 0)))
+        .contentShape(Circle())
+        .onHover { isOverflowHovered = $0 }
+        .modifier(HeaderControlPointingHandModifier(isEnabled: true))
+        .help("More Agent actions: tasks, queue, history, keys, close")
         .accessibilityLabel("More Agent actions")
     }
 
@@ -211,7 +61,7 @@ public struct AgentChatHeaderView: View {
         sendAction?(.executeCommand(name: command.rawValue))
     }
 
-    /// Header commands shared by the full row and the compact overflow menu.
+    /// The commands the overflow menu offers, each with its key in its tooltip.
     enum HeaderCommand: String, CaseIterable {
         case checklist = "agent_checklist"
         case queuedInputs = "agent_queued_inputs"
@@ -268,150 +118,97 @@ public struct AgentChatHeaderView: View {
         }
     }
 
-    // MARK: - Context usage
+    // MARK: - Model pill
 
-    /// How full the context is, as the BEAM labels it; the detail separates reported tokens from estimated ones.
-    @ViewBuilder
-    private var contextUsageLabel: some View {
-        if let usage = state.contextUsage {
-            Text(usage.label)
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.agentMutedFg)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(usage.detail)
-                .accessibilityLabel("Context usage")
-                .accessibilityValue(usage.detail)
-        }
+    /// The one model control: the model's short name and its thinking level ("Sonnet 5 · Low"), as the BEAM writes it.
+    /// Clicking it lists the models grouped by provider; each opens its thinking levels, and choosing one sets both.
+    private var pillLabel: String {
+        if !state.modelPill.isEmpty { return state.modelPill }
+        return state.displayModel.isEmpty ? "Agent" : state.displayModel
     }
 
-    // MARK: - Pending model change
-
-    /// What the next model request will use, while a change made during a turn waits for it.
-    /// The model and thinking controls keep showing what is in use now.
-    @ViewBuilder
-    private var pendingModelChangeNote: some View {
-        if !state.pendingModelChange.isEmpty {
-            HStack(spacing: Spacing.xs) {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(Typography.font(.micro, weight: .semibold))
-                    .accessibilityHidden(true)
-                Text(state.pendingModelChange)
-                    .font(Typography.font(.small))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(theme.agentSecondaryFg)
-            .padding(.horizontal, Spacing.lg)
-            .padding(.bottom, Spacing.sm)
-            .help(state.pendingModelChange)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(state.pendingModelChange)
+    private var pillAttributedLabel: AttributedString {
+        var result = AttributedString(pillLabel)
+        result.font = Typography.font(.body, weight: .medium)
+        result.foregroundColor = theme.agentSecondaryFg
+        if let range = result.range(of: " · ") {
+            let suffix = range.lowerBound..<result.endIndex
+            result[suffix].font = Typography.font(.body)
+            result[suffix].foregroundColor = theme.agentMutedFg
         }
+        return result
     }
 
-    // MARK: - Model picker
-
-    private var modelPickerButton: some View {
-        let modelDisplayName: String = state.displayModel.isEmpty ? "Agent" : state.displayModel
-
+    private var modelPill: some View {
         // A pick during a turn waits for the next model request; the BEAM queues it.
-        return Button {
+        Button {
+            hoverTask?.cancel()
+            hoverTask = nil
+            showModelPopover = false
             sendAction?(.executeCommand(name: "agent_pick_model"))
         } label: {
-            let hoverFill: Color = isModelHovered ? theme.agentTextFg.opacity(0.06) : Color.clear
-            HStack(spacing: Spacing.xs) {
-                if !state.displayProvider.isEmpty {
-                    // The provider truncates before the model name in a narrow pane.
-                    Text(state.displayProvider)
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.agentMutedFg)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(-1)
-                    Text("/")
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.agentDisabledFg)
-                }
-                Text(modelDisplayName)
-                    .font(Typography.font(.body, weight: .medium))
+            HStack(spacing: ConversationMetrics.pillContentGap) {
+                Image(systemName: "cpu")
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.agentMutedFg)
+                Text(pillAttributedLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(Typography.font(.micro, weight: .semibold))
+                    .foregroundStyle(theme.agentMutedFg.opacity(0.8))
             }
-            .foregroundStyle(theme.agentHeaderFg)
-            .padding(.horizontal, Spacing.sm)
-            .padding(.vertical, Spacing.xs)
-            .background(RoundedRectangle(cornerRadius: Radius.sm).fill(hoverFill))
+            .padding(.horizontal, ConversationMetrics.composerPillPaddingH)
+            .frame(height: ConversationMetrics.composerControlHeight)
+            .background(Capsule().fill(theme.agentTextFg.opacity(isModelHovered ? 0.08 : 0)))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help("Pick model (SPC a S m)")
         .accessibilityLabel("Agent model")
         .accessibilityValue(modelAccessibilityValue)
-        .accessibilityHint("Opens the model picker")
+        .accessibilityHint("Lists the models by provider, each with its thinking levels (SPC a S m, SPC a S t)")
         .accessibilityAddTraits(.isButton)
-        .onHover { isModelHovered = $0 }
-        .modifier(HeaderControlPointingHandModifier(isEnabled: true))
-    }
-
-    /// Names the provider with the model, in the order a listener needs them.
-    private var modelAccessibilityValue: String {
-        let model = state.displayModel.isEmpty ? "Agent" : state.displayModel
-        return state.displayProvider.isEmpty ? model : "\(model), \(state.displayProvider)"
-    }
-
-    // MARK: - Thinking level
-
-    /// Offers the levels the model in use has, as the BEAM names them. A level picked during a
-    /// turn waits for the next model request; the BEAM queues it.
-    private func thinkingLevelMenu(compact: Bool) -> some View {
-        Menu {
-            ForEach(state.thinkingOptions, id: \.self) { option in
-                Button {
-                    sendAction?(.executeCommand(name: "agent_thinking_\(option.level)"))
-                } label: {
-                    HStack {
-                        Text(option.label)
-                        if state.thinkingLevel == option.level {
-                            Image(systemName: "checkmark")
-                        }
-                    }
+        .onHover { hovering in
+            isModelHovered = hovering
+            hoverTask?.cancel()
+            hoverTask = nil
+            if hovering && !motionPaused {
+                hoverTask = Task {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled, isModelHovered else { return }
+                    showModelPopover = true
                 }
-                .accessibilityLabel("Set thinking level to \(option.label)")
-                .accessibilityHint("Changes the agent thinking level to \(option.label)")
+            } else if !hovering {
+                showModelPopover = false
             }
-        } label: {
-            thinkingLevelLabel(compact: compact)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Pick thinking level (SPC a S t)")
-        .accessibilityLabel("Agent thinking level")
-        .accessibilityValue(state.thinkingLabel)
-        .accessibilityHint("Opens a menu of thinking levels")
-        .accessibilityAddTraits(.isButton)
-        .onHover { isThinkingHovered = $0 }
+        .onDisappear {
+            hoverTask?.cancel()
+            hoverTask = nil
+            showModelPopover = false
+        }
+        .popover(isPresented: $showModelPopover, arrowEdge: .top) {
+            AgentModelHoverCard(state: state)
+                .environment(\.themeColors, theme)
+        }
         .modifier(HeaderControlPointingHandModifier(isEnabled: true))
     }
 
-    private func thinkingLevelLabel(compact: Bool) -> some View {
-        HStack(spacing: Spacing.xs) {
-            Image(systemName: state.thinkingIconName)
-                .font(Typography.font(.body))
-            if !compact {
-                Text(state.thinkingLabel)
-                    .font(Typography.font(.body, weight: .medium))
-                    .lineLimit(1)
-            }
-            Image(systemName: "chevron.down")
-                .font(Typography.font(.symbol, weight: .semibold))
-        }
-        .foregroundStyle(theme.agentHeaderFg.opacity(0.9))
-        .padding(.horizontal, Spacing.sm)
-        .padding(.vertical, Spacing.xs)
-        .background(RoundedRectangle(cornerRadius: Radius.sm).fill(isThinkingHovered ? theme.agentTextFg.opacity(0.06) : Color.clear))
+    /// The provider, the full model name, the thinking level, how full the context is and the keys, so the pill itself can stay short.
+    var modelHelp: String {
+        var lines: [String] = []
+        if !state.displayProvider.isEmpty { lines.append("Provider: \(state.displayProvider)") }
+        lines.append("Model: \(state.displayModel.isEmpty ? "Agent" : state.displayModel)")
+        if !state.thinkingOptions.isEmpty || !state.thinkingLevel.isEmpty { lines.append("Thinking: \(state.thinkingLabel)") }
+        if let usage = state.contextUsage { lines.append("Context: \(usage.detail.isEmpty ? usage.label : usage.detail)") }
+        lines.append("SPC a S m model · SPC a S t thinking")
+        return lines.joined(separator: "\n")
+    }
+
+    /// Names the model, its level and the provider, in the order a listener needs them.
+    private var modelAccessibilityValue: String {
+        let model = pillLabel
+        return state.displayProvider.isEmpty ? model : "\(model), \(state.displayProvider)"
     }
 
     // MARK: - Helpers
@@ -451,6 +248,99 @@ public struct AgentChatHeaderView: View {
                 NSCursor.pop()
                 didPushCursor = false
             }
+        }
+    }
+}
+
+/// What the next model request will use, while a change made during a turn waits for it, under the composer's controls.
+/// The model and thinking controls keep showing what is in use now.
+struct AgentPendingModelChangeNote: View {
+    let label: String
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(Typography.font(.micro, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(label)
+                .font(Typography.font(.small))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(theme.agentSecondaryFg)
+        .help(label)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Structured themed hover card shown over the composer's model pill (Chrome_Chat_States, "Hover").
+struct AgentModelHoverCard: View {
+    let state: AgentChatState
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !state.displayProvider.isEmpty {
+                detailRow(label: "Provider", value: state.displayProvider)
+            }
+            detailRow(label: "Model", value: state.displayModel.isEmpty ? "Agent" : state.displayModel)
+            if !state.thinkingOptions.isEmpty || !state.thinkingLevel.isEmpty {
+                detailRow(label: "Thinking", value: state.thinkingLabel)
+            }
+            if let usage = state.contextUsage {
+                detailRow(label: "Context", value: usage.detail.isEmpty ? usage.label : usage.detail)
+            }
+
+            Rectangle()
+                .fill(theme.popupBorder.opacity(0.45))
+                .frame(height: Spacing.pixel)
+                .padding(.top, Spacing.sm)
+
+            HStack(spacing: Spacing.lg) {
+                keyHint("SPC a S m", action: "model")
+                keyHint("SPC a S t", action: "thinking")
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Spacing.md)
+            .padding(.top, Spacing.md)
+            .padding(.bottom, Spacing.pixel)
+        }
+        .padding(Spacing.md)
+        .frame(minWidth: ConversationMetrics.hoverCardWidth, alignment: .leading)
+        .background(theme.popupBg)
+        .clipShape(RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+                .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
+        )
+    }
+
+    private func detailRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: ConversationMetrics.completionColumnGap) {
+            Text(label)
+                .font(Typography.font(.emphasis))
+                .foregroundStyle(theme.popupMutedFg)
+                .frame(width: ConversationMetrics.hoverLabelWidth, alignment: .leading)
+            Text(value)
+                .font(Typography.font(.emphasis))
+                .foregroundStyle(theme.popupFg)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, Spacing.md)
+        .padding(.vertical, ConversationMetrics.hoverRowPaddingV)
+    }
+
+    private func keyHint(_ key: String, action: String) -> some View {
+        HStack(spacing: Spacing.xs) {
+            Text(key)
+                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.accent)
+            Text(action)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.popupSecondaryFg)
         }
     }
 }

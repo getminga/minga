@@ -129,6 +129,21 @@ defmodule MingaEditor.Renderer.Server do
     :ok
   end
 
+  @doc "Starts the acknowledgement lease deadline once Manager admits a retained frame to the Port."
+  @spec frame_port_admitted(GenServer.server(), non_neg_integer(), non_neg_integer()) :: :ok
+  def frame_port_admitted(server \\ __MODULE__, generation, frame_seq)
+      when is_integer(generation) and generation >= 0 and is_integer(frame_seq) and frame_seq >= 0 do
+    GenServer.cast(server, {:frame_port_admitted, generation, frame_seq})
+  end
+
+  @doc "Recovers only if `{generation, frame_seq}` matches the currently awaiting unwritten attempt."
+  @spec expire_unwritten_frame(GenServer.server(), non_neg_integer(), non_neg_integer()) ::
+          RecoveryHandler.request_result()
+  def expire_unwritten_frame(server \\ __MODULE__, generation, frame_seq)
+      when is_integer(generation) and generation >= 0 and is_integer(frame_seq) and frame_seq >= 0 do
+    GenServer.call(server, {:expire_unwritten_frame, generation, frame_seq})
+  end
+
   @doc "Applies one ordered frontend text-presentation lifecycle event."
   @spec text_presentation_state(
           GenServer.server(),
@@ -171,13 +186,14 @@ defmodule MingaEditor.Renderer.Server do
   @doc "Queues a recovery frame without making the editor wait for the renderer mailbox."
   @spec cast_recovery(
           GenServer.server(),
-          :connection | :keyframe,
+          MingaEditor.Frontend.Adapter.ready_origin() | :keyframe,
           Submission.t(),
           non_neg_integer()
         ) ::
           :ok
   def cast_recovery(server, kind, %Submission{} = submission, frame_seq)
-      when kind in [:connection, :keyframe] and is_integer(frame_seq) and frame_seq >= 0,
+      when kind in [:new_connection, :in_place_reset, :keyframe] and is_integer(frame_seq) and
+             frame_seq >= 0,
       do: GenServer.cast(server, {:recover, kind, submission, frame_seq, monotonic_now()})
 
   @impl true
@@ -188,12 +204,14 @@ defmodule MingaEditor.Renderer.Server do
     end
 
     recovery_reserver = recovery_reserver(opts)
+    timeout_notifier = timeout_notifier(opts)
     {recovery_generation, next_frame_seq} = recovery_reserver.()
 
     {:ok,
      State.new(
        Keyword.merge(opts,
          recovery_reserver: recovery_reserver,
+         timeout_notifier: timeout_notifier,
          recovery_generation: recovery_generation,
          next_frame_seq: next_frame_seq
        )
@@ -228,6 +246,9 @@ defmodule MingaEditor.Renderer.Server do
   def handle_call({:request_recovery, failed_generation, last_applied_frame_seq}, _from, state),
     do: RecoveryHandler.request(state, failed_generation, last_applied_frame_seq)
 
+  def handle_call({:expire_unwritten_frame, generation, frame_seq}, _from, state),
+    do: RecoveryHandler.expire_unwritten(state, generation, frame_seq)
+
   def handle_call(
         {:record_adaptation, generation, frame_seq, dimension, rejected_value, adapted_value,
          adapted_submission},
@@ -261,7 +282,7 @@ defmodule MingaEditor.Renderer.Server do
 
   def handle_call({:reset_connection, submission, seq, pushed_at}, {caller, _tag}, state) do
     {state, intent, seq} = receive_submission(state, submission, seq, caller)
-    RecoveryHandler.reset(state, intent, seq, pushed_at)
+    RecoveryHandler.reset(state, :new_connection, intent, seq, pushed_at)
   end
 
   def handle_call({:reset_sync, submission, seq, pushed_at}, {caller, _tag}, state) do
@@ -285,11 +306,15 @@ defmodule MingaEditor.Renderer.Server do
 
     {:reply, :ok, state} =
       case kind do
-        :connection -> RecoveryHandler.reset(state, intent, seq, pushed_at)
         :keyframe -> RecoveryHandler.keyframe(state, intent, seq, pushed_at)
+        origin -> RecoveryHandler.reset(state, origin, intent, seq, pushed_at)
       end
 
     {:noreply, state}
+  end
+
+  def handle_cast({:frame_port_admitted, generation, frame_seq}, state) do
+    MingaEditor.Renderer.AckHandler.port_admitted(state, generation, frame_seq)
   end
 
   @impl true
@@ -363,6 +388,27 @@ defmodule MingaEditor.Renderer.Server do
       fn -> FrontendManager.reserve_recovery_context(manager) end
     else
       fn -> {1, 1} end
+    end
+  end
+
+  @spec timeout_notifier(keyword()) :: State.timeout_notifier() | nil
+  defp timeout_notifier(opts) do
+    case Keyword.fetch(opts, :timeout_notifier) do
+      {:ok, notifier} when is_function(notifier, 2) or is_nil(notifier) -> notifier
+      :error -> default_timeout_notifier(opts)
+    end
+  end
+
+  @spec default_timeout_notifier(keyword()) :: State.timeout_notifier() | nil
+  defp default_timeout_notifier(opts) do
+    require_ack? = Keyword.get(opts, :require_ack?, not Keyword.has_key?(opts, :pipeline))
+
+    if require_ack? and not Keyword.has_key?(opts, :recovery_reserver) do
+      manager = Keyword.get(opts, :frontend_manager, FrontendManager)
+
+      fn generation, frame_seq ->
+        FrontendManager.report_frame_timeout(manager, generation, frame_seq)
+      end
     end
   end
 end

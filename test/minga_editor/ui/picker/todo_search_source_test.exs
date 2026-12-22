@@ -159,6 +159,32 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
                MatchEffect.run(match_effect)
     end
 
+    test "sending TODO matches to Quickfix sees unsaved edits in a buffer opened through a symlink" do
+      base = Minga.Test.TempDir.create!()
+      root_path = Path.join(base, "real")
+      link_path = Path.join(base, "link")
+      File.mkdir_p!(root_path)
+      :ok = File.ln_s(root_path, link_path)
+      file = Path.join(root_path, "example.ex")
+      File.write!(file, "  # TODO first\nmiddle\n  # TODO finish this\nlast\n")
+      {"", 0} = System.cmd("git", ["-C", root_path, "init", "-q"])
+      {"", 0} = System.cmd("git", ["-C", root_path, "add", "."])
+      buffer = start_supervised!({BufferProcess, file_path: Path.join(link_path, "example.ex")})
+
+      assert {:ok, %TodoSearch.Result{items: [valid, stale] = items}} =
+               TodoSearch.run(effect(root_path))
+
+      assert %{path: ^file} = stale.id
+      picker = Picker.new(items, title: "Search TODOs")
+      match_effect = MatchEffect.new({1, 1, 0, valid, {:locations, picker, 2}}, :quickfix)
+
+      :ok = BufferProcess.move_to(buffer, {1, 0})
+      :ok = BufferProcess.insert_text(buffer, "inserted\n")
+
+      assert {:error, "Could not resolve #{stale.label}; no matches were applied"} ==
+               MatchEffect.run(match_effect)
+    end
+
     test "CRLF TODO matches remain exact in clean and dirty buffers during Enter and Quickfix" do
       root_path = temporary_root()
       file = Path.join(root_path, "example.ex")
@@ -264,14 +290,18 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
 
     test "marks completed and failed outcomes stale after picker replacement" do
       {_snapshot, state, revision, request} = live_request()
-      {replaced_state, _replacement_revision} = PickerUI.open_loading(state, FileSource)
+
+      {:ok, replaced_state, _replacement_revision} =
+        state |> PickerUI.close() |> PickerUI.open_loading(FileSource)
 
       assert_stale_pair(replaced_state, request, revision, :picker_closed_or_replaced)
     end
 
     test "marks completed and failed outcomes stale after the picker revision changes" do
       {_snapshot, state, revision, request} = live_request()
-      {newer_state, _new_revision} = PickerUI.open_loading(state, TodoSearchSource)
+
+      {:ok, newer_state, _new_revision} =
+        state |> PickerUI.close() |> PickerUI.open_loading(TodoSearchSource)
 
       assert_stale_pair(newer_state, request, revision, :picker_closed_or_replaced)
     end
@@ -480,7 +510,7 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
     root = directory_root!(temporary_root())
     assert {:ok, snapshot} = Project.activate(root)
     state = base_state(content: "scratch")
-    {state, revision} = PickerUI.open_loading(state, TodoSearchSource)
+    {:ok, state, revision} = PickerUI.open_loading(state, TodoSearchSource)
     {snapshot, state, revision, TodoSearch.request(snapshot, revision)}
   end
 
@@ -531,7 +561,10 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
   @spec temporary_root() :: String.t()
   defp temporary_root do
     root_path =
-      Path.join(System.tmp_dir!(), "minga-todo-effect-#{System.unique_integer([:positive])}")
+      Path.join(
+        Minga.Test.TempDir.root!(),
+        "minga-todo-effect-#{System.unique_integer([:positive])}"
+      )
 
     File.mkdir_p!(root_path)
     on_exit(fn -> File.rm_rf(root_path) end)

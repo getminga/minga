@@ -206,11 +206,14 @@ defmodule MingaEditor.State.Windows do
   end
 
   @doc "Resizes one window."
-  @spec resize(t(), Window.id(), non_neg_integer(), non_neg_integer()) :: t()
-  def resize(%__MODULE__{} = state, id, rows, cols) do
+  @spec resize(t(), Window.id(), non_neg_integer(), non_neg_integer(), boolean() | nil) :: t()
+  def resize(%__MODULE__{} = state, id, rows, cols, label_visible? \\ nil) do
     case fetch(state, id) do
-      {:ok, window} -> replace_window(state, id, Window.resize(window, rows, cols))
-      :error -> state
+      {:ok, window} ->
+        replace_window(state, id, Window.resize(window, rows, cols, label_visible?))
+
+      :error ->
+        state
     end
   end
 
@@ -278,16 +281,29 @@ defmodule MingaEditor.State.Windows do
 
     {map, moved?} =
       for {id, %Window{content: {:buffer, ^buffer}} = window} <- windows,
-          mode = if(id == active and event.source == :user, do: :reveal, else: :move),
-          next = Window.apply_edit(window, event.delta, mode),
+          reduce: {windows, false} do
+        {map, moved?} ->
+          mode = Window.fold_edit_mode(id == active, event.source)
+          bounds = {event.old_last_text_line, event.new_last_text_line}
+
+          already_seen? =
+            is_integer(window.anchor_sequence) and is_integer(event.sequence) and
+              event.sequence <= window.anchor_sequence
+
           next =
-            if(id == active,
+            Window.apply_buffer_change(window, event.delta, mode, shift, bounds, event.sequence)
+
+          next =
+            if(id == active or already_seen?,
               do: next,
               else: Window.follow_cursor_edit(next, shift, event.sequence)
-            ),
-          next != window,
-          reduce: {windows, false} do
-        {map, moved?} -> {Map.put(map, id, next), moved? or anchors_moved?(window, next)}
+            )
+
+          if next != window do
+            {Map.put(map, id, next), moved? or anchors_moved?(window, next)}
+          else
+            {map, moved?}
+          end
       end
 
     {set_map(state, map), moved?}
@@ -297,7 +313,12 @@ defmodule MingaEditor.State.Windows do
   defp anchors_moved?(%Window{} = before, %Window{} = next) do
     before.cursor != next.cursor or
       before.fold_map != next.fold_map or
-      before.extension_fold_ranges != next.extension_fold_ranges
+      before.extension_fold_ranges != next.extension_fold_ranges or
+      before.viewport != next.viewport or
+      before.scroll_echo_anchor != next.scroll_echo_anchor or
+      before.scroll_detach_cursor != next.scroll_detach_cursor or
+      before.last_jump_pos != next.last_jump_pos or
+      before.authoritative_scroll_seq != next.authoritative_scroll_seq
   end
 
   @doc "Updates one window's fold state."
@@ -400,7 +421,9 @@ defmodule MingaEditor.State.Windows do
   end
 
   @spec ordinary?(Window.t()) :: boolean()
-  def ordinary?(%Window{content: {:buffer, _buffer}, popup_meta: nil}), do: true
+  def ordinary?(%Window{content: {:buffer, _buffer}, buffer_role: :ordinary, popup_meta: nil}),
+    do: true
+
   def ordinary?(%Window{content: {:empty, :semantic}}), do: true
   def ordinary?(%Window{}), do: false
 

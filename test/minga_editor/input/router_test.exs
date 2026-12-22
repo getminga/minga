@@ -232,6 +232,118 @@ defmodule MingaEditor.Input.RouterTest do
       cursor = BufferProcess.cursor(new_state.workspace.buffers.active)
       # Cursor did not move because conflict prompt intercepted the key
       assert elem(cursor, 0) == 0
+
+      # Ctrl-G cannot dismiss conflict either (ConflictPrompt precedes Interrupt)
+      after_ctrl_g = Router.dispatch(state, 7, 0)
+
+      assert MingaEditor.State.ModalOverlay.match(
+               after_ctrl_g.shell_runtime.state.modal,
+               :conflict
+             )
+    end
+
+    test "FileTree.focus_tree dismisses active insert completion when leaving insert mode" do
+      state = base_state()
+
+      in_insert = %{
+        state
+        | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :insert)
+      }
+
+      completion = Minga.Editing.Completion.new([completion_item("hello")], {0, 0})
+      payload = MingaEditor.State.ModalOverlay.Completion.new(1, completion: completion)
+
+      with_comp =
+        MingaEditor.Shell.Traditional.ModalWorkflow.open(in_insert, {:completion, payload})
+
+      assert MingaEditor.State.ModalOverlay.match(
+               with_comp.shell_runtime.state.modal,
+               :completion
+             )
+
+      focused = MingaEditor.Commands.FileTree.focus_tree(with_comp)
+      assert focused.workspace.editing.mode == :normal
+      assert focused.shell_runtime.state.modal == :none
+    end
+
+    test "operator_pending and command modes resolve mode_trie bindings via KeyDispatch" do
+      state = base_state()
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          state.interaction.keymap_server,
+          :operator_pending,
+          "x",
+          :delete_chars_at,
+          "Custom op x"
+        )
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          state.interaction.keymap_server,
+          :command,
+          "C-l",
+          :insert_char_noop,
+          "Custom cmd"
+        )
+
+      after_d = Router.dispatch(state, ?d, 0)
+      assert after_d.workspace.editing.mode == :operator_pending
+      after_dx = Router.dispatch(after_d, ?x, 0)
+      assert BufferProcess.content(after_dx.workspace.buffers.active) == "ello\nworld\nthird"
+
+      in_cmd = Router.dispatch(state, ?:, 0)
+      assert in_cmd.workspace.editing.mode == :command
+      after_cmd_key = Router.dispatch(in_cmd, ?l, 0x02)
+      assert after_cmd_key.workspace.editing.mode == :command
+      assert after_cmd_key.workspace.editing.mode_state.mode_trie != nil
+    end
+
+    test "filetype-scoped multi-key mode_trie bindings work via KeyDispatch.merge_tries/2" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      state = %{
+        base_state()
+        | interaction: MingaEditor.State.Interaction.new(keymap_server: keymap)
+      }
+
+      BufferProcess.set_filetype(state.workspace.buffers.active, :markdown)
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          keymap,
+          :insert,
+          "j l",
+          :global_jl_chord,
+          "Global jl"
+        )
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          keymap,
+          :insert,
+          "j k",
+          :escape_insert_chord,
+          "Exit insert",
+          filetype: :markdown
+        )
+
+      in_insert = Router.dispatch(state, ?i, 0)
+      after_j = Router.dispatch(in_insert, ?j, 0)
+      assert after_j.workspace.editing.mode == :insert
+      assert is_map(after_j.workspace.editing.mode_state.prefix_node)
+
+      assert {:command, :escape_insert_chord} =
+               Minga.Keymap.Bindings.lookup(
+                 after_j.workspace.editing.mode_state.prefix_node,
+                 {?k, 0}
+               )
+
+      assert {:command, :global_jl_chord} =
+               Minga.Keymap.Bindings.lookup(
+                 after_j.workspace.editing.mode_state.prefix_node,
+                 {?l, 0}
+               )
     end
 
     test "runs post-key housekeeping (render is called)" do
@@ -331,7 +443,8 @@ defmodule MingaEditor.Input.RouterTest do
 
         %{
           input
-          | caches: %{
+          | frame_admission: :accepted,
+            caches: %{
               input.caches
               | last_emitted_frame_seq: input.frame_seq,
                 last_frame_keyframe?: input.caches.last_acknowledged_frame_seq == 0
@@ -641,6 +754,78 @@ defmodule MingaEditor.Input.RouterTest do
         |> Enum.map(& &1.label)
 
       assert labels == ["print", "put"]
+    end
+
+    test "handles navigation, Tab, Enter, Escape, and mouse events on completion in CUA mode" do
+      state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(
+          content: "pr\n",
+          port_manager: nil,
+          rendering: :disabled
+        )
+
+      state = %{
+        state
+        | interaction: MingaEditor.State.Interaction.new(editing_model: :cua)
+      }
+
+      BufferProcess.move_to(state.workspace.buffers.active, {0, 2})
+
+      completion =
+        Minga.Editing.Completion.new(
+          [completion_item("print"), completion_item("printf")],
+          {0, 0}
+        )
+
+      payload = MingaEditor.State.ModalOverlay.Completion.new(1, completion: completion)
+      state = MingaEditor.Shell.Traditional.ModalWorkflow.open(state, {:completion, payload})
+
+      # C-n and C-p navigate the popup instead of reaching CUA dispatch
+      navigated_down = Router.route_key(state, ?n, 0x02)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(navigated_down).selected == 1
+      assert BufferProcess.content(navigated_down.workspace.buffers.active) == "pr\n"
+
+      navigated_up = Router.route_key(navigated_down, ?p, 0x02)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(navigated_up).selected == 0
+      assert BufferProcess.content(navigated_up.workspace.buffers.active) == "pr\n"
+
+      # Escape dismisses completion without editing the buffer
+      escaped = Router.route_key(navigated_down, 27, 0)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(escaped) == nil
+      assert BufferProcess.content(escaped.workspace.buffers.active) == "pr\n"
+
+      # Tab accepts the selected completion instead of inserting a tab
+      tab_accepted = Router.route_key(navigated_down, 9, 0)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(tab_accepted) == nil
+      assert BufferProcess.content(tab_accepted.workspace.buffers.active) == "printf\n"
+
+      # Re-seed buffer and verify Enter accepts the selected completion instead of inserting newline
+      BufferProcess.replace_content(state.workspace.buffers.active, "pr\n")
+      BufferProcess.move_to(state.workspace.buffers.active, {0, 2})
+      enter_accepted = Router.route_key(state, 13, 0)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(enter_accepted) == nil
+      assert BufferProcess.content(enter_accepted.workspace.buffers.active) == "print\n"
+
+      # Re-seed for mouse interactions in CUA mode
+      BufferProcess.replace_content(state.workspace.buffers.active, "pr\n")
+      BufferProcess.move_to(state.workspace.buffers.active, {0, 2})
+      tree = FocusTree.from_state(state)
+      backdrop = Enum.find(tree.children, &(&1.content_type == :completion_backdrop))
+      [menu] = backdrop.children
+      {row, col, _width, _height} = menu.rect
+
+      wheeled = Router.dispatch_mouse(state, row + 1, col, :wheel_down, 0, :press, 1)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(wheeled).selected == 1
+
+      menu_clicked = Router.dispatch_mouse(wheeled, row + 1, col, :left, 0, :press, 1)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(menu_clicked).selected == 1
+      assert BufferProcess.content(menu_clicked.workspace.buffers.active) == "pr\n"
+
+      backdrop_clicked =
+        Router.dispatch_mouse(menu_clicked, row, col - 1, :left, 0, :press, 1)
+
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(backdrop_clicked) == nil
+      assert BufferProcess.content(backdrop_clicked.workspace.buffers.active) == "pr\n"
     end
   end
 

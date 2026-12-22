@@ -7,7 +7,7 @@ defmodule MingaEditor.Agent.ConnectionSetup do
   alias MingaAgent.OAuth.Flow
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.Session
-  alias MingaAgent.Session.ConnectionTarget
+  alias MingaAgent.Session.{Connection, ConnectionTarget}
   alias MingaEditor.Agent.{ConnectionAction, ConnectionInput, ConnectionPrompt, UIState}
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.EffectScheduler
@@ -16,7 +16,7 @@ defmodule MingaEditor.Agent.ConnectionSetup do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Prompt
-  @typep setup_method :: {:api_key, String.t()} | :oauth_browser | :oauth_manual
+  @typep setup_method :: Connection.method()
   @typep intent ::
            {:begin, setup_method(), pid(), pid()}
            | {:submit, ConnectionPrompt.t(), pid(), ConnectionInput.receipt()}
@@ -50,27 +50,16 @@ defmodule MingaEditor.Agent.ConnectionSetup do
   end
 
   @spec start_offered(EditorState.t(), ConnectionTarget.t(), setup_method()) :: EditorState.t()
-  defp start_offered(
-         state,
-         %ConnectionTarget{session: session} = target,
-         {:api_key, provider} = kind
-       ) do
-    if Credentials.env_var_for(provider) do
-      subscriber = state.agent_connection.agent_ingest || self()
-
-      effect = %__MODULE__{
-        target: target,
-        intent: {:begin, kind, self(), subscriber}
-      }
-
-      admit(state, Request.new(effect, {:agent_connection, session}, Policy.fifo(0)))
-    else
-      NoticeWorkflow.publish(state, "Choose a supported API-key provider.")
-    end
+  defp start_offered(state, target, {:api_key, provider} = method) do
+    if Credentials.env_var_for(provider),
+      do: admit_begin(state, target, method),
+      else: NoticeWorkflow.publish(state, "Choose a supported API-key provider.")
   end
 
-  defp start_offered(state, %ConnectionTarget{session: session} = target, method)
-       when method in [:oauth_browser, :oauth_manual] do
+  defp start_offered(state, target, method), do: admit_begin(state, target, method)
+
+  @spec admit_begin(EditorState.t(), ConnectionTarget.t(), setup_method()) :: EditorState.t()
+  defp admit_begin(state, %ConnectionTarget{session: session} = target, method) do
     subscriber = state.agent_connection.agent_ingest || self()
 
     effect = %__MODULE__{
@@ -180,8 +169,9 @@ defmodule MingaEditor.Agent.ConnectionSetup do
     end
   end
 
-  def offer(state, %ConnectionTarget{} = target, ref, {:api_key, _provider} = kind) do
-    offer_prompt(state, %ConnectionPrompt{target: target, operation_ref: ref, kind: kind})
+  def offer(state, %ConnectionTarget{} = target, ref, {kind, _} = method)
+      when kind in [:api_key, :gateway_token] do
+    offer_prompt(state, %ConnectionPrompt{target: target, operation_ref: ref, kind: method})
   end
 
   @spec begin_oauth_acquisition(
@@ -312,6 +302,12 @@ defmodule MingaEditor.Agent.ConnectionSetup do
     saved_result(state, target, "API key saved.")
   end
 
+  @doc "Projects the saved gateway connection to its original conversation."
+  @spec gateway_saved(EditorState.t(), ConnectionTarget.t(), reference()) :: EditorState.t()
+  def gateway_saved(state, %ConnectionTarget{} = target, ref) when is_reference(ref) do
+    saved_result(state, target, "Gateway connected. Reopen /model to choose a model.")
+  end
+
   @doc "Projects the post-commit OpenAI result to its original conversation."
   @spec oauth_saved(EditorState.t(), ConnectionTarget.t()) :: EditorState.t()
   def oauth_saved(state, target) do
@@ -433,7 +429,13 @@ defmodule MingaEditor.Agent.ConnectionSetup do
   defp apply_result(state, effect, {status, reason})
        when status in [:failed, :canceled, :stale] do
     retire_submission(effect)
-    ConnectionAction.report_result(state, effect.target, result_message(reason), :error)
+
+    ConnectionAction.report_result(
+      state,
+      effect.target,
+      setup_result_message(effect, reason),
+      :error
+    )
   end
 
   defp apply_result(state, _effect, _progress), do: state
@@ -445,17 +447,9 @@ defmodule MingaEditor.Agent.ConnectionSetup do
   defp maybe_open_prompt(state, _prompt), do: state
 
   @spec open_prompt(EditorState.t(), ConnectionPrompt.t()) :: EditorState.t()
-  defp open_prompt(state, %ConnectionPrompt{kind: {:api_key, provider}} = prompt) do
+  defp open_prompt(state, %ConnectionPrompt{} = prompt) do
     PromptUI.open(state, ConnectionPrompt,
-      label: "#{String.capitalize(provider)} API key: ",
-      context: prompt,
-      sensitive: true
-    )
-  end
-
-  defp open_prompt(state, %ConnectionPrompt{kind: {:oauth_manual, _, _}} = prompt) do
-    PromptUI.open(state, ConnectionPrompt,
-      label: "OpenAI authorization redirect: ",
+      label: ConnectionPrompt.label(prompt),
       context: prompt,
       sensitive: true
     )
@@ -558,6 +552,48 @@ defmodule MingaEditor.Agent.ConnectionSetup do
   defp request_cancel(%ConnectionPrompt{target: target, operation_ref: ref}) do
     Session.request_connection_cancel(target.session, target, ref)
   end
+
+  @spec setup_result_message(t(), term()) :: String.t()
+  defp setup_result_message(%__MODULE__{intent: {:begin, {:gateway_token, _}, _, _}}, reason),
+    do: gateway_result_message(reason)
+
+  defp setup_result_message(
+         %__MODULE__{intent: {:submit, %ConnectionPrompt{kind: {:gateway_token, _}}, _, _}},
+         reason
+       ),
+       do: gateway_result_message(reason)
+
+  defp setup_result_message(_effect, reason), do: result_message(reason)
+
+  @spec gateway_result_message(term()) :: String.t()
+  defp gateway_result_message(:stale_gateway),
+    do: "This gateway changed. Reopen /model to connect again."
+
+  defp gateway_result_message(:unsupported_method),
+    do: "Gateway connections need the Native agent backend."
+
+  defp gateway_result_message(:invalid_secret), do: "Enter a non-empty token with no line breaks."
+
+  defp gateway_result_message(:unauthorized),
+    do: "The gateway rejected the token. Reopen /model to try again."
+
+  defp gateway_result_message(:unavailable),
+    do: "Could not reach the gateway. Check its URL and reopen /model to try again."
+
+  defp gateway_result_message(:invalid_catalog),
+    do: "The gateway did not return a usable model list. The token was not saved."
+
+  defp gateway_result_message(:model_catalog_unavailable),
+    do: "Could not load the bundled model information. The gateway token was not saved."
+
+  defp gateway_result_message(:credential_store_failed),
+    do: "Could not save the gateway token. The previous connection was kept."
+
+  defp gateway_result_message(reason)
+       when reason in [:credential_result_unknown, :input_worker_timeout],
+       do: "Could not confirm whether the gateway token was saved. Check /model before retrying."
+
+  defp gateway_result_message(reason), do: result_message(reason)
 
   @spec result_message(term()) :: String.t()
   defp result_message(:invalid_secret), do: "Enter a non-empty API key with no line breaks."

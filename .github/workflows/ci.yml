@@ -1,18 +1,18 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
   schedule:
-    - cron: '41 7 * * *'
+    - cron: '17 * * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   MIX_ENV: test
@@ -24,7 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
+      should_run: ${{ steps.skip_check.outputs.should_run }}
+      draft_pr: ${{ steps.skip_check.outputs.draft_pr }}
+      changed_tests: ${{ steps.classify.outputs.changed_tests }}
       native_detection: ${{ steps.classify.outcome }}
       full_suite: ${{ steps.classify.outputs.full_suite }}
       swift: ${{ steps.classify.outputs.swift }}
@@ -32,18 +36,69 @@ jobs:
       swift_performance: ${{ steps.classify.outputs.swift_performance }}
       recovery: ${{ steps.classify.outputs.recovery }}
       release: ${{ steps.classify.outputs.release }}
+      keystroke: ${{ steps.classify.outputs.keystroke }}
       tla_models: ${{ steps.classify.outputs.tla_models }}
       rust_proofs: ${{ steps.classify.outputs.rust_proofs }}
+      rust_proofs_aeneas_part: ${{ steps.classify.outputs.rust_proofs_aeneas_part }}
+      rust_fuzz: ${{ steps.classify.outputs.rust_fuzz }}
       rust: ${{ steps.classify.outputs.rust }}
+      rust_loom: ${{ steps.classify.outputs.rust_loom }}
       rust_only: ${{ steps.classify.outputs.rust_only }}
     steps:
+      - name: Skip no-op scheduled runs when main HEAD already passed CI
+        id: skip_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          draft_pr = "true" if (os.environ["EVENT_NAME"] == "pull_request" and os.environ.get("IS_DRAFT") == "true") else "false"
+          if os.environ["EVENT_NAME"] != "schedule":
+              print(f"Not a scheduled run; running CI (draft_pr={draft_pr}).")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(f"should_run=true\ndraft_pr={draft_pr}\n")
+              raise SystemExit(0)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["TARGET_SHA"]
+          runs = json.loads(subprocess.check_output([
+              "gh", "api",
+              f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&head_sha={sha}&status=completed&per_page=20",
+          ], text=True)).get("workflow_runs", [])
+
+          covered = False
+          for run in runs:
+              if run.get("conclusion") != "success":
+                  continue
+              jobs = json.loads(subprocess.check_output([
+                  "gh", "api",
+                  f"repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100",
+              ], text=True)).get("jobs", [])
+              if any(job.get("name") == "Release coverage" and job.get("conclusion") == "success" for job in jobs):
+                  covered = True
+                  break
+
+          should_run = "false" if covered else "true"
+          print(f"Scheduled CI for main {sha}: should_run={should_run}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"should_run={should_run}\ndraft_pr=false\n")
+          PY
+
       - uses: actions/checkout@v7
+        if: steps.skip_check.outputs.should_run == 'true'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Classify changed paths
+        if: steps.skip_check.outputs.should_run == 'true'
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -52,22 +107,60 @@ jobs:
           import fnmatch
           import os
           import subprocess
+          import sys
+          import tomllib
+
+          sys.path.insert(0, os.path.join(os.getcwd(), "scripts"))
+          import aeneas_results
 
           # fnmatch's "*" also matches "/", so "dir/**" covers every file below dir.
           ALWAYS = [".github/workflows/ci.yml", ".github/workflows/elixir-suite.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
 
+          # Every input of the macOS core static library that the app links: the minga-macos-core crate, each crate it links through path dependencies, on any target (read from the manifests, so a new dependency is covered without editing this list), and the workspace files every crate builds with.
+          def macos_core_inputs():
+              crates, pending = set(), ["rust/minga-macos-core"]
+              while pending:
+                  crate = os.path.normpath(pending.pop())
+                  if crate in crates:
+                      continue
+                  crates.add(crate)
+                  with open(os.path.join(crate, "Cargo.toml"), "rb") as handle:
+                      manifest = tomllib.load(handle)
+                  # Dev-dependencies are left out: tests build them, the linked library does not.
+                  sections = [manifest] + list(manifest.get("target", {}).values())
+                  for section in sections:
+                      for table in ("dependencies", "build-dependencies"):
+                          for dependency in section.get(table, {}).values():
+                              if isinstance(dependency, dict) and "path" in dependency:
+                                  pending.append(os.path.join(crate, dependency["path"]))
+              return ["rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**"] + sorted(f"{crate}/**" for crate in crates)
+
+          MACOS_CORE = macos_core_inputs()
+
           GTK = ALWAYS + [
-              ".github/docker/gtk4-ci/**", "go/gtk4/**", "go/internal/**", "go/go.*", "bin/**", "Makefile", "zig/**",
-              "lib/**", "mix/**", "generated/**", "config/**", "sdk/lib/declarations/**",
-              "scripts/dev_profile.py", "scripts/smoke-gtk4-source",
+              ".github/docker/gtk4-ci/**", "bin/**", "Makefile",
+              "mix/**", "generated/**", "config/**", "sdk/lib/declarations/**",
+              "scripts/dev_profile.py", "docs/protocol_schema.toml", "docs/design_tokens.toml",
+              "lib/minga/application.ex", "lib/minga/config/**", "lib/minga/events.ex",
+              "lib/minga/frontend/**", "lib/minga/keymap/**", "lib/minga/mode/**",
+              "lib/minga/render_model/**", "lib/minga/session/**", "lib/minga_editor/**",
+              # The Rust GTK app's end-to-end smoke builds these crates and runs them against the BEAM.
+              "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**",
+              "rust/minga-wire/**", "rust/minga-model/**", "rust/minga-frontend-core/**", "rust/minga-gtk/**", "rust/minga-helpers/**",
+              "rust/minga-parser/**", "rust/minga-parser-core/**", "rust/minga-treesitter-sys/**", "scripts/smoke-rust-gtk",
           ]
 
-          # Swift correctness and protocol integration: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
+          KEYSTROKE = ALWAYS + [
+              "lib/**", "config/**", "generated/**", "sdk/lib/declarations/**",
+              "bench/**", "scripts/bench_keystroke_latency_ab", "test/scripts/keystroke_latency_runner_test.py",
+          ]
+
+          # Swift correctness: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
           SWIFT = ALWAYS + [
               ".github/actions/setup-macos-beam/**",
               ".github/actions/swift-correctness/**",
-              ".github/actions/swift-integration/**",
-              "zig/src/lsp_guard.c",
+              *MACOS_CORE,
+              "rust/minga-helpers/**",
               "lib/minga/lsp/**",
               "test/scripts/lsp_process_cleanup_test.py",
               "macos/**",
@@ -83,17 +176,18 @@ jobs:
               "lib/minga_editor/renderer/**",
               "test/conformance/**",
               "test/macos/**",
-              "test/minga_editor/integration/gui_protocol_test.exs",
               "test/scripts/macos_unit_results_test.py",
               "test/scripts/macos_document_types_test.py",
+              "test/scripts/xcode_build_settings_test.py",
+              "test/scripts/install_xcodegen_test.py",
               "scripts/install_xcodegen",
               "scripts/check_macos_release_optimization",
               "scripts/test_macos_unit",
+              "scripts/xcode_build_settings.py",
               "scripts/check_conformance_recovery",
               "lib/minga/clipboard.ex",
               "lib/minga/clipboard/**",
               "test/minga/clipboard/system_test.exs",
-              "zig/src/hook_runner_main.zig",
           ]
 
           RECOVERY = ALWAYS + [
@@ -145,6 +239,7 @@ jobs:
           # Native release producer and consumer boundaries.
           RELEASE = ALWAYS + [
               ".github/actions/native-release-prerequisites/**",
+              ".github/workflows/cut-release.yml",
               ".github/workflows/release.yml",
               ".github/workflows/verify-release-candidate.yml",
               ".github/rolling-release-run-baseline",
@@ -160,25 +255,43 @@ jobs:
               "scripts/check-release-contents",
               "scripts/release_candidate.py",
               "scripts/release_ci_coverage.py",
+              "scripts/cut_release.py",
+              "test/scripts/cut_release_test.py",
               "scripts/fetch-run-artifact",
               "test/scripts/fetch_run_artifact_test.py",
               "mix/release_erts.ex",
-              "mix/tasks/release.tui.ex",
+              "mix/compilers/minga_rust_helpers.ex",
+              "mix/tasks/native_build*.ex",
+              "mix/tasks/release.headless.ex",
               "rel/**",
               "bin/lib/**",
               "bin/minga*",
               "scripts/dev_profile.py",
-              "go/mcp/**",
-              "go/gtk4/**",
+              "rust/minga-mcp/**",
+              "rust/minga-helpers/**",
+              "rust/minga-parser/**",
+              "rust/minga-parser-core/**",
+              "rust/minga-treesitter-sys/**",
+              "rust/Cargo.toml",
+              "rust/Cargo.lock",
+              "rust/rust-toolchain.toml",
+              "rust/.cargo/**",
+              "rust/minga-wire/**",
+              "rust/minga-model/**",
+              "rust/minga-frontend-core/**",
+              "rust/minga-macos-core/**",
+              "rust/minga-gtk/**",
               "macos/Resources/bin/minga*",
               "test/scripts/release_erts_producer_test.py",
               "test/scripts/release_contents_test.py",
               "test/scripts/release_candidate_test.py",
               "test/scripts/release_ci_coverage_test.py",
+              "scripts/rust_cache_mtimes.py",
+              "test/scripts/rust_cache_mtimes_test.py",
               "scripts/render-tui-formula",
               "test/scripts/render_tui_formula_test.py",
-              "scripts/build-tui-packages",
-              "test/scripts/build_tui_packages_test.py",
+              "scripts/build-linux-packages",
+              "test/scripts/build_linux_packages_test.py",
               "scripts/render-aur-pkgbuild",
               "packaging/linux/**",
               "test/scripts/render_aur_pkgbuild_test.py",
@@ -196,8 +309,53 @@ jobs:
               "test/scripts/package_repos_e2e.sh",
           ]
 
-          # The Rust proofs, their trial crates and their pinned tool versions (rust/proofs/tools.env).
-          RUST_PROOFS = [".github/workflows/ci.yml", "rust/**"]
+          # The Aeneas and Anneal proofs run when the proofs themselves change (their trial crates, scripts and pinned tool versions in rust/proofs/tools.env), when a proved workspace input changes, or when a Rust source they are checked against changes. Changes to unrelated workspace members in rust/Cargo.toml or unrelated crates in rust/Cargo.lock do not trigger the proofs.
+          RUST_PROOFS = [
+              ".github/workflows/ci.yml", "rust/proofs/**", "rust/rust-toolchain.toml",
+              "rust/minga-wire/Cargo.toml", "rust/minga-wire/build.rs",
+              "rust/minga-model/Cargo.toml", "rust/minga-model/build.rs",
+              "rust/minga-parser-core/Cargo.toml",
+              "rust/.cargo/**", "scripts/aeneas_results.py", "test/scripts/aeneas_results_test.py",
+          ]
+
+          def proof_sources():
+              patterns = []
+              for name in ("aeneas", "anneal"):
+                  sources = os.path.join("rust", "proofs", name, "sources.txt")
+                  # A proof that no longer lists its sources is checked against every Rust change, so a lost list never skips it.
+                  if not os.path.isfile(sources):
+                      return ["rust/**"]
+                  with open(sources) as handle:
+                      patterns += [line.strip() for line in handle if line.strip() and not line.lstrip().startswith("#")]
+              return patterns
+
+          # What the Aeneas job has to check. The state crate (rust/minga-model) and parser-core crate (rust/minga-parser-core) are translated and proved apart from the wire crate, which takes most of the job's time. So when every changed path that selects the proofs is a state-crate source listed in rust/proofs/aeneas/sources.txt, the job checks only the state crate's proofs ("model"), and likewise for parser-core ("parser"). Anything else, such as a change to the proofs, the tools, the wire crate or multiple crates, checks everything ("all").
+          def aeneas_part(paths):
+              if paths is None:
+                  return "all"
+              sources = proof_sources()
+              state_only = [pattern for pattern in sources if pattern.startswith("rust/minga-model/")]
+              parser_only = [pattern for pattern in sources if pattern.startswith("rust/minga-parser-core/")]
+              selecting = [path for path in paths if affected([path], RUST_PROOFS + sources)]
+              if state_only and selecting and all(affected([path], state_only) for path in selecting):
+                  return "model"
+              if parser_only and selecting and all(affected([path], parser_only) for path in selecting):
+                  return "parser"
+              return "all"
+
+          # The wire and parser fuzz targets (rust/proofs/fuzz), the crates they fuzz, and the fixtures their seed corpus is built from.
+          RUST_FUZZ = [
+              ".github/workflows/ci.yml", "rust/minga-wire/**", "rust/minga-parser-core/**",
+              "rust/minga-parser/**", "rust/minga-treesitter-sys/**",
+              "rust/proofs/fuzz/**", "rust/proofs/check", "rust/proofs/tools.env",
+              "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
+          ]
+
+          # The connection under loom only covers minga-model/minga-wire and their workspace lock/toolchain inputs.
+          RUST_LOOM = [
+              ".github/workflows/ci.yml", "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml",
+              "rust/.cargo/**", "rust/minga-model/**", "rust/minga-wire/**",
+          ]
 
           # The Rust workspace, and what its generated code and fixture tests are built from.
           RUST = [
@@ -206,9 +364,17 @@ jobs:
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
-          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, and the Elixir suite checks the theme role fixture against the themes.
+          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, native Elixir/macOS helpers come from rust/minga-helpers, and the macOS app links the core static library, so every MACOS_CORE input runs the macOS checks, which need elixir-conformance.
           RUST_ONLY = ["rust/**"]
-          RUST_ONLY_EXCEPT = ["rust/*/src/generated/**", "rust/*/fixtures/**"]
+          RUST_ONLY_EXCEPT = [
+              "rust/*/src/generated/**",
+              "rust/*/fixtures/**",
+              "rust/minga-helpers/**",
+              *MACOS_CORE,
+              "rust/minga-parser/**",
+              "rust/minga-parser-core/**",
+              "rust/minga-treesitter-sys/**",
+          ]
 
           def only_rust(paths):
               return bool(paths) and all(
@@ -249,7 +415,7 @@ jobs:
                   raise SystemExit("Expected the tested PR merge commit to have two parents")
               # Chrome builds this same first parent as its baseline.
               changed = changed_paths(parents[0])
-          elif event in ("push", "schedule"):
+          elif event in ("push", "schedule", "workflow_dispatch"):
               changed = None
           else:
               raise SystemExit(f"Unsupported CI event: {event}")
@@ -257,18 +423,44 @@ jobs:
           def required(patterns):
               return changed is None or affected(changed, patterns)
 
+          # Generator files that write only Rust output, which the Swift and GTK jobs skip even though "mix/**" selects them. Add a file here only if it cannot change what the Swift and GTK jobs build. The Xcode build still loads rust.ex through mix protocol.gen, but elixir-conformance runs mix codegen first, so a broken generator fails there.
+          RUST_ONLY_GENERATORS = ["mix/protocol_generator/rust.ex"]
+
+          def required_without_rust_generators(patterns):
+              if changed is None:
+                  return True
+              paths = [path for path in changed if not any(fnmatch.fnmatchcase(path, generator) for generator in RUST_ONLY_GENERATORS)]
+              return affected(paths, patterns)
+
+          def read_blob(rev, path):
+              result = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
+              return result.stdout.decode(errors="replace") if result.returncode == 0 else ""
+
+          workspace_proof_deps_changed = False
+          if changed is not None and ("rust/Cargo.toml" in changed or "rust/Cargo.lock" in changed):
+              base_rev = parents[0]
+              workspace_proof_deps_changed = aeneas_results.workspace_affects_proofs(
+                  read_blob(base_rev, "rust/Cargo.toml"),
+                  read_blob("HEAD", "rust/Cargo.toml"),
+                  read_blob(base_rev, "rust/Cargo.lock"),
+                  read_blob("HEAD", "rust/Cargo.lock"),
+              )
+
           # Re-enable the dedicated Swift benchmarks after the Spine migration (#4027).
           swift_performance_enabled = False
           recovery = required(RECOVERY)
           decisions = {
               "full_suite": changed is None,
-              "swift": recovery or required(SWIFT),
-              "gtk": required(GTK),
+              "swift": recovery or required_without_rust_generators(SWIFT),
+              "gtk": required_without_rust_generators(GTK),
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
-              "release": event != "schedule" and required(RELEASE),
-              "rust_proofs": required(RUST_PROOFS),
+              "release": event == "pull_request" and required(RELEASE),
+              "keystroke": required(KEYSTROKE),
+              "rust_proofs": required(RUST_PROOFS + proof_sources()) or workspace_proof_deps_changed,
+              "rust_fuzz": required(RUST_FUZZ),
               "rust": required(RUST),
+              "rust_loom": required(RUST_LOOM),
               "rust_only": changed is not None and only_rust(changed),
           }
 
@@ -281,6 +473,14 @@ jobs:
           else:
               tla = " ".join(name for name, patterns in models.items() if affected(changed, patterns))
           decisions["tla_models"] = tla
+          decisions["rust_proofs_aeneas_part"] = aeneas_part(changed)
+          changed_tests = []
+          if changed is not None:
+              changed_tests = [
+                  path for path in changed
+                  if path.startswith("test/") and path.endswith("_test.exs") and os.path.isfile(path)
+              ]
+          decisions["changed_tests"] = " ".join(changed_tests)
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as github_output:
               for name, required in decisions.items():
@@ -293,12 +493,8 @@ jobs:
     name: Lint & Format
     needs: changes
     # A Rust-only pull request cannot affect this job. If path detection fails, the job runs.
-    if: &not-rust-only ${{ !cancelled() && needs.changes.outputs.rust_only != 'true' }}
+    if: &not-rust-only ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      # Lint does not exercise the Go renderer; skip its build so this job
-      # does not depend on the runner's ambient unpinned Go toolchain.
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -333,31 +529,54 @@ jobs:
       - name: Check the drive server's checkout resolution
         run: python3 -m unittest discover -s test/scripts -p minga_drive_test.py
 
+      - name: Check changed-path classification
+        run: python3 -m unittest discover -s test/scripts -p ci_classify_test.py
+
       - name: Check native result classification and document types
         run: |
           python3 -m unittest discover -s test/scripts -p macos_unit_results_test.py
           python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
+          python3 -m unittest discover -s test/scripts -p xcode_build_settings_test.py
+          python3 -m unittest discover -s test/scripts -p install_xcodegen_test.py
 
-      # site_check.py reads lib/, macos/Sources, go/tui and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
+      # site_check.py reads lib/, macos/Sources, and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
       - name: Check site copy against the keymap and design docs
         run: python3 design/tools/site_check.py
 
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
-      - run: mix credo --strict
-      - run: mix ex_dna --max-clones 0
-      - run: mix reach.check --arch
+      - name: Run Credo, ExDNA, and Architecture checks in parallel
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          mix credo --strict >"$logs/credo.log" 2>&1 &
+          pid_credo=$!
+          mix ex_dna --max-clones 0 >"$logs/ex_dna.log" 2>&1 &
+          pid_ex_dna=$!
+          mix reach.check --arch >"$logs/arch.log" 2>&1 &
+          pid_arch=$!
+          rc_credo=0; rc_ex_dna=0; rc_arch=0
+          wait "$pid_credo" || rc_credo=$?
+          wait "$pid_ex_dna" || rc_ex_dna=$?
+          wait "$pid_arch" || rc_arch=$?
+          echo "::group::mix credo --strict"
+          cat "$logs/credo.log"
+          echo "::endgroup::"
+          echo "::group::mix ex_dna --max-clones 0"
+          cat "$logs/ex_dna.log"
+          echo "::endgroup::"
+          echo "::group::mix reach.check --arch"
+          cat "$logs/arch.log"
+          echo "::endgroup::"
+          rm -rf "$logs"
+          test "$rc_credo" -eq 0 -a "$rc_ex_dna" -eq 0 -a "$rc_arch" -eq 0
 
   elixir-conformance:
     name: Elixir conformance and render gates
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      # The Elixir suite does not exercise the Go renderer binary; the
-      # dedicated go-tui jobs build it with a pinned toolchain.
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     outputs:
       conformance_sha: ${{ steps.conformance.outputs.sha }}
     steps:
@@ -379,14 +598,14 @@ jobs:
 
       # Only the main-branch test job writes this cache, before any Minga code is compiled.
       - name: Save compiled Linux test dependencies
-        if: github.event_name == 'push' && steps.linux-test-deps.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-test-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *linux-test-deps-cache
 
       - name: Reject stale or uncommitted generated sources
         run: |
           mix codegen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated rust/minga-model/src/generated)
+          changes=$(git status --porcelain --untracked-files=all -- generated/elixir macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated rust/minga-model/src/generated)
           if [ -n "$changes" ]; then
             printf 'Run mix codegen and commit the generated source changes:\n%s\n' "$changes"
             exit 1
@@ -420,10 +639,8 @@ jobs:
   elixir-native-support:
     name: Build Linux Elixir test artifacts
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -432,30 +649,43 @@ jobs:
         with:
           version-file: .tool-versions
           version-type: strict
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-          cache-key: elixir-native-support
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
       - *linux-deps-platform
       - *restore-linux-test-deps
+      - name: Restore cached Linux native test binaries
+        id: linux-native-bins
+        uses: actions/cache/restore@v6
+        with:
+          path: &linux-native-bins-paths |
+            priv/minga-parser
+            priv/minga-mcp
+            priv/minga-hook-runner
+            priv/minga-run
+            priv/minga-shell-output-reader
+            priv/minga-lsp-guard
+            priv/minga-atomic-save
+          key: &linux-native-bins-key linux-elixir-native-bins-v3-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'priv/queries/**', 'config/language_aliases.json', 'docs/protocol_schema.toml', 'mix/compilers/minga_*.ex', 'mix/tasks/native_build*.ex', 'mix/tasks/native_build/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**', 'rust/minga-helpers/**', 'rust/minga-mcp/**', 'rust/minga-parser/**', 'rust/minga-parser-core/**', 'rust/minga-treesitter-sys/**') }}
+      - name: Install the pinned Rust toolchain
+        if: steps.linux-native-bins.outputs.cache-hit != 'true'
+        working-directory: rust
+        run: rustup toolchain install
       - run: mix deps.get
       - run: mix native.build.support
-        env:
-          # setup-zig caches the workspace root, but Mix runs zig build inside zig/.
-          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
-      - run: mix native.build.go_mcp
+        if: steps.linux-native-bins.outputs.cache-hit != 'true'
+      - run: mix native.build.mcp
+        if: steps.linux-native-bins.outputs.cache-hit != 'true'
+      - name: Save cached Linux native test binaries
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-native-bins.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *linux-native-bins-paths
+          key: *linux-native-bins-key
       - name: Compile Minga for the test lanes
         run: mix compile --warnings-as-errors
       - name: Archive the test build
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
             _build/test/lib/minga \
-            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run} \
-            zig/zig-out/bin/minga-parser
+            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run,atomic-save}
       - uses: actions/upload-artifact@v4
         with:
           name: elixir-test-build
@@ -468,11 +698,12 @@ jobs:
   # report success for the matrix even when another lane is still failed.
   elixir-partition-1:
     name: Elixir partition 1
-    needs: elixir-native-support
+    needs: [changes, elixir-native-support]
     if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
     uses: ./.github/workflows/elixir-suite.yml
     with:
       lane: '1'
+      changed_tests: ${{ needs.changes.outputs.changed_tests }}
 
   elixir-partition-2:
     name: Elixir partition 2
@@ -510,7 +741,7 @@ jobs:
       - elixir-isolated
       - elixir-highlight
     # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is Rust-only.
-    if: ${{ always() && needs.changes.outputs.rust_only != 'true' }}
+    if: ${{ always() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
@@ -540,7 +771,7 @@ jobs:
   test-extensions:
     name: Test (Extension SDK and GitExtended)
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       # Keep the workspace root free of mix.exs while setup-beam installs Hex.
@@ -596,7 +827,7 @@ jobs:
   keystroke-latency-baseline:
     name: Keystroke Latency Baseline
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.keystroke == 'true' }}
     runs-on: ubuntu-latest
     # Symmetric same-runner A/B latency gate. The reusable runner alternates
     # base→HEAD and HEAD→base rounds, warms both revisions through the same
@@ -650,8 +881,8 @@ jobs:
 
   conformance:
     name: Neovim Conformance
-    needs: changes
-    if: *not-rust-only
+    needs: [changes, elixir-native-support]
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.elixir-native-support.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -660,10 +891,6 @@ jobs:
         with:
           version-file: .tool-versions
           version-type: strict
-
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
 
       - name: Install Neovim
         env:
@@ -677,83 +904,21 @@ jobs:
       - *restore-linux-test-deps
 
       - run: mix deps.get
+      - name: Load or compile test dependencies
+        run: mix deps.loadpaths
+      - uses: actions/download-artifact@v4
+        with:
+          name: elixir-test-build
+          path: ${{ runner.temp }}
+      - name: Install the test build
+        run: tar -xf "$RUNNER_TEMP/elixir-test-build.tar"
       - run: nvim --version
-      - run: mix native.build.support
-      - run: mix conformance
-
-  test-zig:
-    name: Test (Zig)
-    needs: changes
-    if: *not-rust-only
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-
-      - name: Run Zig tests
-        run: cd zig && zig build test
-
-      - name: Verify native run helper protocol and process cleanup
-        run: |
-          (cd zig && zig build run-install -Doptimize=ReleaseSafe -Dcpu=baseline)
-          python3 test/zig/run_protocol_test.py zig/zig-out/bin/minga-run
-
-      - name: Check tree-sitter queries compile against grammars
-        run: cd zig && zig build query-check
-
-  test-go-tui:
-    name: Test (Go TUI)
-    needs: changes
-    if: *not-rust-only
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
-
-      - name: Check Go formatting
-        run: |
-          cd go
-          test -z "$(gofmt -l .)"
-
-      - name: Check Go module files
-        run: |
-          cd go
-          go mod tidy
-          git diff --exit-code -- go.mod go.sum
-
-      - name: Run Go tests
-        run: cd go && go test ./...
-
-      - uses: erlef/setup-beam@v1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-
-      - *linux-deps-platform
-      - *restore-linux-test-deps
-
-      - run: mix deps.get
-
-      # Build the production Go renderer and MCP bridge binaries into priv/.
-      - run: mix native.build.go_tui
-      - run: mix native.build.go_mcp
-
-      # Boot the default Go frontend under a real PTY (via MINGA_TTY) and assert its ready protocol packet.
-      # This proves startup and sizing, not rendered output; scripts/go_tui_capture.py supplies terminal-output evidence.
-      - name: Boot Go frontend and verify ready protocol packet
-        run: python3 scripts/go_tui_boot_smoke.py
+      - run: mix test --no-compile --warnings-as-errors --include conformance test/conformance/
 
   test-gtk4:
     name: GTK4 editor smoke
     needs: changes
-    if: needs.changes.outputs.gtk == 'true'
+    if: needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.gtk == 'true'
     runs-on: ubuntu-24.04
     # GTK, X11 and AT-SPI packages come preinstalled; the image is built by ci-image.yml.
     container:
@@ -765,15 +930,11 @@ jobs:
     timeout-minutes: 30
     env:
       MIX_ENV: dev
-      MINGA_SKIP_GO_TUI_BUILD: '1'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
-      # The checkout belongs to the runner's user, not the container's, so git (and go build's VCS stamping) refuses it without this.
+      # The checkout belongs to the runner's user, not the container's, so git refuses it without this.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/gtk4/go.sum
       - uses: erlef/setup-beam@v1
         # setup-beam picks the prebuilt OTP from ImageOS, which hosted runners set but do not pass into job containers. The image is ubuntu:24.04.
         env:
@@ -781,11 +942,13 @@ jobs:
         with:
           version-file: .tool-versions
           version-type: strict
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-          cache-key: elixir-native-support
       - *linux-deps-platform
+      - name: Restore cached Linux native test binaries
+        id: gtk4-native-bins
+        uses: actions/cache/restore@v6
+        with:
+          path: *linux-native-bins-paths
+          key: *linux-native-bins-key
       - name: Restore compiled Linux dev dependencies
         id: linux-dev-deps
         uses: actions/cache/restore@v6
@@ -799,29 +962,78 @@ jobs:
         run: mix deps.loadpaths
       # Save before compiling Minga, just as for the Linux test dependency cache.
       - name: Save compiled Linux dev dependencies
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *linux-dev-deps-cache
+      - name: Restore pinned Rust toolchain
+        id: gtk4-rustup
+        uses: actions/cache/restore@v6
+        with:
+          path: &gtk4-rustup-paths |
+            ~/.rustup
+            ~/.cargo/bin
+          key: &gtk4-rustup-key gtk4-rustup-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}
+      # The Rust GTK app (rust/minga-gtk) against the BEAM, drawn with Cairo under Xvfb, so no GPU is needed.
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            if ! command -v curl > /dev/null; then apt-get update && apt-get install --yes --no-install-recommends curl ca-certificates; fi
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          fi
+          if ! "$HOME/.cargo/bin/rustc" --version >/dev/null 2>&1; then
+            "$HOME/.cargo/bin/rustup" toolchain install
+          fi
+      - name: Restore downloaded Rust crates
+        id: gtk4-rust-crates
+        uses: actions/cache/restore@v6
+        with:
+          path: &gtk4-rust-crates-paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: &gtk4-rust-crates-key gtk4-rust-crates-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: gtk4-rust-crates-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-
+      - name: Restore compiled GTK4 Rust dependencies
+        id: gtk4-rust-target
+        uses: actions/cache/restore@v6
+        with:
+          path: rust/target
+          key: &gtk4-rust-target-key gtk4-rust-target-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('gtk4-rust-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/rust-toolchain.toml')) || '' }}
       - run: mix native.build.support
-        env:
-          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+        if: steps.gtk4-native-bins.outputs.cache-hit != 'true'
       - run: make native.gtk
-        env:
-          CGO_CFLAGS: -O0 -g0
-      - run: go test ./cmd/minga-renderer-gtk
-        working-directory: go/gtk4
-        env:
-          CGO_CFLAGS: -O0 -g0
       - run: mix compile --warnings-as-errors
-      - run: bash scripts/smoke-gtk4-source
+      - run: bash scripts/smoke-rust-gtk priv/minga-renderer-gtk
+      - name: Save pinned Rust toolchain
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.gtk4-rustup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *gtk4-rustup-paths
+          key: *gtk4-rustup-key
+      - name: Save downloaded Rust crates
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.gtk4-rust-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *gtk4-rust-crates-paths
+          key: *gtk4-rust-crates-key
+      - name: Save compiled GTK4 Rust dependencies
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.gtk4-rust-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: rust/target
+          key: *gtk4-rust-target-key
 
   swift-tests:
     name: Swift (macOS worker)
-    needs: [changes, lint, elixir-conformance]
-    # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
+    needs: [changes, elixir-conformance]
+    # Fail fast: the macOS lane waits only for elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
     if: >-
-      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
-        needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
+      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' }}
     runs-on: xcode-27
     # Leave room for shared setup and cleanup outside the two step timeouts.
@@ -861,14 +1073,14 @@ jobs:
             deps
             _build/test/lib
           key: beam-test-deps-macos-v1-${{ runner.arch }}-${{ steps.xcode.outputs.macos-build }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**/*.exs') }}
-      - name: Load or compile test dependencies for both Swift checks
+      - name: Load or compile test dependencies for the Swift checks
         id: beam-deps
         run: |
           mix deps.get
           mix deps.loadpaths
       # Save before compiling Minga, so only dependencies enter the shared cache.
       - name: Save compiled macOS test dependencies
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.macos-test-deps.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.macos-test-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *macos-test-deps-cache
       - name: Require Linux corpus verification for this checkout
@@ -886,18 +1098,16 @@ jobs:
           xcode-build: ${{ steps.xcode.outputs.build }}
           macos-build: ${{ steps.xcode.outputs.macos-build }}
           recovery: ${{ needs.changes.outputs.recovery }}
-      # Reuse the BEAM build, but verify the protocol even if correctness failed.
-      - name: Swift protocol integration
-        if: ${{ !cancelled() && steps.beam-deps.outcome == 'success' }}
-        timeout-minutes: 15
-        uses: ./.github/actions/swift-integration
+      - name: Native release prerequisites
+        if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
+        uses: ./.github/actions/native-release-prerequisites
 
   swift-performance:
     name: Swift (macOS performance)
     needs: [changes, lint, elixir-conformance]
     # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
     if: >-
-      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
+      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
         needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift_performance == 'true' }}
     runs-on: xcode-27
@@ -914,9 +1124,9 @@ jobs:
   dialyzer:
     name: Dialyzer
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    # A warm run takes about 5 to 8 minutes; a cold PLT build adds the OTP, Elixir, and dependency PLTs. The bound turns a hang into an explicit timeout.
+    # Incremental runs finish in about 1 minute; cold start builds the dependency PLTs once. The bound turns a hang into an explicit timeout.
     timeout-minutes: 40
     env:
       MIX_ENV: dev
@@ -928,16 +1138,22 @@ jobs:
           version-file: .tool-versions
           version-type: strict
 
-      # Separate cache from test jobs: dialyzer needs _build/dev, not _build/test.
-      # mix.exs also sets the PLT app list; an exact cache hit cannot save a repaired PLT.
-      - name: Cache deps & PLT
-        uses: actions/cache@v6
+      - *linux-deps-platform
+      # Reuse compiled dev dependencies across Dialyzer and GTK4 without caching compiled Minga beams in the deps key.
+      - name: Restore compiled Linux dev dependencies
+        id: linux-dev-deps
+        uses: actions/cache/restore@v6
+        with: *linux-dev-deps-cache
+
+      - name: Restore incremental Dialyzer cache
+        id: dialyzer-inc-plt
+        uses: actions/cache/restore@v6
         with:
-          path: |
-            deps
-            _build/dev
-          key: dialyzer-v2-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-${{ hashFiles('mix.exs', 'mix.lock') }}
-          restore-keys: dialyzer-v2-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-
+          path: _build/dev/dialyzer_incremental
+          key: &dialyzer-inc-key dialyzer-inc-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock') }}-${{ github.sha }}
+          restore-keys: |
+            dialyzer-inc-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock') }}-
+            dialyzer-inc-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-
 
       # Dialyzer's analysis peaks near the 16 GB runner limit (#3869). Larger GitHub runners need an organization on a paid plan, so add swap: a peak past RAM pages instead of losing the runner.
       - name: Add swap
@@ -955,32 +1171,48 @@ jobs:
           df -h . "$HOME"
 
       - run: mix deps.get
+      - name: Load or compile dev dependencies
+        run: mix deps.loadpaths
 
-      # Compile, PLT build, and analysis run as separate steps so a lost runner shows which phase it was in, and completed phases keep their logs. The memory guard fails a step with an explicit error before memory exhaustion starves the runner.
+      - name: Save compiled Linux dev dependencies
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with: *linux-dev-deps-cache
+
+      # Compile and incremental analysis run as separate steps so a lost runner shows which phase it was in.
       - name: Compile
         timeout-minutes: 10
         run: .github/scripts/run-with-memory-guard.sh mix compile
 
-      - name: Build or update PLT
+      - name: Run incremental Dialyzer
         timeout-minutes: 25
-        run: .github/scripts/run-with-memory-guard.sh mix dialyzer --plt
+        run: .github/scripts/run-with-memory-guard.sh mix dialyzer.incremental
         env:
           # Dialyzer sizes its worker pool from the online BEAM schedulers.
           ERL_FLAGS: "+S 2:2"
-
-      - name: Run Dialyzer
-        timeout-minutes: 15
-        run: .github/scripts/run-with-memory-guard.sh mix dialyzer
-        env:
-          ERL_FLAGS: "+S 2:2"
           # Analysis peaks near the 16 GB of RAM (#3869); the added swap absorbs the excess and the guard counts RAM plus free swap.
           MEMORY_GUARD_MIN_AVAILABLE_MB: "768"
+
+      - name: Prune stale incremental Dialyzer PLTs on main
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.dialyzer-inc-plt.outputs.cache-hit != 'true'
+        run: |
+          newest=$(ls -t _build/dev/dialyzer_incremental/*.plt 2>/dev/null | head -n 1)
+          if [ -n "$newest" ]; then
+            find _build/dev/dialyzer_incremental -maxdepth 1 -name '*.plt' ! -path "$newest" -delete
+          fi
+
+      - name: Save incremental Dialyzer cache
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.dialyzer-inc-plt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: _build/dev/dialyzer_incremental
+          key: *dialyzer-inc-key
 
   # Separate jobs keep a selective rerun from masking an unfinished Linux architecture behind a single matrix result.
   release-prerequisites-linux-x64:
     name: Native release prerequisites (ubuntu-24.04)
     needs: changes
-    if: &release-prerequisites-linux-required ${{ !cancelled() && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
+    if: &release-prerequisites-linux-required ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     # The Linux x86_64 runner also builds package repositories and installs from them in four containers.
     timeout-minutes: 30
@@ -998,7 +1230,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio desktop-file-utils
-          python3 -B test/scripts/build_tui_packages_test.py
+          python3 -B test/scripts/build_linux_packages_test.py
           python3 -B test/scripts/frontend_launcher_test.py
       - name: Build signed package repositories and install from them
         if: runner.arch == 'X64'
@@ -1023,12 +1255,12 @@ jobs:
   release-prerequisites-macos:
     # Retain the existing check name; it no longer describes the worker's runner label.
     name: Native release prerequisites (macos-15)
-    needs: [changes, lint, elixir-conformance]
-    # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
+    needs: [changes, elixir-conformance]
+    # Run standalone only when swift-tests is not already running; otherwise swift-tests runs these prerequisites on the same Mac runner.
     if: >-
-      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
-        needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
-        needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
+      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        needs.elixir-conformance.result == 'success') &&
+        needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' && needs.changes.outputs.swift != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -1037,13 +1269,76 @@ jobs:
       - name: Native release prerequisites
         uses: ./.github/actions/native-release-prerequisites
 
-  # Model-checks the TLA+ protocol models under specs/ that this change affects, and all of them nightly.
+  # Runs release and packaging script unit tests on main as well as release-affecting PRs without rebuilding ERTS or Docker repos on every main commit.
+  release-scripts:
+    name: Release script checks
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && (needs.changes.outputs.full_suite == 'true' || needs.changes.outputs.release == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      run_attempt: ${{ steps.record-attempt.outputs.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read pinned release Python
+        id: inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_version=$(jq -er '.build_python_version | select(type == "string")' scripts/release_erts_sources.json)
+          [[ "$python_version" =~ ^3\.[0-9]+\.[0-9]+$ ]]
+          printf 'python_version=%s\n' "$python_version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.inputs.outputs.python_version }}
+
+      - name: Install Linux packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio desktop-file-utils
+
+      - name: Run release script unit tests and syntax checks
+        env:
+          PYTHON_VERSION: ${{ steps.inputs.outputs.python_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import os, platform, tarfile; assert platform.python_version() == os.environ["PYTHON_VERSION"]; assert callable(tarfile.data_filter)'
+          python3 test/scripts/release_erts_producer_test.py
+          python3 test/scripts/release_contents_test.py
+          python3 test/scripts/release_candidate_test.py
+          python3 test/scripts/release_ci_coverage_test.py
+          python3 -B test/scripts/rust_cache_mtimes_test.py
+          python3 -B test/scripts/cut_release_test.py
+          python3 -B test/scripts/fetch_run_artifact_test.py
+          python3 -B test/scripts/render_tui_formula_test.py
+          python3 -B test/scripts/render_aur_pkgbuild_test.py
+          python3 -B test/scripts/upload_package_repos_test.py
+          python3 -B test/scripts/build_linux_packages_test.py
+          python3 -B test/scripts/frontend_launcher_test.py
+          python3 -B -m unittest discover -s test/scripts -p '*homebrew*test.py'
+          bash -n scripts/qualify-homebrew-upgrade scripts/fetch-run-artifact scripts/smoke-linux-packages scripts/smoke-linux-gtk-package scripts/smoke-fedora-gtk-package scripts/smoke-installed-linux-gtk scripts/linux-packaging-toolchain scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
+
+      - name: Record successful release script checks
+        id: record-attempt
+        run: *record-ci-attempt
+
+  # Model-checks the TLA+ protocol models under specs/ that this change affects, and all of them nightly: each model's main config and its bug and finding configs. The exhaustive checks/ slices run in the nightly tla-simulate.yml, which files an issue for each violation, because checking them for every model takes far longer than this job may run (docs/agents/protocol-models.md).
   tla-models:
     name: TLA+ models
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tla_models != '' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.tla_models != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # This is the combined budget for selected models, which run in series.
+    timeout-minutes: 60
     permissions:
       contents: read
       # The reuse check reads the run that recorded a result.
@@ -1086,9 +1381,8 @@ jobs:
 
       # A model that main's CI already proved on the same input is not checked again (docs/agents/protocol-models.md).
       # Only main writes records, and a record is reused only after the GitHub API and git confirm what it claims.
-      # The nightly run ignores recorded results, checks every model, and records fresh ones.
+      # The daily 07 UTC scheduled run ignores recorded results, checks every model, and records fresh ones.
       - name: Restore recorded model results
-        if: ${{ github.event_name != 'schedule' }}
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/minga/tla-results
@@ -1103,7 +1397,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           results="$HOME/.cache/minga/tla-results"
-          if [ "$EVENT_NAME" = schedule ]; then
+          if [ "$EVENT_NAME" = schedule ] && [ "$(date -u +%H)" = "07" ]; then
             results=""
           fi
           scripts/tla_results.py select --models "$TLA_MODELS" --results "$results" --github-output "$GITHUB_OUTPUT"
@@ -1122,7 +1416,7 @@ jobs:
           mkdir -p "$logs" "$results"
           failed=0
           for model in $TLA_MODELS; do
-            if scripts/tlc --models "$model" 2>&1 | tee "$logs/$model.log"; then
+            if scripts/tlc --quick --models "$model" 2>&1 | tee "$logs/$model.log"; then
               scripts/tla_results.py record --protocol "$model" --log "$logs/$model.log" --results "$results" || failed=1
             else
               failed=1
@@ -1132,7 +1426,7 @@ jobs:
 
       # A record only counts once this job has succeeded, so a failed or cancelled run saves nothing.
       - name: Save recorded model results
-        if: ${{ steps.check.outcome == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        if: ${{ steps.check.outcome == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/minga/tla-results
@@ -1141,6 +1435,8 @@ jobs:
   # A spec, proof or reference model lands before the code checked against it, from a different author (rust/AGENTS.md). CI cannot see authorship, so this fails a pull request that changes both a spec path and the code it checks. Main and the nightly run have no pull request to compare, so they pass.
   spec-code-separation:
     name: Spec and code stay apart
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1166,7 +1462,7 @@ jobs:
   test-rust:
     name: Test (Rust)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1204,7 +1500,7 @@ jobs:
         with:
           path: rust/target
           key: &rust-target-key rust-target-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: ${{ github.event_name != 'push' && format('rust-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/rust-toolchain.toml')) || '' }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/rust-toolchain.toml')) || '' }}
 
       # minga-gtk links GTK4 and Pango, and its stylesheet tests render the widget sample under Xvfb with the software renderer (no GPU).
       - name: Install GTK4 and Xvfb
@@ -1221,16 +1517,28 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+      - name: Test the connection under loom
+        if: needs.changes.outputs.rust_loom == 'true'
+        env:
+          RUSTFLAGS: --cfg loom -C debug-assertions=on
+          CARGO_TARGET_DIR: target/loom
+        run: cargo test --release --lib --locked -p minga-model connection
+
+      - name: Verify native run helper protocol and process cleanup
+        run: |
+          cargo build --locked --release -p minga-helpers --bin minga-run
+          python3 ../test/zig/run_protocol_test.py target/release/minga-run
+
       # Only main writes these caches, so a pull request cannot change what another run restores.
       - name: Save downloaded Rust crates
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-crates.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-crates.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: *rust-crates-paths
           key: *rust-crates-key
 
       - name: Save compiled Rust dependencies
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-target.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-target.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: rust/target
@@ -1240,45 +1548,133 @@ jobs:
   rust-proofs-aeneas:
     name: Rust proofs (Aeneas)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_proofs == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
+      # The reuse check reads the run that recorded a result.
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      - name: Check Aeneas result reuse
+        run: python3 -m unittest discover -s test/scripts -p aeneas_results_test.py
+
+      - *linux-deps-platform
+
+      - name: Restore recorded Aeneas results
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/minga/aeneas-results
+          key: aeneas-results-main-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: aeneas-results-main-
+
+      - name: Decide whether Aeneas proofs must run
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          results="$HOME/.cache/minga/aeneas-results"
+          if [ "$EVENT_NAME" = schedule ] && [ "$(date -u +%H)" = "07" ]; then
+            results=""
+          fi
+          scripts/aeneas_results.py select --results "$results" --github-output "$GITHUB_OUTPUT"
+
+      - name: Restore elan toolchain
+        id: elan-cache
+        if: steps.select.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.elan
+          key: &elan-key elan-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain') }}
+
       - name: Install Aeneas, Charon's rustc and elan
+        if: steps.select.outputs.run == 'true'
         run: |
           rust/proofs/check install aeneas
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Format-check, lint and test the trial crates
+        if: steps.select.outputs.run == 'true'
         run: rust/proofs/check tests
 
-      # The Aeneas Lean library at the pinned revision, built: about three minutes of every cold run. Mathlib (several gigabytes) still comes from its own download cache, and the proofs under MingaProofs are rebuilt from the fresh translation every time.
-      - *linux-deps-platform
+      # The Aeneas Lean library and downloaded Mathlib cache under .lake/packages.
       - name: Restore the built Aeneas Lean library
         id: aeneas-lean
+        if: steps.select.outputs.run == 'true'
         uses: actions/cache/restore@v6
-        with: &aeneas-lean-cache
-          path: rust/proofs/aeneas/lean/.lake/packages/aeneas
-          key: aeneas-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
+        with:
+          path: &aeneas-lean-path rust/proofs/aeneas/lean/.lake/packages
+          key: &aeneas-lean-key aeneas-lean-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
 
-      - name: Translate the trial crate to Lean and check the Lean proofs
-        run: rust/proofs/check aeneas
+      # Compiled project .olean artifacts so incremental Lake builds skip unchanged Lean modules.
+      - name: Restore compiled Aeneas Lean build
+        id: aeneas-build
+        if: steps.select.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: &aeneas-build-path rust/proofs/aeneas/lean/.lake/build
+          key: &aeneas-build-key aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json', 'rust/proofs/aeneas/lean/MingaProofs/**/*.lean', 'rust/proofs/aeneas/lean/MingaModelProofs/**/*.lean', 'rust/proofs/aeneas/lean/MingaParserProofs/**/*.lean', 'rust/minga-wire/src/**/*.rs', 'rust/minga-model/src/**/*.rs', 'rust/minga-parser-core/src/**/*.rs') }}
+          restore-keys: aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json') }}-
+
+      # Add swap so concurrent Lean elaborators cannot hit the 16 GB OOM killer on peak modules.
+      - name: Add swap
+        if: steps.select.outputs.run == 'true'
+        run: |
+          sudo fallocate -l 16G /mnt/aeneas.swap
+          sudo chmod 600 /mnt/aeneas.swap
+          sudo mkswap /mnt/aeneas.swap
+          sudo swapon /mnt/aeneas.swap
+
+      # `all` translates minga-wire, minga-model, minga-parser-core and the trial crate; `model` and `parser` translate only minga-model or minga-parser-core for PRs isolated to those crates (see `aeneas_part` in the classifier).
+      - name: Translate the Rust to Lean and check the Lean proofs
+        id: check
+        if: steps.select.outputs.run == 'true'
+        env:
+          AENEAS_PART: ${{ needs.changes.outputs.rust_proofs_aeneas_part }}
+          LEAN_NUM_THREADS: "2"
+        run: rust/proofs/check aeneas "${AENEAS_PART:-all}"
+
+      - name: Save elan toolchain
+        if: steps.select.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.elan
+          key: *elan-key
 
       - name: Save the built Aeneas Lean library
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
+        if: steps.select.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
-        with: *aeneas-lean-cache
+        with:
+          path: *aeneas-lean-path
+          key: *aeneas-lean-key
+
+      - name: Save compiled Aeneas Lean build
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part == 'all' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *aeneas-build-path
+          key: *aeneas-build-key
+
+      - name: Record Aeneas proof result on main
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part == 'all' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        run: scripts/aeneas_results.py record --results "$HOME/.cache/minga/aeneas-results"
+
+      - name: Save recorded Aeneas results
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part == 'all' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/minga/aeneas-results
+          key: aeneas-results-main-${{ github.run_id }}-${{ github.run_attempt }}
 
   rust-proofs-anneal:
     name: Rust proofs (Anneal)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_proofs == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1300,10 +1696,71 @@ jobs:
       - name: Verify the Anneal proof
         run: rust/proofs/check anneal
 
+  # Fuzzes the wire crate's decoders for FUZZ_SECONDS (rust/proofs/tools.env) from the golden fixtures and the conformance corpus. It covers every decoder the Aeneas proofs do not reach (rust/proofs/README.md). A panic, a sanitizer report, a hang or an out-of-memory input fails the job and uploads the input that caused it.
+  rust-wire-fuzz:
+    name: Rust wire fuzz
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_fuzz == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - *linux-deps-platform
+      - name: Restore cargo-fuzz
+        id: cargo-fuzz
+        uses: actions/cache/restore@v6
+        with: &cargo-fuzz-cache
+          path: ~/.local/share/minga-proof-tools/cargo-fuzz-*
+          key: cargo-fuzz-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env') }}
+
+      - name: Restore compiled fuzz targets
+        id: rust-fuzz-target
+        uses: actions/cache/restore@v6
+        with:
+          path: rust/proofs/fuzz/target
+          key: &rust-fuzz-target-key rust-fuzz-target-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env') }}-${{ hashFiles('rust/proofs/fuzz/Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-fuzz-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/proofs/tools.env')) || '' }}
+
+      - name: Install cargo-fuzz and its nightly
+        run: rust/proofs/check install fuzz
+
+      - name: Fuzz the decoders
+        env:
+          FUZZ_SECONDS_ARG: ${{ github.event_name == 'pull_request' && '90' || '' }}
+        run: rust/proofs/check fuzz ${FUZZ_SECONDS_ARG}
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-wire-fuzz-artifacts
+          path: rust/proofs/fuzz/artifacts
+          if-no-files-found: ignore
+
+      # Only main writes this cache, so a pull request cannot change what another run restores.
+      - name: Save cargo-fuzz
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.cargo-fuzz.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with: *cargo-fuzz-cache
+
+      - name: Save compiled fuzz targets
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-fuzz-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: rust/proofs/fuzz/target
+          key: *rust-fuzz-target-key
+
   ci-gate:
     name: CI gate
     # Superseded pull request runs should stop without queuing another runner.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' }}
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -1315,8 +1772,6 @@ jobs:
       - test-extensions
       - keystroke-latency-baseline
       - conformance
-      - test-zig
-      - test-go-tui
       - test-gtk4
       - swift-tests
       - swift-performance
@@ -1324,10 +1779,12 @@ jobs:
       - release-prerequisites-linux-x64
       - release-prerequisites-linux-arm64
       - release-prerequisites-macos
+      - release-scripts
       - tla-models
       - spec-code-separation
       - rust-proofs-aeneas
       - rust-proofs-anneal
+      - rust-wire-fuzz
       - test-rust
     steps:
       - name: Require every substantive job to succeed
@@ -1348,24 +1805,30 @@ jobs:
           no_swift = native_valid and decisions.get("swift") == "false"
           no_swift_performance = native_valid and decisions.get("swift_performance") == "false"
           no_release = native_valid and decisions.get("release") == "false"
+          no_release_scripts = native_valid and decisions.get("full_suite") != "true" and decisions.get("release") == "false"
           # GitHub leaves an empty job output out of `needs`, so a missing `tla_models` means no model was affected.
           no_tla = native_valid and decisions.get("tla_models", "") == ""
           no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
+          no_rust_fuzz = native_valid and decisions.get("rust_fuzz") == "false"
           no_rust = native_valid and decisions.get("rust") == "false"
           rust_only = native_valid and decisions.get("rust_only") == "true"
           rust_only_skips = (
-              "lint", "test", "test-extensions", "keystroke-latency-baseline", "conformance", "test-zig", "test-go-tui", "dialyzer",
+              "lint", "test", "test-extensions", "conformance", "dialyzer",
           )
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
-              "swift-tests": no_swift,
+              # Rust-only PRs skip lint and elixir-conformance, which skips macOS swift-tests and macOS release prerequisites while Linux checks still run.
+              "swift-tests": no_swift or (event == "pull_request" and rust_only),
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
+              "keystroke-latency-baseline": (native_valid and decisions.get("keystroke") == "false") or rust_only,
               **dict.fromkeys(linux_release_jobs, no_release),
-              "release-prerequisites-macos": no_release,
+              "release-prerequisites-macos": no_release or (event == "pull_request" and rust_only) or (native_valid and decisions.get("swift") == "true"),
+              "release-scripts": no_release_scripts,
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
+              "rust-wire-fuzz": no_rust_fuzz,
               "test-rust": no_rust,
               **dict.fromkeys(rust_only_skips, rust_only),
           }
@@ -1375,11 +1838,15 @@ jobs:
               if details.get("result") != "success"
               and not (details.get("result") == "skipped" and skippable.get(job, False))
           }
-          if not no_release and event == "push":
+          if not no_release and event in ("push", "schedule", "workflow_dispatch"):
               attempt = os.environ["GITHUB_RUN_ATTEMPT"]
               for job in linux_release_jobs:
                   if needs[job].get("outputs", {}).get("run_attempt") != attempt:
                       failed.setdefault(job, "missing success for this attempt. Select Re-run all jobs.")
+          if event in ("push", "schedule", "workflow_dispatch"):
+              attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+              if needs["release-scripts"].get("outputs", {}).get("run_attempt") != attempt:
+                  failed.setdefault("release-scripts", "missing success for this attempt. Select Re-run all jobs.")
           if not needs or failed:
               print(f"CI gate failed: {json.dumps(failed, sort_keys=True)}")
               sys.exit(1)
@@ -1393,7 +1860,7 @@ jobs:
   # A selective rerun can inherit successful dependencies and their outputs from an earlier attempt.
   release-coverage:
     name: Release coverage
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.ref_protected }}
     needs: [changes, ci-gate]
     runs-on: ubuntu-latest
     permissions: {}
@@ -1416,8 +1883,9 @@ jobs:
   # that uploaded the artifact fails intermittently: the artifact lookup can miss an upload made a second earlier.
   docs:
     name: Build Docs
+    needs: changes
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.changes.outputs.should_run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     permissions:
       contents: read
     steps:

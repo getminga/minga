@@ -66,8 +66,7 @@ defmodule Minga.Editing.Model.Vim do
 
   @impl Minga.Editing.Model
   @spec selecting?(t()) :: boolean()
-  def selecting?(%__MODULE__{mode: mode}) when mode in [:visual, :visual_line, :visual_block],
-    do: true
+  def selecting?(%__MODULE__{mode: :visual}), do: true
 
   def selecting?(%__MODULE__{}), do: false
 
@@ -93,6 +92,22 @@ defmodule Minga.Editing.Model.Vim do
 
   def key_sequence_pending?(%__MODULE__{mode_state: %{prefix_node: node}})
       when node != nil,
+      do: true
+
+  # Single-key target waits (e.g. f/F/t/T/r/m/'/"/q/@ in normal or pending in replace) own the next keystroke.
+  def key_sequence_pending?(%__MODULE__{mode_state: %{pending: pending}})
+      when pending != nil,
+      do: true
+
+  def key_sequence_pending?(%__MODULE__{mode_state: %{pending_g: true}}),
+    do: true
+
+  def key_sequence_pending?(%__MODULE__{mode_state: %{pending_find: dir}})
+      when dir != nil,
+      do: true
+
+  def key_sequence_pending?(%__MODULE__{mode_state: %{text_object_modifier: mod}})
+      when mod != nil,
       do: true
 
   def key_sequence_pending?(%__MODULE__{mode: mode})

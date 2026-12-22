@@ -15,7 +15,7 @@ defmodule MingaAgent.SessionMetadata do
           model_name: String.t(),
           provider_name: String.t(),
           provider_id: String.t() | nil,
-          created_at: DateTime.t(),
+          created_at: DateTime.t() | nil,
           last_message_at: DateTime.t(),
           message_count: non_neg_integer(),
           turn_count: non_neg_integer(),

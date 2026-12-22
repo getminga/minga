@@ -20,20 +20,9 @@ defmodule Minga.Extensions.ThemePacksTest do
       assert {:ok, _} = Theme.get(:astrodark)
     end
 
-    test "Catppuccin pack registers its four themes" do
+    test "Catppuccin pack registers its two themes" do
       assert {:ok, _} = Theme.get(:catppuccin_frappe)
       assert {:ok, _} = Theme.get(:catppuccin_latte)
-      assert {:ok, _} = Theme.get(:catppuccin_macchiato)
-      assert {:ok, _} = Theme.get(:catppuccin_mocha)
-    end
-
-    test "Doom pack registers doom_one" do
-      assert {:ok, _} = Theme.get(:doom_one)
-    end
-
-    test "One pack registers one_dark and one_light" do
-      assert {:ok, _} = Theme.get(:one_dark)
-      assert {:ok, _} = Theme.get(:one_light)
     end
   end
 
@@ -43,12 +32,8 @@ defmodule Minga.Extensions.ThemePacksTest do
 
       assert :error = Theme.get(:catppuccin_frappe)
       assert :error = Theme.get(:catppuccin_latte)
-      assert :error = Theme.get(:catppuccin_macchiato)
-      assert :error = Theme.get(:catppuccin_mocha)
 
-      assert {:ok, _} = Theme.get(:doom_one)
-      assert {:ok, _} = Theme.get(:one_dark)
-      assert {:ok, _} = Theme.get(:one_light)
+      assert {:ok, _} = Theme.get(:astrodark)
     end
 
     test "removing all packs leaves only the fallback" do
@@ -74,14 +59,11 @@ defmodule Minga.Extensions.ThemePacksTest do
 
   describe "source_for/1" do
     test "returns extension source tag" do
+      assert {:extension, :astronvim_theme_pack} =
+               ThemePacks.source_for(Minga.Extensions.ThemePacks.AstroNvim)
+
       assert {:extension, :catppuccin_theme_pack} =
                ThemePacks.source_for(Minga.Extensions.ThemePacks.Catppuccin)
-
-      assert {:extension, :doom_theme_pack} =
-               ThemePacks.source_for(Minga.Extensions.ThemePacks.Doom)
-
-      assert {:extension, :one_theme_pack} =
-               ThemePacks.source_for(Minga.Extensions.ThemePacks.One)
     end
   end
 end

@@ -51,15 +51,28 @@ defmodule MingaEditor.Renderer.WindowCache do
   """
   @type context_fingerprint :: term()
 
+  alias Minga.Buffer.CursorShift
+  alias Minga.Buffer.EditDelta
   alias Minga.Buffer.RenderSnapshot
   alias Minga.Buffer.RendererConsume
   alias Minga.Buffer.ReviewDamage
   alias Minga.RenderModel.Window.LineIdentity
   alias Minga.RenderModel.Window.RowSlotAllocator
+  alias MingaEditor.FoldMap
   alias MingaEditor.Renderer.ContentEpoch
+  alias MingaEditor.Renderer.EditHistory
   alias MingaEditor.Renderer.TextPresentation
   alias MingaEditor.RenderModel.Window.ResidentBuild
   alias MingaEditor.RenderModel.Window.ResidentSemanticState
+
+  @typedoc """
+  The pane facts the last settled frame was drawn under: the editor content epoch that names the pane's attachment, its geometry generation, its fold generation, and the cursor it drew from.
+
+  A later frame whose editor state has not yet seen that frame's authoritative token is a stale pre-reanchor frame only when all four still match (`stalePreReanchor` in `specs/scroll/Scroll.tla`, with the cursor rebased through the edits since).
+  """
+  @type scroll_pane ::
+          {attachment :: non_neg_integer(), geometry_gen :: non_neg_integer(),
+           fold_generation :: non_neg_integer(), cursor :: Minga.Buffer.position()}
 
   @type t :: %__MODULE__{
           fully_dirty?: boolean(),
@@ -69,7 +82,7 @@ defmodule MingaEditor.Renderer.WindowCache do
           last_line_count: integer(),
           last_cursor_line: integer(),
           last_buf_version: integer(),
-          fetch_version: non_neg_integer() | nil,
+          fetch_revision: {non_neg_integer(), non_neg_integer()} | nil,
           review_lease: RendererConsume.review_lease() | nil,
           pending_review_damage: RendererConsume.review_damage() | nil,
           gutter_authorship: Minga.RenderModel.Window.Gutter.Authorship.t() | nil,
@@ -77,6 +90,7 @@ defmodule MingaEditor.Renderer.WindowCache do
           content_epoch: non_neg_integer(),
           reset_pending: boolean(),
           last_reset_fingerprint: term(),
+          last_scroll_reset_fingerprint: term(),
           total_visual_rows_cache: {term(), non_neg_integer()} | nil,
           retained_rows: %{optional(non_neg_integer()) => retained_row()},
           retained_wrap_lines: %{optional(non_neg_integer()) => retained_wrap_line()},
@@ -85,7 +99,7 @@ defmodule MingaEditor.Renderer.WindowCache do
           applied_change_sequence: non_neg_integer(),
           viewport_revision:
             {Minga.Buffer.RenderRevision.t(), Minga.Buffer.ChangeLog.sequence(),
-             non_neg_integer()}
+             non_neg_integer(), RenderSnapshot.display_inputs()}
             | nil,
           row_slot_allocator: RowSlotAllocator.t(),
           resident_build: MingaEditor.RenderModel.Window.ResidentBuild.t() | nil,
@@ -98,7 +112,10 @@ defmodule MingaEditor.Renderer.WindowCache do
           residence_armed: boolean(),
           scroll_seq: non_neg_integer(),
           scroll_seq_last_anchor: MingaEditor.Viewport.scroll_anchor() | nil,
-          scroll_seq_last_authoritative: non_neg_integer()
+          scroll_seq_last_sequence: non_neg_integer() | nil,
+          scroll_seq_last_authoritative: non_neg_integer(),
+          scroll_seq_last_pane: scroll_pane() | nil,
+          scroll_reanchor_auth_seq: non_neg_integer() | nil
         }
 
   defstruct fully_dirty?: false,
@@ -108,7 +125,7 @@ defmodule MingaEditor.Renderer.WindowCache do
             last_line_count: -1,
             last_cursor_line: -1,
             last_buf_version: -1,
-            fetch_version: nil,
+            fetch_revision: nil,
             review_lease: nil,
             pending_review_damage: nil,
             gutter_authorship: nil,
@@ -116,6 +133,7 @@ defmodule MingaEditor.Renderer.WindowCache do
             content_epoch: 0,
             reset_pending: true,
             last_reset_fingerprint: nil,
+            last_scroll_reset_fingerprint: nil,
             total_visual_rows_cache: nil,
             retained_rows: %{},
             retained_wrap_lines: %{},
@@ -134,7 +152,10 @@ defmodule MingaEditor.Renderer.WindowCache do
             residence_armed: false,
             scroll_seq: 0,
             scroll_seq_last_anchor: nil,
-            scroll_seq_last_authoritative: 0
+            scroll_seq_last_sequence: nil,
+            scroll_seq_last_authoritative: 0,
+            scroll_seq_last_pane: nil,
+            scroll_reanchor_auth_seq: nil
 
   @doc """
   Returns a fresh, fully dirty cache with a new content epoch.
@@ -143,11 +164,18 @@ defmodule MingaEditor.Renderer.WindowCache do
   resize, theme change, etc.
   """
   @spec reset() :: t()
-  def reset do
+  def reset, do: reset_with_epoch(ContentEpoch.next())
+
+  @doc "Returns a fresh, fully dirty cache initialized with an explicit editor-assigned epoch."
+  @spec reset_with_epoch(non_neg_integer(), atom() | nil) :: t()
+  def reset_with_epoch(epoch, reason \\ :initial)
+      when is_integer(epoch) and epoch >= 0 and is_atom(reason) do
+    epoch = if epoch > 0, do: epoch, else: ContentEpoch.next()
+
     %__MODULE__{
       fully_dirty?: true,
-      content_epoch: ContentEpoch.next(),
-      hydration_reason: :initial,
+      content_epoch: epoch,
+      hydration_reason: reason,
       reset_pending: true,
       retained_rows: %{},
       retained_wrap_lines: %{}
@@ -177,7 +205,8 @@ defmodule MingaEditor.Renderer.WindowCache do
         text_presentation: nil,
         pending_edit_deltas: [],
         changed_snapshot: nil,
-        residence_armed: false
+        residence_armed: false,
+        scroll_reanchor_auth_seq: nil
     }
   end
 
@@ -185,13 +214,14 @@ defmodule MingaEditor.Renderer.WindowCache do
   @spec mark_fully_dirty(t()) :: t()
   def mark_fully_dirty(%__MODULE__{} = cache), do: %{cache | fully_dirty?: true}
 
-  @doc "Pins bounded line fetches to the version atomically consumed by the renderer."
-  @spec with_fetch_version(t(), non_neg_integer() | nil) :: t()
-  def with_fetch_version(%__MODULE__{} = cache, version), do: %{cache | fetch_version: version}
+  @doc "Pins bounded line fetches to `{version, sequence}` atomically consumed by the renderer."
+  @spec with_fetch_revision(t(), {non_neg_integer(), non_neg_integer()} | nil) :: t()
+  def with_fetch_revision(%__MODULE__{} = cache, revision),
+    do: %{cache | fetch_revision: revision}
 
-  @doc "Returns the renderer-consumed version required by bounded fetches."
-  @spec fetch_version(t()) :: non_neg_integer() | nil
-  def fetch_version(%__MODULE__{fetch_version: version}), do: version
+  @doc "Returns the renderer-consumed `{version, sequence}` required by bounded fetches."
+  @spec fetch_revision(t()) :: {non_neg_integer(), non_neg_integer()} | nil
+  def fetch_revision(%__MODULE__{fetch_revision: revision}), do: revision
 
   @doc """
   Checks current frame parameters against last-frame tracking fields
@@ -327,7 +357,9 @@ defmodule MingaEditor.Renderer.WindowCache do
 
     %{
       cache
-      | viewport_revision: {snapshot.revision_handle, snapshot.change_sequence, snapshot.version}
+      | viewport_revision:
+          {snapshot.revision_handle, snapshot.change_sequence, snapshot.version,
+           RenderSnapshot.display_inputs(snapshot)}
     }
   end
 
@@ -513,13 +545,41 @@ defmodule MingaEditor.Renderer.WindowCache do
   @doc "Prepares the retained GUI content epoch for the current frame."
   @spec prepare_epoch(t(), term()) :: {t(), non_neg_integer(), boolean()}
   def prepare_epoch(%__MODULE__{} = cache, reset_fingerprint) do
-    reset? = cache.reset_pending or cache.last_reset_fingerprint != reset_fingerprint
+    {cache, epoch, full_refresh?, _scroll_reset?} =
+      prepare_scroll_epoch(cache, reset_fingerprint, nil)
+
+    {cache, epoch, full_refresh?}
+  end
+
+  @doc """
+  Prepares both the retained GUI content epoch (`full_refresh?`) and the client scroll-presentation
+  invalidation flag (`scroll_reset_required?`) independently.
+
+  Geometry/gutter width changes require rebuilding and re-sending retained rows (`full_refresh?`),
+  but must not reset frontend local scroll state unless `reset_pending` or a structural scroll
+  identity change (`scroll_reset_fingerprint`) occurred.
+  """
+  @spec prepare_scroll_epoch(t(), term(), term()) ::
+          {t(), non_neg_integer(), boolean(), boolean()}
+  def prepare_scroll_epoch(%__MODULE__{} = cache, reset_fingerprint, scroll_reset_fingerprint) do
+    full_refresh? = cache.reset_pending or cache.last_reset_fingerprint != reset_fingerprint
+
+    scroll_reset_required? =
+      cache.reset_pending or
+        (not is_nil(scroll_reset_fingerprint) and
+           cache.last_scroll_reset_fingerprint != scroll_reset_fingerprint)
+
+    next_scroll_fp =
+      if is_nil(scroll_reset_fingerprint),
+        do: cache.last_scroll_reset_fingerprint,
+        else: scroll_reset_fingerprint
 
     {%{
        cache
        | reset_pending: false,
-         last_reset_fingerprint: reset_fingerprint
-     }, cache.content_epoch, reset?}
+         last_reset_fingerprint: reset_fingerprint,
+         last_scroll_reset_fingerprint: next_scroll_fp
+     }, cache.content_epoch, full_refresh?, scroll_reset_required?}
   end
 
   @spec request_line_identity_reset(t(), pid(), RenderSnapshot.t()) :: t()
@@ -801,16 +861,145 @@ defmodule MingaEditor.Renderer.WindowCache do
   @spec scroll_seq(t()) :: non_neg_integer()
   def scroll_seq(%__MODULE__{scroll_seq: seq}), do: seq
 
+  @doc "Returns the highest authoritative scroll token (`Minga.RenderModel.Window.ScrollAuthority`) settled by this cache, `lastAuth` in the scroll model."
+  @spec last_authoritative_seq(t()) :: non_neg_integer()
+  def last_authoritative_seq(%__MODULE__{scroll_seq_last_authoritative: seq}), do: seq
+
+  @doc "Returns the pane facts the last settled frame was drawn under, or nil before the first settle."
+  @spec last_scroll_pane(t()) :: scroll_pane() | nil
+  def last_scroll_pane(%__MODULE__{scroll_seq_last_pane: pane}), do: pane
+
+  @doc """
+  Rebases the last settled frame's cursor onto `change_seq`, or returns nil when no frame has settled.
+
+  The cursor moves through the same bounded edits `rebased_last_anchor/7` uses. When those edits are unavailable it is only clamped to `last_text_line`.
+  """
+  @spec rebased_last_cursor(
+          t(),
+          non_neg_integer() | nil,
+          EditHistory.t() | nil,
+          [Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t()] | nil,
+          non_neg_integer() | nil
+        ) :: Minga.Buffer.position() | nil
+  def rebased_last_cursor(
+        %__MODULE__{scroll_seq_last_pane: nil},
+        _change_seq,
+        _hist,
+        _fallback,
+        _last_text_line
+      ),
+      do: nil
+
+  def rebased_last_cursor(
+        %__MODULE__{
+          scroll_seq_last_pane: {_attachment, _geometry, _fold_gen, cursor},
+          scroll_seq_last_sequence: last_seq
+        },
+        change_seq,
+        edit_history,
+        fallback_deltas,
+        last_text_line
+      )
+      when is_integer(last_seq) and is_integer(change_seq) and change_seq > last_seq do
+    deltas =
+      case EditHistory.bounded_between(edit_history, last_seq, change_seq) do
+        {:ok, entries} -> entries
+        :unavailable -> fallback_deltas
+      end
+
+    case deltas do
+      list when is_list(list) -> Enum.reduce(list, cursor, &shift_cursor/2)
+      nil -> clamp_cursor(cursor, last_text_line)
+    end
+  end
+
+  def rebased_last_cursor(
+        %__MODULE__{scroll_seq_last_pane: {_attachment, _geometry, _fold_gen, cursor}},
+        _change_seq,
+        _hist,
+        _fallback,
+        _last_text_line
+      ),
+      do: cursor
+
+  @spec shift_cursor(
+          Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t(),
+          Minga.Buffer.position()
+        ) :: Minga.Buffer.position()
+  defp shift_cursor({%EditDelta{} = delta, _old_last, new_last, _source}, cursor) do
+    delta |> CursorShift.from_delta() |> CursorShift.move(cursor) |> clamp_cursor(new_last)
+  end
+
+  defp shift_cursor(%EditDelta{} = delta, cursor),
+    do: delta |> CursorShift.from_delta() |> CursorShift.move(cursor)
+
+  @spec clamp_cursor(Minga.Buffer.position(), non_neg_integer() | nil) :: Minga.Buffer.position()
+  defp clamp_cursor({line, _col}, last) when is_integer(last) and line > last, do: {last, 0}
+  defp clamp_cursor(cursor, _last), do: cursor
+
+  @doc "Rebases the cache's last settled anchor onto `change_seq` in current fold coordinates."
+  @spec rebased_last_anchor(
+          t(),
+          non_neg_integer() | nil,
+          EditHistory.t() | nil,
+          [Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t()] | nil,
+          non_neg_integer() | nil,
+          FoldMap.t(),
+          boolean()
+        ) :: MingaEditor.Viewport.scroll_anchor() | nil
+  def rebased_last_anchor(
+        %__MODULE__{scroll_seq_last_anchor: nil},
+        _change_seq,
+        _hist,
+        _fallback,
+        _last_text_line,
+        _fold_map,
+        _wrap_on?
+      ),
+      do: nil
+
+  def rebased_last_anchor(
+        %__MODULE__{
+          scroll_seq_last_anchor: {l_line, l_off, l_left},
+          scroll_seq_last_sequence: l_seq
+        },
+        change_seq,
+        edit_history,
+        fallback_deltas,
+        last_text_line,
+        fold_map,
+        wrap_on?
+      ) do
+    rebased_line =
+      rebase_line_between(
+        l_line,
+        l_seq,
+        change_seq,
+        edit_history,
+        fallback_deltas,
+        last_text_line
+      )
+
+    top =
+      if wrap_on? or FoldMap.empty?(fold_map),
+        do: rebased_line,
+        else: FoldMap.buffer_to_visible(fold_map, rebased_line)
+
+    {top, l_off, l_left}
+  end
+
   @doc """
   Advances the scroll-authority sequence when this frame made a genuine
   BEAM-initiated scroll, and records the new baselines.
 
   `scroll_seq` bumps when EITHER of two independent signals fires:
 
-  * **Authoritative marker (#2652):** `authoritative_seq` (the editor-owned
-    `Window.authoritative_scroll_seq` request counter) moved past the last count
-    this cache settled against. Command handlers increment it for the commands
-    that must discard a frontend offset — at dispatch for always-authoritative
+  * **Authoritative marker (#2652):** `authoritative_seq` (the window's
+    `Minga.RenderModel.Window.ScrollAuthority` token) moved past the largest token
+    this cache settled against. The editor issues a new token for the commands
+    that must discard a frontend offset, and the renderer issues one when it
+    re-anchors to follow the cursor; the two halves of the token keep their
+    values apart. The editor issues one at dispatch for always-authoritative
     viewport commands, and in the success branch of failable jumps (the
     `MingaEditor.Commands` `@authoritative_scroll_commands` comment is the
     source of truth for the set). This is the only signal that catches a jump
@@ -827,10 +1016,13 @@ defmodule MingaEditor.Renderer.WindowCache do
   The two signals are OR-combined into one bump, so a jump that both marks the
   counter and moves the top advances `scroll_seq` exactly once, never twice.
 
-  The marker cannot latch: the render cache overwrites `scroll_seq_last_authoritative`
-  to the observed counter on every settle rather than the counter being cleared on
-  the live window, so a single increment causes at most one bump per rendered
-  lineage. Because the counter (`scroll_seq`) and both baselines live here and the
+  The marker cannot latch: the render cache raises `scroll_seq_last_authoritative`
+  to the observed token on every settle rather than the token being cleared on
+  the live window, so a single new token causes at most one bump per rendered
+  lineage.
+
+  The `:pane` option records the `t:scroll_pane/0` this frame was drawn under, so
+  the next frame can tell whether it is a stale pre-reanchor frame. Because the counter (`scroll_seq`) and both baselines live here and the
   render cache is written back to the live window, the sequence is monotonic per
   rendered lineage; overlapped in-flight frames can emit duplicate or regressing
   values, which the frontend tolerates (strict greater-than check, with anchor-key
@@ -840,22 +1032,203 @@ defmodule MingaEditor.Renderer.WindowCache do
           t(),
           MingaEditor.Viewport.scroll_anchor(),
           MingaEditor.Viewport.scroll_anchor() | nil,
-          non_neg_integer()
+          non_neg_integer(),
+          keyword()
         ) :: t()
-  def settle_scroll_seq(%__MODULE__{} = cache, anchor, echo_anchor, authoritative_seq) do
-    authoritative_move? = authoritative_seq != cache.scroll_seq_last_authoritative
+  def settle_scroll_seq(
+        %__MODULE__{} = cache,
+        anchor,
+        echo_anchor,
+        authoritative_seq,
+        opts \\ []
+      ) do
+    fold_map = Keyword.get(opts, :fold_map, %FoldMap{folds: []})
+    wrap_on? = Keyword.get(opts, :wrap_on, false)
+    change_sequence = Keyword.get(opts, :change_sequence)
+    edit_history = Keyword.get(opts, :edit_history)
+    fallback_deltas = Keyword.get(opts, :fallback_deltas)
+    last_text_line = Keyword.get(opts, :last_text_line)
+    max_anchor_offset = Keyword.get(opts, :max_anchor_offset)
+
+    norm_anchor = normalize_source_anchor(anchor, fold_map, wrap_on?)
+    norm_echo = normalize_source_anchor(echo_anchor, fold_map, wrap_on?)
+
+    rebased_last =
+      rebase_last_anchor(
+        cache,
+        norm_anchor,
+        change_sequence,
+        edit_history,
+        fallback_deltas,
+        last_text_line,
+        max_anchor_offset
+      )
+
+    authoritative_move? = authoritative_seq > cache.scroll_seq_last_authoritative
 
     anchor_move? =
-      not is_nil(cache.scroll_seq_last_anchor) and anchor != cache.scroll_seq_last_anchor and
-        anchor != echo_anchor
+      not is_nil(rebased_last) and norm_anchor != rebased_last and norm_anchor != norm_echo
 
     seq = if authoritative_move? or anchor_move?, do: cache.scroll_seq + 1, else: cache.scroll_seq
 
     %{
       cache
       | scroll_seq: seq,
-        scroll_seq_last_anchor: anchor,
-        scroll_seq_last_authoritative: authoritative_seq
+        scroll_seq_last_anchor: norm_anchor,
+        scroll_seq_last_sequence: change_sequence || cache.scroll_seq_last_sequence,
+        scroll_seq_last_authoritative:
+          max(authoritative_seq, cache.scroll_seq_last_authoritative),
+        scroll_seq_last_pane: Keyword.get(opts, :pane, cache.scroll_seq_last_pane)
     }
   end
+
+  @spec normalize_source_anchor(
+          MingaEditor.Viewport.scroll_anchor() | nil,
+          FoldMap.t(),
+          boolean()
+        ) :: MingaEditor.Viewport.scroll_anchor() | nil
+  defp normalize_source_anchor(nil, _fold_map, _wrap_on?), do: nil
+
+  defp normalize_source_anchor({line, off, left}, _fold_map, true), do: {line, off, left}
+
+  defp normalize_source_anchor({line, off, left}, %FoldMap{folds: []}, _wrap_on?),
+    do: {line, off, left}
+
+  defp normalize_source_anchor({line, off, left}, %FoldMap{} = fold_map, false),
+    do: {FoldMap.visible_to_buffer(fold_map, line), off, left}
+
+  @spec rebase_last_anchor(
+          t(),
+          MingaEditor.Viewport.scroll_anchor() | nil,
+          non_neg_integer() | nil,
+          EditHistory.t() | nil,
+          [Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t()] | nil,
+          non_neg_integer() | nil,
+          (non_neg_integer() -> non_neg_integer()) | nil
+        ) :: MingaEditor.Viewport.scroll_anchor() | nil
+  defp rebase_last_anchor(
+         %__MODULE__{scroll_seq_last_anchor: nil},
+         _norm_anchor,
+         _seq,
+         _hist,
+         _fallback,
+         _last_line,
+         _max_off
+       ),
+       do: nil
+
+  defp rebase_last_anchor(
+         %__MODULE__{
+           scroll_seq_last_anchor: {l_line, l_off, l_left},
+           scroll_seq_last_sequence: last_seq
+         },
+         norm_anchor,
+         change_seq,
+         edit_history,
+         fallback_deltas,
+         last_text_line,
+         max_anchor_offset
+       ) do
+    rebased_line =
+      rebase_line_between(
+        l_line,
+        last_seq,
+        change_seq,
+        edit_history,
+        fallback_deltas,
+        last_text_line
+      )
+
+    rebased_off =
+      case norm_anchor do
+        {^rebased_line, norm_off, ^l_left}
+        when is_function(max_anchor_offset, 1) and l_off > norm_off ->
+          min(l_off, max_anchor_offset.(rebased_line))
+
+        _other ->
+          l_off
+      end
+
+    {rebased_line, rebased_off, l_left}
+  end
+
+  @spec rebase_line_between(
+          non_neg_integer(),
+          non_neg_integer() | nil,
+          non_neg_integer() | nil,
+          EditHistory.t() | nil,
+          [Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t()] | nil,
+          non_neg_integer() | nil
+        ) :: non_neg_integer()
+  defp rebase_line_between(
+         line,
+         last_seq,
+         change_seq,
+         edit_history,
+         fallback_deltas,
+         last_text_line
+       )
+       when is_integer(last_seq) and is_integer(change_seq) and change_seq > last_seq do
+    deltas =
+      case EditHistory.bounded_between(edit_history, last_seq, change_seq) do
+        {:ok, entries} -> entries
+        :unavailable -> fallback_deltas
+      end
+
+    case deltas do
+      list when is_list(list) ->
+        shift_line_through_deltas(line, list, last_text_line)
+
+      nil ->
+        if is_integer(last_text_line), do: min(line, last_text_line), else: line
+    end
+  end
+
+  defp rebase_line_between(line, _last_seq, _change_seq, _edit_history, _fallback, last_text_line) do
+    if is_integer(last_text_line), do: min(line, last_text_line), else: line
+  end
+
+  @spec shift_line_through_deltas(
+          non_neg_integer(),
+          [Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t()],
+          non_neg_integer() | nil
+        ) ::
+          non_neg_integer()
+  defp shift_line_through_deltas(line, [], _final_last), do: line
+
+  defp shift_line_through_deltas(line, deltas, final_last) do
+    # Rebase directly across exact per-delta `{old_last, new_last}` bounds captured in
+    # `ChangeLog`/`EditHistory`, avoiding backwards net-delta reconstruction when trailing newlines
+    # toggle on single-line edits. If an entry has no explicit bounds (synthetic tests), carry
+    # `EditDelta.shift_line/2` and only clamp against `final_last` if provided at the end.
+    unbounded? =
+      Enum.any?(deltas, fn
+        {_delta, old_last, new_last, _source}
+        when is_integer(old_last) and is_integer(new_last) ->
+          false
+
+        _ ->
+          true
+      end)
+
+    rebased =
+      Enum.reduce(deltas, line, fn
+        {%EditDelta{} = delta, old_last, new_last, _source}, acc
+        when is_integer(old_last) and is_integer(new_last) ->
+          EditDelta.shift_scroll_line(acc, delta, old_last, new_last)
+
+        {%EditDelta{} = delta, _old_last, _new_last, _source}, acc ->
+          EditDelta.shift_line(acc, delta)
+
+        %EditDelta{} = delta, acc ->
+          EditDelta.shift_line(acc, delta)
+      end)
+
+    if unbounded? and is_integer(final_last), do: min(rebased, final_last), else: rebased
+  end
+
+  @doc "Records whether this frame cursor-follow re-anchored the viewport."
+  @spec put_reanchor_auth_seq(t(), non_neg_integer() | nil) :: t()
+  def put_reanchor_auth_seq(%__MODULE__{} = cache, seq),
+    do: %{cache | scroll_reanchor_auth_seq: seq}
 end

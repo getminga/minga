@@ -71,6 +71,23 @@ defmodule MingaEditor.Mouse.HitTestTest do
       assert BufferTarget.position(target) == {1, line_end}
     end
 
+    test "maps cells to the revealed text on the cursor line" do
+      {state, buffer} = start_mouse_state("éxabc")
+      {:ok, false} = BufferProcess.set_option(buffer, :wrap, false)
+
+      :ok =
+        BufferProcess.batch_decorations(buffer, fn decorations ->
+          {_id, decorations} = Decorations.add_conceal(decorations, {0, 0}, {0, 2})
+          decorations
+        end)
+
+      %{content: {row, col, _width, _height}} = active_window_layout(state)
+      gutter_width = HitTest.buffer_gutter_width(buffer, BufferProcess.line_count(buffer))
+
+      assert {:buffer, target} = HitTest.resolve_buffer(state, row, col + gutter_width + 1)
+      assert BufferTarget.position(target) == {0, 2}
+    end
+
     test "resolves split-window targets without stealing active-window context" do
       {state, _buffer} = start_mouse_state("zero\none\ntwo")
       state = Movement.execute(state, :split_vertical)

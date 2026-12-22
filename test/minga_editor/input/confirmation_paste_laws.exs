@@ -19,8 +19,9 @@ defmodule MingaEditor.Input.ConfirmationPasteLaws do
     # A cutoff cannot return successfully. These are effect boundaries, not mocks that ignore edits.
     cutoff(Minga.Buffer)
     cutoff(MingaEditor.Editing)
-    # Confirmation must return before even asking which buffer could accept an edit.
+    # Confirmation returns before choosing a document target or holding a paste for that document.
     cutoff(&MingaEditor.FocusOwner.buffer_edit_target/1)
+    cutoff(&MingaEditor.Shell.Traditional.InFileReview.defer_paste/2)
     cutoff(MingaEditor.KeyDispatch)
 
     # Successful document paste retires completion requests; confirmation paste must never reach that effect.

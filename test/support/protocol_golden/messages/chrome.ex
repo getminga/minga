@@ -966,16 +966,30 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
       generation: 0xFFFF_FFFF,
       items: [item, other],
       selected_item_id: "foo-id",
-      documentation: "",
+      documentation: [],
       total_count: 2,
       matched_count: 2
     }
 
     {_full, caches} = CompletionEncoder.encode(base, Caches.new())
 
-    for {label, id, docs} <- [
-          {"multibyte_id_with_docs", "café-λ", "Returns λ.\n\n```elixir\nfoo()\n```"},
-          {"empty_id", "", ""}
+    styled = [
+      %HoverPopup.Line{
+        line_type: :text,
+        segments: [%HoverPopup.Segment{text: "Returns λ.", style: :plain}]
+      },
+      %HoverPopup.Line{
+        line_type: :code,
+        segments: [%HoverPopup.Segment{text: "foo()", style: :code}]
+      }
+    ]
+
+    # Wire bytes per `RichLineEncoder`: line type 0 is text and 1 is code; segment style 0 is plain and 4 is code.
+    expected = [{0, [{0, "Returns λ."}]}, {1, [{4, "foo()"}]}]
+
+    for {label, id, docs, lines} <- [
+          {"multibyte_id_with_docs", "café-λ", styled, expected},
+          {"empty_id", "", [], []}
         ] do
       Messages.inbound(
         "gui_completion_selection",
@@ -986,10 +1000,23 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
         record(
           generation: u32(0xFFFF_FFFF),
           selected_item_id: str8(id),
-          documentation: str16(docs)
+          documentation: str16(documentation_field(lines))
         )
       )
     end
+  end
+
+  # The documentation field's own bytes: empty for none, else a counted list of styled lines.
+  defp documentation_field([]), do: ""
+
+  defp documentation_field(lines), do: bytes(list(16, Enum.map(lines, &documentation_line/1)))
+
+  defp documentation_line({line_type, segments}) do
+    record(
+      line_type: u8(line_type),
+      segments:
+        list(16, for({style, text} <- segments, do: record(style: u8(style), text: str16(text))))
+    )
   end
 
   # ── gui_picker_selection and gui_picker_preview ───────────────────────────
@@ -1142,7 +1169,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
             compact: "2/3",
             state: :needs_you,
             key: "SPC a l",
-            label: "2 agents need you"
+            label: "2 agents need you",
+            icon: :minga,
+            detail: "lib/café"
           }
         ],
         right: [
@@ -1361,7 +1390,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
               state: 0,
               compact: "",
               key: key,
-              label: ""
+              label: "",
+              icon: "",
+              detail: ""
             }
           ]
       end
@@ -1372,7 +1403,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
     [
       {Schema.section_id("gui_status_bar", "modeline"), "modeline",
        record([
-         {:format, u8(3)},
+         {:format, u8(4)},
          {nil, u16(length(left))},
          {nil, u16(length(right))},
          {:left_segments,
@@ -1411,7 +1442,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
       state: Map.fetch!(states, segment.state),
       compact: segment.compact || "",
       key: segment.key,
-      label: segment.label
+      label: segment.label,
+      icon: if(segment.icon, do: Atom.to_string(segment.icon), else: ""),
+      detail: segment.detail || ""
     }
   end
 

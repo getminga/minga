@@ -78,6 +78,46 @@ defmodule Minga.Buffer.RenderSnapshot do
           ends_with_newline: boolean()
         }
 
+  # Buffer-local display inputs that can move independently of the text
+  # sequence. Keep the existing metadata values, not the fetched source rows.
+  @display_fields [
+    :cursor,
+    :file_path,
+    :filetype,
+    :buffer_type,
+    :dirty,
+    :name,
+    :read_only,
+    :review_revision,
+    :minga_cursor,
+    :minga_cursors,
+    :pending_task_ids,
+    :decorations
+  ]
+  @display_options [
+    :wrap,
+    :linebreak,
+    :breakindent,
+    :tab_width,
+    :show_invisible,
+    :line_numbers,
+    :scroll_margin
+  ]
+
+  @type display_inputs :: %{required(:options) => map(), required(atom()) => term()}
+
+  @doc "Keeps the row-independent display metadata observed during rendering."
+  @spec display_inputs(t()) :: display_inputs()
+  def display_inputs(%__MODULE__{} = snapshot),
+    do: Map.take(snapshot, [:options | @display_fields])
+
+  @doc "Checks whether a fresh metadata snapshot still has the attempted render's buffer inputs."
+  @spec same_display?(display_inputs(), t()) :: boolean()
+  def same_display?(%{options: options} = rendered, %__MODULE__{} = current) do
+    Enum.all?(@display_fields, &(Map.fetch!(rendered, &1) === Map.fetch!(current, &1))) and
+      Enum.all?(@display_options, &(Map.get(options, &1) === Map.get(current.options, &1)))
+  end
+
   @doc """
   Returns the index of the document's last line of text.
 

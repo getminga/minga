@@ -2,6 +2,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
   # Uses the global ParserManager because commands request match items through the production parser.
   use Minga.Test.EditorCase, async: false
 
+  alias Minga.Buffer
+  alias MingaEditor.Editing
+  alias MingaEditor.State.Registers
+
   # Parser-backed structural navigation remains a focused integration contract.
   @moduletag :heavy
 
@@ -20,7 +24,7 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert Minga.Buffer.Process.filetype(ctx.buffer) == :elixir
       wait_for_highlight(ctx)
 
-      send_keys_sync(ctx, "%")
+      keys(ctx, "%")
 
       assert buffer_cursor(ctx) == {2, 0}
     end
@@ -31,10 +35,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       wait_for_highlight(ctx)
       assert editor_mode(ctx) == :normal
       assert buffer_content(ctx) == content
-      send_keys_sync(ctx, "llllllllll")
+      keys(ctx, "llllllllll")
       assert buffer_cursor(ctx) == {0, 10}
 
-      send_keys_sync(ctx, "%")
+      keys(ctx, "%")
 
       assert buffer_cursor(ctx) == {0, 16}
     end
@@ -44,7 +48,7 @@ defmodule MingaEditor.Integration.MatchItemTest do
       ctx = start_editor(content, file_path: tmp_file("match_item_delete.ex", content))
       wait_for_highlight(ctx)
 
-      send_keys_sync(ctx, "d%")
+      keys(ctx, "d%")
 
       assert buffer_content(ctx) == "\n"
     end
@@ -54,16 +58,57 @@ defmodule MingaEditor.Integration.MatchItemTest do
       ctx = start_editor(content, file_path: tmp_file("match_item_reverse_delete.ex", content))
       wait_for_highlight(ctx)
 
-      send_keys_sync(ctx, "3Gd%")
+      keys(ctx, "3Gd%")
 
       assert buffer_content(ctx) == "\n"
+    end
+
+    test "a counted delete commits adjacent match pairs from one exact syntax tree" do
+      content = "[1][2]\n"
+      ctx = start_editor(content, file_path: tmp_file("match_item_counted.js", content))
+      wait_for_highlight(ctx)
+
+      keys(ctx, "2d%")
+      assert buffer_content(ctx) == "\n"
+      keys(ctx, "u")
+      assert buffer_content(ctx) == content
+    end
+
+    test "counted yank still copies the same pair without advancing the cursor" do
+      content = "(a)(b)\n"
+      ctx = start_editor(content, file_path: tmp_file("match_item_yank.js", content))
+      wait_for_highlight(ctx)
+
+      keys(ctx, "2y%")
+      assert {0, 0} == buffer_cursor(ctx)
+
+      assert {"(a)", :charwise} ==
+               ctx |> editor_state() |> Editing.registers() |> Registers.get("")
+
+      assert buffer_content(ctx) == content
+    end
+
+    test "counted shift changes the matched lines by the full number of levels" do
+      content = "(a)\n"
+      ctx = start_editor(content, file_path: tmp_file("match_item_shift.js", content))
+      Buffer.set_option(ctx.buffer, :indent_with, :spaces)
+      Buffer.set_option(ctx.buffer, :tab_width, 2)
+      wait_for_highlight(ctx)
+
+      keys(ctx, "2>%")
+      assert buffer_content(ctx) == "    (a)\n"
+      assert buffer_cursor(ctx) == {0, 4}
+
+      keys(ctx, "2<%")
+      assert buffer_content(ctx) == content
+      assert buffer_cursor(ctx) == {0, 0}
     end
 
     test "delete operator with no match is a no-op" do
       content = "word\n"
       ctx = start_editor(content, file_path: tmp_file("match_item_no_match.txt", content))
 
-      send_keys_sync(ctx, "d%")
+      keys(ctx, "d%")
 
       assert buffer_content(ctx) == content
       assert buffer_cursor(ctx) == {0, 0}
@@ -74,7 +119,7 @@ defmodule MingaEditor.Integration.MatchItemTest do
       ctx = start_editor(content, file_path: tmp_file("match_item_comment.ex", content))
       wait_for_highlight(ctx)
 
-      send_keys_sync(ctx, "gc%")
+      keys(ctx, "gc%")
 
       assert buffer_content(ctx) == "# def foo do\n#   :ok\n# end\n"
     end
@@ -84,7 +129,7 @@ defmodule MingaEditor.Integration.MatchItemTest do
       ctx = start_editor(content, file_path: tmp_file("match_item_tag_delete.html", content))
       wait_for_highlight(ctx)
 
-      send_keys_sync(ctx, "ld%")
+      keys(ctx, "ld%")
 
       assert buffer_content(ctx) == "<>\n"
     end
@@ -94,7 +139,7 @@ defmodule MingaEditor.Integration.MatchItemTest do
       ctx = start_editor(content, file_path: tmp_file("match_item_visual.ex", content))
       wait_for_highlight(ctx)
 
-      send_keys_sync(ctx, "v%")
+      keys(ctx, "v%")
 
       assert editor_mode(ctx) == :visual
       assert buffer_cursor(ctx) == {2, 0}
@@ -104,10 +149,15 @@ defmodule MingaEditor.Integration.MatchItemTest do
       content = "(hello)\n"
       ctx = start_editor(content, file_path: tmp_file("match_item.txt", content))
 
-      send_keys_sync(ctx, "%")
+      keys(ctx, "%")
 
       assert buffer_cursor(ctx) == {0, 0}
     end
+  end
+
+  defp keys(ctx, sequence) do
+    send_keys_sync(ctx, sequence)
+    await_input(ctx)
   end
 
   defp wait_for_highlight(ctx) do

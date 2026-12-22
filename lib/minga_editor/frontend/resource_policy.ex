@@ -57,6 +57,11 @@ defmodule MingaEditor.Frontend.ResourcePolicy do
 
   def adaptation(_dimension, _rejected_value, _adapted_value), do: :error
 
+  @doc "Returns whether the encoded packet payload exceeds the advertised frame byte limit."
+  @spec frame_bytes_exceeded?(t(), non_neg_integer()) :: boolean()
+  def frame_bytes_exceeded?(%__MODULE__{max_frame_bytes: limit} = policy, byte_count),
+    do: byte_count > limit and advertised?(policy, :frame_bytes)
+
   @doc "Returns whether a frontend advertises a hard limit for the named dimension."
   @spec advertised?(t(), dimension()) :: boolean()
   def advertised?(%__MODULE__{version: version, max_frame_bytes: limit}, :frame_bytes),

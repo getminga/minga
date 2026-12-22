@@ -1,6 +1,6 @@
 /// Renders semantic window content (from 0x80 opcode) into Metal textures.
 ///
-/// Converts `GUIVisualRow` data into `NSAttributedString` via CoreText,
+/// Converts `RenderRow` data into `NSAttributedString` via CoreText,
 /// rasterizes via `BitmapRasterizer`, and caches textures in `LineTextureAtlas`.
 /// Styled runs come from pre-resolved `GUIHighlightSpan` structs (BEAM-computed
 /// colors) rather than cell-grid draw_text commands.
@@ -25,7 +25,7 @@ package final class WindowContentRenderer {
     /// Metal device for texture creation.
     private let device: MTLDevice
     private let makeTexture: (MTLDevice, MTLTextureDescriptor) -> MTLTexture?
-    private let resourcePolicy: FrameResourcePolicy.NativeRendererLimits
+    private let resourcePolicy: NativeRendererLimits
 
     /// Font manager for resolving font faces.
     private let fontManager: FontManager
@@ -105,7 +105,7 @@ package final class WindowContentRenderer {
     let annotationSpacing: CGFloat = 4.0
 
     package init(device: MTLDevice, fontManager: FontManager, rasterizer: BitmapRasterizer,
-         resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
+         resourcePolicy: NativeRendererLimits = .default,
          makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture? = {
              $0.makeTexture(descriptor: $1)
          }) {
@@ -170,7 +170,7 @@ package final class WindowContentRenderer {
     }
 
     /// The text layout is retained beside the raster cache so input never reshapes a displayed line.
-    package func textLayout(row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32) -> CTLine {
+    package func textLayout(row: RenderRow, windowId: UInt16, contentEpoch: UInt32) -> CTLine {
         let key = AtlasKey.bufferRow(windowId: windowId, rowId: row.rowId)
         let hash = epochContentHash(row.contentHash, contentEpoch)
         if var cached = lineLayoutCache[key], cached.contentHash == hash {
@@ -187,7 +187,7 @@ package final class WindowContentRenderer {
 
     /// The row's text with each inline object's label drawn clear. The label keeps its place, so wrapping, cursor columns and pointer
     /// mapping stay the BEAM's; the renderer draws the object's capsule, icon and label over those cells instead (#5297).
-    nonisolated static func concealingInlineObjects(in attributed: NSAttributedString, row: GUIVisualRow) -> NSAttributedString {
+    nonisolated static func concealingInlineObjects(in attributed: NSAttributedString, row: RenderRow) -> NSAttributedString {
         let concealed = NSMutableAttributedString(attributedString: attributed)
         let columns = GUIDisplayColumnMap(row.text)
         for object in row.inlineObjects {
@@ -218,7 +218,7 @@ package final class WindowContentRenderer {
         atlas: LineTextureAtlas, metrics: inout FrameMetrics
     ) -> AtlasEntry? {
         guard width > 0, linePixelHeight > 0 else { return nil }
-        let key = AtlasKey(namespace: .inlineObjectIcon, windowId: windowId, row: icon.rawValue, subIndex: 0)
+        let key = AtlasKey.inlineObjectIcon(windowId: windowId, icon: icon.rawValue)
         var hash = Hasher()
         hash.combine(ink)
         hash.combine(backdrop)
@@ -284,18 +284,18 @@ package final class WindowContentRenderer {
         hash.combine(fg)
         return renderSimpleText(
             text, fg: fg,
-            key: AtlasKey(namespace: .inlineObjectLabel, windowId: windowId, row: UInt64(objectId), subIndex: onCursor ? 1 : 0),
+            key: .inlineObjectLabel(windowId: windowId, objectId: objectId, onCursor: onCursor),
             contentHash: hash.finalize(), atlas: atlas, metrics: &metrics
         )
     }
 
     /// Rasterization and pointer mapping consume the same shaped line.
-    package func renderRowToAtlas(displayRow _: UInt16, row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32 = 0,
+    package func renderRowToAtlas(displayRow _: UInt16, row: RenderRow, windowId: UInt16, contentEpoch: UInt32 = 0,
                           atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         let ctLine = textLayout(row: row, windowId: windowId, contentEpoch: contentEpoch)
         let hash = epochContentHash(row.contentHash, contentEpoch)
         let key = AtlasKey.bufferRow(windowId: windowId, rowId: row.rowId)
-        guard !row.text.isEmpty else { return nil }
+        guard !row.isTextEmpty else { return nil }
         guard let lookup = atlas.lookupOrReserve(key: key, contentHash: hash) else { return nil }
         switch lookup {
         case .hit(let entry):
@@ -310,7 +310,7 @@ package final class WindowContentRenderer {
         Int(contentHash) &* 31 &+ Int(contentEpoch)
     }
 
-    private func rasterizeRowToAtlas(row: GUIVisualRow, ctLine: CTLine, reservation: Reservation,
+    private func rasterizeRowToAtlas(row: RenderRow, ctLine: CTLine, reservation: Reservation,
                                      atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         let lineWidth = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
 
@@ -343,25 +343,49 @@ package final class WindowContentRenderer {
 
     // MARK: - Simple Text Rendering
 
-    /// Renders a plain text string with a single color into the atlas.
-    ///
-    /// Used for gutter line numbers and diagnostic signs
-    /// that don't need the full span-based rendering pipeline. Bypasses
-    /// StyledRun entirely: creates NSAttributedString directly from the
-    /// text + color, rasterizes via CTLine, and uploads to the atlas.
-    ///
-    /// - Parameters:
-    ///   - text: The string to render.
-    ///   - fg: Foreground color as 24-bit RGB.
-    ///   - bold: Whether to use the bold font variant.
-    ///   - italic: Whether to use the italic font variant.
-    ///   - key: Atlas cache key (must be unique within the atlas namespace).
-    ///   - contentHash: Content hash for cache invalidation.
-    ///   - atlas: The texture atlas to upload into.
-    /// - Returns: An atlas entry, or nil if the text is empty.
-    func renderSimpleText(_ text: String, fg: UInt32, bold: Bool = false, italic: Bool = false,
-                          key: AtlasKey, contentHash: Int,
-                          atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+    /// Placement is a per-frame decision. The key describes the exact bitmap,
+    /// so this entry has no independently changing content revision.
+    package func renderGutterText(
+        _ text: String, fg: UInt32, face: GutterRaster.Face = .regular, windowId: UInt16,
+        atlas: LineTextureAtlas, metrics: inout FrameMetrics
+    ) -> AtlasEntry? {
+        let raster = GutterRaster(text: text, fg: fg, face: face, maxPixelWidth: maxLinePixelWidth)
+        return renderSimpleText(text, fg: fg, face: face, key: .gutterText(windowId: windowId, raster: raster),
+                                contentHash: 0, atlas: atlas, metrics: &metrics)
+    }
+
+    func renderMarkedText(_ marked: MarkedEditorText, atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+        var hash = Hasher()
+        hash.combine(marked.text)
+        hash.combine(marked.selectedRange)
+        hash.combine(defaultFgRGB)
+        guard let lookup = atlas.lookupOrReserve(key: .markedText(windowId: marked.windowID),
+                                                 contentHash: hash.finalize()) else { return nil }
+        switch lookup {
+        case .hit(let entry):
+            metrics.otherTexturesReused += 1
+            return entry
+        case .reserved(let reservation):
+            let value = NSMutableAttributedString(string: marked.text, attributes: [
+                .font: fontManager.primary.ctFont,
+                .foregroundColor: nsColor(from: defaultFgRGB),
+                .ligature: fontManager.primary.ligaturesEnabled ? 2 : 0,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ])
+            let selection = marked.selectedRange
+            if (0..<value.length).contains(selection.location), selection.length > 0 {
+                value.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue,
+                                   range: NSRange(location: selection.location, length: min(selection.length, value.length - selection.location)))
+            }
+            return rasterizeSimpleLineToAtlas(CTLineCreateWithAttributedString(value),
+                                              maxPixelWidth: maxLinePixelWidth,
+                                              reservation: reservation, atlas: atlas, metrics: &metrics)
+        }
+    }
+
+    private func renderSimpleText(_ text: String, fg: UInt32, face: GutterRaster.Face = .regular,
+                                  key: AtlasKey, contentHash: Int,
+                                  atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         guard !text.isEmpty else { return nil }
         guard let lookup = atlas.lookupOrReserve(key: key, contentHash: contentHash) else { return nil }
 
@@ -370,178 +394,20 @@ package final class WindowContentRenderer {
             metrics.otherTexturesReused += 1
             return entry
         case .reserved(let reservation):
-            return rasterizeSimpleTextToAtlas(text, fg: fg, bold: bold, italic: italic, reservation: reservation, atlas: atlas, metrics: &metrics)
+            return rasterizeSimpleTextToAtlas(text, fg: fg, style: face, reservation: reservation, atlas: atlas, metrics: &metrics)
         }
     }
 
-    /// Caches a pane's stationary label independently of document rows and local scrolling.
-    func renderFileLabel(_ identity: GUIFileIdentity, source: GUIReviewSource?, windowId: UInt16, maxPixelWidth: Int,
-                         primary: UInt32, secondary: UInt32, reviewInk: UInt32, atlas: LineTextureAtlas,
-                         metrics: inout FrameMetrics) -> AtlasEntry? {
-        let width = min(maxPixelWidth, maxLinePixelWidth)
-        guard width > 0 else { return nil }
-        var hash = Hasher()
-        hash.combine(identity)
-        hash.combine(width)
-        hash.combine(primary)
-        hash.combine(secondary)
-        hash.combine(source)
-        hash.combine(reviewInk)
-        let key = AtlasKey.fileLabel(windowId: windowId)
-        guard let lookup = atlas.lookupOrReserve(key: key, contentHash: hash.finalize()) else { return nil }
-        switch lookup {
-        case .hit(let entry):
-            metrics.otherTexturesReused += 1
-            return entry
-        case .reserved(let reservation):
-            let (line, baseline) = Self.fileLabelLayout(
-                identity, width: CGFloat(width) / scale, rowHeight: cellHeight,
-                editorFontSize: CTFontGetSize(fontManager.primary.ctFont),
-                primary: nsColor(from: identity.isFocused ? primary : secondary), secondary: nsColor(from: secondary),
-                source: source, reviewInk: nsColor(from: reviewInk)
-            )
-            return rasterizeSimpleLineToAtlas(line, maxPixelWidth: width, baseline: baseline, reservation: reservation, atlas: atlas, metrics: &metrics)
-        }
-    }
-
-    /// Fits the chrome face to the reserved editor row and centers its actual ascent and descent, including fallback glyphs.
-    package static func fileLabelLayout(_ identity: GUIFileIdentity, width: CGFloat, rowHeight: CGFloat, editorFontSize: CGFloat,
-                                primary: NSColor, secondary: NSColor, source: GUIReviewSource? = nil,
-                                reviewInk: NSColor? = nil) -> (line: CTLine, baseline: CGFloat) {
-        var size = min(Typography.Step.body.rawValue, editorFontSize)
-        while true {
-            let nameFont = NSFont.systemFont(ofSize: size, weight: identity.isFocused ? .semibold : .regular) as CTFont
-            let directoryFont = NSFont.systemFont(ofSize: size) as CTFont
-            let line = fileLabelLine(identity, width: width, nameFont: nameFont, directoryFont: directoryFont,
-                                     primary: primary, secondary: secondary, source: source, reviewInk: reviewInk)
-            var ascent: CGFloat = 0, descent: CGFloat = 0
-            _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-            ascent = max(ascent, ink.maxY)
-            descent = max(descent, -ink.minY)
-            let height = ascent + descent
-            if height <= rowHeight {
-                return (line, descent + (rowHeight - height) / 2)
-            }
-            // A smaller face can reveal a previously truncated fallback glyph, so measure the new line rather than assume its height.
-            size *= min(rowHeight / height, 0.98)
-        }
-    }
-
-    /// The shortest distinguishing directory takes precedence over general path at compact widths.
-    package static func fileLabelLine(_ identity: GUIFileIdentity, width: CGFloat, nameFont: CTFont, directoryFont: CTFont,
-                              primary: NSColor, secondary: NSColor,
-                              source: GUIReviewSource? = nil, reviewInk: NSColor? = nil) -> CTLine {
-        let nameStyle: [NSAttributedString.Key: Any] = [.font: nameFont, .foregroundColor: primary]
-        let directoryStyle: [NSAttributedString.Key: Any] = [.font: directoryFont, .foregroundColor: secondary]
-        func gap(_ style: [NSAttributedString.Key: Any], delegate: CTRunDelegate) -> NSAttributedString {
-            var attributes = style
-            attributes[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
-            return NSAttributedString(string: " ", attributes: attributes)
-        }
-        let separation = gap(directoryStyle, delegate: fileLabelSeparation)
-        let marker = NSMutableAttributedString()
-        if identity.isModified {
-            marker.append(NSAttributedString(string: "●", attributes: nameStyle))
-            marker.append(gap(nameStyle, delegate: fileLabelMarkerGap))
-        }
-        let name = NSMutableAttributedString(attributedString: marker)
-        name.append(NSAttributedString(string: identity.basename, attributes: nameStyle))
-        if let source {
-            let positionStyle: [NSAttributedString.Key: Any] = [
-                .font: directoryFont, .foregroundColor: reviewInk ?? secondary
-            ]
-            func sourceLine(directory: String, position: String) -> CTLine {
-                let text = NSMutableAttributedString(attributedString: name)
-                if !directory.isEmpty {
-                    text.append(separation)
-                    text.append(NSAttributedString(string: directory, attributes: directoryStyle))
-                }
-                text.append(separation)
-                text.append(NSAttributedString(string: position, attributes: positionStyle))
-                return CTLineCreateWithAttributedString(text)
-            }
-            let position = "change \(source.ordinal) of \(source.total)"
-            let full = sourceLine(directory: identity.directory, position: position)
-            if CTLineGetTypographicBounds(full, nil, nil, nil) <= width { return full }
-            let noDirectory = sourceLine(directory: "", position: position)
-            if CTLineGetTypographicBounds(noDirectory, nil, nil, nil) <= width { return noDirectory }
-
-            let compact = "\(source.ordinal)/\(source.total)"
-            let short = sourceLine(directory: "", position: compact)
-            if CTLineGetTypographicBounds(short, nil, nil, nil) <= width { return short }
-
-            let token = NSMutableAttributedString(string: "…", attributes: nameStyle)
-            token.append(separation)
-            token.append(NSAttributedString(string: compact, attributes: positionStyle))
-            let truncation = CTLineCreateWithAttributedString(token)
-            return CTLineCreateTruncatedLine(short, width, .end, truncation)
-                ?? CTLineCreateWithAttributedString(NSAttributedString(string: compact, attributes: positionStyle))
-        }
-        func line(_ directory: String) -> CTLine {
-            guard !directory.isEmpty else { return CTLineCreateWithAttributedString(name) }
-            let text = NSMutableAttributedString(attributedString: name)
-            text.append(separation)
-            text.append(NSAttributedString(string: directory, attributes: directoryStyle))
-            return CTLineCreateWithAttributedString(text)
-        }
-        let full = line(identity.displayDirectory)
-        if CTLineGetTypographicBounds(full, nil, nil, nil) <= width { return full }
-
-        let qualifier = identity.qualifier
-        if qualifier.isEmpty {
-            let basename = line("")
-            let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: nameStyle))
-            return CTLineCreateTruncatedLine(basename, width, .end, ellipsis) ?? basename
-        }
-        let compact = qualifier == identity.displayDirectory ? full : line(qualifier)
-        if CTLineGetTypographicBounds(compact, nil, nil, nil) <= width { return compact }
-
-        // The truncation token carries the complete qualifier, even when only a prefix of the filename fits.
-        let tokenText = NSMutableAttributedString(string: "…", attributes: nameStyle)
-        tokenText.append(separation)
-        tokenText.append(NSAttributedString(string: qualifier, attributes: directoryStyle))
-        let token = CTLineCreateWithAttributedString(tokenText)
-        // Keep the modified dot when possible; at the tightest width preserve the start
-        // of the qualifier (the distinguishing component precedes any common suffix).
-        let minimum = NSMutableAttributedString(attributedString: marker)
-        minimum.append(NSAttributedString(string: qualifier, attributes: directoryStyle))
-        let minimumLine = CTLineCreateWithAttributedString(minimum)
-        let markWidth = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(marker), nil, nil, nil)
-        if CTLineGetTypographicBounds(token, nil, nil, nil) + markWidth < width,
-           let truncated = CTLineCreateTruncatedLine(compact, width, .end, token) {
-            return truncated
-        }
-        let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: directoryStyle))
-        return CTLineCreateTruncatedLine(minimumLine, width, .end, ellipsis) ?? minimumLine
-    }
-
-    // A run delegate makes the invisible space's advance an exact point metric, independent of the chosen face.
-    private static let fileLabelSeparation = spacingRun(width: Spacing.xl)
-    private static let fileLabelMarkerGap = spacingRun(width: Spacing.sm)
-
-    private static func spacingRun(width: CGFloat) -> CTRunDelegate {
-        let value = Unmanaged.passRetained(NSNumber(value: Double(width)))
-        var callbacks = CTRunDelegateCallbacks(
-            version: kCTRunDelegateVersion1,
-            dealloc: { Unmanaged<NSNumber>.fromOpaque($0).release() },
-            getAscent: { _ in 0 },
-            getDescent: { _ in 0 },
-            getWidth: { CGFloat(Unmanaged<NSNumber>.fromOpaque($0).takeUnretainedValue().doubleValue) }
-        )
-        guard let delegate = CTRunDelegateCreate(&callbacks, value.toOpaque()) else {
-            value.release()
-            preconditionFailure("Core Text rejected its spacing run delegate")
-        }
-        return delegate
-    }
-
-    private func rasterizeSimpleTextToAtlas(_ text: String, fg: UInt32, bold: Bool, italic: Bool,
+    private func rasterizeSimpleTextToAtlas(_ text: String, fg: UInt32, style: GutterRaster.Face,
                                             reservation: Reservation, atlas: LineTextureAtlas,
                                             metrics: inout FrameMetrics) -> AtlasEntry? {
         let fgColor = nsColor(from: fg)
         let face = fontManager.primary
-        let font = (italic ? face.ctFontItalic : bold ? face.ctFontBold : nil) ?? face.ctFont
+        let font = switch style {
+        case .regular: face.ctFont
+        case .bold: face.ctFontBold ?? face.ctFont
+        case .italic: face.ctFontItalic ?? face.ctFont
+        }
         let ligatures = fontManager.primary.ligaturesEnabled ? 2 : 0
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -597,7 +463,7 @@ package final class WindowContentRenderer {
         case .shared: 5
         }
         // Both palettes can appear in one draw batch, so their entries cannot share a slot.
-        let key = AtlasKey(namespace: .gutterTwist, windowId: windowId, row: markIndex, subIndex: shared ? 1 : 0)
+        let key = AtlasKey.gutterTwist(windowId: windowId, variant: markIndex, shared: shared)
         var hash = Hasher()
         hash.combine(strand)
         hash.combine(shade)
@@ -814,8 +680,8 @@ package final class WindowContentRenderer {
     /// Drops `scrollLeft` display columns from the start and keeps at most
     /// `viewportCols` display columns. Span boundaries are adjusted to
     /// the clipped coordinate system (0-based from the visible left edge).
-    package func clipRowToViewport(_ row: GUIVisualRow, scrollLeft: Int, viewportCols: Int) -> GUIVisualRow {
-        ResidentRenderPreparation.clip(
+    package func clipRowToViewport(_ row: RenderRow, scrollLeft: Int, viewportCols: Int) -> RenderRow {
+        RenderRowPreparation.clip(
             row: row, scrollLeft: scrollLeft, viewportCols: viewportCols
         )
     }

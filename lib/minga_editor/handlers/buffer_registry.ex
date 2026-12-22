@@ -7,6 +7,8 @@ defmodule MingaEditor.Handlers.BufferRegistry do
 
   alias Minga.Buffer
   alias Minga.Buffer.UndoHistory
+  alias Minga.LSP.Client
+  alias Minga.LSP.SyncServer
   alias MingaEditor.MessageLog
   alias Minga.Project.FileRef
   alias Minga.Project.Root
@@ -15,13 +17,17 @@ defmodule MingaEditor.Handlers.BufferRegistry do
 
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.Commands
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.HugeFile
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.HighlightSync
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.LSP.FormatLifecycle
   alias MingaEditor.Session.CrashRecovery
   alias MingaEditor.Layout
   alias MingaEditor.Shell.BufferMetadata
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.{HoverPopupWorkflow, ModalWorkflow}
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.TabWorkflow
@@ -30,6 +36,8 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.LSP.FormatOperation
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
@@ -38,6 +46,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   alias MingaEditor.State.TabBar
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
+  alias MingaEditor.WindowSync
   alias Minga.Project.FileTree
   alias MingaEditor.WindowTree
 
@@ -101,12 +110,14 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     transitioned =
       transitioned
       |> EditorState.install_buffer_shell_transition(runtime, workspace)
+      |> WindowSync.sync_active_window()
       |> EditorState.record_buffer_identity(pid, identity)
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
 
     next_state =
       transitioned
       |> HighlightSync.ensure_active_buffer_presentation(old_buffer)
-      |> record_jump_unless_preview(context, old_buffer)
+      |> record_jump_unless_preview(context, state.workspace.windows, old_buffer)
 
     log_buffer_shell_transition(state, next_state, metadata)
 
@@ -180,13 +191,19 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   @spec record_jump_unless_preview(
           EditorState.t(),
           MingaEditor.Shell.buffer_add_context(),
+          Windows.t(),
           pid() | nil
         ) ::
           EditorState.t()
-  defp record_jump_unless_preview(state, :preview, _old_buffer), do: state
+  defp record_jump_unless_preview(state, :preview, _old_windows, _old_buffer), do: state
 
-  defp record_jump_unless_preview(state, _context, old_buffer),
-    do: MingaEditor.Editing.record_buffer_leave(state, old_buffer)
+  defp record_jump_unless_preview(state, _context, old_windows, old_buffer),
+    do:
+      MingaEditor.Editing.record_buffer_leave(
+        state,
+        Windows.active_struct(old_windows),
+        old_buffer
+      )
 
   @doc "Closes only this exact buffer if its owner confirms it is clean and closable."
   @spec close_if_clean(state(), pid()) :: {:ok, state()} | {:error, term()}
@@ -226,12 +243,14 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   def retire_dead_buffer(%EditorState{} = state, pid) when is_pid(pid) do
     state = ShellWorkflow.ensure_available(state)
     Minga.Log.info(:editor, "Buffer process #{inspect(pid)} died, removing from state")
+    conflict_freed? = conflict_owned_by?(state, pid)
     {crash, state} = EditorState.take_buffer_crash(state, pid)
     was_active? = state.workspace.buffers.active == pid
 
     transitioned =
       state
       |> release_buffer_monitor(pid)
+      |> MingaEditor.Shell.Traditional.InFileReview.retire_confirmed_save(pid)
       |> HighlightSync.close_buffer(pid)
       |> remove_retired_buffer(pid)
 
@@ -239,7 +258,14 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       Runtime.route_buffer_died(transitioned.shell_runtime, transitioned.workspace, pid)
 
     transitioned =
-      EditorState.install_buffer_shell_transition(transitioned, runtime, workspace)
+      transitioned
+      |> EditorState.install_buffer_shell_transition(runtime, workspace)
+      |> WindowSync.sync_active_window()
+
+    transitioned =
+      if conflict_freed?,
+        do: MingaEditor.Handlers.FileEventHandler.recheck_deferred_conflicts(transitioned),
+        else: transitioned
 
     # A buffer that crashed with unsaved text announced its swap file.
     # The file is reopened with that text once the dead buffer is gone.
@@ -247,16 +273,146 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     |> CrashRecovery.schedule(crash, was_active?)
   end
 
+  @spec conflict_owned_by?(state(), pid()) :: boolean()
+  defp conflict_owned_by?(
+         %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buffer}}}}},
+         buffer
+       ),
+       do: true
+
+  defp conflict_owned_by?(_state, _buffer), do: false
+
   @doc "Removes a retired buffer and initializes its live replacement panes at the new buffer's cursor."
   @spec remove_retired_buffer(state(), pid()) :: state()
   def remove_retired_buffer(%EditorState{} = state, buffer) when is_pid(buffer) do
     retargeted =
       for {id, %Window{content: {:buffer, ^buffer}}} <- state.workspace.windows.map, do: id
 
+    state = HoverPopupWorkflow.retire_buffer(state, buffer)
+    {state, retired_operations, leftover_workers} = EditorState.retire_buffer(state, buffer)
+    cancel_retired_requests(retired_operations, leftover_workers)
+
     state
-    |> EditorState.remove_buffer(buffer)
+    |> retire_modal_effects_for_buffer(buffer)
     |> initialize_retargeted_panes(retargeted)
+    |> settle_retired_operations(retired_operations)
+    |> ModalWorkflow.dismiss_if_stale()
   end
+
+  @spec retire_modal_effects_for_buffer(state(), pid()) :: state()
+  defp retire_modal_effects_for_buffer(
+         %EditorState{
+           shell_runtime: %Runtime{
+             state: %TraditionalState{modal: {:conflict, %{buffer: buffer}}}
+           }
+         } = state,
+         buffer
+       ) do
+    state
+    |> ModalWorkflow.resolve_conflict(buffer)
+    |> MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss()
+  end
+
+  defp retire_modal_effects_for_buffer(
+         %EditorState{
+           shell_runtime: %Runtime{
+             state: %TraditionalState{modal: {:completion, %{buffer: buffer}}}
+           }
+         } = state,
+         buffer
+       ) do
+    ModalWorkflow.dismiss(state)
+  end
+
+  defp retire_modal_effects_for_buffer(state, _buffer), do: state
+
+  @spec cancel_retired_requests([LSPState.retired_operation()], [pid()]) :: :ok
+  defp cancel_retired_requests(retired_operations, leftover_workers) do
+    Enum.each(leftover_workers, &SyncServer.cancel_document_request/1)
+    Enum.each(retired_operations, &cancel_retired_request/1)
+  end
+
+  @spec cancel_retired_request(LSPState.retired_operation()) :: :ok
+  defp cancel_retired_request({_ref, {:format, %FormatOperation{} = operation}, worker}) do
+    if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+    FormatLifecycle.cancel(operation)
+  end
+
+  defp cancel_retired_request({_ref, _request, worker}) when is_pid(worker),
+    do: SyncServer.cancel_document_request(worker)
+
+  defp cancel_retired_request({ref, request, nil}) do
+    case retired_request_client(request) do
+      client when is_pid(client) -> Client.cancel_request(client, ref)
+      nil -> :ok
+    end
+  end
+
+  @spec retired_request_client(LSPState.pending_request()) :: pid() | nil
+  defp retired_request_client({:response, _kind, client, _buffer, _snapshot, _tab, _cursor}),
+    do: client
+
+  defp retired_request_client({:navigation, _kind, %{client: client}, _tab, _cursor, _focus}),
+    do: client
+
+  defp retired_request_client({:selection_range, %{document: %{client: client}}}), do: client
+
+  defp retired_request_client({:inlay_hint, client, _buffer, _snapshot, _tab, _top, _rows}),
+    do: client
+
+  # Session-based completion work is canceled by dismissing its owning modal.
+  defp retired_request_client(
+         {:completion_result, _role, client, _buffer, _snapshot, _gen, _pos}
+       ),
+       do: client
+
+  defp retired_request_client({:completion_resolve, client, _buffer, _snapshot, _gen, _item}),
+    do: client
+
+  defp retired_request_client({:signature_help, client, _buffer, _snapshot, _pos}), do: client
+
+  defp retired_request_client({:workspace_operation, _kind, _op_id, _tab, %{client: client}}),
+    do: client
+
+  defp retired_request_client({:workspace_response, _kind, _gen, %{client: client}, _tab, _pos}),
+    do: client
+
+  defp retired_request_client({:prepare_rename, %{client: client}, _encoding, _tab, _pos}),
+    do: client
+
+  defp retired_request_client(_request), do: nil
+
+  @spec settle_retired_operations(state(), [LSPState.retired_operation()]) :: state()
+  defp settle_retired_operations(state, retired_operations) do
+    Enum.reduce(retired_operations, state, &settle_retired_operation/2)
+  end
+
+  @spec settle_retired_operation(LSPState.retired_operation(), state()) :: state()
+  defp settle_retired_operation(
+         {ref, {:navigation, _kind, _context, _tab_id, _cursor, _focus}, _worker},
+         state
+       ) do
+    Ordered.retire_wait(state, {:navigation, ref})
+  end
+
+  defp settle_retired_operation({ref, {:selection_range, _origin}, _worker}, state) do
+    Ordered.retire_wait(state, {:selection, ref})
+  end
+
+  defp settle_retired_operation(
+         {_ref, {:format, %FormatOperation{continuation: nil}}, _worker},
+         state
+       ),
+       do: state
+
+  defp settle_retired_operation(
+         {_ref, {:format, %FormatOperation{continuation: continuation}}, _worker},
+         state
+       ) do
+    BufferManagement.continue_after_format(state, continuation, {:failed, :not_alive})
+  end
+
+  defp settle_retired_operation(_other, state), do: state
 
   @spec initialize_retargeted_panes(state(), [Window.id()]) :: state()
   defp initialize_retargeted_panes(state, []), do: state
@@ -265,12 +421,18 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     # Retirement assigns the same replacement buffer to every affected pane.
     case Windows.fetch(state.workspace.windows, first) do
       {:ok, %Window{content: {:buffer, replacement}}} ->
-        checkpoint = Buffer.cursor_checkpoint(replacement)
+        {_pos, seq} = checkpoint = Buffer.cursor_checkpoint(replacement)
 
         workspace =
           Enum.reduce(ids, state.workspace, fn id, workspace ->
             window = Map.fetch!(workspace.windows.map, id)
-            SessionState.replace_window(workspace, id, Window.remember_cursor(window, checkpoint))
+
+            updated =
+              window
+              |> Window.remember_cursor(checkpoint)
+              |> Window.sync_anchor_sequence(seq)
+
+            SessionState.replace_window(workspace, id, updated)
           end)
 
         %{state | workspace: workspace}
@@ -454,7 +616,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       ) do
     with {:ok, %Conversation{session: ^session, ui: %{connection: %{target: ^target}}}} <-
            Conversations.fetch(state, id),
-         {:ok, prepared_focus} <- prepare_review_source_focus(state, anchor, buffer),
+         {:ok, prepared_focus} <- prepare_review_source_focus(state, anchor, buffer, id),
          {:ok, {line, _} = position} <- Buffer.move_to_local_review_unit(buffer, unit, path) do
       prepared = WindowFocus.prepared_buffer_focus_state(prepared_focus)
 
@@ -479,9 +641,9 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     end
   end
 
-  @spec prepare_review_source_focus(state(), Window.id(), pid()) ::
+  @spec prepare_review_source_focus(state(), Window.id(), pid(), Conversation.id()) ::
           {:ok, WindowFocus.prepared_buffer_focus()} | {:error, term()}
-  defp prepare_review_source_focus(state, anchor, buffer) do
+  defp prepare_review_source_focus(state, anchor, buffer, conversation) do
     windows = state.workspace.windows
 
     case Windows.fetch(windows, anchor) do
@@ -498,7 +660,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
               SessionState.replace_window(
                 state.workspace,
                 anchor,
-                Window.show_buffer(source, buffer)
+                source |> Window.show_buffer(buffer) |> MingaEditor.WindowSync.attach_window()
               )
 
             WindowFocus.prepare_buffer_focus_result(
@@ -506,6 +668,11 @@ defmodule MingaEditor.Handlers.BufferRegistry do
               anchor,
               buffer
             )
+        end
+
+      {:ok, %Window{content: {:agent_chat, ^conversation}}} ->
+        with {:ok, staged, pane, _} <- stage_verified_source(state, buffer, conversation) do
+          WindowFocus.prepare_buffer_focus_result(staged, pane, buffer)
         end
 
       _missing ->
@@ -719,21 +886,18 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     pid in buffer_inventory(state)
   end
 
-  # Like register_buffer but adds the buffer in the background without
-  # switching the active window. Used by ensure_buffer_for_path so agent
-  # edits don't yank the user away from their current file.
-  # Skips code_lens/inlay_hint scheduling; those are lazy-loaded when
-  # the user explicitly opens the buffer.
+  @doc "Adds a monitored buffer without changing any pane or scheduling presentation work."
+  @spec add_background_buffer(state(), pid()) :: state()
+  def add_background_buffer(state, buffer_pid) do
+    buffers = Buffers.add_background(state.workspace.buffers, buffer_pid)
+    workspace = SessionState.set_buffers(state.workspace, buffers)
+    monitor_buffer(%{state | workspace: workspace}, buffer_pid)
+  end
+
   @spec register_buffer_background(state(), pid(), String.t()) :: state()
   def register_buffer_background(state, buffer_pid, file_path) do
-    buffers = Buffers.add_background(state.workspace.buffers, buffer_pid)
-    workspace = MingaEditor.Session.State.set_buffers(state.workspace, buffers)
-    state = %{state | workspace: workspace}
-
-    state = MingaEditor.Handlers.BufferRegistry.monitor_buffer(state, buffer_pid)
-
     MessageLog.log_file(
-      state,
+      add_background_buffer(state, buffer_pid),
       "Opened (agent)",
       "Opened (agent): #{file_path}",
       Buffer.file_path(buffer_pid)
@@ -945,10 +1109,13 @@ defmodule MingaEditor.Handlers.BufferRegistry do
         {:empty, :semantic} -> nil
       end
 
+    checkpoint = {_pos, seq} = Buffer.cursor_checkpoint(buffer)
+
     window =
       source
       |> Window.show_buffer(buffer)
-      |> Window.remember_cursor(Buffer.cursor_checkpoint(buffer))
+      |> Window.remember_cursor(checkpoint)
+      |> Window.sync_anchor_sequence(seq)
 
     buffers = state.workspace.buffers
 

@@ -235,7 +235,7 @@ defmodule MingaEditor.StatusBar.DataTest do
 
     text = modeline_text(segments)
 
-    assert String.contains?(text, "Minga working sonnet | thinking")
+    assert String.contains?(text, "1 working sonnet | thinking")
     refute String.contains?(text, "Thinking")
   end
 
@@ -345,12 +345,14 @@ defmodule MingaEditor.StatusBar.DataTest do
         state
         |> with_conversation(session)
         |> focus_conversation()
-        |> MingaEditor.AgentLifecycle.cache_messages([
-          {:user, "first"},
-          {:assistant, "answer"},
-          {:user, "second", []},
-          {:assistant, "more"}
-        ])
+        |> MingaEditor.AgentLifecycle.restore_remote_transcript(
+          Minga.Test.TranscriptFixture.capture([
+            {:user, "first"},
+            {:assistant, "answer"},
+            {:user, "second", []},
+            {:assistant, "more"}
+          ])
+        )
 
       assert %Data{content: %StatusAgent{} = agent} = Data.from_state(state)
       assert agent.message_count == 2
@@ -371,7 +373,7 @@ defmodule MingaEditor.StatusBar.DataTest do
     assert %Data{common: agent_common, content: %StatusAgent{} = agent_data} =
              Data.from_state(state)
 
-    assert agent_common.status.file.name == ""
+    assert agent_common.status.file.name == "New agent"
     assert agent_data.session_status == :thinking
 
     workspace = SessionState.focus_window(state.workspace, source_id, nil)
@@ -398,7 +400,7 @@ defmodule MingaEditor.StatusBar.DataTest do
     assert common.status.agent.agent_status == :needs_you
   end
 
-  test "a conversation without a file omits the filename while project Home names itself" do
+  test "a focused conversation names itself in the surface slot while project Home names itself" do
     buffer_state =
       put_in(
         state_with_tab_bar(TabBar.new(Tab.new_file(1, "main.ex"))).workspace.launchpad,
@@ -412,7 +414,7 @@ defmodule MingaEditor.StatusBar.DataTest do
              content: %StatusBuffer{}
            } = home_data
 
-    theme = MingaEditor.UI.Theme.get!(:doom_one)
+    theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
 
     %{left: home_left, right: home_right} =
       Data.with_modeline_segments(home_data, theme).common.status.modeline_segments
@@ -428,7 +430,7 @@ defmodule MingaEditor.StatusBar.DataTest do
     assert %Data{
              common: %Common{
                status: %SemanticStatusData{
-                 file: %StatusFile{name: "", filetype: :text},
+                 file: %StatusFile{name: "New agent", filetype: :text},
                  cursor: %StatusCursor{line: 0, col: 0, line_count: 1}
                }
              },
@@ -444,7 +446,8 @@ defmodule MingaEditor.StatusBar.DataTest do
 
     ids = Enum.map(left ++ right, & &1.id)
     assert :mode in ids
-    refute :filename in ids
+    assert :filename in ids
+    assert %{text: "New agent", icon: nil} = Enum.find(left, &(&1.id == :filename))
     refute :filetype in ids
     refute :position in ids
   end
@@ -621,12 +624,12 @@ defmodule MingaEditor.StatusBar.DataTest do
       refute :filetype in ids
       # Leader keys would type into the goal, so no segment teaches one.
       assert Enum.all?(segments.left ++ segments.right, &(&1.key in [nil, ""]))
-      assert Enum.find(segments.right, &(&1.id == :position)).text == "1:7"
+      assert Enum.find(segments.right, &(&1.id == :position)).text == "Ln 1, Col 7"
     end
   end
 
   describe "modeline facts" do
-    test "pending task requests count together while the Minga segment describes the focused conversation" do
+    test "pending task requests count together in one needs-you chip while the surface anchor names the focused conversation" do
       session = self()
       background = start_supervised!({SilentSession, self()})
       target = Target.new(@conversation_id, "turn-id", "tool-id")
@@ -639,6 +642,7 @@ defmodule MingaEditor.StatusBar.DataTest do
           title: "inspect source",
           session_id: @conversation_id
         )
+        |> AgentConnection.observe_task_event(session, {:status_changed, :tool_executing}, 1)
         |> AgentConnection.observe_task_event(session, {:approval_pending, approval}, 1)
         |> AgentConnection.follow_task(background, 0, title: "update notes")
         |> AgentConnection.observe_task_event(background, {:status_changed, :tool_executing}, 1)
@@ -667,17 +671,18 @@ defmodule MingaEditor.StatusBar.DataTest do
       %Data{common: %Common{status: %SemanticStatusData{modeline_segments: segments}}} =
         Data.with_modeline_segments(data, state.appearance.theme, table)
 
-      ids = Enum.map(segments.left, & &1.id)
-      assert :needs_you in ids
+      assert %{text: "inspect source", icon: nil} =
+               Enum.find(segments.left, &(&1.id == :filename))
 
       assert %{
+               text: "2 needs you",
                state: :needs_you,
-               target: {:toggle_agent_conversation, @conversation_id},
-               label: label
-             } = Enum.find(segments.left, &(&1.id == :minga))
+               target: :agent_tasks,
+               label: "2 agents need you"
+             } = Enum.find(segments.left, &(&1.id == :needs_you))
 
-      assert label =~ "Agent: inspect source"
-      assert label =~ "wants to run a command"
+      # No separate duplicate :minga chip while every agent is accounted for by needs_you.
+      refute Enum.any?(segments.left, &(&1.id == :minga))
 
       connection = AgentConnection.resolve_task_approval(connection, session, target)
 
@@ -688,9 +693,144 @@ defmodule MingaEditor.StatusBar.DataTest do
 
       assert cleared.common.needs_you_count == 1
       assert cleared.common.status.agent.agent_status == :tool_executing
+
+      %Data{common: %Common{status: %SemanticStatusData{modeline_segments: cleared_segments}}} =
+        Data.with_modeline_segments(cleared, state.appearance.theme, table)
+
+      assert %{text: "1 needs you", state: :needs_you} =
+               Enum.find(cleared_segments.left, &(&1.id == :needs_you))
+
+      assert %{text: "1 working", state: :working, target: :agent_tasks} =
+               Enum.find(cleared_segments.left, &(&1.id == :minga))
     end
 
-    test "the remembered conversation has exact task facts and stale actions refuse" do
+    test "multi-conversation session_agents counts top-level conversations only and excludes child subagents" do
+      top_a = start_supervised!({SilentSession, self()}, id: :top_a)
+      top_b = start_supervised!({SilentSession, self()}, id: :top_b)
+      child_a = start_supervised!({SilentSession, self()}, id: :child_a)
+      child_b = start_supervised!({SilentSession, self()}, id: :child_b)
+      {state, _buf} = state_with_buffer("source", nil, :text)
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(self(), 0,
+          session_id: @conversation_id,
+          title: "Fix retry loop"
+        )
+        |> AgentConnection.observe_task_event(self(), {:status_changed, :thinking}, 1)
+        |> AgentConnection.follow_task(top_a, 0, session_id: "conv-a", title: "Audit protocol")
+        |> AgentConnection.observe_task_event(top_a, {:status_changed, :tool_executing}, 1)
+        |> AgentConnection.follow_task(top_b, 0, session_id: "conv-b", title: "Write tests")
+        |> AgentConnection.observe_task_event(top_b, {:status_changed, :thinking}, 1)
+        |> AgentConnection.follow_task(child_a, 0, parent: self(), title: "subagent 1")
+        |> AgentConnection.observe_task_event(child_a, {:status_changed, :thinking}, 1)
+        |> AgentConnection.follow_task(child_b, 0, parent: top_a, title: "subagent 2")
+        |> AgentConnection.observe_task_event(child_b, {:status_changed, :tool_executing}, 1)
+
+      state = %{state | agent_connection: connection}
+
+      table = :"multi_conversation_#{System.unique_integer([:positive])}"
+      start_supervised!({ModelineSegments, name: table})
+
+      data =
+        Data.from_state(state)
+        |> Data.with_modeline_segments(state.appearance.theme, table)
+
+      assert data.common.session_agents.working_count == 3
+
+      assert %{
+               text: "3 working",
+               compact: "3",
+               state: :working,
+               target: :agent_tasks,
+               label: label
+             } = Enum.find(data.common.status.modeline_segments.left, &(&1.id == :minga))
+
+      assert label =~ "3 agents working"
+      assert label =~ "Fix retry loop"
+      assert label =~ "Audit protocol"
+      assert label =~ "Write tests"
+      refute label =~ "subagent"
+    end
+
+    test "SPC a v stays on a remembered idle or stopped conversation while 1 working targets the working conversation without advertising SPC a v" do
+      alias MingaEditor.Agent.WorkspaceStatus
+
+      working_session = start_supervised!({SilentSession, self()}, id: :working_other)
+      working_id = "working-other"
+      {state, _buf} = state_with_buffer("source", nil, :text)
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(self(), 0,
+          session_id: @conversation_id,
+          title: "Remembered chat"
+        )
+        |> AgentConnection.follow_task(working_session, 0,
+          session_id: working_id,
+          title: "Background work"
+        )
+        |> AgentConnection.observe_task_event(working_session, {:status_changed, :thinking}, 1)
+
+      table = :"remembered_vs_working_#{System.unique_integer([:positive])}"
+      start_supervised!({ModelineSegments, name: table})
+
+      minga = fn s ->
+        data = Data.from_state(s) |> Data.with_modeline_segments(s.appearance.theme, table)
+        Enum.find(data.common.status.modeline_segments.left, &(&1.id == :minga))
+      end
+
+      # Case 1: Remembered conversation A is idle while B is working.
+      idle_state =
+        %{state | agent_connection: connection}
+        |> with_conversation(self(), :idle)
+        |> Conversations.open(
+          Conversation.new(working_id, UIState.new())
+          |> Conversation.attach(working_session)
+          |> Conversation.set_status(:thinking)
+        )
+
+      assert WorkspaceStatus.modeline_id(idle_state) == @conversation_id
+
+      assert %{
+               text: "1 working",
+               target: {:open_agent_conversation, ^working_id},
+               key: ""
+             } = minga.(idle_state)
+
+      # Case 2: Remembered conversation A is stopped while B is working.
+      stopped_connection =
+        connection
+        |> AgentConnection.observe_task_event(self(), {:status_changed, :thinking}, 1)
+        |> AgentConnection.observe_task_event(self(), {:status_changed, :stopped}, 2)
+
+      stopped_state =
+        %{idle_state | agent_connection: stopped_connection}
+        |> then(fn s ->
+          {:ok, conv} = Conversations.fetch(s, @conversation_id)
+          Conversations.open(s, Conversation.set_status(conv, :stopped))
+        end)
+
+      assert WorkspaceStatus.modeline_id(stopped_state) == @conversation_id
+
+      assert %{
+               text: "1 working",
+               target: {:open_agent_conversation, ^working_id},
+               key: ""
+             } = minga.(stopped_state)
+
+      # Case 3: When nothing is remembered (or B itself is remembered), SPC a v opens B and the chip advertises SPC a v.
+      unremembered_state = %{idle_state | last_conversation: nil}
+      assert WorkspaceStatus.modeline_id(unremembered_state) == working_id
+
+      assert %{
+               text: "1 working",
+               target: {:open_agent_conversation, ^working_id},
+               key: "SPC a v"
+             } = minga.(unremembered_state)
+    end
+
+    test "the session-wide agents cluster stays accurate across conversations and refuses stale direct-open actions" do
       {state, _buf} = state_with_buffer("source", nil, :text)
       other = start_supervised!({SilentSession, self()})
       other_id = "other-goal"
@@ -736,32 +876,48 @@ defmodule MingaEditor.StatusBar.DataTest do
       end
 
       assert %{
+               text: "1 working",
                state: :working,
-               compact: "2/3",
+               compact: "1",
                label: label,
-               target: {:toggle_agent_conversation, @conversation_id}
+               target: {:open_agent_conversation, @conversation_id}
              } = minga.(state)
 
       assert label =~ "Edit source"
-      assert label =~ "step 2 of 3"
 
+      # Remembering another non-working conversation still reports the sole working conversation.
       other_state = Conversations.remember(state, other_id)
 
       assert %{
-               state: :waiting,
-               compact: "",
+               text: "1 working",
+               state: :working,
+               compact: "1",
                label: label,
-               target: {:toggle_agent_conversation, ^other_id}
+               target: {:open_agent_conversation, @conversation_id}
              } = minga.(other_state)
 
-      assert label =~ "Write notes"
-      assert label =~ "retry in"
-      refute label =~ "Edit source"
+      assert label =~ "Edit source"
 
+      # Stale open_agent_conversation for a non-working conversation is refused.
       assert MingaEditor.Handlers.GuiActionHandler.dispatch(
                other_state,
-               {:execute_command, "toggle_agent_conversation:" <> @conversation_id}
+               {:execute_command, "open_agent_conversation:" <> other_id}
              ) == other_state
+
+      # Once the working agent finishes, the waiting agent surfaces as "1 waiting".
+      idle_connection =
+        AgentConnection.observe_task_event(connection, self(), {:status_changed, :idle}, 3)
+
+      waiting_state =
+        %{other_state | agent_connection: idle_connection}
+        |> with_conversation(self(), :idle)
+
+      assert %{
+               text: "1 waiting",
+               state: :waiting,
+               compact: "1",
+               target: :agent_tasks
+             } = minga.(waiting_state)
 
       failed_id = make_ref()
       {connection, _} = AgentConnection.start_task(connection, failed_id, "Third goal", 3)
@@ -1211,30 +1367,30 @@ defmodule MingaEditor.StatusBar.DataTest do
   describe "modeline review position projection" do
     test "editing between pending regions leaves the modeline inactive until reaching a region" do
       {state, buffer} = review_state()
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       Buffer.move_to(buffer, {1, 0})
       refute segment(state, :change)
       replace_review_text(buffer, {1, 0}, 0, "!", EditSource.user())
       assert Buffer.content(buffer) == "ABC\n!separator\nDEF"
       refute segment(state, :change)
       Buffer.move_to(buffer, {2, 0})
-      assert %{text: "change 2/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 2 of 2"} = segment(state, :change)
     end
 
     test "a human insertion inside a ribbon does not add a head or become a target" do
       {state, buffer} = review_state()
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       replace_review_text(buffer, {0, 1}, 0, "!", EditSource.user())
       Buffer.move_to(buffer, {0, 0})
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       Buffer.move_to(buffer, {0, 1})
       refute segment(state, :change)
       Buffer.move_to(buffer, {0, 2})
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       assert {:ok, first, _, _} = Buffer.prepare_review(buffer, {:cursor, 1})
       assert :ok = Buffer.decide_review(buffer, first, :keep)
       Buffer.move_to(buffer, {2, 0})
-      assert %{text: "change 1/1"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 1"} = segment(state, :change)
     end
   end
 

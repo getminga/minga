@@ -29,6 +29,27 @@ defmodule MingaAgent.SessionQueueTest do
     end
   end
 
+  defmodule RejectingContinueFollowUp do
+    alias Minga.Test.ProviderRequest
+    alias Minga.Test.SessionSlowMockProvider
+
+    defdelegate start_link(opts), to: SessionSlowMockProvider
+    defdelegate continue(pid, request), to: SessionSlowMockProvider
+    defdelegate abort(pid, request_id), to: SessionSlowMockProvider
+    defdelegate new_session(pid), to: SessionSlowMockProvider
+    defdelegate get_state(pid), to: SessionSlowMockProvider
+    defdelegate set_model(pid, model), to: SessionSlowMockProvider
+
+    @spec send_prompt(pid(), MingaAgent.Session.Request.t()) ::
+            :ok | {:error, :cost_limit_reached}
+    def send_prompt(pid, request) do
+      case ProviderRequest.text(request) do
+        "second" -> {:error, :cost_limit_reached}
+        _ -> SessionSlowMockProvider.send_prompt(pid, request)
+      end
+    end
+  end
+
   describe "combine_queue_entries_to_text/1" do
     test "formats string and content-part queues" do
       text_parts = [
@@ -586,6 +607,178 @@ defmodule MingaAgent.SessionQueueTest do
       # A recalled message is in the composer now: it is not among the removed ones.
       assert {:ok, %{pending: pending, removed: []}} = Session.queue_contents(session, id)
       assert Enum.map(pending, & &1.identity) == [{1, 1}, {3, 1}]
+    end
+
+    test "send now interrupts the active turn, removes the entry, preserves siblings, and dispatches immediately",
+         %{
+           tmp_dir: dir
+         } do
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          provider_opts: [test_pid: self()],
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      id = Session.session_id(session)
+      assert {:error, :turn_not_active} = Session.send_queued_input_now(session, id, {1, 1})
+
+      assert :ok = Session.send_prompt(session, "First")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "First"}}
+
+      assert {:queued, :steering} = Session.send_prompt(session, "steer-sibling")
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "send-me")
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "follow-sibling")
+
+      # Stale target, unknown id, or stale revision refuses without interrupting the running turn.
+      assert {:error, :stale_target} = Session.send_queued_input_now(session, "wrong", {2, 1})
+
+      assert {:error, :queued_input_not_found} =
+               Session.send_queued_input_now(session, id, {99, 1})
+
+      assert :ok = Session.change_queued_input(session, id, {2, 1}, {:replace_text, "edited-now"})
+
+      assert {:error, :stale_queue_revision} =
+               Session.send_queued_input_now(session, id, {2, 1})
+
+      refute_received :provider_abort_called
+
+      # Sending the revised follow-up now aborts the active turn, keeps partial work + Stopped,
+      # preserves remaining siblings in order, and immediately dispatches the popped entry.
+      assert :ok = Session.send_queued_input_now(session, id, {2, 2})
+      assert_receive :provider_abort_called
+      assert_receive {:agent_event, ^session, :queues_recalled}
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "edited-now"}}
+
+      assert Session.get_queued_messages(session) == {["steer-sibling"], ["follow-sibling"]}
+
+      assert {:error, :already_consumed} =
+               Session.send_queued_input_now(session, id, {2, 2})
+
+      assert [
+               {:system, _, :info},
+               {:user, "First"},
+               {:assistant, "First"},
+               {:system, "Stopped", :info},
+               {:user, "edited-now"},
+               {:assistant, "edited-now"}
+             ] = Session.messages(session)
+
+      # Sending a steering entry now also interrupts the running turn and preserves follow-up siblings.
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+      assert_receive :provider_abort_called
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "steer-sibling"}}
+      assert Session.get_queued_messages(session) == {[], ["follow-sibling"]}
+
+      assert {:ok, saved} = SessionStore.load(id, dir)
+      {_, saved_steering, saved_follow_up, _} = saved.pending_inputs
+      assert saved_steering == []
+      assert Enum.map(saved_follow_up, &elem(&1, 2)) == ["follow-sibling"]
+
+      Session.clear_queues(session)
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
+
+    test "send now dispatches queued attachments and works identically on a registered external provider",
+         %{tmp_dir: dir} do
+      suffix = System.unique_integer([:positive])
+      events = Module.concat(__MODULE__, "Events#{suffix}")
+      registry = Module.concat(__MODULE__, "Registry#{suffix}")
+      start_supervised!({Registry, name: events, keys: :duplicate})
+      start_supervised!({MingaAgent.ProviderRegistry, name: registry, events: events})
+
+      {:ok, reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "antigravity",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Antigravity Test"
+        )
+
+      :ok =
+        MingaAgent.ProviderRegistry.report_status(
+          registry,
+          reporter,
+          {:ready, "test@example.com"}
+        )
+
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          provider_opts: [test_pid: self()],
+          provider_id: "antigravity",
+          provider_registry: registry,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "External active")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "External active"}}
+
+      caption = ContentPart.text("Check this screenshot")
+      image = ContentPart.image_url("https://example.test/antigravity.png")
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, [caption, image])
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "After screenshot")
+
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+      assert_receive :provider_abort_called
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      assert Session.get_queued_messages(session) == {[], ["After screenshot"]}
+
+      assert {:ok, %{continuation: %{active_request: %{messages: admitted}}}} =
+               SessionStore.load(id, dir)
+
+      assert [%{role: :user, content: [^caption, ^image]} | _] = Enum.reverse(admitted)
+
+      assert [
+               {:system, _, :info},
+               {:user, "External active"},
+               {:assistant, "External active"},
+               {:system, "Stopped", :info},
+               {:user, "Check this screenshot", [%{filename: "image"}]} | _rest
+             ] = Session.messages(session)
+
+      Session.clear_queues(session)
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
+
+    test "send now clears continue_target and leaves stopped status when dispatching the popped prompt fails on a continue-capable provider",
+         %{tmp_dir: dir} do
+      session =
+        start_test_session(
+          provider: RejectingContinueFollowUp,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "first")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "second")
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "third")
+
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+
+      assert_receive {:agent_event, ^session, {:continue_target_changed, {^id, _stopped_req}}}
+      assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+      assert_receive {:agent_event, ^session, {:display_status_changed, :error}}
+      assert_receive {:agent_event, ^session, {:status_changed, :error}}
+
+      assert %{continue_target: nil, status: :error, display_status: :error} =
+               Session.editor_snapshot(session)
+
+      assert Session.get_queued_messages(session) == {[], ["third"]}
     end
 
     test "the queue's contents list what waits and what was removed, newest removal first", %{

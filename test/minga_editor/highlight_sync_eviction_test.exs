@@ -113,13 +113,15 @@ defmodule MingaEditor.HighlightSyncEvictionTest do
                [:highlights, :revisions, :syntax_overrides]
     end
 
-    test "registrations allocate stable monotonic IDs" do
+    test "registrations allocate fresh monotonic IDs" do
       first = tracked_pid()
       second = tracked_pid()
 
       first_id = register(first)
-      assert register(first) == first_id
-      assert register(second) == first_id + 1
+      reregistered_id = register(first)
+      assert reregistered_id == first_id + 1
+      assert Manager.buffer_id(first, manager()) == reregistered_id
+      assert register(second) == reregistered_id + 1
     end
   end
 

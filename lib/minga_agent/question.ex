@@ -69,6 +69,31 @@ defmodule MingaAgent.Question do
       {:error,
        "Provide either questions or legacy prompt with optional choices, without extra fields"}
 
+  @doc "Validates either a `MingaAgent.Question` struct or a raw argument map, returning canonical ordering."
+  @spec validate(term()) :: {:ok, t()} | {:error, String.t()}
+  def validate(%__MODULE__{prompt: prompt, choices: choices, steps: nil}),
+    do: new(prompt, choices)
+
+  def validate(%__MODULE__{prompt: prompt, choices: choices, steps: steps}) do
+    with :ok <- validate_count(steps, "questions", 1, @question_count),
+         {:ok, [first | _] = validated_steps} <- collect(steps, &validate_struct_item/1),
+         [raw_first | _] <- steps,
+         :ok <- validate_struct_summary(prompt, choices, first, raw_first) do
+      {:ok,
+       %__MODULE__{
+         prompt: first.prompt,
+         choices: Enum.map(first.options, & &1.label),
+         steps: validated_steps
+       }}
+    end
+  end
+
+  def validate(arguments) when is_map(arguments) and not is_struct(arguments),
+    do: from_arguments(arguments)
+
+  def validate(_other),
+    do: {:error, "Question must be a MingaAgent.Question struct or argument map"}
+
   @doc "Returns the displayed steps and options, with recommended options first."
   @spec items(t()) :: [item()]
   def items(%__MODULE__{steps: [_ | _] = steps}), do: steps
@@ -112,16 +137,16 @@ defmodule MingaAgent.Question do
       do: resolve(question, {:text, text})
 
   def resolve(%__MODULE__{steps: [_ | _] = steps}, {:answers, answers}) when is_list(answers) do
-    if length(steps) == length(answers),
-      do: resolve_answers(steps, answers),
+    if same_length?(steps, answers),
+      do: resolve_steps(steps, answers),
       else: {:error, :invalid_answer}
   end
 
   def resolve(%__MODULE__{}, _response), do: {:error, :invalid_answer}
 
-  @spec resolve_answers([item()], [term()]) ::
-          {:ok, {:answered, [resolved_answer()]}} | {:error, :invalid_answer}
-  defp resolve_answers(steps, answers) do
+  @spec resolve_steps([item()], [selection() | nil]) ::
+          {:ok, outcome()} | {:error, :invalid_answer}
+  defp resolve_steps(steps, answers) do
     unanswered? = match?([_, _ | _], steps)
 
     case collect(
@@ -165,12 +190,62 @@ defmodule MingaAgent.Question do
 
   defp validate_option(_option), do: {:error, "Each option requires a label"}
 
+  @spec validate_struct_item(term()) :: {:ok, item()} | {:error, String.t()}
+  defp validate_struct_item(
+         %{header: header, prompt: prompt, multi_select: multi_select, options: options} = item
+       ) do
+    with :ok <- validate_fields(item, [:header, :prompt, :multi_select, :options], "question"),
+         :ok <- validate_text(header, "header", @header_limit, :line),
+         :ok <- validate_text(prompt, "prompt", @prompt_limit),
+         :ok <- validate_boolean(multi_select, "multi_select"),
+         :ok <- validate_count(options, "options", 2, @choice_count),
+         {:ok, options} <- collect(options, &validate_struct_option/1),
+         :ok <- unique_labels(Enum.map(options, & &1.label)) do
+      ordered_item(header, prompt, multi_select, options)
+    end
+  end
+
+  defp validate_struct_item(_item),
+    do: {:error, "Each question requires header, prompt, multi_select and options"}
+
+  @spec validate_struct_option(term()) :: {:ok, option()} | {:error, String.t()}
+  defp validate_struct_option(
+         %{label: label, description: description, recommended: recommended} = option
+       ) do
+    with :ok <- validate_fields(option, [:label, :description, :recommended], "option"),
+         :ok <- validate_text(label, "label", @choice_limit, :line),
+         :ok <- validate_description(description),
+         :ok <- validate_boolean(recommended, "recommended") do
+      {:ok, %{label: label, description: description, recommended: recommended}}
+    end
+  end
+
+  defp validate_struct_option(_option),
+    do: {:error, "Each option requires label, description and recommended"}
+
+  @spec validate_struct_summary(term(), term(), item(), map()) :: :ok | {:error, String.t()}
+  defp validate_struct_summary(prompt, choices, first, raw_first) do
+    canonical_choices = Enum.map(first.options, & &1.label)
+    raw_choices = Enum.map(raw_first.options, & &1.label)
+
+    cond do
+      prompt != first.prompt ->
+        {:error, "Question prompt must match the first step prompt"}
+
+      choices != canonical_choices and choices != raw_choices ->
+        {:error, "Question choices must match the first step option labels"}
+
+      true ->
+        :ok
+    end
+  end
+
   @spec ordered_item(String.t(), String.t(), boolean(), [option()]) ::
           {:ok, item()} | {:error, String.t()}
   defp ordered_item(header, prompt, multi_select, options) do
     {recommended, others} = Enum.split_with(options, & &1.recommended)
 
-    if multi_select or not match?([_, _ | _], recommended) do
+    if multi_select or match?([], recommended) or match?([_], recommended) do
       {:ok,
        %{
          header: header,
@@ -183,18 +258,26 @@ defmodule MingaAgent.Question do
     end
   end
 
-  defp validate_count(values, field, minimum, maximum) when is_list(values) do
-    count = length(values)
+  @spec validate_count(term(), String.t(), non_neg_integer(), non_neg_integer()) ::
+          :ok | {:error, String.t()}
+  defp validate_count(values, field, minimum, maximum) do
+    case count_bounded(values, 0, maximum) do
+      {:ok, count} when count >= minimum ->
+        :ok
 
-    if count >= minimum and count <= maximum,
-      do: :ok,
-      else: count_error(field, minimum, maximum)
+      _out_of_bounds_or_improper ->
+        {:error, "#{field} must contain #{minimum} to #{maximum} entries"}
+    end
   end
 
-  defp validate_count(_values, field, minimum, maximum), do: count_error(field, minimum, maximum)
+  @spec count_bounded(term(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | :error
+  defp count_bounded([], count, _limit), do: {:ok, count}
 
-  defp count_error(field, minimum, maximum),
-    do: {:error, "#{field} must contain #{minimum} to #{maximum} entries"}
+  defp count_bounded([_ | rest], count, limit) when count < limit,
+    do: count_bounded(rest, count + 1, limit)
+
+  defp count_bounded(_improper_or_over_limit, _count, _limit), do: :error
 
   defp validate_fields(value, allowed, field) do
     if map_size(Map.drop(value, allowed)) == 0,
@@ -227,8 +310,8 @@ defmodule MingaAgent.Question do
 
   defp resolve_step(step, %{choices: choices, text: text} = answer, _unanswered?)
        when map_size(answer) == 2 and is_list(choices) do
-    if length(choices) <= @choice_count and valid_optional_text?(text, @answer_limit) and
-         (choices != [] or text != "") and
+    if match?({:ok, _}, count_bounded(choices, 0, @choice_count)) and
+         valid_optional_text?(text, @answer_limit) and (choices != [] or text != "") and
          (step.multi_select or single_selection?(choices, text)) and
          valid_indices?(choices, length(step.options)) do
       options = step.options
@@ -240,6 +323,11 @@ defmodule MingaAgent.Question do
   end
 
   defp resolve_step(_step, _answer, _unanswered?), do: {:error, :invalid_answer}
+
+  @spec same_length?([term()], [term()]) :: boolean()
+  defp same_length?([], []), do: true
+  defp same_length?([_ | left], [_ | right]), do: same_length?(left, right)
+  defp same_length?(_left, _right), do: false
 
   @spec single_selection?([non_neg_integer()], String.t()) :: boolean()
   defp single_selection?([_index], ""), do: true

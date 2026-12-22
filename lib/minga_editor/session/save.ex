@@ -38,8 +38,29 @@ defmodule MingaEditor.Session.Save do
   def request(snapshot, opts) when is_list(opts) do
     session_file = opts |> Session.session_file() |> Path.expand()
     effect = %__MODULE__{snapshot: snapshot, opts: opts, session_file: session_file}
-    Request.new(effect, {:editor_session, session_file}, Policy.coalescing(1))
+    Request.new(effect, resource(session_file), Policy.coalescing(1))
   end
+
+  @doc """
+  Stops every queued and running save of the session file `opts` names.
+
+  A direct save calls this before it writes, because it holds a newer snapshot than any save already scheduled: a worker that renamed its older snapshot into place after the direct write would undo it. Stopping a running worker waits for it to exit, so once this returns no scheduled save of the file can still land.
+  """
+  @spec cancel(EffectScheduler.server() | nil, keyword()) :: :ok
+  def cancel(nil, _opts), do: :ok
+
+  def cancel(scheduler, opts) when is_list(opts) do
+    resource = opts |> Session.session_file() |> Path.expand() |> resource()
+
+    # An unavailable scheduler cannot be asked, so the direct write goes ahead as it always has.
+    case EffectScheduler.cancel_resource(scheduler, resource) do
+      :ok -> :ok
+      {:error, :scheduler_unavailable} -> :ok
+    end
+  end
+
+  @spec resource(String.t()) :: Request.resource()
+  defp resource(session_file), do: {:editor_session, session_file}
 
   @doc "Schedules a save and applies the normal warning policy on admission failure."
   @spec schedule(EditorState.t(), Session.snapshot(), keyword()) :: EditorState.t()

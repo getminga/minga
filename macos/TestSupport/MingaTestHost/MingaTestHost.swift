@@ -47,7 +47,7 @@ private final class MingaTestHostDelegate: NSObject, NSApplicationDelegate {
             toolCallId: "tool-a", sessionId: "session-a", requestId: "request-a",
             previewKind: 2, previewLines: ["git diff --cached"],
             offer: Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
-                Wire.ApprovalAction(key: "y", decision: .approve, label: "Approve once"),
+                Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once"),
                 Wire.ApprovalAction(key: "a", decision: .approveSession, label: "Always for this session"),
                 Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "This turn"),
                 Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),

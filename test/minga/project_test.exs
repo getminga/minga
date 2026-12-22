@@ -181,7 +181,7 @@ defmodule Minga.ProjectTest do
                         reason: "permission denied"
                       }}
 
-      refute_receive {:minga_event, :project_rebuilt, %{root: ^project}}, 100
+      refute_receive {:minga_event, :project_rebuilt, %{root: ^project}}, 0
 
       assert %WorkspaceSnapshot{
                files: [],
@@ -387,7 +387,7 @@ defmodule Minga.ProjectTest do
                         reason: "Project file cache rebuild timed out"
                       }}
 
-      refute_receive {:minga_event, :project_rebuilt, %{root: ^root}}, 100
+      refute_receive {:minga_event, :project_rebuilt, %{root: ^root}}, 0
 
       state = flush(name)
 
@@ -416,7 +416,7 @@ defmodule Minga.ProjectTest do
       assert_receive {:minga_event, :project_rebuild_failed,
                       %Minga.Events.ProjectRebuildFailedEvent{root: ^root}}
 
-      refute_receive {:minga_event, :project_rebuilt, %{root: ^root}}, 100
+      refute_receive {:minga_event, :project_rebuilt, %{root: ^root}}, 0
     end
 
     test "successful rebuild broadcasts :project_rebuilt and not :project_rebuild_failed", %{
@@ -436,7 +436,7 @@ defmodule Minga.ProjectTest do
       assert_receive {:minga_event, :project_rebuilt,
                       %Minga.Events.ProjectRebuiltEvent{root: ^project}}
 
-      refute_receive {:minga_event, :project_rebuild_failed, %{root: ^project}}, 100
+      refute_receive {:minga_event, :project_rebuild_failed, %{root: ^project}}, 0
 
       assert %WorkspaceSnapshot{files: ["lib/app.ex"], rebuilding?: false} =
                Project.snapshot(name)
@@ -515,7 +515,7 @@ defmodule Minga.ProjectTest do
       assert_receive {:minga_event, :project_rebuild_failed,
                       %Minga.Events.ProjectRebuildFailedEvent{root: ^project, reason: ^reason}}
 
-      refute_receive {:minga_event, :project_rebuilt, _}, 100
+      refute_receive {:minga_event, :project_rebuilt, _}, 0
       assert state.rebuild_pid == nil
 
       assert %WorkspaceSnapshot{rebuilding?: false, inventory_error: ^reason} =

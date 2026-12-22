@@ -23,6 +23,7 @@ defmodule MingaEditor.Handlers.Notifications do
   @conversation_read_only_id "agent:conversation_read_only"
   @config_load_id "config:load"
   @config_reload_id "config:reload"
+  @config_saved_id "config:saved"
 
   @typedoc """
   How a notification reaches `*Messages*`: logged here (`:log`), or already recorded by the caller under the given text (`{:recorded, text}`).
@@ -99,6 +100,46 @@ defmodule MingaEditor.Handlers.Notifications do
   def retire_config_reload(%EditorState{} = state),
     do: %{state | feedback: Feedback.dismiss_notification(state.feedback, @config_reload_id)}
 
+  @doc """
+  Offers a reload after you save a file the config is read from: the global config, `after.exs` beside it, or the project's `.minga.exs`.
+
+  A config that already failed to load has its own card with the same action, so this stays quiet then.
+  """
+  @spec offer_config_reload(state(), String.t()) :: state()
+  def offer_config_reload(%EditorState{feedback: %{config_problem: nil}} = state, path)
+      when is_binary(path) do
+    if Path.expand(path) in config_sources(state) do
+      put_notification(
+        state,
+        Notification.new(
+          id: @config_saved_id,
+          level: :info,
+          title: "Configuration saved",
+          body: "Reload to apply #{Path.basename(path)}.",
+          actions: [recovery_action(state, "reload_config", "Reload", :reload_config)]
+        )
+      )
+    else
+      state
+    end
+  end
+
+  def offer_config_reload(state, _path), do: state
+
+  @doc "Retires the reload offer once a reload starts."
+  @spec dismiss_config_reload_offer(state()) :: state()
+  def dismiss_config_reload_offer(state),
+    do: %{state | feedback: Feedback.dismiss_notification(state.feedback, @config_saved_id)}
+
+  @spec config_sources(state()) :: [String.t()]
+  defp config_sources(state) do
+    global = Minga.Config.config_path()
+    project_root = state.workspace.file_tree.project_root
+    project = if project_root, do: [Path.join(project_root, ".minga.exs")], else: []
+
+    Enum.map([global, Path.join(Path.dirname(global), "after.exs") | project], &Path.expand/1)
+  end
+
   @doc "Publishes or retires the recovery offer for a language server on its own project root."
   @spec report_lsp_status(state(), LspStatusEvent.t()) :: state()
   def report_lsp_status(state, %LspStatusEvent{
@@ -167,6 +208,54 @@ defmodule MingaEditor.Handlers.Notifications do
       :log,
       :editor
     )
+  end
+
+  @doc """
+  Shows the card for an extension whose background install failed: the title names it, one line says why, and Retry (`SPC ! r`) and Show output (`SPC ! o`) act on it. The card uses the chip style, so it has no Messages button; a click on it opens `*Messages*` on its Error line.
+
+  The card's repeat count is how often this extension's install failed, so a failed retry brings the card back with ×2 even after the first card closed.
+  """
+  @spec report_extension_install_failure(state(), Minga.Extension.InstallJob.t()) :: state()
+  def report_extension_install_failure(
+        %EditorState{} = state,
+        %Minga.Extension.InstallJob{name: name} = job
+      ) do
+    notification =
+      Notification.new(
+        id: "extension_install:#{name}",
+        level: :error,
+        title: "#{name} failed to install",
+        body: Minga.Extension.BackgroundInstall.reason_line(job),
+        source: "Extensions",
+        style: :chips,
+        repeat_count: max(job.failures, 1),
+        actions: [
+          card_action(state, "retry", "Retry", "r", {:extension_install_retry, name}),
+          card_action(state, "show_output", "Show output", "o", {:extension_install_output, name})
+        ]
+      )
+
+    put_notification(state, notification, :log, :config)
+  end
+
+  @doc "Retires an extension's install failure card, as a retry that succeeded or started does."
+  @spec retire_extension_install_failure(state(), atom()) :: state()
+  def retire_extension_install_failure(%EditorState{} = state, name) when is_atom(name),
+    do: %{
+      state
+      | feedback: Feedback.dismiss_notification(state.feedback, "extension_install:#{name}")
+    }
+
+  # A card action reached with `SPC !` and its letter; the key shown is the one that is actually bound.
+  @spec card_action(state(), String.t(), String.t(), String.t(), {atom(), term()}) :: map()
+  defp card_action(state, id, label, letter, command) do
+    %{
+      id: id,
+      label: label,
+      letter: letter,
+      key: leader_key(state, MingaEditor.Commands.ErrorCard.command_for(letter)),
+      dispatch: {:command, command}
+    }
   end
 
   @doc """
@@ -279,6 +368,50 @@ defmodule MingaEditor.Handlers.Notifications do
         body: "Run: #{upgrade_command}",
         source: "Update",
         dismissable: true
+      )
+
+    %{
+      state
+      | feedback: Feedback.upsert_notification(state.feedback, notification)
+    }
+  end
+
+  @doc """
+  Shows one dismissible notification with an Update action and logs one `*Messages*` entry
+  when one or more extensions have newer compatible releases available.
+  """
+  @spec extension_updates_available(
+          state(),
+          [Minga.Mode.ExtensionConfirmState.update_entry()]
+        ) :: state()
+  def extension_updates_available(%EditorState{} = state, []), do: state
+
+  def extension_updates_available(%EditorState{} = state, updates) when is_list(updates) do
+    summary = Enum.map_join(updates, ", ", fn u -> "#{u.name} (#{u.old_ref} -> #{u.new_ref})" end)
+
+    title =
+      case updates do
+        [_single] -> "Extension update available"
+        many -> "#{Enum.count(many)} extension updates available"
+      end
+
+    Minga.API.message("Extension updates available: #{summary}")
+
+    notification =
+      Notification.new(
+        id: "extensions:update_available",
+        level: :info,
+        title: title,
+        body: summary,
+        source: "Extensions",
+        dismissable: true,
+        actions: [
+          %{
+            id: "update_extensions",
+            label: "Update",
+            dispatch: {:command, {:apply_extension_updates, updates}}
+          }
+        ]
       )
 
     %{

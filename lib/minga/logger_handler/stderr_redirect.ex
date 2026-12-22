@@ -75,11 +75,7 @@ defmodule Minga.LoggerHandler.StderrRedirect do
   @spec redirected?(GenServer.server()) :: boolean()
   def redirected?(server \\ __MODULE__), do: GenServer.call(server, :redirected?)
 
-  @doc """
-  Redirects a device to a log file before its holder process has started.
-
-  The caller owns the file until a holder adopts it.
-  """
+  @doc "Redirects a device whose holder has not started yet; the caller owns the log file until a holder adopts it."
   @spec redirect_without_holder(device_name(), String.t()) :: :ok | {:error, term()}
   def redirect_without_holder(device_name, log_path) do
     case {recorded(device_name), Process.whereis(device_name)} do
@@ -96,7 +92,7 @@ defmodule Minga.LoggerHandler.StderrRedirect do
     end
   end
 
-  @doc "Restores a device that was redirected before its holder started."
+  @doc "Undoes `redirect_without_holder/2`, putting the original device back."
   @spec restore_without_holder(device_name()) :: :ok
   def restore_without_holder(device_name) do
     case recorded(device_name) do

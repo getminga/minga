@@ -23,6 +23,7 @@ defmodule MingaEditor.Agent.ConnectionAction do
 
   @type intent ::
           {:model, String.t() | ModelSelection.t()}
+          | {:model_level, ModelSelection.t(), level :: String.t()}
           | {:provider, provider_id :: String.t()}
           | {:provider_model, provider_id :: String.t(), model_id :: String.t()}
           | {:catalog_or_provider, argument :: String.t(),
@@ -188,6 +189,9 @@ defmodule MingaEditor.Agent.ConnectionAction do
           :ok | {:notice, String.t()} | {:error, term()}
   defp execute(target, {:model, selection}),
     do: Session.set_model_for_target(target.session, target, selection)
+
+  defp execute(target, {:model_level, selection, level}),
+    do: Session.set_model_and_level_for_target(target.session, target, selection, level)
 
   defp execute(target, {:provider, provider_id}),
     do: Session.set_provider_for_target(target.session, target, provider_id)

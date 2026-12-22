@@ -10,7 +10,9 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
   alias Minga.Test.Call
   alias MingaAgent.Credentials
   alias MingaAgent.Session
+  alias MingaAgent.Session.TurnExecution
   alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Test.PrefixSessionCase
 
   @moduletag :tmp_dir
   @uncounted_rule "A rule nobody has counted"
@@ -20,14 +22,22 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
     File.mkdir_p!(Path.join(root, ".git"))
     File.write!(Path.join(root, "AGENTS.md"), "A first rule.\n")
 
-    env = Map.new(Credentials.known_providers(), &{Credentials.env_var_for(&1), nil})
-    credential_opts = [config_dir: dir, oauth_path: Path.join(dir, "oauth.json"), env: env]
-    owner = self()
+    counter = cold_counter(self(), @uncounted_rule)
 
-    # A count is held by what it counts, not by when it runs: only a prefix with the uncounted
-    # rule waits for the test, so a count the Session started on its own cannot slip past.
-    counter = fn texts, candidates, _tools, _reserve ->
-      held? = Enum.any?(texts, &(&1 =~ @uncounted_rule))
+    # The model never answers, so an admitted turn stays working.
+    silent_model = fn _model, _messages, _opts ->
+      receive do
+        :never -> {:error, :unreachable}
+      end
+    end
+
+    session = start_admission_session(dir, root, counter, silent_model)
+    %{session: session, root: root}
+  end
+
+  defp cold_counter(owner, rule) do
+    fn texts, candidates, _tools, _reserve ->
+      held? = Enum.any?(texts, &(&1 =~ rule))
       if held?, do: send(owner, {:counting, self()})
 
       counts =
@@ -42,13 +52,16 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
         if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
       end
     end
+  end
 
-    # The model never answers, so an admitted turn stays working.
-    silent_model = fn _model, _messages, _opts ->
-      receive do
-        :never -> {:error, :unreachable}
-      end
-    end
+  defp start_admission_session(dir, root, counter, llm_client, oauth_name \\ "oauth.json") do
+    env = Map.new(Credentials.known_providers(), &{Credentials.env_var_for(&1), nil})
+
+    credential_opts = [
+      config_dir: dir,
+      oauth_path: Path.join(dir, oauth_name),
+      env: env
+    ]
 
     session =
       start_supervised!(
@@ -58,7 +71,7 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
            credential_opts: credential_opts,
            project_root: root,
            apple_counter: counter,
-           llm_client: silent_model,
+           llm_client: llm_client,
            model_resolver_opts:
              ModelSelectionFixture.resolver_opts()
              |> Keyword.delete(:credential_snapshot)
@@ -72,7 +85,10 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
       )
 
     assert :ok = Session.set_model(session, "apple:system", Call.timeout())
-    %{session: session, root: root}
+    # Keep the default budget for `set_model` above under CI load, then shorten it so held
+    # counts enter async admission immediately instead of waiting 3,000ms.
+    Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
+    session
   end
 
   # A changed instructions file is a prefix the provider has not counted yet.
@@ -268,5 +284,65 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
 
     assert {:reply, {:sent, _target}} = answer(composer_send(session, :prompt, "hi"))
     refute_received {:counting, _again}
+  end
+
+  test "branch_at and switch_branch are rejected while a send is admitting", %{tmp_dir: dir} do
+    root = Path.join(dir, "admit-branch-project")
+    File.mkdir_p!(Path.join(root, ".git"))
+    File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    answering_model = fn model, _messages, _opts ->
+      PrefixSessionCase.stream_response(model, [ReqLLM.StreamChunk.text("ok")])
+    end
+
+    session =
+      start_admission_session(
+        dir,
+        root,
+        cold_counter(self(), @uncounted_rule),
+        answering_model,
+        "oauth2.json"
+      )
+
+    assert :ok = Session.subscribe(session, self())
+
+    for prompt <- ["first", "second"] do
+      assert {:reply, {:sent, _}} = answer(composer_send(session, :prompt, prompt))
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    end
+
+    turn_one_end =
+      Enum.find_index(Session.messages(session), &match?({:assistant, "ok"}, &1))
+
+    assert is_integer(turn_one_end)
+    assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
+    branches_before = Call.state(session).continuation.branch_messages
+    messages_before = Session.messages(session)
+    assert map_size(branches_before) == 1
+
+    cold(root)
+    record = Session.session_id(session)
+    request = composer_send(session, {:idle, record}, "third during admission")
+    assert_receive {:counting, counting}
+
+    admitting = Call.state(session)
+    assert TurnExecution.phase(admitting.turn_execution) == :admitting
+    assert admitting.admission != nil
+    assert admitting.continuation.active_request == nil
+
+    assert {:error, :request_active} = Session.branch_at(session, turn_one_end)
+    assert {:error, :request_active} = Session.switch_branch(session, 1)
+    assert unanswered?(request)
+    assert Session.messages(session) == messages_before
+    assert Call.state(session).continuation.branch_messages == branches_before
+
+    %{stop_target: stop_target} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target)
+    assert {:reply, {:error, _reason}} = answer(request)
+    send(counting, :count)
+    finished(counting)
+    assert Session.status(session) == :stopped
+    assert :ok = Session.switch_branch(session, 1)
+    assert Session.status(session) == :idle
   end
 end

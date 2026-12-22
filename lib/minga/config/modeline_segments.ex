@@ -31,7 +31,8 @@ defmodule Minga.Config.ModelineSegments do
     :merge_conflict,
     :selection,
     :mcp,
-    :remote_hosts
+    :remote_hosts,
+    :installing
   ]
 
   @type table :: atom()
@@ -201,10 +202,7 @@ defmodule Minga.Config.ModelineSegments do
     :ok
   end
 
-  @doc "Logs a warning once for a render-time modeline segment diagnostic."
-  @spec warn_once(term(), String.t()) :: :ok
-  def warn_once(key, message), do: warn_once(@table, key, message)
-
+  @doc "Logs a render-time diagnostic once per key in the given modeline segment registry."
   @spec warn_once(table(), term(), String.t()) :: :ok
   def warn_once(table, key, message) when is_atom(table) and is_binary(message) do
     warnings_table = warnings_table(table)

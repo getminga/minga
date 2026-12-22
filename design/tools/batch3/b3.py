@@ -70,7 +70,7 @@ def typing(n=12):
 def tcard(g,bottom,title,body,rows,count=None,more=0,meta="now",w=72):
     """The TUI card: a rounded box in the failed colour, title and dismiss in the top border, hidden cards in the bottom border."""
     h=2+len(body)+len(rows); r0=bottom-h+1; c0=g.w-w-1
-    t=[("◆ ",G.RED),(title,G.TXT,"b")]+([(f" ×{count}",G.SUB)] if count else [])
+    t=[("⊗ ",G.RED),(title,G.TXT,"b")]+([(f" ×{count}",G.SUB)] if count else [])
     g.box(r0,c0,h,w,G.RED,G.SURF2,title=t,right=[(meta+"  ",G.DIM),("x",G.SUB)],bottom=[(f"+{more} more · ",G.DIM),("SPC b m",G.TXT)] if more else None)
     for i,line in enumerate(body): g.put(r0+1+i,c0+2,line,G.CODE,G.SURF2)
     for i,row in enumerate(rows):
@@ -108,7 +108,7 @@ ml=modeline(file="chrome_state.ex",minga=seg_state("Failed",'<span style="color:
 mac=macwin(with_cards(editor_area(code(14)),[mcard("elixir-ls failed","Language server",LSP_BODY,LSP_ACTIONS)])+ml)
 g=G.Grid(TW,TH); tcode(g,15,dim=False)
 tcard(g,17,"elixir-ls failed",["erl not found in PATH. Editing continues; elixir-ls is not checking","minga."],LSP_TUI_ROWS)
-tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ◆ elixir-ls failed ",G.RED,"#3a2328","b")]," 240:31 ")
+tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ⊗ elixir-ls failed ",G.RED,"#3a2328","b")]," 240:31 ")
 write("Batch3_errors_lsp_failed.dc.html",board("Batch 3: a language server failed",("elixir-ls failed to start","editing carries on; the card stays until you dismiss it or the server runs again, and the modeline keeps the failure after that"),mac,"",tterm(g,"TUI","the same card as a box above the modeline; failure segment in the modeline"),
  [("SPC c l r","edit.plain (restarts the server; the segment shows Working, then clears)"),("SPC c l i","code.lsp_info (the server's log and why it failed)"),("SPC c l I","code.lsp_tools (install or point Minga at the tool)"),("SPC b m","files.messages (also: click the card or Messages; the row for this error is selected)"),("esc (Normal)","edit.plain (dismiss the card, or click ✕; the modeline segment stays until it is fixed)")],
  "The card never takes focus and its actions are leader keys, not bare letters, so r or l stay Vim. It retires itself when the server runs again. The modeline segment replaces the diagnostics count while the server is down, so a clean count is never a lie."))
@@ -121,7 +121,7 @@ mac=macwin(with_cards(empty,[mcard("Config failed to load","Config",cfg_body,[("
 g=G.Grid(TW,TH)
 g.put(6,58,"minga",G.DIM,None,"i"); g.put(8,44,"SPC SPC find a file · SPC p p switch project",G.FAINT)
 tcard(g,17,"Config failed to load",["config.exs:14 undefined function set/3.","Minga opened with the defaults."],[[("Open config","SPC f p"),("Reload","SPC h r"),("Messages","SPC b m")],[("esc","dismiss")]])
-tmline(g,18,"NORMAL",[(" *scratch* ",G.TXT,"#30313a","b"),(" ◆ config: defaults ",G.RED,"#3a2328","b")]," 1:1 ")
+tmline(g,18,"NORMAL",[(" *scratch* ",G.TXT,"#30313a","b"),(" ⊗ config: defaults ",G.RED,"#3a2328","b")]," 1:1 ")
 write("Batch3_errors_config_error.dc.html",board("Batch 3: config failed to load",("config.exs failed","Minga still opens, with the defaults, and the card points at the exact line"),mac,"",tterm(g,"TUI","Open config visits the failing line inside Minga; the segment stays until the config loads"),
  [("SPC f p","edit.plain (config.exs, cursor on line 14)"),("SPC h r","edit.plain (reloads; the card and segment clear on success, or the card updates with the new error)"),("SPC b m","files.messages (also: click the card or Messages; the row for this error is selected)"),("esc (Normal)","edit.plain (dismiss the card, or click ✕; the segment stays)")],
  "The modeline segment \"config: defaults\" keeps the state honest after the card is dismissed. A reload that fails while you work shows a card too, \"Config reload failed\", and never opens Messages on its own: the card's Messages action, a click on the card or SPC b m opens it on the error. Reloading again updates that card, without replacing settings that already loaded."))
@@ -262,7 +262,7 @@ b2=lab("Click the card, or Messages · SPC b m","Messages opens as SPC b m does,
 g=G.Grid(TW,TH); tcode(g,9,dim=False)
 g.put(9,0,"  246 ",G.TXT); g.segs(9,9,[("def",G.PURPLE),(" agent_label(%{state: :waiting}), ",G.CODE),("do",G.PURPLE),(": ",G.CODE),('"Wai',"#a6d189")]); g.put(9,54," ",G.BG,G.TXT)
 tcard(g,17,"elixir-ls failed",["erl not found in PATH. Editing continues; elixir-ls is not checking","minga."],LSP_TUI_ROWS,count=3,more=1)
-tmline(g,18,"INSERT",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ◆ elixir-ls failed ",G.RED,"#3a2328","b")]," 246:51 ")
+tmline(g,18,"INSERT",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ⊗ elixir-ls failed ",G.RED,"#3a2328","b")]," 246:51 ")
 rules=[("Card or quiet notice","A card is for a failure: something you asked for did not happen (a save, a config reload) or something you rely on stopped (a language server, the config, a remote host). Confirmations, empty answers and refusals of the key you just pressed stay in the echo line, as below. A failed run keeps its segment and drawer (runs.md); an agent's error stays in its conversation."),
  ("Where","macOS: bottom right, 16 pt from the edge, 8 pt above the modeline or an open bottom drawer. TUI: a rounded box in the failed colour, 72 columns wide, right-aligned on the rows just above the modeline."),
  ("How long","Until you dismiss it or the problem is fixed. There is no timer. A fixed problem retires its own card."),

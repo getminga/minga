@@ -46,7 +46,7 @@ defmodule Minga.Test.Storyboard.Render do
   @typedoc """
   One render target: a frontend, a theme and a size.
 
-  `size` names the target in file names: `80x24` for a terminal, the window width in points (`1440`) for macOS. `grid_cols` and `grid_rows` are the editor grid the frontend reports (see `fitted_target/2`). On macOS, `cols` and `rows` match that grid, measured in `test/storyboard/macos_geometry.json`. In the TUI, `cols` and `rows` stay at the physical terminal size used to replay the transcript.
+  `size` names the target in file names: `80x24` for a terminal, the window width in points (`1440`) for macOS. `grid_cols` and `grid_rows` are the editor grid the frontend reports (see `fitted_target/2`). On macOS, `cols` and `rows` match that grid, measured in `test/storyboard/macos_geometry.json`. In the TUI, `cols` and `rows` stay at the physical terminal size used to replay the transcript. `text_inset` is the columns the frontend reports each pane's text stops short of its edge, measured with the macOS grid and 0 in the TUI.
   """
   @type target :: %{
           frontend: frontend(),
@@ -58,7 +58,8 @@ defmodule Minga.Test.Storyboard.Render do
           grid_rows: pos_integer(),
           window: {pos_integer(), pos_integer()} | nil,
           chrome_grid: %{optional(String.t()) => chrome_geometry()},
-          prompt_fit: {cols :: pos_integer(), rows :: pos_integer()} | nil
+          prompt_fit: {cols :: pos_integer(), rows :: pos_integer()} | nil,
+          text_inset: non_neg_integer()
         }
 
   @typep chrome_geometry :: %{
@@ -149,7 +150,8 @@ defmodule Minga.Test.Storyboard.Render do
         theme: target.theme,
         capabilities: capabilities(target.frontend),
         width: target.grid_cols,
-        height: target.grid_rows
+        height: target.grid_rows,
+        text_inset: target.text_inset
       ] ++ opts
 
     session = Registry.drive(id_or_entry, start_opts)
@@ -163,7 +165,7 @@ defmodule Minga.Test.Storyboard.Render do
   @spec fit_tui_grid(Session.t(), target()) :: Session.t()
   defp fit_tui_grid(session, %{frontend: :tui} = target) do
     fitted = fitted_target(target, Session.model(session))
-    Session.resize(session, fitted.grid_cols, fitted.grid_rows)
+    Session.resize(session, fitted.grid_cols, fitted.grid_rows, fitted.text_inset)
   end
 
   defp fit_tui_grid(session, _target), do: session
@@ -189,6 +191,7 @@ defmodule Minga.Test.Storyboard.Render do
       "cols" => target.cols,
       "rows" => target.rows,
       "grid_rows" => target.grid_rows,
+      "text_inset" => target.text_inset,
       "prompt" => prompt_fit_json(target.prompt_fit),
       "window" => window(target.window),
       "digest" => digest(packets),
@@ -240,7 +243,14 @@ defmodule Minga.Test.Storyboard.Render do
   @spec export!(Path.t()) :: :ok
   def export!(dir) do
     Enum.each(exported_scenarios(), &export_scenario!(dir, &1, targets(&1.id)))
-    export_journeys!(dir)
+
+    journeys =
+      case Registry.selection() do
+        :all -> Enum.map(journey_names(), &export_journey!(dir, &1))
+        %MapSet{} -> []
+      end
+
+    write_manifest!(dir, journeys)
   end
 
   @doc "The designed editor scenes and frontend replays the export renders."
@@ -265,22 +275,47 @@ defmodule Minga.Test.Storyboard.Render do
     Enum.each(targets, &capture!(transcripts, entry.id, source, [], &1))
   end
 
+  @doc "The names of the journeys drawn as strips, in their order in the manifest."
+  @spec journey_names() :: [String.t()]
+  def journey_names, do: Enum.map(Journeys.all(), & &1.name)
+
   @doc """
-  Writes the journey strips' transcripts and the manifest under `dir`.
+  Writes the manifest under `dir`, with each journey's strip frames but not their transcripts (`export_journey!/2` writes those).
 
-  A filtered run (`Registry.selection/0`) writes the manifest without journey strips, because a strip's frames cross scenarios the run did not select.
+  A filtered run (`Registry.selection/0`) lists no journeys, because a strip's frames cross scenarios the run did not select.
   """
-  @spec export_journeys!(Path.t()) :: :ok
-  def export_journeys!(dir) do
-    transcripts = Path.join(dir, "transcripts")
-    File.mkdir_p!(transcripts)
-
+  @spec export_manifest!(Path.t()) :: :ok
+  def export_manifest!(dir) do
     journeys =
       case Registry.selection() do
-        :all -> Enum.map(Journeys.all(), &export_journey!(transcripts, &1))
+        :all -> Enum.map(Journeys.all(), fn journey -> journey |> journey_strip() |> elem(0) end)
         %MapSet{} -> []
       end
 
+    write_manifest!(dir, journeys)
+  end
+
+  @doc "Writes the strip transcripts of the journey named `name` under `dir/transcripts/` and returns its manifest entry."
+  @spec export_journey!(Path.t(), String.t()) :: map()
+  def export_journey!(dir, name) when is_binary(name) do
+    journey =
+      Enum.find(Journeys.all(), &(&1.name == name)) ||
+        raise ArgumentError, "no journey named #{inspect(name)}"
+
+    transcripts = Path.join(dir, "transcripts")
+    {entry, captures} = journey_strip(journey)
+    start = Journeys.start_entry(journey)
+
+    for {frame, keys} <- captures,
+        target <- strip_targets(),
+        do: capture!(transcripts, frame, start, keys, target)
+
+    entry
+  end
+
+  @spec write_manifest!(Path.t(), [map()]) :: :ok
+  defp write_manifest!(dir, journeys) do
+    File.mkdir_p!(dir)
     write_json!(Path.join(dir, "manifest.json"), manifest(journeys))
   end
 
@@ -302,7 +337,7 @@ defmodule Minga.Test.Storyboard.Render do
 
     session =
       session
-      |> Session.resize(target.grid_cols, target.grid_rows)
+      |> Session.resize(target.grid_cols, target.grid_rows, target.text_inset)
       |> relay_prompt_fit(target.prompt_fit)
 
     packets = session |> Session.packets() |> Enum.map(&pin_session_start/1)
@@ -326,6 +361,7 @@ defmodule Minga.Test.Storyboard.Render do
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,
+    :install_output_drawer,
     :output_drawer,
     :minibuffer,
     :agent_chat,
@@ -340,6 +376,7 @@ defmodule Minga.Test.Storyboard.Render do
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,
+    :install_output_drawer,
     :switcher_drawer,
     :output_drawer,
     :minibuffer,
@@ -439,14 +476,14 @@ defmodule Minga.Test.Storyboard.Render do
 
   defp tui_left_cols(_ui, _cols), do: 0
 
-  # A conversation opens with "Session started · HH:MM:SS UTC", the wall clock of
+  # A conversation opens with "Session started · HH:MM:SS", the local wall clock of
   # this run. A frame must be the same on every run, so a capture shows one fixed
   # time. It has the same length, so every length in the packet stays true.
-  @session_start ~r/(Session started · )\d\d:\d\d:\d\d( UTC)/
+  @session_start ~r/(Session started · )\d\d:\d\d:\d\d/
 
   @spec pin_session_start(binary()) :: binary()
   defp pin_session_start(packet),
-    do: Regex.replace(@session_start, packet, "\\g{1}09:41:00\\g{2}")
+    do: Regex.replace(@session_start, packet, "\\g{1}09:41:00")
 
   @spec apply_grid(target(), chrome_geometry()) :: target()
   defp apply_grid(target, %{"rows" => rows} = grid) do
@@ -458,7 +495,8 @@ defmodule Minga.Test.Storyboard.Render do
         rows: rows,
         grid_cols: cols,
         grid_rows: rows,
-        prompt_fit: prompt_fit(grid)
+        prompt_fit: prompt_fit(grid),
+        text_inset: Map.get(grid, "text_inset", target.text_inset)
     }
   end
 
@@ -471,26 +509,23 @@ defmodule Minga.Test.Storyboard.Render do
   defp prompt_fit_json(nil), do: nil
 
   # A strip frame is drawn by driving a fresh session to the journey's start and replaying the steps up to it.
-  @spec export_journey!(Path.t(), Journeys.t()) :: map()
-  defp export_journey!(transcripts, journey) do
+  # A journey's manifest entry, and the name and keys of each strip frame to capture. Drives the journey but captures nothing.
+  @spec journey_strip(Journeys.t()) :: {map(), [{String.t(), [String.t()]}]}
+  defp journey_strip(journey) do
     slug = slug(journey.name)
     {outcome, frames} = journey_outcome(Journeys.run(journey))
-    entry = Journeys.start_entry(journey)
 
-    strip =
+    {strip, captures} =
       frames
       |> Enum.with_index()
       |> Enum.map(fn {frame, index} ->
         name = "journey.#{slug}.#{index}"
         keys = journey.steps |> Enum.take(index) |> Enum.map(&(&1.press || &1.key))
-
-        for target <- strip_targets(),
-            do: capture!(transcripts, name, entry, keys, target)
-
-        %{"name" => name, "scenario" => frame.scenario, "keys" => frame.keys}
+        {%{"name" => name, "scenario" => frame.scenario, "keys" => frame.keys}, {name, keys}}
       end)
+      |> Enum.unzip()
 
-    Map.merge(%{"name" => journey.name, "slug" => slug, "frames" => strip}, outcome)
+    {Map.merge(%{"name" => journey.name, "slug" => slug, "frames" => strip}, outcome), captures}
   end
 
   @spec journey_outcome(Journeys.outcome()) :: {map(), [Journeys.frame()]}
@@ -581,7 +616,7 @@ defmodule Minga.Test.Storyboard.Render do
 
   @spec standard_sizes() :: [target()]
   defp standard_sizes do
-    List.insert_at(Enum.map(@tui_sizes, &tui_target/1), -1, macos_target(@standard_macos_size))
+    Enum.map(@tui_sizes, &tui_target/1) ++ [macos_target(@standard_macos_size)]
   end
 
   @spec tui_target({pos_integer(), pos_integer()}) :: target()
@@ -596,13 +631,20 @@ defmodule Minga.Test.Storyboard.Render do
       grid_rows: rows,
       window: nil,
       chrome_grid: %{},
-      prompt_fit: nil
+      prompt_fit: nil,
+      text_inset: 0
     }
   end
 
   @spec macos_target(String.t()) :: target()
   defp macos_target(size) do
-    %{"width" => width, "height" => height, "cols" => cols, "rows" => rows} =
+    %{
+      "width" => width,
+      "height" => height,
+      "cols" => cols,
+      "rows" => rows,
+      "text_inset" => text_inset
+    } =
       window = Enum.find(@macos_geometry["windows"], &(Integer.to_string(&1["width"]) == size))
 
     %{
@@ -615,7 +657,8 @@ defmodule Minga.Test.Storyboard.Render do
       grid_rows: rows,
       window: {width, height},
       chrome_grid: Map.get(window, "chrome_grid", %{}),
-      prompt_fit: nil
+      prompt_fit: nil,
+      text_inset: text_inset
     }
   end
 

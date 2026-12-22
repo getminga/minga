@@ -21,8 +21,10 @@ defmodule MingaEditor.Agent.SlashCommand do
   alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.ConnectionSetup
   alias MingaEditor.Agent.ErrorWords
+  alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.Agent.ProviderChoices
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.UI.Picker.ThinkingLevelSource
   alias MingaEditor.Remote.SessionClient
   alias Minga.Config
   alias Minga.Core.Plural
@@ -36,98 +38,161 @@ defmodule MingaEditor.Agent.SlashCommand do
   alias MingaEditor.Agent.SlashCommand.Command
   alias MingaEditor.Agent.SlashCommand.Registry, as: SlashCommandRegistry
 
+  @typedoc "Active external agent provider id and sub-model id, when any."
+  @type active_provider :: {String.t() | nil, String.t() | nil}
+
   @typedoc "A registered slash command."
   @type command :: Command.t()
 
-  @typedoc "A completion candidate for agent slash input."
+  @typedoc """
+  A completion candidate for agent slash input.
+
+  `group` is the heading the row sits under (a command's purpose, or the model a thinking level is for), `tag` a quiet word on the row's right, such as `current` on the thinking level in use, and `matches` the grapheme indices of `label` the typed letters matched.
+  """
   @type completion_candidate :: %{
-          label: String.t(),
-          insert: String.t(),
-          description: String.t()
+          required(:label) => String.t(),
+          required(:insert) => String.t(),
+          required(:description) => String.t(),
+          optional(:group) => String.t(),
+          optional(:tag) => String.t(),
+          optional(:matches) => [non_neg_integer()],
+          optional(:choice) => ModelChoices.choice()
         }
 
+  # Grouped by purpose, in the order the completion list shows them; `completions/1` keeps this order.
   @commands [
-    %Command{name: "clear", description: "Start a fresh session"},
-    %Command{name: "stop", description: "Abort the current agent operation"},
-    %Command{
-      name: "thinking",
-      description: "Set thinking level: /thinking [off|low|medium|high]"
-    },
-    %Command{name: "model", description: "Set the model: /model <name>"},
-    %Command{
-      name: "trust",
-      description:
-        "Manage tool trust and command rules: /trust list|revoke <number or tool>|clear"
-    },
-    %Command{name: "mcp", description: "Show configured MCP servers and lazy status"},
-    %Command{name: "help", description: "Show available slash commands"},
-    %Command{name: "plan", description: "Enter plan mode (destructive tools blocked)"},
-    %Command{name: "exec", description: "Leave plan mode and allow execution"},
-    %Command{name: "resume", description: "Resume a saved agent session"},
-    %Command{name: "sessions", description: "Browse and switch between sessions"},
-    %Command{name: "tasks", description: "Inspect the conversation checklist"},
-    %Command{name: "attachments", description: "Inspect unsent Agent draft attachments"},
-    %Command{
-      name: "auth",
-      description: "Manage API keys: /auth, /auth <provider>, /auth revoke <provider>"
-    },
-    %Command{
-      name: "instructions",
-      description: "Show which AGENTS.md instruction files are loaded"
-    },
-    %Command{
-      name: "system-prompt",
-      description: "Show the current assembled system prompt"
-    },
-    %Command{
-      name: "budget",
-      description: "Show or set session cost budget: /budget, /budget <amount>, /budget off"
-    },
+    %Command{name: "clear", group: "Conversation", description: "Start a fresh session"},
     %Command{
       name: "compact",
-      description:
-        "Compact conversation context: summarize older turns, keep recent ones. /compact <instructions> focuses the summary"
+      group: "Conversation",
+      description: "Summarise older history to free context",
+      usage: "/compact [instructions] focuses the summary"
+    },
+    %Command{name: "resume", group: "Conversation", description: "Resume a saved agent session"},
+    %Command{
+      name: "sessions",
+      group: "Conversation",
+      description: "Browse and switch between sessions"
+    },
+    %Command{
+      name: "continue",
+      group: "Conversation",
+      description: "Continue an interrupted reply"
+    },
+    %Command{
+      name: "stop",
+      group: "Conversation",
+      description: "Stop the current agent operation"
     },
     %Command{
       name: "context",
-      description:
-        "Show how full the context is: reported and estimated tokens against the model's window"
+      group: "Conversation",
+      description: "Show how full the context window is"
     },
     %Command{
       name: "clear-chat",
-      description: "Hide older messages from the chat display"
-    },
-    %Command{name: "continue", description: "Continue from an interrupted stream response"},
-    %Command{
-      name: "export",
-      description: "Export session to Markdown (default) or HTML (/export html)"
-    },
-    %Command{name: "skills", description: "List all available skills"},
-    %Command{
-      name: "skill",
-      description: "Activate a skill: /skill:name, deactivate: /skill:off:name"
-    },
-    %Command{
-      name: "memory",
-      description: "Show or update memory: /memory, /memory add <text>, /memory clear"
+      group: "Conversation",
+      description: "Hide older messages from the chat"
     },
     %Command{
       name: "branch",
-      description:
-        "Branch at a turn, offering a summary of the work after it: /branch <turn_number> [summary focus]"
+      group: "Conversation",
+      description: "Branch the conversation at a turn",
+      usage: "/branch <turn_number> [summary focus]"
     },
-    %Command{name: "branches", description: "List all conversation branches"},
+    %Command{
+      name: "branches",
+      group: "Conversation",
+      description: "List the conversation's branches"
+    },
     %Command{
       name: "switch",
-      description:
-        "Switch to a branch, offering a summary of the one you leave: /switch <branch_number> [summary focus]"
+      group: "Conversation",
+      description: "Switch to another branch",
+      usage: "/switch <branch_number> [summary focus]"
     },
     %Command{
+      name: "tasks",
+      group: "Conversation",
+      description: "Inspect the conversation checklist"
+    },
+    %Command{
+      name: "attachments",
+      group: "Conversation",
+      description: "Inspect the draft's unsent attachments"
+    },
+    %Command{
+      name: "export",
+      group: "Conversation",
+      description: "Export the session to Markdown or HTML",
+      usage: "/export, /export html"
+    },
+    %Command{
+      name: "model",
+      group: "Agent",
+      description: "Change model and provider",
+      usage: "/model <name>"
+    },
+    %Command{
+      name: "thinking",
+      group: "Agent",
+      description: "Set the thinking level",
+      usage: "/thinking <level>, or /thinking alone for the next level"
+    },
+    %Command{name: "plan", group: "Agent", description: "Plan mode: destructive tools blocked"},
+    %Command{name: "exec", group: "Agent", description: "Leave plan mode and allow changes"},
+    %Command{
+      name: "trust",
+      group: "Agent",
+      description: "Manage trusted tools and command rules",
+      usage: "/trust list|revoke <number or tool>|clear"
+    },
+    %Command{
+      name: "budget",
+      group: "Agent",
+      description: "Show or set the session's cost budget",
+      usage: "/budget, /budget <amount>, /budget off"
+    },
+    %Command{
+      name: "system-prompt",
+      group: "Agent",
+      description: "Show the assembled system prompt"
+    },
+    %Command{
+      name: "instructions",
+      group: "Project",
+      description: "Which AGENTS.md files are loaded"
+    },
+    %Command{name: "skills", group: "Project", description: "List available skills"},
+    %Command{
+      name: "skill",
+      group: "Project",
+      description: "Turn a skill on or off",
+      usage: "/skill:name, /skill:off:name"
+    },
+    %Command{
+      name: "memory",
+      group: "Project",
+      description: "Show or update memory",
+      usage: "/memory, /memory add <text>, /memory clear"
+    },
+    %Command{name: "mcp", group: "Project", description: "Show configured MCP servers"},
+    %Command{
       name: "login",
-      description:
-        "Sign in with ChatGPT (OpenAI): /login, /login --manual, /login --complete <ref> <value>"
-    }
+      group: "Account",
+      description: "Sign in with ChatGPT",
+      usage: "/login, /login --manual, /login --complete <ref> <value>"
+    },
+    %Command{
+      name: "auth",
+      group: "Account",
+      description: "Manage API keys",
+      usage: "/auth, /auth <provider>, /auth revoke <provider>"
+    },
+    %Command{name: "help", group: "Account", description: "List every command and how to use it"}
   ]
+
+  @extension_group "Extensions"
 
   @doc "Returns the list of all registered slash commands (static and dynamic)."
   @spec commands() :: [command()]
@@ -153,7 +218,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec unknown_command_message(String.t()) :: String.t()
   def unknown_command_message("/" <> rest) do
     {cmd, _args} = parse_command(rest)
-    unknown_command_message_for_name(cmd, suggestion_for_command(cmd))
+    "Unknown command: /#{cmd}"
   end
 
   def unknown_command_message(_text), do: "Not a slash command"
@@ -161,12 +226,70 @@ defmodule MingaEditor.Agent.SlashCommand do
   @doc "Returns completion candidates for the current slash input, without the leading slash."
   @spec completion_candidates(state(), String.t()) :: [completion_candidate()]
   def completion_candidates(state, input) when is_binary(input) do
-    if model_argument_input?(input) do
-      cached_model_completions(state, input)
-    else
+    cond do
+      model_argument_input?(input) ->
+        cached_model_completions(state, input)
+
+      thinking_argument_input?(input) ->
+        thinking_completion_candidates(state.workspace.agent_ui.panel, input)
+
+      true ->
+        matches = typed_matches(String.trim_leading(input, "/"))
+
+        input
+        |> completions()
+        |> Enum.map(&command_completion_candidate(&1, matches))
+    end
+  end
+
+  @doc "Whether the slash input is completing a thinking level rather than a command name."
+  @spec thinking_argument_input?(String.t()) :: boolean()
+  def thinking_argument_input?(input), do: String.match?(input, ~r/^thinking\s+/)
+
+  # The levels the shown model supports, the one in use tagged `current`. The panel holds both
+  # for the chat header's thinking menu, so the list and the menu always agree.
+  @spec thinking_completion_candidates(UIState.Panel.t(), String.t()) :: [completion_candidate()]
+  defp thinking_completion_candidates(panel, input) do
+    prefix =
       input
-      |> completions()
-      |> Enum.map(&command_completion_candidate/1)
+      |> String.replace_prefix("thinking", "")
+      |> String.trim_leading()
+      |> String.downcase()
+
+    group = thinking_group(panel)
+    matches = typed_matches(prefix)
+
+    for level <- panel.thinking_options, String.starts_with?(level, prefix) do
+      %{
+        label: level,
+        insert: "thinking #{level}",
+        description: ThinkingLevelSource.description(level),
+        tag: if(level == panel.thinking_level, do: "current", else: ""),
+        group: group,
+        matches: matches
+      }
+    end
+  end
+
+  # The heading says which model the levels are for, and on which provider when the panel names one.
+  @spec thinking_group(UIState.Panel.t()) :: String.t()
+  defp thinking_group(%{model_name: model, provider_label: provider})
+       when is_binary(model) and model not in ["", "unknown"] and is_binary(provider) and
+              provider != "",
+       do: "Thinking · #{model} on #{provider}"
+
+  defp thinking_group(%{model_name: model})
+       when is_binary(model) and model not in ["", "unknown"],
+       do: "Thinking · #{model}"
+
+  defp thinking_group(_panel), do: "Thinking"
+
+  # Command and level rows match by prefix, so the typed letters are the label's first ones.
+  @spec typed_matches(String.t()) :: [non_neg_integer()]
+  defp typed_matches(typed) do
+    case String.length(typed) do
+      0 -> []
+      count -> Enum.to_list(0..(count - 1))
     end
   end
 
@@ -180,7 +303,13 @@ defmodule MingaEditor.Agent.SlashCommand do
             :unavailable -> []
           end
 
-        model_completion_candidates(input, entries, session)
+        model_completion_candidates(
+          input,
+          entries,
+          session,
+          remembered_levels(state),
+          active_provider(state)
+        )
 
       _no_session ->
         []
@@ -203,14 +332,74 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   def execute(_state, _text, _config_dir), do: {:error, "Not a slash command"}
 
-  @spec command_completion_candidate(command()) :: completion_candidate()
-  defp command_completion_candidate(%Command{name: name, description: description}) do
-    %{label: name, insert: name, description: description}
+  @spec command_completion_candidate(command(), [non_neg_integer()]) :: completion_candidate()
+  defp command_completion_candidate(
+         %Command{name: name, description: description} = command,
+         matches
+       ) do
+    %{
+      label: name,
+      insert: name,
+      description: description,
+      group: command_group(command),
+      matches: matches
+    }
   end
+
+  @spec command_group(command()) :: String.t()
+  defp command_group(%Command{group: group}) when is_binary(group), do: group
+  defp command_group(%Command{}), do: @extension_group
+
+  @doc "Whether the slash input is a bare `/model` command with no argument."
+  @spec bare_model_command?(String.t()) :: boolean()
+  def bare_model_command?(text) when is_binary(text), do: String.trim(text) == "/model"
 
   @doc "Whether the slash input is completing a model argument rather than a command name."
   @spec model_argument_input?(String.t()) :: boolean()
   def model_argument_input?(input), do: String.match?(input, ~r/^model\s+/)
+
+  @doc "Reads remembered thinking-level overrides and the current conversation's level."
+  @spec remembered_levels(state() | nil) :: ModelChoices.remembered()
+  def remembered_levels(state) do
+    {overrides, default} = remembered_thinking_levels(state)
+    %{overrides: overrides, default: default, in_use: level_in_use(state)}
+  end
+
+  @spec remembered_thinking_levels(state() | nil) ::
+          {%{String.t() => String.t()}, String.t() | nil}
+  defp remembered_thinking_levels(%{interaction: %{options_server: nil}}),
+    do: MingaAgent.Config.remembered_thinking_levels()
+
+  defp remembered_thinking_levels(%{interaction: %{options_server: options_server}}),
+    do: MingaAgent.Config.remembered_thinking_levels(options_server)
+
+  defp remembered_thinking_levels(_state),
+    do: MingaAgent.Config.remembered_thinking_levels()
+
+  @doc "Returns the active extension provider and sub-model identity for completion tagging."
+  @spec active_provider(state() | nil) :: active_provider()
+  def active_provider(%{
+        workspace: %{
+          agent_ui: %{
+            connection: %{provider_id: provider_id, provider_model_name: model_name}
+          }
+        }
+      }) do
+    {provider_id, model_name}
+  end
+
+  def active_provider(_state), do: {nil, nil}
+
+  @spec level_in_use(state() | nil) :: String.t() | nil
+  defp level_in_use(%{workspace: %{agent_ui: %UIState{} = ui}}) do
+    case UIState.queued_model_selection(ui) do
+      %ModelSelection{policy: %{reasoning: %{effort: effort}}} -> effort
+      _no_queued -> ui.panel.thinking_level
+    end
+  end
+
+  defp level_in_use(%{workspace: %{agent_ui: %{panel: %{thinking_level: level}}}}), do: level
+  defp level_in_use(_state), do: nil
 
   @spec model_argument_prefix(String.t()) :: String.t()
   defp model_argument_prefix(input) do
@@ -222,9 +411,13 @@ defmodule MingaEditor.Agent.SlashCommand do
   @doc "Filters prepared exact model routes for the current model argument."
   @spec model_completion_candidates(String.t(), [model_entry()]) :: [completion_candidate()]
   def model_completion_candidates(input, entries) do
+    prefix = model_argument_prefix(input)
+    remembered = %{overrides: %{}, default: nil, in_use: nil}
+
     entries
-    |> filter_model_entries(model_argument_prefix(input))
-    |> Enum.map(&model_completion_candidate/1)
+    |> filter_model_entries(prefix)
+    |> Enum.map(&model_completion_candidate(&1, prefix, remembered))
+    |> gather_by_group()
   end
 
   @doc """
@@ -235,15 +428,45 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec model_completion_candidates(String.t(), [model_entry()], pid()) ::
           [completion_candidate()]
   def model_completion_candidates(input, entries, session) do
+    model_completion_candidates(input, entries, session, remembered_levels(nil), {nil, nil})
+  end
+
+  @doc "Filters prepared model candidates using `ModelChoices` and the caller's remembered thinking levels."
+  @spec model_completion_candidates(
+          String.t(),
+          [model_entry()],
+          pid(),
+          ModelChoices.remembered()
+        ) :: [completion_candidate()]
+  def model_completion_candidates(input, entries, session, %{} = remembered) do
+    model_completion_candidates(input, entries, session, remembered, {nil, nil})
+  end
+
+  @doc "Filters prepared model candidates using `ModelChoices`, remembered thinking levels, and active provider identity."
+  @spec model_completion_candidates(
+          String.t(),
+          [model_entry()],
+          pid(),
+          ModelChoices.remembered(),
+          active_provider()
+        ) :: [completion_candidate()]
+  def model_completion_candidates(input, entries, session, %{} = remembered, active_provider) do
     prefix = model_argument_prefix(input)
+    selections = Enum.map(entries, fn {_id, entry} -> to_model_selection(entry) end)
 
-    selections = Enum.map(entries, &elem(&1, 1))
+    model_rows =
+      entries
+      |> filter_model_entries(prefix)
+      |> Enum.map(&model_completion_candidate(&1, prefix, remembered))
+      |> gather_by_group()
 
-    model_completion_candidates(input, entries) ++
-      (session
-       |> ProviderChoices.list()
-       |> filter_provider_choices(prefix)
-       |> Enum.map(&provider_completion_candidate(&1, selections)))
+    provider_rows =
+      session
+      |> ProviderChoices.list()
+      |> filter_provider_choices(prefix)
+      |> Enum.map(&provider_completion_candidate(&1, selections, prefix, active_provider))
+
+    model_rows ++ provider_rows
   end
 
   @spec known_command_name?(String.t()) :: boolean()
@@ -261,57 +484,26 @@ defmodule MingaEditor.Agent.SlashCommand do
     parse_skill_command(cmd) != :not_skill
   end
 
-  @spec unknown_command_message_for_name(String.t(), String.t() | nil) :: String.t()
-  defp unknown_command_message_for_name(cmd, nil), do: "Unknown command: /#{cmd}"
-
-  defp unknown_command_message_for_name(cmd, suggestion) do
-    "Unknown command: /#{cmd}. Did you mean /#{suggestion}?"
-  end
-
-  @spec suggestion_for_command(String.t()) :: String.t() | nil
-  defp suggestion_for_command(cmd) do
-    case completions(cmd) do
-      [%Command{name: name} | _] -> name
-      [] -> fuzzy_suggestion_for_command(cmd)
-    end
-  end
-
-  @spec fuzzy_suggestion_for_command(String.t()) :: String.t() | nil
-  defp fuzzy_suggestion_for_command(cmd) do
-    matches =
-      commands()
-      |> Enum.map(fn command ->
-        name = command.name
-        {command_distance(cmd, name), name}
-      end)
-      |> Enum.filter(fn {distance, _name} -> distance <= 2 end)
-      |> Enum.sort_by(fn {distance, name} -> {distance, String.length(name), name} end)
-
-    case matches do
-      [{_distance, name} | _] -> name
-      [] -> nil
-    end
-  end
-
-  @spec command_distance(String.t(), String.t()) :: non_neg_integer()
-  defp command_distance(left, right) do
-    String.myers_difference(left, right)
-    |> Enum.reduce(0, fn
-      {:eq, _text}, acc -> acc
-      {_op, text}, acc -> acc + String.length(text)
-    end)
-  end
-
-  @typedoc "An exact route identity and its selection, prepared for slash argument filtering."
-  @type model_entry :: {String.t(), ModelSelection.t()}
+  @typedoc "An exact route identity and its candidate or selection, prepared for slash argument filtering."
+  @type model_entry :: {String.t(), ModelCandidate.t() | ModelSelection.t()}
 
   @doc "Prepares candidate identities once for a completion query."
   @spec model_entries([ModelCandidate.t()]) :: [model_entry()]
   def model_entries(candidates) do
-    for %ModelCandidate{selection: selection} <- candidates do
-      {ModelSelection.id(selection), selection}
+    for %ModelCandidate{selection: selection} = candidate <- candidates do
+      {ModelSelection.id(selection), candidate}
     end
   end
+
+  @spec to_model_candidate(ModelCandidate.t() | ModelSelection.t()) :: ModelCandidate.t()
+  defp to_model_candidate(%ModelCandidate{} = candidate), do: candidate
+
+  defp to_model_candidate(%ModelSelection{} = selection),
+    do: %ModelCandidate{selection: selection, current: false, favorite: false}
+
+  @spec to_model_selection(ModelCandidate.t() | ModelSelection.t()) :: ModelSelection.t()
+  defp to_model_selection(%ModelCandidate{selection: selection}), do: selection
+  defp to_model_selection(%ModelSelection{} = selection), do: selection
 
   @doc "Reads the native resident snapshot. Other backends require a worker lookup."
   @spec cached_model_entries(pid()) ::
@@ -330,38 +522,19 @@ defmodule MingaEditor.Agent.SlashCommand do
     end
   end
 
-  @spec completion_route_name(ModelSelection.Route.t()) :: String.t()
-  defp completion_route_name(%{request_provider: :openai_codex}), do: "ChatGPT"
-  defp completion_route_name(%{request_provider: :apple}), do: "On device"
-  defp completion_route_name(%{provider_label: label}) when is_binary(label), do: label
-  defp completion_route_name(%{model_provider: provider}), do: "#{provider} API"
-
-  @spec route_endpoint(ModelSelection.TextExecution.t()) :: String.t()
-  defp route_endpoint(%{transport: "in_process"}), do: "On device"
-  defp route_endpoint(%{base_url: base_url, path: path}), do: base_url <> path
-
   @spec filter_model_entries([model_entry()], String.t()) :: [model_entry()]
   defp filter_model_entries(entries, ""), do: entries
 
   defp filter_model_entries(entries, prefix) do
     lower = String.downcase(prefix)
 
-    entries
-    |> Enum.filter(fn {id, selection} ->
-      route = selection.route
+    Enum.filter(entries, fn {id, entry} ->
+      candidate = to_model_candidate(entry)
+      route = candidate.selection.route
+      provider = ModelChoices.provider(candidate)
 
-      [id, route.display_name, route.model_id, route.model_provider, completion_route_name(route)]
+      [id, route.display_name, route.model_id, route.model_provider, provider]
       |> Enum.any?(&String.contains?(String.downcase(&1), lower))
-    end)
-    |> Enum.sort_by(fn {id, selection} ->
-      id = String.downcase(id)
-      name = String.downcase(selection.route.display_name)
-
-      cond do
-        String.starts_with?(id, lower) -> {0, id}
-        String.starts_with?(name, lower) -> {1, id}
-        true -> {2, id}
-      end
     end)
   end
 
@@ -380,19 +553,33 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   # An unavailable provider stays listed with the reason it gave, so the user knows what to fix.
-  @spec provider_completion_candidate(ProviderChoices.Choice.t(), [ModelSelection.t()]) ::
-          completion_candidate()
-  defp provider_completion_candidate(%ProviderChoices.Choice{} = choice, selections) do
+  @spec provider_completion_candidate(
+          ProviderChoices.Choice.t(),
+          [ModelSelection.t()],
+          String.t(),
+          active_provider()
+        ) :: completion_candidate()
+  defp provider_completion_candidate(
+         %ProviderChoices.Choice{} = choice,
+         selections,
+         prefix,
+         {active_provider_id, active_model_id}
+       ) do
     label =
       case choice.model_id do
         nil -> "#{choice.label} · agent provider"
         _model -> "#{choice.label} · #{choice.provider_name}"
       end
 
+    active? = ProviderChoices.active?(choice, active_provider_id, active_model_id)
+
     %{
       label: label,
       insert: "model #{ProviderChoices.completion_argument(choice, selections)}",
-      description: provider_completion_description(choice)
+      description: provider_completion_description(choice),
+      group: "Agent providers",
+      tag: if(active?, do: "current", else: ""),
+      matches: substring_matches(label, prefix)
     }
   end
 
@@ -410,49 +597,85 @@ defmodule MingaEditor.Agent.SlashCommand do
     |> Enum.join("  ")
   end
 
-  @spec model_completion_candidate(model_entry()) :: completion_candidate()
-  defp model_completion_candidate({id, selection}) do
+  @spec model_completion_candidate(model_entry(), String.t(), ModelChoices.remembered()) ::
+          completion_candidate()
+  defp model_completion_candidate({id, entry}, prefix, remembered) do
+    candidate = to_model_candidate(entry)
+    choice = ModelChoices.choice(candidate, remembered)
+
     %{
-      label: "#{selection.route.display_name} · #{completion_route_name(selection.route)}",
+      label: choice.name,
       insert: "model #{id}",
-      description: model_description(selection)
+      description: model_context(choice.selection.policy.limits.context),
+      group: choice.provider,
+      tag: model_thinking_tag(choice),
+      matches: substring_matches(choice.name, prefix),
+      choice: choice
     }
   end
 
-  @spec model_description(ModelSelection.t()) :: String.t()
-  defp model_description(selection) do
-    route = selection.route
+  # Keeps rows under each provider heading contiguous in first-seen order, matching the model pill.
+  @spec gather_by_group([completion_candidate()]) :: [completion_candidate()]
+  defp gather_by_group(candidates) do
+    {order, runs} =
+      Enum.reduce(candidates, {[], %{}}, fn item, {order, runs} ->
+        group = Map.get(item, :group, "")
 
-    [
-      route.display_name,
-      route.model_provider,
-      "#{route.execution.wire_protocol} unverified",
-      route_endpoint(route.execution),
-      ModelSelection.credential_id(selection.credential),
-      model_capabilities(selection.policy.capabilities),
-      model_context(selection.policy.limits.context)
-    ]
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.join("  ")
+        case runs do
+          %{^group => run} -> {order, %{runs | group => [item | run]}}
+          %{} -> {[group | order], Map.put(runs, group, [item])}
+        end
+      end)
+
+    order
+    |> Enum.reverse()
+    |> Enum.flat_map(&Enum.reverse(Map.fetch!(runs, &1)))
   end
 
-  @spec model_capabilities(map()) :: String.t()
-  defp model_capabilities(capabilities) do
-    tools = capability_label(capabilities.tools)
-    images = capability_label(capabilities.images)
-    streaming = capability_label(capabilities.streaming)
-    "tools #{tools}, images #{images}, streaming #{streaming}"
-  end
+  @spec model_thinking_tag(ModelChoices.choice()) :: String.t()
+  defp model_thinking_tag(%ModelChoices{} = choice) do
+    thinking =
+      case choice.level do
+        nil ->
+          nil
 
-  @spec capability_label(ModelSelection.capability() | nil) :: String.t()
-  defp capability_label(true), do: "yes"
-  defp capability_label(false), do: "no"
-  defp capability_label(:unknown), do: "unknown"
-  defp capability_label(nil), do: "unknown"
+        level ->
+          label = ModelChoices.level_label(level)
+          if ModelChoices.choose_level?(choice), do: "#{label} ›", else: label
+      end
+
+    case {choice.current?, thinking} do
+      {true, nil} -> "current"
+      {true, level_tag} -> "current · #{level_tag}"
+      {false, nil} -> ""
+      {false, level_tag} -> level_tag
+    end
+  end
 
   @spec model_context(integer() | nil) :: String.t()
-  defp model_context(ctx) when is_integer(ctx) and ctx >= 1000, do: "#{div(ctx, 1000)}k ctx"
+  defp model_context(ctx) when is_integer(ctx) and ctx >= 1000 do
+    Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes("#{div(ctx, 1000)}k context", 512)
+  end
+
   defp model_context(_ctx), do: ""
+
+  @spec substring_matches(String.t(), String.t()) :: [non_neg_integer()]
+  defp substring_matches(_label, ""), do: []
+
+  defp substring_matches(label, prefix) do
+    lower_label = String.downcase(label)
+    lower_prefix = String.downcase(prefix)
+
+    case :binary.match(lower_label, lower_prefix) do
+      {byte_offset, byte_len} ->
+        start = lower_label |> binary_part(0, byte_offset) |> String.length()
+        len = lower_label |> binary_part(byte_offset, byte_len) |> String.length()
+        Enum.to_list(start..(start + len - 1))
+
+      :nomatch ->
+        []
+    end
+  end
 
   @doc """
   Returns true if the given text is a slash command (starts with /).
@@ -893,7 +1116,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_help(state) do
     help_text =
       commands()
-      |> Enum.map_join("\n", fn cmd -> "  /#{cmd.name} — #{cmd.description}" end)
+      |> Enum.map_join("\n", &help_line/1)
 
     if MingaEditor.State.Conversations.session(state) do
       Session.add_system_message(
@@ -904,6 +1127,13 @@ defmodule MingaEditor.Agent.SlashCommand do
 
     NoticeWorkflow.publish(state, "Commands listed in chat")
   end
+
+  @spec help_line(command()) :: String.t()
+  defp help_line(%Command{name: name, description: description, usage: nil}),
+    do: "  /#{name} — #{description}"
+
+  defp help_line(%Command{name: name, description: description, usage: usage}),
+    do: "  /#{name} — #{description}: #{usage}"
 
   @spec do_plan(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_plan(state) do
@@ -1444,7 +1674,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     :exit, _reason -> {:error, "The agent session did not answer."}
   end
 
-  @doc "Formats `/context` output: the total against the window, its reported and estimated parts, and the compaction threshold."
+  @doc "Formats what `/context` prints: the total against the window, its reported and estimated parts, and the compaction threshold."
   @spec context_report(Session.context_usage()) :: String.t()
   def context_report(usage) do
     total =

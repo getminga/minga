@@ -8,7 +8,7 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
   """
 
   @typedoc "A kind of drawer."
-  @type kind :: :tasks | :output | :diagnostics | :quickfix | :switcher
+  @type kind :: :tasks | :output | :diagnostics | :quickfix | :install_output | :switcher
 
   @typedoc "What the tasks drawer shows: its list, or one row's request diff or output."
   @type view :: :list | {:diff, String.t(), pos_integer()} | {:output, String.t()}

@@ -3,11 +3,11 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/prune_worktrees [--dry-run | --yes] [--stale-days [N]] [--quiet]
+Usage: scripts/prune_worktrees [--dry-run | --yes] [--stale-days [N] | --artifacts [N] | --integrated [N]] [--quiet]
 
 Removes finished worktrees. Without --yes it prints a dry run and changes nothing.
 
-Clean worktrees are removed only when every pull request for their branch is merged or closed, and their HEAD matches a PR head or has no commits beyond origin/main and origin/<branch>. Clean removal can delete ignored files.
+In the default mode, clean worktrees are removed only when every pull request for their branch is merged or closed, and their HEAD matches a PR head or has no commits beyond origin/main and origin/<branch>. Clean removal can delete ignored files.
 
 Dirty worktrees qualify only when a merged PR head matches the worktree, no dirty file or containing directory of an untracked file changed later than one hour after the merge, and the latest of those changes is at least N days old (3 days by default). Staged changes and changes that cannot be dated reliably are kept.
 
@@ -15,12 +15,16 @@ Dirty-worktree removal is opt-in: pass --stale-days together with --yes. It requ
 
 The shared ref refs/minga-prune-recovery/<recovery-directory-name> keeps index objects from being pruned; it does not protect history reachable only from the saved reflogs. Keep the saved index.lock and the ref until the checkout and metadata are back in their original locations or you have extracted what you need. After restoring, remove index.lock from the restored metadata and run git worktree unlock. After restoring or extracting, delete the ref with git update-ref -d <ref> from the shared repository.
 
-The primary checkout, current worktree, locked and detached worktrees are always kept. Missing or unauthenticated gh prevents removal. Local branches are kept.
+The primary checkout, current worktree, locked and detached worktrees are always kept. Missing or unauthenticated gh prevents checkout removal. Local branches are kept.
 
 Options:
   --dry-run         Report only (the default).
-  --yes             Remove eligible clean worktrees and move stale candidates to recovery when --stale-days is supplied.
+  --yes             Apply the selected cleanup. With --stale-days, move dirty candidates to recovery.
   --stale-days [N]  Include dirty worktrees untouched since one hour after merge and stale for at least N days (default 3).
+  --artifacts [N]   Only delete ignored build output untouched for N days (default 3), even in dirty trees.
+                    Offline. Stop agents and builds before --yes. Leaves all checkouts in place.
+  --integrated [N]  Only remove idle clean worktrees integrated into origin/main, including squash merges
+                    and branches without PRs (default 3 days). Fetch origin first. Open PRs stay.
   --quiet           Print only removals, failures and the space freed.
 USAGE
 }
@@ -29,18 +33,25 @@ dry_run=1
 quiet=0
 stale_days=3
 stale_enabled=0
+mode=default
+helper="$(cd "$(dirname "$0")" && pwd -P)/prune_worktree_outputs.py"
 while [[ $# -gt 0 ]]; do
   case $1 in
     --dry-run) dry_run=1 ;;
     --yes) dry_run=0 ;;
     --quiet) quiet=1 ;;
-    --stale-days)
-      stale_enabled=1
+    --stale-days|--artifacts|--integrated)
+      if [[ $mode != default ]]; then
+        echo "Choose only one cleanup mode." >&2
+        exit 64
+      fi
+      mode=${1#--}
+      if [[ $mode == stale-days ]]; then stale_enabled=1; fi
       if [[ $# -ge 2 && $2 != --* && $2 != -h ]]; then
         days=${2#"${2%%[!0]*}"}
         days=${days:-0}
         if [[ ! $2 =~ ^[0-9]+$ || ${#days} -gt 10 ]] || (( 10#$days > 2147483647 )); then
-          echo "--stale-days expects an integer from 0 to 2147483647" >&2
+          echo "$1 expects an integer from 0 to 2147483647" >&2
           exit 64
         fi
         stale_days=$((10#$days))
@@ -65,19 +76,36 @@ say() {
   fi
 }
 
+if [[ $mode == artifacts || $mode == integrated ]] && ! command -v python3 >/dev/null 2>&1; then
+  echo "prune_worktrees: --$mode requires Python 3; removing nothing." >&2
+  exit 1
+fi
+if [[ $mode == artifacts ]]; then
+  set -- artifacts "$stale_days"
+  if [[ $dry_run == 0 ]]; then set -- "$@" --yes; fi
+  if [[ $quiet == 1 ]]; then set -- "$@" --quiet; fi
+  exec python3 "$helper" "$@"
+fi
+
 if ! command -v gh >/dev/null 2>&1; then
   echo "prune_worktrees: gh is not installed; removing nothing." >&2
   exit 1
 fi
 
-if ! gh auth status >/dev/null 2>&1; then
+gh_auth=(gh auth status)
+pr_list=(gh pr list)
+if [[ $mode == integrated ]]; then
+  gh_auth+=(--hostname github.com)
+  pr_list+=(--repo github.com/getminga/minga)
+fi
+if ! "${gh_auth[@]}" >/dev/null 2>&1; then
   echo "prune_worktrees: gh is not authenticated; removing nothing." >&2
   exit 1
 fi
 
 repo_root=$(git rev-parse --show-toplevel)
 current_dir=$(pwd -P)
-# gh resolves the GitHub repository from the working directory.
+# Default and stale cleanup retain gh's existing repository selection.
 cd "$repo_root"
 if [[ $stale_enabled -eq 1 && $dry_run -eq 0 ]]; then
   common_dir=$(git rev-parse --git-common-dir)
@@ -93,9 +121,10 @@ times_file="$work_dir/times"
 recheck_status_file="$work_dir/recheck-status"
 recheck_times_file="$work_dir/recheck-times"
 
-# One line per worktree: path, branch (empty when detached), head, locked flag.
+# One line per worktree: path, branch (sentinel when detached), head, locked flag.
 git -C "$repo_root" worktree list --porcelain | awk '
   function flush() {
+    if (path != "" && branch == "") branch = "--detached"
     if (path != "") printf "%s\t%s\t%s\t%s\n", path, branch, head, locked
     path = ""; branch = ""; head = ""; locked = 0
   }
@@ -109,12 +138,18 @@ git -C "$repo_root" worktree list --porcelain | awk '
 primary=$(head -n 1 "$worktrees_file" | cut -f 1)
 
 # Include merge time so dirty changes can be compared to the PR's merge window.
-if ! gh pr list --state all --limit 600 \
+# For integrated removal we only need open PRs. Fall back to an exact
+# per-branch query if the repository reaches the batch limit.
+pr_state=all
+if [[ $mode == integrated ]]; then pr_state=open; fi
+if ! "${pr_list[@]}" --state "$pr_state" --limit 600 \
   --json number,state,headRefName,headRefOid,mergedAt \
   --jq '.[] | [.headRefName, .state, .headRefOid, (.number | tostring), (.mergedAt // "")] | @tsv' >"$prs_file"; then
   echo "prune_worktrees: gh pr list failed; removing nothing." >&2
   exit 1
 fi
+
+pr_count=$(wc -l <"$prs_file")
 
 prs_for_branch() {
   local branch=$1
@@ -124,9 +159,9 @@ prs_for_branch() {
 lookup_prs() {
   local branch=$1
   local found
-  found=$(prs_for_branch "$branch")
-  if [[ -z "$found" ]]; then
-    found=$(gh pr list --head "$branch" --state all --limit 50 \
+  found=$(prs_for_branch "$branch") || return 1
+  if [[ -z "$found" && ( $mode != integrated || $pr_count -ge 600 ) ]]; then
+    found=$("${pr_list[@]}" --head "$branch" --state "$pr_state" --limit 50 \
       --json number,state,headRefOid,mergedAt \
       --jq '.[] | [.state, .headRefOid, (.number | tostring), (.mergedAt // "")] | @tsv') || return 1
   fi
@@ -310,6 +345,26 @@ keep() {
   say "keep    $name: $1"
 }
 
+fail_check() {
+  failed=$((failed + 1))
+  printf 'failed  %s: %s\n' "$name" "$1" >&2
+}
+
+integrated_check() {
+  local explanation result
+  if explanation=$(python3 "$helper" "$1" "$stale_days" "$path" "$branch" "$head" "$current_dir"); then
+    return 0
+  else
+    result=$?
+  fi
+  if [[ $result == 3 ]]; then
+    keep "$explanation"
+  else
+    fail_check "integration check failed (exit $result)"
+  fi
+  return 1
+}
+
 removable=0
 removed=0
 kept=0
@@ -324,11 +379,12 @@ while IFS=$'\t' read -r path branch head locked; do
     "$path"/*) keep "contains the current directory"; continue ;;
   esac
   if [[ "$locked" == 1 ]]; then keep "worktree is locked"; continue; fi
-  if [[ -z "$branch" ]]; then keep "detached HEAD, no branch to match a pull request"; continue; fi
+  if [[ "$branch" == --detached ]]; then keep "detached HEAD, no branch to match a pull request"; continue; fi
   if [[ ! -d "$path" ]]; then keep "directory is missing (git worktree prune clears it)"; continue; fi
 
   if ! snapshot_status "$path" "$status_file"; then
-    keep "git status failed: $(head -n 1 "$work_dir/status.err")"
+    explanation="git status failed: $(head -n 1 "$work_dir/status.err")"
+    if [[ $mode == integrated ]]; then fail_check "$explanation"; else keep "$explanation"; fi
     continue
   fi
   stale=0
@@ -337,12 +393,18 @@ while IFS=$'\t' read -r path branch head locked; do
     continue
   fi
 
-  if ! prs=$(lookup_prs "$branch"); then keep "gh pr list failed for branch $branch"; continue; fi
-  if [[ -z "$prs" ]]; then keep "no pull request for branch $branch"; continue; fi
+  if ! prs=$(lookup_prs "$branch"); then
+    if [[ $mode == integrated ]]; then fail_check "gh pr list failed"; else keep "gh pr list failed for branch $branch"; fi
+    continue
+  fi
+  if [[ -z "$prs" && $mode != integrated ]]; then keep "no pull request for branch $branch"; continue; fi
   open_pr=$(awk -F '\t' '$1 == "OPEN" { print $3; exit }' <<<"$prs")
   if [[ -n "$open_pr" ]]; then keep "PR #$open_pr is open"; continue; fi
 
-  if [[ -s "$status_file" ]]; then
+  if [[ $mode == integrated ]]; then
+    if ! integrated_check integrated; then continue; fi
+    reason="integrated into origin/main and idle for at least $stale_days days"
+  elif [[ -s "$status_file" ]]; then
     merged_pr=$(awk -F '\t' -v h="$head" '
       $1 == "MERGED" && $2 == h && $4 > merged_at { merged_at = $4; number = $3 }
       END { if (number != "") print number "\t" merged_at }
@@ -414,10 +476,32 @@ while IFS=$'\t' read -r path branch head locked; do
       printf 'removed %s: %s; recovery at %q\n' "$name" "$reason" "$recovery"
       continue
     fi
-  elif git -C "$repo_root" worktree remove -- "$path" >"$work_dir/remove.log" 2>&1; then
-    removed=$((removed + 1))
-    printf 'removed %s: %s\n' "$name" "$reason"
-    continue
+  else
+    if [[ $mode == integrated ]]; then
+      if ! integrated_check recheck; then continue; fi
+      if live_ref=$(git -C "$path" symbolic-ref -q HEAD); then
+        :
+      elif [[ $? == 1 ]]; then
+        keep "checkout detached during scan"
+        continue
+      else
+        fail_check "could not verify checkout branch"
+        continue
+      fi
+      if ! live_head=$(git -C "$path" rev-parse --verify HEAD); then
+        fail_check "could not verify checkout HEAD"
+        continue
+      fi
+      if [[ "$live_head" != "$head" || "$live_ref" != "refs/heads/$branch" ]]; then
+        keep "checkout changed during scan"
+        continue
+      fi
+    fi
+    if git -C "$repo_root" worktree remove -- "$path" >"$work_dir/remove.log" 2>&1; then
+      removed=$((removed + 1))
+      printf 'removed %s: %s\n' "$name" "$reason"
+      continue
+    fi
   fi
   failed=$((failed + 1))
   printf 'failed  %s: %s\n' "$name" "$(head -n 1 "$work_dir/remove.log")" >&2
@@ -425,12 +509,13 @@ while IFS=$'\t' read -r path branch head locked; do
 done <"$worktrees_file"
 
 if [[ $dry_run -eq 1 ]]; then
-  git -C "$repo_root" worktree prune --dry-run --verbose | sed 's/^/prune   /' | while IFS= read -r line; do say "$line"; done
+  [[ $mode == integrated ]] || git -C "$repo_root" worktree prune --dry-run --verbose | sed 's/^/prune   /' | while IFS= read -r line; do say "$line"; done
   say "Dry run: $removable removable, $stale_candidates stale candidates, $kept kept. Run with --yes to remove."
+  if [[ $failed -gt 0 ]]; then exit 1; fi
   exit 0
 fi
 
-git -C "$repo_root" worktree prune
+[[ $mode == integrated ]] || git -C "$repo_root" worktree prune
 free_after=$(free_kb "$df_target")
 freed_mb=$(((free_after - free_before) / 1024))
 if [[ $removed -gt 0 || $quiet -eq 0 ]]; then

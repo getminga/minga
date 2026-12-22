@@ -17,6 +17,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   `AgentChat.Usage`.
   """
 
+  import Bitwise
+
   alias Minga.Design.Tokens
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.VimMode
@@ -55,6 +57,13 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_context_usage 0x13
   @section_chat_pending_model_change 0x14
   @section_chat_thinking_options 0x15
+  @section_chat_pane_label 0x16
+  # The model pill's label ("Sonnet 5 · Low"), as the BEAM authors it; omitted when empty.
+  @section_chat_model_pill 0x17
+  @section_chat_pane_target 0x18
+  @section_chat_reply_chrome 0x19
+  @section_chat_stop_key_hint 0x1A
+  @section_chat_transcript_focus 0x1B
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -130,6 +139,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       sections
       |> add_question_section(model.pending_question)
       |> add_turn_target_section(@section_chat_stop_target, model.stop_target)
+      |> add_stop_key_hint_section(model.stop_key_hint)
+      |> add_transcript_focus_section(model.transcript_focus)
       |> add_turn_target_section(@section_chat_continue_target, model.continue_target)
       |> add_queue_target_section(model.queue_target)
       |> add_lifecycle_section(model)
@@ -138,6 +149,10 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_context_usage_section(model.context_usage)
       |> add_pending_model_change_section(model.pending_model_change)
       |> add_thinking_options_section(model.thinking_options)
+      |> add_pane_label_section(model.pane_label)
+      |> add_pane_target_section(model.pane_target)
+      |> add_model_pill_section(model.model_pill)
+      |> add_reply_chrome_section(model.session_started_at_unix_ms, model.reply_review_key)
 
     sections =
       case model.prompt_presentation do
@@ -206,6 +221,101 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> :erlang.iolist_to_binary()
 
     [encode_section(@section_chat_thinking_options, payload) | sections]
+  end
+
+  @spec add_pane_label_section([binary()], AgentChat.pane_label()) :: [binary()]
+  defp add_pane_label_section(sections, nil), do: sections
+
+  defp add_pane_label_section(sections, label) when label in [:focused, :unfocused] do
+    payload =
+      %{focused: bool_byte(label == :focused)}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_pane_label()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_pane_label, payload) | sections]
+  end
+
+  @spec add_stop_key_hint_section([binary()], String.t() | nil) :: [binary()]
+  defp add_stop_key_hint_section(sections, nil), do: sections
+
+  defp add_stop_key_hint_section(sections, key) do
+    payload =
+      %{key: key}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_stop_key_hint()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_stop_key_hint, payload) | sections]
+  end
+
+  @spec add_transcript_focus_section([binary()], AgentChat.transcript_focus() | nil) :: [binary()]
+  defp add_transcript_focus_section(sections, nil), do: sections
+
+  defp add_transcript_focus_section(
+         sections,
+         %{focused_entry_id: 0, rail_toggle_gen: 0, scroll_gen: 0}
+       ),
+       do: sections
+
+  defp add_transcript_focus_section(sections, focus) do
+    payload =
+      %{
+        focused_entry_id: focus.focused_entry_id,
+        focused_block_index: band(focus.focused_block_index, 0xFFFF_FFFF),
+        rail_toggle_entry_id: focus.rail_toggle_entry_id,
+        rail_toggle_gen: focus.rail_toggle_gen,
+        scroll_cmd: scroll_cmd_byte(focus.scroll_cmd),
+        scroll_gen: focus.scroll_gen
+      }
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_transcript_focus()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_transcript_focus, payload) | sections]
+  end
+
+  @spec scroll_cmd_byte(AgentChat.scroll_cmd()) :: 0..4
+  defp scroll_cmd_byte(:none), do: 0
+  defp scroll_cmd_byte(:page_down), do: 1
+  defp scroll_cmd_byte(:page_up), do: 2
+  defp scroll_cmd_byte(:bottom), do: 3
+  defp scroll_cmd_byte(:top), do: 4
+
+  @spec add_pane_target_section([binary()], AgentChat.pane_target()) :: [binary()]
+  defp add_pane_target_section(sections, nil), do: sections
+
+  defp add_pane_target_section(sections, {window_id, generation})
+       when is_integer(window_id) and window_id > 0 and is_integer(generation) do
+    payload =
+      %{window_id: window_id, generation: generation}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_pane_target()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_pane_target, payload) | sections]
+  end
+
+  @spec add_reply_chrome_section([binary()], non_neg_integer() | nil, String.t() | nil) :: [
+          binary()
+        ]
+  defp add_reply_chrome_section(sections, nil, nil), do: sections
+
+  defp add_reply_chrome_section(sections, started_at, review_key) do
+    payload =
+      %{session_started_at_unix_ms: started_at || 0, review_key: review_key || ""}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_reply_chrome()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_reply_chrome, payload) | sections]
+  end
+
+  @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]
+  defp add_model_pill_section(sections, label) when label in [nil, ""], do: sections
+
+  defp add_model_pill_section(sections, label) do
+    payload =
+      %{label: label}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_model_pill()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_model_pill, payload) | sections]
   end
 
   @spec add_composer_hints_section([binary()], [AgentChat.composer_hint()]) :: [binary()]
@@ -356,7 +466,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   # ── Prompt completion ──
 
   # Wire format: visible(u8) [type(u8) selected(u8) anchor_line(u16) anchor_col(u16)
-  #   candidate_count(u8) [name(string16) detail(string16) id(string16) tag(string16)]* note(string16)]
+  #   candidate_count(u8) [name(string16) detail(string16) id(string16) tag(string16) group(string16)
+  #   match_count(u8) match(u16)*]* note(string16)]
   # type: 0=mention, 1=slash. At most PromptCompletion.max_rows/0 candidates; a
   # visible completion may have none when its note says why.
   @spec encode_prompt_completion(PromptCompletion.t() | nil) :: binary()
@@ -387,6 +498,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
     |> Writer.string16(:completion_candidate_description, candidate.detail)
     |> Writer.string16(:completion_candidate_id, candidate.id)
     |> Writer.string16(:completion_candidate_tag, candidate.tag)
+    |> Writer.string16(:completion_candidate_group, candidate.group)
+    |> Writer.uint8(:completion_candidate_match_count, Enum.count(candidate.matches))
+    |> then(fn writer ->
+      Enum.reduce(candidate.matches, writer, &Writer.uint16(&2, :completion_candidate_match, &1))
+    end)
     |> Writer.finish()
   end
 

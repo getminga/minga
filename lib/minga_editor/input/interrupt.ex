@@ -13,8 +13,12 @@ defmodule MingaEditor.Input.Interrupt do
 
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QueueWorkflow
+  alias MingaEditor.ChangeRecorder
+  alias MingaEditor.Editing
   alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Input.CUA.TUISpaceLeader
+  alias MingaEditor.PickerUI
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -40,6 +44,26 @@ defmodule MingaEditor.Input.Interrupt do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
+  def handle_key(
+        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
+        codepoint,
+        modifiers
+      )
+      when is_interrupt_key(codepoint, modifiers) do
+    if live_conflict_buffer?(buf),
+      do: {:handled, state},
+      else: {:handled, interrupt(state)}
+  end
+
+  def handle_key(
+        %{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state,
+        codepoint,
+        modifiers
+      )
+      when is_interrupt_key(codepoint, modifiers) do
+    {:passthrough, state}
+  end
+
   def handle_key(state, codepoint, modifiers) when is_interrupt_key(codepoint, modifiers) do
     {:handled, interrupt(state)}
   end
@@ -48,7 +72,29 @@ defmodule MingaEditor.Input.Interrupt do
 
   @doc "Resets transient editor state to a known-good baseline."
   @spec interrupt(EditorState.t()) :: EditorState.t()
-  def interrupt(state) do
+  def interrupt(%{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state) do
+    if live_conflict_buffer?(buf) do
+      state
+    else
+      state
+      |> ModalWorkflow.resolve_conflict(buf)
+      |> NoticeWorkflow.dismiss()
+      |> run_interrupt()
+      |> FileEventHandler.recheck_deferred_conflicts()
+    end
+  end
+
+  def interrupt(%{shell_runtime: %{state: %{modal: {:picker, _}}}} = state),
+    do: PickerUI.cancel(state)
+
+  def interrupt(state), do: run_interrupt(state)
+
+  @spec live_conflict_buffer?(term()) :: boolean()
+  defp live_conflict_buffer?(buf) when is_pid(buf), do: Process.alive?(buf)
+  defp live_conflict_buffer?(_buf), do: false
+
+  @spec run_interrupt(EditorState.t()) :: EditorState.t()
+  defp run_interrupt(state) do
     {state, []}
     |> maybe_dismiss_modal()
     |> maybe_clear_whichkey()
@@ -140,8 +186,27 @@ defmodule MingaEditor.Input.Interrupt do
     state =
       if mode == :search, do: MingaEditor.dispatch_command(state, :cancel_search), else: state
 
-    {%{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)},
-     ["mode #{mode} → :normal" | resets]}
+    workspace =
+      case state.workspace.editing.mode do
+        :normal -> state.workspace
+        _other -> SessionState.transition_mode(state.workspace, :normal)
+      end
+
+    vim = workspace.editing
+    cancelled_recorder = ChangeRecorder.cancel_recording(vim.change_recorder)
+
+    state =
+      %{
+        state
+        | workspace:
+            SessionState.set_editing(
+              workspace,
+              VimState.set_change_recorder(vim, cancelled_recorder)
+            )
+      }
+      |> Editing.reset_active_register()
+
+    {state, ["mode #{mode} → :normal" | resets]}
   end
 
   defp maybe_reset_mode({%{workspace: %{editing: vim}} = state, resets} = reset) do
@@ -170,13 +235,19 @@ defmodule MingaEditor.Input.Interrupt do
 
   defp mode_state_dirty?(_current, _fresh), do: true
 
-  defp maybe_dismiss_modal({state, resets} = reset) do
-    if ModalOverlay.active?(state.shell_runtime.state.modal) do
+  defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: modal}}} = state, resets} = reset) do
+    if ModalOverlay.active?(modal) and not live_conflict_modal?(modal) do
       {ModalWorkflow.dismiss(state), ["modal dismissed" | resets]}
     else
       reset
     end
   end
+
+  defp maybe_dismiss_modal(reset), do: reset
+
+  @spec live_conflict_modal?(ModalOverlay.t()) :: boolean()
+  defp live_conflict_modal?({:conflict, %{buffer: buf}}), do: live_conflict_buffer?(buf)
+  defp live_conflict_modal?(_modal), do: false
 
   defp maybe_clear_whichkey(
          {%{shell_runtime: %{state: %{whichkey: %WhichKey{node: nil, show: false}}}}, _resets} =
@@ -184,9 +255,11 @@ defmodule MingaEditor.Input.Interrupt do
        ),
        do: reset
 
-  defp maybe_clear_whichkey({state, resets}) do
+  defp maybe_clear_whichkey({%{shell_runtime: %{state: %TraditionalState{}}} = state, resets}) do
     {WhichKeyWorkflow.dismiss(state), ["which-key dismissed" | resets]}
   end
+
+  defp maybe_clear_whichkey(reset), do: reset
 
   defp maybe_clear_agent_prefix({state, resets} = reset) do
     case Workflow.clear_agent_prefix(state) do
@@ -204,9 +277,11 @@ defmodule MingaEditor.Input.Interrupt do
        ),
        do: reset
 
-  defp maybe_clear_status({state, resets}) do
+  defp maybe_clear_status({%{shell_runtime: %{state: %TraditionalState{}}} = state, resets}) do
     {NoticeWorkflow.dismiss(state), ["notice dismissed" | resets]}
   end
+
+  defp maybe_clear_status(reset), do: reset
 
   # ── Logging ──────────────────────────────────────────────────────────────
 

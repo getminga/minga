@@ -58,6 +58,7 @@ defmodule Minga.Test.EditorCase do
   @typedoc "Test context with editor processes."
   @type editor_ctx :: %{
           optional(:rendering) => MingaEditor.State.rendering_policy(),
+          optional(:text_inset) => MingaEditor.Frontend.Protocol.text_inset(),
           generation: pid(),
           editor: pid(),
           buffer: pid(),
@@ -105,6 +106,7 @@ defmodule Minga.Test.EditorCase do
   Options:
     - `:width` — terminal width (default 80)
     - `:height` — terminal height (default 24)
+    - `:text_inset`: the columns each editor pane's text stops short of its edge, as a native frontend reports with its grid and every `send_resize/3` repeats (default 0)
     - `:file_path` — optional file path for the buffer
     - `:keep_observer`: explicit Git observation for a file-backed Keep test
     - `:empty` — start with no buffer at all, as `minga .` does (default false); `:buffer` is then nil
@@ -122,6 +124,7 @@ defmodule Minga.Test.EditorCase do
     ctx = %{}
     width = Keyword.get(opts, :width, 80)
     height = Keyword.get(opts, :height, 24)
+    text_inset = Keyword.get(opts, :text_inset, 0)
     file_path = Keyword.get(opts, :file_path)
     clipboard = Keyword.get(opts, :clipboard, :none)
     rendering = rendering_option(opts, Process.get(@rendering_process_key, :enabled))
@@ -183,6 +186,7 @@ defmodule Minga.Test.EditorCase do
       sidebar_registry: sidebar_registry,
       suppress_tool_prompts: Keyword.get(opts, :suppress_tool_prompts, true),
       agent_task_clock: Keyword.get(opts, :agent_task_clock),
+      agent_monotonic_clock: Keyword.get(opts, :agent_monotonic_clock),
       # The CLI's remembered file argument is global; a test editor never inherits it.
       startup_file: Keyword.get(opts, :startup_file),
       startup_directory: Keyword.get(opts, :startup_directory)
@@ -221,10 +225,7 @@ defmodule Minga.Test.EditorCase do
     editor_opts =
       if shell, do: [{:shell, shell}, {:skip_persistence, true} | editor_opts], else: editor_opts
 
-    editor_opts =
-      if Keyword.has_key?(opts, :parser_manager),
-        do: [{:parser_manager, Keyword.fetch!(opts, :parser_manager)} | editor_opts],
-        else: editor_opts
+    editor_opts = Keyword.take(opts, [:parser_manager, :parser_query_timeout]) ++ editor_opts
 
     editor_opts =
       if Keyword.has_key?(opts, :home),
@@ -253,7 +254,9 @@ defmodule Minga.Test.EditorCase do
         :agent_session_manager,
         :file_tree_duplicate_backend,
         :keymap_server,
-        :command_registry
+        :command_registry,
+        :extension_registry,
+        :extension_installer
       ]) ++ editor_opts
 
     child_id = Keyword.get_lazy(opts, :child_id, &make_ref/0)
@@ -262,7 +265,7 @@ defmodule Minga.Test.EditorCase do
       start_supervised!(Supervisor.child_spec({MingaEditor, editor_opts}, id: child_id))
 
     {:ok, editor} = GenerationSupervisor.editor_owner(generation)
-    synchronize_ready(editor, port, width, height, rendering)
+    synchronize_ready(editor, port, {width, height, text_inset}, rendering)
 
     Map.merge(ctx, %{
       generation: generation,
@@ -271,6 +274,7 @@ defmodule Minga.Test.EditorCase do
       port: port,
       width: width,
       height: height,
+      text_inset: text_inset,
       rendering: rendering,
       events_registry: events_registry,
       sidebar_registry: sidebar_registry
@@ -357,11 +361,13 @@ defmodule Minga.Test.EditorCase do
     editor_opts =
       if project_root, do: [{:project_root, project_root} | editor_opts], else: editor_opts
 
+    editor_opts = Keyword.take(opts, [:parser_manager, :parser_query_timeout]) ++ editor_opts
+
     generation =
       start_supervised!(Supervisor.child_spec({MingaEditor, editor_opts}, id: make_ref()))
 
     {:ok, editor} = GenerationSupervisor.editor_owner(generation)
-    synchronize_ready(editor, port, width, height, rendering)
+    synchronize_ready(editor, port, {width, height, 0}, rendering)
 
     %{
       generation: generation,
@@ -379,20 +385,19 @@ defmodule Minga.Test.EditorCase do
   @spec synchronize_ready(
           pid(),
           pid(),
-          pos_integer(),
-          pos_integer(),
+          {pos_integer(), pos_integer(), MingaEditor.Frontend.Protocol.text_inset()},
           MingaEditor.State.rendering_policy()
         ) :: :ok
-  defp synchronize_ready(editor, port, width, height, :enabled) do
+  defp synchronize_ready(editor, port, {width, height, text_inset}, :enabled) do
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:ready, width, height}})
+    send(editor, {:minga_input, {:ready, width, height, text_inset, :new_connection}})
     {:ok, snapshot} = HeadlessPort.collect_frame(ref, @sync_timeout)
     Process.put({:last_frame_snapshot, port}, snapshot)
     synchronize_processes(editor, port)
   end
 
-  defp synchronize_ready(editor, port, width, height, :disabled) do
-    send(editor, {:minga_input, {:ready, width, height}})
+  defp synchronize_ready(editor, port, {width, height, text_inset}, :disabled) do
+    send(editor, {:minga_input, {:ready, width, height, text_inset, :new_connection}})
     Process.delete({:last_frame_snapshot, port})
     synchronize_processes(editor, port)
   end
@@ -477,6 +482,27 @@ defmodule Minga.Test.EditorCase do
 
     # Clear any stale frame snapshot so assert_screen_snapshot falls back
     # to reading the live (post-render) grid from HeadlessPort.
+    Process.delete({:last_frame_snapshot, port})
+    get_editor_state(editor)
+  end
+
+  @doc "Waits for a committed input barrier, including suspended parser commands and replay."
+  @spec await_input(editor_ctx()) :: :ok
+  def await_input(%{editor: editor, port: port}) do
+    sequence = System.unique_integer([:positive, :monotonic])
+    ref = HeadlessPort.prepare_await(port, sequence)
+    send(editor, {:minga_input, {:input_barrier, sequence}})
+    assert {:ok, %{input_seq: ^sequence}} = HeadlessPort.collect_frame(ref)
+    :ok
+  end
+
+  @doc """
+  Sends a semantic `gui_action` and waits for the editor GenServer to process it.
+  Unlike `send_gui_action/2`, it does not trigger or await a render frame, so it works with `rendering: :disabled`.
+  """
+  @spec send_gui_action_sync(editor_ctx(), term()) :: map()
+  def send_gui_action_sync(%{editor: editor, port: port}, action) do
+    send(editor, {:minga_input, {:gui_action, action}})
     Process.delete({:last_frame_snapshot, port})
     get_editor_state(editor)
   end
@@ -843,7 +869,10 @@ defmodule Minga.Test.EditorCase do
   @doc "Returns true if the completion menu is visible."
   @spec completion_visible?(editor_ctx()) :: boolean()
   def completion_visible?(%{editor: editor}) do
-    MingaEditor.State.ModalOverlay.match(active_modal(editor), :completion)
+    editor
+    |> active_modal()
+    |> MingaEditor.State.ModalOverlay.completion()
+    |> Minga.Editing.Completion.has_candidates?()
   end
 
   @doc "Returns true if a file conflict prompt is open."
@@ -1052,7 +1081,7 @@ defmodule Minga.Test.EditorCase do
 
   Options:
 
-    * `:message` - the failure message when no handled message ever satisfies the condition
+    * `:message` - the failure message when no handled message ever satisfies the condition: a string, or a zero-arity function called only on failure
     * `:observe` - other servers whose handled messages can change the condition's answer
   """
   @spec wait_until(editor_ctx(), (map() -> boolean()), keyword()) :: map()
@@ -1190,17 +1219,24 @@ defmodule Minga.Test.EditorCase do
   @doc """
   Sends a resize event to the editor and waits for the next rendered frame.
   Updates the HeadlessPort grid dimensions first, then triggers the editor resize.
+  The resize repeats the context's text inset unless `text_inset` gives a new one, as a native frontend's would.
   """
-  @spec send_resize(editor_ctx(), pos_integer(), pos_integer()) :: editor_ctx()
-  def send_resize(%{editor: editor, port: port} = ctx, new_width, new_height) do
+  @spec send_resize(
+          editor_ctx(),
+          pos_integer(),
+          pos_integer(),
+          MingaEditor.Frontend.Protocol.text_inset() | nil
+        ) :: editor_ctx()
+  def send_resize(%{editor: editor, port: port} = ctx, new_width, new_height, text_inset \\ nil) do
     assert_rendering_enabled!(ctx, "send_resize/3")
+    text_inset = text_inset || Map.get(ctx, :text_inset, 0)
     _ = sync_editor(editor)
     HeadlessPort.resize(port, new_width, new_height)
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:resize, new_width, new_height}})
+    send(editor, {:minga_input, {:resize, new_width, new_height, text_inset}})
     {:ok, snapshot} = HeadlessPort.collect_frame(ref, @sync_timeout)
     Process.put({:last_frame_snapshot, port}, snapshot)
-    %{ctx | width: new_width, height: new_height}
+    Map.merge(ctx, %{width: new_width, height: new_height, text_inset: text_inset})
   end
 
   @doc "Returns true if any screen row contains the given text."

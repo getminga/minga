@@ -28,6 +28,16 @@ defmodule MingaEditor.RenderPipeline.Intent do
           revision: non_neg_integer()
         }
 
+  @doc "Compares complete render inputs without the Editor receipt correlation revision."
+  @spec same_material?(t(), t()) :: boolean()
+  def same_material?(%__MODULE__{} = left, %__MODULE__{} = right) do
+    left.buffer_versions === right.buffer_versions and
+      left.window_layout === right.window_layout and
+      FrameIntent.same_material?(left.frame, right.frame) and
+      left.windows === right.windows and
+      left.workspace === right.workspace
+  end
+
   @spec from_editor_state(EditorState.t(), non_neg_integer()) :: t()
   def from_editor_state(%EditorState{} = state, revision \\ 0) do
     windows = state.workspace.windows
@@ -125,6 +135,27 @@ defmodule MingaEditor.RenderPipeline.Intent do
   @spec force_keyframe(t()) :: t()
   def force_keyframe(%__MODULE__{} = intent),
     do: %{intent | frame: FrameIntent.force_keyframe(intent.frame)}
+
+  @doc "Returns the canonical semantic intent with recovery-only flags stripped."
+  @spec semantic_identity(t()) :: t()
+  def semantic_identity(%__MODULE__{} = intent),
+    do: %{intent | frame: FrameIntent.semantic_identity(intent.frame)}
+
+  @doc "Updates only the Editor receipt correlation revision."
+  @spec with_revision(t(), non_neg_integer()) :: t()
+  def with_revision(%__MODULE__{} = intent, revision)
+      when is_integer(revision) and revision >= 0,
+      do: %{intent | revision: revision}
+
+  @doc "Copies receipt and input-echo bookkeeping from a materially identical intent."
+  @spec refresh_bookkeeping(t(), t()) :: t()
+  def refresh_bookkeeping(%__MODULE__{} = target, %__MODULE__{} = incoming) do
+    %{
+      target
+      | revision: incoming.revision,
+        frame: FrameIntent.refresh_bookkeeping(target.frame, incoming.frame)
+    }
+  end
 
   @doc "Routes the immutable intent to another frontend without changing editor viewport ownership."
   @spec for_frontend(t(), GenServer.server(), keyword()) :: t()

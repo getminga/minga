@@ -38,7 +38,7 @@ struct AgentQuestionCard: View {
     private var selection: Color { theme.roleColor(.focus) }
     private var border: Color { theme.roleColor(.border) }
     private var needsYou: Color { theme.agentStatusNeedsYou }
-    private var surface: Color { theme.roleColor(.surfaceRaised) }
+    private var surface: Color { theme.roleColor(.surfaceBar) }
     private var highlighted: Highlight {
         Highlight(step: question.step, row: question.highlight, focused: question.focused)
     }
@@ -55,14 +55,18 @@ struct AgentQuestionCard: View {
         }
         .padding(Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(surface, in: RoundedRectangle(cornerRadius: Radius.lg))
+        .background(surface, in: RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: Radius.lg)
-                .strokeBorder(question.focused ? needsYou : border)
+            RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+                .strokeBorder(
+                    question.focused
+                        ? needsYou.opacity(0.75)
+                        : border.opacity(0.55)
+                )
                 .allowsHitTesting(false)
         }
         .background { Color.clear.anatomyPart("conversation.question").accessibilityHidden(true).allowsHitTesting(false) }
-        .padding(.horizontal, Spacing.lg)
+        .conversationColumn()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Minga asks")
     }
@@ -115,11 +119,17 @@ struct AgentQuestionCard: View {
                     .foregroundStyle(theme.agentSecondaryFg)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .font(Typography.font(.small))
-            .padding(.horizontal, Spacing.xs)
+            .font(Typography.font(.body))
+            .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.hairline)
-            .background(Int(question.step) == index ? selection.opacity(question.focused ? 0.28 : 0.12) : .clear,
-                        in: RoundedRectangle(cornerRadius: Radius.sm))
+            .background(
+                Int(question.step) == index ? selection.opacity(question.focused ? 0.28 : 0.14) : theme.agentTextFg.opacity(0.06),
+                in: RoundedRectangle(cornerRadius: Radius.sm)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.sm)
+                    .strokeBorder(Int(question.step) == index ? selection.opacity(0.45) : theme.agentTextFg.opacity(0.12), lineWidth: Spacing.pixel)
+            )
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -135,7 +145,7 @@ struct AgentQuestionCard: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text(question.prompt)
-                        .font(Typography.font(.title))
+                        .font(Typography.relative(to: ConversationMetrics.proseFontSize))
                         .foregroundStyle(theme.agentTextFg)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, Spacing.xs)
@@ -222,7 +232,7 @@ struct AgentQuestionCard: View {
                 rowNumber(index)
                 if question.multiSelect {
                     Image(systemName: checkIconName)
-                        .font(Typography.font(.emphasis))
+                        .font(Typography.font(.body))
                         .foregroundStyle(checkIconColor)
                         .frame(width: 18)
                         .accessibilityHidden(true)
@@ -274,14 +284,14 @@ struct AgentQuestionCard: View {
 
     private func optionLabel(_ label: String) -> some View {
         Text(label)
-            .font(Typography.font(.emphasis, weight: .semibold))
+            .font(Typography.relative(to: ConversationMetrics.questionOptionFontSize, weight: .semibold))
             .foregroundStyle(theme.agentTextFg)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private var recommendedPill: some View {
         Text("Recommended")
-            .font(Typography.font(.caption))
+            .font(Typography.font(.small))
             .foregroundStyle(theme.agentSecondaryFg)
             .padding(.horizontal, Spacing.sm)
             .background(surface, in: RoundedRectangle(cornerRadius: Radius.sm))
@@ -348,7 +358,7 @@ struct AgentQuestionCard: View {
     var footer: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             Rectangle().fill(border).frame(height: 1)
-            TasksActionFlow(horizontalSpacing: Spacing.lg, verticalSpacing: Spacing.xs) {
+            TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.xs) {
                 if question.editing {
                     hint("↩", "keep", .confirm)
                     hint("esc", "options", .later)
@@ -378,14 +388,16 @@ struct AgentQuestionCard: View {
                     } label: {
                         HStack(spacing: Spacing.xs) {
                             Text(question.steps.count > 1 ? "⌘↩" : "↩")
-                                .font(Typography.monospacedSmall)
+                                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
                             Text(question.submitLabel)
-                                .font(Typography.font(.body, weight: .medium))
+                                .font(Typography.font(.small, weight: .semibold))
                         }
-                        .padding(.horizontal, Spacing.sm)
-                        .padding(.vertical, Spacing.xs)
+                        .padding(.horizontal, Spacing.md)
+                        .padding(.vertical, Spacing.hairline)
                         .foregroundStyle(selection)
-                        .background(selection.opacity(0.15), in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .background(selection.opacity(0.16), in: Capsule())
+                        .overlay(Capsule().strokeBorder(selection.opacity(0.4), lineWidth: Spacing.pixel))
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
@@ -404,12 +416,17 @@ struct AgentQuestionCard: View {
         } label: {
             HStack(spacing: Spacing.xs) {
                 Text(key)
-                    .font(Typography.monospacedSmall)
-                    .foregroundStyle(theme.agentSecondaryFg)
+                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(theme.accent)
                 Text(label)
                     .font(Typography.font(.small))
-                    .foregroundStyle(theme.agentMutedFg)
+                    .foregroundStyle(theme.agentSecondaryFg)
             }
+            .padding(.horizontal, Spacing.sm)
+            .padding(.vertical, Spacing.hairline)
+            .background(theme.agentTextFg.opacity(0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(theme.agentTextFg.opacity(0.12), lineWidth: Spacing.pixel))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)

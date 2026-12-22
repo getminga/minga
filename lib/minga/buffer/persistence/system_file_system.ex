@@ -5,6 +5,8 @@ defmodule Minga.Buffer.Persistence.SystemFileSystem do
 
   import Bitwise, only: [band: 2]
 
+  @default_synchronous Application.compile_env(:minga, :storage_default_synchronous, :full)
+
   @impl Minga.Buffer.Persistence.FileSystem
   @spec lstat(String.t(), keyword()) :: {:ok, File.Stat.t()} | {:error, term()}
   def lstat(path, _opts), do: File.lstat(path)
@@ -49,7 +51,12 @@ defmodule Minga.Buffer.Persistence.SystemFileSystem do
 
   @impl Minga.Buffer.Persistence.FileSystem
   @spec flush(:file.io_device(), keyword()) :: :ok | {:error, term()}
-  def flush(device, _opts), do: :file.sync(device)
+  def flush(device, opts) do
+    case Keyword.get(opts, :synchronous, @default_synchronous) do
+      :off -> :ok
+      :full -> :file.sync(device)
+    end
+  end
 
   @impl Minga.Buffer.Persistence.FileSystem
   @spec close(:file.io_device(), keyword()) :: :ok | {:error, term()}

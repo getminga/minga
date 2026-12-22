@@ -6,13 +6,13 @@ The BEAM editor core and rendering frontends communicate over a binary protocol 
 
 **Shared chrome is delivered as Semantic UI, not cells.** The structured opcodes in GUI_PROTOCOL.md are the canonical contract for shared visible chrome (status bar, file tree, picker, popups, agent surfaces, and so on). Each frontend decodes these semantic models and renders them with its own surface strategy: SwiftUI views, terminal widgets, GTK widgets, web components, or another future client. The cell-grid `draw_text`/`clear`/region commands were retired from the protocol in protocol_version 2; the surviving render-category opcodes carry transport framing, lifecycle control, and other out-of-band frontend state. New shared chrome must be modeled as a `Minga.RenderModel.UI.*` semantic model and encoded by `Minga.Frontend.Adapter.GUI`, never added as ad-hoc cell draws.
 
-Frontend identity is opaque to Minga product behavior. The BEAM may adapt to declared capabilities such as terminal grid versus desktop window, text measurement, color depth, image support, float support, and Semantic UI support, but it must not special-case Swift, Go, GTK, or another implementation name for product features.
+Frontend identity is opaque to Minga product behavior. The BEAM may adapt to declared capabilities such as terminal grid versus desktop window, text measurement, color depth, image support, float support, and Semantic UI support, but it must not special-case Swift, Rust, GTK, or another implementation name for product features.
 
 Stream identity is producer-assigned and carried on the wire, never inferred by the consumer.
 
 ## Required frontend consumers
 
-A message with valid framing must not disappear because a frontend lacks a decoder. `docs/protocol_schema.toml` classifies every `beam_to_frontend` opcode for each frontend that decodes it: the two live frontends (`swift` and `go`) and the Rust wire crate (`rust`) the Linux GTK app is built on. Each frontend appears exactly once: in `consumers`, or in `skip` with a non-empty, one-line reason. Generation rejects missing, duplicate, and unknown frontend names.
+A message with valid framing must not disappear because a frontend lacks a decoder. `docs/protocol_schema.toml` classifies every `beam_to_frontend` opcode for each frontend that decodes it: the native GUI frontends (`swift` and `rust`, the wire crate behind the Linux GTK app), while `skip` entries record omitted or historical targets with a non-empty, one-line reason. Generation rejects missing, duplicate, and unknown frontend names.
 
 For example, font selection belongs to the native GUI, while a terminal controls its own font:
 
@@ -27,13 +27,16 @@ skip = { go = "Terminal controls font selection" }
 framing = "custom"
 ```
 
-Run `mix codegen` after editing the schema and commit the refreshed checked-in sources. It also writes `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift` for local Swift builds. Swift dispatches through `SwiftRequiredOpcode` with an exhaustive switch, so a missing arm fails compilation. The Go guardrail probes every opcode and compares its result with `GoRequiredOpcodes` and `GoSkippedOpcodes`, so a missing arm or a decoded skip fails `go test ./...`. Rust generates `Command` in `rust/minga-wire/src/generated/command.rs` with a variant for every `beam_to_frontend` opcode, so an opcode without a generated decoder or a module under `rust/minga-wire/src/hand/` fails `cargo build`.
+Run `mix protocol.gen` after editing the schema and commit the refreshed checked-in sources. It also writes the Swift opcode constants and enum vocabularies (`ProtocolOpcodes.generated.swift` and `ProtocolEnums.generated.swift` in `macos/Packages/MingaProtocol/Sources/MingaProtocol/`) for local Swift builds; it writes no Swift decoder, because the macOS app decodes every command through the shared Rust core. Rust generates `Command` in `rust/minga-wire/src/generated/command.rs` with a variant for every `beam_to_frontend` opcode, so an opcode without a generated decoder or a module under `rust/minga-wire/src/hand/` fails `cargo build`.
 
 Only declared skips may use a sizing-only path. Unknown opcodes fail decoding instead of silently disappearing. Consumer declarations describe decoder obligations, not runtime capability negotiation. See [Add a render command](https://github.com/getminga/minga/blob/main/docs/recipes/new-render-command.md) for the change workflow.
 
 ## Transport
 
-The frontend runs as a child process of the BEAM. Communication uses stdin (BEAM → Frontend) and stdout (Frontend → BEAM).
+The transport depends on which process launches the other:
+
+- **Spawn mode** (the BEAM launches the frontend: the TUI, the Linux GTK app, and the development macOS launcher): the frontend runs as a child process of the BEAM. Communication uses the frontend's stdin (BEAM → Frontend) and stdout (Frontend → BEAM).
+- **Connected mode** (`MINGA_PORT_MODE=connected`, the bundled macOS app launching its embedded core): the frontend is the parent. It creates a socketpair and passes one end to the BEAM as its stdin, and the BEAM opens it as `{:fd, 0, 0}`, so the protocol runs in both directions on that one socket. The BEAM's stdout and stderr are ordinary pipes that the app drains line by line into unified logging and, with `O_APPEND`, into the core's own `minga.log`, so the output survives a core that exits before it connects. Nothing the core prints (Mix, Hex, an extension, the VM itself) can reach the protocol, so a stray write can never be read as a frame length. The BEAM sees EOF on the socket when the app closes its end, which it treats as the app exiting.
 
 **Framing:** Every message is prefixed with a 4-byte big-endian unsigned integer indicating the payload length. The payload follows immediately. Erlang's `{:packet, 4}` Port option handles framing on the BEAM side; frontends must read/write the 4-byte length header explicitly.
 
@@ -72,6 +75,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x1A` | application_quit_response | variable | Return the correlated BEAM quit-policy outcome |
 | `0x27` | measure_text | 7 + text_len | Request display width of text |
 | `0x61` | agent_desktop_notification | 18 | Alert that a task needs you, or withdraw that alert |
+| `0x63` | reset_probe | 5 | Probe a frontend connected over surviving pipes with a monotonic BEAM epoch; frontend resets state and sends epoch-tagged `ready` |
 | `0xAE` | gui_agent_queue | variable | Commit the conversation's resident input queue; see [GUI protocol](GUI_PROTOCOL.md#0xae-gui_agent_queue) |
 | `0xAF` | gui_subagent_peek | variable | Commit the parent tool-step offers and optional child split; see [GUI protocol](GUI_PROTOCOL.md#0xaf-gui_subagent_peek) |
 | `0xB0` | gui_subagent_peek_transcript | variable | Commit the selected child's separate resident transcript; see [GUI protocol](GUI_PROTOCOL.md#0xb0-gui_subagent_peek_transcript) |
@@ -81,6 +85,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB5` | gui_quickfix_drawer | variable | Commit the shared quickfix list shown in the `*quickfix*` drawer; see [GUI protocol](GUI_PROTOCOL.md#0xb5-gui_quickfix_drawer) |
 | `0xB6` | gui_task_review | variable | Commit a mounted Review pane's semantic document and exact decision offer; see [GUI protocol](GUI_PROTOCOL.md#0xb6-gui_task_review) |
 | `0xB7` | gui_drop_result | variable | Answer one `drop_files` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
+| `0xBA` | gui_install_output_drawer | variable | Commit one extension's install output drawer: its stage, hints and lines appended by id; see [GUI protocol](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) |
 
 ### BEAM → Frontend (Config Commands)
 
@@ -112,14 +117,15 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x43` | request_document_symbols | 9 | Request the buffer's document symbols |
 | `0x44` | set_budget | 5 | Time budget of the commands after it in the frame |
 | `0x46` | prepare_language | 3 + name_len | Compile a language's color queries before a buffer of it arrives |
+| `0x47` | request_ancestor_chain | 17 | Request the complete syntax selection chain at a point |
 
 ### Frontend → BEAM (Input Events)
 
 | Opcode | Name | Size | Description |
 |--------|------|------|-------------|
 | `0x01` | key_press | 10 or 18 | A key was pressed with an input correlation sequence and optional composer offer |
-| `0x02` | resize | 5 | Frontend content grid changed size |
-| `0x03` | ready | 29 | Frontend is initialized and ready (capability format 2 plus exact protocol version) |
+| `0x02` | resize | 5 or 6 | Frontend content grid or text inset changed |
+| `0x03` | ready | 29, 30, 32, 33, 34, or 37 | Frontend is initialized and ready (capability format 2 or 3, exact protocol version, optional text inset, optional conn_epoch) |
 | `0x04` | mouse_event | 9 | Legacy non-text pointer events and wheel input |
 | `0x1E` | editor_text_event | 39 | Pointer target in an immutable displayed text row |
 | `0x1F` | text_presentation_state | 12 | Ordered active/discarded text presentation lifetime |
@@ -128,7 +134,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x5E` | input_barrier | 5 | Ask for a frame that echoes this input correlation sequence once every earlier event is handled |
 | `0x62` | terminal_report | 4 + 3 per feature | The terminal frontend's snapshot of its host terminal's features |
 | `0x08` | request_keyframe | 9 | Ask the BEAM to start a fresh recovery generation (last_good_frame_seq + failed generation) |
-| `0x09` | scroll_batch | 6 | Pane-targeted vertical wheel or trackpad displacement |
+| `0x09` | scroll_batch | 41 | Pane-targeted vertical wheel or trackpad intent |
 | `0x0A` | frame_applied | 9 | Report semantic publication of a complete frame |
 | `0x0B` | frame_rejected | 15 | Reject a correlated frame with stable reason and disposition |
 | `0x0C` | window_ref_miss | 15 | Reject a missing row/window reference and identify the affected window |
@@ -146,7 +152,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x34` | injection_ranges | 9 + variable | Injection language regions |
 | `0x35` | text_width | 7 | Display width of measured text |
 | `0x36` | fold_ranges | 13 + count × 8 | Fold range results from tree-sitter |
-| `0x37` | indent_result | 13 | Indent level result for a line |
+| `0x37` | indent_result | 5 or 13 | Indent level result for a line, or a correlated unavailable result |
 | `0x38` | textobject_result | variable | Text object range result (or nil) |
 | `0x39` | textobject_target_result | 6 or 14 | Text object target position result (or nil) |
 | `0x3A` | conceal_spans | 13 + variable | Conceal byte ranges and replacement text |
@@ -157,6 +163,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x3F` | parse_complete | 9 | The last message of a parse |
 | `0x41` | highlight_line_spans | 13 + line_count × 4 + records × 19 | A highlight result's spans grouped by line, each clipped to its line |
 | `0x45` | budget_exceeded | 10 | A parse or request stopped by its time budget; replaces `parse_complete` or the request's answer |
+| `0x48` | ancestor_chain_result | 5 or 9 + count × 16 | An ordered chain from one syntax tree, or a correlated unavailable result |
 
 ### Frontend → BEAM (Diagnostics)
 
@@ -353,20 +360,20 @@ There is no separate keyframe opcode. A keyframe is just a transaction whose `ba
 
 ### Invalidation rules
 
-Four conditions invalidate the in-flight frame. In every case the frontend discards its staged (uncommitted) frame and sends `request_keyframe` with its `last_good_frame_seq`, then resumes only once a fresh keyframe arrives:
+Transaction and lineage failures reject without mutating committed frontend state. Delta misses against retained window or review references (`base_frame_seq > 0`) emit `window_ref_miss` so the BEAM replaces only the affected window, whereas base-0 keyframe reference misses and ordinary transaction invalidations emit `frame_rejected` (`retryable_recovery`), hold the last committed frame, and enter resync until a clean base-0 keyframe commits. Older generations and non-increasing `frame_seq` reject with `non_increasing_frame_seq`; cross-generation deltas or wrong delta bases reject with `base_sequence_mismatch`. Resource-limit rejections (`resource_policy`) emit `frame_rejected` with `terminal_frontend_failure`, clear resync without requesting a retry of the same frame, and keep the last committed frame (or surface a startup error if no frame has committed yet):
 
 1. **Truncation.** The stream ends mid-transaction, or a new `begin_frame` arrives before the open transaction's `commit_frame`. The partial frame is never presented.
 2. **Seq mismatch.** A `commit_frame` whose `frame_seq` does not match the open `begin_frame`'s `frame_seq`, or a `begin_frame` arriving while a transaction is already open.
 3. **In-transaction sizing failure or unknown opcode.** An unsizable or unknown opcode encountered inside an open transaction. Byte boundaries are no longer trustworthy, so the frontend cannot safely continue. This deliberately tightens the reader's normal warn-and-continue policy: outside a transaction the reader may still skip an unknown opcode, but inside one it invalidates.
-4. **Base mismatch.** A delta transaction whose `base_frame_seq` names a frame this client never committed.
+4. **Base mismatch.** A delta transaction whose `base_frame_seq` or `generation` does not match the committed frame, or whose `frame_seq` / `generation` went backwards.
 
 ### request_keyframe flow
 
-After any invalidation the frontend emits a typed rejection status. `window_ref_miss` identifies the affected window so the BEAM can preserve the acknowledged surrounding frame and emit a full replacement only for that window. Transaction-level rejection starts a fresh generation and sends the latest coalesced render intent as a full keyframe (`base_frame_seq == 0`). A manual `request_keyframe` also starts a fresh generation; it never merely repeats the failed generation.
+After a retryable invalidation the frontend emits a typed `frame_rejected` status and enters resync, while a delta missing-window failure emits `window_ref_miss` to identify the affected window so the BEAM can preserve the acknowledged surrounding frame and emit a full replacement only for that window. Transaction-level rejection starts a fresh generation and sends the latest coalesced render intent as a full keyframe (`base_frame_seq == 0`). A manual `request_keyframe` also starts a fresh generation when a frame lease is awaiting acknowledgement and `last_good_frame_seq` falls within `[last_acknowledged_frame_seq, lease.seq)`.
 
-The BEAM keeps one frame credit **per frontend connection**. A Port write consumes the credit but does not advance the delta base. While status is outstanding, newer render requests replace the single pending intent. Only a matching `frame_applied` returns the credit and advances the acknowledged base. Rejected, duplicate, stale, out-of-order, wrong-generation, and inconsistent-last-applied statuses cannot advance the base or clear recovery. Recovery clears only when the requested base-zero keyframe is semantically published and its matching applied status reaches the BEAM. Metal/GPU presentation is deliberately outside this contract.
+The BEAM keeps one frame credit **per frontend connection**. A Port write consumes the credit but does not advance the delta base. While status is outstanding, newer render requests replace the single pending intent. Only a matching `frame_applied` returns the credit and advances the acknowledged base. Status messages (`frame_applied`, `frame_rejected`, `window_ref_miss`, `request_keyframe`) are dropped before the `ready` handshake completes, and rejections/misses must carry `last_applied_frame_seq` inside `[last_acknowledged_frame_seq, lease.seq)`. Terminal `resource_policy` rejections are never automatically retried with an unbacked adapted intent.
 
-These promises, the frontend manager's output back-pressure, and the crashes and reconnects the supervision tree allows are model-checked by the TLA+ model in [`specs/frame-protocol/`](https://github.com/getminga/minga/blob/main/specs/frame-protocol/FrameProtocol.tla). Its header maps each action to the BEAM, Swift and Go code that performs it. Run it with `scripts/tlc frame-protocol`; see [protocol-models.md](https://github.com/getminga/minga/blob/main/docs/agents/protocol-models.md).
+These promises, the frontend manager's output back-pressure, and the crashes and reconnects the supervision tree allows are model-checked by the TLA+ model in [`specs/frame-protocol/`](https://github.com/getminga/minga/blob/main/specs/frame-protocol/FrameProtocol.tla). Its header maps each action to the BEAM, Swift and Rust code that performs it. Run it with `scripts/tlc frame-protocol`; see [protocol-models.md](https://github.com/getminga/minga/blob/main/docs/agents/protocol-models.md).
 
 ---
 
@@ -404,37 +411,42 @@ Combined with bitwise OR: Ctrl+Shift = `0x03`.
 The frontend's primary content grid changed size.
 
 ```
-opcode: u8  = 0x02
-width:  u16           content columns available at current presentation metrics
-height: u16           content rows available at current presentation metrics
+opcode:     u8  = 0x02
+width:      u16           content columns available at current presentation metrics
+height:     u16           content rows available at current presentation metrics
+text_inset: u8            optional: columns at the end of every editor pane's text area that the frontend's gutter margins cover
 ```
 
-Total size: 5 bytes.
+Total size: 5 bytes, or 6 with `text_inset`.
 
 **Behavior:** Sent when the reported grid dimensions change. Besides window or terminal resizing, changes to font metrics, line spacing, or frontend-owned chrome can change these dimensions. The BEAM re-renders to the new dimensions.
 
 `width` and `height` are **content cells**, not pixels. Each frontend owns the row-fit calculation. The BEAM performs no pixel or line-spacing arithmetic of its own. Line spacing reaches the GUI only as a draw-time hint (`gui_line_spacing`, 0x92). See [ADR-0001](adr/0001-frontend-owns-row-fit.md).
 
-The TUI reports the columns beside its locally drawn sidebar and all terminal rows, with a minimum grid size of 1×1. Primary grid cell `(0, 0)` is at the top of the terminal, beside any sidebar. The grid includes the status, minibuffer and timeline rows that the BEAM reserves in semantic layout.
+`text_inset` (protocol_version 105) is the column fit of each editor pane's text area, given as the columns it loses. The macOS frontend draws its gutter margins in points beside every pane's gutter, so it reports those points over the cell width, rounded up. The BEAM wraps, scrolls and moves the cursor within each buffer pane's text width less `text_inset`, so a wrapped row ends inside its pane at any divider position; a pane whose fit the frontend reports itself (Review) is not reduced again. The value depends only on the font, so it is the same for every pane and every split, and a frontend sends a resize when it changes even if the grid does not. A frontend that draws no margin omits the byte (or sends 0), which means 0.
+
+A terminal client reports the columns beside its locally drawn sidebar and all terminal rows, with a minimum grid size of 1×1. Primary grid cell `(0, 0)` is at the top of the terminal, beside any sidebar. The grid includes the status, minibuffer and timeline rows that the BEAM reserves in semantic layout.
 
 ### `0x03` ready
 
 The frontend has initialized and is ready to receive render commands.
 
-The `width` and `height` fields use the same grid as `resize`. Before any chrome is committed, the Go client reports the terminal’s full width and height.
+The `width` and `height` fields use the same grid as `resize`. Before any chrome is committed, the frontend reports its full available content grid width and height.
 
-**Current format (29 bytes):**
+**Current format (format 2: 29 bytes, 30 with `text_inset`, or 34 with `text_inset` + `conn_epoch`; format 3: 32 bytes, 33 with `text_inset`, or 37 with `text_inset` + `conn_epoch`):**
 ```
 opcode:           u8  = 0x03
 width:            u16           initial content columns available at current presentation metrics
 height:           u16           initial content rows available at current presentation metrics
-caps_version:     u8            capability format version (currently 2)
-caps_len:         u8            length of capability data (currently 20)
+caps_version:     u8            capability format version (2 or 3)
+caps_len:         u8            length of capability data (20 for format 2, 23 for format 3)
 caps_data:        [caps_len]u8  capability fields (see "Capability Negotiation" section)
 protocol_version: u16           exact wire-contract version the frontend was generated against
+text_inset:       u8            optional: the initial text inset, as in `resize`
+conn_epoch:       u32           optional: echoed BEAM `reset_probe` epoch for connected rehandshake
 ```
 
-**Behavior:** Sent exactly once, during startup, after the frontend has set up its rendering surface. The BEAM waits for this event before sending render commands and admits the frontend only when `protocol_version` exactly equals the generated `Minga.Protocol.Opcodes.protocol_version()` value. Short ready packets and extended ready packets without the version tail are decoded only as `protocol_version 0` so the BEAM can send `protocol_error`; they never mark the frontend ready.
+**Behavior:** Sent during startup after the frontend has set up its rendering surface, and re-sent with the echoed `conn_epoch` whenever the frontend receives `reset_probe` (`0x63`) over surviving connected pipes. When a BEAM Manager starts in `:connected` mode, it emits `reset_probe(epoch)` with a fresh positive epoch and waits for a matching epoch-tagged `ready`; duplicate `ready` events while already connected and ready are ignored. The BEAM admits the frontend only when `protocol_version` exactly equals the generated `Minga.Protocol.Opcodes.protocol_version()` value. Short ready packets and extended ready packets without the version tail are decoded only as `protocol_version 0` so the BEAM can send `protocol_error`; they never mark the frontend ready.
 
 ### `0x04` mouse_event
 
@@ -519,7 +531,7 @@ Fixed 12 bytes: `opcode:u8, window_id:u16, presentation_id:u64, state:u8`. State
 
 Stable rejection reasons are: 1 truncation, 2 commit sequence mismatch, 3 non-increasing frame sequence, 4 base sequence mismatch, 5 missing theme, 6 incomplete theme, 7 missing window reference, 8 window epoch mismatch, 9 invalid retained rows, 10 missing font resource, 11 transcript desync, 12 decode failure, 13 out-of-transaction command, 14 invalid row splice, 15 resource policy, and 255 unknown.
 
-Disposition values are generated from the shared schema: 1 retryable recovery, 2 targeted replacement, 3 adapted retry, and 4 terminal frontend failure. Ordinary lineage failures remain retryable. Missing retained references use `window_ref_miss` and stay scoped. Resource-policy rejection defaults terminal. An adapted retry is valid only when the producer has one-shot local evidence bound to the rejected generation and frame, a non-zero advertised dimension (`frame_bytes`, `frame_commands`, or `window_rows`), distinct rejected/adapted values, and a concrete adapted intent distinct from the rejected intent; the evidence is deliberately not sent because detailed resource usage belongs only in privacy-safe telemetry. Terminal failure preserves `last_applied_frame_seq`, cancels outstanding credit, and must not emit or request the unchanged frame again. Current macOS and TUI frontends enforce and advertise only the 64 MiB packet-byte ceiling; command-count and window-row dimensions remain zero (unadvertised) until their hard admission checks exist.
+Disposition values are generated from the shared schema: 1 retryable recovery, 2 targeted replacement, 3 adapted retry, and 4 terminal frontend failure. Ordinary lineage failures remain retryable. Missing retained references on deltas (`base_frame_seq > 0`) use `window_ref_miss` and stay scoped; keyframe reference misses use `frame_rejected` (`missing_window_reference`). Resource-policy rejection is terminal. An adapted retry is valid only when the producer has one-shot local evidence bound to the rejected full frame (`variant == :full`), a non-zero advertised dimension (`frame_bytes`, `frame_commands`, or `window_rows`), distinct rejected/adapted values, and a concrete adapted intent distinct from the rejected intent; adapted frames never chain a second adaptation and terminal failure preserves `last_applied_frame_seq`, cancels outstanding credit, clears resync, and never automatically re-emits the same rejected frame or intent. Both the macOS and Linux GTK frontends enforce the 64 MiB frame-byte ceiling, 131,072 frame commands, and 131,072 rows per window (the shared core's framer limits in `rust/minga-macos-core/src/weight.rs` on macOS, `Chrome::stage` and packet caps on Linux GTK); Linux GTK advertises all three dimensions in `ready`, while macOS advertises `max_frame_bytes` (64 MiB) and leaves `max_frame_commands` and `max_window_rows` unadvertised (0).
 
 ### Native application quit (`0x0D`, `0x0E`)
 
@@ -531,7 +543,7 @@ Cancel and save failure return a matching `application_quit_response`, reject Ap
 
 ### `0x09` scroll_batch and `0x12` horizontal_pan
 
-Vertical scroll batches carry `window_id:u16, delta_rows:i16, direction:u8` after the opcode. Direction is `0` for down and `1` for up.
+Vertical scroll batches (`fixed:41`) carry `window_id:u16, flags:u8, delta_rows:i16, direction:u8, seq:u32, anchor_line:u32, anchor_offset:u16, buffer_sequence:u64, authoritative_scroll_seq:u64, fold_generation:u32, content_epoch:u32` after the opcode. `authoritative_scroll_seq` is an opaque 64-bit ordered token: the frontend copies it from the pane's last committed `ScrollPresentation`, compares it only for order, and echoes it unchanged, so it never computes with its value. `direction` is `0` for down and `1` for up. `seq` is a nonzero client intent sequence (`0` means untracked legacy intent), which the BEAM echoes back in `scroll_ack` on that pane's next `ScrollPresentation`. When `flags` bit `0` (`0x01`) is set, the intent is an anchored target naming `(anchor_line, anchor_offset)` in `buffer_sequence` (buffer-snapshot sequence) along with the client's observed `authoritative_scroll_seq`, `fold_generation`, and `content_epoch` fences; the BEAM ignores stale intents whose `content_epoch` differs from the pane's current content epoch or whose `authoritative_scroll_seq` trails the window's authoritative sequence, forces a resync when `fold_generation` trails the window's fold generation, and otherwise rebases `anchor_line` across concurrent edits to current buffer sequence before seeking. When `flags` bit `0` is clear (e.g. unanchored native scroll panels or out-of-overscan jumps), the BEAM falls back to `delta_rows` displacement while still enforcing the fences and echoing `seq`.
 
 Horizontal pan carries `window_id:u16, delta_columns:i16, input_seq:u32` after the opcode. Positive deltas move right; negative deltas move left. The pane ID, delta, and sequence must be nonzero. The frontend sends this intent only for a pane that advertises horizontal panning. The BEAM commits the displacement without moving the caret and echoes the input sequence in that pane's next scroll presentation, even when the requested movement was clamped. It may combine multiple accepted intents in one frame. See the ScrollPresentation section of `gui_window_content` (0x80) in [GUI_PROTOCOL.md](GUI_PROTOCOL.md).
 
@@ -539,7 +551,7 @@ Horizontal pan carries `window_id:u16, delta_columns:i16, input_seq:u32` after t
 
 ## Config Commands (BEAM → Frontend)
 
-Config commands push editor configuration to the frontend. The TUI silently ignores these (terminal fonts are set by the terminal emulator, not the editor). The macOS GUI applies them immediately.
+Config commands push editor configuration to the frontend. Terminal-only frontends may ignore font commands, while the macOS Swift and Linux GTK GUIs apply them immediately.
 
 ### `0x50` set_font
 
@@ -594,7 +606,7 @@ name:      [name_len]u8  language name (e.g., "elixir", "json", "markdown")
 
 Total size: 7 + name_len bytes.
 
-**Behavior:** Set the grammar that later parses of this buffer use, and create the buffer's parser state if it has none. A different language drops the buffer's injected trees and injection ranges, and drops its tree when another grammar built it. A language the grammar registry does not know leaves the buffer as it was, without a log message. A buffer that never had a language answers its parses with an empty highlight.
+**Behavior:** Set the grammar that later parses of this buffer use, and create the buffer's parser state if it has none. A different language drops the buffer's injected trees and injection ranges, and drops its tree when another grammar built it. A language the grammar registry does not know leaves the buffer as it was, without a log message. A buffer that never had a language fails activation (`LogLevel::Err`) when parsed, omitting both `highlight_line_spans` and `parse_complete` so the trailing barrier triggers BEAM abandonment.
 
 ### `0x21` parse_buffer
 
@@ -619,9 +631,9 @@ Total size: 13 + source_len bytes.
 5. `fold_ranges`, when the language has a fold query.
 6. `parse_complete`, the last message of the parse.
 
-A parse that produces no highlight (no language, no highlight query, or a failed parse or highlight query) sends `highlight_line_spans` with every line empty and no `highlight_names`. The other messages follow as above, except that fold ranges need a tree: a buffer with no language, or a parse that failed, sends none. A parse that its time budget stopped ends with `budget_exceeded` instead; see that section.
+A usable tree with no highlight query, or a failed highlight query, still completes: the parser sends `highlight_line_spans` with every line empty and no `highlight_names` (plus `fold_ranges` if present), followed by `parse_complete`. If the grammar is unavailable or parsing fails without producing a usable tree, the parser logs `LogLevel::Err` and sends neither `highlight_line_spans` nor `parse_complete` (`send_empty_highlight` only runs when a usable tree exists without usable highlights). When the barrier answers without a completion, the Manager abandons the unit and retries from a full snapshot. Two abandoned parses in a row turn syntax off for that registration. A parse stopped by its time budget ends with `budget_exceeded` instead.
 
-**Staleness.** `Minga.Parser.Manager` drops a `highlight_line_spans`, `conceal_spans` or `fold_ranges` for a version that is neither in flight nor the last one completed. `highlight_names` and `injection_ranges` carry no version, so the Manager gives them the version of the parse in flight, or of the last one completed. Every other event of a buffer's parse goes to the buffer process, which accepts it only for its current registration generation, a parse version no older than the last one it accepted, and a buffer change sequence no older than the one its records were parsed from. See [Following edits before the result arrives](ARCHITECTURE.md#highlighting-and-edits).
+**Staleness.** `Minga.Parser.Manager` drops any `highlight_line_spans`, `conceal_spans`, `fold_ranges`, or `parse_complete` whose version does not match the registration's active parse or completed parse for its current generation. `highlight_names` and `injection_ranges` carry no wire version (`:unversioned`), so the Manager attributes each one to the unit at the head of `Minga.Parser.InFlight`: the parser answers units in the order they were written and sends every event of a parse before that unit's barrier answer, so the head is the parse that produced it. The Manager delivers the event only when that head unit is a parse of the same buffer, generation, version and sequence as the registration's active `:parsing` phase, and drops it otherwise. A forced reparse (`ParseSync.force_parse/3`) can start a new parse while the old one is still the head, and this is what keeps the old parse's capture names and injection ranges from being stamped as the new parse's. `Minga.Buffer.Syntax` also rejects `version == 0` metadata and accepts parse results only for its current registration generation, a parse version no older than the last one accepted in that generation, and a buffer change sequence compatible with what its records reflect. See [Following edits before the result arrives](ARCHITECTURE.md#highlighting-and-edits).
 
 ### `0x22` set_highlight_query
 
@@ -711,7 +723,7 @@ milliseconds: u32          the budget; 0 means no limit
 
 Total size: 5 bytes.
 
-**Behavior:** The deadline starts when the parser reads the command and covers every command after it in the same frame. Each frame starts with no deadline, so a budget never reaches later work, and a frame without `set_budget` runs without a limit. `Minga.Parser.Manager` writes it right before the command it covers: the `parse_buffer` or `edit_buffer` of a buffer's parse (after any language and query setup in the same frame), the request command of a request, and the `parse_buffer` of a snippet highlight. The parser checks the deadline from tree-sitter's progress callbacks, every 100 parse actions and every 100 steps of a query cursor, and every 16th injected layer. The parses and queries it covers are the outer parse, each injected layer's parse, the highlight, injection, injected highlight and fold queries, and the indent, text object, text object target and document symbols requests. `request_match_item` and `request_structural_nav` walk the tree without a query and are not checked. No callback runs inside an external scanner, the lexing of one token, a grammar initializer, `set_language` or query compilation; the BEAM's stall timer covers those. When the deadline passes, the parser stops the work and sends `budget_exceeded` (`0x45`) in place of `parse_complete` or the request's answer; that section says which results of a stopped parse may precede it.
+**Behavior:** The deadline starts when the parser reads the command and covers every command after it in the same frame. Each frame starts with no deadline, so a budget never reaches later work, and a frame without `set_budget` runs without a limit. `Minga.Parser.Manager` writes it right before the command it covers: the `parse_buffer` or `edit_buffer` of a buffer's parse (after any language and query setup in the same frame), the request command of a request, and the `parse_buffer` of a snippet highlight. The parser checks the deadline from tree-sitter's progress callbacks, every 100 parse actions and every 100 steps of a query cursor, and every 16th injected layer. This covers the outer parse, each injected layer's parse, the highlight, injection, injected highlight and fold queries, and the indent, text object, text object target and document symbols requests. `request_ancestor_chain` checks the deadline during its walk. `request_match_item` and `request_structural_nav` do not check it. No callback runs inside an external scanner, the lexing of one token, a grammar initializer, `set_language` or query compilation; the BEAM's stall timer covers those. When the deadline passes, the parser stops the work and sends `budget_exceeded` (`0x45`) in place of `parse_complete` or the request's answer; that section says which results of a stopped parse may precede it.
 
 ---
 
@@ -968,13 +980,47 @@ buffer_id:  u32           parser buffer id
 request_id: u32           caller-chosen correlation id
 row:        u32           0-indexed line number
 col:        u32           0-indexed byte column
-action:     u8            0=parent, 1=first child, 2=next sibling, 3=previous sibling,
-                          16+n=the n-th named ancestor (16 is the node itself)
+action:     u8            0=parent, 1=first child, 2=next sibling, 3=previous sibling
 ```
 
 Total size: 18 bytes.
 
-**Behavior:** Anonymous and punctuation nodes are skipped by starting with `ts_node_named_descendant_for_point_range` and moving through named parents, children, or siblings. If the parser has no buffer, no grammar, or no target node, it responds with `node_info` and `found = 0`. Actions 16 to 255 return the deepest named node itself (16) or its n-th meaningful named parent (16 + n), stopping below the root; smart selection (`SPC c v` / `SPC c V`) walks them outward when no language server serves the buffer. Action bytes 4 to 15 are malformed protocol commands.
+**Behavior:** Anonymous and punctuation nodes are skipped by starting with `ts_node_named_descendant_for_point_range` and moving through named parents, children, or siblings. If the parser has no buffer, no grammar, or no target node, it responds with `node_info` and `found = 0`. Action bytes 4 through 255 are invalid. Smart selection uses `request_ancestor_chain` to fetch the whole chain instead of requesting one depth at a time. Shrink without a saved chain still uses the first-child action.
+
+### `0x47` request_ancestor_chain
+
+Smart selection uses this request when no language server can supply selection ranges. The parser finds the deepest named node at the given point, then returns its range and each named ancestor's range, from the smallest node outwards. The root is never included, even when the point resolves to the root itself. Distinct nodes may share the same range. The parser reads one tree for the entire request and does not use a depth cutoff.
+
+The Worker sends the request only when the parser has a completed tree for the exact `ChangeLog.sequence` the Editor captured. It correlates the answer with that tree through the pending request, without adding a revision field to the packet. The Editor filters the ranges against the whole current selection and rejects the reply if the original pane, caret or buffer revision no longer matches.
+
+```
+opcode:     u8  = 0x47
+buffer_id:  u32           parser buffer ID
+request_id: u32           caller-chosen correlation ID
+row:        u32           0-indexed line number
+col:        u32           0-indexed byte column
+```
+
+Total size: 17 bytes. Use the same named-node point probe as structural navigation.
+
+The request ends its Port packet. An optional `set_budget` precedes it in that packet, and the Worker sends the FIFO barrier in a separate length-prefixed packet. Because `0x47` has no inner length field, putting another command after it in the same packet would make a truncated request ambiguous. If decoding fails, the parser replies unavailable only when all four ID bytes are present at the request's fixed offset in that packet. It never reads into the next packet for a missing ID. The separately framed barrier still runs.
+
+### `0x48` ancestor_chain_result
+
+The parser sends one packet with the request ID and the complete ordered chain. An empty chain means the parser read a usable tree but found no selectable node. An unavailable result ends immediately after the request ID, so it cannot be confused with an empty chain.
+
+```
+opcode:     u8  = 0x48
+request_id: u32           correlation ID from the request
+count:      u32           omitted when unavailable
+ranges:     [count]range  omitted when unavailable
+```
+
+Each `range` is four `u32` values in order: start row, start byte column, end row, end byte column. Integers are big-endian. Positions are zero-based and each end is exclusive. The payload is 5 bytes when unavailable, otherwise `9 + 16 × count` bytes, before the Port length prefix. The decoder checks the full size before reading any record. It rejects partial counts, truncated ranges and trailing bytes.
+
+Each end must be at or after its start, and each range after the first must enclose the preceding range. Equal ranges are valid. A reversed range or a non-enclosing parent invalidates the whole result, even when its length is correct. The decoder never delivers a partial chain.
+
+A missing buffer, failed activation, missing usable tree, or chain too large for the 64 MiB packet limit returns unavailable. The limit allows up to 4,194,303 ranges. The parser never sends a prefix in place of the full chain. A request stopped by its budget sends only `budget_exceeded` with its request ID. If a malformed reply has a complete ID matching the pending request, the Editor settles that request as unavailable; an uncorrelatable packet cannot settle it.
 
 ### `0x3C` match_item_result
 
@@ -990,7 +1036,7 @@ col:        u32           present only when found = 1
 
 Total size: 6 bytes when not found, 14 bytes when found.
 
-**Behavior:** Used by `%` in normal, visual, and operator-pending modes. The Zig parser walks the tree-sitter AST to match structural brackets, block keywords such as `def`/`end`, string delimiters, and HTML/XML tags without falling back to text scanning.
+**Behavior:** Used by `%` in normal, visual, and operator-pending modes. The parser walks the tree-sitter AST to match structural brackets, block keywords such as `def`/`end`, string delimiters, and HTML/XML tags without falling back to text scanning.
 
 ### `0x3D` node_info
 
@@ -1004,13 +1050,30 @@ start_row:  u32           present only when found = 1
 start_col:  u32           present only when found = 1
 end_row:    u32           present only when found = 1
 end_col:    u32           present only when found = 1
-type_len:   u16           present only when found = 1, capped at 255 bytes by the Zig encoder
+type_len:   u16           present only when found = 1, capped at 255 bytes by the parser encoder
 type:       [type_len]u8  UTF-8 tree-sitter node type name
 ```
 
 Total size: 6 bytes when not found, 24 + type_len bytes when found.
 
-**Behavior:** The BEAM moves the cursor to `(start_row, start_col)` and can display `type` to help users learn the file's AST structure. The Zig encoder uses a fixed 280-byte stack buffer and truncates type names to 255 bytes. Current tree-sitter node type names are far shorter than this cap, but frontend and parser implementations should treat the cap as part of the wire contract.
+**Behavior:** The BEAM moves the cursor to `(start_row, start_col)` and can display `type` to help users learn the file's AST structure. The parser encoder truncates type names to 255 bytes. Current tree-sitter node type names are far shorter than this cap, but frontend and parser implementations should treat the cap as part of the wire contract.
+
+### `0x37` indent_result
+
+Response to `request_indent`. The parser sends a signed indent level when it can answer. A request that cannot read a usable tree must still settle, but none of the signed values can stand for failure.
+
+```
+opcode:       u8  = 0x37
+request_id:   u32          correlation ID from the request
+line:         u32          present only for a successful result
+indent_level: i32          present only for a successful result
+```
+
+The parser sends one packet per result. The successful payload is 13 bytes; the 5-byte unavailable payload ends after `request_id`. All integers use big-endian byte order. Any other payload length is malformed. Zero and negative indent levels are results, not unavailable sentinels.
+
+For a missing buffer, failed activation, or invalid tree, return the unavailable result with the incoming ID. If a malformed `request_indent` command contains its complete ID, return unavailable for that ID. If the ID is incomplete, do not invent or recover it from another command. A request stopped by its time budget still returns `budget_exceeded`, not `indent_result`.
+
+The wire examples for the unavailable form are in [`parser_indent_unavailable.json`](https://github.com/getminga/minga/blob/main/test/fixtures/protocol_golden/parser_indent_unavailable.json). The existing parser result fixtures cover successful levels.
 
 ### `0x3B` request_reparse
 
@@ -1027,7 +1090,7 @@ Total size: 5 bytes.
 
 ### `0x3F` parse_complete
 
-The last message of every parse that sent `highlight_line_spans`, from `parse_buffer` and from `edit_buffer`, including a parse that failed and sent every line empty.
+The last message of a successful `parse_buffer` or `edit_buffer`. A usable tree can complete even when it had no highlights. A missing or unusable tree never completes.
 
 ```
 opcode:     u8  = 0x3F
@@ -1037,7 +1100,7 @@ version:    u32          version from the parse request
 
 Total size: 9 bytes.
 
-**Behavior:** A parse sends `highlight_names` and `highlight_line_spans` first, so highlights reach the screen as early as possible. Its conceal spans and injection ranges follow; the fold query runs only after they are written, and its fold ranges follow them. `parse_complete` comes last. Text object targets and document symbols are not part of a parse: the BEAM asks for them with `request_textobject_target` and `request_document_symbols`. The BEAM admits the buffer's next parse only after `parse_complete`, and the buffer process records the parse as complete, so it knows no more results of that version are on their way. Before this message existed, the highlights ended a parse and the fold ranges that followed could miss the frame the highlights scheduled ([#4314](https://github.com/getminga/minga/issues/4314)). A parse stopped by its time budget ends with `budget_exceeded` instead of `parse_complete`.
+**Behavior:** Highlight output precedes folds and completion. The buffer process publishes the completed parse once all its results have arrived. The Manager may use that tree as the base of the next incremental parse. If the unit ends at its barrier without a completion or a budget stop, the Manager abandons it and requires a full snapshot instead. A parse stopped by its time budget ends with `budget_exceeded`. Text object targets and document symbols are separate requests, not part of a parse.
 
 ### `0x45` budget_exceeded
 
@@ -1082,13 +1145,13 @@ Total size: 4 + msg_len bytes.
 | `0x02` | Info |
 | `0x03` | Debug |
 
-**Behavior:** The BEAM routes these to the `*Messages*` buffer, prefixed with the log level (e.g., `[ZIG/WARN] message text`). Frontends should use this for diagnostic messages that help the user understand what the rendering layer is doing.
+**Behavior:** The BEAM routes these to `*Messages*` and logs them with the decoded level. Frontends and the parser use this for diagnostic messages that help the user understand what the rendering or parsing layer is doing.
 
 ---
 
 ## Error Handling
 
-**Unknown opcodes:** The receiver should log a warning and skip the command. For batched messages, use `commandSize()` to advance past the unknown command.
+**Unknown opcodes:** The receiver should log a warning and advance if framing permits. For batched messages, `next_command` advances past malformed commands whose frame length is known (such as invalid enum tags); unknown opcodes or truncated length headers cannot recover command boundaries and end the remainder of the packet.
 
 **Malformed payloads:** If a payload is too short for its opcode's expected format, the receiver should log a warning and discard the message.
 
@@ -1102,7 +1165,11 @@ Total size: 4 + msg_len bytes.
 
 ## Protocol Version Negotiation
 
-The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
+The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
+
+Version 117 widens `authoritative_scroll_seq` from u32 to u64 in `scroll_batch` (`0x09`, now `fixed:41`) and in the `gui_window_content` `ScrollPresentation` section (`0x0A`). The value is an opaque ordered token that frontends compare and echo unchanged. The BEAM packs two counts into it, the editor's in the high 32 bits and the renderer's in the low 32 bits, so that a move the editor makes always orders above any token the renderer issued before it; a frontend must not read or change either part.
+
+Version 115 adds `reset_probe` (`0x63`) for connected-mode BEAM restarts over surviving pipes and appends an optional `conn_epoch: u32` tail on `ready` (`0x03`). The BEAM sends `reset_probe(epoch)` when starting in `:connected` mode, and frontends reset protocol state and respond with epoch-tagged `ready`.
 
 Version 99 (#5394) appends the card's key hint, `key_hint_keys` and `key_hint_action` (`string16` each), to `approval_tool_call` agent chat messages. Both are empty while the card's keys answer it; while the composer has focus they say how to leave it ("esc esc", "answer with keys"), and frontends draw the actions without their keys (see [agent chat messages](GUI_PROTOCOL.md)).
 
@@ -1146,9 +1213,9 @@ A frontend that receives `protocol_error` should display the message as a blocki
 
 ### Current design
 
-Tree-sitter parsing runs in a dedicated `minga-parser` Zig process, separate from the rendering frontend. The rendering frontend handles the surviving render-transport and lifecycle commands (`begin_frame`, `commit_frame`, `set_cursor_shape`, `set_title`, `set_window_bg`, `protocol_error`, `renderer_shutdown`, `application_quit_response`, `gui_request`) plus GUI chrome (`0x70+`). The parser process handles highlight commands (`0x20`-`0x2F`, `0x40` and `0x42`-`0x44`) and sends highlight responses (`0x31`-`0x3F`, `0x41` and `0x45`). Both use the same `{:packet, 4}` framing on their respective stdin/stdout pipes. The BEAM manages both Port processes, routing commands to the appropriate one. Zig is parser infrastructure only; the legacy Zig terminal renderer was removed in #2223.
+Tree-sitter parsing runs in a dedicated `minga-parser` Rust process, separate from the rendering frontend. The rendering frontend handles the surviving render-transport and lifecycle commands (`begin_frame`, `commit_frame`, `set_cursor_shape`, `set_title`, `set_window_bg`, `protocol_error`, `renderer_shutdown`, `application_quit_response`, `gui_request`) plus GUI chrome (`0x70+`). The parser process handles highlight commands (`0x20`-`0x2F`, `0x40` and `0x42`-`0x44`) and sends highlight responses (`0x31`-`0x3F`, `0x41` and `0x45`). Both use the same `{:packet, 4}` framing on their respective stdin/stdout pipes. The BEAM manages both Port processes, routing commands to the appropriate one. (The legacy Zig terminal renderer was removed in #2223.)
 
-This separation means rendering frontends (Swift/Metal, GTK4, Go/Bubble Tea) only need to implement render commands. Tree-sitter parsing is handled by the shared parser process regardless of which frontend is active.
+This separation means rendering frontends (Swift/Metal, Rust/GTK4) only need to implement render commands. Tree-sitter parsing is handled by the shared parser process regardless of which frontend is active.
 
 ---
 
@@ -1337,7 +1404,7 @@ Total size: 11 + (40 + text_len) per edit.
 
 **Behavior:** The parser applies each edit to its stored copy of the buffer's text, calls `ts_tree_edit()` on the buffer's tree and on each of its injected-language trees, then reparses the outer tree incrementally. Then it runs the full highlight query, and the injection query, on the new tree, exactly as `parse_buffer` does, and sends the same messages in the same order, ending with `parse_complete`. No highlight result of an earlier parse is reused: an edit costs an incremental reparse of the outer tree plus a full query, never a query of the changed lines alone. An injected region that no edit touched keeps its tree when the tree has no syntax error. Every other injected region is parsed from nothing, never from its old tree. See [Highlighting and edits](ARCHITECTURE.md#highlighting-and-edits).
 
-**When an edit cannot be applied.** The parser checks each delta against its stored text. A delta whose byte range does not fit that text is stale: the BEAM's view of the buffer and the parser's differ. For a stale delta, or an edit that fails partway, the parser drops the buffer's text, tree, injected trees and injection ranges, and sends `request_reparse` (`0x3B`) and nothing else: no highlight and no `parse_complete`. The Manager answers with the buffer's setup commands and a `parse_buffer` of a full snapshot. An `edit_buffer` that the parser cannot decode changes nothing and sends nothing. The Manager sees the unit's barrier answered with the parse still open, abandons that parse and sends a `parse_buffer` of a full snapshot; two abandoned parses in a row turn the buffer's syntax off until it is registered again (see [When the parser fails](ARCHITECTURE.md#when-the-parser-fails)). An incremental reparse that fails for another reason falls back to a parse from nothing of the patched text, which drops the injected trees. A reparse that its time budget stopped is not tried again from nothing; the parser sends `budget_exceeded`.
+**When an edit cannot be applied.** The parser needs a usable tree before applying any delta. If the base is missing or a delta does not fit the stored text, the parser discards the base and sends `request_reparse` (`0x3B`), with no highlights or `parse_complete`. The Manager sends the buffer's setup commands and a full `parse_buffer` snapshot. An undecodable edit sends no parse result; its barrier lets the Manager abandon the parse and request the same full recovery. When a valid base can be patched but incremental parsing fails, the parser tries parsing the patched text from scratch. If it still has no usable tree, it does not complete. A budget stop sends `budget_exceeded` instead of retrying.
 
 **Fallback:** `parse_buffer` (opcode `0x21`) remains available for the first parse of a buffer, a language change, and recovery.
 

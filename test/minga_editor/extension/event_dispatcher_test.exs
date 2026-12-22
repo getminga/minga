@@ -42,7 +42,9 @@ defmodule MingaEditor.Extension.EventDispatcherTest do
 
   test "buffer save fan-out threads successful state in deterministic priority order", ctx do
     Process.put({HandlerTwo, :callback}, fn current_state, _event ->
-      updated_state = EditorState.apply_theme(current_state, MingaEditor.UI.Theme.get!(:doom_one))
+      updated_state =
+        EditorState.apply_theme(current_state, MingaEditor.UI.Theme.get!(:astrodark))
+
       send(self(), {:higher_state, updated_state})
       {:handled, updated_state}
     end)
@@ -73,7 +75,9 @@ defmodule MingaEditor.Extension.EventDispatcherTest do
 
   test "buffer save preserves earlier state, reports a later failure, and continues", ctx do
     Process.put({HandlerTwo, :callback}, fn current_state, _event ->
-      updated_state = EditorState.apply_theme(current_state, MingaEditor.UI.Theme.get!(:doom_one))
+      updated_state =
+        EditorState.apply_theme(current_state, MingaEditor.UI.Theme.get!(:astrodark))
+
       send(self(), {:earlier_state, updated_state})
       {:handled, updated_state}
     end)
@@ -172,7 +176,9 @@ defmodule MingaEditor.Extension.EventDispatcherTest do
 
   test "source unload preserves successful state, reports failures, and continues", ctx do
     Process.put({HandlerTwo, :callback}, fn current_state, _event ->
-      updated_state = EditorState.apply_theme(current_state, MingaEditor.UI.Theme.get!(:doom_one))
+      updated_state =
+        EditorState.apply_theme(current_state, MingaEditor.UI.Theme.get!(:astrodark))
+
       send(self(), {:unload_state, updated_state})
       {:handled, updated_state}
     end)

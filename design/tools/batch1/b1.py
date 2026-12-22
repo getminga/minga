@@ -177,7 +177,7 @@ rows=f'''<div style="padding:6px 0">
 <div style="display:flex;align-items:center;gap:10px;height:26px;padding:0 16px">{B.st("Working",13)}<span style="font-weight:600">Show the plan limit instead of “rate limited”</span><span style="color:#b98cf0">Editing chrome_state.ex · step 2 of 3</span><span style="flex:1"></span><span style="color:#7a7c85">4m</span></div>
 <div style="display:flex;align-items:center;gap:10px;height:26px;padding:0 16px">{B.st("Done",13)}<span style="font-weight:600">Update the agent docs for the Spine</span><span style="color:#8f8d88">Done · 2 files to review</span><span style="flex:1"></span>{hint("↩","review")}<span style="width:12px"></span><span style="color:#7a7c85">12m</span></div></div>'''
 counts=f'<span style="display:flex;gap:10px;color:#8f8d88;font-size:11.5px"><span>{B.st("Working",11)} 2</span><span>{B.st("Done",11)} 1</span></span>'
-mac=macwin(editor_area(code(8,minga="unreviewed",dim=True))+drawer(("*minga-tasks*","Agents"),counts,f'{hint("j/k","move")}<span style="width:8px"></span>{hint("/","filter")}<span style="width:8px"></span>{hint("q","close")}',rows,h=150)+minibuf('<span style="color:#8f8d88">Minga started “Show the reset time next to the needs-you segment”.</span>',h=24)+modeline(file="*minga-tasks*",minga=f'{B.st("Working",13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">working on 2 agents</span>',right=None,pos="1:1"))
+mac=macwin(editor_area(code(8,minga="unreviewed",dim=True))+drawer(("*minga-tasks*","Agents"),counts,f'{hint("j/k","move")}<span style="width:8px"></span>{hint("/","filter")}<span style="width:8px"></span>{hint("q","close")}',rows,h=150)+minibuf('<span style="color:#8f8d88">Minga started “Show the reset time next to the needs-you segment”.</span>',h=24)+modeline(file="*minga-tasks*",minga=f'{B.st("Working",13)}<span style="color:#b98cf0">2 working</span>',right=None,pos="1:1"))
 g=G.Grid(TW,TH); tcode(g,8,minga="unreviewed",dim=True)
 d=G.Grid(TW-6,8,bg=G.SURF)
 d.box(0,0,8,TW-6,G.FOCUS,G.SURF,title=[("*minga-tasks*",G.SUB),("  Agents",G.TXT,"b")],right=[("◐ 2",G.PURPLE),("  ",G.SUB),("● 1",G.GREEN)],bottom=[("j/k",G.TXT),(" move  ",G.DIM),("↩",G.TXT),(" open  ",G.DIM),("i",G.TXT),(" inspect  ",G.DIM),("/",G.TXT),(" filter  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
@@ -188,7 +188,7 @@ d.segs(4,3,[("● ",G.GREEN),("Update the agent docs for the Spine",G.TXT),("   
 for y in range(8):
     for x in range(TW-6): g.c[9+y][3+x]=list(d.c[y][x])
 g.put(17,1,"Minga started “Show the reset time next to the needs-you segment”.",G.DIM)
-tmode(g,18,parts=[(" *minga-tasks* ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c"),(" ◐ Minga working on 2 tasks ",G.PURPLE,"#25262c")],right=" 1:1 ")
+tmode(g,18,parts=[(" *minga-tasks* ",G.TXT,"#30313a","b"),("  main ",G.SUB,"#25262c"),(" ◐ 2 working ",G.PURPLE,"#25262c")],right=" 1:1 ")
 write("Batch1_minga_task_new_started.dc.html",board("Batch 1: new task started",("After ↩","the task joins the drawer at the top, focused, already working"),mac,"",tterm(g,"TUI","same drawer, the new row selected"),
  [("↩","minga.conversation (the new task's conversation)"),("i","minga.subagent.peek (inspect the live view)"),("q","edit.plain")],
  "The echo line confirms once and fades. The modeline carries the state from here on."))
@@ -196,18 +196,20 @@ write("Batch1_minga_task_new_started.dc.html",board("Batch 1: new task started",
 # ===== 3. minga.conversation.stopped
 conv=f'''<div style="flex:1;min-width:0;display:flex;flex-direction:column;border-left:1px solid rgba(255,255,255,0.08);background:#1e1f24">
 <div style="height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px">{B.st("Waiting",12)}<span style="font-weight:600">Show the plan limit instead of “rate limited”</span><span style="color:#8f8d88">Stopped · 4 min · GPT-6.2 Sol</span></div>
-<div style="flex:1;min-height:0;overflow:hidden;padding:12px 18px;display:flex;flex-direction:column;gap:7px;font-size:13px;line-height:19px">
-<div style="color:#6cb8f5;font-size:11px;font-weight:600">You</div><div>Show the plan limit and when it resets instead of “rate limited”.</div>
-<div style="display:flex;gap:8px;color:#a5a39e">{B.st("Done",13)}Read native.ex and found where 429s are classified</div>
-<div style="display:flex;gap:8px;color:#a5a39e">{B.st("Done",13)}Edited retry.ex so a usage limit is not retried <span style="color:#7fbf7a">+12</span> <span style="color:#e5707a">−3</span></div>
-<div style="display:flex;gap:8px;color:#c9c7c2">{B.st("Waiting",13)}Stopped while editing chrome_state.ex · 1 of 3 edits applied</div>
-<div style="color:#b98cf0;font-size:11px;font-weight:600;margin-top:4px">Minga</div><div style="color:#dcdce2">Stopped. So far: retry.ex is ready to review, and chrome_state.ex has 1 of 3 edits. Nothing else was touched.</div>
-<div style="color:#8f8d88;font-size:12px">2 changes to review · <span style="font-family:ui-monospace,monospace;color:#c9c7c2">SPC a r</span></div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:12px 16px"><div style="max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:12px;font-size:13.5px;line-height:21.5px">
+<div style="padding:9px 14px 11px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.10);color:#ecebe8">Show the plan limit and when it resets instead of “rate limited”.</div>
+<div style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:#a5a39e">
+<div style="display:flex;gap:8px">{B.st("Done",12)}Read native.ex and found where 429s are classified</div>
+<div style="display:flex;gap:8px">{B.st("Done",12)}Edited retry.ex so a usage limit is not retried <span style="color:#7fbf7a">+12</span> <span style="color:#e5707a">−3</span></div>
+<div style="display:flex;gap:8px;color:#c9c7c2">{B.st("Waiting",12)}Stopped while editing chrome_state.ex · 1 of 3 edits applied</div>
 </div>
-<div style="flex:none;margin:0 14px 8px;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:6px 10px;font-size:12px"><span style="color:#8f8d88;font-family:ui-monospace,monospace">*minga-queue*</span> <span style="color:#a5a39e">2 queued, kept</span><div style="color:#c9c7c2;margin-top:2px">1 Then run the session tests and fix what fails.</div></div>
-<div style="flex:none;margin:0 14px 10px;border:1px solid #5b9bd5;border-radius:8px;padding:8px 10px;font-size:13px"><div style="color:#7a7c85">Continue, or tell Minga what to do instead</div><div style="margin-top:6px;font-size:11.5px">{hint("↩","continue")}<span style="width:10px;display:inline-block"></span>{hint("⌥↩","queue")}<span style="width:10px;display:inline-block"></span>{hint("@","context")}</div></div></div>'''
+<div style="color:rgba(236,235,232,0.85)"><b style="color:#ecebe8">Stopped.</b> So far: retry.ex is ready to review, and chrome_state.ex has 1 of 3 edits. Nothing else was touched.</div>
+<div style="align-self:flex-start;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.10);color:#8f8d88;font-size:11px">2 changes to review · <span style="font-family:ui-monospace,monospace;color:#c9c7c2">SPC a r</span></div>
+</div></div>
+<div style="flex:none;padding:0 16px 8px"><div style="max-width:760px;margin:0 auto;border:1px dashed rgba(255,255,255,0.16);border-radius:12px;padding:6px 14px;font-size:12px"><span style="color:#8f8d88;font-family:ui-monospace,monospace">*minga-queue*</span> <span style="color:#a5a39e">2 queued, kept</span><div style="color:#c9c7c2;margin-top:2px">1 Then run the session tests and fix what fails.</div></div></div>
+<div style="flex:none;padding:0 16px 10px"><div style="max-width:760px;margin:0 auto;border:1px solid #5b9bd5;border-radius:12px;padding:10px 14px 6px;font-size:13px"><div style="color:#7a7c85">Continue, or tell Minga what to do instead</div><div style="margin-top:6px;font-size:11px">{hint("↩","continue")}<span style="width:10px;display:inline-block"></span>{hint("⌥↩","queue")}<span style="width:10px;display:inline-block"></span>{hint("@","context")}</div></div></div></div>'''
 left=f'<div style="width:620px;flex:none;overflow:hidden;padding-top:6px;font-family:ui-monospace,monospace;font-size:13px;color:#c9c7c2">{code(13,minga="unreviewed",start=0)}</div>'
-mac=macwin(f'<div style="flex:1;min-height:0;display:flex">{left}{conv}</div>'+modeline(mode="NORMAL",file=None,minga=f'{B.st("Waiting",13)}<span style="color:#a5a39e">Minga stopped</span><span style="color:#8f8d88">· 2 to review</span>',right=None,pos="12:1"),title="",path="")
+mac=macwin(f'<div style="flex:1;min-height:0;display:flex">{left}{conv}</div>'+modeline(mode="NORMAL",file="Show the plan limit instead of “rat…",minga=f'{B.st("Done",13)}<span style="color:#7fbf7a">2 to review</span>',right=None,pos=""),title="",path="")
 g=G.Grid(TW,TH); tcode(g,17,minga="unreviewed",dim=False,width=58)
 c=G.Grid(66,18,bg=G.BG)
 c.box(0,0,18,66,G.FOCUS,G.BG,title=[("○ ",G.SUB),("Show the plan limit…",G.TXT,"b")],right=[("Stopped · 4 min",G.DIM)],bottom=[("↩",G.TXT),(" continue  ",G.DIM),("⌥↩",G.TXT),(" queue  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
@@ -221,7 +223,7 @@ c.box(11,1,3,64,G.BORDER,G.BG,title=[("*minga-queue*",G.SUB),("  2 queued, kept"
 c.box(14,1,3,64,G.FOCUS,G.BG,title=[("Composer",G.TXT,"b")]); c.put(15,3,"Continue, or tell Minga what to do instead",G.FAINT)
 for y in range(18):
     for x in range(66): g.c[y][62+x]=list(c.c[y][x])
-tmode(g,18,parts=[(" ○ Minga stopped · 2 to review ",G.SUB,"#25262c")],right=" 12:1 ")
+tmode(g,18,parts=[(" Show the plan limit… ",G.TXT,"#30313a","b"),(" ● 2 to review ",G.GREEN,"#25262c")],right="")
 write("Batch1_minga_conversation_stopped.dc.html",board("Batch 1: conversation after Stop",("After ⌘. or SPC a s","the run says what it finished and what it left; the queue is kept"),mac,"",tterm(g,"TUI","conversation split with the composer and the kept queue"),
  [("↩ (composer)","minga.conversation (continue the same task)"),("⌥↩","minga.queue"),("SPC a r","minga.review.buffer"),("q","edit.plain (closes the split; the task stays in the drawer)")],
  "Stopped uses the parked shape (hollow) with the word Stopped: it is neither failed nor waiting on you. Open question for the vocabulary: add Stopped as a sixth word on the Waiting shape, or keep it a Waiting variant."))
@@ -238,7 +240,7 @@ rev=f'''<div style="width:520px;flex:none;border-right:1px solid rgba(255,255,25
 <div><span style="color:#7fbf7a">✓</span> lib/minga_editor/session/chrome_state.ex <span style="color:#7a7c85">2 kept</span></div>
 <div style="color:#7a7c85"><span>–</span> lib/minga_agent/usage_limit.ex <span>rejected</span></div></div>
 <div style="margin:10px 0 0 22px;font-size:12px;color:#8f8d88">Kept changes stay marked with a thin strand until your next commit.</div></div></div>'''
-mac=macwin(f'<div style="flex:1;min-height:0;display:flex">{rev}<div style="flex:1;overflow:hidden;padding-top:6px;font-family:ui-monospace,monospace;font-size:13px;color:#c9c7c2">{code(12,minga="kept")}</div></div>'+modeline(file="*minga-review*",minga=f'{B.st("Done",13)}<span style="color:#7fbf7a">Minga done</span>',right=None,pos="3:1"),title="*minga-review*",path="Show the plan limit instead of “rate limited”")
+mac=macwin(f'<div style="flex:1;min-height:0;display:flex">{rev}<div style="flex:1;overflow:hidden;padding-top:6px;font-family:ui-monospace,monospace;font-size:13px;color:#c9c7c2">{code(12,minga="kept")}</div></div>'+modeline(file="*minga-review*",minga=None,right=None,pos="3:1"),title="*minga-review*",path="Show the plan limit instead of “rate limited”")
 g=G.Grid(TW,TH)
 rv=G.Grid(60,18,bg=G.SURF)
 rv.box(0,0,18,60,G.FOCUS,G.SURF,title=[("*minga-review*",G.SUB)],bottom=[("↩",G.TXT),(" reply to Minga  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
@@ -253,7 +255,7 @@ for y in range(18):
 tc=G.Grid(66,18); tcode(tc,14,minga="kept",dim=False,width=64)
 for y in range(18):
     for x in range(66): g.c[y][62+x]=list(tc.c[y][x])
-tmode(g,18,parts=[(" *minga-review* ",G.TXT,"#30313a","b"),(" ● Minga done ",G.GREEN,"#25262c")],right=" 3:1 ")
+tmode(g,18,parts=[(" *minga-review* ",G.TXT,"#30313a","b")],right=" 3:1 ")
 write("Batch1_minga_review_all_decided.dc.html",board("Batch 1: review, all decided",("After the last y or n","the one-time Passt.; kept lines keep a thin strand"),mac,"",tterm(g,"TUI","review buffer with the summary; the file shows kept strands"),
  [("q","edit.plain"),("↩","minga.conversation (reply to Minga)")],
  "Passt. appears once here for this task. Minga does not post a desktop notification."))

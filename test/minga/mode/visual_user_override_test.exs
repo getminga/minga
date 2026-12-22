@@ -40,7 +40,7 @@ defmodule Minga.Mode.Visual.UserOverrideTest do
       KeymapActive.bind(test_keymap_server(), :visual, "C-x", :custom_cut, "Custom cut")
 
       state = visual_state_with_trie()
-      assert {:execute, :custom_cut, _} = Visual.handle_key({?x, 0x02}, state)
+      assert {:execute, :custom_cut, _, :preserve_count} = Visual.handle_key({?x, 0x02}, state)
     end
 
     test "unbound key falls through to default (continue)" do

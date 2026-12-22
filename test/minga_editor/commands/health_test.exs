@@ -19,8 +19,8 @@ defmodule MingaEditor.Commands.HealthTest do
   end
 
   describe ":checkhealth terminal" do
-    test "in a terminal lists each feature with what the frontend reported" do
-      ctx = start_editor("hello", backend: :tui)
+    test "lists each feature when a terminal report was received" do
+      ctx = start_editor("hello", backend: :headless)
 
       report =
         TerminalReport.new([
@@ -41,7 +41,7 @@ defmodule MingaEditor.Commands.HealthTest do
     test "says when the option forces a feature the running frontend was not started with" do
       options = start_supervised!({Options, name: nil})
       assert {:ok, _value} = Options.set(options, :terminal_features, %{styled_underlines: :on})
-      ctx = start_editor("hello", backend: :tui, options_server: options)
+      ctx = start_editor("hello", backend: :headless, options_server: options)
 
       send(
         ctx.editor,
@@ -54,13 +54,6 @@ defmodule MingaEditor.Commands.HealthTest do
       page = active_content(ctx)
       assert page =~ "Set in your config, not applied: styled_underlines on."
       assert page =~ "Restart Minga to apply it."
-    end
-
-    test "in a terminal that has not reported yet says to ask again" do
-      ctx = start_editor("hello", backend: :tui)
-      send_ex_sync(ctx, "checkhealth terminal")
-
-      assert active_content(ctx) =~ "has not reported yet"
     end
 
     test "outside a terminal says so in one sentence" do
@@ -104,15 +97,13 @@ defmodule MingaEditor.Commands.HealthTest do
   describe "subject/1" do
     test "is the report when there is one, whatever the backend" do
       report = TerminalReport.new(true_color: :detected)
-      frontend = Frontend.accept_terminal_report(Frontend.new(backend: :tui), report)
+      frontend = Frontend.accept_terminal_report(Frontend.new(backend: :headless), report)
 
       assert Health.subject(frontend) == report
     end
 
-    test "tells a terminal without a report from a frontend that is not a terminal" do
-      assert Health.subject(Frontend.new(backend: :tui)) == :no_report
-
-      for backend <- [:gui, :native_gui, :headless] do
+    test "reports :not_a_terminal when no report has arrived" do
+      for backend <- [:gui, :gtk, :native_gui, :headless] do
         assert Health.subject(Frontend.new(backend: backend)) == :not_a_terminal
       end
     end

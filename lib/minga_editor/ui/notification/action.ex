@@ -5,12 +5,14 @@ defmodule MingaEditor.UI.Notification.Action do
   The action id is the stable wire value sent back by native frontends. `key` is the leader sequence that runs the same action (`SPC c l r`), shown beside the label, or `""` when none does. The optional dispatch value tells the BEAM how to route the click.
 
   The action with id `messages` opens `*Messages*` on the notification's entry; frontends send it when the card itself is clicked.
+
+  `letter` is the key that runs the action after `SPC !` while its card is the newest error card (`r` for Retry runs on `SPC ! r`). The card's own actions decide what each letter does, so one prefix serves every card; `nil` means `SPC !` does not reach the action.
   """
 
   @messages_id "messages"
 
   @enforce_keys [:id, :label]
-  defstruct [:id, :label, key: "", dispatch: nil]
+  defstruct [:id, :label, key: "", dispatch: nil, letter: nil]
 
   @typedoc """
   BEAM-side routing target for a notification action.
@@ -23,7 +25,8 @@ defmodule MingaEditor.UI.Notification.Action do
           id: String.t(),
           label: String.t(),
           key: String.t(),
-          dispatch: dispatch()
+          dispatch: dispatch(),
+          letter: String.t() | nil
         }
 
   @doc "The id of the action that opens `*Messages*` on the notification's entry, which a click on the card also sends."
@@ -41,7 +44,8 @@ defmodule MingaEditor.UI.Notification.Action do
       id: attrs |> Map.fetch!(:id) |> to_string(),
       label: attrs |> Map.fetch!(:label) |> to_string(),
       key: attrs |> Map.get(:key, "") |> to_string(),
-      dispatch: validate_dispatch!(dispatch)
+      dispatch: validate_dispatch!(dispatch),
+      letter: Map.get(attrs, :letter)
     }
   end
 

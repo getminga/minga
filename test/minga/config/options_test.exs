@@ -30,7 +30,7 @@ defmodule Minga.Config.OptionsTest do
       assert Options.get(s, :autopair) == true
       assert Options.get(s, :autopair_block) == true
       assert Options.get(s, :scroll_margin) == 5
-      assert Options.get(s, :agent_tool_approval) == :destructive
+      assert Options.get(s, :agent_tool_approval) == :none
       assert Options.get(s, :update_check) == true
 
       assert Options.all(s) == defaults_from_specs()
@@ -145,7 +145,7 @@ defmodule Minga.Config.OptionsTest do
       assert Options.get_extension_option(s, :minga_org, :conceal) == nil
     end
 
-    test "reset disables language server auto-start after a test opts in" do
+    test "reset restores the default after opting into language server auto-start" do
       registry = :"#{__MODULE__}.lsp_reset.#{System.unique_integer([:positive])}"
       start_supervised!(Minga.Events.child_spec(name: registry))
       server = start_supervised!({Options, name: nil, events_registry: registry})
@@ -304,9 +304,9 @@ defmodule Minga.Config.OptionsTest do
 
   describe "agent approval options" do
     test "validates approval mode and destructive tool list", %{server: s} do
-      assert Options.get(s, :agent_tool_approval) == :destructive
+      assert Options.get(s, :agent_tool_approval) == :none
 
-      for mode <- [:all, :none] do
+      for mode <- [:all, :destructive, :none] do
         assert_set_get(s, :agent_tool_approval, mode)
       end
 
@@ -474,8 +474,9 @@ defmodule Minga.Config.OptionsTest do
       assert {:error, _msg} = Options.set(s, :mcp_server, :invalid_mode)
     end
 
-    test "default modeline_left_segments includes :mcp" do
-      assert :mcp in Options.default(:modeline_left_segments)
+    test "the MCP segment leads the default right cluster" do
+      assert [:mcp | _] = Options.default(:modeline_right_segments)
+      refute :mcp in Options.default(:modeline_left_segments)
     end
   end
 end

@@ -44,7 +44,8 @@ defmodule MingaAgent.ArtifactStore.State do
           monitors: %{optional(reference()) => String.t()},
           blocked: boolean(),
           fault_injector: FaultInjector.t(),
-          call_timeout: pos_integer()
+          call_timeout: pos_integer(),
+          synchronous: SQLite.synchronous()
         }
 
   @enforce_keys [
@@ -59,7 +60,7 @@ defmodule MingaAgent.ArtifactStore.State do
     :fault_injector,
     :call_timeout
   ]
-  defstruct @enforce_keys
+  defstruct [{:synchronous, :full} | @enforce_keys]
 
   @doc "Admits the namespace envelope, opens metadata, and recovers interrupted captures."
   @spec open(keyword()) :: {:ok, t()} | {:error, term()}
@@ -91,7 +92,8 @@ defmodule MingaAgent.ArtifactStore.State do
            monitors: %{},
            blocked: false,
            fault_injector: Keyword.get(opts, :fault_injector),
-           call_timeout: call_timeout
+           call_timeout: call_timeout,
+           synchronous: synchronous
          },
          {:ok, recovered} <- recover_opened_state(state) do
       {:ok, recovered}
@@ -708,7 +710,7 @@ defmodule MingaAgent.ArtifactStore.State do
   defp finish_active(state, row, active, requested_status, owner_down?) do
     case effective_status(active.marked, requested_status) do
       {:ok, status} ->
-        result = sync_active(active, owner_down?)
+        result = sync_active(active, owner_down?, state.synchronous)
         next_state = drop_active(state, active)
 
         case result do
@@ -766,7 +768,7 @@ defmodule MingaAgent.ArtifactStore.State do
   defp finalize_clean_open_row(state, row, status, active) do
     with {:ok, paths} <- Paths.new(state.directory, row.id),
          :ok <- FaultInjector.run(state.fault_injector, :before_blob_rename),
-         :ok <- Blob.promote(paths, state.directory),
+         :ok <- Blob.promote(paths, state.directory, state.synchronous),
          :ok <- Blob.validate_final(paths, active.mode, active.bytes, active.items),
          {:ok, sha256, rows} <- ActiveCapture.seal_integrity(active),
          actual_charge = Limits.capture_header_bytes() + active.bytes + active.items * 8,
@@ -805,7 +807,7 @@ defmodule MingaAgent.ArtifactStore.State do
     with {:ok, paths} <- Paths.new(state.directory, row.id),
          {:ok, recovered} <- Blob.recover_open(paths, row.mode),
          :ok <- FaultInjector.run(state.fault_injector, :before_blob_rename),
-         :ok <- Blob.promote(paths, state.directory),
+         :ok <- Blob.promote(paths, state.directory, state.synchronous),
          actual_charge =
            Limits.capture_header_bytes() + recovered.bytes + recovered.items * 8,
          {:ok, :finished} <-
@@ -1202,7 +1204,7 @@ defmodule MingaAgent.ArtifactStore.State do
   @spec expire_deleted_row(t(), Metadata.row()) :: {:ok, t()} | {:error, term(), t()}
   defp expire_deleted_row(state, row) do
     with :ok <- FaultInjector.run(state.fault_injector, :before_blob_delete_sync),
-         :ok <- Files.sync_directory(state.directory),
+         :ok <- maybe_sync_directory(state.directory, state.synchronous),
          {:ok, :expired} <-
            Metadata.expire_unreferenced(
              state.db,
@@ -1235,7 +1237,7 @@ defmodule MingaAgent.ArtifactStore.State do
         next_state
 
       {{:ok, %ActiveCapture{owner_pid: ^owner_pid} = active}, metadata_result} ->
-        _ = sync_active(active, true)
+        _ = sync_active(active, true, state.synchronous)
         next_state = drop_active(state, active)
         log_owner_down_failure(state, {:metadata_unavailable, metadata_result})
         block(next_state)
@@ -1266,9 +1268,16 @@ defmodule MingaAgent.ArtifactStore.State do
     )
   end
 
-  @spec sync_active(ActiveCapture.t(), boolean()) :: :ok | {:error, term()}
-  defp sync_active(active, true), do: Blob.sync_and_close_after_down(active)
-  defp sync_active(active, false), do: Blob.sync_and_close(active)
+  @spec sync_active(ActiveCapture.t(), boolean(), SQLite.synchronous()) :: :ok | {:error, term()}
+  defp sync_active(active, true, synchronous),
+    do: Blob.sync_and_close_after_down(active, synchronous)
+
+  defp sync_active(active, false, synchronous),
+    do: Blob.sync_and_close(active, synchronous)
+
+  @spec maybe_sync_directory(String.t(), SQLite.synchronous()) :: :ok | {:error, term()}
+  defp maybe_sync_directory(_directory, :off), do: :ok
+  defp maybe_sync_directory(directory, :full), do: Files.sync_directory(directory)
 
   @spec cancel_open_row(t(), Metadata.row()) :: {:ok, t()} | {:error, term(), t()}
   defp cancel_open_row(state, row) do
@@ -1288,7 +1297,7 @@ defmodule MingaAgent.ArtifactStore.State do
 
   @spec finish_deleted_cancel(t(), Metadata.row()) :: {:ok, t()} | {:error, term(), t()}
   defp finish_deleted_cancel(state, row) do
-    with :ok <- Files.sync_directory(state.directory),
+    with :ok <- maybe_sync_directory(state.directory, state.synchronous),
          {:ok, :canceled} <-
            Metadata.cancel_open(state.db, row.id, metadata_fault_opts(state)) do
       case reconcile_quota(state) do

@@ -16,6 +16,14 @@ defmodule MingaEditor.State.RenderCorrelationLaws do
     )
   end
 
+  laws "an ahead-of-intent receipt is rejected as stale" do
+    law(
+      ahead_of_intent_fences_receipt(),
+      expects: ahead_of_intent_receipt_classification() === {:stale, :ahead_of_intent},
+      proof: ~LEAN"rfl"
+    )
+  end
+
   laws "an intervening buffer edit fences an older observation" do
     law(
       intervening_buffer_sequence_fences(),
@@ -45,5 +53,13 @@ defmodule MingaEditor.State.RenderCorrelationLaws do
     {correlation, old_revision} = RenderCorrelation.submit(correlation)
     {correlation, _new_revision} = RenderCorrelation.submit(correlation)
     RenderCorrelation.classify_receipt(correlation, old_revision, 100)
+  end
+
+  @spec ahead_of_intent_receipt_classification() ::
+          {:fresh, non_neg_integer()} | {:stale, RenderCorrelation.freshness_reason()}
+  def ahead_of_intent_receipt_classification do
+    correlation = RenderCorrelation.new()
+    {correlation, revision} = RenderCorrelation.submit(correlation)
+    RenderCorrelation.classify_receipt(correlation, revision + 1, 100)
   end
 end

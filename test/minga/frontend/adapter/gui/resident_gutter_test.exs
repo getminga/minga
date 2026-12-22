@@ -46,6 +46,45 @@ defmodule Minga.Frontend.Adapter.GUI.ResidentGutterTest do
     assert override_sections(recovered) == [<<0::16>>]
   end
 
+  test "the cursor diagnostic goes with the gutter that has one, whether the overrides are sent or retained" do
+    model =
+      window(300, 7, [%GutterEntry{buf_line: 120, display_type: :normal, sign_type: :git_added}])
+
+    diagnosed = %{
+      model
+      | gutter: %{model.gutter | cursor_line: 120, cursor_diagnostic: "Expert: undefined αβ"}
+    }
+
+    {first, caches} = GUI.encode_windows([diagnosed], Caches.new())
+    assert resident_header(first) == {7, 300, 0}
+    assert override_count(first) == 1
+    assert cursor_diagnostic(first) == "Expert: undefined αβ"
+
+    caches = Caches.acknowledge_pending_window_deltas(caches)
+    moved = %{model | gutter: %{model.gutter | cursor_line: 50}}
+    {retained, caches} = GUI.encode_windows([moved], caches)
+    assert resident_header(retained) == {7, 300, 1}
+    assert override_sections(retained) == []
+    assert cursor_diagnostic(retained) == nil
+
+    {diagnosed_again, _caches} = GUI.encode_windows([diagnosed], caches)
+    assert resident_header(diagnosed_again) == {7, 300, 1}
+    assert cursor_diagnostic(diagnosed_again) == "Expert: undefined αβ"
+  end
+
+  test "the adapter rejects a cursor diagnostic above the wire byte limit" do
+    model = window(300, 7, [])
+    gutter = %{model.gutter | cursor_diagnostic: String.duplicate("x", 4097)}
+
+    error =
+      assert_raise Minga.Frontend.Adapter.GUI.EncodingError, fn ->
+        GUI.encode_windows([%{model | gutter: gutter}], Caches.new())
+      end
+
+    assert %{command: :gui_gutter, field: :cursor_diagnostic_length, actual: 4097, max: 4096} =
+             error
+  end
+
   test "selected Review marks follow exact visual rows and clear without changing text" do
     model = window(20, 7, [])
     ghost_id = Row.stable_decoration_id(:virtual_line, 3, 1)
@@ -243,6 +282,13 @@ defmodule Minga.Frontend.Adapter.GUI.ResidentGutterTest do
       Enum.filter(gutter_sections(commands), &(elem(&1, 0) == 4))
 
     {epoch, count, retain}
+  end
+
+  defp cursor_diagnostic(commands) do
+    case for({0x09, <<size::16, text::binary-size(size)>>} <- gutter_sections(commands), do: text) do
+      [] -> nil
+      [text] -> text
+    end
   end
 
   defp override_sections(commands),

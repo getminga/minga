@@ -2,6 +2,8 @@ defmodule MingaEditor.ResultListWorkflow do
   @moduledoc "Opens exported picker buffers and applies actions to their captured rows."
 
   alias Minga.Buffer
+  alias Minga.Buffer.ChangeLog
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Keymap
   alias Minga.Keymap.{Bindings, NormalPrefixes}
   alias Minga.Mode.VisualState
@@ -27,7 +29,9 @@ defmodule MingaEditor.ResultListWorkflow do
   alias MingaEditor.UI.Picker.MatchEffect
   alias MingaEditor.Window
 
-  @type source :: {Window.id(), pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
+  @type source ::
+          {Window.id(), pid(), {non_neg_integer(), ChangeLog.sequence()}, non_neg_integer(),
+           non_neg_integer()}
   @type action :: :open | :splits | :ask | :quickfix | :copy
   @type applied :: {State.t(), :ok | {:error, String.t()}}
   @type discovery :: {full :: String.t(), compact :: String.t()}
@@ -69,7 +73,7 @@ defmodule MingaEditor.ResultListWorkflow do
           BufferLifecycle.retain_result_list(
             state.buffer_lifecycle,
             buffer,
-            Buffer.version(buffer),
+            Buffer.sync_revision(buffer),
             list
           )
 
@@ -116,14 +120,15 @@ defmodule MingaEditor.ResultListWorkflow do
   end
 
   @doc "Returns the active result-buffer identity, if the focused window displays one."
-  @spec focused(State.t()) :: {Window.id(), pid(), non_neg_integer(), ResultList.t()} | nil
+  @spec focused(State.t()) ::
+          {Window.id(), pid(), {non_neg_integer(), ChangeLog.sequence()}, ResultList.t()} | nil
   def focused(%State{buffer_lifecycle: %{result_lists: lists}}) when map_size(lists) == 0, do: nil
 
   def focused(state) do
     with %Window{id: window, content: {:buffer, buffer}} <-
            SessionState.active_window_struct(state.workspace),
-         {version, list} <- BufferLifecycle.result_list(state.buffer_lifecycle, buffer) do
-      {window, buffer, version, list}
+         {revision, list} <- BufferLifecycle.result_list(state.buffer_lifecycle, buffer) do
+      {window, buffer, revision, list}
     else
       _not_a_list -> nil
     end
@@ -220,8 +225,8 @@ defmodule MingaEditor.ResultListWorkflow do
   @doc "Opens one explicit result row. A stale window or row does not fall back to the cursor."
   @spec visit_row(State.t(), Window.id(), pid(), non_neg_integer()) :: State.t()
   def visit_row(state, window, buffer, row) do
-    with {^window, ^buffer, version, list} <- focused(state),
-         ^version <- Buffer.version(buffer),
+    with {^window, ^buffer, revision, list} <- focused(state),
+         ^revision <- Buffer.sync_revision(buffer),
          [entry] <- ResultList.entries(list, row, row) do
       case open_target(state, ResultList.kind(list), entry) do
         {:ok, next} ->
@@ -267,13 +272,18 @@ defmodule MingaEditor.ResultListWorkflow do
       do: open_target(state, :locations, {location, ""})
 
   @doc "Presents the act menu on one row or the existing Vim selection."
-  @spec open_menu(State.t(), Minga.RenderModel.UI.ActMenu.anchor() | nil, ActMenu.file_source()) ::
+  @spec open_menu(
+          State.t(),
+          Minga.RenderModel.UI.ActMenu.anchor() | nil,
+          ActMenu.file_source(),
+          ChangeLog.sequence()
+        ) ::
           State.t() | :not_a_list
-  def open_menu(state, anchor, {window, buffer, version, {row, _byte}}) do
+  def open_menu(state, anchor, {window, buffer, version, {row, _byte}}, sequence) do
     case focused(state) do
-      {^window, ^buffer, ^version, list} ->
+      {^window, ^buffer, {^version, ^sequence} = revision, list} ->
         {first, last} = selection_rows(state, row)
-        present_menu(state, anchor, {window, buffer, version, first, last}, list)
+        present_menu(state, anchor, {window, buffer, revision, first, last}, list)
 
       _not_a_list ->
         :not_a_list
@@ -323,16 +333,16 @@ defmodule MingaEditor.ResultListWorkflow do
          },
          row
        )
-       when mode in [:visual, :visual_line, :visual_block],
+       when mode == :visual,
        do: {min(first, row), max(first, row)}
 
   defp selection_rows(_state, row), do: {row, row}
 
   @doc "Applies an action only if the original buffer still owns the offered rows."
   @spec choose(State.t(), source(), action()) :: State.t()
-  def choose(state, {window, buffer, version, first, last} = source, action) do
-    with {^window, ^buffer, ^version, list} <- focused(state),
-         ^version <- Buffer.version(buffer),
+  def choose(state, {window, buffer, revision, first, last} = source, action) do
+    with {^window, ^buffer, ^revision, list} <- focused(state),
+         ^revision <- Buffer.sync_revision(buffer),
          [_ | _] = entries <- ResultList.entries(list, first, last) do
       run_action(state, source, list, entries, action)
     else
@@ -622,27 +632,37 @@ defmodule MingaEditor.ResultListWorkflow do
   end
 
   @spec resolve_point(pid(), ResultList.kind(), SessionState.position(), Quickfix.destination()) ::
-          {:ok, {non_neg_integer(), SessionState.position()} | nil} | {:error, term()}
+          {:ok, {TextSnapshot.identity(), SessionState.position()} | nil} | {:error, term()}
   defp resolve_point(_buffer, :files, _position, {:picker_file, _candidate}), do: {:ok, nil}
 
   defp resolve_point(buffer, :locations, position, target) do
-    with {:ok, version} <- target_version(buffer, target),
-         {:ok, ^position} <- Buffer.resolve_position_if_version(buffer, version, position) do
-      {:ok, {version, position}}
+    with {:ok, snapshot} <- target_snapshot(buffer, target),
+         {:ok, ^position} <- Buffer.resolve_position_if_snapshot(buffer, snapshot, position) do
+      {:ok, {snapshot, position}}
     end
   catch
     :exit, reason -> {:error, reason}
   end
 
-  @spec target_version(pid(), Quickfix.destination()) ::
-          {:ok, non_neg_integer()} | {:error, :stale}
-  defp target_version(buffer, {:picker_file, _candidate}), do: {:ok, Buffer.version(buffer)}
+  @spec target_snapshot(pid(), Quickfix.destination()) ::
+          {:ok, TextSnapshot.identity()} | {:error, :stale}
+  defp target_snapshot(buffer, {:picker_file, _candidate}),
+    do: {:ok, Buffer.file_sync_revision(buffer)}
 
-  defp target_version(buffer, {:captured_file, {fingerprint, observed}}) do
-    case observed do
-      {^buffer, version} -> Buffer.version_for_content(buffer, fingerprint, version)
-      _different_buffer -> Buffer.version_for_content(buffer, fingerprint, nil)
-    end
+  defp target_snapshot(buffer, {:captured_file, {fingerprint, observed}}) do
+    expected =
+      case observed do
+        {^buffer, {_, _, _} = identity} ->
+          identity
+
+        {^buffer, {version, sequence}} when is_integer(version) and is_integer(sequence) ->
+          {version, sequence}
+
+        _different_buffer ->
+          nil
+      end
+
+    Buffer.snapshot_for_content(buffer, fingerprint, expected)
   end
 
   @spec present_destination(State.t(), destination(), :default | :pane) ::
@@ -701,12 +721,12 @@ defmodule MingaEditor.ResultListWorkflow do
     end
   end
 
-  @spec move_to_point(pid(), {non_neg_integer(), SessionState.position()} | nil) ::
+  @spec move_to_point(pid(), {TextSnapshot.identity(), SessionState.position()} | nil) ::
           :ok | {:error, term()}
   defp move_to_point(_buffer, nil), do: :ok
 
-  defp move_to_point(buffer, {version, position}) do
-    with {:ok, ^position} <- Buffer.move_to_if_version(buffer, version, position), do: :ok
+  defp move_to_point(buffer, {snapshot, position}) do
+    with {:ok, ^position} <- Buffer.move_to_if_snapshot(buffer, snapshot, position), do: :ok
   end
 
   @spec current_path(String.t(), Quickfix.destination()) :: {:ok, String.t()} | {:error, term()}

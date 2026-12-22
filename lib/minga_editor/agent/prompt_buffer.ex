@@ -106,16 +106,13 @@ defmodule MingaEditor.Agent.PromptBuffer do
       when is_pid(pid) do
     document = Buffer.snapshot(pid)
 
-    with {:ok, %DraftSnapshot{} = draft} <-
-           snapshot_draft(
-             Document.content(document),
-             Document.cursor(document),
-             blocks,
-             attachments,
-             images
-           ) do
-      {:ok, %{draft | images: images}}
-    end
+    snapshot_draft(
+      Document.content(document),
+      Document.cursor(document),
+      blocks,
+      attachments,
+      images
+    )
   catch
     :exit, _reason -> {:error, :composer_unavailable}
   end
@@ -142,14 +139,25 @@ defmodule MingaEditor.Agent.PromptBuffer do
           DraftSnapshot.position(),
           [Panel.paste_block()],
           [DraftSnapshot.attachment()],
-          DraftImages.t() | nil
+          DraftImages.t()
         ) :: {:ok, DraftSnapshot.t() | nil} | {:error, :private_input}
   # An empty composer with images still saves them: undo can bring a marker back.
-  defp snapshot_draft("", _cursor, _blocks, [], images) do
-    if DraftImages.empty?(images), do: {:ok, nil}, else: snapshot_draft("", {0, 0}, [], [], nil)
+  defp snapshot_draft("", _cursor, _blocks, [], %DraftImages{} = images) do
+    if DraftImages.empty?(images) do
+      {:ok, nil}
+    else
+      {:ok,
+       %DraftSnapshot{
+         text: "",
+         cursor: {0, 0},
+         paste_blocks: [],
+         attachments: [],
+         images: images
+       }}
+    end
   end
 
-  defp snapshot_draft(text, cursor, blocks, attachments, _images) do
+  defp snapshot_draft(text, cursor, blocks, attachments, %DraftImages{} = images) do
     visible = if blocks == [], do: text, else: substitute_placeholders(text, blocks)
 
     if SlashCommand.sensitive_command?(visible) or
@@ -161,7 +169,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
          text: text,
          cursor: cursor,
          paste_blocks: retained_draft_pastes(text, blocks),
-         attachments: attachments
+         attachments: attachments,
+         images: images
        }}
     end
   end
@@ -512,9 +521,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
         [placeholder, after_cursor] ++ Enum.drop(lines, cursor_line + 1)
 
   defp insert_placeholder_lines(lines, cursor_line, _before, "", placeholder),
-    do:
-      List.insert_at(Enum.take(lines, cursor_line + 1), -1, placeholder) ++
-        Enum.drop(lines, cursor_line + 1)
+    do: Enum.take(lines, cursor_line + 1) ++ [placeholder] ++ Enum.drop(lines, cursor_line + 1)
 
   defp insert_placeholder_lines(lines, cursor_line, before, after_cursor, placeholder),
     do:
@@ -534,11 +541,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
           do: cursor_line + length(:binary.matches(text, "\n")),
           else: cursor_line
 
-      Buffer.replace_content(
-        panel.prompt_buffer,
-        Enum.join(List.insert_at(before, -1, text) ++ after_token, "\n")
-      )
-
+      Buffer.replace_content(panel.prompt_buffer, Enum.join(before ++ [text | after_token], "\n"))
       Buffer.move_to(panel.prompt_buffer, {next_cursor, 0})
       UIState.mark_paste_expanded(state, index, true)
     else
@@ -550,7 +553,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   defp collapse_block(%UIState{panel: panel} = state, lines, {index, start_line, count}) do
     placeholder = @paste_placeholder_prefix <> Integer.to_string(index)
     {before, rest} = Enum.split(lines, start_line)
-    new_lines = List.insert_at(before, -1, placeholder) ++ Enum.drop(rest, count)
+    new_lines = before ++ [placeholder | Enum.drop(rest, count)]
 
     Buffer.replace_content(panel.prompt_buffer, Enum.join(new_lines, "\n"))
     Buffer.move_to(panel.prompt_buffer, {start_line, 0})

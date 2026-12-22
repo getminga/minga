@@ -107,7 +107,7 @@ defmodule MingaAgent.ArtifactQuota do
   @spec namespace_registered?(server(), String.t(), String.t()) ::
           {:ok, boolean()} | {:error, error_reason()}
   def namespace_registered?(server, root, namespace) do
-    GenServer.call(server, {:namespace_registered, root, namespace})
+    GenServer.call(server, {:namespace_registered, root, namespace}, @commit_timeout)
   end
 
   @doc "Decharges one explicitly deleted record after its directory is durably absent."

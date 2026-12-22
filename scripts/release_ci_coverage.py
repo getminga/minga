@@ -17,9 +17,57 @@ def api(path):
 
 
 def run_for_source(run, repo, source):
-    return (run.get("path") == WORKFLOW and run.get("event") == "push" and run.get("head_branch") == "main"
-            and run.get("head_sha") == source and (run.get("repository") or {}).get("full_name") == repo
+    return (run.get("path") == WORKFLOW and run.get("event") in ("push", "schedule", "workflow_dispatch")
+            and run.get("head_branch") == "main" and run.get("head_sha") == source
+            and (run.get("repository") or {}).get("full_name") == repo
             and (run.get("head_repository") or {}).get("full_name") == repo)
+
+
+def is_noop_scheduled_run(repo, run):
+    """Return True only for completed scheduled runs whose Release coverage job was skipped."""
+    if run.get("event") != "schedule" or run.get("status") != "completed" or run.get("conclusion") != "success":
+        return False
+    run_id = run.get("id")
+    attempt = run.get("run_attempt")
+    if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:
+        return False
+    data = api(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    jobs = data["jobs"]
+    if data.get("total_count") != len(jobs):
+        return False
+    verdicts = [job for job in jobs if job.get("name") == VERDICT]
+    return len(verdicts) == 1 and verdicts[0].get("conclusion") == "skipped"
+
+
+def list_source_runs(repo, source):
+    """Fetch all CI runs on main for source across pages, failing closed on truncated inventory."""
+    base_path = f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&head_sha={source}&per_page=100"
+    data = api(base_path)
+    total_count = data["total_count"]
+    if type(total_count) is not int or total_count < 0:
+        raise ValueError("incomplete source CI run inventory")
+    all_runs = list(data["workflow_runs"])
+    page = 2
+    while len(all_runs) < total_count:
+        next_page = api(f"{base_path}&page={page}")
+        page_runs = next_page["workflow_runs"]
+        if not page_runs:
+            raise ValueError("incomplete source CI run inventory")
+        all_runs.extend(page_runs)
+        page += 1
+    if len(all_runs) < total_count:
+        raise ValueError("incomplete source CI run inventory")
+    return [candidate for candidate in all_runs if run_for_source(candidate, repo, source)]
+
+
+def latest_substantive_run(repo, source):
+    """Return the newest non-no-op CI run for source on main, or None."""
+    runs = sorted(list_source_runs(repo, source), key=lambda item: item["id"], reverse=True)
+    for candidate in runs:
+        if is_noop_scheduled_run(repo, candidate):
+            continue
+        return candidate
+    return None
 
 
 def require_coverage(repo, source, run_id, attempt, *, latest=False):
@@ -45,13 +93,29 @@ def require_coverage(repo, source, run_id, attempt, *, latest=False):
         raise ValueError("the exact CI attempt did not pass release coverage")
 
     if latest:
-        data = api(f"{root}/workflows/ci.yml/runs?branch=main&event=push&head_sha={source}&per_page=100")
-        if data["total_count"] != len(data["workflow_runs"]):
-            raise ValueError("incomplete source CI run inventory")
-        runs = [candidate for candidate in data["workflow_runs"] if run_for_source(candidate, repo, source)]
-        newest = max(runs, key=lambda item: item["id"], default={})
+        runs = sorted(list_source_runs(repo, source), key=lambda item: item["id"], reverse=True)
+        newest = {}
+        for candidate in runs:
+            if candidate.get("id") == run_id and candidate.get("run_attempt") == attempt:
+                newest = candidate
+                break
+            if is_noop_scheduled_run(repo, candidate):
+                continue
+            newest = candidate
+            break
         if newest.get("id") != run_id or newest.get("run_attempt") != attempt:
             raise ValueError("release coverage has been superseded")
+
+
+def resolve_latest_coverage(repo, source):
+    """Find and verify the latest substantive passing CI run on main for source."""
+    if not re.fullmatch(r"[0-9a-f]{40}", source):
+        raise ValueError("invalid source or CI attempt identity")
+    run = latest_substantive_run(repo, source)
+    if run is None:
+        raise ValueError(f"no passing main CI run exists for {source}")
+    require_coverage(repo, source, run["id"], run["run_attempt"], latest=True)
+    return run
 
 
 def source_generation(source):
@@ -81,12 +145,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo")
     parser.add_argument("source")
-    parser.add_argument("run_id", type=int)
-    parser.add_argument("attempt", type=int)
+    parser.add_argument("run_id", nargs="?", type=int)
+    parser.add_argument("attempt", nargs="?", type=int)
     parser.add_argument("--latest", action="store_true")
+    parser.add_argument("--resolve-latest", action="store_true")
     args = parser.parse_args()
+    if args.resolve_latest:
+        if args.run_id is not None or args.attempt is not None:
+            parser.error("run_id and attempt cannot be used with --resolve-latest")
+    elif args.run_id is None or args.attempt is None:
+        parser.error("run_id and attempt are required unless --resolve-latest is set")
     try:
-        require_coverage(args.repo, args.source, args.run_id, args.attempt, latest=args.latest)
+        if args.resolve_latest:
+            run = resolve_latest_coverage(args.repo, args.source)
+            print(json.dumps({"id": run["id"], "run_attempt": run["run_attempt"]}))
+        else:
+            require_coverage(args.repo, args.source, args.run_id, args.attempt, latest=args.latest)
     except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release coverage unavailable: {error}\n")
 

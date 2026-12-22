@@ -20,6 +20,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 private let rendererLog = Logger(subsystem: PortLogger.subsystem, category: "Renderer")
 
@@ -64,6 +65,13 @@ struct BgParamsGPU {
     var scale: Float = 1.0
 }
 
+/// Discardable AppKit composition projected at the caret of its owning Metal pane.
+package struct MarkedEditorText {
+    let windowID: UInt16
+    let text: String
+    let selectedRange: NSRange
+}
+
 /// Cursor geometry in device pixels for the current render frame.
 package struct RenderCursor: Equatable {
     package let x: Float
@@ -88,13 +96,13 @@ package struct RenderCursor: Equatable {
 /// cursor, and scroll-indicator passes. No pass rejoins per-window state from
 /// separate keyed collections after the transaction freeze.
 package struct PreparedPresentedSurface {
-    let surface: PresentedWindowSurface
-    let prepared: ResidentRenderPreparationResult
+    package let surface: PresentedWindowSurface
+    package let prepared: RenderPreparationResult
     package let slice: RendererRowSlice
     package let residentSemanticSlice: ResidentSemanticSlice?
     package let residentSemanticRows: [PreparedResidentSemanticRow]
 
-    package init(surface: PresentedWindowSurface, prepared: ResidentRenderPreparationResult) {
+    package init(surface: PresentedWindowSurface, prepared: RenderPreparationResult) {
         self.surface = surface
         self.prepared = prepared
         self.slice = RendererSignposts.rowSlice(for: prepared)
@@ -112,8 +120,8 @@ package struct PreparedPresentedSurface {
         } ?? []
     }
 
-    var content: GUIWindowContent { surface.content }
-    var renderGutter: Wire.WindowGutter { surface.renderGutter }
+    var content: CommittedWindow { surface.content }
+    var renderGutter: CommittedGutter { surface.renderGutter }
     var paneGeometry: GUIPaneGeometry { surface.paneGeometry }
     var indentGuides: IndentGuideData? { surface.residentSemantics == nil ? surface.indentGuides : nil }
     var windowId: UInt16 { surface.windowId }
@@ -160,7 +168,7 @@ package final class CoreTextMetalRenderer {
 
     package let device: MTLDevice
     package let commandQueue: MTLCommandQueue
-    private let resourcePolicy: FrameResourcePolicy.NativeRendererLimits
+    private let resourcePolicy: NativeRendererLimits
     private let factories: NativeRenderFactories
     private var presentationGeneration = NativePresentationGeneration()
     /// Advances whenever font/scale-dependent renderer resources are rebuilt.
@@ -175,9 +183,15 @@ package final class CoreTextMetalRenderer {
     package var onPresentationCapacityAvailable: (@MainActor () -> Void)?
     /// Number of nonblocking submissions deferred because all native slots were occupied.
     package private(set) var capacityDeferralCount = 0
+    /// Number of completed candidates set aside because the drawable limit was reached.
+    package private(set) var drawableDeferralCount = 0
+    /// Drawables taken from the provider whose copy has not reached `present()` yet.
+    package private(set) var unpresentedDrawableCount = 0
     /// Generation of the last GPU-completed presentation whose candidate resources were promoted.
     package private(set) var lastCompletedPresentationGeneration: UInt64 = 0
     private var lastDisplayedInteractionGeneration: UInt64 = 0
+    /// The rows each window drew last, so a draw that shows the same committed rows reads nothing from the core. It only memoizes what preparation computes from a committed window, so a draw that fails after preparing leaves nothing stale in it.
+    private var preparedRowCaches: [UInt16: PreparedRowCache] = [:]
     let bgPipeline: MTLRenderPipelineState
     let linePipeline: MTLRenderPipelineState
 
@@ -252,7 +266,7 @@ package final class CoreTextMetalRenderer {
     var currentThemeColors: ThemeColors?
 
     package init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(),
-                  resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
+                  resourcePolicy: NativeRendererLimits = .default,
                   factories: NativeRenderFactories = .production) {
         guard let device else { return nil }
         self.device = device
@@ -364,7 +378,6 @@ package final class CoreTextMetalRenderer {
     /// Per-frame render metrics emitted through os_signpost.
     var frameMetrics = FrameMetrics()
     /// Last immutable content value whose staging counters were reported.
-    private var residentMetricContentIdentities: [UInt16: ObjectIdentifier] = [:]
     /// Last successfully presented full-refresh value invalidated in each window's atlas namespace.
     private var atlasFullRefreshIdentities: [UInt16: UUID] = [:]
 
@@ -374,6 +387,13 @@ package final class CoreTextMetalRenderer {
 
     /// Number of renderer-owned reusable slots, matching the maximum allowed native generations in flight.
     package static let nativeFrameSlotCount = LineTextureAtlas.textureGenerationCount
+
+    /// Drawable pool size for the editor's CAMetalLayer, which EditorNSView applies.
+    package static let maximumDrawableCount = 3
+    /// Most drawables the renderer holds before presenting them. One pool drawable is usually on screen, and a
+    /// held drawable can only be presented once its copy's completion reaches the main actor. Taking one more
+    /// than this would let `nextDrawable()` block the main actor on a drawable only the main actor can free.
+    package static let unpresentedDrawableLimit = maximumDrawableCount - 1
     private static let quadBufferFrameCount = nativeFrameSlotCount
 
     /// Reusable line-instance buffers, one per native frame slot. Slots grow on demand and are reused after warm-up.
@@ -423,6 +443,9 @@ package final class CoreTextMetalRenderer {
     /// Render the editor from one complete committed snapshot.
     ///
     /// Buffer windows with semantic content are rendered via their already-paired snapshot surfaces. The renderer must not accept independently read `FrameState` and window-content dictionaries from production call sites.
+    ///
+    /// `onPresentationFailed` reports a refused asynchronous presentation after its credits
+    /// and text lease have been released. Immediate refusals use the return value instead.
     @discardableResult
     package func render(snapshot: CommittedEditorSnapshot, fontManager: FontManager,
                 cursorBlinkVisible: Bool = true,
@@ -437,10 +460,12 @@ package final class CoreTextMetalRenderer {
                 inlineObjectHover: InlineObjectHover? = nil,
                 inlineObjectOpacity: [UInt32: Float] = [:],
                 promptPlacement: AgentPromptPlacement? = nil,
+                markedText: MarkedEditorText? = nil,
                 presentationInputSeq: UInt32 = 0,
                 latencyRecorder: LatencyRecorder? = nil,
                 connectionID: UInt64 = 0,
                 isPresentationCurrent: @escaping @MainActor () -> Bool = { true },
+                onPresentationFailed: @escaping @MainActor () -> Void = {},
                 onAttemptFinished: @escaping @MainActor () -> Void = {},
                 onPresented: @escaping @MainActor (CommittedEditorSnapshot) -> Void = { _ in },
                 onInteractionPresented: @escaping @MainActor (CommittedEditorSnapshot, PresentedTextLayout, PresentedEditorGeometry) -> Void = { _, _, _ in }) -> NativeRenderSubmissionOutcome {
@@ -456,7 +481,7 @@ package final class CoreTextMetalRenderer {
         var submitted = false
         defer {
             if !submitted {
-                retirePresentationGeneration(generation)
+                releasePresentationResources(generation)
                 onAttemptFinished()
             }
         }
@@ -474,18 +499,17 @@ package final class CoreTextMetalRenderer {
         let presentedSnapshot = snapshot
         let renderSignpostID = OSSignpostID(log: renderLog)
         os_signpost(.begin, log: renderLog, name: "Frame", signpostID: renderSignpostID)
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.draw(snapshot, attempt: generation, offset: scrollOffset.y)
+#endif
         defer {
             os_signpost(.end, log: renderLog, name: "Frame", signpostID: renderSignpostID,
-                        "buffer_rows_rasterized=%{public}d buffer_rows_reused=%{public}d other_textures_rasterized=%{public}d other_textures_reused=%{public}d texture_uploads=%{public}d texture_upload_bytes=%{public}d atlas_new_keys=%{public}d atlas_hash_changes=%{public}d atlas_evictions=%{public}d editor_rows_visited=%{public}d decorations_visited=%{public}d resident_rows_visited=%{public}d resident_chunks_touched=%{public}d resident_ids_resolved=%{public}d resident_splices=%{public}d resident_changed_rows=%{public}d resident_locator_nodes_copied=%{public}d resident_full_resets=%{public}d",
+                        "buffer_rows_rasterized=%{public}d buffer_rows_reused=%{public}d other_textures_rasterized=%{public}d other_textures_reused=%{public}d texture_uploads=%{public}d texture_upload_bytes=%{public}d atlas_new_keys=%{public}d atlas_hash_changes=%{public}d atlas_evictions=%{public}d editor_rows_visited=%{public}d decorations_visited=%{public}d",
                         frameMetrics.bufferRowsRasterized, frameMetrics.bufferRowsReused,
                         frameMetrics.otherTexturesRasterized, frameMetrics.otherTexturesReused,
                         frameMetrics.textureUploads, frameMetrics.textureUploadBytes,
                         frameMetrics.atlasNewKeys, frameMetrics.atlasHashChanges, frameMetrics.atlasEvictions,
-                        frameMetrics.editorRowsVisited, frameMetrics.decorationsVisited,
-                        frameMetrics.residentRowsVisited, frameMetrics.residentChunksTouched,
-                        frameMetrics.residentIDsResolved, frameMetrics.residentSplices,
-                        frameMetrics.residentChangedRowsValidated,
-                        frameMetrics.residentLocatorNodesCopied, frameMetrics.residentFullResets)
+                        frameMetrics.editorRowsVisited, frameMetrics.decorationsVisited)
         }
 
         // The window that owns the current presentation scroll offset. During a live gesture this
@@ -511,10 +535,7 @@ package final class CoreTextMetalRenderer {
         // Gutter spacing is also needed to derive the exact clipped command
         // viewport. Prepare each resident window once, then reuse that result
         // for metrics, atlas demand, gutters, and CoreText rendering.
-        let hasGutterChrome = metadata.gutterCol > 0 || surfaces.contains { surface in
-            let gutter = surface.renderGutter
-            return gutter.lineNumberWidth > 0 || gutter.signColWidth > 0 || !gutter.entries.isEmpty
-        }
+        let hasGutterChrome = metadata.gutterCol > 0 || surfaces.contains(where: \.hasGutterChrome)
         let promptTransform = promptPlacement.flatMap { placement in
             prompt.map {
                 AgentPromptPresentationTransform(
@@ -565,26 +586,25 @@ package final class CoreTextMetalRenderer {
             // A moving fold's tail slides left by up to `foldTailReachCols`, so every row keeps that many more columns than the
             // pane shows. It applies at rest too: the closed header's texture is cached by its identity, so the frame before a
             // fold opens must already hold the ink the slide brings into view.
-            let prepared = ResidentRenderPreparation.prepare(
-                content: content,
+            let prepared = RenderRowPreparation.prepare(
+                window: content,
                 fallbackVisibleRows: fallbackRows,
                 overscanRows: RendererSignposts.configuredOverscanRows,
                 localOffsetRows: Double(localOffset.y / (displayCellH * scale)),
                 scrollLeft: clipLeft,
-                viewportCols: contentCols + 2 + Self.foldTailReachCols
+                viewportCols: contentCols + 2 + Self.foldTailReachCols,
+                cache: &preparedRowCaches[content.windowId, default: PreparedRowCache()]
             )
             let preparedSurface = PreparedPresentedSurface(surface: surface, prepared: prepared)
             preparedSurfaces.append(preparedSurface)
             // This is the sole production resident traversal counter update.
             RendererSignposts.recordVisibleSlice(preparedSurface.slice, in: &frameMetrics)
             frameMetrics.decorationsVisited += prepared.decorationsVisited
-            RendererSignposts.recordOperation(
-                RendererSignposts.operationCounters(
-                    for: content,
-                    lastContentIdentities: &residentMetricContentIdentities
-                ),
-                in: &frameMetrics
-            )
+        }
+        // A window this draw did not show lets go of its rows and the snapshots they borrow from.
+        if preparedRowCaches.count > preparedSurfaces.count {
+            let drawn = Set(preparedSurfaces.map(\.windowId))
+            preparedRowCaches = preparedRowCaches.filter { drawn.contains($0.key) }
         }
 
         // Every attempt receives a private logical generation, including reuse-only
@@ -604,12 +624,11 @@ package final class CoreTextMetalRenderer {
         let candidateAtlas = activeAtlas.makeCandidate(texturePoolSlot: nativeFrameSlot)
         factories.observeCandidateObjects(3)
         // A fold in motion may also draw the closed header row its committed content no longer holds.
-        let neededSlots = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frameState, showsFileLabels: true, preparedSurfaces: preparedSurfaces
-        ) + (foldMotion == nil ? 0 : 1)
+        let neededSlots = Self.atlasSlotDemand(preparedSurfaces: preparedSurfaces)
+            + (foldMotion == nil ? 0 : 1) + (markedText == nil ? 0 : 1)
         let atlasPixelWidth = Int(ceil(CGFloat(frameState.cols) * CGFloat(cellW) * CGFloat(scale)))
         switch candidateAtlas.ensureCapacity(maxSlots: neededSlots, width: atlasPixelWidth,
-                                             frameSequence: presentationInputSeq) {
+                                             spareSlots: max(Int(frameState.rows), 32), frameSequence: presentationInputSeq) {
         case .success:
             break
         case .failure(let failure):
@@ -624,6 +643,7 @@ package final class CoreTextMetalRenderer {
         candidateWindowRenderer.updateViewportWidth(cols: frameState.cols)
         if let tc = themeColors { candidateWindowRenderer.defaultFgRGB = tc.editorFgRGB }
         candidateAtlas.beginFrame()
+        defer { candidateAtlas.finishFrame() }
         let presentedWindowIDs = Set(surfaces.map(\.windowId))
         var candidateFullRefreshIdentities = atlasFullRefreshIdentities.filter {
             presentedWindowIDs.contains($0.key)
@@ -663,7 +683,11 @@ package final class CoreTextMetalRenderer {
             displayCellH: displayCellH,
             scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx,
-            gutterPaddingPx: gutterPaddingPx
+            gutterPaddingPx: gutterPaddingPx,
+            metadata: metadata,
+            frameCols: frameState.cols,
+            frameRows: frameState.rows,
+            viewportSizePx: sourceClipExtentPx
         )
         // The resolved cursor is its committed place; while a fold moves its window the draw passes move it with its row by this many pixels.
         var cursorFoldShiftPx: Float = 0
@@ -742,12 +766,22 @@ package final class CoreTextMetalRenderer {
                 if panningCaret != nil { resolvedCursor = nil }
                 let gutter = surface.renderGutter
                 let paneGeometry = surface.paneGeometry
+                let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                    surface: surface,
+                    frameCols: frameState.cols,
+                    frameRows: frameState.rows,
+                    metadata: metadata,
+                    cellW: cellW,
+                    displayCellH: displayCellH,
+                    viewportSizePx: sourceClipExtentPx,
+                    scale: scale
+                )
                 let windowScrollOffsetPx = CoreTextMetalRenderer.smoothScrollOffset(
                     for: content.windowId,
                     targetWindowId: scrollTargetWindowId,
                     scrollOffsetPx: smoothScrollOffsetPx
                 )
-                let windowRowOffset = Float(paneGeometry.textRect.row) * displayCellH * scale
+                let windowRowOffset = Float(surfaceBoundsPt.contentFrame.minY) * scale
                 let presentationScrollOffsetPx = CoreTextMetalRenderer.presentationScrollOffset(
                     scrollLeft: content.scrollLeft,
                     scrollOffsetPx: windowScrollOffsetPx
@@ -778,7 +812,8 @@ package final class CoreTextMetalRenderer {
                     viewportWidth: Float(sourceClipExtentPx.width)
                 )
                 let contentRightPx = windowBounds.x + windowBounds.width
-                let contentTopPx = Float(paneGeometry.textRect.row) * displayCellH * scale
+                let contentTopPx = Float(surfaceBoundsPt.contentFrame.minY) * scale
+                let contentFrameBottomPx = min(Float(surfaceBoundsPt.contentFrame.maxY) * scale, Float(sourceClipExtentPx.height))
                 let visibleSlice = preparedSurface.slice
                 let overscanBeforeRows = visibleSlice.overscanBeforeRows
                 let committedVisibleRows = CoreTextMetalRenderer.committedVisibleRows(
@@ -786,34 +821,15 @@ package final class CoreTextMetalRenderer {
                     gutter: gutter,
                     fallback: max(visibleSlice.rows.count - overscanBeforeRows, 0)
                 )
-                let contentBottomPx = min(contentTopPx + Float(committedVisibleRows) * displayCellH * scale, Float(sourceClipExtentPx.height))
+                let contentBottomPx = min(contentTopPx + Float(committedVisibleRows) * displayCellH * scale, contentFrameBottomPx)
 
-                // Editor background fill for the pane. The semantic content path
-                // rasterizes rows into text-width, transparent-background textures,
-                // so every pixel that is not covered by text, gutter, or an overlay
-                // shows through to whatever is behind it. Relying on the Metal clear
-                // color alone leaves the remainder below the last row painted by an
-                // implicit global color; here we paint it explicitly in the editor
-                // background so the fill always reaches the status bar edge.
-                //
-                // The bottom-most pane extends to the full drawable height so both
-                // remainder classes are covered: the raw-cell remainder (view height
-                // not a multiple of the cell height) and the effective-rows remainder
-                // (spaced rows * displayCellH < view height). Interior panes stop at
-                // their neighbor's top so horizontal split separators and stacked
-                // panes (including the agent panel edge) have no band above them.
-                if windowBounds.width > 0,
-                   let fill = CoreTextMetalRenderer.windowBackgroundFillBounds(
-                       paneTopRow: Int(paneGeometry.textRect.row),
-                       paneRows: committedVisibleRows,
-                       totalRows: Int(frameState.rows),
-                       displayCellH: displayCellH,
-                       scale: scale,
-                       viewportHeight: Float(sourceClipExtentPx.height)
-                   ) {
+                // Editor background fill covers only `contentFrame` (starting below any 32 pt split header rail
+                // so `editorBg` never bleeds behind the lifted tab's 4 pt top/side corners) and stopping at `splitY`
+                // on horizontal splits or extending to the drawable bottom for bottom-edge panes.
+                if windowBounds.width > 0, contentFrameBottomPx > contentTopPx {
                     var bgFill = QuadGPU()
-                    bgFill.position = SIMD2<Float>(windowBounds.x, fill.top)
-                    bgFill.size = SIMD2<Float>(windowBounds.width, fill.bottom - fill.top)
+                    bgFill.position = SIMD2<Float>(windowBounds.x, contentTopPx)
+                    bgFill.size = SIMD2<Float>(windowBounds.width, contentFrameBottomPx - contentTopPx)
                     bgFill.color = defaultBg
                     bgFill.alpha = 1.0
                     bgQuads.append(bgFill)
@@ -926,12 +942,33 @@ package final class CoreTextMetalRenderer {
         // slice travel together, so no per-window state is rejoined here.
         for preparedSurface in preparedSurfaces {
             let windowGutter = preparedSurface.renderGutter
-            guard windowGutter.lineNumberWidth > 0 || windowGutter.signColWidth > 0 || !windowGutter.entries.isEmpty else { continue }
+            guard windowGutter.lineNumberWidth > 0 || windowGutter.signColWidth > 0 || windowGutter.hasEntries else { continue }
             let slice = preparedSurface.slice
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: preparedSurface.surface,
+                frameCols: frameState.cols,
+                frameRows: frameState.rows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: sourceClipExtentPx,
+                scale: scale
+            )
+            let gutterTopPx = Float(surfaceBoundsPt.contentFrame.minY) * scale
+            let gutterFrameBottomPx = min(Float(surfaceBoundsPt.contentFrame.maxY) * scale, Float(sourceClipExtentPx.height))
+            let committedVisibleRows = CoreTextMetalRenderer.committedVisibleRows(
+                paneGeometry: preparedSurface.surface.paneGeometry,
+                gutter: windowGutter,
+                fallback: max(slice.rows.count - slice.overscanBeforeRows, 0)
+            )
+            let gutterBottomPx = min(gutterTopPx + Float(committedVisibleRows) * displayCellH * scale, gutterFrameBottomPx)
             renderGutterEntries(
                 gutter: windowGutter,
+                authorship: preparedSurface.surface.authorship,
                 cellW: cellW, cellH: displayCellH, scale: scale,
                 textYOffset: textYOffset,
+                contentTopPx: gutterTopPx,
+                contentBottomPx: gutterBottomPx,
                 frameState: frameState,
                 gutterLeftMarginPx: gutterLeftMarginPx,
                 gutterPaddingPx: gutterPaddingPx,
@@ -945,8 +982,7 @@ package final class CoreTextMetalRenderer {
                     scrollOffsetPx: smoothScrollOffsetPx
                 ).y,
                 slice: slice,
-                rowStore: preparedSurface.surface.content.rowStore,
-                hiddenRows: preparedSurface.surface.content.hiddenRows,
+                window: preparedSurface.surface.content,
                 shownCursorLine: preparedSurface.surface.content.shownSourceLine(windowGutter.cursorLine),
                 foldMotion: foldMotion?.windowId == windowGutter.windowId ? foldMotion : nil,
                 atlas: candidateAtlas,
@@ -971,12 +1007,14 @@ package final class CoreTextMetalRenderer {
             frameState: frameState, metadata: metadata, surfaces: surfaces,
             cellW: cellW, cellH: displayCellH, scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx, gutterPaddingPx: gutterPaddingPx,
-            viewportHeight: Float(sourceClipExtentPx.height), defaultBg: defaultBg,
+            viewportHeight: Float(sourceClipExtentPx.height),
+            viewportWidth: Float(sourceClipExtentPx.width),
+            defaultBg: defaultBg,
             separatorColor: colorFromU24(frameState.gutterSeparatorColor,
                                          default: SIMD3<Float>(0.3, 0.3, 0.3))
         )
         let guidePassCounts = indentGuideQuadCounts(
-            frameState: frameState, preparedSurfaces: preparedSurfaces,
+            frameState: frameState, metadata: metadata, preparedSurfaces: preparedSurfaces,
             cellW: cellW, displayCellH: displayCellH, scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx, gutterPaddingPx: gutterPaddingPx,
             viewportSize: sourceClipExtentPx, scrollTargetWindowId: scrollTargetWindowId,
@@ -1283,7 +1321,7 @@ package final class CoreTextMetalRenderer {
             scrollOffset: scrollOffset,
             smoothScrollOffsetPx: smoothScrollOffsetPx,
             foldMotion: foldMotion,
-            cursorBlinkVisible: cursorBlinkVisible,
+            cursorBlinkVisible: cursorBlinkVisible && (markedText == nil || markedText?.windowID != resolvedCursor?.windowId),
             renderCursor: renderCursor,
             cursorSurface: cursorSurface,
             caretTransform: caretTransform,
@@ -1297,12 +1335,26 @@ package final class CoreTextMetalRenderer {
             defaultBgParams: &defaultBgParams, quadWriteOffset: &candidateQuadWriteOffset,
             frameMetrics: &frameMetrics
         )
+        if let markedText, let caret = resolvedCursor, caret.windowId == markedText.windowID {
+            encodeMarkedText(markedText, at: caret, in: cursorPassContext, background: defaultBg,
+                             textYOffset: textYOffset, uniforms: &uniforms, metrics: &frameMetrics)
+        }
         encodeScrollIndicatorPass(cursorPassContext, uniforms: &uniforms)
         if let atlas {
             frameMetrics.textureUploads = atlas.frameTextureUploads
             frameMetrics.textureUploadBytes = atlas.frameTextureUploadBytes
         }
         factories.observeFrameMetrics(frameMetrics)
+        #if MINGA_VISIBLE_RESPONSE
+        if VisibleTrace.gutterRows != nil {
+            VisibleTrace.record(.atlas(
+                attempt: generation, poolSlot: nativeFrameSlot, occupied: candidateAtlas.allocator.occupiedCount,
+                capacity: candidateAtlas.slotCount, text: frameMetrics.otherTexturesRasterized,
+                rows: frameMetrics.bufferRowsRasterized, uploads: frameMetrics.textureUploads,
+                bytes: frameMetrics.textureUploadBytes, evictions: frameMetrics.atlasEvictions
+            ))
+        }
+        #endif
 
         if let failure = windowContentRenderer?.nativePresentationFailure ?? candidateAtlas.nativePresentationFailure {
             encoder.endEncoding()
@@ -1324,19 +1376,43 @@ package final class CoreTextMetalRenderer {
             return .failed
         }
 
+        let canContinuePresentation: @MainActor @Sendable (CoreTextMetalRenderer) -> Bool = { renderer in
+            guard isPresentationCurrent() else { return false }
+            guard renderer.configurationEpoch == candidateConfigurationEpoch,
+                  generation > renderer.presentationGeneration.completed else {
+                latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
+                renderer.presentationMetrics?.discard(
+                    domain: .editor, outcome: .superseded, frame: presentationFrame
+                )
+                return false
+            }
+            return true
+        }
+
+        let notifyPresentationFailed: @MainActor @Sendable (CoreTextMetalRenderer?) -> Void = { renderer in
+            // Recheck after release and lease callbacks, which may retire this presentation.
+            guard let renderer, isPresentationCurrent(),
+                  renderer.configurationEpoch == candidateConfigurationEpoch,
+                  generation > renderer.presentationGeneration.completed else { return }
+            onPresentationFailed()
+        }
+
         let commitTime = CACurrentMediaTime()
         let candidateInstanceSlots = lineInstances.count
         let candidateQuadCapacity = bufferDemand.quadBytesPerBuffer / MemoryLayout<QuadGPU>.stride
         factories.observeCompletion(cmdBuf) { [weak self] completed, status in
             var presentationSubmitted = false
+            var refused = false
+            var holdsDrawable = false
             defer {
                 if !presentationSubmitted {
-                    self?.retirePresentationGeneration(generation)
+                    self?.releasePresentationResources(generation, returningDrawable: holdsDrawable)
                     onAttemptFinished()
+                    if refused { notifyPresentationFailed(self) }
                 }
             }
-            guard let self else { return }
-            guard isPresentationCurrent() else { return }
+            guard let self, canContinuePresentation(self) else { return }
+            refused = true
             let completionLatencyMs = (CACurrentMediaTime() - commitTime) * 1000.0
             os_signpost(.event, log: renderLog, name: "GPU Timing", signpostID: renderSignpostID,
                         "commit_to_complete_ms=%{public}.3f", completionLatencyMs)
@@ -1350,11 +1426,16 @@ package final class CoreTextMetalRenderer {
                             "input=%{public}u status=%{public}d", presentationInputSeq, status)
                 return
             }
-            guard self.configurationEpoch == candidateConfigurationEpoch else {
+            guard self.unpresentedDrawableCount < Self.unpresentedDrawableLimit else {
+                // Refuse the candidate without waiting for a drawable on the main actor.
+                self.drawableDeferralCount += 1
                 latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
                 self.presentationMetrics?.discard(
                     domain: .editor, outcome: .superseded, frame: presentationFrame
                 )
+                os_signpost(.event, log: renderLog, name: "DrawableLimitDeferral",
+                            "input=%{public}u unpresented=%{public}d", presentationInputSeq,
+                            self.unpresentedDrawableCount)
                 return
             }
             guard let drawable = drawableProvider() else {
@@ -1364,6 +1445,8 @@ package final class CoreTextMetalRenderer {
                 ), latencyRecorder: latencyRecorder, presentationFrame: presentationFrame)
                 return
             }
+            self.unpresentedDrawableCount += 1
+            holdsDrawable = true
             guard drawable.texture.width == candidateRenderTarget.width else {
                 self.recordNativeFailure(NativePresentationFailure(
                     phase: .drawable, dimension: .textureWidth,
@@ -1423,26 +1506,23 @@ package final class CoreTextMetalRenderer {
             }
 
             self.factories.observeCompletion(presentationBuffer) { [weak self] copied, _ in
+                var handedOff = false
+                var refused = false
                 defer {
-                    self?.retirePresentationGeneration(generation)
+                    if !handedOff {
+                        self?.releasePresentationResources(generation, returningDrawable: true)
+                    }
                     onAttemptFinished()
+                    if refused { notifyPresentationFailed(self) }
                 }
-                guard let self else { return }
-                guard isPresentationCurrent() else { return }
+                guard let self, canContinuePresentation(self) else { return }
                 guard copied else {
+                    refused = true
                     self.recordNativeFailure(NativePresentationFailure(
                         phase: .completion, dimension: .presentationCopy,
                         frameSequence: presentationInputSeq, reason: .completion
                     ), discardLatency: false, latencyRecorder: latencyRecorder, presentationFrame: presentationFrame)
                     latencyRecorder?.discard(seq: presentationInputSeq, reason: .gpuFailure)
-                    return
-                }
-                guard self.configurationEpoch == candidateConfigurationEpoch,
-                      generation > self.presentationGeneration.completed else {
-                    latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
-                    self.presentationMetrics?.discard(
-                        domain: .editor, outcome: .superseded, frame: presentationFrame
-                    )
                     return
                 }
                 let presentedTextLayout = if let promptTransform {
@@ -1462,6 +1542,9 @@ package final class CoreTextMetalRenderer {
                 }
                 let recordsStartup = ProcessInfo.processInfo.environment["MINGA_STARTUP_TIMER"] == "1"
                 drawable.addPresentedHandler { shown in
+#if MINGA_VISIBLE_RESPONSE
+                    VisibleTrace.record(.display(attempt: generation, drawable: shown.drawableID, presented: shown.presentedTime))
+#endif
                     if recordsStartup {
                         recordStartupPhase("drawable_presented", frameSequence: presentationFrame.frameSeq,
                                            presentedTime: shown.presentedTime)
@@ -1475,14 +1558,19 @@ package final class CoreTextMetalRenderer {
 
                 do {
                     try self.factories.present(drawable)
+#if MINGA_VISIBLE_RESPONSE
+                    VisibleTrace.record(.present(attempt: generation, drawable: drawable.drawableID))
+#endif
                 } catch {
+                    refused = true
                     self.recordNativeFailure(NativePresentationFailure(
                         phase: .submission, dimension: .drawable,
                         frameSequence: presentationInputSeq, reason: .submission
                     ), latencyRecorder: latencyRecorder, presentationFrame: presentationFrame)
                     return
                 }
-                guard self.completePresentationGeneration(generation) else {
+                handedOff = true
+                guard self.releasePresentationResources(generation, returningDrawable: true, handedOff: true) else {
                     latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
                     self.presentationMetrics?.discard(
                         domain: .editor, outcome: .superseded, frame: presentationFrame
@@ -1507,6 +1595,9 @@ package final class CoreTextMetalRenderer {
                             "input=%{public}u", presentationInputSeq)
             }
             presentationSubmitted = true
+#if MINGA_VISIBLE_RESPONSE
+            VisibleTrace.observe(presentationBuffer, attempt: generation, copy: true)
+#endif
             presentationBuffer.commit()
             self.presentationMetrics?.recordMetalSubmission(presentationFrame: presentationFrame)
             os_signpost(.event, log: renderLog, name: "MetalPresentationSubmit", signpostID: renderSignpostID,
@@ -1514,6 +1605,9 @@ package final class CoreTextMetalRenderer {
                         presentationFrame.frameSeq)
         }
         submitted = true
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.observe(cmdBuf, attempt: generation, copy: false)
+#endif
         cmdBuf.commit()
         latencyRecorder?.markSubmitted(seq: presentationInputSeq)
         os_signpost(.event, log: renderLog, name: "MetalSubmit", signpostID: renderSignpostID,
@@ -1535,24 +1629,27 @@ package final class CoreTextMetalRenderer {
 
     package var inFlightPresentationCount: Int { presentationGeneration.inFlightCount }
 
-    private func retirePresentationGeneration(_ generation: UInt64) {
-        let priorCount = presentationGeneration.inFlightCount
-        presentationGeneration.retire(generation)
-        notifyCapacityAvailableIfNeeded(priorCount: priorCount)
+    @discardableResult
+    private func releasePresentationResources(
+        _ generation: UInt64, returningDrawable: Bool = false, handedOff: Bool = false
+    ) -> Bool {
+        let nativeWasFull = presentationGeneration.inFlightCount == Self.nativeFrameSlotCount
+        let drawableCreditReturned = returningDrawable && unpresentedDrawableCount == Self.unpresentedDrawableLimit
+        if returningDrawable { unpresentedDrawableCount -= 1 }
+
+        let promoted: Bool
+        if handedOff {
+            promoted = presentationGeneration.complete(generation)
+        } else {
+            presentationGeneration.retire(generation)
+            promoted = false
+        }
+        if drawableCreditReturned || (nativeWasFull && presentationGeneration.inFlightCount < Self.nativeFrameSlotCount) {
+            onPresentationCapacityAvailable?()
+        }
+        return promoted
     }
 
-    private func completePresentationGeneration(_ generation: UInt64) -> Bool {
-        let priorCount = presentationGeneration.inFlightCount
-        let completed = presentationGeneration.complete(generation)
-        notifyCapacityAvailableIfNeeded(priorCount: priorCount)
-        return completed
-    }
-
-    private func notifyCapacityAvailableIfNeeded(priorCount: Int) {
-        guard priorCount == Self.nativeFrameSlotCount,
-              presentationGeneration.inFlightCount < priorCount else { return }
-        onPresentationCapacityAvailable?()
-    }
     private func recordNativeFailure(
         _ failure: NativePresentationFailure,
         frameSequence: UInt32? = nil,

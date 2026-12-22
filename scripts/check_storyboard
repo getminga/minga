@@ -2,25 +2,36 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/check_storyboard [--only PATTERN]... [--interactive-tooltip]" >&2
+  echo "usage: scripts/check_storyboard [--only PATTERN]... [--interactive-tooltip] [--skip-build]" >&2
   exit 2
 }
 
-if [[ $(uname -s) != Darwin ]]; then
-  echo "Run Storyboard on a Mac with Xcode." >&2
+host_os=$(uname -s)
+if [[ "$host_os" != "Darwin" && "$host_os" != "Linux" ]]; then
+  echo "Run Storyboard on macOS (Xcode) or Linux (GTK4)." >&2
   exit 2
+fi
+
+# The editor stops presenting while the screens sleep (EditorNSView.pauseForScreenSleep), so macOS frames would time out; hold a display-sleep assertion until this script exits.
+if [[ "$host_os" == "Darwin" ]] && command -v caffeinate >/dev/null; then
+  caffeinate -d -w $$ &
 fi
 
 replay=()
 validation=(--quarantine-native-tooltip)
 native_tooltip=false
+skip_build=false
 only=()
 while (( $# > 0 )); do
   case "$1" in
     --interactive-tooltip)
-      replay=(--interactive-tooltip)
+      replay+=(--interactive-tooltip)
       validation=()
       native_tooltip=true
+      ;;
+    --skip-build)
+      replay+=(--skip-build)
+      skip_build=true
       ;;
     --only)
       [[ $# -ge 2 && -n $2 ]] || usage
@@ -44,16 +55,24 @@ if (( ${#only[@]} > 0 )); then
 fi
 rm -f _build/storyboard/validation.json
 export MIX_ENV=test
-export MINGA_SKIP_GO_TUI_BUILD=1
 # Keep native builds in the shared Zig cache when MIX_ENV=test creates a temporary XDG root.
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/minga/zig-local}"
 # The inventory check guards the inventory as a whole, so it runs in full even for a filtered run.
 python3 design/tools/storyboard/check.py --final
-mix deps.get
-mix native.build.support
-# --only writes _build/storyboard/selection.json; the steps after it judge only the selected scenarios.
-python3 design/tools/storyboard/renders.py render --check ${only[@]+"${only[@]}"}
-python3 design/tools/storyboard/renders.py render-macos ${replay[@]+"${replay[@]}"}
-python3 design/tools/storyboard/renders.py check-frames ${validation[@]+"${validation[@]}"}
-python3 design/tools/storyboard/audit.py --check ${validation[@]+"${validation[@]}"}
-printf '{"native_tooltip":%s}\n' "$native_tooltip" > _build/storyboard/validation.json
+if [[ "$host_os" == "Darwin" ]]; then
+  mix deps.get
+  mix native.build.support
+  # --only writes _build/storyboard/selection.json; the steps after it judge only the selected scenarios.
+  python3 design/tools/storyboard/renders.py render --check ${only[@]+"${only[@]}"}
+  python3 design/tools/storyboard/renders.py render-macos ${replay[@]+"${replay[@]}"}
+  python3 design/tools/storyboard/renders.py check-frames ${validation[@]+"${validation[@]}"}
+  python3 design/tools/storyboard/audit.py --check ${validation[@]+"${validation[@]}"}
+  printf '{"native_tooltip":%s}\n' "$native_tooltip" > _build/storyboard/validation.json
+else
+  if [[ "$skip_build" != true ]]; then
+    mix deps.check >/dev/null 2>&1 || mix deps.get
+    mix native.build.support
+  fi
+  python3 design/tools/storyboard/renders.py render --check ${only[@]+"${only[@]}"}
+  python3 design/tools/storyboard/renders.py render-gtk ${replay[@]+"${replay[@]}"}
+fi

@@ -236,7 +236,7 @@ defmodule MingaEditor.RenderPipeline.ScrollTest do
       assert at_bottom.workspace.windows.map[id].pinned
       {scrolls, input, _layout} = run_through_scroll(at_bottom)
       {[%{models: [model]}], nil, _input} = Content.build_content(input, scrolls)
-      assert %{row_type: :block} = Enum.at(model.rows, -1)
+      assert %{row_type: :block} = List.last(model.rows)
 
       reversed = Mouse.handle_scroll_batch(at_bottom, id, -1, :up)
       {scrolls, input, _layout} = run_through_scroll(reversed)
@@ -516,6 +516,332 @@ defmodule MingaEditor.RenderPipeline.ScrollTest do
       [{_win_id, scroll}] = Map.to_list(scrolls)
 
       assert scroll.viewport.left == 0
+    end
+
+    test "BufferPrefetch raises StaleBufferError when edit and undo alias Buffer.version with an older change sequence" do
+      state = base_state(content: "first line\nsecond line\nthird line")
+      buffer = state.workspace.buffers.active
+      win_id = state.workspace.windows.active
+      {version, seq0} = BufferProcess.sync_revision(buffer)
+
+      input = Input.from_editor_state(state)
+
+      updated_win =
+        Map.update!(input.windows.map, win_id, fn rw ->
+          cache =
+            MingaEditor.Renderer.WindowCache.with_fetch_revision(rw.render_cache, {version, seq0})
+
+          %{rw | render_cache: cache}
+        end)
+
+      input = %{input | windows: %{input.windows | map: updated_win}}
+      layout = Layout.get(input)
+
+      :ok = BufferProcess.break_undo_coalescing(buffer)
+      :ok = BufferProcess.insert_text(buffer, "!")
+      :ok = BufferProcess.undo(buffer)
+      assert {^version, seq_after} = BufferProcess.sync_revision(buffer)
+      assert seq_after > seq0
+
+      assert_raise MingaEditor.Renderer.StaleBufferError, fn ->
+        BufferPrefetch.prefetch_scrolls(input, layout)
+      end
+    end
+
+    test "BufferScroll rejects stale change_sequence across edit+undo version aliasing on wrapped resident seek and windowed wheel" do
+      state = base_state(content: String.duplicate("w", 160), rows: 6, cols: 20)
+      buffer = state.workspace.buffers.active
+      win_id = state.workspace.windows.active
+      window = Map.fetch!(state.workspace.windows.map, win_id)
+
+      assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+      assert {:ok, :none} = BufferProcess.set_option(buffer, :line_numbers, :none)
+      state = RenderPipeline.compute_layout(state)
+
+      snapshot = BufferProcess.render_snapshot(buffer, 0, 0)
+      oracle = MingaEditor.Frontend.Capabilities.width_oracle(state.frontend.capabilities)
+      width = wrapped_content_width(state, buffer)
+      basis = MingaEditor.Renderer.WrapLayout.basis(snapshot, width, oracle, 0)
+
+      row_text = List.first(snapshot.lines, "")
+
+      rows =
+        {:resident,
+         MingaEditor.RenderModel.Window.ResidentStore.from_entries([
+           MingaEditor.RenderModel.Window.ResidentStore.entry(
+             {:line, 0},
+             0,
+             %Minga.RenderModel.Window.Row{
+               row_id: Minga.RenderModel.Window.Row.stable_id(:normal, 0, 0),
+               row_type: :normal,
+               buf_line: 0,
+               visual_index: 0,
+               text: row_text,
+               spans: [],
+               content_hash: Minga.RenderModel.Window.Row.compute_hash(row_text, [])
+             },
+             1
+           )
+         ])}
+
+      presentation =
+        MingaEditor.Renderer.TextPresentation.new(
+          win_id,
+          buffer,
+          snapshot.version,
+          {:wrapped_resident, basis, MingaEditor.Window.authoritative_scroll_seq(window),
+           :identity},
+          rows,
+          1,
+          snapshot.change_sequence
+        )
+        |> MingaEditor.Renderer.TextPresentation.settle_scroll(0)
+
+      index =
+        MingaEditor.Renderer.TextInteractionIndex.new()
+        |> MingaEditor.Renderer.TextInteractionIndex.publish(presentation)
+
+      assert :ok = MingaEditor.Renderer.TextInteractionIndex.activate(index, win_id, 1)
+      reader = MingaEditor.Renderer.TextInteractionIndex.reader(index)
+
+      wrapped_state = %{
+        state
+        | render: MingaEditor.State.Render.connect_renderer(state.render, self(), reader)
+      }
+
+      assert {:ok, _moved} =
+               MingaEditor.Mouse.BufferScroll.seek_resident(wrapped_state, window, 1, 0)
+
+      # Edit + undo aliases Buffer.version back while incrementing change_sequence.
+      :ok = BufferProcess.break_undo_coalescing(buffer)
+      :ok = BufferProcess.insert_text(buffer, "!")
+      :ok = BufferProcess.undo(buffer)
+      {aliased_version, aliased_seq} = BufferProcess.sync_revision(buffer)
+      assert aliased_version == snapshot.version
+      assert aliased_seq > snapshot.change_sequence
+
+      assert :error =
+               MingaEditor.Mouse.BufferScroll.seek_resident(wrapped_state, window, 1, 0)
+
+      assert :error =
+               MingaEditor.Renderer.TextInteractionIndex.Reader.scroll_anchor(
+                 reader,
+                 win_id,
+                 {buffer, aliased_version, aliased_seq, basis},
+                 {0, 0},
+                 1,
+                 {4, 0}
+               )
+
+      assert :stale =
+               BufferProcess.render_lines(
+                 buffer,
+                 {snapshot.version, snapshot.change_sequence},
+                 0,
+                 1
+               )
+
+      # Windowed wheel wrap counts cached at the pre-edit sequence must also miss after undo aliasing.
+      windowed =
+        MingaEditor.Renderer.TextPresentation.new(
+          win_id,
+          buffer,
+          snapshot.version,
+          {:wrapped_windowed, basis, %{0 => 99}, :identity},
+          {:windowed, {}},
+          2,
+          snapshot.change_sequence
+        )
+
+      _index = MingaEditor.Renderer.TextInteractionIndex.publish(index, windowed)
+
+      assert %{0 => 99} ==
+               MingaEditor.Renderer.TextInteractionIndex.Reader.windowed_wrap_counts(
+                 reader,
+                 win_id,
+                 buffer,
+                 snapshot.version,
+                 snapshot.change_sequence,
+                 basis
+               )
+
+      assert %{} ==
+               MingaEditor.Renderer.TextInteractionIndex.Reader.windowed_wrap_counts(
+                 reader,
+                 win_id,
+                 buffer,
+                 aliased_version,
+                 aliased_seq,
+                 basis
+               )
+
+      {advanced, _cursor} =
+        MingaEditor.Mouse.BufferScroll.advance(wrapped_state, window, buffer, 1)
+
+      assert advanced.viewport.top == 0
+      assert advanced.viewport.visual_row_offset == 1
+
+      {clamped, _cursor} =
+        MingaEditor.Mouse.BufferScroll.advance(wrapped_state, window, buffer, 20)
+
+      assert clamped.viewport.top == 0
+      assert clamped.viewport.visual_row_offset < 20
+    end
+
+    test "BufferScroll.seek_anchor/4 and Reader.seek_scroll_anchor/6 hit live 6-tuple :scroll_root and reject undo-aliased sequence" do
+      lines =
+        [String.duplicate("w", 40) | Enum.map(1..219, &"line_#{&1}")]
+        |> Enum.join("\n")
+
+      state = base_state(content: lines, rows: 6, cols: 20)
+      buffer = state.workspace.buffers.active
+      win_id = state.workspace.windows.active
+      window = Map.fetch!(state.workspace.windows.map, win_id)
+
+      assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+      assert {:ok, :none} = BufferProcess.set_option(buffer, :line_numbers, :none)
+      state = RenderPipeline.compute_layout(state)
+
+      snapshot = BufferProcess.render_snapshot(buffer, 0, 220)
+      oracle = MingaEditor.Frontend.Capabilities.width_oracle(state.frontend.capabilities)
+      width = wrapped_content_width(state, buffer)
+      basis = MingaEditor.Renderer.WrapLayout.basis(snapshot, width, oracle, 0)
+
+      row_entry = fn line, vis_idx, source_lines, text ->
+        MingaEditor.RenderModel.Window.ResidentStore.entry(
+          {:line, line, vis_idx},
+          0,
+          %Minga.RenderModel.Window.Row{
+            row_id: Minga.RenderModel.Window.Row.stable_id(:normal, line, vis_idx),
+            row_type: :normal,
+            buf_line: line,
+            visual_index: vis_idx,
+            text: text,
+            spans: [],
+            content_hash: Minga.RenderModel.Window.Row.compute_hash(text, [])
+          },
+          source_lines
+        )
+      end
+
+      wrapped_first = [
+        row_entry.(0, 0, 1, String.duplicate("w", 20)),
+        row_entry.(0, 1, 0, String.duplicate("w", 20))
+      ]
+
+      rest_entries =
+        Enum.map(1..219, fn line ->
+          row_entry.(line, 0, 1, "line_#{line}")
+        end)
+
+      rows =
+        {:resident,
+         MingaEditor.RenderModel.Window.ResidentStore.from_entries(wrapped_first ++ rest_entries)}
+
+      presentation =
+        MingaEditor.Renderer.TextPresentation.new(
+          win_id,
+          buffer,
+          snapshot.version,
+          {:wrapped_resident, basis, MingaEditor.Window.authoritative_scroll_seq(window),
+           :identity},
+          rows,
+          1,
+          snapshot.change_sequence
+        )
+        |> MingaEditor.Renderer.TextPresentation.settle_scroll(0)
+
+      index =
+        MingaEditor.Renderer.TextInteractionIndex.new()
+        |> MingaEditor.Renderer.TextInteractionIndex.publish(presentation)
+
+      assert :ok = MingaEditor.Renderer.TextInteractionIndex.activate(index, win_id, 1)
+      reader = MingaEditor.Renderer.TextInteractionIndex.reader(index)
+
+      wrapped_state = %{
+        state
+        | render: MingaEditor.State.Render.connect_renderer(state.render, self(), reader)
+      }
+
+      # Live 6-tuple :scroll_root hits directly in Reader.seek_scroll_anchor/6 and BufferScroll.seek_anchor/4.
+      assert {:ok, {210, 0}, false, true} =
+               MingaEditor.Renderer.TextInteractionIndex.Reader.seek_scroll_anchor(
+                 reader,
+                 win_id,
+                 {buffer, snapshot.version, snapshot.change_sequence, basis},
+                 {210, 0},
+                 {0, 0},
+                 {4, 219}
+               )
+
+      assert :error =
+               MingaEditor.Renderer.TextInteractionIndex.Reader.seek_scroll_anchor(
+                 reader,
+                 win_id,
+                 {buffer, snapshot.version, nil, basis},
+                 {210, 0},
+                 {0, 0},
+                 {4, 219}
+               )
+
+      # With delta_rows: 0 and target > 200 lines from top, only the resident :scroll_root fast path seeks to line 210.
+      batch_live = %MingaEditor.Frontend.Protocol.ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        anchor_line: 210,
+        anchor_offset: 0,
+        delta_rows: 0,
+        buffer_sequence: snapshot.change_sequence
+      }
+
+      assert {:ok, scrolled_live, _cursor} =
+               MingaEditor.Mouse.BufferScroll.seek_anchor(
+                 wrapped_state,
+                 window,
+                 buffer,
+                 batch_live
+               )
+
+      assert scrolled_live.viewport.top == 210
+      assert scrolled_live.viewport.visual_row_offset == 0
+
+      # Edit + undo aliases Buffer.version back while incrementing change_sequence.
+      :ok = BufferProcess.break_undo_coalescing(buffer)
+      :ok = BufferProcess.insert_text(buffer, "!")
+      :ok = BufferProcess.undo(buffer)
+      {aliased_version, aliased_seq} = BufferProcess.sync_revision(buffer)
+      assert aliased_version == snapshot.version
+      assert aliased_seq > snapshot.change_sequence
+
+      assert :error =
+               MingaEditor.Renderer.TextInteractionIndex.Reader.seek_scroll_anchor(
+                 reader,
+                 win_id,
+                 {buffer, aliased_version, aliased_seq, basis},
+                 {210, 0},
+                 {0, 0},
+                 {4, 219}
+               )
+
+      # Stale :scroll_root must be rejected even though Buffer.version matches; fallback (delta_rows: 0) stays at top 0.
+      batch_aliased = %MingaEditor.Frontend.Protocol.ScrollBatch{
+        window_id: win_id,
+        anchored?: true,
+        anchor_line: 210,
+        anchor_offset: 0,
+        delta_rows: 0,
+        buffer_sequence: aliased_seq
+      }
+
+      assert {:ok, scrolled_aliased, _cursor} =
+               MingaEditor.Mouse.BufferScroll.seek_anchor(
+                 wrapped_state,
+                 window,
+                 buffer,
+                 batch_aliased
+               )
+
+      assert scrolled_aliased.viewport.top == 0
     end
   end
 end

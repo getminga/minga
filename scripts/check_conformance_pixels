@@ -51,13 +51,12 @@ SOURCE_FILES = {"mix.exs", "mix.lock", ".tool-versions", ".xcodegen-version", ".
                 "docs/protocol_schema.toml"}
 OUTPUT_PREFIXES = ("deps/", "_build/", ".generated/", "macos/DerivedData/", "macos/.generated/",
                    "macos/.build/", "macos/build/", "macos/Packages/MingaProtocol/.build/",
-                   "macos/Packages/MingaProtocol/.swiftpm/", "test/tmp/", "conformance-pixel-evidence/",
+                   "macos/Packages/MingaProtocol/.swiftpm/", "macos/Packages/MingaRustCore/.build/",
+                   "macos/Packages/MingaRustCore/.swiftpm/", "test/tmp/", "conformance-pixel-evidence/",
                    "conformance-recovery-evidence/", "macos-unit-evidence/")
 GENERATED_PROTOCOL_FILES = (
     "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
-    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
-    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
-    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift",
 )
 
 
@@ -142,8 +141,8 @@ def mutate(root, kind):
         # #3397's inverse consumes the visible snapshot instead of this draw's captured committed echo.
         # This is not a fabricated Metal state.
         source = replace_once(source,
-            "        advancePresentationScrollAnimation(snapshot: committedSnapshot)",
-            "        if let visible = editorPresentationSnapshot {\n            advancePresentationScrollAnimation(snapshot: visible)\n        }")
+            "let scrolling = advancePresentationScrollAnimation(snapshot: committedSnapshot, now: now)",
+            "let scrolling = editorPresentationSnapshot.map { advancePresentationScrollAnimation(snapshot: $0, now: now) } ?? false")
     path.write_text(source)
 
 
@@ -404,7 +403,7 @@ def main():
                     worktree = Path(directory) / "source"
                     subprocess.run(["git", "worktree", "add", "--detach", str(worktree), evidence["revision"]], cwd=ROOT, check=True)
                     try:
-                        for rel_path in GENERATED_PROTOCOL_FILES:
+                        for rel_path in (*GENERATED_PROTOCOL_FILES, "rust/target/release/libminga_macos_core.a"):
                             src = ROOT / rel_path
                             if src.is_file():
                                 dst = worktree / rel_path

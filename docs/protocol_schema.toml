@@ -144,7 +144,27 @@ version = "2.0.0"
 # protocol_version 100 (#5387) adds gui_agent_chat section 0x14 (pending_model_change): the BEAM's sentence naming the model and thinking level the next model request will use, sent only while a change made during a turn waits.
 # protocol_version 101 (#5453) adds gui_agent_chat section 0x15 (thinking_options): the thinking levels the model in use offers, lowest first, each with the name the header's menu shows. Omitted when the model offers none, which hides the menu.
 # protocol_version 102 (#5414) makes gui_notifications payload version 2: each notification appends repeat_count(u16) after its source, and each action appends key(string16), the leader sequence shown beside its label.
-protocol_version = 102
+# protocol_version 103 removes the documentation string from gui_completion and sends the selected item's documentation in gui_completion_selection as styled lines inside its length-prefixed documentation field.
+# protocol_version 104 (#5430) moves the gui_status_bar modeline section to format 4, which appends each modeline_segment's icon name (string8, empty for none) and detail text (string16, drawn dimmer after the text, such as the file's folder).
+# protocol_version 105 (#5436) appends text_inset(u8) to ready and resize: the columns at the end of every editor pane's text area that the frontend's gutter margins cover. The BEAM wraps and scrolls each pane's text that many columns short of its edge; a frontend that draws no such margin omits it (Go TUI).
+# protocol_version 106 (#5431) appends level_label(string16), subsystem_label(string16) and filters_changed(u8) to gui_output_drawer: the BEAM's words for the level and source filters, such as "Info and up" and "All sources", and whether any filter differs from the preset's defaults, which is when Reset filters is offered.
+# protocol_version 107 (#5432) adds gui_agent_chat section 0x16 (pane_label): sent while the conversation's pane carries the one-row window label because another window is beside it, with whether the conversation is the focused window. Omitted when the conversation fills the window, which then has no header.
+# protocol_version 108 (#5434) appends a group heading (string16) and the matched grapheme indices of the name (match_count u8, then u16 each) to each gui_agent_chat prompt completion candidate.
+# protocol_version 109 (#5433) adds gui_agent_chat section 0x17 (model_pill: the prompt box's "Sonnet 5 · Low" label), appends more_lines(u16), send_now(u8) and attachments (u8 count of string16 labels) to each gui_agent_queue row, adds agent_queue_action 7 (send now), and adds gui_agent_transcript message kind 0x10 (a message sent now, drawn inside the reply that read it; same layout as 0x01).
+# protocol_version 110 (#5558) adds the len32 gui_which_key_panel opcode (0xB8) with BEAM-authored semantic icon names on each entry, alongside legacy gui_which_key (0x72) while Rust GTK migrates.
+# protocol_version 111 (#5571) adds gui_action pane_row_fit (0x86) so native GUI frontends report body row capacity under the 32 pt split pane header rail, gui_agent_chat section 0x18 (pane_target) for clicking an unfocused conversation header to focus it, and section 0x13 (file_icon) on gui_window_content / deltas so split file headers share Devicon parity with the status bar.
+# protocol_version 112 (#5760) upgrades scroll_batch (0x09) to fixed:33 carrying versioned, authority- and fold-generation-fenced anchor intents and appends scroll_ack(u32), authoritative_scroll_seq(u32), fold_generation(u32), and buffer_sequence(u64) to gui_window_content scroll_presentation (0x0A).
+# protocol_version 113 appends content_epoch(u32) to scroll_batch (0x09), upgrading it to fixed:37 so same-pane buffer switches reject wheels from the prior epoch.
+# protocol_version 114 (#5494) appends u32 duration_ms to gui_agent_transcript thinking entries (0x03) so folded thoughts report how long Minga thought.
+# protocol_version 115 adds reset_probe (0x63) and epoch-tagged ready rehandshake so connected-mode BEAM Manager restarts re-synchronize surviving frontend pipes deterministically.
+# protocol_version 116 (#5553) adds gui_agent_transcript_details (0xB9) before the resident transcript delta and gui_agent_chat section 0x1A for the active Stop hint.
+# protocol_version 117 widens authoritative_scroll_seq from u32 to u64 in scroll_batch (0x09), upgrading it to fixed:41, and in the gui_window_content scroll_presentation section (0x0A). The value is an opaque ordered token that frontends compare and echo unchanged; values do not change.
+# protocol_version 118 (#5792) adds gui_install_output_drawer (0xBA), one extension's installer output in a bottom drawer with lines appended by id, its install_output_drawer_action gui_action (0x87) and gui_focus_owner surface 20.
+# protocol_version 119 (#5552) adds the local timestamp and reply footer to gui_agent_transcript_details, and gui_agent_chat section 0x19 with the conversation clock anchor and active Review shortcut.
+# protocol_version 120 (#6007) appends occurred_at_unix_ms (u64, 0 when absent) to agent_transcript_entry_details so frontends format relative gap dividers and exact hover times locally.
+# protocol_version 121 (#6008) adds gui_agent_chat section 0x1B (transcript_focus) carrying the BEAM-owned keyboard focus target in the conversation transcript plus a one-shot rail toggle signal.
+# protocol_version 122 (#6008) extends gui_agent_chat section 0x1B (transcript_focus) with scroll_cmd and scroll_gen and adds gui_action chat_visible_anchor (0x88) for transcript scroll sync.
+protocol_version = 122
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -210,13 +230,14 @@ value = 0x08
 direction = "frontend_to_beam"
 framing = "fixed:9"
 
-# Vertical displacement in display rows, direction 0 down or 1 up.
+# Versioned, authority-, fold-generation-, and content-epoch-fenced wheel or trackpad scroll intent.
+# fixed:41 = opcode(1) + window_id(u16) + flags(u8: bit 0 = has_anchor) + delta_rows(i16) + direction(u8: 0 down, 1 up) + seq(u32) + anchor_line(u32) + anchor_offset(u16) + buffer_sequence(u64) + authoritative_scroll_seq(u64: an opaque ordered token echoed unchanged) + fold_generation(u32) + content_epoch(u32).
 [[opcodes]]
 category = "input"
 name = "scroll_batch"
 value = 0x09
 direction = "frontend_to_beam"
-framing = "fixed:6"
+framing = "fixed:41"
 
 # Frame status events (#2739, #2801). Rejection reasons and dispositions are
 # generated from the enum vocabularies below. frame_rejected appends disposition
@@ -503,6 +524,19 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len16"
 
+# reset_probe notifies a connected-mode frontend over surviving pipes that a new
+# BEAM Manager generation is starting at `epoch`. The frontend resets its frame
+# state and answers with an epoch-tagged `ready` carrying the same epoch.
+# fixed:5 = opcode(1) + epoch(u32).
+[[opcodes]]
+category = "render"
+name = "reset_probe"
+value = 0x63
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "Terminal TUI always restarts via spawned port and never reuses pipes" }
+framing = "fixed:5"
+
 # Frontend configuration commands.
 [[opcodes]]
 category = "config"
@@ -665,6 +699,12 @@ name = "prepare_language"
 value = 0x46
 direction = "beam_to_parser"
 
+[[opcodes]]
+category = "parser_commands"
+name = "request_ancestor_chain"
+value = 0x47
+direction = "beam_to_parser"
+
 # Parser responses.
 # 0x30 is unused: it carried a highlight result as absolute byte offsets until #4475 moved results to 0x41.
 [[opcodes]]
@@ -768,12 +808,17 @@ name = "highlight_line_spans"
 value = 0x41
 direction = "parser_to_beam"
 
-# A parse or request stopped by its time budget (#4476). It replaces parse_complete or the request's answer, and no
-# other result of that work is sent.
+# A parse or request stopped by its time budget (#4476). Replaces parse_complete or a request's answer; a parse stopped in the fold query has already sent its highlights, conceals, and injections, whereas an earlier parse stop or a stopped request sends nothing else.
 [[opcodes]]
 category = "parser_responses"
 name = "budget_exceeded"
 value = 0x45
+direction = "parser_to_beam"
+
+[[opcodes]]
+category = "parser_responses"
+name = "ancestor_chain_result"
+value = 0x48
 direction = "parser_to_beam"
 
 # Native GUI chrome and forward-compatible GUI commands.
@@ -1306,6 +1351,38 @@ consumers = ["swift", "rust"]
 skip = { go = "A terminal receives dropped files as a paste and never sends drop_files" }
 framing = "len32"
 
+# Schema-described which-key panel (len32), carrying BEAM-authored semantic icon names per entry
+# alongside legacy custom-framed gui_which_key (0x72) while Rust GTK migrates.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_which_key_panel"
+value = 0xB8
+direction = "beam_to_frontend"
+consumers = ["swift", "go", "rust"]
+framing = "len32"
+
+# Metadata for the entries of the immediately following transcript delta.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_agent_transcript_details"
+value = 0xB9
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "Native tool-step metadata; transcript bodies and identities are unchanged." }
+framing = "len32"
+
+# One extension's installer output in a bottom drawer (#5792). Offer zero hides it; a retry starts a new run with a new offer.
+# The first packet for an offer and every keyframe replace the lines; later packets drop ids below first_retained_id and append newer lines.
+# Not drawn by any frontend yet: Swift skips it by its len32 framing and the Rust crate decodes it without a surface.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_install_output_drawer"
+value = 0xBA
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; the install output drawer is a native GUI surface" }
+framing = "len32"
+
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
 name = "toggle_panel"
@@ -1703,7 +1780,7 @@ value = 0x75
 
 # action(u8) + workspace_id(u32) + record_id(string16) + row_id(u64) + row_revision(u64)
 # + removed_id(u64) + removed_revision(u64). Absent pairs are all zero; paste requires both pairs.
-# Actions: select 0, remove 1, paste after 2, paste before 3, edit 4, close 5, back to composer 6.
+# Actions: select 0, remove 1, paste after 2, paste before 3, edit 4, close 5, back to composer 6, send now 7.
 [[gui_actions]]
 name = "agent_queue_action"
 value = 0x76
@@ -1788,6 +1865,24 @@ value = 0x80
 [[gui_actions]]
 name = "agent_open_transcript_source"
 value = 0x81
+
+# Native GUI reports the body row count that fits under the 32 pt split pane header rail.
+# Payload: window_id(u16) + generation(u64) + rows(u16).
+[[gui_actions]]
+name = "pane_row_fit"
+value = 0x86
+
+# Payload: offer(u64) + kind(u8, install_output_action) + line(u32). Kind 0 closes the drawer, 1 retries the failed install the drawer shows, and 2 selects the line with that id.
+# Only a select carries a nonzero line; a close or retry with a nonzero line, or a select with line 0, is malformed. A close is honoured for any offer. The BEAM ignores a retry or select whose offer is not the run on screen, a retry unless that run failed, and a select of a line it no longer retains.
+[[gui_actions]]
+name = "install_output_drawer_action"
+value = 0x87
+
+# Reports the stable transcript entry and optional code block currently in view while scrolled away from bottom (#6008).
+# Payload: epoch(u32) + entry_id(u32) + block_index(u32). epoch is the 0x86 gui_agent_transcript presentation epoch displayed by the frontend; entry_id == 0 clears the anchor; block_index is encoded as a two's-complement 32-bit signed integer inside u32 (0xFFFFFFFF = -1 whole entry or rail, 0..0x7FFFFFFF = 0-based fenced code block inside an assistant reply).
+[[gui_actions]]
+name = "chat_visible_anchor"
+value = 0x88
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
@@ -2068,6 +2163,30 @@ values = [
   { name = "conflict", value = 7 },
 ]
 
+# A gui_notifications card's level, from notifications_encoder.ex.
+[[enums]]
+name = "notification_level"
+repr = "u8"
+values = [
+  { name = "info", value = 0 },
+  { name = "warning", value = 1 },
+  { name = "error", value = 2 },
+  { name = "success", value = 3 },
+  { name = "progress", value = 4 },
+]
+
+# A gui_extension_overlay entry's shape, from extension_overlay_encoder.ex, which writes an unknown shape as indicator.
+[[enums]]
+name = "extension_overlay_shape"
+repr = "u8"
+default = "indicator"
+values = [
+  { name = "cursor", value = 0 },
+  { name = "cursor_with_label", value = 1 },
+  { name = "label", value = 2 },
+  { name = "indicator", value = 3 },
+]
+
 # Byte values copied exactly from git_status_encoder.ex encode_repo_state/1.
 [[enums]]
 name = "git_repo_state"
@@ -2274,6 +2393,13 @@ fields = [
 ]
 
 [[structures]]
+name = "pane_file_icon"
+fields = [
+  { name = "icon", type = "string8" },
+  { name = "color", type = "rgb" },
+]
+
+[[structures]]
 name = "pane_review_source"
 fields = [
   { name = "ordinal", type = "u32" },
@@ -2395,6 +2521,8 @@ fields = [
   { name = "compact", type = "string16" },
   { name = "key", type = "string8" },
   { name = "label", type = "string16" },
+  { name = "icon", type = "string8" },
+  { name = "detail", type = "string16" },
 ]
 
 [[structures]]
@@ -2517,6 +2645,21 @@ fields = [
   { name = "platform_key", type = "string8" },
 ]
 
+[[structures]]
+name = "which_key_panel_entry"
+fields = [
+  { name = "kind", type = "u8" },
+  { name = "key", type = "string8" },
+  { name = "codepoint", type = "u32" },
+  { name = "modifiers", type = "u8" },
+  { name = "label", type = "string16" },
+  { name = "section", type = "string16" },
+  { name = "count", type = "string16" },
+  { name = "count_tone", type = "u8" },
+  { name = "platform_key", type = "string8" },
+  { name = "icon", type = "string8" },
+]
+
 
 [[structures]]
 name = "tasks_drawer_count"
@@ -2611,6 +2754,49 @@ fields = [
   { name = "approval_offer", type = "u64" },
 ]
 
+# The stage of one extension's install, as the install output drawer's header names it.
+# Waiting has not started; resolving, downloading and compiling are running; ready loaded the extension; failed stopped with an error.
+[[enums]]
+name = "install_stage"
+repr = "u8"
+default = "waiting"
+values = [
+  { name = "waiting", value = 0 },
+  { name = "resolving", value = 1 },
+  { name = "downloading", value = 2 },
+  { name = "compiling", value = 3 },
+  { name = "ready", value = 4 },
+  { name = "failed", value = 5 },
+]
+
+# What a click on an install output drawer control asks for: the kind byte of install_output_drawer_action.
+[[enums]]
+name = "install_output_action"
+repr = "u8"
+values = [
+  { name = "close", value = 0 },
+  { name = "retry", value = 1 },
+  { name = "select", value = 2 },
+]
+
+# One footer hint of the install output drawer: the action a click on it sends (close or retry, never select), its key and its words.
+[[structures]]
+name = "install_output_hint"
+fields = [
+  { name = "action", type = "enum", enum = "install_output_action" },
+  { name = "key", type = "string8" },
+  { name = "label", type = "string16" },
+]
+
+# One line of installer output, cleaned by the BEAM: tabs expanded to 8-column stops, ANSI escapes, other C0 controls, stray \r and DEL removed.
+# Ids start at 1 for each run and count up by one per line, so a line's id never changes; a run stops adding lines at id 0xFFFFFFFF.
+[[structures]]
+name = "install_output_line"
+fields = [
+  { name = "id", type = "u32" },
+  { name = "text", type = "string16" },
+]
+
 [[enums]]
 name = "agent_queue_action"
 repr = "u8"
@@ -2623,6 +2809,7 @@ values = [
   { name = "edit", value = 4 },
   { name = "close", value = 5 },
   { name = "composer", value = 6 },
+  { name = "send_now", value = 7 },
   { name = "unknown", value = 255 },
 ]
 
@@ -2634,6 +2821,16 @@ fields = [
   { name = "label", type = "string16" },
 ]
 
+# One attachment of a queued message, named as the queue lists it ("lib/retry.ex", "Image").
+[[structures]]
+name = "agent_queue_attachment"
+fields = [
+  { name = "label", type = "string16" },
+]
+
+# `preview` keeps the message's line breaks and indentation, up to its first few lines; `more_lines` counts the
+# lines left out. `send_now` is 1 when the row offers Send now (Minga works and the message waits for the turn
+# to end). `attachments` names what goes with the message, in order; `attachment_count` is their number.
 [[structures]]
 name = "agent_queue_row"
 fields = [
@@ -2643,6 +2840,27 @@ fields = [
   { name = "label", type = "string8" },
   { name = "preview", type = "string16" },
   { name = "attachment_count", type = "u16" },
+  { name = "more_lines", type = "u16" },
+  { name = "send_now", type = "u8" },
+  { name = "attachments", type = "counted_array", count_type = "u8", element = "agent_queue_attachment" },
+]
+
+# Sparse metadata for individual entries of the accompanying resident transcript update.
+[[structures]]
+name = "agent_transcript_entry_details"
+fields = [
+  { name = "id", type = "u32" },
+  { name = "has_diff", type = "u8" },
+  { name = "lines_added", type = "u32" },
+  { name = "lines_removed", type = "u32" },
+  { name = "edit_filename", type = "string16" },
+  { name = "started_at_unix_ms", type = "u64" },
+  { name = "stop_key", type = "string16" },
+  { name = "timestamp", type = "string16" },
+  { name = "footer_kind", type = "u8" },
+  { name = "footer_label", type = "string16" },
+  { name = "footer_duration", type = "string16" },
+  { name = "occurred_at_unix_ms", type = "u64" },
 ]
 
 [[structures]]
@@ -2700,6 +2918,46 @@ fields = [
   { name = "lines_added", type = "u32" },
   { name = "lines_removed", type = "u32" },
   { name = "review_status", type = "u8" },
+]
+
+# One gui_notifications card (notifications_encoder.ex). flags bit 0 is dismissable; auto_dismiss_ms 0xFFFFFFFF never auto-dismisses.
+[[structures]]
+name = "notification_card"
+fields = [
+  { name = "id", type = "string16" },
+  { name = "level", type = "enum", enum = "notification_level" },
+  { name = "flags", type = "u8" },
+  { name = "created_at", type = "u64" },
+  { name = "updated_at", type = "u64" },
+  { name = "auto_dismiss_ms", type = "u32" },
+  { name = "title", type = "string16" },
+  { name = "body", type = "string16" },
+  { name = "source", type = "string16" },
+  { name = "repeat_count", type = "u16" },
+  { name = "actions", type = "counted_array", count_type = "u8", element = "notification_card_action" },
+]
+
+[[structures]]
+name = "notification_card_action"
+fields = [
+  { name = "id", type = "string16" },
+  { name = "label", type = "string16" },
+  { name = "key", type = "string16" },
+]
+
+# One gui_extension_overlay entry (extension_overlay_encoder.ex), at a cell of a window.
+[[structures]]
+name = "extension_overlay_entry"
+fields = [
+  { name = "extension", type = "string8" },
+  { name = "overlay_id", type = "string8" },
+  { name = "window_id", type = "u16" },
+  { name = "row", type = "u16" },
+  { name = "col", type = "u16" },
+  { name = "shape", type = "enum", enum = "extension_overlay_shape" },
+  { name = "fg", type = "rgb" },
+  { name = "opacity", type = "u8" },
+  { name = "content", type = "string16" },
 ]
 
 [[structures]]
@@ -2862,6 +3120,10 @@ fields = [
   { name = "scroll_seq", type = "u32" },
   { name = "horizontal_pan_ack", type = "u32" },
   { name = "horizontal_pan_limit", type = "u16" },
+  { name = "scroll_ack", type = "u32" },
+  { name = "authoritative_scroll_seq", type = "u64" },
+  { name = "fold_generation", type = "u32" },
+  { name = "buffer_sequence", type = "u64" },
 ]
 
 # Pane-local accessibility metadata. `generation` identifies the BEAM-owned
@@ -2924,6 +3186,12 @@ name = "minga_cursors"
 layout = "counted_array"
 count_type = "u16"
 element = "pane_minga_cursor"
+
+[[sections]]
+opcode = "gui_window_content"
+id = 0x13
+name = "file_icon"
+fields = [{ name = "icon", type = "struct", element = "pane_file_icon" }]
 
 # gui_status_bar (0x76) sections
 
@@ -3125,6 +3393,7 @@ opcode = "gui_gutter"
 id = 0x05
 name = "resident_overrides"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_entry"
 
@@ -3145,6 +3414,7 @@ opcode = "gui_gutter"
 id = 0x07
 name = "authorship_added"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_authored_region"
 
@@ -3153,6 +3423,7 @@ opcode = "gui_gutter"
 id = 0x08
 name = "authorship_removed"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_authored_region"
 
@@ -3183,6 +3454,7 @@ opcode = "gui_gutter"
 id = 0x0B
 name = "diagnostic_overview_marks"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_diagnostic_mark"
 
@@ -3193,6 +3465,7 @@ opcode = "gui_gutter"
 id = 0x0C
 name = "review_marks"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_review_mark"
 
@@ -3281,6 +3554,12 @@ name = "minga_cursors"
 layout = "counted_array"
 count_type = "u16"
 element = "pane_minga_cursor"
+
+[[sections]]
+opcode = "gui_window_viewport_delta"
+id = 0x13
+name = "file_icon"
+fields = [{ name = "icon", type = "struct", element = "pane_file_icon" }]
 
 # gui_window_rows_delta (0xA2) sections
 
@@ -3372,6 +3651,12 @@ name = "minga_cursors"
 layout = "counted_array"
 count_type = "u16"
 element = "pane_minga_cursor"
+
+[[sections]]
+opcode = "gui_window_rows_delta"
+id = 0x13
+name = "file_icon"
+fields = [{ name = "icon", type = "struct", element = "pane_file_icon" }]
 
 # gui_surface_layout (0xA4) sections
 
@@ -3584,6 +3869,73 @@ fields = [
   { name = "options", type = "counted_array", count_type = "u8", element = "thinking_option" },
 ]
 
+# The conversation's pane carries the one-row window label, as a file pane beside it does (ADR-0009):
+# the BEAM reserves that row above the conversation rect and sends this section while it does.
+# `focused` is 1 when the conversation is the focused window, which tints its label.
+# Omitted when the conversation fills the window, which then has no header.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x16
+name = "pane_label"
+fields = [
+  { name = "focused", type = "u8" },
+]
+
+# The prompt box's model pill: the model's short name and the thinking level it runs at ("Sonnet 5 · Low"),
+# authored by the BEAM. The pill's tooltip names the provider and full model from section 0x02 and the context
+# from section 0x13. Omitted when the chat has no model label.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x17
+name = "model_pill"
+fields = [
+  { name = "label", type = "string16" },
+]
+
+# Identifies the conversation's split window and presentation generation so clicking its header can focus the pane.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x19
+name = "reply_chrome"
+fields = [
+  { name = "session_started_at_unix_ms", type = "u64" },
+  { name = "review_key", type = "string16" },
+]
+
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x18
+name = "pane_target"
+fields = [
+  { name = "window_id", type = "u16" },
+  { name = "generation", type = "u64" },
+]
+
+# The Mac Stop chord is reachable through the current keyboard scope, independently of the transcript.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1A
+name = "stop_key_hint"
+fields = [
+  { name = "key", type = "string16" },
+]
+
+# BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle and scroll signals.
+# focused_block_index encodes -1 (whole entry or rail) as 0xFFFFFFFF (two's-complement i32) and 0..N as the 0-based code block index inside an assistant reply.
+# scroll_cmd encodes 0 = none, 1 = page_down, 2 = page_up, 3 = bottom, 4 = top.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1B
+name = "transcript_focus"
+fields = [
+  { name = "focused_entry_id", type = "u32" },
+  { name = "focused_block_index", type = "u32" },
+  { name = "rail_toggle_entry_id", type = "u32" },
+  { name = "rail_toggle_gen", type = "u32" },
+  { name = "scroll_cmd", type = "u8" },
+  { name = "scroll_gen", type = "u32" },
+]
+
 # ── Command field layouts for custom-framed commands ───────────────────────
 #
 # Each [[command_fields]] entry describes the body of one opcode, after its opcode byte and any length prefix. The generator emits a struct and a decoder for it.
@@ -3603,25 +3955,14 @@ fields = [{ name = "visible", type = "u8" }]
 [[command_fields]]
 opcode = "gui_completion"
 fields = [{ name = "visible", type = "u8" }]
-# When visible, the encoder emits the popup placement, a u16-counted list of
-# items, then the selected item's documentation preview (completion_encoder.ex
-# encode_command/1). When hidden, only the visible byte is present.
-#
-# `documentation` carries ONLY the selected item's docs (markdown or plaintext),
-# not per-item docs: docs can be large and selection moves already re-emit this
-# command (selected_offset is in the encoder fingerprint), so a single doc string
-# that changes with the selection keeps the payload bounded. The BEAM truncates
-# the doc to a 4096-byte (4 KiB) UTF-8 cap before encoding (see
-# CompletionBuilder.@doc_byte_cap); a string16 length prefix could hold up to
-# 65535 bytes, but the 4 KiB cap keeps the per-keystroke payload small. An empty
-# string means the selected item has no documentation, which both frontends
-# render as "no preview pane" (no layout shift).
+# When visible, the encoder emits the popup placement and a u16-counted list of
+# items. The selected item's documentation is not part of this command: it
+# follows in gui_completion_selection, as styled lines (see GUI_PROTOCOL.md).
 conditional_tail = { guard = "visible == 1", fields = [
   { name = "cursor_row", type = "u16" },
   { name = "cursor_col", type = "u16" },
   { name = "selected_offset", type = "u16" },
   { name = "items", type = "counted_array", count_type = "u16", element = "completion_item" },
-  { name = "documentation", type = "string16" },
   { name = "selected_item_id", type = "string8" },
   { name = "total_count", type = "u32" },
   { name = "matched_count", type = "u32" },
@@ -3631,7 +3972,28 @@ conditional_tail = { guard = "visible == 1", fields = [
 
 [[command_fields]]
 opcode = "gui_which_key"
+prefix = true
+# gui_which_key is not sectioned: `visible` is the whole hidden command, and `visible` is a tag, so the Rust decoder reads a visible panel by hand (docs/GUI_PROTOCOL.md, 0x72).
 fields = [{ name = "visible", type = "u8" }]
+
+[[command_fields]]
+opcode = "gui_which_key_panel"
+fields = [{ name = "visible", type = "u8" }]
+conditional_tail = { guard = "visible == 1", fields = [
+  { name = "path", type = "string16" },
+  { name = "crumbs", type = "counted_array", count_type = "u8", element = "which_key_crumb" },
+  { name = "count", type = "string16" },
+  { name = "count_tone", type = "u8" },
+  { name = "hints", type = "counted_array", count_type = "u8", element = "which_key_hint" },
+  { name = "entries", type = "counted_array", count_type = "u16", element = "which_key_panel_entry" },
+] }
+
+[[command_fields]]
+opcode = "gui_agent_transcript_details"
+fields = [
+  { name = "epoch", type = "u32" },
+  { name = "entries", type = "counted_array", count_type = "u32", element = "agent_transcript_entry_details" },
+]
 
 [[command_fields]]
 opcode = "gui_focus_owner"
@@ -3644,18 +4006,26 @@ fields = [
 
 [[command_fields]]
 opcode = "gui_minibuffer"
+prefix = true
+# `visible` is a tag, and a visible minibuffer ends in one candidate id per candidate, counted by candidate_count, which the schema format cannot share between two lists (docs/GUI_PROTOCOL.md, 0x7F).
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_hover_popup"
+prefix = true
+# `visible` is a tag, and a segment's layout depends on its style byte: 13 adds fg(rgb) + flags(u8), 14 and 15 add link_action_id(u16) (docs/GUI_PROTOCOL.md, 0x81).
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_signature_help"
+prefix = true
+# `visible` is a tag: a hidden popup is the one byte, and a visible one continues as docs/GUI_PROTOCOL.md (0x82) describes.
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_float_popup"
+prefix = true
+# `visible` is a tag: a hidden popup is the one byte, and a visible one continues as docs/GUI_PROTOCOL.md (0x83) describes.
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
@@ -3769,6 +4139,27 @@ fields = [
   { name = "rows", type = "counted_array", count_type = "u32", element = "quickfix_drawer_row" },
 ]
 
+# Offer zero hides the drawer: replace_lines is 1 and every other field is zero or empty. Otherwise the offer names one install run of one extension.
+# replace_lines is 1 for a new offer and every keyframe, and lines then hold every retained line. With replace_lines 0, the frontend drops its lines below first_retained_id and appends lines, whose ids continue from its last line.
+# selected_id and marked_id 0 mean none; marked_id is nonzero only while stage is failed. follow 1 keeps the newest line in view.
+[[command_fields]]
+opcode = "gui_install_output_drawer"
+fields = [
+  { name = "offer", type = "u64" },
+  { name = "focused", type = "u8" },
+  { name = "name", type = "string16" },
+  { name = "stage", type = "enum", enum = "install_stage" },
+  { name = "stage_label", type = "string16" },
+  { name = "caption", type = "string16" },
+  { name = "hints", type = "counted_array", count_type = "u8", element = "install_output_hint" },
+  { name = "follow", type = "u8" },
+  { name = "selected_id", type = "u32" },
+  { name = "marked_id", type = "u32" },
+  { name = "replace_lines", type = "u8" },
+  { name = "first_retained_id", type = "u32" },
+  { name = "lines", type = "counted_array", count_type = "u32", element = "install_output_line" },
+]
+
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.
 # Other frames update only the exact decision offer, selection and closed file groups.
 # Node flags: bit 0 expandable, bit 1 new file. Field action: 0 none, 1 select,
@@ -3788,6 +4179,7 @@ fields = [
 ]
 
 # Offer zero hides the drawer. Replacement rows are complete for that filter. An update prunes expired IDs before appending matching rows.
+# level_label and subsystem_label name the filters in words; filters_changed is 1 while any filter differs from the preset's defaults.
 [[command_fields]]
 opcode = "gui_output_drawer"
 fields = [
@@ -3807,6 +4199,9 @@ fields = [
   { name = "anchor_id", type = "u32" },
   { name = "resume_generation", type = "u32" },
   { name = "scroll_sequence", type = "u32" },
+  { name = "level_label", type = "string16" },
+  { name = "subsystem_label", type = "string16" },
+  { name = "filters_changed", type = "u8" },
 ]
 
 # gui_agent_queue: hide is exactly one zero byte. EmptyList with an empty title is absent.
@@ -3855,6 +4250,8 @@ conditional_tail = { guard = "visible == 1", fields = [
 
 [[command_fields]]
 opcode = "gui_edit_timeline"
+prefix = true
+# A visible timeline (visible == 1) appends generation(u32) and one entry_id(string16) per entry, counted by the entries array, which the schema format cannot share between two lists (docs/GUI_PROTOCOL.md, 0x9B).
 fields = [
   { name = "visible", type = "u8" },
   { name = "viewing_index", type = "u16" },
@@ -3862,11 +4259,12 @@ fields = [
   { name = "files", type = "counted_array", count_type = "u8", element = "edit_timeline_file" },
 ]
 
+# The first byte is the payload version, 2 since protocol_version 102; it is not a visibility flag, and an empty list is a closed stack.
 [[command_fields]]
 opcode = "gui_notifications"
 fields = [
-  { name = "visible", type = "u8" },
-  { name = "notification_count", type = "u16" },
+  { name = "version", type = "u8" },
+  { name = "notifications", type = "counted_array", count_type = "u16", element = "notification_card" },
 ]
 
 [[command_fields]]
@@ -3879,10 +4277,12 @@ fields = [
 
 [[command_fields]]
 opcode = "gui_extension_overlay"
-fields = [{ name = "entry_count", type = "u8" }]
+fields = [{ name = "entries", type = "counted_array", count_type = "u8", element = "extension_overlay_entry" }]
 
 [[command_fields]]
 opcode = "gui_extension_panel"
+prefix = true
+# Each panel is extension(string8) + panel_id(string8) + title(string8) + position(u8) + size_type(u8) + size_value(u8) + visible(u8) + block_count(u8) + blocks. A block is a kind byte and a body that depends on it, and a tree block nests its nodes, so the Rust decoder reads the panels by hand (extension_panel_encoder.ex).
 fields = [{ name = "panel_count", type = "u8" }]
 
 [[command_fields]]
@@ -3895,3 +4295,7 @@ fields = [
   { name = "flags", type = "u8" },
   { name = "status", type = "u8" },
 ]
+
+[[command_fields]]
+opcode = "reset_probe"
+fields = [{ name = "epoch", type = "u32" }]

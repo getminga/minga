@@ -39,6 +39,7 @@ runs:
         python3 test/scripts/release_contents_test.py
         python3 test/scripts/release_candidate_test.py
         python3 test/scripts/release_ci_coverage_test.py
+        python3 -B test/scripts/cut_release_test.py
         python3 -B test/scripts/fetch_run_artifact_test.py
         python3 -B test/scripts/render_tui_formula_test.py
         python3 -B test/scripts/render_aur_pkgbuild_test.py
@@ -46,16 +47,62 @@ runs:
         bash -n scripts/qualify-homebrew-upgrade
         bash -n scripts/fetch-run-artifact
         bash -n scripts/smoke-linux-packages
+        bash -n scripts/smoke-linux-gtk-package
+        bash -n scripts/smoke-fedora-gtk-package
+        bash -n scripts/smoke-installed-linux-gtk
         bash -n scripts/linux-packaging-toolchain
         bash -n scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
 
     # The unit tests above use fixtures; only this builds the pinned runtime the way release preparation does, so a toolchain, SDK or
     # deployment-target change fails the pull request instead of the first release run on main.
+    - name: Identify ERTS cache environment
+      id: erts-env
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$(uname -s)" = Darwin ]; then
+          os=macos
+          xcode_build=$(/usr/bin/xcodebuild -version | awk '/^Build version / {print $3}')
+          sdk_version=$(/usr/bin/xcrun --sdk macosx --show-sdk-version)
+          test -n "$xcode_build" && test -n "$sdk_version"
+          env_key="xcode-${xcode_build}-sdk-${sdk_version}"
+        else
+          os=linux
+          . /etc/os-release
+          glibc=$(getconf GNU_LIBC_VERSION | tr ' ' '-')
+          env_key="${ID}-${VERSION_ID}-${glibc}"
+        fi
+        case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; x86_64) arch=x86_64 ;; *) exit 1 ;; esac
+        printf 'os=%s\narch=%s\nenv_key=%s\n' "$os" "$arch" "$env_key" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached pinned native ERTS input
+      id: erts-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ runner.temp }}/erts-input/erts.tar.gz
+          ${{ runner.temp }}/erts-input/receipt.json
+        key: release-erts-v1-${{ steps.erts-env.outputs.os }}-${{ steps.erts-env.outputs.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('scripts/release_erts_sources.json', 'scripts/build-release-erts.py') }}
+
     - name: Build and qualify the pinned native ERTS input
       shell: bash
       run: |
         set -euo pipefail
-        case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) exit 1 ;; esac
-        case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; x86_64) arch=x86_64 ;; *) exit 1 ;; esac
-        python3 scripts/build-release-erts.py --os "$os" --arch "$arch" --output "$RUNNER_TEMP/erts-input"
-        test -s "$RUNNER_TEMP/erts-input/receipt.json"
+        receipt="$RUNNER_TEMP/erts-input/receipt.json"
+        archive="$RUNNER_TEMP/erts-input/erts.tar.gz"
+        if [ ! -s "$receipt" ] || [ ! -s "$archive" ]; then
+          python3 scripts/build-release-erts.py --os "${{ steps.erts-env.outputs.os }}" --arch "${{ steps.erts-env.outputs.arch }}" --output "$RUNNER_TEMP/erts-input"
+        else
+          echo "Reusing cached pinned ERTS input for ${{ steps.erts-env.outputs.os }}/${{ steps.erts-env.outputs.arch }} (${{ steps.erts-env.outputs.env_key }})."
+        fi
+        test -s "$receipt"
+        test -s "$archive"
+
+    - name: Save cached pinned native ERTS input
+      if: github.ref == 'refs/heads/main' && steps.erts-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ runner.temp }}/erts-input/erts.tar.gz
+          ${{ runner.temp }}/erts-input/receipt.json
+        key: ${{ steps.erts-cache.outputs.cache-primary-key }}

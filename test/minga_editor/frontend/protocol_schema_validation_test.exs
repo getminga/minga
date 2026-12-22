@@ -345,7 +345,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
   end
 
   describe "gui_status_bar modeline encoding" do
-    test "format 3 segments include names, text, targets, drop ranks, states, keys and labels",
+    test "format 4 segments include names, text, targets, drop ranks, states, keys, labels, icons and details",
          _context do
       model = full_status_bar_model()
       binary = StatusBarEncoder.encode_command(model)
@@ -354,10 +354,11 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
       payload = extract_section_payload(sections_binary, section_count, 0x0B)
 
       assert payload ==
-               <<3::8, 1::16, 1::16, 4::8, "mode", 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01::8,
-                 6::16, "NORMAL", 0::16, 0::8, 0::8, 0::8, 0::16, 0::8, 0::16, 4::8, "file", 0xCC,
-                 0xCC, 0xCC, 0x00, 0x00, 0x00, 0::8, 7::16, "test.ex", 11::16, "buffer_list",
-                 2::8, 0x01::8, 1::8, 0::16, 5::8, "SPC ,", 7::16, "test.ex">>
+               <<4::8, 1::16, 1::16, 4::8, "mode", 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01::8,
+                 6::16, "NORMAL", 0::16, 0::8, 0::8, 0::8, 0::16, 0::8, 0::16, 0::8, 0::16, 4::8,
+                 "file", 0xCC, 0xCC, 0xCC, 0x00, 0x00, 0x00, 0::8, 7::16, "test.ex", 11::16,
+                 "buffer_list", 2::8, 0x01::8, 1::8, 0::16, 5::8, "SPC ,", 7::16, "test.ex", 4::8,
+                 "file", 3::16, "lib">>
     end
   end
 
@@ -480,13 +481,12 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
         cursor_row: 3,
         cursor_col: 7,
         selected_offset: 1,
-        items: [item],
-        documentation: "doc"
+        items: [item]
       }
 
       # Schema command_fields: visible(u8), then a visible==1 tail of
       # cursor_row(u16) + cursor_col(u16) + selected_offset(u16) +
-      # items(u16-counted completion_item) + documentation(string16) +
+      # items(u16-counted completion_item) +
       # selected_item_id(string8) + total_count(u32) + matched_count(u32) + incomplete(u8) + generation(u32).
       <<_opcode, visible::8, cursor_row::16, cursor_col::16, selected_offset::16, item_count::16,
         rest::binary>> = CompletionEncoder.encode_command(model)
@@ -495,8 +495,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
       # completion_item: kind(u8) + label/detail + stable ID + source + match ranges.
       # The model defaults exercise the empty metadata encodings after the visible fields.
       assert rest ==
-               <<1::8, 3::16, "foo", 3::16, "bar", 0::8, 0::16, 0::8, 3::16, "doc", 0::8, 0::32,
-                 0::32, 0::8, 0::32>>
+               <<1::8, 3::16, "foo", 3::16, "bar", 0::8, 0::16, 0::8, 0::8, 0::32, 0::32, 0::8,
+                 0::32>>
     end
 
     test "hidden completion encodes only the visible byte" do
@@ -836,6 +836,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
         modified: false,
         label_visible: true
       },
+      file_icon: {"\uE62D", 0x9B59B6},
       review_source: %{path: "/project/lib/test.ex", ordinal: 2, total: 3},
       review_frame: %{title: "Review", footer: "y Keep", keys: "y", focused: true},
       minga_cursor: %{
@@ -927,7 +928,9 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
             compact: "",
             state: :working,
             key: "SPC ,",
-            label: "test.ex"
+            label: "test.ex",
+            icon: :file,
+            detail: "lib"
           }
         ]
       },

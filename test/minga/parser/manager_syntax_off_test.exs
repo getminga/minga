@@ -10,6 +10,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
   @moduletag timeout: 60_000
 
+  alias Minga.Buffer.RenderRevision
   alias Minga.Buffer.SyncSnapshot
   alias Minga.Buffer.Syntax
   alias Minga.Events
@@ -142,24 +143,29 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   end
 
   describe "registering a buffer again" do
-    # The editor installs an empty presentation on every registration (#4552), so every registration must be refilled.
-    test "with the same configuration, it keeps its identity and is parsed again from a full snapshot",
+    # The editor installs an empty presentation on every registration (#4552), so every registration must be refilled
+    # and allocates a fresh identity and generation to fence stale completions and requests.
+    test "with the same configuration, it allocates a fresh identity, closes the old slot, and reparses from a full snapshot",
          ctx do
       server = start_manager(ctx)
       a = register(server, "lib/a.ex")
       parse_round(server, a, 1)
-      {first_generation, first_version, _} = await_line_spans(a)
+      {first_generation, _first_version, _} = await_line_spans(a)
       id = Manager.buffer_id(a, server)
 
       reply = Manager.register_buffer_correlated(a, @elixir, server: server, label: "lib/a.ex")
 
-      assert Manager.buffer_id(a, server) == id
+      assert Manager.buffer_id(a, server) != id
       assert %EventCorrelation{generation: generation, version: 0} = reply
-      assert generation == first_generation
+      assert generation != first_generation
       assert_receive {:syntax_delivered, ^a, {:registered, ^generation}}
-      parse_round(server, a, 1)
-      {^generation, second_version, _} = second = await_line_spans(a)
-      assert second_version > first_version
+      {token, :full} = await_snapshot(a)
+      send_snapshot(server, a, token, 1)
+
+      # The old slot's close_buffer unit runs first; answer its barrier before the new parse settles.
+      answer_barrier(server)
+      complete_parse(server, a)
+      {^generation, _second_version, _} = second = await_line_spans(a)
 
       # The buffer's syntax, started over by the registration, accepts the new parse's results.
       assert {:accepted, _syntax} =
@@ -204,6 +210,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       refute_received {:syntax_delivered, ^a, {:unavailable, _generation}}
       {token, :full} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
+      answer_barrier(server)
       complete_parse(server, a)
       parsed = await_line_spans(a)
 
@@ -367,8 +374,8 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
       {token, _} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
-      {barrier, _timer} = InFlight.watchdog(in_flight(server))
-      send(server, {:parser_stalled, barrier})
+      {barrier, timer} = InFlight.watchdog(in_flight(server))
+      send(server, {:timeout, timer, {:parser_stalled, barrier}})
 
       assert_receive {:parser_os_process_killed, ^os_pid}
       assert_receive {:minga_event, :log_message, %Events.LogMessageEvent{text: text}}
@@ -386,12 +393,36 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       a = register(server, "lib/a.ex")
       {token, _} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
+      {barrier, timer} = InFlight.watchdog(in_flight(server))
       complete_parse(server, a)
 
-      stale = {:parser_stalled, InFlight.next_id(in_flight(server)) - 1}
-      send(server, stale)
+      send(server, {:timeout, timer, {:parser_stalled, barrier}})
       Call.state(server)
       refute_received {:parser_os_process_killed, _}
+      assert Manager.available?(server)
+    end
+
+    # #5796: a restarted parser numbers its units from barrier 1 again, so a stall timer of the old parser that fired
+    # before the restart cancelled it names the new parser's first unit.
+    test "a stall timer of the parser a manual restart replaced does not kill the new parser",
+         ctx do
+      server = start_manager(ctx)
+      Manager.load_grammar("mine", "/tmp/libmine.so", server)
+      wait_for_head(server, &match?({:setup, {:grammar, "mine"}}, &1))
+      {1, old_timer} = InFlight.watchdog(in_flight(server))
+
+      assert :ok = Manager.restart(server)
+      %{port: %{os_pid: os_pid}} = Call.state(server)
+      assert {1, {:replay, {:grammar, "mine"}}} = InFlight.head(in_flight(server))
+      assert {1, new_timer} = InFlight.watchdog(in_flight(server))
+      assert new_timer != old_timer
+
+      send(server, {:timeout, old_timer, {:parser_stalled, 1}})
+      %{setup: setup} = Call.state(server)
+
+      refute_received {:parser_os_process_killed, ^os_pid}
+      assert List.keymember?(setup, {:grammar, "mine"}, 0)
+      assert {1, {:replay, {:grammar, "mine"}}} = InFlight.head(in_flight(server))
       assert Manager.available?(server)
     end
 
@@ -471,6 +502,65 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       Call.state(server)
       refute_received {:snapshot_requested, ^a, _, _}
     end
+  end
+
+  test "a real undo invalidates a delayed parser result before its change notice arrives", ctx do
+    # Relay the buffer's real notice ourselves so it cannot reach the worker before the Port answer.
+    buffer_events = :"parser_delayed_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Events, name: buffer_events}, id: buffer_events)
+    :ok = Events.subscribe(:buffer_changed, buffer_events)
+    server = start_manager(ctx)
+
+    buffer =
+      start_supervised!(
+        {Minga.Buffer, content: "x = 1\n", filetype: :elixir, events_registry: buffer_events}
+      )
+
+    {original_version, _sequence} = Minga.Buffer.sync_revision(buffer)
+    :ok = Minga.Buffer.apply_edit(buffer, 0, 4, 0, 4, "2")
+    {edited_version, edited_sequence} = Minga.Buffer.sync_revision(buffer)
+    assert edited_version > original_version
+
+    assert_receive {:minga_event, :buffer_changed,
+                    %Events.BufferChangedEvent{buffer: ^buffer, sequence: ^edited_sequence}}
+
+    id = Manager.register_buffer(buffer, @elixir, server: server)
+    wait_for_head(server, &match?({:parse, ^buffer, _, _, ^edited_sequence}, &1))
+    %{port: %{handle: port}, work: work} = Call.state(server)
+
+    {_barrier, {:parse, ^buffer, _generation, version, ^edited_sequence}} =
+      InFlight.head(work.in_flight)
+
+    send(server, {port, {:data, <<Opcodes.parse_complete(), id::32, version::32>>}})
+    answer_barrier(server)
+
+    request = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    wait_for_head(server, &match?({:request, _, {^buffer, ^id}, ^edited_sequence, _}, &1))
+
+    {_barrier, {:request, request_id, _, _, _}} = InFlight.head(Call.state(server).work.in_flight)
+
+    :ok = :sys.suspend(server)
+
+    change =
+      try do
+        # The old Port answer is already queued before the restore commits.
+        send(server, indent_frame(port, request_id, 4))
+
+        :ok = Minga.Buffer.undo(buffer)
+        assert {^original_version, restored_sequence} = Minga.Buffer.sync_revision(buffer)
+
+        assert_receive {:minga_event, :buffer_changed,
+                        %Events.BufferChangedEvent{buffer: ^buffer, sequence: ^restored_sequence}} =
+                         change
+
+        change
+      after
+        :ok = :sys.resume(server)
+      end
+
+    assert Task.await(request, wait_timeout()) == nil
+    answer_barrier(server)
+    send(server, change)
   end
 
   describe "a parser that dies on a request" do
@@ -653,6 +743,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       _ = Manager.register_buffer_correlated(a, @elixir, server: server, label: "lib/a.ex")
       {token, :full} = await_snapshot(a)
       send_snapshot(server, a, token, 2)
+      answer_barrier(server)
       exceed_parse_budget(server, a)
       answer_barrier(server)
       assert_unhighlighted(a)
@@ -707,6 +798,25 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       refute syntax_off?(server, a)
     end
 
+    test "the stall timer replaced when a budget stop is reported does not kill the parser",
+         ctx do
+      server = start_manager(ctx, parse_budget_ms: 20_000)
+      a = register(server, "lib/a.ex")
+      %{port: %{os_pid: os_pid}} = Call.state(server)
+      {token, :full} = await_snapshot(a)
+      send_snapshot(server, a, token, 1)
+      {barrier, old_timer} = InFlight.watchdog(in_flight(server))
+
+      exceed_parse_budget(server, a)
+      assert {^barrier, new_timer} = InFlight.watchdog(in_flight(server))
+      assert new_timer != old_timer
+
+      send(server, {:timeout, old_timer, {:parser_stalled, barrier}})
+      Call.state(server)
+      refute_received {:parser_os_process_killed, ^os_pid}
+      assert Manager.available?(server)
+    end
+
     test "a parser that stops answering after a budget_exceeded is restarted, and the buffer is announced once",
          ctx do
       server = start_manager(ctx, stall_timeout_ms: 300, parse_budget_ms: 20_000)
@@ -741,6 +851,44 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       complete_parse(server, a)
       refute_received {:minga_event, :log_message, _}
     end
+  end
+
+  test "only a correlated unavailable indent can end the wait without its timeout", ctx do
+    server = start_manager(ctx)
+    buffer = register(server, "lib/indent.ex")
+    parse_round(server, buffer, 1)
+    request = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    fenced_request_written(server, buffer, 1)
+
+    %{port: %{handle: port}, work: work} = Call.state(server)
+    {_barrier, {:request, id, _buffer, _sequence, _tree}} = InFlight.head(work.in_flight)
+    send(server, {port, {:data, <<Opcodes.indent_result(), id + 1::32>>}})
+    send(server, {port, {:data, <<Opcodes.indent_result(), id::24>>}})
+    Call.state(server)
+    assert Task.yield(request, 0) == nil
+
+    send(server, {port, {:data, <<Opcodes.indent_result(), id::32>>}})
+    assert Task.await(request, wait_timeout()) == nil
+    answer_barrier(server)
+
+    timed_out = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    fenced_request_written(server, buffer, 1)
+    %{work: work} = Call.state(server)
+    {_barrier, {:request, expired_id, _, _, _}} = InFlight.head(work.in_flight)
+    %{token: timeout_token} = Map.fetch!(work.requests.in_flight, expired_id)
+
+    send(server, {port, {:data, <<Opcodes.indent_result(), expired_id::24>>}})
+    answer_barrier(server)
+    assert Task.yield(timed_out, 0) == nil
+    send(server, {:buffer_request_timeout, timeout_token})
+    assert Task.await(timed_out, wait_timeout()) == nil
+
+    next = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    fenced_request_written(server, buffer, 1)
+    send(server, indent_frame(port, expired_id, 6))
+    answer_indent(server, -1)
+    assert Task.await(next, wait_timeout()) == -1
+    answer_barrier(server)
   end
 
   describe "a request that runs past its time budget" do
@@ -836,6 +984,21 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     end
   end
 
+  describe "snapshot admission timeout and unavailable indent replies" do
+    test "dropping a buffer on snapshot admission timeout notifies the buffer with :unregistered",
+         ctx do
+      server = start_manager(ctx)
+      a = register(server, "lib/a.ex")
+      {token, :full} = await_snapshot(a)
+
+      send(Process.whereis(server), {:parse_admission_timeout, a, {:snapshot, token}})
+      Call.state(server)
+
+      assert Manager.buffer_id(a, server) == nil
+      assert_receive {:syntax_delivered, ^a, :unregistered}
+    end
+  end
+
   # ── Playing the parser ──
 
   defp start_manager(ctx, opts \\ []) do
@@ -860,20 +1023,43 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   # A snapshot provider stands in for the buffer process and forwards the manager's snapshot requests.
   defp register(server, label) do
     test = self()
-    buffer = start_supervised!({Task, fn -> relay(test) end}, id: {:buffer, label, make_ref()})
+
+    buffer =
+      start_supervised!({Task, fn -> relay(test, RenderRevision.new()) end},
+        id: {:buffer, label, make_ref()}
+      )
+
     _id = Manager.register_buffer(buffer, @elixir, server: server, label: label)
     buffer
   end
 
-  defp relay(test) do
+  defp relay(test, handle) do
     receive do
       {:request_sync_snapshot, cursor, _manager, token} ->
         send(test, {:snapshot_requested, self(), cursor, token})
-        relay(test)
+        relay(test, handle)
 
       {:deliver_syntax, delivery} ->
         send(test, {:syntax_delivered, self(), delivery})
-        relay(test)
+        relay(test, handle)
+
+      {:make_snapshot, token, sequence, changes} ->
+        :ok = RenderRevision.publish(handle, sequence)
+
+        send(
+          test,
+          {:snapshot,
+           %SyncSnapshot{
+             buffer: self(),
+             token: token,
+             version: sequence,
+             sequence: sequence,
+             changes: changes,
+             revision_handle: handle
+           }}
+        )
+
+        relay(test, handle)
     end
   end
 
@@ -892,14 +1078,11 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     do:
       send(server, {:buffer_sync_snapshot, snapshot(buffer, token, sequence, {:full, "x = 1\n"})})
 
-  defp snapshot(buffer, token, sequence, changes),
-    do: %SyncSnapshot{
-      buffer: buffer,
-      token: token,
-      version: sequence,
-      sequence: sequence,
-      changes: changes
-    }
+  defp snapshot(buffer, token, sequence, changes) do
+    send(buffer, {:make_snapshot, token, sequence, changes})
+    assert_receive {:snapshot, %SyncSnapshot{buffer: ^buffer, token: ^token} = snapshot}
+    snapshot
+  end
 
   defp edit(server, buffer, sequence) do
     event = %Events.BufferChangedEvent{buffer: buffer, source: :user, sequence: sequence}
@@ -916,7 +1099,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   defp fenced_request_written(server, buffer, sequence) do
     {fence, ^sequence} = await_snapshot(buffer)
     send(server, {:buffer_sync_snapshot, snapshot(buffer, fence, sequence, :unchanged)})
-    wait_for_head(server, &match?({:request, ^buffer, _, ^sequence}, &1))
+    wait_for_head(server, &match?({:request, _, {^buffer, _}, ^sequence, _}, &1))
   end
 
   defp unit_owners(server) do
@@ -960,19 +1143,23 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   # Plays a parser that stopped the head unit, a request, for running past its budget.
   defp exceed_request_budget(server) do
     %{port: %{handle: port}, work: work} = Call.state(server)
-    {_barrier, {:request, buffer, _generation, _sequence}} = InFlight.head(work.in_flight)
-    [request_id] = Map.keys(work.requests.in_flight)
-    id = Manager.buffer_id(buffer, server)
+
+    {_barrier, {:request, request_id, {_buffer, id}, _sequence, _tree}} =
+      InFlight.head(work.in_flight)
+
     send(server, {port, {:data, <<Opcodes.budget_exceeded(), 1, id::32, request_id::32>>}})
     Call.state(server)
   end
 
   defp answer_indent(server, level) do
     %{port: %{handle: port}, work: work} = Call.state(server)
-    [request_id] = Map.keys(work.requests.in_flight)
-    send(server, {port, {:data, <<Opcodes.indent_result(), request_id::32, 0::32, level::32>>}})
+    {_barrier, {:request, request_id, _buffer, _sequence, _tree}} = InFlight.head(work.in_flight)
+    send(server, indent_frame(port, request_id, level))
     Call.state(server)
   end
+
+  defp indent_frame(port, request_id, level),
+    do: {port, {:data, <<Opcodes.indent_result(), request_id::32, 0::32, level::32-signed>>}}
 
   defp grammar_loaded(server, success?, name) do
     %{port: %{handle: port}} = Call.state(server)

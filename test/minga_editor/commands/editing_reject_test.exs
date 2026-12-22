@@ -16,16 +16,19 @@ defmodule MingaEditor.Commands.EditingRejectTest do
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
+  alias MingaEditor.Shell.Traditional.TaskRejectWrite
 
   test "Cancel changes nothing and confirmation rejects only the named task" do
+    older = task_id()
+    current = task_id()
     buffer = start_buffer("a\nb\nc\n")
-    replace(buffer, {0, 0}, 1, "first", EditSource.minga("older", "step-1"))
-    replace(buffer, {1, 0}, 1, "second", EditSource.minga("current", "step-1"))
-    replace(buffer, {2, 0}, 1, "third", EditSource.minga("current", "step-2"))
+    replace(buffer, {0, 0}, 1, "first", EditSource.minga(older, "step-1"))
+    replace(buffer, {1, 0}, 1, "second", EditSource.minga(current, "step-1"))
+    replace(buffer, {2, 0}, 1, "third", EditSource.minga(current, "step-2"))
     replace(buffer, {2, 5}, 0, "!", EditSource.user())
 
     prompt = open_confirmation(command_state(buffer))
-    assert label(prompt) =~ "Reject all 2 changes from agent current?"
+    assert label(prompt) =~ "Reject all 2 changes from agent #{current}?"
     assert label(prompt) =~ "Your edits stay."
 
     state = PromptUI.activate(prompt, generation(prompt), "No")
@@ -40,7 +43,7 @@ defmodule MingaEditor.Commands.EditingRejectTest do
 
   test "a delayed Yes from an earlier prompt cannot activate its replacement" do
     buffer = start_buffer("before\n")
-    replace(buffer, {0, 0}, 6, "after", EditSource.minga("t", "s1"))
+    replace(buffer, {0, 0}, 6, "after", EditSource.minga(task_id(), "s1"))
     first = open_confirmation(command_state(buffer))
     old_generation = generation(first)
     {state, nil} = PromptUI.handle_key(first, 27, 0)
@@ -53,14 +56,14 @@ defmodule MingaEditor.Commands.EditingRejectTest do
 
     assert PromptUI.open?(state)
     assert BufferProcess.content(buffer) == "after\n"
-    state = PromptUI.activate(state, generation(second), "Yes")
+    state = confirm(state)
     refute PromptUI.open?(state)
     assert BufferProcess.content(buffer) == "before\n"
   end
 
   test "a task edited after preview requires a new confirmation" do
     buffer = start_buffer("before\n")
-    source = EditSource.minga("t", "s1")
+    source = EditSource.minga(task_id(), "s1")
     replace(buffer, {0, 0}, 6, "after", source)
     prompt = open_confirmation(command_state(buffer))
     replace(buffer, {0, 0}, 5, "different", source)
@@ -74,7 +77,7 @@ defmodule MingaEditor.Commands.EditingRejectTest do
 
   test "a task your visible edit holds is refused without changing the buffer" do
     buffer = start_buffer("xay\n")
-    replace(buffer, {0, 1}, 1, "bcd", EditSource.minga("t", "s1"))
+    replace(buffer, {0, 1}, 1, "bcd", EditSource.minga(task_id(), "s1"))
     replace(buffer, {0, 2}, 1, "QR", EditSource.user())
     content = BufferProcess.content(buffer)
 
@@ -142,6 +145,10 @@ defmodule MingaEditor.Commands.EditingRejectTest do
     buffer
   end
 
+  # CancellationGate tracks task halts and writes in one Registry per VM, keyed by task id. A fixed id here collides
+  # with async modules writing as the same task, so a confirm would come back busy or unconfirmed.
+  defp task_id, do: "er-#{System.unique_integer([:positive])}"
+
   defp open_confirmation(%{effect_scheduler: nil} = state) do
     tasks = start_supervised!({Task.Supervisor, []})
     scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
@@ -170,7 +177,9 @@ defmodule MingaEditor.Commands.EditingRejectTest do
        }),
        do: generation
 
-  defp confirm(state), do: PromptUI.activate(state, generation(state), "Yes")
+  defp confirm(state) do
+    state |> PromptUI.activate(generation(state), "Yes") |> settle_effects(TaskRejectWrite)
+  end
 
   defp replace(buffer, position, length, text, source) do
     {:ok, _version} =

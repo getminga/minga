@@ -22,6 +22,8 @@ defmodule Minga.Mode.Replace do
   alias Minga.Mode
   alias Minga.Mode.ReplaceState
 
+  require Minga.Mode
+
   # Special codepoints
   @escape 27
   @ctrl 0x02
@@ -41,13 +43,13 @@ defmodule Minga.Mode.Replace do
   @spec handle_key(Mode.key(), ReplaceState.t()) :: Mode.result()
 
   # Escape → return to Normal mode
-  def handle_key({@escape, _mods}, state) do
-    {:transition, :normal, state}
+  def handle_key({@escape, _mods}, _state) do
+    {:transition, :normal, Mode.initial_state()}
   end
 
   # Ctrl+C → return to Normal mode, as in Vim
-  def handle_key({?c, @ctrl}, state) do
-    {:transition, :normal, state}
+  def handle_key({?c, @ctrl}, _state) do
+    {:transition, :normal, Mode.initial_state()}
   end
 
   # Backspace (ASCII DEL 127 or BS 8) → restore previous character
@@ -74,11 +76,8 @@ defmodule Minga.Mode.Replace do
 
   # Printable Unicode characters → overwrite char under cursor
   def handle_key({codepoint, 0}, state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char = <<codepoint::utf8>>
-    {:execute, {:replace_overwrite, char}, state}
-  rescue
-    ArgumentError -> {:continue, state}
+      when Mode.is_printable_codepoint(codepoint) do
+    {:execute, {:replace_overwrite, <<codepoint::utf8>>}, state}
   end
 
   # Ignore all other keys

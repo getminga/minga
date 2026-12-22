@@ -23,14 +23,14 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
   }
 
   describe "stylize/2" do
-    test "plain text produces single run per line with default fg" do
+    test "plain text produces single run per line with inherited default fg" do
       text = "Hello world"
       result = MarkdownHighlight.stylize(text, @theme_syntax)
 
       assert Enum.count(result) == 1
       [{run_text, fg, bg, flags}] = hd(result)
       assert run_text == "Hello world"
-      assert fg == 0xBBC2CF
+      assert fg == 0
       assert bg == 0
       assert flags == 0
     end
@@ -51,7 +51,7 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert text == "bold text"
     end
 
-    test "header strips # markers and applies bold + keyword color" do
+    test "header strips # markers and applies bold with inherited primary fg" do
       text = "# My Header"
       result = MarkdownHighlight.stylize(text, @theme_syntax)
 
@@ -59,7 +59,7 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       [{header_text, fg, _bg, flags}] = hd(result)
       # Regex parser strips the # marker
       assert header_text == "My Header"
-      assert fg == 0x51AFEF
+      assert fg == 0
       assert Bitwise.band(flags, 0x01) != 0
     end
 
@@ -73,7 +73,23 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert code_run != nil
       {_, fg, bg, flags} = code_run
       assert fg == 0x98BE65
-      assert bg == 0x21242B
+      assert bg == 0
+      assert Bitwise.band(flags, 0x10) != 0
+    end
+
+    test "bold inline code strips backticks and sets both bold and code flags" do
+      text = "Press **`SPC a S h`** to inspect history"
+      result = MarkdownHighlight.stylize(text, @theme_syntax)
+
+      assert [line] = result
+
+      assert [
+               {"Press ", 0, 0, 0},
+               {"SPC a S h", 0x98BE65, 0, flags},
+               {" to inspect history", 0, 0, 0}
+             ] = line
+
+      assert Bitwise.band(flags, 0x01) != 0
       assert Bitwise.band(flags, 0x10) != 0
     end
 
@@ -92,6 +108,29 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert {"the docs", 0x61AFEF, 0, flags, "https://example.com/docs"} = link_run
       assert Bitwise.band(flags, 0x04) != 0
       assert Bitwise.band(flags, 0x08) != 0
+    end
+
+    test "stylize parses links and inline code inside headings and bold spans" do
+      [heading_line] =
+        MarkdownHighlight.stylize(
+          "### 2. [minga#6015](https://github.com/getminga/minga/pull/6015) (`46774d1d7`)",
+          @theme_syntax
+        )
+
+      assert [
+               {"2. ", 0, 0, 0x01},
+               {"minga#6015", 0x61AFEF, 0, link_flags,
+                "https://github.com/getminga/minga/pull/6015"},
+               {" (", 0, 0, 0x01},
+               {"46774d1d7", 0x98BE65, 0, code_flags},
+               {")", 0, 0, 0x01}
+             ] = heading_line
+
+      assert Bitwise.band(link_flags, 0x01) != 0
+      assert Bitwise.band(link_flags, 0x04) != 0
+      assert Bitwise.band(link_flags, 0x08) != 0
+      assert Bitwise.band(code_flags, 0x01) != 0
+      assert Bitwise.band(code_flags, 0x10) != 0
     end
 
     test "multiline text produces multiple lines" do
@@ -217,6 +256,88 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert Bitwise.band(flags, 0x10) != 0
       refute Bitwise.band(flags, 0x01) != 0
       refute_received {:unexpected_highlight, _language, _source, _opts}
+    end
+
+    test "headings parse inline bold code without leaking raw markers" do
+      [heading] =
+        MarkdownHighlight.render_blocks(
+          "## Press **`SPC a S h`** for history",
+          @theme_syntax,
+          101
+        )
+
+      assert heading.kind == :heading
+      assert heading.level == 2
+
+      assert [
+               [
+                 {"Press ", 0, 0, prefix_flags},
+                 {"SPC a S h", 0x98BE65, 0, code_flags},
+                 {" for history", 0, 0, suffix_flags}
+               ]
+             ] = heading.lines
+
+      assert Bitwise.band(prefix_flags, 0x01) != 0
+      assert Bitwise.band(prefix_flags, 0x10) == 0
+      assert Bitwise.band(code_flags, 0x01) != 0
+      assert Bitwise.band(code_flags, 0x10) != 0
+      assert Bitwise.band(suffix_flags, 0x01) != 0
+      assert Bitwise.band(suffix_flags, 0x10) == 0
+    end
+
+    test "headings and bold list items render clickable markdown links and code spans" do
+      [heading, bold_heading, list_item, code_link_item] =
+        """
+        ### 2. [minga#6015](https://github.com/getminga/minga/pull/6015) (`46774d1d7`)
+        ### **3. [minga#6009](https://github.com/getminga/minga/pull/6009) (`1ff1a4171`)**
+        - **[getminga/minga#6011](https://github.com/getminga/minga/pull/6011)**
+        - [`protocol.ex`](https://example.com/protocol.ex)
+        """
+        |> String.trim()
+        |> MarkdownHighlight.render_blocks(@theme_syntax, 102)
+
+      assert heading.kind == :heading
+
+      assert [
+               [
+                 {"2. ", 0, 0, 0x01},
+                 {"minga#6015", 0x61AFEF, 0, 0x0D, "https://github.com/getminga/minga/pull/6015"},
+                 {" (", 0, 0, 0x01},
+                 {"46774d1d7", 0x98BE65, 0, 0x11},
+                 {")", 0, 0, 0x01}
+               ]
+             ] = heading.lines
+
+      assert bold_heading.kind == :heading
+
+      assert [
+               [
+                 {"3. ", 0, 0, 0x01},
+                 {"minga#6009", 0x61AFEF, 0, 0x0D, "https://github.com/getminga/minga/pull/6009"},
+                 {" (", 0, 0, 0x01},
+                 {"1ff1a4171", 0x98BE65, 0, 0x11},
+                 {")", 0, 0, 0x01}
+               ]
+             ] = bold_heading.lines
+
+      assert list_item.kind == :list_item
+
+      assert [
+               [
+                 {"• ", 0, 0, 0},
+                 {"getminga/minga#6011", 0x61AFEF, 0, 0x0D,
+                  "https://github.com/getminga/minga/pull/6011"}
+               ]
+             ] = list_item.lines
+
+      assert code_link_item.kind == :list_item
+
+      assert [
+               [
+                 {"• ", 0, 0, 0},
+                 {"protocol.ex", 0x61AFEF, 0, 0x1C, "https://example.com/protocol.ex"}
+               ]
+             ] = code_link_item.lines
     end
   end
 end

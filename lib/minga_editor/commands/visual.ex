@@ -9,6 +9,7 @@ defmodule MingaEditor.Commands.Visual do
   alias Minga.Buffer
   alias Minga.Buffer.Document
   alias MingaEditor.Commands.Helpers
+  alias MingaEditor.Input.ParserQuery
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.VimState
   alias Minga.Mode
@@ -39,9 +40,128 @@ defmodule MingaEditor.Commands.Visual do
   end
 
   def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms}}} =
-          state,
+        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}}} = state,
         command
+      )
+      when command in [
+             :delete_visual_selection,
+             :change_visual_selection,
+             :cmd_cut,
+             :yank_visual_selection
+           ] do
+    execute(state, command, ms)
+  end
+
+  def execute(
+        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}}} = state,
+        {:wrap_visual_selection, _open, _close} = command
+      ) do
+    execute(state, command, ms)
+  end
+
+  def execute(
+        %{
+          workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms} = vim}
+        } =
+          state,
+        {:visual_text_object, modifier, :minga_change}
+      ) do
+    case Buffer.review_text_object(buf, modifier, :select) do
+      {:selected, kind, start, snapshot} ->
+        type = if kind == :linewise, do: :line, else: :char
+        set_object_selection(state, vim, ms, start, type, {buf, snapshot})
+
+      :empty ->
+        state
+    end
+  end
+
+  def execute(
+        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{}}}} = state,
+        {:visual_text_object, modifier, {:structural, type}}
+      ) do
+    origin = ParserQuery.file_origin(state, buf)
+
+    Helpers.query_text_object(state, origin, modifier, type, fn
+      state, {first, last} when first <= last ->
+        case Buffer.move_to_at_marker(buf, origin.marker, last) do
+          :ok ->
+            vim = state.workspace.editing
+            source = {buf, origin.snapshot}
+            {:resume, set_object_selection(state, vim, vim.mode_state, first, :char, source)}
+
+          {:error, :stale} ->
+            {:abort, state}
+        end
+
+      state, _miss ->
+        {:abort, state}
+    end)
+  end
+
+  def execute(
+        %{
+          workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms} = vim}
+        } =
+          state,
+        {:visual_text_object, modifier, spec}
+      ) do
+    {gb, {_, version, sequence}} = Buffer.snapshot_with_revision(buf)
+    cursor = Document.cursor(gb)
+
+    range =
+      Helpers.compute_text_object_range(
+        gb,
+        cursor,
+        modifier,
+        spec,
+        buf
+      )
+
+    case range do
+      nil ->
+        state
+
+      {start_pos, end_pos} when start_pos > end_pos ->
+        state
+
+      {start_pos, end_pos} ->
+        case Buffer.move_to_at_marker_with_revision(buf, {version, sequence, cursor}, end_pos) do
+          {:ok, snapshot} ->
+            type = visual_type_for_text_object(spec)
+            set_object_selection(state, vim, ms, start_pos, type, {buf, snapshot})
+
+          {:error, :stale} ->
+            state
+        end
+    end
+  end
+
+  # ── Select all ─────────────────────────────────────────────────────────────
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :select_all) when is_pid(buf) do
+    case MingaEditor.Shell.Traditional.InFileReview.defer_reject_input(
+           state,
+           buf,
+           {:command, buf, :select_all}
+         ) do
+      {:held, state} ->
+        state
+
+      :independent ->
+        snapshot = Buffer.select_all(buf)
+        visual = VisualState.new(:line, {0, 0}, {buf, snapshot})
+        workspace = MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual)
+        %{state | workspace: workspace}
+    end
+  end
+
+  @doc "Executes a visual command using an explicit leaving `VisualState`."
+  @spec execute(state(), Mode.command(), VisualState.t()) :: state()
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        command,
+        %VisualState{} = ms
       )
       when command in [:delete_visual_selection, :change_visual_selection, :cmd_cut] do
     {kind, register_type} =
@@ -68,9 +188,9 @@ defmodule MingaEditor.Commands.Visual do
   end
 
   def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms}}} =
-          state,
-        :yank_visual_selection
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        :yank_visual_selection,
+        %VisualState{} = ms
       ) do
     anchor = ms.visual_anchor
     visual_type = ms.visual_type
@@ -106,9 +226,9 @@ defmodule MingaEditor.Commands.Visual do
   end
 
   def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms}}} =
-          state,
-        {:wrap_visual_selection, open, close}
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {:wrap_visual_selection, open, close},
+        %VisualState{} = ms
       ) do
     kind = if ms.visual_type == :line, do: :linewise, else: :characterwise
 
@@ -121,95 +241,17 @@ defmodule MingaEditor.Commands.Visual do
     end
   end
 
-  def execute(
-        %{
-          workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms} = vim}
-        } =
-          state,
-        {:visual_text_object, modifier, :minga_change}
-      ) do
-    case Buffer.review_text_object(buf, modifier, :select) do
-      {:selected, kind, start} ->
-        type = if kind == :linewise, do: :line, else: :char
-        set_object_selection(state, vim, ms, start, type)
-
-      :empty ->
-        state
-    end
-  end
-
-  def execute(
-        %{
-          workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms} = vim}
-        } =
-          state,
-        {:visual_text_object, modifier, spec}
-      ) do
-    gb = Buffer.snapshot(buf)
-    cursor = Document.cursor(gb)
-
-    range =
-      Helpers.compute_text_object_range(
-        gb,
-        cursor,
-        modifier,
-        spec,
-        buf,
-        state.parser.parser_manager
-      )
-
-    case range do
-      nil ->
-        state
-
-      {start_pos, end_pos} when start_pos > end_pos ->
-        state
-
-      {start_pos, end_pos} ->
-        # Move the cursor to the end, then install the visual anchor.
-        Buffer.move_to(buf, end_pos)
-
-        set_object_selection(state, vim, ms, start_pos, visual_type_for_text_object(spec))
-    end
-  end
-
-  # ── Select all ─────────────────────────────────────────────────────────────
-
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :select_all) when is_pid(buf) do
-    line_count = Buffer.line_count(buf)
-    last_line = max(line_count - 1, 0)
-
-    last_col =
-      case Buffer.lines(buf, last_line, 1) do
-        [text] -> Minga.Buffer.Position.last_character_on_line(text)
-        _ -> 0
-      end
-
-    # Enter visual line mode with anchor at start, cursor at end
-    Buffer.move_to(buf, {last_line, last_col})
-
-    visual_state = %VisualState{
-      visual_anchor: {0, 0},
-      visual_type: :line
-    }
-
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual_state)
-    }
-  end
-
   @spec set_object_selection(
           state(),
           VimState.t(),
           VisualState.t(),
           Document.position(),
-          :char | :line
+          VisualState.selection_type(),
+          VisualState.anchor_source()
         ) ::
           state()
-  defp set_object_selection(state, vim, mode, anchor, type) do
-    mode = %{mode | visual_anchor: anchor, visual_type: type}
+  defp set_object_selection(state, vim, mode, anchor, type, source) do
+    mode = mode |> VisualState.set_anchor(anchor, source) |> VisualState.set_type(type)
 
     %{
       state

@@ -14,7 +14,6 @@ extension EditorNSView {
     package func setLinkCursorActive(_ active: Bool) {
         if active {
             guard sentCommandHover else { return }
-            if let point = lastPointerPoint, fileLabel(at: point) != nil { return }
         }
         guard linkCursorActive != active else { return }
         linkCursorActive = active
@@ -38,6 +37,7 @@ extension EditorNSView {
         clearMotionHistory()
         // Pop the hand before another native surface takes ownership of the cursor.
         setLinkCursorActive(false)
+        retireEarlyKeyOffer()
         encoder.send(.mouse(row: -1, column: -1, button: MOUSE_BUTTON_NONE, modifiers: 0, eventType: MOUSE_MOTION, clickCount: 1))
     }
 
@@ -51,7 +51,10 @@ extension EditorNSView {
         let capturedWindow = textGestureWindows[button]
         let layout = dispatcher.visibleEditorPresentation?.textLayout
         let commandHover = eventType == MOUSE_MOTION && modifiers & Self.commandHoverModifier != 0
-        let hit = layout?.hit(at: point, capturedWindowID: capturedWindow, snapToRow: !commandHover)
+        let hit = layout.flatMap {
+            $0.hit(at: point, capturedWindowID: capturedWindow, snapToRow: !commandHover)
+                ?? (eventType == MOUSE_PRESS ? presentedTextInsetHit(at: point, layout: $0) : nil)
+        }
         if eventType == MOUSE_RELEASE { textGestureWindows.removeValue(forKey: button) }
         guard let hit else {
             if eventType == MOUSE_MOTION {
@@ -73,11 +76,28 @@ extension EditorNSView {
             lastTextHover = hit.target
             lastTextHoverModifiers = modifiers
             sentCommandHover = modifiers & Self.commandHoverModifier != 0
+            retireEarlyKeyOffer()
         }
         let row = eventType == MOUSE_MOTION ? Int16(clamping: Int(point.y / effectiveCellHeight)) : 0
         let col = eventType == MOUSE_MOTION ? cellColumn(at: point, row: row) : 0
         encoder.send(.editorText(target: hit.target, button: button, modifiers: modifiers, eventType: eventType, clickCount: clickCount, scrollX: eventType == MOUSE_DRAG ? hit.scrollX : 0, scrollY: eventType == MOUSE_DRAG ? hit.scrollY : 0, anchorRow: UInt16(clamping: row), anchorCol: UInt16(clamping: col)))
         return true
+    }
+
+    /// The gap before the glyphs is part of the text, not a raw grid cell.
+    /// Clamp to the shown row's first text position within the same pane aperture.
+    private func presentedTextInsetHit(at point: CGPoint, layout: PresentedTextLayout) -> PresentedTextLayout.Hit? {
+        guard let snapshot = editorPresentationSnapshot, snapshot.drawsGutterMargins,
+              dividerHitState(at: point) == .none else { return nil }
+        for pane in layout.panes where pane.windowID != 65534 {
+            let textLeft = pane.rect.minX
+            guard point.x >= textLeft - CoreTextMetalRenderer.gutterRightGapPt, point.x < textLeft,
+                  point.y >= pane.rect.minY, point.y < pane.rect.maxY,
+                  let surface = snapshot.surface(for: pane.windowID),
+                  paneContentFrame(for: surface, snapshot: snapshot).contains(point) else { continue }
+            return layout.hit(at: CGPoint(x: textLeft, y: point.y), capturedWindowID: pane.windowID, snapToRow: false)
+        }
+        return nil
     }
 
     // MARK: - Mouse
@@ -90,6 +110,7 @@ extension EditorNSView {
         // guard gates every geometry-hit-testing handler below; press/release pairs
         // that straddle a resize are completed by viewWillStartLiveResize instead.
         guard !inLiveResize else { return }
+        retireEarlyKeyOffer()
         if reviewPane(at: convert(event.locationInWindow, from: nil)) != nil,
            dividerHitState(at: convert(event.locationInWindow, from: nil)) == .none {
             consumeLeftGestureTail = true
@@ -110,11 +131,8 @@ extension EditorNSView {
         if beginInlineObjectPress(event) { return }
 
         let point = convert(event.locationInWindow, from: nil)
-        let label = fileLabel(at: point)
         let diagnostics = dispatcher.guiState.diagnosticsDrawerState.drawer
-        // The drawer's focus isn't a hit region. A pane label hands keyboard
-        // focus back to the editor without dismissing the drawer.
-        if label == nil, diagnostics.focused, diagnostics.offer != 0 {
+        if diagnostics.focused, diagnostics.offer != 0 {
             consumeLeftGestureTail = true
             encoder.send(.diagnosticsDrawerAction(offer: diagnostics.offer, kind: 0, row: 0))
             return
@@ -122,22 +140,19 @@ extension EditorNSView {
         // A focused quickfix drawer closes on a click outside it; once a jump hands the keyboard to the file,
         // clicks in the file only move the cursor and the drawer stays.
         let quickfix = dispatcher.guiState.quickfixDrawerState.drawer
-        if label == nil, quickfix.focused, quickfix.offer != 0 {
+        if quickfix.focused, quickfix.offer != 0 {
             consumeLeftGestureTail = true
             encoder.send(.quickfixDrawerAction(offer: quickfix.offer, kind: 0, row: 0))
             return
         }
-        if handleReviewRibbonPress(at: point, secondary: false) {
+        // A focused Show output drawer closes on a click outside it, like Quickfix.
+        if let installOutput = dispatcher.guiState.installOutputDrawerState.presentation, installOutput.focused {
             consumeLeftGestureTail = true
+            encoder.send(.installOutputDrawerAction(offer: installOutput.offer, kind: 0, line: 0))
             return
         }
-        if let label {
+        if handleReviewRibbonPress(at: point, secondary: false) {
             consumeLeftGestureTail = true
-            leftMouseDownPoint = nil
-            leftMouseDragStarted = false
-            clearFileLabelPointerState()
-            resetCursorBlink()
-            encoder.send(.focusWindow(windowID: label.windowID, generation: label.generation))
             return
         }
         if beginScrollIndicatorDrag(at: point) {
@@ -162,19 +177,20 @@ extension EditorNSView {
         if dividerDragState != .none {
             encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: cc))
         } else if !sendPresentedText(event: event, button: MOUSE_BUTTON_LEFT, eventType: MOUSE_PRESS, clickCount: cc) {
-            switch sendFoldMotionGutterPress(at: point, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, clickCount: cc) {
+            switch sendPresentedGutterPress(at: point, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, clickCount: cc) {
             case .sent:
                 break
             case .dropped:
                 leftMouseDownPoint = nil
                 consumeLeftGestureTail = true
-            case .outsideMovingGutter:
+            case .noPresentedTarget:
                 encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: cc))
             }
         }
     }
 
     package override func mouseUp(with event: NSEvent) {
+        retireEarlyKeyOffer()
         if controlClickIsSecondary {
             controlClickIsSecondary = false
             secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags.subtracting(.control)))
@@ -206,7 +222,7 @@ extension EditorNSView {
         }
         leftMouseDownPoint = nil
         leftMouseDragStarted = false
-        if scrollHorizontalWindowId != nil { needsDisplay = true }
+        if scrollHorizontalWindowId != nil { invalidateLocalPresentation() }
         if dividerDragState != .none {
             dividerDragState = .none
             setDividerCursorState(dividerHitState(at: point))
@@ -214,12 +230,14 @@ extension EditorNSView {
     }
 
     package override func rightMouseDown(with event: NSEvent) {
+        retireEarlyKeyOffer()
         // Hit-tested against the frame on screen first, as in mouseDown.
         defer { endFoldTransition() }
         secondaryMouseDown(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
     package override func rightMouseUp(with event: NSEvent) {
+        retireEarlyKeyOffer()
         secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
@@ -238,10 +256,6 @@ extension EditorNSView {
             consumeRightGestureTail = true
             return
         }
-        if fileLabel(at: point) != nil {
-            consumeRightGestureTail = true
-            return
-        }
         if inlineObjectSecondaryPress(at: point) {
             consumeRightGestureTail = true
             return
@@ -253,12 +267,12 @@ extension EditorNSView {
         }
         let clickCount = UInt8(clamping: event.clickCount)
         guard !sendPresentedText(at: point, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: clickCount) else { return }
-        switch sendFoldMotionGutterPress(at: point, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, clickCount: clickCount) {
+        switch sendPresentedGutterPress(at: point, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, clickCount: clickCount) {
         case .sent:
             break
         case .dropped:
             consumeRightGestureTail = true
-        case .outsideMovingGutter:
+        case .noPresentedTarget:
             let (row, col) = cellPosition(from: event)
             encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: clickCount))
         }
@@ -278,6 +292,7 @@ extension EditorNSView {
     }
 
     package override func otherMouseDown(with event: NSEvent) {
+        retireEarlyKeyOffer()
         if reviewPane(at: convert(event.locationInWindow, from: nil)) != nil {
             consumeMiddleGestureTail = true
             return
@@ -291,24 +306,21 @@ extension EditorNSView {
         middleMousePressActive = true
         focusPolicy.pointerReturnedToEditor()
         let point = convert(event.locationInWindow, from: nil)
-        if fileLabel(at: point) != nil {
-            consumeMiddleGestureTail = true
-            return
-        }
         let (row, col) = cellPosition(from: event)
         let modifiers = KeyPressIdentity.modifierBits(from: event.modifierFlags)
         guard !sendPresentedText(event: event, button: MOUSE_BUTTON_MIDDLE, eventType: MOUSE_PRESS, clickCount: 1) else { return }
-        switch sendFoldMotionGutterPress(at: point, button: MOUSE_BUTTON_MIDDLE, modifiers: modifiers, clickCount: 1) {
+        switch sendPresentedGutterPress(at: point, button: MOUSE_BUTTON_MIDDLE, modifiers: modifiers, clickCount: 1) {
         case .sent:
             break
         case .dropped:
             consumeMiddleGestureTail = true
-        case .outsideMovingGutter:
+        case .noPresentedTarget:
             encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_MIDDLE, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: 1))
         }
     }
 
     package override func otherMouseUp(with event: NSEvent) {
+        retireEarlyKeyOffer()
         if consumeMiddleGestureTail {
             consumeMiddleGestureTail = false
             middleMousePressActive = false
@@ -324,6 +336,7 @@ extension EditorNSView {
     package override func mouseDragged(with event: NSEvent) {
         guard !consumeLeftGestureTail, !controlClickIsSecondary else { return }
         guard !inLiveResize else { return }
+        retireEarlyKeyOffer()
         if continueInlineObjectPress(event) { return }
         if isDraggingScrollIndicator {
             let point = convert(event.locationInWindow, from: nil)
@@ -355,15 +368,10 @@ extension EditorNSView {
         let point = convert(event.locationInWindow, from: nil)
         if reviewPane(at: point) != nil {
             clearCommandHoverOnLeave()
-            clearFileLabelPointerState()
+            clearPointerChromeState()
             return
         }
         lastPointerPoint = point
-        if fileLabel(at: point) != nil {
-            clearCommandHoverOnLeave()
-            clearFileLabelPointerState()
-            return
-        }
         let divider = dividerHitState(at: point)
         let capsule = divider == .none ? editorPresentation?.geometry?.foldCapsuleHit(at: point) : nil
         let objectHover = divider == .none && capsule == nil ? inlineObjectHover(at: point) : nil
@@ -397,6 +405,7 @@ extension EditorNSView {
         lastMoveCol = col
         lastMoveModifiers = modifiers
         sentCommandHover = modifiers & Self.commandHoverModifier != 0
+        retireEarlyKeyOffer()
         encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_NONE, modifiers: modifiers, eventType: MOUSE_MOTION, clickCount: 1))
     }
 
@@ -410,16 +419,17 @@ extension EditorNSView {
         clearGutterHover()
         setFoldCapsuleHover(nil)
         setInlineObjectHover(nil)
-        if trackpadGesture == nil, scrollHorizontalWindowId == nil { resetSmoothScrollState() }
+        if trackpadGesture == nil, scrollTrackpadWindowId == nil, scrollHorizontalWindowId == nil {
+            resetSmoothScrollState()
+        }
         super.mouseExited(with: event)
     }
 
     ///
     /// #2661: during an active selection drag, local presentation scrolling
     /// defers to BEAM-authoritative anchors — drag-autoscroll is BEAM-owned,
-    /// so the frontend must not layer its own ephemeral scroll offset on top
-    /// of it. Scroll-intent reports still go out normally; only the local
-    /// pixel-offset *presentation* is suppressed.
+    /// so new wheel input goes to the BEAM without local prediction. A
+    /// precise position already on screen still reconciles its earlier rows.
     var isSelectionDragActive: Bool {
         Self.isSelectionDragActive(
             hasMouseDownPoint: leftMouseDownPoint != nil,
@@ -512,7 +522,7 @@ extension EditorNSView {
         }
     }
 
-    private func foldChevronEntry(at point: NSPoint) -> (gutter: Wire.WindowGutter, entry: Wire.GutterEntry)? {
+    private func foldChevronEntry(at point: NSPoint) -> (gutter: CommittedGutter, entry: Wire.GutterEntry)? {
         guard let (gutter, _, entry) = resolvedGutterHit(at: point) else { return nil }
         guard Int(gutter.signColWidth) >= 3 else { return nil }
 
@@ -544,18 +554,18 @@ extension EditorNSView {
         isMouseInGutter = nextInGutter
         gutterHoverWindowId = nextWindowId
         gutterHoverRowIndex = nextRowIndex
-        needsDisplay = true
+        invalidateLocalPresentation()
     }
 
     /// Hovers `capsule`, or no capsule: the next frame tints it and the pointer shows a pointing hand over it.
-    func setFoldCapsuleHover(_ capsule: CGRect?) {
+    func setFoldCapsuleHover(_ capsule: CGRect?, requestDraw: Bool = true) {
         guard capsule != hoveredFoldCapsule else { return }
         hoveredFoldCapsule = capsule
         if (capsule != nil) != foldCapsuleCursorActive {
             foldCapsuleCursorActive = capsule != nil
             if foldCapsuleCursorActive { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
-        needsDisplay = true
+        if requestDraw { invalidateLocalPresentation() }
     }
 
     func clearGutterHover() {
@@ -567,10 +577,10 @@ extension EditorNSView {
         isMouseInGutter = false
         gutterHoverWindowId = nil
         gutterHoverRowIndex = nil
-        needsDisplay = true
+        invalidateLocalPresentation()
     }
 
-    private func resolvedGutterHit(at point: NSPoint) -> (gutter: Wire.WindowGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
+    private func resolvedGutterHit(at point: NSPoint) -> (gutter: CommittedGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
         guard let (surface, gutter) = gutterHit(at: point) else { return nil }
         if let pane = editorPresentation?.textLayout?.panes.first(where: { $0.windowID == gutter.windowId && $0.foldInMotion }) {
             return foldMotionGutterHit(at: point, pane: pane, surface: surface, gutter: gutter)
@@ -582,52 +592,61 @@ extension EditorNSView {
         if let presentation = visibleLocalScrollPresentation, presentation.windowId == gutter.windowId {
             y += presentation.offset.y
         }
-        let presentationRow = Int(floor(y / effectiveCellHeight)) - Int(gutter.contentRow)
+        let presentationRow: Int
+        if let snapshot = editorPresentationSnapshot {
+            let contentMinY = paneContentFrame(for: surface, snapshot: snapshot).minY
+            presentationRow = Int(floor((y - contentMinY) / effectiveCellHeight))
+        } else {
+            presentationRow = Int(floor(y / effectiveCellHeight)) - Int(gutter.contentRow)
+        }
         // The row counts visible rows and resolves to its store index, so a row a closed fold hides is never hit.
         guard let hit = surface.content.row(atPresentationRow: presentationRow),
-              let entry = gutter.entries.entry(visualRow: hit.row, rowIndex: hit.storeIndex) else { return nil }
+              let entry = gutter.entry(atStoreIndex: hit.storeIndex) else { return nil }
         return (gutter, hit.storeIndex, entry)
     }
 
     /// The gutter row under `point` while a fold moves its pane: the row the frame on screen drew there, read from that frame's rows, which already carry any local scroll.
     private func foldMotionGutterHit(
-        at point: NSPoint, pane: PresentedTextLayout.Pane, surface: PresentedWindowSurface, gutter: Wire.WindowGutter
-    ) -> (gutter: Wire.WindowGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
+        at point: NSPoint, pane: PresentedTextLayout.Pane, surface: PresentedWindowSurface, gutter: CommittedGutter
+    ) -> (gutter: CommittedGutter, rowIndex: Int, entry: Wire.GutterEntry)? {
         guard let row = pane.row(atY: point.y), let entry = surface.gutterEntry(atRowIndex: Int(row.rowIndex)) else { return nil }
         return (gutter, Int(row.rowIndex), entry)
     }
 
-    /// What a press on a line number or sign did while a fold moves in that gutter's pane.
-    enum FoldMotionGutterPress: Equatable {
-        case outsideMovingGutter, sent, dropped
+    /// Whether the presented row, rather than the committed grid, handles a gutter press.
+    enum PresentedGutterPress: Equatable {
+        case noPresentedTarget, sent, dropped
     }
 
-    /// Sends a press on a line number or sign, while a fold moves in that pane, as a text press at the start of the row drawn under the pointer; the BEAM would place a raw gutter press on the committed layout's row instead (the terminal does the same).
-    private func sendFoldMotionGutterPress(at point: NSPoint, button: UInt8, modifiers: UInt8, clickCount: UInt8) -> FoldMotionGutterPress {
+    /// A translated gutter can expose a row outside the committed grid. Use the
+    /// same row and lease as the text beside it, not a clamped grid coordinate.
+    private func sendPresentedGutterPress(at point: NSPoint, button: UInt8, modifiers: UInt8, clickCount: UInt8) -> PresentedGutterPress {
         guard let layout = editorPresentation?.textLayout,
               let (surface, gutter) = gutterHit(at: point),
-              layout.panes.contains(where: { $0.windowID == gutter.windowId && $0.foldInMotion }) else { return .outsideMovingGutter }
-        guard let target = layout.rowStartTarget(windowID: gutter.windowId, atY: point.y),
-              Self.rowStartPressPlacesCursor(surface.content.rowStore.row(at: Int(target.rowIndex))) else { return .dropped }
+              let pane = layout.panes.first(where: { $0.windowID == gutter.windowId }),
+              pane.foldInMotion || pane.scrollOffset.y != 0 else { return .noPresentedTarget }
+        guard point.y >= pane.rect.minY, point.y < pane.rect.maxY,
+              let target = layout.rowStartTarget(windowID: gutter.windowId, atY: point.y),
+              Self.rowStartPressPlacesCursor(surface.content.row(at: Int(target.rowIndex)).map(RenderRow.init)) else { return .dropped }
         textGestureWindows[button] = target.windowID
         encoder.send(.editorText(target: target, button: button, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: clickCount, scrollX: 0, scrollY: 0))
         return .sent
     }
 
-    /// Whether a text press at the start of `row` only places the cursor, as a gutter press does: a virtual, block or wrapped row has no line start there, and a fold header that begins with its capsule would open the fold.
-    package static func rowStartPressPlacesCursor(_ row: GUIVisualRow?) -> Bool {
+    /// Whether this gutter row can route to a source position without activating an object or fold capsule.
+    package static func rowStartPressPlacesCursor(_ row: RenderRow?) -> Bool {
         guard let row else { return false }
         switch row.kind {
-        case .normal:
+        case .normal, .wrapContinuation:
             return true
         case .foldStart:
             return (CoreTextMetalRenderer.foldCapsuleSpan(of: row)?.startCol ?? 1) > 0
-        case .virtualLine, .block, .wrapContinuation:
+        case .virtualLine, .block:
             return false
         }
     }
 
-    private func gutterHit(at point: NSPoint) -> (surface: PresentedWindowSurface, gutter: Wire.WindowGutter)? {
+    private func gutterHit(at point: NSPoint) -> (surface: PresentedWindowSurface, gutter: CommittedGutter)? {
         guard point.x >= 0, point.y >= 0 else { return nil }
         let screenRow = Int(point.y / effectiveCellHeight)
 
@@ -641,9 +660,8 @@ extension EditorNSView {
 
         for surface in snapshot.surfaces {
             guard let gutter = surface.gutter.gutter else { continue }
-            let startRow = Int(gutter.contentRow)
-            let endRow = startRow + Int(gutter.contentHeight)
-            guard screenRow >= startRow && screenRow < endRow else { continue }
+            let contentFrame = paneContentFrame(for: surface, snapshot: snapshot)
+            guard point.y >= contentFrame.minY && point.y < contentFrame.maxY else { continue }
 
             let gutterX = CGFloat(gutter.contentCol) * cellWidth + CoreTextMetalRenderer.gutterLeftMarginPt
             let gutterWidth = CGFloat(gutter.lineNumberWidth) + CGFloat(gutter.signColWidth)
@@ -660,9 +678,23 @@ extension EditorNSView {
         clearSmoothScrollStateIfTargetWindowMissing()
         let rawPoint = convert(event.locationInWindow, from: nil)
         let point = presentationNormalizedPoint(rawPoint)
-        let row = Int16(point.y / effectiveCellHeight)
+        let row = cellRow(at: point)
         let col = cellColumn(at: point, row: row)
         return (row, col)
+    }
+
+    private func cellRow(at point: NSPoint) -> Int16 {
+        if let snapshot = editorPresentationSnapshot, effectiveCellHeight > 0 {
+            let screenRow = Int(floor(point.y / effectiveCellHeight))
+            if let geometry = paneGeometryHit(at: point, screenRow: screenRow),
+               let surface = snapshot.surface(for: geometry.windowId),
+               surface.content.fileIdentity?.showsLabel == true {
+                let contentMinY = paneContentFrame(for: surface, snapshot: snapshot).minY
+                let localRow = max(0, Int(floor((point.y - contentMinY) / effectiveCellHeight)))
+                return Int16(clamping: Int(geometry.contentRect.row) + localRow)
+            }
+        }
+        return Int16(point.y / effectiveCellHeight)
     }
 
     func presentationNormalizedPoint(_ point: NSPoint) -> NSPoint {
@@ -769,7 +801,7 @@ extension EditorNSView {
         return max(0, Int16(gutter.contentCol) + localCol)
     }
 
-    private func gutterForCellPosition(at point: NSPoint, row: Int16) -> Wire.WindowGutter? {
+    private func gutterForCellPosition(at point: NSPoint, row: Int16) -> CommittedGutter? {
         guard row >= 0 else { return nil }
         let rowValue = Int(row)
         guard let snapshot = editorPresentationSnapshot else { return nil }
@@ -808,6 +840,14 @@ extension EditorNSView {
 
     private func paneGeometries(at point: NSPoint, screenRow: Int) -> [GUIPaneGeometry] {
         guard let snapshot = editorPresentationSnapshot else { return [] }
+        if let geo = paneGeometryProjection(for: snapshot), bounds.width > 0, bounds.height > 0 {
+            let scale = window?.backingScaleFactor ?? 2.0
+            let matched = snapshot.surfaces.compactMap { surface -> GUIPaneGeometry? in
+                let paneFrame = geo.frame(for: surface.paneGeometry.totalRect, viewport: bounds.size, displayScale: scale)
+                return paneFrame.contains(point) ? surface.paneGeometry : nil
+            }
+            if !matched.isEmpty { return matched }
+        }
         let rawCol = Int(point.x / cellWidth)
 
         return snapshot.surfaces.map(\.paneGeometry).filter { geometry in
@@ -815,31 +855,7 @@ extension EditorNSView {
         }
     }
 
-    /// Label geometry comes from the frame on screen, without the text scroll transform.
-    func fileLabel(at point: NSPoint) -> EditorAccessibilityIdentity? {
-        guard bounds.contains(point), let presentation = editorPresentation else { return nil }
-        for surface in presentation.snapshot.surfaces {
-            guard let (_, rect) = visibleFileLabel(for: surface, presentation: presentation), rect.contains(point) else { continue }
-            return fileLabelIdentity(for: surface)
-        }
-        return nil
-    }
-
-    func visibleFileLabel(for surface: PresentedWindowSurface, presentation: VisibleEditorPresentation)
-        -> (PresentedFileLabel, CGRect)? {
-        guard
-              presentation.textLayout?.renderedWindowIDs.contains(surface.windowId) ?? true,
-              let label = surface.fileLabel else { return nil }
-        let rect = label.rect(cellWidth: cellWidth, rowPitch: effectiveCellHeight).intersection(bounds)
-        return rect.isNull || rect.isEmpty ? nil : (label, rect)
-    }
-
-    func fileLabelIdentity(for surface: PresentedWindowSurface) -> EditorAccessibilityIdentity {
-        EditorAccessibilityIdentity(connectionID: dispatcher.connectionID,
-                                    windowID: surface.windowId, generation: surface.content.accessibilityGeneration)
-    }
-
-    func clearFileLabelPointerState() {
+    func clearPointerChromeState() {
         clearMotionHistory()
         setFoldCapsuleHover(nil)
         if dividerDragState == .none { setDividerCursorState(.none) }

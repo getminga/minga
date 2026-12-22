@@ -15,12 +15,16 @@ defmodule Minga.Docs.AgentsMdTest do
              |> Enum.map(&Path.relative_to(&1, @root)))
   @code_organization "docs/agents/code-organization.md"
   @elixir_style "docs/agents/elixir-style.md"
-  @repo_prefix ~r/^(lib|test|docs|macos|go|zig|scripts|credo|config|mix|extensions)\//
+  @repo_prefix ~r/^(lib|test|docs|macos|go|rust|zig|scripts|credo|config|mix|extensions)\//
   @module_name ~r/^Minga(?:Editor|Agent)?(?:\.[A-Z][A-Za-z0-9]*)*$/
 
   # Some generated sources are gitignored, so a fresh checkout has no such file until `mix codegen` runs.
   # A guide may still name them: the committed generator declares every path it writes.
   @generated_paths Minga.Mix.ProtocolGenerator.generated_paths()
+
+  # Local build output is gitignored, and only a local build (Xcode on a Mac, Cargo for Rust) creates it.
+  # A fresh or Elixir-only checkout never has it, but a guide may still name it.
+  @local_build_output ["macos/DerivedData", "rust/target"]
 
   for guide <- @guides do
     @guide guide
@@ -37,6 +41,15 @@ defmodule Minga.Docs.AgentsMdTest do
         |> Enum.reject(&path_exists?/1)
 
       assert missing == [], "#{@guide} names missing paths:\n#{Enum.join(missing, "\n")}"
+    end
+  end
+
+  test "every local build output a guide may name is gitignored" do
+    ignored = File.read!(Path.join(@root, ".gitignore"))
+
+    for directory <- @local_build_output do
+      assert ignored =~ directory <> "/",
+             "#{directory} is not gitignored, so a guide naming it must name a real path"
     end
   end
 
@@ -67,7 +80,7 @@ defmodule Minga.Docs.AgentsMdTest do
       |> Enum.filter(fn {check, params} ->
         params != false and String.starts_with?(Atom.to_string(check), "Elixir.Minga.Credo.")
       end)
-      |> Enum.map(fn {check, _params} -> {Enum.at(Module.split(check), -1), check.id()} end)
+      |> Enum.map(fn {check, _params} -> {List.last(Module.split(check)), check.id()} end)
 
     documented =
       ~r/^\| `([A-Za-z]+Check)` \| (EX\d+) \|/m
@@ -96,7 +109,10 @@ defmodule Minga.Docs.AgentsMdTest do
     |> String.trim_trailing("/")
   end
 
-  defp path_exists?(path), do: on_disk?(path) or generated?(path)
+  defp path_exists?(path), do: on_disk?(path) or generated?(path) or local_build_output?(path)
+
+  defp local_build_output?(path),
+    do: Enum.any?(@local_build_output, &(path == &1 or String.starts_with?(path, &1 <> "/")))
 
   defp on_disk?(path) do
     absolute = Path.join(@root, path)

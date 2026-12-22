@@ -25,24 +25,24 @@ docker run --rm --platform "linux/$arch" -v "$packages:/packages:ro" \
   cd "$HOME"
   test "$(dpkg --print-architecture)" = "$ARCH"
   apt-get update -qq
-  apt-get install -y -qq --no-install-recommends "/packages/minga_${VERSION}_${ARCH}.deb" >/dev/null
+  apt-get install -y -qq --no-install-recommends "/packages/minga-headless_${VERSION}_${ARCH}.deb" >/dev/null
   test "$(minga --version)" = "minga $VERSION"
   if dpkg-query -W -f="\${db:Status-Status}" libgtk-4-1 2>/dev/null | grep -Fxq installed; then
-    echo "Terminal package unexpectedly installed GTK4" >&2
+    echo "Headless package unexpectedly installed GTK4" >&2
     exit 1
   fi
-  if DISPLAY=:12345 minga +gui > missing.log 2>&1; then
-    echo "Terminal-only install accepted +gui" >&2
+  if DISPLAY=:12345 minga > missing.log 2>&1; then
+    echo "Headless-only install accepted graphical launch" >&2
     exit 1
   fi
   grep -F "GTK4 renderer not installed" missing.log
-  test "$(DISPLAY=:12345 minga +gui --version)" = "minga $VERSION"
+  test "$(DISPLAY=:12345 minga --version)" = "minga $VERSION"
 
-  apt-get install -y -qq --no-install-recommends "/packages/minga-gtk_${VERSION}_${ARCH}.deb" \
+  apt-get install -y -qq --no-install-recommends "/packages/minga_${VERSION}_${ARCH}.deb" \
     xvfb xauth xdotool fonts-dejavu-core desktop-file-utils >/dev/null
-  test "$(dpkg-query -W -f="\${Version}" minga-gtk)" = "$(dpkg-query -W -f="\${Version}" minga)"
+  test "$(dpkg-query -W -f="\${Version}" minga)" = "$(dpkg-query -W -f="\${Version}" minga-headless)"
   bash /smoke-installed-linux-gtk "$VERSION"
-  apt-get remove -y -qq minga-gtk >/dev/null
+  apt-get remove -y -qq minga >/dev/null
   test ! -e "/usr/lib/minga/lib/minga-${VERSION}/priv/minga-renderer-gtk"
   test "$(minga --version)" = "minga $VERSION"
 '

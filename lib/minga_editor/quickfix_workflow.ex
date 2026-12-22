@@ -4,11 +4,13 @@ defmodule MingaEditor.QuickfixWorkflow do
   alias Minga.Buffer
   alias Minga.Command.Parser
   alias MingaEditor.Commands.BufferManagement
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Layout
   alias MingaEditor.Quickfix
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State
@@ -102,31 +104,49 @@ defmodule MingaEditor.QuickfixWorkflow do
   defp each_item(state, parsed) do
     case Quickfix.entries(state.interaction.quickfix) do
       [] -> NoticeWorkflow.publish(state, "The quickfix list is empty")
-      entries -> Enum.reduce_while(entries, state, &execute_item(&1, &2, parsed))
+      entries -> execute_items(state, entries, parsed)
     end
   end
 
-  @spec execute_item(Quickfix.entry(), State.t(), Parser.parsed()) :: {:cont | :halt, State.t()}
-  defp execute_item(entry, state, parsed) do
+  @spec execute_items(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
+  defp execute_items(state, [], _parsed), do: state
+
+  defp execute_items(state, [entry | rest], parsed) do
     case visit(state, entry) do
       {:ok, focused} ->
         command =
           if match?({:normal, :whole_buffer, _}, parsed), do: normal_at_item(parsed), else: parsed
 
-        next = KeyDispatch.dispatch_command(focused, {:execute_ex_command, command})
-
-        if next.workspace.editing.pending_keep != nil or Minga.Editing.mode(next) != :normal do
-          {:halt,
-           NoticeWorkflow.publish(
-             next,
-             "Quickfix stopped at a command that needs another input or decision"
-           )}
-        else
-          {:cont, next}
-        end
+        focused
+        |> KeyDispatch.dispatch_command({:execute_ex_command, command})
+        |> settle_item(rest, parsed)
 
       {:error, _} = error ->
-        {:halt, announce_visit(error)}
+        announce_visit(error)
+    end
+  end
+
+  @spec settle_item(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
+  defp settle_item(state, rest, parsed) do
+    if Ordered.suspended_replay?(state) do
+      Ordered.after_replay(state, fn
+        state, :resume -> continue_items(state, rest, parsed)
+        state, :abort -> state
+      end)
+    else
+      continue_items(state, rest, parsed)
+    end
+  end
+
+  @spec continue_items(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
+  defp continue_items(state, rest, parsed) do
+    if state.workspace.editing.pending_keep != nil or Minga.Editing.mode(state) != :normal do
+      NoticeWorkflow.publish(
+        state,
+        "Quickfix stopped at a command that needs another input or decision"
+      )
+    else
+      execute_items(state, rest, parsed)
     end
   end
 
@@ -134,7 +154,7 @@ defmodule MingaEditor.QuickfixWorkflow do
   defp normal_at_item({:normal, :whole_buffer, keys}), do: {:normal, :current_line, keys}
 
   @spec visit(State.t(), Quickfix.entry()) :: {:ok | :error, State.t()}
-  defp visit(state, {_path, _, {:review_unit, buffer, unit}}) do
+  defp visit(state, {_path, _, {:review_unit, buffer, unit, _target}}) do
     window_id =
       case TaskReviewWorkflow.focused(state) do
         {_, {_, _, parent}} -> parent
@@ -144,21 +164,34 @@ defmodule MingaEditor.QuickfixWorkflow do
     visit_unit(state, window_id, buffer, unit)
   end
 
-  defp visit(state, {_path, _position, {kind, _target}} = entry)
+  defp visit(state, {path, _position, {kind, _target}} = entry)
        when kind in [:captured_file, :picker_file] do
-    case ResultListWorkflow.open_location(state, entry) do
-      {:ok, opened} -> {:ok, opened}
-      {:unavailable, retained} -> {:error, retained}
-    end
+    visit_file_path(state, path, fn ->
+      case ResultListWorkflow.open_location(state, entry) do
+        {:ok, opened} -> {:ok, opened}
+        {:unavailable, retained} -> {:error, retained}
+      end
+    end)
   end
 
   defp visit(state, {path, position, :file}) do
+    visit_file_path(state, path, fn -> visit_plain_file(state, path, position) end)
+  end
+
+  @spec visit_file_path(State.t(), Path.t(), (-> {:ok | :error, State.t()})) ::
+          {:ok | :error, State.t()}
+  defp visit_file_path(state, path, visit) do
+    if InFileReview.rejecting_path?(state, path), do: {:error, state}, else: visit.()
+  end
+
+  @spec visit_plain_file(State.t(), Path.t(), Buffer.position()) :: {:ok | :error, State.t()}
+  defp visit_plain_file(state, path, position) do
     opened = BufferManagement.execute(state, {:execute_ex_command, {:edit, path}})
 
     with buffer when is_pid(buffer) <- opened.workspace.buffers.active,
-         ^path <- Buffer.file_path(buffer),
-         version = Buffer.version(buffer),
-         {:ok, ^position} <- Buffer.move_to_if_version(buffer, version, position) do
+         false <- InFileReview.rejecting_buffer?(opened, buffer),
+         {^path, _ver, _seq} = identity <- Buffer.file_sync_revision(buffer),
+         {:ok, ^position} <- Buffer.move_to_if_snapshot(buffer, identity, position) do
       {:ok, opened}
     else
       _ -> {:error, opened}
@@ -179,9 +212,15 @@ defmodule MingaEditor.QuickfixWorkflow do
   defp visit_unit(state, window_id, buffer, unit) do
     windows = state.workspace.windows
 
-    with {:ok, %Window{content: {:buffer, _}} = window} <- Windows.fetch(windows, window_id),
+    with false <- InFileReview.rejecting_buffer?(state, buffer),
+         {:ok, %Window{content: {:buffer, _}} = window} <- Windows.fetch(windows, window_id),
          {:ok, position} <- Buffer.move_to_review_unit(buffer, unit) do
-      target = window |> Window.show_buffer(buffer) |> Window.set_cursor(position)
+      target =
+        window
+        |> Window.show_buffer(buffer)
+        |> MingaEditor.WindowSync.attach_window()
+        |> Window.set_cursor(position)
+
       windows = Windows.replace_window(windows, window_id, target)
       focused = WindowFocus.focus_surviving_window(state, windows, window_id)
 

@@ -11,14 +11,31 @@
 # done: fast lint, then the non-heavy ExUnit suite (skipped on site-only branches), site build and link check when site inputs changed, then Swift build and MingaTests when macOS inputs changed.
 set -uo pipefail
 
-mode=${1:-fast}
-case "$mode" in
-  fast|full|done) ;;
-  *)
-    echo "usage: scripts/lint [fast|full|done]" >&2
-    exit 2
-    ;;
+mode=""
+serial=0
+case "${MINGA_LINT_SERIAL:-}" in
+  ""|0|false|FALSE|no|NO|off|OFF) serial=0 ;;
+  *) serial=1 ;;
 esac
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --serial) serial=1 ;;
+    fast|full|done)
+      if [ -n "$mode" ]; then
+        echo "usage: scripts/lint [--serial] [fast|full|done]" >&2
+        exit 2
+      fi
+      mode=$1
+      ;;
+    *)
+      echo "usage: scripts/lint [--serial] [fast|full|done]" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+mode=${mode:-fast}
 
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
@@ -49,11 +66,20 @@ trap 'rm -rf "$log_dir"' EXIT
 names=()
 status_of() { cat "$log_dir/$1.status" 2>/dev/null || echo 1; }
 
-# run NAME CMD... : run one check in the background, capturing output and exit status.
+# run NAME CMD... : run one check (concurrently unless serial=1), capturing output and exit status.
 run() {
   local name=$1
   shift
   names+=("$name")
+  if [ "$serial" = 1 ]; then
+    local start rc
+    start=$(date +%s)
+    "$@" >"$log_dir/$name.log" 2>&1
+    rc=$?
+    echo "$rc" >"$log_dir/$name.status"
+    echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+    return 0
+  fi
   (
     start=$(date +%s)
     "$@" >"$log_dir/$name.log" 2>&1
@@ -71,7 +97,7 @@ skip() {
   echo 0 >"$log_dir/$1.seconds"
 }
 
-# chain NAME1 CMD1 [NAME CMD]... : run CMD1, then every following command concurrently, only when CMD1 succeeds. One background job.
+# chain NAME1 CMD1 [NAME CMD]... : run CMD1, then every following command (concurrently unless serial=1), only when CMD1 succeeds.
 chain() {
   local first=$1 first_cmd=$2
   shift 2
@@ -81,6 +107,30 @@ chain() {
   for ((i = 0; i < ${#followers[@]}; i += 2)); do
     names+=("${followers[i]}")
   done
+  if [ "$serial" = 1 ]; then
+    local start rc name cmd
+    start=$(date +%s)
+    bash -c "$first_cmd" >"$log_dir/$first.log" 2>&1
+    rc=$?
+    echo "$rc" >"$log_dir/$first.status"
+    echo $(( $(date +%s) - start )) >"$log_dir/$first.seconds"
+    if [ "$rc" -ne 0 ]; then
+      for ((i = 0; i < ${#followers[@]}; i += 2)); do
+        echo "$first failed, no BEAM files to analyze" >"$log_dir/${followers[i]}.log"
+        echo skip >"$log_dir/${followers[i]}.status"
+        echo 0 >"$log_dir/${followers[i]}.seconds"
+      done
+      return 0
+    fi
+    for ((i = 0; i < ${#followers[@]}; i += 2)); do
+      name=${followers[i]} cmd=${followers[i + 1]}
+      start=$(date +%s)
+      bash -c "$cmd" >"$log_dir/$name.log" 2>&1
+      echo $? >"$log_dir/$name.status"
+      echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+    done
+    return 0
+  fi
   (
     start=$(date +%s)
     bash -c "$first_cmd" >"$log_dir/$first.log" 2>&1

@@ -45,10 +45,7 @@ defmodule MingaAgent.Session.PrefixTest do
   defp completed(prefix) do
     {:ok, :applied, initial} = Continuation.change_prefix(Continuation.new(), prefix)
     {:ok, request, active} = Continuation.begin_request(initial, "request-1", 1, "first")
-
-    outcome =
-      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("answer")))
-
+    outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
     {:ok, continuation} = Continuation.complete(active, outcome, 2)
     {request, continuation}
   end
@@ -130,12 +127,7 @@ defmodule MingaAgent.Session.PrefixTest do
         changed
       )
 
-    wrong =
-      Outcome.new(
-        wrong_request,
-        List.insert_at(request.messages, -1, Context.assistant("answer"))
-      )
-
+    wrong = Outcome.new(wrong_request, request.messages ++ [Context.assistant("answer")])
     assert {:error, :stale_outcome} = Continuation.complete(active, wrong, 2)
     assert active.active_request == request
   end
@@ -150,10 +142,18 @@ defmodule MingaAgent.Session.PrefixTest do
              Continuation.change_prefix(idle, changed)
 
     assert transition.actions == [:cancel_retain, :new_session]
-    assert idle.messages == List.insert_at(request.messages, -1, Context.assistant("answer"))
+    assert idle.messages == request.messages ++ [Context.assistant("answer")]
     assert map_size(idle.prefixes.epochs) == 1
 
     {:ok, next, active} = Continuation.begin_request(idle, "request-2", 3, "inspect again")
+
+    {:ok, dispatch, _messages, assessing} =
+      Continuation.begin_dispatch(active, next.request_id, :initial, [], nil, self())
+
+    {:ok, limits} = Limits.new(%{input: nil, context: nil, output: nil, request_output: 16})
+    fits = RequestCapacity.assess(limits, {:provider_count, 30}, {:encoded, 16}, 100)
+    digest = :crypto.hash(:sha256, "prefix-test-checkpoint")
+    {:ok, admitted_dispatch} = Continuation.assess_dispatch(assessing, dispatch, digest, fits)
 
     assistant = %Message{
       role: :assistant,
@@ -162,17 +162,16 @@ defmodule MingaAgent.Session.PrefixTest do
 
     {:ok, _checkpoint, checkpointed} =
       Continuation.checkpoint_tool_group(
-        active,
+        admitted_dispatch,
         next.request_id,
-        List.insert_at(next.messages, -1, assistant),
-        [
-          %{tool_call_id: "call", name: "inspect", arguments: %{}}
-        ]
+        next.messages ++ [assistant],
+        [%{tool_call_id: "call", name: "inspect", arguments: %{}}]
       )
 
     assert {:error, :request_active} = Continuation.change_prefix(checkpointed, changed)
     assert {:error, :request_active} = Continuation.change_model_prefix(checkpointed, changed)
-    unsettled = Continuation.cancel(checkpointed)
+    assert {:error, :effect_reconciliation_required} = Continuation.cancel(checkpointed)
+    unsettled = Continuation.interrupt_request(checkpointed)
 
     assert {:error, :effect_reconciliation_required} =
              Continuation.change_prefix(unsettled, changed)
@@ -237,7 +236,7 @@ defmodule MingaAgent.Session.PrefixTest do
 
     assert request.epoch_id == captured.epoch_id
     assert request.prefix == captured
-    assert request.messages == List.insert_at(history.messages, -1, Context.user("second"))
+    assert request.messages == history.messages ++ [Context.user("second")]
     assert {:error, :request_active} = Continuation.change_prefix(active, current)
 
     changed_authentication =
@@ -338,7 +337,7 @@ defmodule MingaAgent.Session.PrefixTest do
     {:ok, next, _active} =
       Continuation.begin_request(compacted, "after-compaction", 3, "continue")
 
-    assert next.messages == List.insert_at(window, -1, Context.user("continue"))
+    assert next.messages == window ++ [Context.user("continue")]
     assert next.epoch_id == prefix.epoch_id
     assert next.prefix.instructions == prefix.instructions
     assert hd(compacted.boundaries).epoch_id == prefix.epoch_id
@@ -451,10 +450,25 @@ defmodule MingaAgent.Session.PrefixTest do
     assert {:error, :invalid_prefix_store} = restore.([zeta, alpha])
   end
 
-  test "empty native windows retain historical identity and cannot acquire a replacement prefix" do
+  test "empty replacement drops boundaries and empty restored windows keep historical identity" do
     prefix = candidate()
     {_request, history} = completed(prefix)
-    {:ok, compacted} = Continuation.replace_messages(history, [])
+    assert {:ok, cleared} = Continuation.replace_messages(history, [])
+    assert cleared.messages == []
+    assert cleared.boundaries == []
+
+    {:ok, compacted} =
+      Continuation.restore(
+        [],
+        history.revision,
+        history.durable_revision,
+        [],
+        history.branch_messages,
+        :lossless,
+        nil,
+        prefixes: history.prefixes
+      )
+
     assert {:ok, :unchanged, ^compacted} = Continuation.change_prefix(compacted, prefix)
 
     assert {:error, {:portable_context_transition_required, _}} =
@@ -475,6 +489,7 @@ defmodule MingaAgent.Session.PrefixTest do
       "saved" => %{
         messages: [Context.system(first.instructions), Context.user("saved")],
         boundaries: [],
+        revision: 1,
         epoch_id: first.epoch_id
       }
     }
@@ -482,8 +497,8 @@ defmodule MingaAgent.Session.PrefixTest do
     {:ok, initial} =
       Continuation.restore(
         [Context.system(first.instructions)],
-        0,
-        0,
+        1,
+        1,
         [],
         branches,
         :lossless,
@@ -576,6 +591,7 @@ defmodule MingaAgent.Session.PrefixTest do
       "wrong" => %{
         messages: history.messages,
         boundaries: history.boundaries,
+        revision: history.revision,
         epoch_id: second.epoch_id
       }
     }
@@ -660,9 +676,7 @@ defmodule MingaAgent.Session.PrefixTest do
         {:ok, request, active} =
           Continuation.begin_request(history, "request-#{turn}", turn * 2, "next")
 
-        outcome =
-          Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("answer")))
-
+        outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
         {:ok, completed} = Continuation.complete(active, outcome, turn * 2 + 1)
         completed
       end)
@@ -696,7 +710,7 @@ defmodule MingaAgent.Session.PrefixTest do
              Continuation.begin_request(reopened, "after-switch", 3, "continue")
 
     assert next.prefix == target
-    assert next.messages == List.insert_at(switched.messages, -1, Context.user("continue"))
+    assert next.messages == switched.messages ++ [Context.user("continue")]
     assert {:ok, historical} = Continuation.switch_branch(reopened, "original")
     assert historical.messages == history.messages
     assert historical.prefixes.selected == first.epoch_id
@@ -710,7 +724,7 @@ defmodule MingaAgent.Session.PrefixTest do
     {_request, history} = completed(first)
     {:ok, request, active} = Continuation.begin_request(history, "thinking-only", 3, "think")
     thinking = %Message{role: :assistant, content: [ContentPart.thinking("private reasoning")]}
-    outcome = Outcome.new(request, List.insert_at(request.messages, -1, thinking))
+    outcome = Outcome.new(request, request.messages ++ [thinking])
     {:ok, completed} = Continuation.complete(active, outcome, 4)
 
     assert {:ok, :applied, switched} =
@@ -719,7 +733,7 @@ defmodule MingaAgent.Session.PrefixTest do
     assert {:ok, restored} = switched |> ContinuationCodec.encode() |> ContinuationCodec.decode()
     # The stored history is not rewritten; the next request converts it for its model.
     assert {:ok, branch} = Continuation.branch_at(restored, "thinking", 4)
-    assert Enum.at(branch.messages, -1) == thinking
+    assert List.last(branch.messages) == thinking
   end
 
   test "file references cannot inherit a replacement key or account through model selection" do
@@ -731,7 +745,7 @@ defmodule MingaAgent.Session.PrefixTest do
     {:ok, history} =
       Continuation.complete(
         active,
-        Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("read"))),
+        Outcome.new(request, request.messages ++ [Context.assistant("read")]),
         2
       )
 

@@ -25,6 +25,8 @@ defmodule Minga.Mode.Eval do
   alias Minga.Mode
   alias Minga.Mode.EvalState
 
+  require Minga.Mode
+
   # Special codepoints
   @escape 27
   @enter 13
@@ -48,32 +50,32 @@ defmodule Minga.Mode.Eval do
   @spec handle_key(Mode.key(), EvalState.t()) :: Mode.result()
 
   # Enter → evaluate the accumulated input
-  def handle_key({@enter, mods}, %EvalState{input: ""} = state)
+  def handle_key({@enter, mods}, %EvalState{input: ""})
       when band(mods, @chord_mods) == 0 do
-    {:transition, :normal, %{state | input: ""}}
+    {:transition, :normal, Mode.initial_state()}
   end
 
-  def handle_key({@enter, mods}, %EvalState{input: input} = state)
+  def handle_key({@enter, mods}, %EvalState{input: input})
       when band(mods, @chord_mods) == 0 do
-    {:execute_then_transition, [{:eval_expression, input}], :normal, %{state | input: ""}}
+    {:execute_then_transition, [{:eval_expression, input}], :normal, Mode.initial_state()}
   end
 
   # Escape → cancel, return to Normal without evaluating
-  def handle_key({@escape, _mods}, %EvalState{} = state) do
-    {:transition, :normal, %{state | input: ""}}
+  def handle_key({@escape, _mods}, %EvalState{}) do
+    {:transition, :normal, Mode.initial_state()}
   end
 
   # Backspace (DEL 127 or BS 8) — remove last char; if empty → Normal
   def handle_key({cp, _mods}, %EvalState{input: input} = state) when cp in [8, 127] do
     case input do
       "" ->
-        {:transition, :normal, state}
+        {:transition, :normal, Mode.initial_state()}
 
       _ ->
         new_input = String.slice(input, 0, String.length(input) - 1)
 
         if new_input == "" do
-          {:transition, :normal, %{state | input: ""}}
+          {:transition, :normal, Mode.initial_state()}
         else
           {:continue, %{state | input: new_input}}
         end
@@ -88,18 +90,8 @@ defmodule Minga.Mode.Eval do
 
   # Printable Unicode characters (no modifiers) → append to input
   def handle_key({codepoint, 0}, %EvalState{input: input} = state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char =
-      try do
-        <<codepoint::utf8>>
-      rescue
-        ArgumentError -> nil
-      end
-
-    case char do
-      nil -> {:continue, state}
-      c -> {:continue, %{state | input: input <> c}}
-    end
+      when Mode.is_printable_codepoint(codepoint) do
+    {:continue, %{state | input: input <> <<codepoint::utf8>>}}
   end
 
   # Ignore all other keys (control sequences, etc.)

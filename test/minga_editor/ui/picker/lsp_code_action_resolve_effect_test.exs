@@ -1,7 +1,7 @@
 defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
   @moduledoc "Behavior tests for supervised deferred code-action resolve."
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.LSP.DocumentContext
@@ -39,12 +39,13 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
     :ok = BufferProcess.open(buffer, path)
 
     test_pid = self()
-    client = start_supervised!({Task, fn -> fake_client_loop(test_pid) end})
-    SyncServer.put_clients(buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(buffer) end)
-
     snapshot = Minga.Buffer.text_snapshot(buffer)
     uri = SyncServer.path_to_uri(path)
+    baselines = %{uri => Minga.LSP.Client.OpenDocument.open(uri, buffer, snapshot)}
+    client = start_supervised!({Task, fn -> fake_client_loop(test_pid, baselines) end})
+    assert_receive {:lsp_resolve_fixture_ready, ^client}
+    SyncServer.put_clients(buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(buffer) end)
 
     context = %DocumentContext{
       client: client,
@@ -53,7 +54,7 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
       buffer_revision: snapshot.version,
       buffer_sequence: snapshot.sequence,
       lsp_version: 1,
-      workspace_baselines: %{uri => Minga.LSP.Client.OpenDocument.open(uri, buffer, snapshot)},
+      workspace_baselines: baselines,
       encoding: :utf16
     }
 
@@ -110,22 +111,29 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
     refute_receive {:client_request, "workspace/executeCommand", _params}
   end
 
-  defp fake_client_loop(parent) do
+  defp fake_client_loop(parent, baselines) do
+    Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+    Minga.LSP.Client.Metadata.publish_open_documents(baselines)
+    send(parent, {:lsp_resolve_fixture_ready, self()})
+    do_fake_client_loop(parent)
+  end
+
+  defp do_fake_client_loop(parent) do
     receive do
       {:"$gen_call", from, {:validate_document_version, _uri, 1, _buffer, _revision, _sequence}} ->
         GenServer.reply(from, :ok)
-        fake_client_loop(parent)
+        do_fake_client_loop(parent)
 
       {:"$gen_cast", {:async_request, "codeAction/resolve", action, caller, ref}} ->
         send(parent, {:resolve_request, caller, ref, action})
-        fake_client_loop(parent)
+        do_fake_client_loop(parent)
 
       {:"$gen_cast", {:async_request, method, params, _caller, _ref}} ->
         send(parent, {:client_request, method, params})
-        fake_client_loop(parent)
+        do_fake_client_loop(parent)
 
       _other ->
-        fake_client_loop(parent)
+        do_fake_client_loop(parent)
     end
   end
 end

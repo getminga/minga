@@ -1,11 +1,12 @@
 defmodule Minga.Telemetry.StartupProgress do
   @moduledoc "Reports isolated extension compilation while the editor is still starting."
 
+  @compile_event [:minga, :extension, :compile]
   @native_prefix "MINGA_STARTUP_COMPILE\t"
   @hex_trace __MODULE__
   @typep destination :: :native | :terminal
 
-  @doc "Runs the config load, reporting its extension compile progress when startup reporting is on."
+  @doc "Runs a config load, reporting any extension it compiles to whoever started the editor. Without `MINGA_BOOT_PROGRESS` set it only runs the load."
   @spec during_config_load((-> result)) :: result when result: var
   def during_config_load(load) when is_function(load, 0) do
     case destination() do
@@ -14,7 +15,7 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc "Runs a Hex install, reporting its compile progress when startup reporting is on."
+  @doc "Runs a Hex install under a compiler tracer, so each listed application is reported as it starts compiling. Outside a reported config load it only runs the install."
   @spec during_hex_install([atom()], (-> result)) :: result when result: var
   def during_hex_install(applications, install) do
     case Process.get(__MODULE__) do
@@ -23,7 +24,11 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc "Compiler tracer hook that records the start and end of an extension compile."
+  @doc "Whether `line` is a startup progress record for the macOS app rather than text meant for a person."
+  @spec record?(String.t()) :: boolean()
+  def record?(line) when is_binary(line), do: String.starts_with?(line, @native_prefix)
+
+  @doc "Compiler tracer callback; public because the compiler calls it by module name."
   @spec trace(term(), Macro.Env.t()) :: :ok
   def trace(:start, %Macro.Env{}) do
     app = Mix.Project.config()[:app]
@@ -69,10 +74,10 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc "Telemetry handler that reports extension compile start and stop events to the terminal or native frontend."
+  @doc "Telemetry handler for extension compile events; public because it is attached as a remote capture."
   @spec handle_compile([atom()], map(), map(), destination()) :: :ok
   def handle_compile(
-        [:minga, :extension, :compile, :start],
+        @compile_event ++ [:start],
         _measurements,
         %{source: {:extension, name}},
         mode
@@ -80,7 +85,7 @@ defmodule Minga.Telemetry.StartupProgress do
     report_compiling(name, mode)
   end
 
-  def handle_compile([:minga, :extension, :compile, phase], _measurements, _metadata, :native)
+  def handle_compile(@compile_event ++ [phase], _measurements, _metadata, :native)
       when phase in [:stop, :exception],
       do: write_native(nil)
 
@@ -95,7 +100,7 @@ defmodule Minga.Telemetry.StartupProgress do
   @spec report_during((-> result), destination()) :: result when result: var
   defp report_during(load, mode) do
     id = {__MODULE__, self()}
-    events = for phase <- [:start, :stop, :exception], do: [:minga, :extension, :compile, phase]
+    events = for phase <- [:start, :stop, :exception], do: @compile_event ++ [phase]
     :ok = :telemetry.attach_many(id, events, &__MODULE__.handle_compile/4, mode)
     previous = Process.put(__MODULE__, mode)
 

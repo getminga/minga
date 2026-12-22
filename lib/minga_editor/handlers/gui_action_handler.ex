@@ -14,6 +14,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.Buffer
   alias Minga.Mode.CommandState
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ModelineInspection
@@ -23,7 +24,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias Minga.FileWatcher
   alias Minga.Git
-  alias Minga.LSP.Supervisor, as: LspSupervisor
   alias Minga.LSP.SyncServer, as: LspSyncServer
 
   alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
@@ -61,10 +61,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
-  alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Search, as: SearchData
-  alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
 
   alias MingaAgent.Session, as: AgentSession
@@ -77,6 +75,28 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   @type state :: EditorState.t()
 
   # ── Public entry point ───────────────────────────────────────────────
+
+  @doc "Classifies frontend observations and service replies, not user commands."
+  defguard is_service_action(action)
+           when action in [
+                  :chat_scrolled_away_from_bottom,
+                  :chat_returned_to_bottom,
+                  :system_will_sleep,
+                  :system_did_wake,
+                  :config_query
+                ] or
+                  (is_tuple(action) and
+                     (elem(action, 0) in [
+                        :chat_visible_anchor,
+                        :pane_row_fit,
+                        :agent_prompt_fit,
+                        :picker_fit,
+                        :file_dialog_result,
+                        :system_will_unmount,
+                        :power_thermal_state
+                      ] or
+                        (elem(action, 0) == :task_review_action and tuple_size(action) == 5 and
+                           is_tuple(elem(action, 4)) and elem(elem(action, 4), 0) == :fit)))
 
   @doc """
   Dispatches a GUI action to the appropriate handler clause.
@@ -157,21 +177,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   def execute_modeline_target(state, :agent_close), do: AgentCommands.scope_close(state)
 
-  def execute_modeline_target(state, {:next_minga_change, window, buffer, version, review, point}) do
+  def execute_modeline_target(
+        state,
+        {:next_minga_change, window, buffer, version, sequence, review, point}
+      ) do
     Commands.execute(
       state,
-      {:next_presented_review_change, {window, buffer, version, review, point}}
+      {:next_presented_review_change, {window, buffer, version, sequence, review, point}}
     )
   end
 
   def execute_modeline_target(
         state,
-        {:in_file_review, action, window, buffer, version, review, point}
+        {:in_file_review, action, window, buffer, version, sequence, review, point}
       ) do
     MingaEditor.Shell.Traditional.InFileReview.activate_presented(
       state,
       action,
-      {window, buffer, version, review, point}
+      {window, buffer, version, sequence, review, point}
     )
   end
 
@@ -181,6 +204,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   def execute_modeline_target(state, {:toggle_agent_conversation, id}) do
     AgentCommands.toggle_presented_conversation(state, id)
+  end
+
+  def execute_modeline_target(state, {:open_agent_conversation, id}) do
+    AgentCommands.open_presented_conversation(state, id)
   end
 
   def execute_modeline_target(state, command) when is_atom(command) and command != nil do
@@ -290,6 +317,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:quickfix_drawer_action, offer, action}),
     do: MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(state, offer, action)
 
+  defp dispatch_action(state, {:install_output_drawer_action, offer, action}),
+    do: MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.click(state, offer, action)
+
   defp dispatch_action(
          state,
          {:task_review_action, window, generation, offer, {:press, line, field}}
@@ -329,8 +359,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     Minga.Log.info(:editor, "System did wake; refreshing files, LSP, and git")
     FileWatcher.check_all()
     refresh_current_git_repo()
-    LspSupervisor.restart_all_clients()
-    LspSyncServer.resync_buffers(buffers_for_lsp_resync(state))
+    LspSyncServer.restart_running_clients()
 
     Layout.invalidate(state)
   end
@@ -487,6 +516,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
+  defp dispatch_action(state, {:chat_visible_anchor, epoch, entry_id, block_index}) do
+    MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+      state,
+      UIState.set_viewport_anchor(state.workspace.agent_ui, epoch, entry_id, block_index)
+    )
+  end
+
   defp dispatch_action(state, {:hover_open_action, offer, action}),
     do: MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, action)
 
@@ -591,6 +627,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:execute_command, "toggle_agent_conversation:" <> id}),
     do: execute_modeline_target(state, {:toggle_agent_conversation, id})
 
+  defp dispatch_action(state, {:execute_command, "open_agent_conversation:" <> id}),
+    do: execute_modeline_target(state, {:open_agent_conversation, id})
+
   defp dispatch_action(state, {:execute_command, "open_minga_cursor:" <> target}) do
     with [window_text, owner, id] <- String.split(target, ":", parts: 3),
          {window, ""} <- Integer.parse(window_text),
@@ -609,35 +648,56 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:execute_command, "next_minga_change_at:" <> target}) do
-    with [window_text, owner, version_text, review_text, point_text] <-
-           String.split(target, ":", parts: 5),
+    with [window_text, owner, version_text, sequence_text, review_text, point_text] <-
+           String.split(target, ":", parts: 6),
          {window, ""} <- Integer.parse(window_text),
          {version, ""} when version >= 0 <- Integer.parse(version_text),
+         {sequence, ""} when sequence >= 0 <- Integer.parse(sequence_text),
          {review, ""} when review > 0 <- Integer.parse(review_text),
          {point, ""} when point >= 0 <- Integer.parse(point_text),
          %Window{id: ^window, content: {:buffer, buffer}} <-
            State.active_window_struct(state.workspace),
          :ok <- validate_presented_review_owner(state, buffer, owner) do
-      execute_modeline_target(state, {:next_minga_change, window, buffer, version, review, point})
+      execute_modeline_target(
+        state,
+        {:next_minga_change, window, buffer, version, sequence, review, point}
+      )
     else
       _mismatch -> state
     end
   end
 
+  defp dispatch_action(state, {:execute_command, "task_review_open:" <> target}) do
+    with [<<window_first, _::binary>> = window, <<generation_first, _::binary>> = generation]
+         when window_first in ?1..?9 and generation_first in ?1..?9 and
+                byte_size(window) <= 5 and byte_size(generation) <= 20 <-
+           :binary.split(target, ":"),
+         {window, ""} when window in 1..0xFFFF <- Integer.parse(window),
+         {generation, ""} when generation in 1..0xFFFF_FFFF_FFFF_FFFF <-
+           Integer.parse(generation) do
+      with_target(state, {:window, window, generation}, fn {:window, talk} ->
+        TaskReviewWorkflow.open_from_talk(state, talk)
+      end)
+    else
+      _malformed -> state
+    end
+  end
+
   defp dispatch_action(state, {:execute_command, "task_review_selection:" <> target}) do
-    with [command, window, generation, offer, source, source_generation, version] <-
-           String.split(target, ":", parts: 7),
+    with [command, window, generation, offer, source, source_generation, version, sequence] <-
+           String.split(target, ":", parts: 8),
          action when action != nil <- task_review_modeline_command(command),
          {window, ""} when window > 0 <- Integer.parse(window),
          {generation, ""} when generation > 0 <- Integer.parse(generation),
          {offer, ""} when offer > 0 <- Integer.parse(offer),
          {source, ""} when source > 0 <- Integer.parse(source),
          {source_generation, ""} when source_generation > 0 <- Integer.parse(source_generation),
-         {version, ""} when version >= 0 <- Integer.parse(version) do
+         {version, ""} when version >= 0 <- Integer.parse(version),
+         {sequence, ""} when sequence >= 0 <- Integer.parse(sequence) do
       execute_modeline_target(
         state,
         {:task_review_selection, action,
-         {window, generation, offer, source, source_generation, version}}
+         {window, generation, offer, source, source_generation, version, sequence}}
       )
     else
       _mismatch -> state
@@ -817,16 +877,20 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:scroll_to_line, window_id, generation, line}) do
     with_target(state, {:window, window_id, generation}, fn
       {:window, window} ->
-        updated =
-          BufferScroll.seek_line(state, window, max(line, 0), System.monotonic_time(:millisecond))
+        if rejecting_window?(state, window) do
+          state
+        else
+          updated =
+            BufferScroll.seek_line(
+              state,
+              window,
+              max(line, 0),
+              System.monotonic_time(:millisecond)
+            )
 
-        windows =
-          Windows.set_map(
-            state.workspace.windows,
-            Map.put(state.workspace.windows.map, window.id, updated)
-          )
-
-        %{state | workspace: State.set_windows(state.workspace, windows)}
+          windows = Windows.replace_window(state.workspace.windows, window.id, updated)
+          %{state | workspace: State.set_windows(state.workspace, windows)}
+        end
     end)
   end
 
@@ -834,6 +898,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     current = state.workspace.windows
 
     with %Window{} = window <- Map.get(current.map, window_id),
+         false <- rejecting_window?(state, window),
          {:ok, updated} <- BufferScroll.seek_resident(state, window, presentation_id, rank) do
       windows = Windows.set_map(current, Map.put(current.map, window_id, updated))
       %{state | workspace: State.set_windows(state.workspace, windows)}
@@ -894,12 +959,32 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end)
   end
 
+  defp dispatch_action(state, {:pane_row_fit, window_id, generation, rows}) when rows > 0 do
+    with_target(state, {:window, window_id, generation}, fn {:window, window} ->
+      case Map.get(Layout.get(state).window_layouts, window.id) do
+        %{content: {_r, _c, cols, allocated_rows}} = win_layout
+        when cols > 0 and allocated_rows > 0 ->
+          label_visible? = Layout.pane_header_visible?(win_layout)
+          measured_rows = min(rows, allocated_rows)
+
+          updated =
+            Window.report_row_fit(window, cols, allocated_rows, label_visible?, measured_rows)
+
+          windows = Windows.replace_window(state.workspace.windows, window.id, updated)
+          %{state | workspace: State.set_windows(state.workspace, windows)}
+
+        _unlaid ->
+          state
+      end
+    end)
+  end
+
   defp dispatch_action(state, :cmd_copy) do
-    execute_text_command(state, &Commands.Editing.execute(&1, :cmd_copy))
+    execute_clipboard_edit(state, :cmd_copy)
   end
 
   defp dispatch_action(state, :cmd_cut) do
-    execute_text_command(state, &Commands.Editing.execute(&1, :cmd_cut))
+    execute_clipboard_edit(state, :cmd_cut)
   end
 
   defp dispatch_action(state, {:git_open_file, panel_id, path, section}) do
@@ -1015,6 +1100,41 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       |> CompletionHandling.dismiss()
       |> SignatureHelpWorkflow.dismiss()
     end)
+  end
+
+  @spec rejecting_window?(state(), Window.t()) :: boolean()
+  defp rejecting_window?(state, %Window{content: {:buffer, buffer}}),
+    do: InFileReview.rejecting_buffer?(state, buffer)
+
+  defp rejecting_window?(_state, _window), do: false
+
+  @spec execute_clipboard_edit(state(), :cmd_copy | :cmd_cut) :: state()
+  defp execute_clipboard_edit(state, command) do
+    execute_text_command(state, fn scoped ->
+      buffer = scoped.workspace.buffers.active
+
+      cond do
+        InFileReview.rejecting_buffer?(scoped, buffer) ->
+          NoticeWorkflow.publish(
+            scoped,
+            "Reject is writing this file. Try again when it finishes."
+          )
+
+        command == :cmd_cut ->
+          execute_ordered_cut(scoped, buffer)
+
+        true ->
+          Commands.Editing.execute(scoped, command)
+      end
+    end)
+  end
+
+  @spec execute_ordered_cut(state(), pid() | nil) :: state()
+  defp execute_ordered_cut(state, buffer) do
+    case InFileReview.defer_reject_input(state, buffer, {:command, buffer, :cmd_cut}) do
+      {:held, state} -> state
+      :independent -> Commands.Editing.execute(state, :cmd_cut)
+    end
   end
 
   @spec execute_text_command(state(), (state() -> state())) :: state()
@@ -1393,13 +1513,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
 
   defp drop_files(state, drop_id, {:text, %{window_id: 65_534} = position}, paths) do
-    at =
-      case MingaEditor.Agent.PromptInput.composer_position(state, position) do
-        {:ok, _buffer, at} -> at
-        :error -> :cursor
-      end
+    case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+      {:ok, _buffer, at} ->
+        MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
 
-    MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
+      :error ->
+        announcement = "The draft position changed. Drop the files again."
+
+        :ok =
+          MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+    end
   end
 
   # The answer says what actually opened, so VoiceOver never reports a file the notice says failed.
@@ -1478,31 +1603,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
     %{state | workspace: workspace}
   end
-
-  # ── LSP resync helpers ─────────────────────────────────────────────
-
-  @spec buffers_for_lsp_resync(state()) :: [pid()]
-  defp buffers_for_lsp_resync(state) do
-    active_buffers = Enum.filter(state.workspace.buffers.list, &is_pid/1)
-
-    tab_buffers =
-      case state.shell_runtime.state.tab_bar do
-        %MingaEditor.State.TabBar{tabs: tabs} -> Enum.flat_map(tabs, &tab_buffer_list/1)
-        _ -> []
-      end
-
-    Enum.uniq(active_buffers ++ tab_buffers)
-  end
-
-  @spec tab_buffer_list(MingaEditor.State.Tab.t() | term()) :: [pid()]
-  defp tab_buffer_list(%MingaEditor.State.Tab{context: context}) when is_map(context) do
-    case TabContext.to_workspace_map(context) do
-      %{buffers: %Buffers{list: buffers}} -> Enum.filter(buffers, &is_pid/1)
-      _ -> []
-    end
-  end
-
-  defp tab_buffer_list(_tab), do: []
 
   # ── Volume unmount helpers ─────────────────────────────────────────
 

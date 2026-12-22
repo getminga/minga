@@ -228,7 +228,7 @@ defmodule Minga.Parser.Worker do
   @doc """
   Requests a tree-sitter text object range synchronously.
 
-  Sends a `request_textobject` command to the Zig parser and blocks until
+  Sends a `request_textobject` command to the parser and blocks until
   the result arrives or the request times out.
 
   Returns `{start_row, start_col, end_row, end_col}` or `nil` if no match.
@@ -337,7 +337,7 @@ defmodule Minga.Parser.Worker do
   @doc """
   Requests structural AST navigation synchronously.
 
-  Action values are `0` for parent, `1` for first child, `2` for next sibling, and `3` for previous sibling. `16 + n` names the n-th meaningful named ancestor of the deepest named node at the point; see `request_syntax_ancestor/5`.
+  Action values are `0` for parent, `1` for first child, `2` for next sibling, and `3` for previous sibling.
 
   Returns `%Minga.Parser.StructuralNavResult{}` for the target node, or `nil` if no target exists or the parser is unavailable.
   """
@@ -349,8 +349,7 @@ defmodule Minga.Parser.Worker do
           GenServer.server()
         ) :: structural_nav_result() | nil
   def request_structural_nav(buffer_pid, row, col, action, server \\ __MODULE__)
-      when is_pid(buffer_pid) and is_integer(row) and is_integer(col) and is_integer(action) and
-             (action in 0..3 or action in 16..255) do
+      when is_pid(buffer_pid) and is_integer(row) and is_integer(col) and action in 0..3 do
     GenServer.call(
       server,
       {:request_structural_nav, buffer_pid, row, col, action,
@@ -360,22 +359,6 @@ defmodule Minga.Parser.Worker do
   catch
     :exit, _ -> nil
   end
-
-  @doc """
-  Returns the syntax node `depth` levels out from the deepest named node at a point.
-
-  Depth `0` is the node itself and depth `n` its n-th meaningful named parent. Returns `nil` past the outermost node below the root, or when the parser is unavailable. Smart selection walks the depths outward when no language server serves the buffer.
-  """
-  @spec request_syntax_ancestor(
-          pid(),
-          non_neg_integer(),
-          non_neg_integer(),
-          0..239,
-          GenServer.server()
-        ) :: structural_nav_result() | nil
-  def request_syntax_ancestor(buffer_pid, row, col, depth, server \\ __MODULE__)
-      when is_integer(depth) and depth >= 0 and depth <= 239,
-      do: request_structural_nav(buffer_pid, row, col, Protocol.ancestor_action(depth), server)
 
   @doc "Configures the parser's default dynamic-grammar language and queries; restarted parsers are configured again."
   @spec configure_dynamic_grammar(
@@ -571,45 +554,38 @@ defmodule Minga.Parser.Worker do
     {:reply, :ok, %{state | subscribers: subscribers}}
   end
 
-  def handle_call({:request_indent, buffer, line, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_indent(id, request_id, line)
-    end)
+  def handle_call({:query, buffer, sequence, query, timeout}, from, state) do
+    enqueue_request(state, buffer, {:exact, from, sequence}, timeout, query)
   end
 
-  def handle_call({:request_textobject, buffer, row, col, capture, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_textobject(id, request_id, row, col, capture)
-    end)
-  end
+  def handle_call({:request_indent, buffer, line, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:indent, line})
+
+  def handle_call({:request_textobject, buffer, row, col, capture, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:textobject, {row, col}, capture})
 
   def handle_call(
         {:request_textobject_target, buffer, row, col, kind, direction, count, timeout},
         from,
         state
-      ) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_textobject_target(id, request_id, row, col, kind, direction, count)
-    end)
-  end
+      ),
+      do:
+        enqueue_request(
+          state,
+          buffer,
+          from,
+          timeout,
+          {:textobject_target, {row, col}, kind, direction, count}
+        )
 
-  def handle_call({:request_document_symbols, buffer, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_document_symbols(id, request_id)
-    end)
-  end
+  def handle_call({:request_document_symbols, buffer, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, :document_symbols)
 
-  def handle_call({:request_match_item, buffer, row, col, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_match_item(id, request_id, row, col)
-    end)
-  end
+  def handle_call({:request_match_item, buffer, row, col, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:match_item, {row, col}})
 
-  def handle_call({:request_structural_nav, buffer, row, col, action, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_structural_nav(id, request_id, row, col, action)
-    end)
-  end
+  def handle_call({:request_structural_nav, buffer, row, col, action, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:structural_nav, {row, col}, action})
 
   def handle_call(
         {:highlight_source, _language, _source, _timeout},
@@ -664,7 +640,7 @@ defmodule Minga.Parser.Worker do
   def handle_call({:resolve_buffer, buffer_id}, _from, state),
     do: {:reply, BufferRegistry.resolve(state.work.buffers, buffer_id), state}
 
-  # The buffer frees its syntax. A buffer dropped for a stalled snapshot is not told, so it keeps the colors it had.
+  # The buffer frees its syntax so it never keeps stale colors after unregistration or snapshot timeout.
   def handle_call({:unregister_buffer, buffer}, _from, state) do
     :ok = Buffer.deliver_syntax(buffer, :unregistered)
     {:reply, :ok, unregister_buffer_state(state, buffer)}
@@ -786,8 +762,8 @@ defmodule Minga.Parser.Worker do
   # the `:buffer_changed` subscription. The worker stops with that reason, which stops its pool.
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid), do: {:stop, reason, state}
 
-  def handle_info({:parser_stalled, barrier_id}, state) do
-    if InFlight.stalled?(state.work.in_flight, barrier_id),
+  def handle_info({:timeout, timer_ref, {:parser_stalled, barrier_id}}, state) do
+    if InFlight.stalled?(state.work.in_flight, barrier_id, timer_ref),
       do: {:noreply, handle_parser_failure(state, :stalled)},
       else: {:noreply, state}
   end
@@ -799,11 +775,6 @@ defmodule Minga.Parser.Worker do
       EventRouter.timeout_highlight(buffer_id, state.port.handle, state.snippets, state.work)
 
     {:noreply, %{state | snippets: snippets, work: work}}
-  end
-
-  def handle_info({:request_timeout, request_id}, state) do
-    {:noreply, requests} = RequestHandler.reply(state.work.requests, request_id, nil)
-    {:noreply, %{state | work: ParseSync.put_requests(state.work, requests)}}
   end
 
   def handle_info({:buffer_request_timeout, token}, state) do
@@ -832,31 +803,57 @@ defmodule Minga.Parser.Worker do
     )
   end
 
-  @spec enqueue_request(
-          t(),
-          pid(),
-          GenServer.from(),
-          pos_integer(),
-          RequestState.command_builder()
-        ) ::
-          {:noreply, t()} | {:reply, nil, t()}
-  defp enqueue_request(state, buffer, from, timeout, builder) do
+  @type query ::
+          {:indent, non_neg_integer()}
+          | {:textobject, Buffer.position(), String.t()}
+          | {:textobject_target, Buffer.position(), Protocol.textobject_kind(), :next | :prev,
+             pos_integer()}
+          | :document_symbols
+          | {:match_item, Buffer.position()}
+          | {:structural_nav, Buffer.position(), Protocol.structural_nav_action()}
+          | {:ancestor_chain, Buffer.position()}
+
+  @spec enqueue_request(t(), pid(), RequestState.client(), pos_integer(), query()) ::
+          {:noreply, t()} | {:reply, term(), t()}
+  defp enqueue_request(state, buffer, client, timeout, query) do
     case RequestHandler.enqueue(
            state.port.handle,
            state.work.buffers,
            state.work.requests,
            buffer,
-           from,
+           client,
            timeout,
-           builder
+           &encode_query(query, &1, &2)
          ) do
       {:noreply, requests} ->
         {:noreply, %{state | work: ParseSync.put_requests(state.work, requests)}}
 
-      {:reply, nil, requests} ->
-        {:reply, nil, %{state | work: ParseSync.put_requests(state.work, requests)}}
+      {:reply, result, requests} ->
+        {:reply, result, %{state | work: ParseSync.put_requests(state.work, requests)}}
     end
   end
+
+  @spec encode_query(query(), pos_integer(), non_neg_integer()) :: binary()
+  defp encode_query({:indent, line}, id, request),
+    do: Protocol.encode_request_indent(id, request, line)
+
+  defp encode_query({:textobject, {row, col}, capture}, id, request),
+    do: Protocol.encode_request_textobject(id, request, row, col, capture)
+
+  defp encode_query({:textobject_target, {row, col}, kind, direction, count}, id, request),
+    do: Protocol.encode_request_textobject_target(id, request, row, col, kind, direction, count)
+
+  defp encode_query(:document_symbols, id, request),
+    do: Protocol.encode_request_document_symbols(id, request)
+
+  defp encode_query({:match_item, {row, col}}, id, request),
+    do: Protocol.encode_request_match_item(id, request, row, col)
+
+  defp encode_query({:structural_nav, {row, col}, action}, id, request),
+    do: Protocol.encode_request_structural_nav(id, request, row, col, action)
+
+  defp encode_query({:ancestor_chain, {row, col}}, id, request),
+    do: Protocol.encode_request_ancestor_chain(id, request, row, col)
 
   @spec unregister_buffer_state(t(), pid()) :: t()
   defp unregister_buffer_state(state, buffer) do
@@ -1173,6 +1170,7 @@ defmodule Minga.Parser.Worker do
   defp handle_parse_timeout(:ok, _buffer, state), do: {:noreply, state}
 
   defp handle_parse_timeout(:drop_buffer, buffer, state) do
+    :ok = Buffer.deliver_syntax(buffer, :unregistered)
     {:noreply, unregister_buffer_state(state, buffer)}
   end
 
@@ -1202,7 +1200,7 @@ defmodule Minga.Parser.Worker do
   # pool compile it now, while idle, so the first file of theirs that embeds it does not wait for its queries: a
   # Markdown file's fenced Elixir costs a program about 100 ms the first time. Each language is shared once, and a
   # peer that has it already sends nothing (`prepare_language/2`).
-  @spec share_injected_languages(t(), {:ok, term()} | :unknown | {:error, :malformed}) :: t()
+  @spec share_injected_languages(t(), Protocol.decoded_event()) :: t()
   defp share_injected_languages(state, {:ok, {:injection_ranges, _buffer_id, ranges}}) do
     new = injected_languages(ranges, state.prepared)
 
@@ -1258,7 +1256,7 @@ defmodule Minga.Parser.Worker do
     if File.exists?(priv_path) do
       priv_path
     else
-      Path.join([File.cwd!(), "zig", "zig-out", "bin", "minga-parser"])
+      Path.join([File.cwd!(), "rust", "target", "release", "minga-parser"])
     end
   end
 end

@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || MINGA_VISIBLE_RESPONSE
 import AppKit
 
 /// Builds the AppKit events a keyboard, mouse or trackpad would deliver to one window (#4656).

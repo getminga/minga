@@ -1,7 +1,7 @@
 /// The macOS half of the storyboard renderer (#4036).
 ///
 /// The storyboard factory records every packet the BEAM sends while it drives a scenario (test/support/storyboard/render.ex).
-/// This mode replays each transcript through the production decoder and CommandDispatcher, hosts the production ContentView in a window of the transcript's size, and writes:
+/// This mode replays each transcript through the shared Rust core and CommandDispatcher, hosts the production ContentView in a window of the transcript's size, and writes:
 ///   - `<output>.png`: the window as the compositor draws it, Metal editor included (ScreenCaptureKit);
 ///   - `<output>.json`: every anatomy part the chrome tagged (`View.anatomyPart`) and the AppKit accessibility tree
 ///     (the Metal editor's text area), with frames in window points.
@@ -12,6 +12,7 @@
 import AppKit
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 import ScreenCaptureKit
 import os
 import MingaUI
@@ -61,6 +62,8 @@ enum StoryboardCapture {
         let size: String
         let cols: Int
         let rows: Int
+        /// The text inset the transcript was laid out with; absent means 0.
+        let textInset: Int?
         let window: Window?
         let prompt: PromptFit?
         let digest: String?
@@ -121,7 +124,9 @@ enum StoryboardCapture {
     private static func capture(_ job: Job) async throws {
         let transcript: Transcript
         do {
-            transcript = try JSONDecoder().decode(Transcript.self, from: Data(contentsOf: URL(fileURLWithPath: job.transcript)))
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            transcript = try decoder.decode(Transcript.self, from: Data(contentsOf: URL(fileURLWithPath: job.transcript)))
         } catch {
             throw Failure.unreadable(job.transcript, error)
         }
@@ -160,8 +165,12 @@ enum StoryboardCapture {
         window.acceptsMouseMovedEvents = tooltip
 
         var editor: EditorNSView?
+        // The recorded packets replay through the same core the app uses, so the core commits, and produces the effects of, every frame.
+        let framer = RecordedPacketFramer()
+        let core = SettlementRecordingAuthority(EditorCoreSession())
         let dispatcher = CommandDispatcher(
             cols: UInt16(transcript.cols), rows: UInt16(transcript.rows), guiState: appState.gui,
+            frameAuthority: core,
             applicationEffectSink: { effect in
                 apply(effect, appState: appState, window: window, editor: editor, renderer: renderer, fontManager: fontManager, scale: scale)
             }
@@ -184,15 +193,31 @@ enum StoryboardCapture {
             appState.editorNSView = nil
         }
 
+        // A recorded transcript is a run the BEAM drove to completion, so every frame in it must settle as applied, the last one included. A frame the
+        // core refused, dropped or never finished would otherwise leave an earlier snapshot on screen to be captured as this scenario.
         for (index, encoded) in transcript.packets.enumerated() {
             guard let packet = Data(base64Encoded: encoded) else {
                 throw Failure.malformed("\(transcript.scenario): packet \(index) is not base64")
             }
-            do {
-                dispatcher.dispatch(try decodeFrame(from: packet))
-            } catch {
-                throw Failure.rejected("\(transcript.scenario): packet \(index) failed to decode: \(error)")
+            let settledBefore = core.settlements.count
+            dispatcher.dispatch(framer.packet(packet))
+            // Every settlement the core made, whatever its status (a failed transaction and a dropped frame included), not only the statuses the dispatcher reports.
+            if let refusal = core.settlements.dropFirst(settledBefore).first(where: { $0.status != .applied }) {
+                throw Failure.rejected("\(transcript.scenario): packet \(index) was not applied: \(refusal.status) for frame \(refusal.generation)/\(refusal.frameSeq)")
             }
+        }
+        // A frame that began but never reached its commit_frame never settled, so the last frame that began is the last one the core settled only when none is left open.
+        if let open = framer.openTransaction {
+            throw Failure.rejected("\(transcript.scenario): the last frame (\(open.generation)/\(open.frameSeq)) never reached its commit_frame")
+        }
+        guard let finalFrame = core.settlements.last else {
+            throw Failure.rejected("\(transcript.scenario): the transcript holds no frame")
+        }
+        guard dispatcher.lastCommittedGeneration == finalFrame.generation,
+              dispatcher.lastCommittedFrameSeq == finalFrame.frameSeq else {
+            throw Failure.rejected(
+                "\(transcript.scenario): the last frame (\(finalFrame.generation)/\(finalFrame.frameSeq)) was not the one committed "
+                    + "(\(dispatcher.lastCommittedGeneration)/\(dispatcher.lastCommittedFrameSeq))")
         }
         guard dispatcher.committedEditorSnapshot != nil else {
             throw Failure.rejected("\(transcript.scenario): no editor frame was committed")
@@ -221,10 +246,13 @@ enum StoryboardCapture {
         )
 
         let measured = view.reportedGrid
-        guard Int(measured.cols) == transcript.cols, Int(measured.rows) == transcript.rows else {
+        let expectedInset = transcript.textInset ?? 0
+        guard Int(measured.cols) == transcript.cols, Int(measured.rows) == transcript.rows,
+              Int(measured.textInset) == expectedInset else {
             throw Failure.gridMismatch(
                 scenario: transcript.scenario, size: transcript.size,
-                expected: "\(transcript.cols)x\(transcript.rows)", measured: "\(measured.cols)x\(measured.rows)")
+                expected: "\(transcript.cols)x\(transcript.rows) inset \(expectedInset)",
+                measured: "\(measured.cols)x\(measured.rows) inset \(measured.textInset)")
         }
 
         // The width must match the aperture exactly. The frontend may have room for more rows
@@ -544,9 +572,8 @@ enum StoryboardCapture {
         while clock.now < deadline {
             host.layoutSubtreeIfNeeded()
             host.display()
-            view.renderFrame()
-            if let visible = dispatcher.visibleEditorPresentation,
-               visible.snapshot.frameSeq == dispatcher.lastCommittedFrameSeq {
+            if let visible = dispatcher.visibleEditorPresentation, let committed = dispatcher.committedEditorSnapshot,
+               visible.snapshot.generation == committed.generation, visible.snapshot.frameSeq == committed.frameSeq {
                 let clip = visible.textLayout?.promptTransform?.clip
                 if !requiresPrompt || (clip != nil && clip == view.agentPromptPlacement?.rect) {
                     return visible
@@ -555,7 +582,7 @@ enum StoryboardCapture {
             try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(16))))
         }
         let requirement = requiresPrompt ? " in the current composer aperture" : ""
-        throw Failure.notPresented("\(scenario): the editor did not present frame \(dispatcher.lastCommittedFrameSeq)\(requirement) within 10 s")
+        throw Failure.notPresented("\(scenario): the editor did not present frame \(dispatcher.committedEditorSnapshot?.frameSeq ?? 0)\(requirement) within 10 s")
     }
 
     /// Requires three identical compositor frames, so a capture never catches a half-laid-out window.
@@ -677,19 +704,19 @@ enum StoryboardCapture {
     // Record visible authored marks independently of pixel antialiasing and transient unit IDs.
     private static func authorship(_ snapshot: CommittedEditorSnapshot) -> [[String: Any]] {
         snapshot.surfaces.flatMap { surface -> [[String: Any]] in
-            guard let gutter = surface.gutter.gutter, let authored = gutter.authorship, !authored.isEmpty else {
+            guard let gutter = surface.gutter.gutter, let authored = surface.authorship, !authored.isEmpty else {
                 return []
             }
             var firstSourceRow = true
-            return surface.content.presentedRows(visibleRanks: surface.visibleRanks).rows.enumerated().compactMap { offset, row in
+            return surface.content.presentedRows(visibleRanks: surface.visibleRanks).rows.enumerated().compactMap { offset, row -> [String: Any]? in
                 guard row.showsSourceText else { return nil }
                 let pin = firstSourceRow
                 firstSourceRow = false
-                guard let mark = authored.region(at: row.bufLine, pin: pin, continuation: row.rowType == .wrapContinuation) else {
+                guard let mark = authored.mark(line: row.bufLine, pin: pin, continuation: row.rowType == GUIVisualRowType.wrapContinuation.rawValue) else {
                     return nil
                 }
                 return ["row": Int(gutter.contentRow) + offset, "column": gutter.contentCol,
-                        "role": mark.region.role.rawValue, "head": mark.head, "shared": mark.shared]
+                        "role": mark.role, "head": mark.isHead, "shared": mark.sharedWithUser]
             }
         }
     }
@@ -747,4 +774,38 @@ enum StoryboardCapture {
     }
 
     private static func half(_ value: CGFloat) -> Double { AnatomyExport.half(value) }
+}
+
+/// Passes every call to the Storyboard replay's core and records each frame it settles, whatever its status, so the replay can require that every frame of a recorded run was applied: `CommandDispatcher.onTransactionResult` reports neither a dropped frame nor anything it did not publish or reject.
+@MainActor
+private final class SettlementRecordingAuthority: FrameCommitAuthority {
+    private let core: EditorCoreSession
+    /// Every frame and failed transaction the core settled, in wire order.
+    private(set) var settlements: [MingaFrameSettlement] = []
+
+    init(_ core: EditorCoreSession) {
+        self.core = core
+    }
+
+    var committedFrame: MingaFrameIdentity? { core.committedFrame }
+    func receive(_ deliveries: MingaInboundDeliveries) { core.receive(deliveries) }
+    func step() -> MingaSettleStep {
+        let step = core.step()
+        if case .settled(let settlement) = step { settlements.append(settlement) }
+        return step
+    }
+    func acknowledge() { core.acknowledge() }
+    func takeEffects() -> [MingaCoreEffect] { core.takeEffects() }
+    func chromeSnapshot() -> MingaChromeSnapshot? { core.chromeSnapshot() }
+    func conversationSnapshot() -> MingaConversationSnapshot? { core.conversationSnapshot() }
+    func editorSnapshot() -> MingaEditorSnapshot? { core.editorSnapshot() }
+    func replaceConnection() { core.replaceConnection() }
+    func fork() -> MingaCoreFork? { core.fork() }
+    func install(_ packet: MingaPreparedPacket, step: Int) -> Bool {
+        guard core.install(packet, step: step) else { return false }
+        if case .settled(let settlement) = packet.steps[step].step { settlements.append(settlement) }
+        return true
+    }
+    func receive(_ packet: MingaPreparedPacket, from step: Int) { core.receive(packet, from: step) }
+    func write(_ statuses: [Data]) { core.write(statuses) }
 }

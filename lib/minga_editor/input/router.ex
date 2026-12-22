@@ -21,16 +21,21 @@ defmodule MingaEditor.Input.Router do
   alias MingaEditor.FocusOwner
   alias MingaEditor.FocusTree
   alias MingaEditor.FocusTree.Node, as: FocusNode
+  alias MingaEditor.Input.Target
   alias MingaEditor.KeystrokeHistory
   alias MingaEditor.LspActions
+  alias MingaEditor.Mouse.HitTest
+  alias MingaEditor.Mouse.Target.Buffer, as: BufferTarget
   alias MingaEditor.Shell.Entry
   alias MingaEditor.Shell.Traditional
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.Mouse, as: MouseState
 
   @typedoc "Pre-action snapshot for housekeeping comparisons."
@@ -57,11 +62,9 @@ defmodule MingaEditor.Input.Router do
   """
   @spec capture_snapshot(EditorState.t()) :: snapshot()
   def capture_snapshot(state) do
-    %{
-      old_buffer: state.workspace.buffers.active,
-      old_mode: Editing.mode(state),
-      old_cursor: safe_cursor(state.workspace.buffers.active)
-    }
+    buffer = state.workspace.buffers.active
+    cursor = if not InFileReview.rejecting_buffer?(state, buffer), do: safe_cursor(buffer)
+    %{old_buffer: buffer, old_mode: Editing.mode(state), old_cursor: cursor}
   end
 
   @doc """
@@ -142,10 +145,13 @@ defmodule MingaEditor.Input.Router do
   Routes a decoded paste event through shell-provided handlers without universal housekeeping.
   """
   @spec route_paste(EditorState.t(), String.t()) :: EditorState.t()
-  def route_paste(state, text) do
-    state = NoticeWorkflow.acknowledge(state)
+  def route_paste(state, text),
+    do: state |> NoticeWorkflow.acknowledge() |> route_replay_paste(text)
 
-    if state.session.pending_quit do
+  @doc "Routes an admitted paste without acknowledging a later notice."
+  @spec route_replay_paste(EditorState.t(), String.t()) :: EditorState.t()
+  def route_replay_paste(state, text) do
+    if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       state
     else
       dispatch_paste_split(state, text)
@@ -177,18 +183,44 @@ defmodule MingaEditor.Input.Router do
       |> preclear_notice(codepoint, modifiers)
 
     # The quit prompt takes s, d and Escape; every other key is ignored while it shows.
-    if state.session.pending_quit do
+    # Conflict and picker overlays precede pending_quit per FocusPriorityLaws.
+    if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       answer_quit_prompt(state, codepoint, modifiers)
     else
       route_key_normal(state, codepoint, modifiers, tasks_offer)
     end
   end
 
+  @doc "Routes a replayed key to its current owner without consuming physical-key notices or history."
+  @spec route_replay_key(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
+  def route_replay_key(state, codepoint, modifiers) do
+    if state.session.pending_quit != nil and not conflict_or_picker_active?(state),
+      do: answer_quit_prompt(state, codepoint, modifiers),
+      else: dispatch_split(state, codepoint, modifiers, {0, false})
+  end
+
+  @spec conflict_or_picker_active?(EditorState.t()) :: boolean()
+  defp conflict_or_picker_active?(%{shell_runtime: %{state: %{modal: modal}}}),
+    do: ModalOverlay.tag(modal) in [:conflict, :picker]
+
+  defp conflict_or_picker_active?(_state), do: false
+
   @spec preclear_notice(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
   defp preclear_notice(state, codepoint, modifiers) when is_interrupt_key(codepoint, modifiers),
     do: state
 
-  defp preclear_notice(state, _codepoint, _modifiers), do: NoticeWorkflow.acknowledge(state)
+  defp preclear_notice(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         _codepoint,
+         _modifiers
+       ) do
+    if ModalOverlay.match(modal, :conflict),
+      do: state,
+      else: NoticeWorkflow.acknowledge(state)
+  end
+
+  defp preclear_notice(state, _codepoint, _modifiers),
+    do: NoticeWorkflow.acknowledge(state)
 
   @spec answer_quit_prompt(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           EditorState.t()
@@ -225,9 +257,10 @@ defmodule MingaEditor.Input.Router do
     |> dispatch_split(codepoint, modifiers, tasks_offer)
     |> record_keystroke(codepoint, modifiers, old_mode, record?)
     |> then(fn state ->
-      if leader_key? or leader_panel_open?(state),
-        do: state,
-        else: maybe_handle_completion(state, was_inserting, codepoint, modifiers)
+      if leader_key? or leader_panel_open?(state) or
+           InFileReview.document_write_pending?(state, state.workspace.buffers.active),
+         do: state,
+         else: maybe_handle_completion(state, was_inserting, codepoint, modifiers)
     end)
   end
 
@@ -326,26 +359,67 @@ defmodule MingaEditor.Input.Router do
   @spec key_overlay_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::
           [MingaEditor.Input.dispatch_handler()]
   defp key_overlay_handlers(state, handlers) do
-    if document_replace_pending?(state) do
-      Enum.reject(handlers, fn handler ->
-        handler_module(handler) in [
-          MingaEditor.Input.Hover,
-          MingaEditor.Input.SignatureHelp,
-          MingaEditor.Input.OperationCancellation
-        ]
-      end)
-    else
-      handlers
+    cond do
+      document_replace_pending?(state) ->
+        Enum.reject(handlers, fn handler ->
+          handler_module(handler) in [
+            MingaEditor.Input.Hover,
+            MingaEditor.Input.SignatureHelp,
+            MingaEditor.Input.OperationCancellation
+          ]
+        end)
+
+      vim_search_pending?(state) ->
+        Enum.reject(handlers, fn handler ->
+          handler_module(handler) in [
+            MingaEditor.Input.WhichKey,
+            MingaEditor.Input.InlineEdit,
+            MingaEditor.Input.InlineAsk,
+            MingaEditor.Input.Completion,
+            MingaEditor.Input.AgentHelp,
+            MingaEditor.Input.Hover,
+            MingaEditor.Input.SignatureHelp,
+            MingaEditor.Input.OperationCancellation
+          ]
+        end)
+
+      active_completion?(state) ->
+        Enum.reject(handlers, fn handler ->
+          handler_module(handler) == MingaEditor.Input.WhichKey
+        end)
+
+      true ->
+        handlers
     end
+  end
+
+  @spec active_completion?(EditorState.t()) :: boolean()
+  defp active_completion?(state) do
+    Editing.inserting?(state) and
+      Minga.Editing.Completion.has_candidates?(
+        MingaEditor.Shell.Traditional.ModalWorkflow.completion(state)
+      )
   end
 
   @spec key_surface_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::
           [MingaEditor.Input.dispatch_handler()]
   defp key_surface_handlers(state, handlers) do
-    if document_replace_pending?(state),
+    if document_replace_pending?(state) or vim_search_pending?(state),
       do: [MingaEditor.Input.ModeFSM],
       else: handlers
   end
+
+  @spec vim_search_pending?(EditorState.t()) :: boolean()
+  defp vim_search_pending?(
+         %{
+           interaction: %{editing_model: :vim},
+           workspace: %{editing: %{mode: :search}}
+         } = state
+       ) do
+    not MingaEditor.State.Search.gui_search_active?(state.workspace.search)
+  end
+
+  defp vim_search_pending?(_state), do: false
 
   @spec document_replace_pending?(EditorState.t()) :: boolean()
   defp document_replace_pending?(
@@ -366,15 +440,26 @@ defmodule MingaEditor.Input.Router do
   """
   @spec post_action_housekeeping(EditorState.t(), snapshot()) :: EditorState.t()
   def post_action_housekeeping(state, snapshot) do
+    # The rejected file's Buffer owns the disk transaction. Do not wait for its
+    # cursor or document while the admitted decision still owns this context.
+    if InFileReview.rejecting_buffer?(state, state.workspace.buffers.active),
+      do: state,
+      else: finish_action_housekeeping(state, snapshot)
+  end
+
+  @spec finish_action_housekeeping(EditorState.t(), snapshot()) :: EditorState.t()
+  defp finish_action_housekeeping(state, snapshot) do
     state
     |> InFileReview.resume_ready()
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.sync_cursor()
     |> CodeHoverWorkflow.reconcile_source()
+    |> ModalWorkflow.reconcile_completion_buffer()
     |> NoticeWorkflow.reconcile_source()
     |> HoverPopupWorkflow.clear_finished_act_prefix()
     |> LspActions.reconcile_selection()
     |> maybe_schedule_document_highlight(snapshot.old_buffer, snapshot.old_cursor)
     |> LspActions.schedule_inlay_hints_on_scroll()
+    |> MingaEditor.Commands.Extensions.resume_update_confirmation()
     |> MingaEditor.do_render()
   end
 
@@ -517,6 +602,51 @@ defmodule MingaEditor.Input.Router do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
     MingaEditor.Mouse.handle(state, row, col, button, mods, event_type, click_count)
   end
+
+  @doc "Stamps the routed hit path and the geometry that turns its cell into a source position."
+  @spec mouse_target(EditorState.t(), integer(), integer(), atom(), atom()) :: tuple()
+  def mouse_target(state, row, col, button, event_type) do
+    path = state |> FocusTree.get() |> mouse_path(row, col, button)
+
+    window_id =
+      Enum.find_value(path, fn
+        %FocusNode{content_type: type, ref: id} when type in [:window, :agent_chat_window] -> id
+        _node -> nil
+      end)
+
+    {Enum.map(path, &{&1.id, &1.rect, &1.source}), Target.pane(state, window_id),
+     mouse_subject(state, List.first(path), row, col, button, event_type)}
+  end
+
+  @spec mouse_subject(EditorState.t(), FocusNode.t() | nil, integer(), integer(), atom(), atom()) ::
+          term()
+  defp mouse_subject(
+         %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: picker}}}}},
+         %FocusNode{content_type: :picker},
+         _row,
+         _col,
+         _button,
+         _type
+       ),
+       do: {picker.activation_offer.generation, picker.picker}
+
+  defp mouse_subject(state, %FocusNode{content_type: :file_tree}, _row, _col, _button, _type),
+    do: state.workspace.file_tree.presentation_generation
+
+  defp mouse_subject(state, %FocusNode{content_type: :buffer_content}, row, col, button, :press)
+       when button in [:left, :middle, :right] do
+    case HitTest.resolve_click(state, row, col) do
+      {:buffer, %BufferTarget{buffer: buffer, line: line} = target} ->
+        {target, Buffer.lines(buffer, line, 1)}
+
+      target ->
+        target
+    end
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  defp mouse_subject(_state, _node, _row, _col, _button, _type), do: nil
 
   @spec mouse_path(FocusTree.t(), integer(), integer(), atom()) :: FocusTree.path()
   defp mouse_path(tree, row, col, button)

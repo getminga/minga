@@ -11,6 +11,7 @@ defmodule MingaEditor.State.LSP do
   read fields directly but never do `%{lsp | field: value}`.
   """
 
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Events.LspStatusEvent
   alias MingaEditor.State.LSP.FormatOperation
   alias MingaEditor.State.LSP.PendingRequests
@@ -20,27 +21,31 @@ defmodule MingaEditor.State.LSP do
   @type server_instance :: {atom(), String.t() | nil}
   @type server_status ::
           :starting | :initializing | :ready | {:crashed, term(), reference() | nil}
-  @type navigation_kind :: :definition | :peek_definition | :type_definition | :implementation
+  @type navigation_kind ::
+          :definition
+          | :peek_definition
+          | :type_definition
+          | :implementation
+          | {:references, MingaEditor.State.Operation.id()}
   @type current_origin_response_kind ::
-          {navigation_kind(), Minga.LSP.PositionEncoding.encoding()}
-          | {:references, MingaEditor.State.Operation.id(), Minga.LSP.PositionEncoding.encoding()}
-          | :document_highlight
-          | :code_action
-          | :prepare_rename
-          | :document_symbol
+          :document_symbol
           | :workspace_symbol
+          | :code_lens
+          | :code_lens_resolve
+  @type positioned_response_kind ::
+          :document_highlight
           | :prepare_call_hierarchy
           | :prepare_outgoing_hierarchy
           | :incoming_calls
           | :outgoing_calls
-          | :code_lens
-          | :code_lens_resolve
   @type pending_request :: PendingRequests.request()
+  @type retired_operation :: {reference(), PendingRequests.request(), pid() | nil}
+  @type focus_fence :: PendingRequests.focus_fence()
   @type selection_origin :: PendingRequests.selection_origin()
   @type selection_source :: PendingRequests.selection_source()
   @type selection_chain :: %{
           source: selection_source(),
-          revision: {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+          snapshot: TextSnapshot.identity(),
           ranges: [MingaEditor.SyntaxSelection.range()],
           index: non_neg_integer()
         }
@@ -49,14 +54,14 @@ defmodule MingaEditor.State.LSP do
   @type operation_request ::
           {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
            MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
-          | {:response,
-             {:references, MingaEditor.State.Operation.id(),
-              Minga.LSP.PositionEncoding.encoding()}, pid(), pid(), non_neg_integer(),
-             MingaEditor.State.Tab.id() | nil, {non_neg_integer(), non_neg_integer()}}
+          | {:navigation, {:references, MingaEditor.State.Operation.id()},
+             Minga.LSP.DocumentContext.t(), MingaEditor.State.Tab.id() | nil,
+             PendingRequests.position(), MingaEditor.Input.Ordered.focus_stamp()}
 
   @type t :: %__MODULE__{
           status: MingaEditor.Shell.Traditional.Modeline.lsp_status(),
           server_statuses: %{server_instance() => server_status()},
+          visible_buffers: MapSet.t(pid()) | nil,
           code_lenses: [map()],
           inlay_hints: [map()],
           selection_chain: selection_chain() | nil,
@@ -68,11 +73,13 @@ defmodule MingaEditor.State.LSP do
           sync_table: atom(),
           highlight_debounce_timer: reference() | nil,
           inlay_hint_debounce_timer: reference() | nil,
-          last_inlay_viewport_top: non_neg_integer() | nil
+          last_inlay_viewport_top: non_neg_integer() | nil,
+          async_workers: %{reference() => pid()}
         }
 
   defstruct status: :none,
             server_statuses: %{},
+            visible_buffers: nil,
             code_lenses: [],
             inlay_hints: [],
             selection_chain: nil,
@@ -84,7 +91,8 @@ defmodule MingaEditor.State.LSP do
             sync_table: Minga.LSP.SyncServer.Registry,
             highlight_debounce_timer: nil,
             inlay_hint_debounce_timer: nil,
-            last_inlay_viewport_top: nil
+            last_inlay_viewport_top: nil,
+            async_workers: %{}
 
   @doc """
   Returns empty LSP state.
@@ -96,6 +104,10 @@ defmodule MingaEditor.State.LSP do
     do: %__MODULE__{
       sync_table: Keyword.get(opts, :sync_table, Minga.LSP.SyncServer.Registry)
     }
+
+  @doc "Records the visible source buffers last sent to the sync server."
+  @spec record_visible_buffers(t(), MapSet.t(pid())) :: t()
+  def record_visible_buffers(%__MODULE__{} = lsp, buffers), do: %{lsp | visible_buffers: buffers}
 
   # ── Status tracking ──────────────────────────────────────────────────────
 
@@ -196,10 +208,10 @@ defmodule MingaEditor.State.LSP do
           t(),
           [MingaEditor.SyntaxSelection.range()],
           selection_source(),
-          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}
+          TextSnapshot.identity()
         ) :: t()
-  def set_selection_ranges(%__MODULE__{} = lsp, ranges, source, revision) do
-    %{lsp | selection_chain: %{ranges: ranges, index: 0, source: source, revision: revision}}
+  def set_selection_ranges(%__MODULE__{} = lsp, ranges, source, snapshot) do
+    %{lsp | selection_chain: %{ranges: ranges, index: 0, source: source, snapshot: snapshot}}
   end
 
   @doc "Clears the stored selection ranges and resets the index."
@@ -223,6 +235,7 @@ defmodule MingaEditor.State.LSP do
   @doc "Tracks a smart-selection request, superseding any earlier request."
   @spec track_selection_request(t(), reference(), selection_origin()) :: t()
   def track_selection_request(%__MODULE__{} = lsp, ref, origin) do
+    lsp = drop_selection_request(lsp)
     {:ok, pending_requests} = PendingRequests.track_selection(lsp.pending_requests, ref, origin)
     %{lsp | pending_requests: pending_requests}
   end
@@ -234,10 +247,54 @@ defmodule MingaEditor.State.LSP do
 
   @doc "Discards the pending smart-selection request without changing the stored chain."
   @spec drop_selection_request(t()) :: t()
-  def drop_selection_request(%__MODULE__{} = lsp),
-    do: %{lsp | pending_requests: PendingRequests.drop_selection(lsp.pending_requests)}
+  def drop_selection_request(%__MODULE__{} = lsp) do
+    case lsp.pending_requests.selection_ref do
+      ref when is_reference(ref) ->
+        {_worker, lsp} = take_async_worker(lsp, ref)
+        %{lsp | pending_requests: PendingRequests.drop_selection(lsp.pending_requests)}
+
+      nil ->
+        lsp
+    end
+  end
+
+  @doc "Returns any async worker PID tracked for the current smart-selection request."
+  @spec selection_worker(t()) :: pid() | nil
+  def selection_worker(%__MODULE__{
+        pending_requests: %{selection_ref: ref},
+        async_workers: workers
+      })
+      when is_reference(ref),
+      do: Map.get(workers, ref)
+
+  def selection_worker(%__MODULE__{}), do: nil
 
   # ── Pending requests and formatting operations ────────────────────────────
+
+  @doc "Tracks navigation against the exact document admitted for its cursor."
+  @spec track_navigation_request(
+          t(),
+          reference(),
+          navigation_kind(),
+          Minga.LSP.DocumentContext.t(),
+          MingaEditor.State.Tab.id() | nil,
+          PendingRequests.position(),
+          MingaEditor.Input.Ordered.focus_stamp()
+        ) :: t()
+  def track_navigation_request(%__MODULE__{} = lsp, ref, kind, context, tab_id, cursor, focus) do
+    accept_pending(
+      lsp,
+      PendingRequests.track_navigation(
+        lsp.pending_requests,
+        ref,
+        kind,
+        context,
+        tab_id,
+        cursor,
+        focus
+      )
+    )
+  end
 
   @spec track_response_request(
           t(),
@@ -245,7 +302,7 @@ defmodule MingaEditor.State.LSP do
           current_origin_response_kind(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           MingaEditor.State.Tab.id() | nil,
           {non_neg_integer(), non_neg_integer()} | nil
         ) :: t()
@@ -255,24 +312,24 @@ defmodule MingaEditor.State.LSP do
         kind,
         client,
         buffer,
-        version,
+        snapshot,
         tab_id,
         cursor
       )
       when is_reference(ref) do
-    {:ok, pending_requests} =
+    accept_pending(
+      lsp,
       PendingRequests.track_response(
         lsp.pending_requests,
         ref,
         kind,
         client,
         buffer,
-        version,
+        snapshot,
         tab_id,
         cursor
       )
-
-    %{lsp | pending_requests: pending_requests}
+    )
   end
 
   @spec track_inlay_hint_request(
@@ -280,7 +337,7 @@ defmodule MingaEditor.State.LSP do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           MingaEditor.State.Tab.id() | nil,
           non_neg_integer(),
           pos_integer()
@@ -290,7 +347,7 @@ defmodule MingaEditor.State.LSP do
         ref,
         client,
         buffer,
-        version,
+        snapshot,
         tab_id,
         viewport_top,
         viewport_rows
@@ -302,7 +359,7 @@ defmodule MingaEditor.State.LSP do
         ref,
         client,
         buffer,
-        version,
+        snapshot,
         tab_id,
         viewport_top,
         viewport_rows
@@ -312,7 +369,7 @@ defmodule MingaEditor.State.LSP do
 
   @typedoc "Lazy resolve request identity tracked until its LSP response arrives."
   @type resolve_tracking_fact ::
-          {reference(), pid(), pid(), non_neg_integer(), reference(), non_neg_integer(),
+          {reference(), pid(), pid(), TextSnapshot.identity(), reference(), non_neg_integer(),
            Minga.Editing.Completion.Item.provider_id(), Minga.Editing.Completion.Item.id(), map()}
 
   @doc "Tracks one provider-owned completion result request."
@@ -331,11 +388,11 @@ defmodule MingaEditor.State.LSP do
           MingaEditor.CompletionTrigger.response_role(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           {non_neg_integer(), non_neg_integer()}
         ) :: t()
-  def track_completion_result_request(lsp, ref, role, client, buffer, version, gen, pos) do
+  def track_completion_result_request(lsp, ref, role, client, buffer, snapshot, gen, pos) do
     accept_pending(
       lsp,
       PendingRequests.track_completion_result(
@@ -344,7 +401,7 @@ defmodule MingaEditor.State.LSP do
         role,
         client,
         buffer,
-        version,
+        snapshot,
         gen,
         pos
       )
@@ -366,11 +423,11 @@ defmodule MingaEditor.State.LSP do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           map()
         ) :: t()
-  def track_completion_resolve_request(lsp, ref, client, buffer, version, gen, raw_item) do
+  def track_completion_resolve_request(lsp, ref, client, buffer, snapshot, gen, raw_item) do
     accept_pending(
       lsp,
       PendingRequests.track_completion_resolve(
@@ -378,7 +435,7 @@ defmodule MingaEditor.State.LSP do
         ref,
         client,
         buffer,
-        version,
+        snapshot,
         gen,
         raw_item
       )
@@ -390,10 +447,10 @@ defmodule MingaEditor.State.LSP do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
-          {non_neg_integer(), non_neg_integer()}
+          TextSnapshot.identity(),
+          PendingRequests.position()
         ) :: t()
-  def track_signature_help_request(%__MODULE__{} = lsp, ref, client, buffer, version, cursor) do
+  def track_signature_help_request(%__MODULE__{} = lsp, ref, client, buffer, snapshot, cursor) do
     accept_pending(
       lsp,
       PendingRequests.track_signature_help(
@@ -401,16 +458,28 @@ defmodule MingaEditor.State.LSP do
         ref,
         client,
         buffer,
-        version,
+        snapshot,
         cursor
       )
     )
   end
 
-  @doc "Tracks a hover reply for the popup workflow to admit using its actual request ref."
-  @spec track_hover_request(t(), reference(), pid()) :: t()
-  def track_hover_request(%__MODULE__{} = lsp, ref, client) do
-    accept_pending(lsp, PendingRequests.track_hover(lsp.pending_requests, ref, client))
+  @type positioned_origin :: PendingRequests.positioned_origin()
+  @type attempt_scope :: PendingRequests.attempt_scope()
+  @type attempt_response :: PendingRequests.attempt_response()
+
+  @spec track_document_attempt(t(), reference(), pid(), attempt_response()) :: {t(), pid() | nil}
+  def track_document_attempt(%__MODULE__{} = lsp, ref, worker, response) do
+    {pending, previous} =
+      PendingRequests.track_document_attempt(lsp.pending_requests, ref, worker, response)
+
+    {%{lsp | pending_requests: pending}, previous}
+  end
+
+  @spec drop_document_attempt(t(), attempt_scope()) :: {t(), pid() | nil}
+  def drop_document_attempt(%__MODULE__{} = lsp, scope) do
+    {pending, worker} = PendingRequests.drop_document_attempt(lsp.pending_requests, scope)
+    {%{lsp | pending_requests: pending}, worker}
   end
 
   # ── Semantic token requests ──────────────────────────────────────────────
@@ -576,10 +645,109 @@ defmodule MingaEditor.State.LSP do
         semantic_token_revisions: Map.delete(lsp.semantic_token_revisions, buffer)
     }
 
+  @doc "Retires pending requests bound to a buffer and drops their tracked async workers."
   @spec retire_buffer(t(), pid()) :: t()
-  def retire_buffer(%__MODULE__{} = lsp, buffer) when is_pid(buffer) do
+  def retire_buffer(%__MODULE__{} = lsp, buffer) when is_pid(buffer),
+    do: elem(retire_buffer_workers(lsp, buffer), 0)
+
+  @doc "Retires pending requests bound to a buffer and returns `{updated_lsp, retired_worker_pids}`."
+  @spec retire_buffer_workers(t(), pid()) :: {t(), [pid()]}
+  def retire_buffer_workers(%__MODULE__{} = lsp, buffer) when is_pid(buffer) do
+    {next, retired_operations, leftover_workers} = retire_buffer_operations(lsp, buffer)
+
+    workers =
+      for({_ref, _request, worker} <- retired_operations, is_pid(worker), do: worker) ++
+        leftover_workers
+
+    {next, workers}
+  end
+
+  @doc "Retires pending requests bound to a buffer together with their async admission workers."
+  @spec retire_buffer_operations(t(), pid()) :: {t(), [retired_operation()], [pid()]}
+  def retire_buffer_operations(%__MODULE__{} = lsp, buffer) when is_pid(buffer) do
     lsp = drop_semantic_tokens(lsp, buffer)
-    %{lsp | pending_requests: PendingRequests.retire_buffer(lsp.pending_requests, buffer)}
+
+    {retired_requests, pending_requests} =
+      PendingRequests.take_buffer(lsp.pending_requests, buffer)
+
+    {remaining_workers, retired_workers} =
+      Map.split(lsp.async_workers, Map.keys(pending_requests.by_ref))
+
+    {retired_operations, leftover_workers} =
+      Enum.map_reduce(retired_requests, retired_workers, fn
+        {ref, {:document_attempt, _scope, worker, _response} = request}, workers ->
+          {{ref, request, worker}, workers}
+
+        {ref, request}, workers ->
+          {worker, workers} = Map.pop(workers, ref)
+          {{ref, request, worker}, workers}
+      end)
+
+    next = %{
+      lsp
+      | pending_requests: pending_requests,
+        async_workers: remaining_workers
+    }
+
+    {next, retired_operations, Map.values(leftover_workers)}
+  end
+
+  @doc "Updates a pending request's admitted document context."
+  @spec update_admitted_context(t(), reference(), Minga.LSP.DocumentContext.t()) :: t()
+  def update_admitted_context(%__MODULE__{} = lsp, ref, context) when is_reference(ref) do
+    %{
+      lsp
+      | pending_requests:
+          PendingRequests.update_admitted_context(lsp.pending_requests, ref, context)
+    }
+  end
+
+  @doc "Tracks an async document request worker PID by its response reference."
+  @spec track_async_worker(t(), reference(), pid()) :: t()
+  def track_async_worker(%__MODULE__{} = lsp, ref, worker)
+      when is_reference(ref) and is_pid(worker) do
+    %{lsp | async_workers: Map.put(lsp.async_workers, ref, worker)}
+  end
+
+  @doc "Removes and returns any tracked async document request worker PID for `ref`."
+  @spec take_async_worker(t(), reference()) :: {pid() | nil, t()}
+  def take_async_worker(%__MODULE__{} = lsp, ref) when is_reference(ref) do
+    {worker, remaining} = Map.pop(lsp.async_workers, ref)
+    {worker, %{lsp | async_workers: remaining}}
+  end
+
+  @doc "Returns any async worker PID tracked for `{kind, buffer}` workspace admission."
+  @spec workspace_worker(t(), :code_action, pid()) :: pid() | nil
+  def workspace_worker(%__MODULE__{} = lsp, kind, buffer) when is_pid(buffer) do
+    case Map.get(lsp.pending_requests.workspace_admissions, {kind, buffer}) do
+      {_gen, ref} when is_reference(ref) -> Map.get(lsp.async_workers, ref)
+      _other -> nil
+    end
+  end
+
+  @doc "Tracks a prepare-rename reply with the exact target the prompt will confirm."
+  @spec track_prepare_rename(
+          t(),
+          reference(),
+          Minga.Mode.CommandState.rename_target(),
+          Minga.LSP.PositionEncoding.encoding(),
+          MingaEditor.State.Tab.id() | nil,
+          PendingRequests.position(),
+          focus_fence() | nil
+        ) :: t()
+  def track_prepare_rename(lsp, ref, target, encoding, tab_id, cursor, fence \\ nil) do
+    accept_pending(
+      lsp,
+      PendingRequests.track_prepare_rename(
+        lsp.pending_requests,
+        ref,
+        target,
+        encoding,
+        tab_id,
+        cursor,
+        fence
+      )
+    )
   end
 
   @doc "Tracks a code-action response with its producing document context."
@@ -589,9 +757,12 @@ defmodule MingaEditor.State.LSP do
           :code_action,
           Minga.LSP.DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
-          {non_neg_integer(), non_neg_integer()}
+          {non_neg_integer(), non_neg_integer()},
+          focus_fence() | nil
         ) :: t()
-  def track_workspace_response_request(lsp, ref, kind, context, tab_id, cursor) do
+  def track_workspace_response_request(lsp, ref, kind, context, tab_id, cursor, fence \\ nil) do
+    lsp = drop_superseded_workspace_worker(lsp, {kind, context.buffer})
+
     accept_pending(
       lsp,
       PendingRequests.track_workspace_response(
@@ -600,9 +771,21 @@ defmodule MingaEditor.State.LSP do
         kind,
         context,
         tab_id,
-        cursor
+        cursor,
+        fence
       )
     )
+  end
+
+  defp drop_superseded_workspace_worker(lsp, key) do
+    case Map.get(lsp.pending_requests.workspace_admissions, key) do
+      {_gen, old_ref} when is_reference(old_ref) ->
+        {_worker, lsp} = take_async_worker(lsp, old_ref)
+        lsp
+
+      _other ->
+        lsp
+    end
   end
 
   @doc "Returns whether a code-action generation is still current for its origin buffer."
@@ -659,6 +842,19 @@ defmodule MingaEditor.State.LSP do
     end
   end
 
+  @doc "Takes an Editor-global LSP request together with its focus fence, if any."
+  @spec take_pending_request_with_fence(t(), reference()) ::
+          {:ok, pending_request(), focus_fence() | nil, t()} | :error
+  def take_pending_request_with_fence(%__MODULE__{} = lsp, ref) when is_reference(ref) do
+    case PendingRequests.take_with_fence(lsp.pending_requests, ref) do
+      {:ok, request, fence, pending_requests} ->
+        {:ok, request, fence, %{lsp | pending_requests: pending_requests}}
+
+      :error ->
+        :error
+    end
+  end
+
   @doc "Takes all structured operation requests originating from one departing tab."
   @spec take_operation_requests_for_tab(t(), pos_integer()) :: {[operation_request()], t()}
   def take_operation_requests_for_tab(%__MODULE__{} = lsp, tab_id) do
@@ -700,6 +896,16 @@ defmodule MingaEditor.State.LSP do
   @spec drop_format(t(), reference()) :: t()
   def drop_format(%__MODULE__{} = lsp, ref) when is_reference(ref) do
     %{lsp | pending_requests: PendingRequests.drop_format(lsp.pending_requests, ref)}
+  end
+
+  @doc "Takes and removes pending formatting operations owned by a native quit request."
+  @spec take_application_quit_formats(t(), non_neg_integer()) :: {[FormatOperation.t()], t()}
+  def take_application_quit_formats(%__MODULE__{} = lsp, request_id)
+      when is_integer(request_id) do
+    {ops, pending_requests} =
+      PendingRequests.take_application_quit_formats(lsp.pending_requests, request_id)
+
+    {ops, %{lsp | pending_requests: pending_requests}}
   end
 
   @doc "Returns whether a formatting operation is active."

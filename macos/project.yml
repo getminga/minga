@@ -15,6 +15,9 @@ settings:
   configs:
     Debug:
       MINGA_APP_BUNDLE_IDENTIFIER: com.minga.editor.dev
+    Release:
+      # Cargo builds the linked Rust static library for the host, not as a universal binary.
+      ARCHS: "$(NATIVE_ARCH_ACTUAL)"
 
 packages:
   ViewInspector:
@@ -22,6 +25,8 @@ packages:
     from: "0.10.5"
   MingaProtocol:
     path: Packages/MingaProtocol
+  MingaRustCore:
+    path: Packages/MingaRustCore
 
 aggregateTargets:
   MingaProtocolCodegen:
@@ -31,7 +36,7 @@ aggregateTargets:
         script: |
           cd "${SRCROOT}/.."
           if [ "${MINGA_APP_PROTOCOL_PREGENERATED:-0}" = "1" ] || [ "${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}" = "1" ]; then
-            for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do
+            for name in ProtocolOpcodes ProtocolEnums; do
               file="macos/Packages/MingaProtocol/Sources/MingaProtocol/$name.generated.swift"
               if [ ! -s "$file" ]; then
                 echo "error: missing pregenerated Swift protocol artifact: $file"
@@ -56,9 +61,31 @@ aggregateTargets:
           - $(SRCROOT)/../mix/tasks/protocol.gen.ex
         outputFiles:
           - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
-          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
+          - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift
+  MingaRustCoreBuild:
+    platform: macOS
+    buildScripts:
+      - name: Build Rust macOS core static library
+        script: |
+          cd "${SRCROOT}/.."
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/opt/homebrew/bin:$PATH"
+          if [ "${MINGA_RUST_CORE_PREBUILT:-0}" = "1" ]; then
+            if [ -s "rust/target/release/libminga_macos_core.a" ] || [ -s "rust/target/debug/libminga_macos_core.a" ]; then
+              exit 0
+            fi
+            echo "error: missing prebuilt Rust core static library (rust/target/release/libminga_macos_core.a or rust/target/debug/libminga_macos_core.a)"
+            exit 1
+          fi
+          if ! command -v cargo >/dev/null 2>&1; then
+            if [ -s "rust/target/release/libminga_macos_core.a" ] || [ -s "rust/target/debug/libminga_macos_core.a" ]; then
+              echo "warning: cargo not found; reusing existing libminga_macos_core.a"
+              exit 0
+            fi
+            echo "error: cargo is required to build libminga_macos_core.a. Install Rust, then run: (cd rust && cargo build --locked --release -p minga-macos-core)"
+            exit 1
+          fi
+          (cd rust && cargo build --locked --release -p minga-macos-core)
+        basedOnDependencyAnalysis: false
 
 targets:
 
@@ -96,6 +123,8 @@ targets:
       - path: Sources/Views/Shared/LocalPresentationStore.swift
         type: file
       - path: Sources/Views/Shared/SparklineView.swift
+        type: file
+      - path: Sources/Views/Shared/SplitPaneHeaderView.swift
         type: file
       - path: Sources/Views/Shared/TextHighlighting.swift
         type: file
@@ -171,6 +200,7 @@ targets:
           - "Views/Shared/FocusOwnerState.swift"
           - "Views/Shared/LocalPresentationStore.swift"
           - "Views/Shared/SparklineView.swift"
+          - "Views/Shared/SplitPaneHeaderView.swift"
           - "Views/Shared/TextHighlighting.swift"
           - "Views/Shared/ThemeColors.swift"
     settings:
@@ -180,7 +210,9 @@ targets:
         OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
       - target: MingaProtocolCodegen
+      - target: MingaRustCoreBuild
       - package: MingaProtocol
+      - package: MingaRustCore
       - target: MingaUI
 
   MingaIPC:
@@ -239,20 +271,20 @@ targets:
         script: |
           mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin"
           cp "${SRCROOT}/Resources/bin/minga" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga"
-          cp "${SRCROOT}/Resources/bin/minga-tui" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-tui"
+          cp "${SRCROOT}/Resources/bin/minga-headless" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-headless"
           cp "${BUILT_PRODUCTS_DIR}/minga-ipc" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-ipc"
           chmod +x \
             "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga" \
-            "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-tui" \
+            "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-headless" \
             "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-ipc"
         basedOnDependencyAnalysis: true
         inputFiles:
           - $(SRCROOT)/Resources/bin/minga
-          - $(SRCROOT)/Resources/bin/minga-tui
+          - $(SRCROOT)/Resources/bin/minga-headless
           - $(BUILT_PRODUCTS_DIR)/minga-ipc
         outputFiles:
           - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bin/minga
-          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bin/minga-tui
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bin/minga-headless
           - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bin/minga-ipc
     postBuildScripts:
       - name: Codesign
@@ -401,9 +433,13 @@ targets:
         type: file
       - path: Tests/NativePerformance/FrameStagingReplay.swift
         type: file
-      - path: Tests/NativePerformance/ProtocolDecodeReplay.swift
-        type: file
       - path: Tests/NativePerformance/AgentTranscriptViewReplay.swift
+        type: file
+      - path: Tests/SharedTestSupport/TranscriptWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
         type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file
@@ -411,11 +447,34 @@ targets:
       base:
         PRODUCT_NAME: minga-native-render-performance
         GENERATE_INFOPLIST_FILE: "YES"
-        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path @executable_path/PackageFrameworks"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MINGA_SNAPSHOT_RENDERER"
         OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
       - package: MingaProtocol
+      - target: MingaUI
+      - target: MingaCore
+
+  # The CPU render gate (`scripts/check_render_performance`): one ordinary edit applied by the shared Rust core and its rows prepared for drawing, timed on the calling thread.
+  RenderPerformance:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Tests/Performance/main.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
+        type: file
+    settings:
+      base:
+        PRODUCT_NAME: minga-render-performance
+        GENERATE_INFOPLIST_FILE: "YES"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path @executable_path/PackageFrameworks"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
+    dependencies:
+      - package: MingaProtocol
+      - package: MingaRustCore
       - target: MingaUI
       - target: MingaCore
 
@@ -444,6 +503,15 @@ targets:
       - path: Sources/PreviewRegistry+StoryboardPixels.swift
         type: file
       - path: Sources/PreviewSnapshotPolicy.swift
+        type: file
+      # Preview editor frames reach the shared Rust core as wire bytes, framed as tests frame theirs.
+      - path: Tests/SharedTestSupport/CoreFrameTestSupport.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWire.swift
+        type: file
+      - path: Tests/SharedTestSupport/WindowWireValues.swift
+        type: file
+      - path: Tests/SharedTestSupport/CoreWindowCheck.swift
         type: file
       - path: Sources/Renderer/CoreTextShaders.metal
         type: file

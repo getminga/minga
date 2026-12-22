@@ -21,7 +21,7 @@ defmodule MingaEditor.MCP.CommandsTest do
     agent_set_thinking agent_steer agent_stop agent_switcher agent_toggle
     completion_accept completion_dismiss composer_clear composer_insert picker_accept
     picker_close queue_close queue_edit queue_next queue_open queue_previous
-    queue_put_back_after queue_put_back_before queue_remove
+    queue_put_back_after queue_put_back_before queue_remove queue_send_now
   )
 
   describe "the command list" do
@@ -235,7 +235,7 @@ defmodule MingaEditor.MCP.CommandsTest do
       agent_session: session,
       picker_ui: %{context: %{target: target, connection: snapshot, connection_prompt: nil}},
       capabilities: %{},
-      theme: MingaEditor.UI.Theme.get!(:doom_one)
+      theme: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
     }
   end
 end

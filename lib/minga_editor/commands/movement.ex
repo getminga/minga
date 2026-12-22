@@ -12,7 +12,7 @@ defmodule MingaEditor.Commands.Movement do
   alias Minga.Buffer.RenderSnapshot
   alias Minga.Core.WrapMap
   alias Minga.Editing.Motion.VisualLine
-  alias Minga.Parser.Manager, as: ParserManager
+  alias MingaEditor.Input.ParserQuery
   alias Minga.Parser.StructuralNavResult
 
   alias Minga.Core.Decorations
@@ -95,23 +95,24 @@ defmodule MingaEditor.Commands.Movement do
     {:window_right, "Focus window right", false},
     {:window_up, "Focus window up", false},
     {:window_down, "Focus window down", false},
-    {:split_vertical, "Split window vertically", true},
-    {:split_horizontal, "Split window horizontally", true},
-    {:window_close, "Close window", true},
+    {:split_vertical, "Split window vertically", false},
+    {:split_horizontal, "Split window horizontally", false},
+    {:window_close, "Close window", false},
     {:describe_key, "Describe key binding", false}
   ]
 
   @spec execute(
           state(),
           Mode.command()
-          | {:next_minga_change, pid(), non_neg_integer(), pos_integer(), non_neg_integer()}
+          | {:next_minga_change, pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(),
+             pos_integer(), non_neg_integer()}
         ) :: state()
 
   def execute(state, command) when command in [:next_minga_change, :prev_minga_change],
     do: execute(state, {command, 1})
 
-  def execute(state, {:next_minga_change, buffer, version, revision, point}) do
-    case Buffer.move_to_presented_review_change(buffer, version, revision, point) do
+  def execute(state, {:next_minga_change, buffer, version, sequence, revision, point}) do
+    case Buffer.move_to_presented_review_change(buffer, version, sequence, revision, point) do
       {:ok, _position} -> reset_desired_col(state)
       _unchanged -> state
     end
@@ -379,40 +380,37 @@ defmodule MingaEditor.Commands.Movement do
   # ── Bracket matching ──────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :match_bracket) do
-    {row, col} = Buffer.cursor(buf)
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
 
-    # A successful bracket jump marks the authoritative-scroll marker (#2652) so
-    # a match on the same committed top still discards a frontend-held local
-    # offset; no matching bracket is a no-op and must not mark.
-    state =
-      case ParserManager.request_match_item(buf, row, col, state.parser.parser_manager) do
-        nil ->
-          state
+    ParserQuery.ask(reset_desired_col(state), origin, {:match_item, cursor}, fn
+      state, {:ok, {_, _} = target} ->
+        case Buffer.move_to_at_marker(buf, origin.marker, target) do
+          :ok ->
+            workspace = MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
+            state = %{state | workspace: workspace}
+            {:resume, Helpers.save_jump_pos(state, cursor, target)}
 
-        target ->
-          Buffer.move_to(buf, target)
+          {:error, :stale} ->
+            {:abort, state}
+        end
 
-          %{
-            state
-            | workspace: MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
-          }
-      end
+      state, {:error, _reason} ->
+        {:abort, state}
 
-    reset_desired_col(state)
+      state, _miss ->
+        {:resume, state}
+    end)
   end
 
   # ── Structural AST navigation ─────────────────────────────────────────────
 
-  def execute(state, :nav_parent), do: structural_nav(state, :parent) |> reset_desired_col()
+  def execute(state, :nav_parent), do: structural_nav(state, :parent)
 
-  def execute(state, :nav_first_child),
-    do: structural_nav(state, :first_child) |> reset_desired_col()
+  def execute(state, :nav_first_child), do: structural_nav(state, :first_child)
 
-  def execute(state, :nav_next_sibling),
-    do: structural_nav(state, :next_sibling) |> reset_desired_col()
+  def execute(state, :nav_next_sibling), do: structural_nav(state, :next_sibling)
 
-  def execute(state, :nav_prev_sibling),
-    do: structural_nav(state, :prev_sibling) |> reset_desired_col()
+  def execute(state, :nav_prev_sibling), do: structural_nav(state, :prev_sibling)
 
   # ── Paragraph motions ─────────────────────────────────────────────────────
 
@@ -631,7 +629,7 @@ defmodule MingaEditor.Commands.Movement do
     if mixed_layout_required?(state, buf) do
       case mixed_wrapped_position_at_row(state, buf, vp, row) do
         nil -> :ok
-        {version, target} -> Buffer.move_to_if_version(buf, version, target)
+        {snapshot_id, target} -> Buffer.move_to_if_snapshot(buf, snapshot_id, target)
       end
     else
       content_w = content_width(state)
@@ -678,7 +676,7 @@ defmodule MingaEditor.Commands.Movement do
   end
 
   @spec mixed_wrapped_position_at_row(state(), pid(), Viewport.t(), non_neg_integer()) ::
-          {non_neg_integer(), Buffer.position()} | nil
+          {Minga.Buffer.TextSnapshot.identity(), Buffer.position()} | nil
   defp mixed_wrapped_position_at_row(state, buf, viewport, target_row) do
     case MingaEditor.Session.State.active_window_struct(state.workspace) do
       %Window{fold_map: fold_map} = window ->
@@ -710,7 +708,7 @@ defmodule MingaEditor.Commands.Movement do
                 elem(cursor, 0)
               )
 
-            versioned_target(snapshot.version, target)
+            snapshot_target(snapshot, target)
 
           :stale ->
             nil
@@ -723,10 +721,12 @@ defmodule MingaEditor.Commands.Movement do
     :exit, _ -> nil
   end
 
-  @spec versioned_target(non_neg_integer(), Buffer.position() | nil) ::
-          {non_neg_integer(), Buffer.position()} | nil
-  defp versioned_target(_version, nil), do: nil
-  defp versioned_target(version, target), do: {version, target}
+  @spec snapshot_target(RenderSnapshot.t(), Buffer.position() | nil) ::
+          {Minga.Buffer.TextSnapshot.identity(), Buffer.position()} | nil
+  defp snapshot_target(_snapshot, nil), do: nil
+
+  defp snapshot_target(snapshot, target),
+    do: {{snapshot.file_path, snapshot.version, snapshot.change_sequence}, target}
 
   @spec target_entry([DisplayMap.entry()], non_neg_integer()) :: DisplayMap.entry() | nil
   defp target_entry(entries, row), do: target_entry(entries, row, nil)
@@ -895,18 +895,22 @@ defmodule MingaEditor.Commands.Movement do
   defp apply_split(state, ws, new_tree, active_id, new_id) do
     case Windows.fetch(ws, active_id) do
       {:ok, %Window{content: {:buffer, buffer}} = source_window} ->
-        checkpoint = Buffer.cursor_checkpoint(buffer)
+        checkpoint = {_cursor, seq} = Buffer.cursor_checkpoint(buffer)
+
+        synced_source =
+          MingaEditor.WindowSync.sync_window_to_sequence(source_window, seq, true, buffer)
 
         new_window =
           Window.new(new_id, buffer, 24, 80)
           |> Window.remember_cursor(checkpoint)
-          |> Window.inherit_navigation(source_window)
+          |> Window.sync_anchor_sequence(seq)
+          |> Window.inherit_navigation(synced_source)
 
         new_windows =
           ws
           |> Windows.replace_window(
             active_id,
-            Window.remember_cursor(source_window, checkpoint)
+            Window.remember_cursor(synced_source, checkpoint)
           )
           |> Windows.set_tree(new_tree)
           |> Windows.add_window(new_window)
@@ -918,8 +922,133 @@ defmodule MingaEditor.Commands.Movement do
 
         Layout.fit_windows(state)
 
+      {:ok, %Window{} = source_window} ->
+        apply_non_buffer_split(state, ws, source_window, new_tree, active_id, new_id)
+
       :error ->
         state
+    end
+  end
+
+  @spec apply_non_buffer_split(
+          state(),
+          Windows.t(),
+          Window.t(),
+          WindowTree.t(),
+          Window.id(),
+          Window.id()
+        ) :: state()
+  defp apply_non_buffer_split(state, ws, source_window, new_tree, active_id, new_id) do
+    case split_target_buffer(state) do
+      {:ok, buffer, state} ->
+        checkpoint = {_cursor, seq} = Buffer.cursor_checkpoint(buffer)
+
+        new_window =
+          Window.new(new_id, buffer, 24, 80)
+          |> Window.remember_cursor(checkpoint)
+          |> Window.sync_anchor_sequence(seq)
+
+        new_windows =
+          ws
+          |> Windows.replace_window(active_id, Window.tile(source_window))
+          |> Windows.set_tree(new_tree)
+          |> Windows.add_window(new_window)
+
+        workspace =
+          state.workspace
+          |> MingaEditor.Session.State.set_windows(new_windows)
+          |> maybe_materialize_home_split(source_window, active_id, buffer, checkpoint, seq)
+
+        Layout.fit_windows(%{state | workspace: workspace})
+
+      :error ->
+        state
+    end
+  end
+
+  # macOS renders Home as a full-editor overlay rather than inside one pane, so
+  # splitting Home materializes it into the split buffer and clears the launchpad.
+  @spec maybe_materialize_home_split(
+          MingaEditor.Session.State.t(),
+          Window.t(),
+          Window.id(),
+          pid(),
+          Minga.Buffer.Cursor.checkpoint(),
+          Minga.Buffer.ChangeLog.sequence()
+        ) :: MingaEditor.Session.State.t()
+  defp maybe_materialize_home_split(
+         workspace,
+         %Window{content: {:empty, :semantic}},
+         active_id,
+         buffer,
+         checkpoint,
+         seq
+       ) do
+    buffers = MingaEditor.State.Buffers.switch_to_pid(workspace.buffers, buffer)
+    workspace = MingaEditor.Session.State.activate_buffer(workspace, buffers)
+
+    windows =
+      case Windows.fetch(workspace.windows, active_id) do
+        {:ok, window} ->
+          synced =
+            window
+            |> Window.remember_cursor(checkpoint)
+            |> Window.sync_anchor_sequence(seq)
+
+          Windows.replace_window(workspace.windows, active_id, synced)
+
+        :error ->
+          workspace.windows
+      end
+
+    MingaEditor.Session.State.set_windows(workspace, windows)
+  end
+
+  defp maybe_materialize_home_split(
+         workspace,
+         _source_window,
+         _active_id,
+         _buffer,
+         _checkpoint,
+         _seq
+       ),
+       do: workspace
+
+  @spec split_target_buffer(state()) :: {:ok, pid(), state()} | :error
+  defp split_target_buffer(state) do
+    prompt_buffer = state.workspace.agent_ui.panel.prompt_buffer
+    buffers = state.workspace.buffers
+
+    if live_user_buffer?(buffers.active, prompt_buffer) and buffers.active in buffers.list do
+      {:ok, buffers.active, state}
+    else
+      case Enum.find(buffers.list, &live_user_buffer?(&1, prompt_buffer)) do
+        pid when is_pid(pid) -> {:ok, pid, state}
+        nil -> start_split_buffer(state)
+      end
+    end
+  end
+
+  @spec live_user_buffer?(term(), pid() | nil) :: boolean()
+  defp live_user_buffer?(pid, prompt_buffer),
+    do: is_pid(pid) and pid != prompt_buffer and Process.alive?(pid)
+
+  @spec start_split_buffer(state()) :: {:ok, pid(), state()} | :error
+  defp start_split_buffer(state) do
+    case DynamicSupervisor.start_child(
+           Minga.Buffer.Supervisor,
+           {Minga.Buffer,
+            content: "",
+            buffer_name: "Untitled-1",
+            options_server: state.interaction.options_server}
+         ) do
+      {:ok, pid} ->
+        state = MingaEditor.Handlers.BufferRegistry.add_background_buffer(state, pid)
+        {:ok, pid, state}
+
+      {:error, reason} ->
+        Minga.Log.error(:editor, "Failed to create buffer for split: #{inspect(reason)}")
+        :error
     end
   end
 
@@ -1036,10 +1165,7 @@ defmodule MingaEditor.Commands.Movement do
         SubagentPeekWorkflow.close(state)
 
       %Window{content: {:agent_chat, id}} when is_binary(id) ->
-        MingaEditor.Agent.ConversationWorkflow.close_visible(state)
-
-      %Window{id: parent, content: {:agent_chat, _conversation_id}} ->
-        state |> SubagentPeekWorkflow.close_for_parent(parent) |> remove_active_window()
+        MingaEditor.Agent.ConversationWorkflow.close_conversation(state, id)
 
       %Window{id: parent} ->
         if TaskReviewWorkflow.focused(state) do
@@ -1076,25 +1202,35 @@ defmodule MingaEditor.Commands.Movement do
   @spec structural_nav(state(), structural_nav_action()) :: state()
   defp structural_nav(%{workspace: %{buffers: %{active: buf}}} = state, action)
        when is_pid(buf) do
-    {row, col} = Buffer.cursor(buf)
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
+    query = {:structural_nav, cursor, structural_nav_action_code(action)}
 
-    case ParserManager.request_structural_nav(
-           buf,
-           row,
-           col,
-           structural_nav_action_code(action),
-           state.parser.parser_manager
-         ) do
-      %StructuralNavResult{type_name: type_name} = result ->
-        Buffer.move_to(buf, StructuralNavResult.start_position(result))
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "→ #{type_name}")
+    ParserQuery.ask(state, origin, query, fn
+      state, {:ok, %StructuralNavResult{type_name: type_name} = result} ->
+        case Buffer.move_to_at_marker(
+               buf,
+               origin.marker,
+               StructuralNavResult.start_position(result)
+             ) do
+          :ok ->
+            {:resume,
+             state
+             |> reset_desired_col()
+             |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("→ #{type_name}")}
 
-      nil ->
-        state
-    end
+          {:error, :stale} ->
+            {:abort, state}
+        end
+
+      state, {:error, _reason} ->
+        {:abort, state}
+
+      state, _miss ->
+        {:resume, state}
+    end)
   end
 
-  defp structural_nav(state, _action), do: state
+  defp structural_nav(state, _action), do: reset_desired_col(state)
 
   @spec structural_nav_action_code(structural_nav_action()) :: 0..3
   defp structural_nav_action_code(:parent), do: 0
@@ -1252,7 +1388,7 @@ defmodule MingaEditor.Commands.Movement do
     line_count = Buffer.line_count(state.workspace.buffers.active)
     gutter_w = gutter_width(state.workspace.buffers.active, line_count)
 
-    max(content_w - gutter_w, 1)
+    Layout.text_width(state, Windows.active_struct(state.workspace.windows), content_w, gutter_w)
   end
 
   @spec gutter_width(pid(), non_neg_integer()) :: non_neg_integer()

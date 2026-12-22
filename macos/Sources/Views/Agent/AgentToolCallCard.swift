@@ -1,7 +1,9 @@
 import SwiftUI
 import MingaProtocol
 
-/// One tool call in the conversation: the BEAM's state mark and sentence. Clicking the step toggles its output, and an offered recovery or retained-output reader stays below the step.
+/// One tool call in the conversation: the BEAM's state mark and sentence, then elapsed time and any line counts
+/// or stop hint. When the BEAM kept full output, an icon reads it. Clicking the step toggles
+/// its output; a call that failed arrives with its output open. An offered folder recovery stays below the step.
 public struct AgentToolCallCard: View {
     public enum Action: Equatable, Sendable {
         case toggle(messageID: UInt32)
@@ -10,10 +12,13 @@ public struct AgentToolCallCard: View {
         case folderRecovery(messageID: UInt32, offer: Wire.FolderRecoveryOffer)
     }
 
-    public init(messageID: Int, name: String, summary: String, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, sendAction: ViewActionHandler<Action>?) {
+    public init(messageID: Int, name: String, summary: String, status: UInt8 = 0, isError: Bool = false, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, durationMs: UInt32 = 0, insideRail: Bool = false, canStop: Bool = false, sendAction: ViewActionHandler<Action>?) {
+        self.durationMs = durationMs
         self.messageID = messageID
         self.name = name
         self.summary = summary
+        self.status = status
+        self.isError = isError
         self.step = step
         self.collapsed = collapsed
         self.autoApprovedScope = autoApprovedScope
@@ -22,11 +27,15 @@ public struct AgentToolCallCard: View {
         self.previewLines = previewLines
         self.retainedOutputOffer = retainedOutputOffer
         self.sourceOffer = sourceOffer
+        self.insideRail = insideRail
+        self.canStop = canStop
         self.sendAction = sendAction
     }
     public let messageID: Int
     public let name: String
     public let summary: String
+    public let status: UInt8
+    public let isError: Bool
     public let step: Wire.ToolStep
     public let collapsed: Bool
     public let autoApprovedScope: UInt8
@@ -35,11 +44,30 @@ public struct AgentToolCallCard: View {
     public let previewLines: [String]
     public let retainedOutputOffer: Wire.RetainedOutputOffer?
     public let sourceOffer: Wire.TranscriptSourceOffer?
+    /// How long the call ran, as the BEAM measured it; 0 when it has not finished or was never run.
+    public let durationMs: UInt32
+    /// Whether this step sits inside a grouped activity rail.
+    public let insideRail: Bool
+    private let canStop: Bool
     @Environment(\.themeColors) private var theme
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.motionPaused) private var motionPaused
     public let sendAction: ViewActionHandler<Action>?
 
-    /// The state the BEAM drew the step in; an unknown byte draws as working rather than inventing a word.
-    private var state: SpineState { SpineState(wire: step.state) ?? .working }
+    private var reduceMotion: Bool { systemReduceMotion || motionPaused }
+
+    /// The state the BEAM drew the step in, falling back to legacy status/isError when `step.state` is 0.
+    nonisolated public static func resolvedState(step: Wire.ToolStep, status: UInt8, isError: Bool) -> SpineState {
+        if let explicit = SpineState(wire: step.state) {
+            return explicit
+        }
+        if isError || status == 2 { return .failed }
+        if status == 1 { return .done }
+        return .working
+    }
+
+    /// The resolved state for this step row.
+    private var state: SpineState { Self.resolvedState(step: step, status: status, isError: isError) }
 
     /// The sentence, falling back to the tool's name and arguments for a BEAM that sent none.
     private var sentence: String {
@@ -48,33 +76,39 @@ public struct AgentToolCallCard: View {
     }
 
     private var hasResult: Bool { result?.isEmpty == false || resultLines?.isEmpty == false }
+    private var hasExpandableDetail: Bool { hasResult || !previewLines.isEmpty }
 
     /// The mark is a shape, which takes all the room it is offered, so the step gives it the modeline mark's size.
-    static let markSize: CGFloat = Typography.Step.micro.rawValue
+    static let markSize: CGFloat = Typography.Step.caption.rawValue
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             if let sourceOffer {
                 sourceStepRow(sourceOffer)
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                    stepMark
-                    stepText
-                    if hasResult && sendAction != nil {
-                        resultChevron
+                HStack(alignment: .center, spacing: Spacing.sm) {
+                    HStack(alignment: .center, spacing: ConversationMetrics.stepMarkGap) {
+                        stepMark
+                        stepText
+                        if hasExpandableDetail && !collapsed && sendAction != nil {
+                            resultChevron
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    .frame(minHeight: insideRail ? ConversationMetrics.railRowMinHeight : ConversationMetrics.toolStepMinHeight)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(state.word): \(sentence)")
+                    .onTapGesture { toggleResult() }
+                    rowTrailing
                 }
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(state.word): \(sentence)")
-                .onTapGesture { toggleResult() }
-            }
-
-            if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
-                Button("Read retained output") { sendAction(.readRetainedOutput(messageID: id, offer: offer)) }
-                    .buttonStyle(.borderless)
-                    .font(Typography.font(.small, weight: .medium))
+                .background {
+                    if state == .working && insideRail {
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .fill(theme.roleColor(.minga).opacity(0.09))
+                            .padding(.horizontal, -Spacing.sm)
+                    }
+                }
             }
 
             if let offer = step.folderRecovery, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
@@ -87,19 +121,19 @@ public struct AgentToolCallCard: View {
                             .foregroundStyle(theme.accent)
                     }
                     .buttonStyle(.borderless)
-                    .font(Typography.font(.small, weight: .medium))
+                    .font(Typography.font(.body, weight: .medium))
                     .accessibilityIdentifier("agent-folder-recovery-\(id)")
                     .accessibilityHint(Text(offer.keyHint))
                     .layoutPriority(1)
 
                     if !offer.keyHint.isEmpty {
                         Text(offer.keyHint)
-                            .font(Typography.monospacedSmall)
+                            .font(Typography.font(.body, weight: .medium, design: .monospaced))
                             .foregroundStyle(theme.agentMutedFg)
                             .accessibilityHidden(true)
                     }
                 }
-                .padding(.leading, Self.markSize + Spacing.sm)
+                .padding(.leading, ConversationMetrics.stepMarkColumnWidth + ConversationMetrics.stepMarkGap)
             }
 
             if !collapsed {
@@ -109,30 +143,187 @@ public struct AgentToolCallCard: View {
     }
 
     private var stepMark: some View {
-        StateMark(state: state)
-            .frame(width: Self.markSize, height: Self.markSize)
+        Group {
+            if state == .done && insideRail {
+                Image(systemName: "checkmark")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.agentMutedFg)
+                    .accessibilityLabel(state.accessibilityLabel)
+            } else {
+                StateMark(state: state)
+                    .frame(width: Self.markSize, height: Self.markSize)
+            }
+        }
+        .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state)
     }
 
     private var stepText: some View {
-        Text(sentence)
-            .font(Typography.font(.body))
-            .foregroundStyle(theme.agentTextFg)
+        Text(Self.styledSentence(sentence, state: state, theme: theme, insideRail: insideRail))
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
             .lineLimit(step.folderRecovery == nil ? 1 : nil)
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: step.folderRecovery != nil)
             .layoutPriority(1)
     }
 
+    static func styledSentence(_ sentence: String, state: SpineState, theme: ThemeColors, insideRail: Bool = false) -> AttributedString {
+        let (verb, target) = Self.splitSentence(sentence)
+        let verbWeight: Font.Weight = (state == .working || state == .failed) ? .medium : .regular
+        let verbColor: Color
+        let targetColor: Color
+
+        switch state {
+        case .working:
+            verbColor = theme.roleColor(.minga)
+            targetColor = verbColor
+        case .failed:
+            verbColor = theme.roleColor(.failure)
+            targetColor = verbColor
+        case .done, .stopped, .needsYou, .waiting:
+            verbColor = theme.agentSecondaryFg
+            targetColor = theme.agentMutedFg
+        }
+
+        var result = AttributedString(verb)
+        result.font = Typography.font(insideRail ? .body : .emphasis, weight: verbWeight)
+        result.foregroundColor = verbColor
+
+        if !target.isEmpty {
+            var targetAttr = AttributedString(" " + target)
+            targetAttr.font = Typography.font(insideRail ? .small : .body, design: .monospaced)
+            targetAttr.foregroundColor = targetColor
+            result += targetAttr
+        }
+
+        return result
+    }
+
+    private static let knownVerbPrefixes: [String] = [
+        "Approval expired for ",
+        "Stopped while ",
+        "Applying a diff to ",
+        "Applied a diff to ",
+        "Asking you a question",
+        "Asked you a question",
+        "Searching for ",
+        "Searched for ",
+        "Managing task ",
+        "Managed task ",
+        "You denied ",
+        "Could not ",
+        "Reading ",
+        "Writing ",
+        "Editing ",
+        "Deleting ",
+        "Listing ",
+        "Finding ",
+        "Running ",
+        "Staging ",
+        "Committing ",
+        "Starting ",
+        "Read ",
+        "Wrote ",
+        "Edited ",
+        "Deleted ",
+        "Listed ",
+        "Found ",
+        "Ran ",
+        "Staged ",
+        "Committed ",
+        "Started "
+    ]
+
+    private static let compoundClausePrefixes: [String] = [
+        "Approval expired for ",
+        "Stopped while ",
+        "You denied ",
+        "Could not "
+    ]
+
+    private static let innerVerbPrefixes: [String] = [
+        "applying a diff to ",
+        "apply a diff to ",
+        "searching for ",
+        "search for ",
+        "managing task ",
+        "manage task ",
+        "reading ",
+        "writing ",
+        "editing ",
+        "deleting ",
+        "listing ",
+        "finding ",
+        "running ",
+        "staging ",
+        "committing ",
+        "starting ",
+        "read ",
+        "write ",
+        "edit ",
+        "delete ",
+        "list ",
+        "find ",
+        "run ",
+        "stage ",
+        "commit ",
+        "start "
+    ]
+
+    /// Splits a BEAM-authored tool sentence into its verb phrase and target, stripping enclosing backticks around shell commands.
+    static func splitSentence(_ sentence: String) -> (verb: String, target: String) {
+        let trimmed = sentence.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return ("", "") }
+
+        for prefix in compoundClausePrefixes where trimmed.hasPrefix(prefix) {
+            let afterCompound = String(trimmed.dropFirst(prefix.count))
+            for inner in innerVerbPrefixes where afterCompound.hasPrefix(inner) {
+                let verb = prefix + String(inner.dropLast())
+                let rawTarget = String(afterCompound.dropFirst(inner.count))
+                return (verb, stripEnclosingBackticks(rawTarget))
+            }
+            return (prefix.trimmingCharacters(in: .whitespaces), stripEnclosingBackticks(afterCompound))
+        }
+
+        for prefix in knownVerbPrefixes where trimmed.hasPrefix(prefix) {
+            if prefix.hasSuffix(" ") {
+                let verb = String(prefix.dropLast())
+                let rawTarget = String(trimmed.dropFirst(prefix.count))
+                return (verb, stripEnclosingBackticks(rawTarget))
+            }
+            return (prefix, "")
+        }
+
+        if let space = trimmed.firstIndex(of: " ") {
+            let verb = String(trimmed[..<space])
+            let rawTarget = String(trimmed[trimmed.index(after: space)...]).trimmingCharacters(in: .whitespaces)
+            return (verb, stripEnclosingBackticks(rawTarget))
+        }
+
+        return (trimmed, "")
+    }
+
+    private static func stripEnclosingBackticks(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("`") else { return trimmed }
+        let start = trimmed.index(after: trimmed.startIndex)
+        guard let closing = trimmed[start...].lastIndex(of: "`") else { return trimmed }
+        let suffix = trimmed[trimmed.index(after: closing)...]
+        guard suffix.isEmpty || suffix.hasPrefix(" · ") else { return trimmed }
+        return "\(trimmed[start..<closing])\(suffix)"
+    }
+
     private var resultChevron: some View {
         Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-            .font(Typography.font(.micro, weight: .medium))
+            .font(Typography.font(.small, weight: .medium))
             .foregroundStyle(theme.agentMutedFg)
     }
 
     /// The filename is a sibling of the result controls, never inside their tap target.
     private func sourceStepRow(_ offer: Wire.TranscriptSourceOffer) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+        HStack(alignment: .center, spacing: Spacing.xs) {
+            HStack(alignment: .center, spacing: ConversationMetrics.stepMarkGap) {
                 stepMark
                 stepText
             }
@@ -149,7 +340,7 @@ public struct AgentToolCallCard: View {
             } label: {
                 Text(offer.label)
                     .underline()
-                    .font(Typography.font(.body))
+                    .font(Typography.font(insideRail ? .body : .emphasis))
                     .foregroundStyle(theme.accent)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -160,17 +351,61 @@ public struct AgentToolCallCard: View {
             .accessibilityIdentifier("agent-transcript-source-\(messageID)")
             .layoutPriority(1)
 
-            if hasResult && sendAction != nil {
+            if hasExpandableDetail && sendAction != nil {
                 Button { toggleResult() } label: { resultChevron }
                     .buttonStyle(.plain)
                     .accessibilityLabel(collapsed ? "Expand result" : "Collapse result")
             }
             Spacer(minLength: 0)
+            rowTrailing
+        }
+        .frame(minHeight: insideRail ? ConversationMetrics.railRowMinHeight : ConversationMetrics.toolStepMinHeight)
+    }
+
+    /// Both the plain and source-linked rows reserve the trailing edge for status and line counts.
+    @ViewBuilder
+    private var rowTrailing: some View {
+        if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
+            Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(Typography.font(insideRail ? .small : .body))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .padding(.horizontal, Spacing.sm)
+                    .frame(height: ConversationMetrics.toolActionChipHeight)
+                    .background(Capsule().fill(theme.agentTextFg.opacity(0.08)))
+                    .overlay(Capsule().strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Read retained output")
+            .accessibilityLabel("Read retained output")
+        }
+        if state == .working {
+            AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil, insideRail: insideRail)
+        } else if let duration = Self.durationLabel(durationMs) {
+            Text(duration)
+                .font(Typography.font(insideRail ? .small : .body).monospacedDigit())
+                .foregroundStyle(theme.agentMutedFg)
+                .fixedSize()
+                .accessibilityLabel("took \(duration)")
+        }
+        if state == .done, let counts = step.diffCounts {
+            AgentLineDiffCountLabel(counts: counts, insideRail: insideRail)
         }
     }
 
+    /// "0.1 s", "3.4 s", "12 s" or "2 min 5 s"; nil for no measured time.
+    static func durationLabel(_ milliseconds: UInt32) -> String? {
+        guard milliseconds > 0 else { return nil }
+        let seconds = Double(milliseconds) / 1000
+        if seconds < 10 { return String(format: "%.1f s", max(seconds, 0.1)) }
+        let whole = Int(seconds.rounded())
+        if whole < 60 { return "\(whole) s" }
+        return whole % 60 == 0 ? "\(whole / 60) min" : "\(whole / 60) min \(whole % 60) s"
+    }
+
     private func toggleResult() {
-        if hasResult, let id = UInt32(exactly: messageID), id != 0 {
+        if hasExpandableDetail, let id = UInt32(exactly: messageID), id != 0 {
             sendAction?(.toggle(messageID: id))
         }
     }
@@ -181,36 +416,67 @@ public struct AgentToolCallCard: View {
     private var expandedDetail: some View {
         let visiblePreviewLines = Array(previewLines.prefix(8))
 
-        if !visiblePreviewLines.isEmpty {
-            VStack(alignment: .leading, spacing: Spacing.hairline) {
-                ForEach(Array(visiblePreviewLines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(Typography.font(.caption, design: .monospaced))
-                        .foregroundStyle(previewLineColor(line))
-                        .truncationMode(.tail)
-                }
-            }
-            .padding(.leading, Spacing.xl)
-        }
-
-        if hasResult {
-            ScrollView([.horizontal, .vertical]) {
-                if let lines = resultLines, !lines.isEmpty {
-                    VStack(alignment: .leading, spacing: Spacing.hairline) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                            AgentStyledLine(runs: runs, baseFontSize: Typography.Step.small.rawValue, monospaced: true)
+        if !visiblePreviewLines.isEmpty || hasResult {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if !visiblePreviewLines.isEmpty {
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(visiblePreviewLines.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(Typography.font(.body, design: .monospaced))
+                                    .foregroundStyle(previewLineColor(line))
+                                    .lineSpacing(ConversationMetrics.monoOutputLineSpacing)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
-                } else if let text = result, !text.isEmpty {
-                    Text(text)
-                        .font(Typography.font(.small, design: .monospaced))
-                        .foregroundStyle(theme.agentSecondaryFg)
-                        .textSelection(.enabled)
+                }
+
+                if hasResult {
+                    ViewThatFits(in: .vertical) {
+                        ScrollView(.horizontal) {
+                            resultContent
+                        }
+                        ScrollView([.horizontal, .vertical]) {
+                            resultContent
+                        }
+                        .frame(maxHeight: ConversationMetrics.toolOutputMaxHeight)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Spacing.md)
+            .padding(.horizontal, ConversationMetrics.insetCodePaddingH)
+            .background(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .fill(state == .failed ? theme.roleColor(.failure).opacity(0.075) : theme.agentCodeBg)
+            )
+            .overlay {
+                if state == .failed {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(theme.roleColor(.failure).opacity(0.28), lineWidth: Spacing.pixel)
+                }
+            }
+            .padding(.leading, ConversationMetrics.stepMarkColumnWidth + ConversationMetrics.stepMarkGap)
+        }
+    }
+
+    @ViewBuilder
+    private var resultContent: some View {
+        if let lines = resultLines, !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
+                    AgentStyledLine(runs: runs, baseFontSize: Typography.Step.body.rawValue, monospaced: true, allowHorizontalScroll: false)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .frame(maxHeight: 200)
-            .padding(.leading, Spacing.xl)
+        } else if let text = result, !text.isEmpty {
+            Text(text)
+                .font(Typography.font(.body, design: .monospaced))
+                .foregroundStyle(theme.agentSecondaryFg)
+                .lineSpacing(ConversationMetrics.monoOutputLineSpacing)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -219,5 +485,67 @@ public struct AgentToolCallCard: View {
         if line.hasPrefix("+") { return theme.roleColor(.done) }
         if line.hasPrefix("-") { return theme.roleColor(.failure) }
         return theme.agentSecondaryFg
+    }
+}
+
+/// The transcript's shared add/remove label. Unlike a preview, this shows the complete diff's counts.
+struct AgentLineDiffCountLabel: View {
+    let counts: Wire.LineDiffCounts
+    var insideRail: Bool = false
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            Text("+\(counts.added)").foregroundStyle(theme.roleColor(.done))
+            Text("−\(counts.removed)").foregroundStyle(theme.roleColor(.failure))
+        }
+        .font(Typography.font(insideRail ? .small : .body, design: insideRail ? .monospaced : .default).monospacedDigit())
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(counts.added) lines added, \(counts.removed) lines removed")
+    }
+}
+
+/// This timeline redraws only its clock, not the step row or the conversation.
+struct AgentToolRunningMetadata: View {
+    let startedAtUnixMs: UInt64?
+    let stopKey: String?
+    var insideRail: Bool = false
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        let step: Typography.Step = insideRail ? .small : .body
+        if startedAtUnixMs != nil || stopKey != nil {
+            HStack(spacing: Spacing.xs) {
+                if let startedAtUnixMs {
+                    let start = Date(timeIntervalSince1970: Double(startedAtUnixMs) / 1_000)
+                    TimelineView(.periodic(from: start, by: 1)) { context in
+                        let age = Self.elapsedLabel(start: start, now: context.date)
+                        Text(age)
+                            .monospacedDigit()
+                            .accessibilityLabel("Elapsed \(age)")
+                    }
+                }
+                if let stopKey {
+                    if startedAtUnixMs != nil {
+                        Text("·").accessibilityHidden(true)
+                    }
+                    Text(stopKey)
+                        .font(Typography.font(step, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.accent)
+                    Text("stop")
+                }
+            }
+            .font(Typography.font(step))
+            .foregroundStyle(theme.agentMutedFg)
+            .fixedSize()
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    static func elapsedLabel(start: Date, now: Date) -> String {
+        let seconds = Int(max(0, now.timeIntervalSince(start)))
+        if seconds < 60 { return "\(seconds) s" }
+        return seconds % 60 == 0 ? "\(seconds / 60) min" : "\(seconds / 60) min \(seconds % 60) s"
     }
 }

@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 extension CoreTextMetalRenderer {
     // MARK: - Native Gutter Rendering
@@ -16,9 +17,12 @@ extension CoreTextMetalRenderer {
     /// WindowContentRenderer. Git signs are drawn as colored Metal quads.
     /// Diagnostic signs are rendered as CTLine textures.
     func renderGutterEntries(
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
+        authorship: MingaAuthorship?,
         cellW: Float, cellH: Float, scale: Float,
         textYOffset: Float,
+        contentTopPx: Float,
+        contentBottomPx: Float,
         frameState: FrameState,
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
@@ -28,8 +32,7 @@ extension CoreTextMetalRenderer {
         gutterHoverRowIndex: Int?,
         scrollOffsetY: Float,
         slice: RendererRowSlice,
-        rowStore: ResidentRowStore,
-        hiddenRows: HiddenRowRanges,
+        window: CommittedWindow,
         shownCursorLine: UInt32,
         foldMotion: FoldMotionFrame? = nil,
         atlas: LineTextureAtlas,
@@ -41,19 +44,17 @@ extension CoreTextMetalRenderer {
         ribbonMarks: inout [PresentedEditorGeometry.RibbonMark]
     ) {
         let signColWidth = Int(gutter.signColWidth)
-        let baseRow = gutter.contentRow
         let baseCol = gutter.contentCol
 
-        let clipTop = Float(gutter.contentRow) * cellH * scale
-        let paneClipBottom = Float(gutter.contentRow + gutter.contentHeight) * cellH * scale
-        let rowOrigin = Float(baseRow) * cellH * scale - scrollOffsetY
+        let clipTop = contentTopPx
+        let paneClipBottom = contentBottomPx
+        let rowOrigin = contentTopPx - scrollOffsetY
         var firstVisibleSourceRow = true
         var twistClipTop = clipTop
 
         for (offset, row) in slice.rows.enumerated() {
             let rowIndex = slice.rowIndices[offset]
             let presentationRow = offset - slice.overscanBeforeRows
-            let atlasRow = UInt16(clamping: offset)
             let rowY = Self.viewportLocalRowY(localRow: presentationRow, origin: rowOrigin, cellHeight: cellH, scale: scale, motion: foldMotion)
             // A fold row in motion shows only inside the fold's open part.
             let clipBottom = foldMotion?.clipBottomPx(row: presentationRow, originPx: rowOrigin, pitchPx: cellH * scale, paneBottom: paneClipBottom) ?? paneClipBottom
@@ -68,18 +69,18 @@ extension CoreTextMetalRenderer {
             let foldX = xOffset + Float(Self.foldColumnOffset(gutter)) * cellW * scale
 
             // Use the code-facing point gap without moving the sign, line number or text rectangles.
-            if let authorship = gutter.authorship, row.showsSourceText {
+            if let authorship, row.showsSourceText {
                 let continuation = row.rowType == .wrapContinuation
                 let pin = firstVisibleSourceRow
                 firstVisibleSourceRow = false
-                if let mark = authorship.region(at: row.bufLine, pin: pin, continuation: continuation) {
-                    let pinned = pin && mark.head && (continuation || mark.region.firstLine < row.bufLine)
+                if let mark = authorship.mark(line: row.bufLine, pin: pin, continuation: continuation) {
+                    let pinned = pin && mark.isHead && (continuation || mark.firstLine < row.bufLine)
                     let markWidth = max(Int((10 * scale).rounded(.down)), 1)
                     let prefix = Float(signColWidth + Int(gutter.lineNumberWidth)) * cellW * scale
                     let x = xOffset + prefix + (gutterPaddingPx - Float(markWidth)) / 2
                     if pinned && yPos > clipTop,
                        let body = renderGutterTwist(
-                           mark: (mark.region, false, mark.shared), line: row.bufLine, pinned: false,
+                           mark: mark, head: false, line: row.bufLine, pinned: false,
                            windowId: gutter.windowId, background: frameState.defaultBg,
                            x: x, y: yPos, width: markWidth, height: cellH * scale,
                            clipTop: clipTop + cellH * scale, clipBottom: clipBottom, atlas: atlas,
@@ -93,18 +94,19 @@ extension CoreTextMetalRenderer {
                         ))
                     }
                     if let painted = renderGutterTwist(
-                        mark: mark, line: row.bufLine, pinned: pinned, windowId: gutter.windowId,
+                        mark: mark, head: mark.isHead, line: row.bufLine, pinned: pinned, windowId: gutter.windowId,
                         background: frameState.defaultBg,
                         x: x, y: pinned ? clipTop : yPos, width: markWidth, height: cellH * scale,
                         clipTop: twistClipTop, clipBottom: clipBottom, atlas: atlas,
                         windowRenderer: windowRenderer, bgQuads: &gutterMarkQuads, lineInstances: &gutterMarkInstances
                     ) {
-                        let head: PresentedEditorGeometry.ReviewHead? = if mark.head,
-                            mark.region.role == .pending || mark.region.role == .deletion {
+                        let role = mark.authoredRole
+                        let head: PresentedEditorGeometry.ReviewHead? = if mark.isHead,
+                            role == .pending || role == .deletion {
                             .init(windowID: gutter.windowId, gutterRevision: authorship.revision,
-                                  kind: mark.region.role == .pending ? .pending : .deletion,
-                                  unit: mark.region.unit, sourceLine: mark.region.firstLine, byteColumn: mark.region.firstColumn,
-                                  ownerLabel: authorship.unitLabel(for: mark.region.unit))
+                                  kind: role == .pending ? .pending : .deletion,
+                                  unit: mark.unit, sourceLine: mark.firstLine, byteColumn: mark.firstColumn,
+                                  ownerLabel: authorship.unitLabel(for: mark.unit))
                         } else {
                             nil
                         }
@@ -120,7 +122,7 @@ extension CoreTextMetalRenderer {
                 }
             }
 
-            let entry = gutter.entries.entry(visualRow: row, rowIndex: rowIndex)
+            let entry = gutter.entry(atStoreIndex: rowIndex)
             // Visual review marks may decorate a row with no source gutter entry.
             if let paint = Self.gutterNumberPaint(
                 row: row, entry: entry, gutter: gutter, shownCursorLine: shownCursorLine,
@@ -128,7 +130,7 @@ extension CoreTextMetalRenderer {
             ) {
                 renderGutterLineNumber(
                     paint: paint, gutter: gutter,
-                    atlasRow: atlasRow, yPos: yPos + textYOffset, xOffset: xOffset,
+                    yPos: yPos + textYOffset, xOffset: xOffset,
                     cellW: cellW, scale: scale,
                     clipTop: clipTop, clipBottom: clipBottom,
                     atlas: atlas, windowRenderer: windowRenderer, lineInstances: &lineInstances
@@ -139,7 +141,7 @@ extension CoreTextMetalRenderer {
             // Keep signs to the right of the digits and dedicated fold control.
             if signColWidth > 0 {
                 renderGutterSign(
-                    entry: entry, windowId: gutter.windowId, atlasRow: atlasRow, yPos: yPos,
+                    entry: entry, windowId: gutter.windowId, yPos: yPos,
                     textYOffset: textYOffset, xOffset: signX,
                     cellW: cellW, cellH: cellH, scale: scale,
                     frameState: frameState,
@@ -152,7 +154,7 @@ extension CoreTextMetalRenderer {
             // The fold control has its own cell and never displaces a sign.
             if signColWidth >= 3 {
                 appendFoldRangeHighlight(
-                    entry: entry, rowIndex: rowIndex, store: rowStore, hiddenRows: hiddenRows, yPos: yPos,
+                    entry: entry, rowIndex: rowIndex, window: window, yPos: yPos,
                     presentationRow: presentationRow, rowOrigin: rowOrigin, foldMotion: foldMotion,
                     gutter: gutter, xOffset: xOffset,
                     signColWidth: signColWidth,
@@ -182,13 +184,14 @@ extension CoreTextMetalRenderer {
     }
 
     private func renderGutterTwist(
-        mark: (region: Wire.AuthoredGutterRegion, head: Bool, shared: Bool), line: UInt32, pinned: Bool,
+        mark: MingaAuthorshipStrand, head: Bool, line: UInt32, pinned: Bool,
         windowId: UInt16, background: UInt32, x: Float, y: Float, width: Int, height: Float,
         clipTop: Float, clipBottom: Float, atlas: LineTextureAtlas, windowRenderer: WindowContentRenderer,
         bgQuads: inout [QuadGPU], lineInstances: inout [LineGPU]
     ) -> (y: Float, height: Float)? {
         let theme = currentThemeColors
-        if mark.region.role == .you {
+        let role = mark.authoredRole
+        if role == .you {
             let humanColor = theme?.roleColorRGB(.you) ?? windowRenderer.defaultFgRGB
             let strandWidth = max(1, Float(width) * 0.15)
             let color = colorFromU24(humanColor, default: .zero)
@@ -198,19 +201,19 @@ extension CoreTextMetalRenderer {
             return quad.map { (y: $0.position.y, height: $0.size.y) }
         }
         let variant: TwistVariant
-        if mark.region.role == .kept {
+        if role == .kept {
             variant = .kept
-        } else if mark.head {
+        } else if head {
             variant = .head
         } else {
-            variant = line == mark.region.lastLine ? .last : .body
+            variant = line == mark.lastLine ? .last : .body
         }
-        let single = variant == .head && mark.region.firstLine == mark.region.lastLine
+        let single = variant == .head && mark.firstLine == mark.lastLine
         let strand = theme?.roleColorRGB(variant.strand) ?? windowRenderer.defaultFgRGB
-        let shadeRole = mark.shared ? TwistVariant.shared.shade : variant.shade
+        let shadeRole = mark.sharedWithUser ? TwistVariant.shared.shade : variant.shade
         let shade = shadeRole.flatMap { theme?.roleColorRGB($0) } ?? strand
         guard let entry = windowRenderer.renderGutterTwist(
-            variant, singleLine: single, shared: mark.shared, strand: strand, shade: shade, background: background,
+            variant, singleLine: single, shared: mark.sharedWithUser, strand: strand, shade: shade, background: background,
             width: width, windowId: windowId, atlas: atlas, metrics: &frameMetrics
         ) else { return nil }
         let (origin, size) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
@@ -278,7 +281,7 @@ extension CoreTextMetalRenderer {
 
     /// Draws themed diagnostic marks and Git bars as quads, and text signs through the atlas.
     private func renderGutterSign(
-        entry: Wire.GutterEntry, windowId: UInt16, atlasRow: UInt16, yPos: Float, textYOffset: Float, xOffset: Float,
+        entry: Wire.GutterEntry, windowId: UInt16, yPos: Float, textYOffset: Float, xOffset: Float,
         cellW: Float, cellH: Float, scale: Float,
         frameState: FrameState,
         clipTop: Float, clipBottom: Float,
@@ -300,26 +303,18 @@ extension CoreTextMetalRenderer {
             let barHeight = round(2.0 * scale)
             appendClippedGutterQuad(x: xOffset, y: yPos + cellH * scale - barHeight, width: cellW * 2 * scale, height: barHeight, color: gutterSignColor(entry.signType, frameState: frameState), alpha: 1.0, clipTop: clipTop, clipBottom: clipBottom, quads: &bgQuads)
 
-        case .gitRemoved:
-            let (text, fg) = gutterTextSignAndColor(entry.signType, frameState: frameState)
-            let cacheKey = AtlasKey.diagnosticSign(windowId: windowId, row: atlasRow)
-            let contentHash = gutterContentHash(text: text, fg: fg)
-            if let entry = windowRenderer.renderSimpleText(text, fg: fg, bold: true,
-                                                 key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
-                let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
-                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(entry.pixelWidth), height: Float(entry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
-            }
-
-        case .annotation:
-            // Render annotation icon text with the annotation's custom fg color.
-            let text = entry.signText.isEmpty ? "●" : entry.signText
-            let fg = entry.signFg
-            let cacheKey = AtlasKey.annotationIcon(windowId: windowId, row: atlasRow)
-            let contentHash = gutterContentHash(text: text, fg: fg)
-            if let atlasEntry = windowRenderer.renderSimpleText(text, fg: fg, bold: false,
-                                                      key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
-                let (uvOrigin, uvSize) = atlas.uvForSlot(atlasEntry.slotIndex, pixelWidth: atlasEntry.pixelWidth)
-                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(atlasEntry.pixelWidth), height: Float(atlasEntry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
+        case .gitRemoved, .annotation:
+            let removed = entry.signType == .gitRemoved
+            let text = removed ? "-" : (entry.signText.isEmpty ? "●" : entry.signText)
+            let fg = removed ? frameState.gutterColors.gitDeletedFg : entry.signFg
+            if let sign = windowRenderer.renderGutterText(
+                text, fg: fg, face: removed ? .bold : .regular, windowId: windowId,
+                atlas: atlas, metrics: &frameMetrics
+            ) {
+                let (uvOrigin, uvSize) = atlas.uvForSlot(sign.slotIndex, pixelWidth: sign.pixelWidth)
+                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(sign.pixelWidth),
+                    height: Float(sign.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize,
+                    clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
             }
 
         case .none:
@@ -330,9 +325,9 @@ extension CoreTextMetalRenderer {
     /// Draws a subtle range highlight while hovering an unfolded fold chevron.
     /// With a fold in motion it ends where the row after the range draws, so it never tints rows that slide below the fold.
     private func appendFoldRangeHighlight(
-        entry: Wire.GutterEntry, rowIndex: Int, store: ResidentRowStore, hiddenRows: HiddenRowRanges, yPos: Float,
+        entry: Wire.GutterEntry, rowIndex: Int, window: CommittedWindow, yPos: Float,
         presentationRow: Int, rowOrigin: Float, foldMotion: FoldMotionFrame?,
-        gutter: Wire.WindowGutter, xOffset: Float,
+        gutter: CommittedGutter, xOffset: Float,
         signColWidth: Int,
         cellW: Float, cellH: Float, scale: Float,
         frameState: FrameState,
@@ -349,7 +344,7 @@ extension CoreTextMetalRenderer {
         guard let foldEndLine = entry.foldEndLine, foldEndLine > entry.bufLine else { return }
 
         let rowsInRange = Self.foldRangeRowCount(
-            headerLine: entry.bufLine, foldEndLine: foldEndLine, headerIndex: rowIndex, store: store, hiddenRows: hiddenRows
+            headerLine: entry.bufLine, foldEndLine: foldEndLine, headerIndex: rowIndex, window: window
         )
         guard rowsInRange > 0 else { return }
 
@@ -367,8 +362,8 @@ extension CoreTextMetalRenderer {
 
     /// Offset of the row the cursor diagnostic follows: the last row of the cursor line, or of the fold header that hides it.
     ///
-    /// A hidden cursor line first resolves to its header's line, so the header's wrap continuations count as that line. A resident store holds the hidden line's own row, so its caller passes the line `GUIWindowContent.shownSourceLine(_:)` resolves to.
-    package nonisolated static func cursorDiagnosticRowOffset(in rows: [GUIVisualRow], cursorLine: UInt32) -> Int? {
+    /// A hidden cursor line first resolves to its header's line, so the header's wrap continuations count as that line. A resident store holds the hidden line's own row, so its caller passes the line `CommittedWindow.shownSourceLine(_:)` resolves to.
+    package nonisolated static func cursorDiagnosticRowOffset(in rows: [RenderRow], cursorLine: UInt32) -> Int? {
         guard let line = rows.first(where: { $0.showsSource(line: cursorLine) })?.bufLine else { return nil }
         return rows.lastIndex { $0.showsSourceText && $0.bufLine == line }
     }
@@ -384,10 +379,11 @@ extension CoreTextMetalRenderer {
     ///
     /// A resident store counts visible rows, so a nested closed fold, a wrap continuation or a virtual row inside the range is measured as drawn. A windowed store counts lines.
     package nonisolated static func foldRangeRowCount(
-        headerLine: UInt32, foldEndLine: UInt32, headerIndex: Int, store: ResidentRowStore, hiddenRows: HiddenRowRanges
+        headerLine: UInt32, foldEndLine: UInt32, headerIndex: Int, window: CommittedWindow
     ) -> Int {
-        guard store.mode.isResident else { return Int(foldEndLine) - Int(headerLine) + 1 }
-        let endIndex = store.lowerBound(bufferLine: UInt32(clamping: Int(foldEndLine) + 1))
+        guard window.rowStoreMode.isResident else { return Int(foldEndLine) - Int(headerLine) + 1 }
+        let hiddenRows = window.hiddenRows
+        let endIndex = window.lowerBound(bufferLine: UInt32(clamping: Int(foldEndLine) + 1))
         guard let headerRank = hiddenRows.visibleRank(ofStoreIndex: headerIndex),
               let endRank = hiddenRows.visibleRank(ofStoreIndex: hiddenRows.firstVisibleStoreIndex(atOrAfter: endIndex)) else { return 0 }
         return endRank - headerRank
@@ -395,7 +391,7 @@ extension CoreTextMetalRenderer {
 
     /// The gutter cell, counted from the gutter's left edge, that holds the fold mark: the last of the three
     /// sign-and-fold cells after the line numbers, so the mark sits clear of the digits and of the sign.
-    package static func foldColumnOffset(_ gutter: Wire.WindowGutter) -> Int {
+    package static func foldColumnOffset(_ gutter: CommittedGutter) -> Int {
         Int(gutter.lineNumberWidth) + max(Int(gutter.signColWidth) - 1, 0)
     }
 
@@ -421,7 +417,7 @@ extension CoreTextMetalRenderer {
         frameState: FrameState,
         isMouseInGutter: Bool,
         gutterHoverWindowId: UInt16?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         markTurn: Float? = nil,
         clipTop: Float, clipBottom: Float,
         bgQuads: inout [QuadGPU],
@@ -505,15 +501,15 @@ extension CoreTextMetalRenderer {
     nonisolated static func presentedSurface(_ surface: PresentedWindowSurface, foldMotion: FoldMotionFrame?) -> PresentedWindowSurface {
         guard let foldMotion, foldMotion.windowId == surface.windowId else { return surface }
         return PresentedWindowSurface(
-            content: foldMotion.content, residentSemantics: surface.residentSemantics, gutter: surface.gutter,
-            paneGeometry: surface.paneGeometry, indentGuides: surface.indentGuides
+            content: foldMotion.content, gutter: surface.gutter,
+            paneGeometry: surface.paneGeometry, indentGuides: surface.indentGuides, authorship: surface.authorship
         )
     }
 
     /// The capsule span of a closed fold's header: the tinted span that holds the row's last `⋯`. The BEAM ends a window fold's
     /// row with the capsule or with the fold's closing word after it, and a decoration fold's with its count; neither holds an ellipsis, so a `⋯` in the line's own
     /// text comes first (`FoldSummary.capsule_column/1`).
-    package nonisolated static func foldCapsuleSpan(of row: GUIVisualRow) -> GUIHighlightSpan? {
+    package nonisolated static func foldCapsuleSpan(of row: RenderRow) -> GUIHighlightSpan? {
         guard row.rowType == .foldStart, let ellipsis = row.text.range(of: "⋯", options: .backwards) else { return nil }
         let utf16 = row.text.utf16.distance(from: row.text.utf16.startIndex, to: ellipsis.lowerBound)
         let column = GUIDisplayColumnMap(row.text).displayColumn(atUTF16Offset: utf16)
@@ -523,7 +519,7 @@ extension CoreTextMetalRenderer {
     /// The parts of a closed fold's tail after its capsule: the closing word's cells when a window fold has one, and the count's span
     /// on a decoration fold's row. The count is the last span when its text is a count ("6 lines"); every other span after the capsule
     /// is the closer's.
-    package nonisolated static func foldTailParts(of row: GUIVisualRow, after capsule: GUIHighlightSpan) -> (closer: Range<Int>?, count: Range<Int>?) {
+    package nonisolated static func foldTailParts(of row: RenderRow, after capsule: GUIHighlightSpan) -> (closer: Range<Int>?, count: Range<Int>?) {
         var after = row.spans.filter { $0.startCol >= capsule.endCol && $0.endCol > $0.startCol }
         var count: Range<Int>?
         if let last = after.last, isFoldCount(columnText(row.text, Int(last.startCol)..<Int(last.endCol))) {
@@ -600,7 +596,7 @@ extension CoreTextMetalRenderer {
     /// it meets the line's text. A decoration fold's row starts with its capsule and has no left margin. Nothing here moves
     /// a hit column: the row's text and cells stay as the BEAM sent them.
     package nonisolated static func foldTailMotion(
-        of row: GUIVisualRow, capsule: GUIHighlightSpan, widthFactor: Float
+        of row: RenderRow, capsule: GUIHighlightSpan, widthFactor: Float
     ) -> (capsuleLeft: Float, capsuleWidth: Float, tailStart: Int, tailShift: Float) {
         let parts = foldTailParts(of: row, after: capsule)
         let start = Int(capsule.startCol), end = Int(capsule.endCol)
@@ -671,7 +667,7 @@ extension CoreTextMetalRenderer {
 
     /// A closed fold's summary where the committed frame places `row` at `rowY`: its full-size capsule and count, or nil when `row` has no capsule or it is outside the clip.
     static func committedFoldSummary(
-        row: GUIVisualRow, rowOriginX: Float, rowY: Float, rowHeight: Float, textHeight: Float, cellWidth: Float,
+        row: RenderRow, rowOriginX: Float, rowY: Float, rowHeight: Float, textHeight: Float, cellWidth: Float,
         clipLeft: Float, clipRight: Float, clipTop: Float, clipBottom: Float, scale: Float
     ) -> PresentedEditorGeometry.FoldSummary? {
         guard let span = foldCapsuleSpan(of: row), span.endCol > span.startCol,
@@ -690,7 +686,7 @@ extension CoreTextMetalRenderer {
     /// the pane (`foldTailParts`). A window fold's header has its closer or nothing after the capsule; only a decoration fold, whose
     /// row starts with its capsule, has a count.
     nonisolated static func foldSummary(
-        capsule: CGRect, row: GUIVisualRow, rowOriginX: Float, rowY: Float, rowHeight: Float,
+        capsule: CGRect, row: RenderRow, rowOriginX: Float, rowY: Float, rowHeight: Float,
         cellWidth: Float, clipLeft: Float, clipRight: Float, clipTop: Float, clipBottom: Float, scale: Float
     ) -> PresentedEditorGeometry.FoldSummary? {
         guard let capsuleSpan = foldCapsuleSpan(of: row),
@@ -743,7 +739,9 @@ extension CoreTextMetalRenderer {
     }
 
     func indentGuideQuadCounts(
-        frameState: FrameState, preparedSurfaces: [PreparedPresentedSurface],
+        frameState: FrameState,
+        metadata: EditorSnapshotMetadata = .empty,
+        preparedSurfaces: [PreparedPresentedSurface],
         cellW: Float, displayCellH: Float, scale: Float,
         gutterLeftMarginPx: Float, gutterPaddingPx: Float,
         viewportSize: CGSize, scrollTargetWindowId: UInt16?,
@@ -770,9 +768,19 @@ extension CoreTextMetalRenderer {
                     scrollOffsetPx: smoothScrollOffsetPx
                 )
             )
-            let top = Float(paneGeometry.textRect.row) * displayCellH * scale
+            let boundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameState.cols,
+                frameRows: frameState.rows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: viewportSize,
+                scale: scale
+            )
+            let top = Float(boundsPt.contentFrame.minY) * scale
             let height = Float(max(Int(paneGeometry.textRect.height), 0)) * lineCellH
-            let bottom = min(top + height, Float(viewportSize.height))
+            let bottom = min(top + height, min(Float(boundsPt.contentFrame.maxY) * scale, Float(viewportSize.height)))
             let tabWidth = max(UInt16(guideData.tabWidth), 1)
             var count = 0
             if guideData.rows == nil {
@@ -809,8 +817,8 @@ extension CoreTextMetalRenderer {
     /// through inline vertex bytes, as many instances per draw as Metal's 4 KB inline limit holds.
 
     private func renderGutterLineNumber(
-        paint: (text: String, fg: UInt32, bold: Bool), gutter: Wire.WindowGutter,
-        atlasRow: UInt16, yPos: Float, xOffset: Float,
+        paint: (text: String, fg: UInt32, bold: Bool), gutter: CommittedGutter,
+        yPos: Float, xOffset: Float,
         cellW: Float, scale: Float,
         clipTop: Float, clipBottom: Float,
         atlas: LineTextureAtlas,
@@ -823,10 +831,10 @@ extension CoreTextMetalRenderer {
         // Right-align the number within the line number column space.
         let padCols = max(lnWidth - numberStr.count - 1, 0)
 
-        let cacheKey = AtlasKey.gutterLineNumber(windowId: gutter.windowId, row: atlasRow)
-        let contentHash = gutterContentHash(text: numberStr, fg: fg, bold: bold)
-        if let entry = windowRenderer.renderSimpleText(numberStr, fg: fg, bold: bold,
-                                             key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
+        if let entry = windowRenderer.renderGutterText(
+            numberStr, fg: fg, face: bold ? .bold : .regular, windowId: gutter.windowId,
+            atlas: atlas, metrics: &frameMetrics
+        ) {
             let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
             let xPos = xOffset + Float(padCols) * cellW * scale
             appendClippedGutterLine(x: xPos, y: yPos, width: Float(entry.pixelWidth), height: Float(entry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
@@ -835,7 +843,7 @@ extension CoreTextMetalRenderer {
 
     /// Resolves number-column paint without manufacturing a source gutter entry for a virtual row.
     package nonisolated static func gutterNumberPaint(
-        row: GUIVisualRow, entry: Wire.GutterEntry?, gutter: Wire.WindowGutter,
+        row: RenderRow, entry: Wire.GutterEntry?, gutter: CommittedGutter,
         shownCursorLine: UInt32, colors: GutterThemeColors
     ) -> (text: String, fg: UInt32, bold: Bool)? {
         guard gutter.lineNumberStyle != .none, gutter.lineNumberWidth > 0 else { return nil }
@@ -891,23 +899,6 @@ extension CoreTextMetalRenderer {
         }
     }
 
-    /// Returns the sign character and fg color (as U24) for a text-rendered gutter sign.
-    private func gutterTextSignAndColor(_ signType: Wire.GutterSignType, frameState: FrameState) -> (String, UInt32) {
-        switch signType {
-        case .gitRemoved: return ("-", frameState.gutterColors.gitDeletedFg)
-        default: return ("", 0)
-        }
-    }
-
-    /// Simple content hash for gutter entries.
-    func gutterContentHash(text: String, fg: UInt32, bold: Bool = false) -> Int {
-        var hasher = Hasher()
-        hasher.combine(text)
-        hasher.combine(fg)
-        hasher.combine(bold)
-        return hasher.finalize()
-    }
-
     /// Invalidates one newly presented full-refresh value once, not on every local redraw of the same immutable content.
     @MainActor
     package static func invalidateFullRefreshWindows(
@@ -923,12 +914,14 @@ extension CoreTextMetalRenderer {
         }
     }
 
-    package nonisolated static func atlasSlotDemand(
-        frameState: FrameState,
-        showsFileLabels: Bool = true,
-        preparedSurfaces: [PreparedPresentedSurface]
-    ) -> Int {
-        let bufferRows = preparedSurfaces.reduce(0) { $0 + $1.slice.rows.count }
+    package nonisolated static func atlasSlotDemand(preparedSurfaces: [PreparedPresentedSurface]) -> Int {
+        let rowTextures = preparedSurfaces.reduce(0) { total, pane in
+            // Each capsule can have its own label. Icons share a slot per
+            // pane and style: photo, photo under the cursor, and the one
+            // hovered object's remove button (armed or not).
+            let objects = pane.prepared.inlineObjectCount
+            return total + pane.slice.rows.count + objects + min(objects, 3)
+        }
 
         let lineAnnotations = preparedSurfaces.reduce(0) { total, preparedSurface in
             if preparedSurface.surface.residentSemantics != nil {
@@ -947,26 +940,24 @@ extension CoreTextMetalRenderer {
         }
 
         let gutterTextures = preparedSurfaces.reduce(0) { total, preparedSurface in
-            let gutter = preparedSurface.surface.renderGutter
-            return total + gutterTextureDemand(gutter, slice: preparedSurface.slice)
+            let surface = preparedSurface.surface
+            return total + gutterTextureDemand(surface.renderGutter, authorship: surface.authorship, slice: preparedSurface.slice)
         }
 
-        let labels = showsFileLabels ? preparedSurfaces.reduce(0) { $0 + ($1.surface.fileLabel == nil ? 0 : 1) } : 0
-        let demand = bufferRows + lineAnnotations + gutterTextures + labels
-        let slack = max(Int(frameState.rows), 32)
-        return max(demand + slack, 1)
+        return max(rowTextures + lineAnnotations + gutterTextures, 1)
     }
 
     package nonisolated static func gutterTextureDemand(
-        _ gutter: Wire.WindowGutter,
+        _ gutter: CommittedGutter,
+        authorship: MingaAuthorship?,
         slice: RendererRowSlice
     ) -> Int {
         // Six texture keys per pane: single/multiline head, body, last, kept, and shared.
-        var demand = if gutter.authorship?.isEmpty == false { min(slice.rows.count, 6) } else { 0 }
+        var demand = if authorship?.isEmpty == false { min(slice.rows.count, 6) } else { 0 }
         if gutter.isActive && gutter.cursorDiagnostic != nil && !slice.rows.isEmpty { demand += 1 }
         for (offset, row) in slice.rows.enumerated() {
             let rowIndex = slice.rowIndices[offset]
-            if let entry = gutter.entries.entry(visualRow: row, rowIndex: rowIndex) {
+            if let entry = gutter.entry(atStoreIndex: rowIndex) {
                 demand += lineNumberTextureDemand(gutter) + signTextureDemand(entry.signType)
             } else if gutter.reviewMarks[row.rowId] == .removed {
                 demand += lineNumberTextureDemand(gutter)
@@ -975,7 +966,7 @@ extension CoreTextMetalRenderer {
         return demand
     }
 
-    private nonisolated static func lineNumberTextureDemand(_ gutter: Wire.WindowGutter) -> Int {
+    private nonisolated static func lineNumberTextureDemand(_ gutter: CommittedGutter) -> Int {
         if gutter.lineNumberStyle != .none && gutter.lineNumberWidth > 0 {
             return 1
         }

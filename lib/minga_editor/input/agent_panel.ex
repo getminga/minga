@@ -167,12 +167,13 @@ defmodule MingaEditor.Input.AgentPanel do
     end
   end
 
+  @doc "Resolves a direct Normal-mode composer binding before the editing state machine takes over."
   @spec composer_normal_binding(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
           {:command, atom()} | :not_found
-  defp composer_normal_binding(
-         %{workspace: %{editing: %{mode: :normal, mode_state: mode_state}}} = state,
-         key
-       ) do
+  def composer_normal_binding(
+        %{workspace: %{editing: %{mode: :normal, mode_state: mode_state}}} = state,
+        key
+      ) do
     if Map.get(mode_state, :pending) == nil and Map.get(mode_state, :count) == nil and
          not Minga.Editing.owns_next_key?(state) do
       case Keymap.resolve_scoped_key(
@@ -189,7 +190,7 @@ defmodule MingaEditor.Input.AgentPanel do
     end
   end
 
-  defp composer_normal_binding(_state, _key), do: :not_found
+  def composer_normal_binding(_state, _key), do: :not_found
 
   @spec handle_panel_escape(EditorState.t()) :: EditorState.t()
   defp handle_panel_escape(state) do
@@ -319,26 +320,36 @@ defmodule MingaEditor.Input.AgentPanel do
     panel = state.workspace.agent_ui.panel
     prompt_pid = panel.prompt_buffer
 
-    if is_pid(prompt_pid) do
-      with_prompt_buffer(state, fn scoped ->
-        handler = MingaEditor.Input.editing_dispatch_handler(scoped)
-        {:handled, updated} = handler.handle_key(scoped, cp, mods)
+    cond do
+      Minga.Editing.in_leader?(state) ->
+        # The leader is editor-wide. Its final key may split, close, or focus
+        # another pane, so don't run it while the composer is installed as the
+        # active file buffer.
+        handler = MingaEditor.Input.editing_dispatch_handler(state)
+        {:handled, updated} = handler.handle_key(state, cp, mods)
         updated
-      end)
-    else
-      # No prompt buffer, try scope bindings
-      key = {cp, mods}
 
-      case Keymap.resolve_scoped_key(
-             :agent,
-             :input_normal,
-             key,
-             keymap_server: state.interaction.keymap_server
-           ) do
-        {:command, command} -> Commands.execute(state, command)
-        {:prefix, _node} -> state
-        :not_found -> state
-      end
+      is_pid(prompt_pid) ->
+        with_prompt_buffer(state, fn scoped ->
+          handler = MingaEditor.Input.editing_dispatch_handler(scoped)
+          {:handled, updated} = handler.handle_key(scoped, cp, mods)
+          updated
+        end)
+
+      true ->
+        # No prompt buffer, try scope bindings
+        key = {cp, mods}
+
+        case Keymap.resolve_scoped_key(
+               :agent,
+               :input_normal,
+               key,
+               keymap_server: state.interaction.keymap_server
+             ) do
+          {:command, command} -> Commands.execute(state, command)
+          {:prefix, _node} -> state
+          :not_found -> state
+        end
     end
   end
 

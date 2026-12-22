@@ -49,6 +49,8 @@ defmodule MingaEditor.Agent.TasksTest do
         {[{:question_requested, :q1, "Which file?"}], :needs_you},
         {[{:question_requested, :q1, "Which file?"}, {:question_answered, :q1}], nil},
         {[{:status_changed, :thinking}, {:status_changed, :stopped}], :stopped},
+        {[{:continue_target_changed, {"record", "stopped-turn"}}, {:status_changed, :stopped}],
+         :stopped},
         # A restored conversation that never ran a turn is at rest, not stopped.
         {[{:status_changed, :stopped}], nil},
         {[{:status_changed, :idle}, {:status_changed, :stopped}], nil}
@@ -60,6 +62,23 @@ defmodule MingaEditor.Agent.TasksTest do
         assert state(observed, pid) == expected,
                "#{inspect(events)} should be #{inspect(expected)}"
       end
+    end
+
+    test "a stopped session snapshot restores the exact Continue action without a live status event",
+         %{pid: pid} do
+      target = {"record", "stopped-turn"}
+      entry = %{Entry.new(pid, 0, 0) | task_id: "record"}
+
+      snapshot = %{
+        status: :stopped,
+        continue_target: target,
+        checklist: MingaAgent.Checklist.new(),
+        pending_approval: nil,
+        pending_question: nil
+      }
+
+      restored = Entry.observe(entry, {:editor_snapshot, "record", snapshot}, 1)
+      assert Entry.retry_action(restored, MapSet.new()) == {:continue, target}
     end
 
     test "a session's turn can be stopped while it reports one, without counting as progress", %{
@@ -84,6 +103,31 @@ defmodule MingaEditor.Agent.TasksTest do
       replacement = session()
 
       assert working |> Tasks.replace(pid, replacement, 2) |> Tasks.stoppable() == []
+    end
+
+    test "reload and replacement retire a previous turn's Continue action", %{
+      pid: pid,
+      tasks: tasks
+    } do
+      target = {"record", "old-turn"}
+
+      stopped =
+        tasks
+        |> Tasks.observe(pid, {:status_changed, :thinking}, 1)
+        |> Tasks.observe(pid, {:status_changed, :stopped}, 2)
+        |> Tasks.observe(pid, {:continue_target_changed, target}, 2)
+
+      assert Entry.retry_action(entry(stopped, pid), MapSet.new()) == {:continue, target}
+      replacement = session()
+
+      for {current, owner} <- [
+            {Tasks.observe(stopped, pid, {:status_changed, :idle}, 3), pid},
+            {Tasks.replace(stopped, pid, replacement, 3), replacement}
+          ] do
+        cancelled_admission = Tasks.observe(current, owner, {:status_changed, :stopped}, 4)
+
+        assert Entry.retry_action(entry(cancelled_admission, owner), MapSet.new()) == nil
+      end
     end
 
     test "an open approval needs you before any other state", %{pid: pid, tasks: tasks} do

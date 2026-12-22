@@ -37,7 +37,7 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
     assert AgentScope.composer_key_hints(:insert, native_gui: true, ctrl_enter: true) ==
              [{"↩", "send"}, {"⌥↩", "new line"}, {"esc", "normal"}]
 
-    # While the turn is busy ↩ queues, as in Claude Code, and ⌃↩ steers where the frontend can send it.
+    # While the turn is busy ↩ queues, as in Claude Code, and ⌃↩ sends now where the frontend can send it.
     assert AgentScope.composer_key_hints(:insert,
              native_gui: true,
              working: true,
@@ -47,17 +47,33 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
              [
                {"⌘.", "stop"},
                {"↩", "queue"},
-               {"⌃↩", "steer"},
+               {"⌃↩", "send now"},
                {"⌥↩", "new line"},
                {"esc", "normal"}
              ]
 
-    # A terminal without the Kitty keyboard protocol sends ⌃↩ as ↩, which queues, so it hints ⌃X ⌃S to steer.
+    # Once a message waits and the draft is empty, a second ↩ sends the first queued message now.
+    assert AgentScope.composer_key_hints(:insert,
+             native_gui: true,
+             working: true,
+             busy: true,
+             sends_queued: true,
+             ctrl_enter: true
+           ) ==
+             [
+               {"⌘.", "stop"},
+               {"↩", "send queued now"},
+               {"⌃↩", "send now"},
+               {"⌥↩", "new line"},
+               {"esc", "normal"}
+             ]
+
+    # A terminal without the Kitty keyboard protocol sends ⌃↩ as ↩, which queues, so it hints ⌃X ⌃S to send now.
     assert AgentScope.composer_key_hints(:insert, native_gui: false, working: true, busy: true) ==
              [
                {"⌃C", "stop"},
                {"↩", "queue"},
-               {"⌃X ⌃S", "steer"},
+               {"⌃X ⌃S", "send now"},
                {"⌥↩", "new line"},
                {"esc", "normal"}
              ]
@@ -97,6 +113,15 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
 
     assert AgentScope.composer_key_hints(:cua, native_gui: true, working: true) ==
              [{"⌘.", "stop"}, {"↩", "send"}, {"⌥↩", "new line"}]
+
+    # Desktop shortcuts queue with ↩ while the turn is busy too, and send now with ⌃↩.
+    assert AgentScope.composer_key_hints(:cua,
+             native_gui: true,
+             working: true,
+             busy: true,
+             ctrl_enter: true
+           ) ==
+             [{"⌘.", "stop"}, {"↩", "queue"}, {"⌃↩", "send now"}, {"⌥↩", "new line"}]
   end
 
   test "while a turn works, the stop hint comes first wherever a stop key exists, so a narrow composer loses it last" do
@@ -172,7 +197,8 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
       true => %{
         {"↩", "send"} => :agent_send_or_queue,
         {"↩", "queue"} => :agent_send_or_queue,
-        {"⌃↩", "steer"} => :agent_submit_or_newline,
+        {"↩", "send queued now"} => :agent_send_or_queue,
+        {"⌃↩", "send now"} => :agent_submit_or_newline,
         {"⌥↩", "new line"} => :agent_insert_newline
       },
       false => %{
@@ -184,8 +210,15 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
     for enter_sends <- [true, false],
         native <- [true, false],
         busy <- [true, false],
+        sends_queued <- [true, false],
         ctrl_enter <- [true, false],
-        opts = [native_gui: native, busy: busy, ctrl_enter: ctrl_enter, enter_sends: enter_sends],
+        opts = [
+          native_gui: native,
+          busy: busy,
+          sends_queued: sends_queued,
+          ctrl_enter: ctrl_enter,
+          enter_sends: enter_sends
+        ],
         {keys, _action} = hint <- AgentScope.composer_key_hints(:insert, opts),
         command = get_in(expected, [enter_sends, hint]) do
       [key] = Map.fetch!(@hint_keys, keys)

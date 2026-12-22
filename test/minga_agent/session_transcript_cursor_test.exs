@@ -8,10 +8,11 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
   alias MingaAgent.TurnUsage
 
   test "real Session atomically returns coalesced entries, IDs and pins at one cursor" do
-    session = start_subscribed_session()
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "run tool")
     assert {:snapshot, %Snapshot{} = initial} = Session.transcript_since(session, :snapshot)
     assert {:unchanged, cursor} = Session.transcript_since(session, initial.cursor)
-    assert :ok = Session.continue(session)
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "atomic",
@@ -54,10 +55,11 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
   end
 
   test "arrival forwards the current runtime and changed transcript after preceding Session events" do
-    session = start_subscribed_session()
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "probe")
     assert {:snapshot, %Snapshot{cursor: cursor}} = Session.transcript_since(session, :snapshot)
-    assert :ok = Session.continue(session)
     assert %{active_tools: []} = Session.editor_snapshot(session)
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "arriving",
@@ -78,9 +80,12 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
     assert_receive {:agent_event, ^session,
                     {:editor_arrival_ready, ^arrival,
                      {%{active_tools: [{"arriving", "probe"}]},
-                      {:changes, %Changes{entries: entries}}}}}
+                      {live_from, {:changes, %Changes{entries: entries}}}}}}
 
-    assert Enum.any?(entries, &match?(%Entry{message: {:tool_call, %{id: "arriving"}}}, &1))
+    assert Enum.any?(
+             entries,
+             &match?(%Entry{ordinal: ^live_from, message: {:tool_call, %{id: "arriving"}}}, &1)
+           )
   end
 
   @tag :tmp_dir

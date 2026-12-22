@@ -9,6 +9,12 @@ defmodule MingaEditor.StatusBar.Data.Common do
   alias MingaEditor.StatusBar.PlanLimit
   alias MingaEditor.UI.Theme
 
+  @typedoc """
+  The modeline's file name split into its parts: the name it was split from, the bare name, and its folder.
+  The parts describe `status.file.name` only while that name is still `name`, so a surface that renames the file slot drops them.
+  """
+  @type file_parts :: %{name: String.t(), basename: String.t(), folder: String.t()}
+
   @type t :: %__MODULE__{
           status: StatusData.t(),
           raw_diagnostic_counts: Diagnostics.counts() | nil,
@@ -16,6 +22,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
           buf_index: pos_integer(),
           buf_count: non_neg_integer(),
           notice: String.t() | nil,
+          conflict_notice?: boolean(),
           notice_actions: [Minga.RenderModel.UI.EmptyList.Action.t()],
           selected_operation: Operation.t() | nil,
           agent_status_command: String.t() | nil,
@@ -25,6 +32,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
           plan_limit: PlanLimit.t() | nil,
           needs_you_count: non_neg_integer(),
           compact_file_name: String.t() | nil,
+          file_parts: file_parts() | nil,
           result_list_hint: MingaEditor.ResultListWorkflow.discovery() | nil,
           unreviewed_count: non_neg_integer(),
           minga_queued_count: non_neg_integer(),
@@ -40,6 +48,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
           minga_progress: {non_neg_integer(), pos_integer()} | nil,
           minga_file: String.t() | nil,
           minga_here?: boolean(),
+          session_agents: MingaEditor.Agent.WorkspaceStatus.session_summary() | nil,
           change_position: {pos_integer(), pos_integer()} | nil,
           change_target: Minga.RenderModel.UI.StatusBar.Segment.review_target() | nil,
           change_key: String.t(),
@@ -50,7 +59,9 @@ defmodule MingaEditor.StatusBar.Data.Common do
           key_hints?: boolean(),
           commands_key?: boolean(),
           mcp_mode: :read_only | :sessions | nil,
-          mcp_control?: boolean()
+          mcp_control?: boolean(),
+          mcp_clients: non_neg_integer(),
+          extensions_installing: [atom()]
         }
 
   @enforce_keys [
@@ -67,10 +78,12 @@ defmodule MingaEditor.StatusBar.Data.Common do
     :merge_conflict_count
   ]
   defstruct [
+              conflict_notice?: false,
               notice_actions: [],
               plan_limit: nil,
               needs_you_count: 0,
               compact_file_name: nil,
+              file_parts: nil,
               result_list_hint: nil,
               unreviewed_count: 0,
               minga_queued_count: 0,
@@ -85,6 +98,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
               minga_progress: nil,
               minga_file: nil,
               minga_here?: false,
+              session_agents: nil,
               change_position: nil,
               change_target: nil,
               change_key: "",
@@ -95,6 +109,8 @@ defmodule MingaEditor.StatusBar.Data.Common do
               key_hints?: true,
               commands_key?: true,
               mcp_mode: nil,
-              mcp_control?: false
+              mcp_control?: false,
+              mcp_clients: 0,
+              extensions_installing: []
             ] ++ @enforce_keys
 end

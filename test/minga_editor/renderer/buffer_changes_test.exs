@@ -22,7 +22,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
 
     :ok = Minga.Buffer.move_to(buffer, {1, 0})
     :ok = Minga.Buffer.insert_text(buffer, "changed ")
-    version = Minga.Buffer.version(buffer)
+    revision = Minga.Buffer.sync_revision(buffer)
 
     calls = trace_buffer_calls(buffer, fn -> BufferChanges.prepare(state, intent) end)
     {state, input} = calls.result
@@ -31,7 +31,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     refute Enum.any?(calls.messages, &match?(:version, &1))
 
     for id <- [1, 2] do
-      assert RenderWindow.expected_buffer_version(input.windows.map[id]) == version
+      assert RenderWindow.expected_buffer_revision(input.windows.map[id]) == revision
     end
 
     assert input.windows.map[1].source_authorship == input.windows.map[2].source_authorship
@@ -241,6 +241,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     assert Map.keys(Map.from_struct(bounded.frame)) |> Enum.sort() ==
              [
                :act_menu,
+               :agent_stop_key_hint,
                :backend,
                :capabilities,
                :chat_enter_sends,
@@ -260,6 +261,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :gui_config_state,
                :highlighting,
                :home_tasks,
+               :install_output_drawer,
                :keymap_server,
                :last_input_seq,
                :layout,
@@ -282,6 +284,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :task_titles,
                :tasks_drawer,
                :terminal_viewport,
+               :text_inset,
                :theme,
                :transcript_source_scope
              ]
@@ -327,10 +330,17 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     end
 
     window_intent_fields =
-      ~w(accessibility_generation authoritative_scroll_seq content content_fit cursor fills_editor fold_map fold_ranges horizontal_pan_ack popup_meta scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport)a
+      ~w(accessibility_generation anchor_sequence authoritative_scroll_seq content content_fit cursor cursor_sequence editor_content_epoch fills_editor fold_generation fold_map fold_ranges geometry_gen horizontal_pan_ack last_wheel_auth_seq popup_meta row_fit scroll_ack scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport wheel_gen)a
 
     render_window_fields =
-      [:id, :render_cache, :source_authorship | window_intent_fields] |> Enum.sort()
+      [
+        :id,
+        :reattached?,
+        :render_cache,
+        :source_authorship,
+        :stale_pre_reanchor? | window_intent_fields
+      ]
+      |> Enum.sort()
 
     assert Enum.all?(bounded.windows, fn {id, carrier} ->
              render_window = RenderWindow.materialize(id, carrier, WindowCache.reset())
@@ -356,7 +366,10 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     render_window = Map.fetch!(input.windows.map, 1)
 
     assert render_window.render_cache ==
-             WindowCache.with_fetch_version(cache, state.resident_windows[1].last_version)
+             WindowCache.with_fetch_revision(
+               cache,
+               {state.resident_windows[1].last_version, state.resident_windows[1].change_sequence}
+             )
 
     assert WindowCache.line_identity(render_window.render_cache) == identity
 

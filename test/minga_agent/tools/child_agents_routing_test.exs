@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.ChildAgentsRoutingTest do
   use ExUnit.Case, async: true
 
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tools.ChildAgents
 
   test "task tool schema and argument parsing validate host, platform, and worktree" do
@@ -16,20 +17,26 @@ defmodule MingaAgent.Tools.ChildAgentsRoutingTest do
 
     test_pid = self()
 
+    invocation = %Invocation{
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      call_id: "call",
+      name: "task",
+      arguments: %{}
+    }
+
     parent =
       spawn_link(fn ->
         receive do
-          {:"$gen_call", from, {:spawn_children, _ctx, tasks}} ->
+          {:"$gen_call", from, {:child_tool, ^invocation, {:spawn, _ctx, tasks}}} ->
             send(test_pid, {:captured_tasks, tasks})
             GenServer.reply(from, {:ok, []})
         end
       end)
 
     ctx =
-      Context.new(
-        project_root: "/tmp",
-        metadata: %{session_jobs?: true, parent_session: parent}
-      )
+      Context.new(project_root: "/tmp", metadata: %{session_jobs?: true, parent_session: parent})
+      |> Context.bind_session_invocation(parent, invocation, "parent-task")
 
     run_task = task_spec.build.(ctx)
 
@@ -71,5 +78,41 @@ defmodule MingaAgent.Tools.ChildAgentsRoutingTest do
                "context" => "ctx",
                "tasks" => [%{"task" => "bad", "worktree" => "yes"}]
              })
+  end
+
+  test "task_wait tells the model its conversation was replaced, and a stale call cannot act" do
+    wait_spec = Enum.find(ChildAgents.specs(), &(&1.name == "task_wait"))
+
+    invocation = %Invocation{
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      call_id: "call",
+      name: "task_wait",
+      arguments: %{}
+    }
+
+    parent =
+      spawn_link(fn ->
+        for reply <- [{:error, :conversation_replaced}, {:error, :stale_invocation}] do
+          receive do
+            {:"$gen_call", from, {:child_tool, ^invocation, {:wait, ["agent-1"], 60_000}}} ->
+              GenServer.reply(from, reply)
+          end
+        end
+      end)
+
+    run_wait =
+      Context.new(project_root: "/tmp", metadata: %{session_jobs?: true, parent_session: parent})
+      |> Context.bind_session_invocation(parent, invocation, "parent-task")
+      |> wait_spec.build.()
+
+    args = %{"ids" => ["agent-1"], "timeout_seconds" => 60}
+
+    assert {:error, "Stopped waiting for child agents because the conversation was replaced."} =
+             run_wait.(args)
+
+    assert {:error,
+            "This child-agent tool call no longer belongs to the active conversation turn."} =
+             run_wait.(args)
   end
 end

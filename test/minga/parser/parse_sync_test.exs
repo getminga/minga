@@ -5,11 +5,14 @@ defmodule Minga.Parser.ParseSyncTest do
   @moduletag timeout: 60_000
 
   alias Minga.Buffer.EditDelta
+  alias Minga.Buffer.RenderRevision
   alias Minga.Buffer.SyncSnapshot
+  alias Minga.Language.Highlight.InjectionRange
   alias Minga.Parser.Budgets
   alias Minga.Parser.BufferConfig
   alias Minga.Parser.BufferRegistration
   alias Minga.Parser.BufferRegistry
+  alias Minga.Parser.EventRouter
   alias Minga.Parser.InFlight
   alias Minga.Parser.ParseScheduler
   alias Minga.Parser.PortLifecycle
@@ -17,6 +20,8 @@ defmodule Minga.Parser.ParseSyncTest do
   alias Minga.Parser.Protocol
   alias Minga.Parser.RequestHandler
   alias Minga.Parser.RequestState
+  alias Minga.Parser.SnippetState
+  alias Minga.Protocol.Opcodes
 
   test "a completion flushes fenced requests before repumping a dirty registration" do
     port = open_port()
@@ -70,6 +75,104 @@ defmodule Minga.Parser.ParseSyncTest do
              BufferRegistry.fetch(work.buffers, buffer)
 
     assert ParseSync.complete_parse(work, port, buffer, 1) == :stale
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  test "a tree that skips a waiting request's sequence never receives that request" do
+    port = open_port()
+    buffer = self()
+    {_id, work} = register_buffer(buffer)
+    tag = make_ref()
+    requests = fenced_request(work.requests, buffer, make_ref(), tag, 1)
+
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.pump(port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token}
+
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token) | sequence: 2})
+    {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 1)
+
+    assert_received {^tag, nil}
+    assert {:ok, work} = ParseSync.complete_unit(work, port, 1)
+    refute InFlight.busy?(work.in_flight)
+    Port.close(port)
+  end
+
+  test "a same-version restore rejects the old reply and uses a new parse attempt" do
+    port = open_port()
+    buffer = self()
+    {id, work} = register_buffer(buffer)
+    old_tag = make_ref()
+    handle = RenderRevision.new()
+    :ok = RenderRevision.publish(handle, 1)
+    requests = fenced_request(work.requests, buffer, make_ref(), old_tag, 1, handle)
+
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.pump(port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token}
+
+    work = ParseSync.handle_snapshot(work, port, full_snapshot(buffer, token))
+    {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 1)
+    {:ok, work} = ParseSync.complete_unit(work, port, 1)
+
+    :ok = RenderRevision.publish(handle, 2)
+    work = ParseSync.mark_dirty(work, port, buffer, 2)
+    assert_receive {:request_sync_snapshot, 1, ^buffer, restore_token}
+
+    restored = %{
+      full_snapshot(buffer, restore_token)
+      | sequence: 2,
+        changes: {:full, "restored text"}
+    }
+
+    new_tag = make_ref()
+    requests = fenced_request(work.requests, buffer, make_ref(), new_tag, 2, handle)
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.handle_snapshot(port, restored)
+
+    snippets = SnippetState.new()
+
+    {work, ^snippets} =
+      EventRouter.route({:ok, {:indent_result, 1, 0, 4}}, port, work, snippets, %{})
+
+    assert_received {^old_tag, nil}
+
+    {:ok, work} = ParseSync.complete_unit(work, port, 2)
+
+    assert ParseSync.complete_parse(work, port, buffer, 1) == :stale
+    assert {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 2)
+    {:ok, work} = ParseSync.complete_unit(work, port, 3)
+
+    new_request =
+      Protocol.encode_set_budget(work.budgets.request_ms) <>
+        Protocol.encode_request_indent(id, 2, 0)
+
+    assert_receive {^port, {:data, ^new_request}}
+
+    {work, ^snippets} =
+      EventRouter.route({:ok, {:indent_result, 2, 0, -1}}, port, work, snippets, %{})
+
+    assert_received {^new_tag, -1}
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  test "a retired buffer revision cannot confirm an otherwise exact result" do
+    port = open_port()
+    buffer = self()
+    {_id, work} = register_parsed_buffer(buffer)
+    handle = RenderRevision.new()
+    tag = make_ref()
+    requests = fenced_request(work.requests, buffer, make_ref(), tag, 0, handle)
+
+    {requests, in_flight} =
+      RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 0)
+
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.put_in_flight(in_flight)
+    true = :ets.delete(handle)
+
+    {work, _snippets} =
+      EventRouter.route({:ok, {:indent_result, 1, 0, 4}}, port, work, SnippetState.new(), %{})
+
+    assert_received {^tag, nil}
     ParseSync.port_lost(work)
     Port.close(port)
   end
@@ -158,7 +261,8 @@ defmodule Minga.Parser.ParseSyncTest do
       token: request_token,
       version: 1,
       sequence: 0,
-      changes: :unchanged
+      changes: :unchanged,
+      revision_handle: RenderRevision.new()
     }
 
     work =
@@ -215,16 +319,14 @@ defmodule Minga.Parser.ParseSyncTest do
     tag = make_ref()
     requests = fenced_request(requests, buffer, make_ref(), tag)
 
-    {requests, in_flight} =
+    {_requests, in_flight} =
       RequestHandler.flush_buffer(port, requests, in_flight, work.buffers, buffer, 0)
 
     expected = Protocol.encode_request_indent(id, 1, 0)
     assert_receive {^port, {:data, ^expected}}
-    assert {_barrier, {:request, ^buffer, _generation, 0}} = InFlight.head(in_flight)
+    assert {_barrier, {:request, 1, {^buffer, ^id}, 0, _tree}} = InFlight.head(in_flight)
     PortLifecycle.reset_units(in_flight)
 
-    assert {:noreply, _} = RequestHandler.reply(requests, 1, :answer)
-    assert_receive {^tag, :answer}
     Port.close(port)
   end
 
@@ -268,7 +370,7 @@ defmodule Minga.Parser.ParseSyncTest do
     assert_receive {^port, {:data, _barrier}}
     {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 2)
 
-    requests = fenced_request(work.requests, buffer, make_ref(), make_ref())
+    requests = fenced_request(work.requests, buffer, make_ref(), make_ref(), 2)
 
     {_requests, in_flight} =
       RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 750)
@@ -279,16 +381,313 @@ defmodule Minga.Parser.ParseSyncTest do
     Port.close(port)
   end
 
-  defp fenced_request(requests, buffer, token, tag) do
+  test "a deferred exact request is rejected as stale instead of running against a newer revision" do
+    port = open_port()
+    buffer = self()
+    {_id, work} = register_parsed_buffer(buffer)
+    {:ok, registration} = BufferRegistry.fetch(work.buffers, buffer)
+
+    {:ok, newer} =
+      registration
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(2, 2, false)
+      |> BufferRegistration.complete_parse(2)
+
+    work = ParseSync.put_buffers(work, BufferRegistry.put(work.buffers, buffer, newer))
+    response = make_ref()
+    token = make_ref()
+    requests = defer_exact(work.requests, token, response, 1, &ancestor_command/2)
+
+    {requests, in_flight} =
+      RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 0)
+
+    assert_received {^response, {:error, :stale}}
+    refute_received {^port, {:data, _}}
+    refute InFlight.busy?(in_flight)
+    assert RequestState.take_buffer(requests, buffer) == {[], requests}
+    Port.close(port)
+  end
+
+  test "a malformed chain reply can only settle the matching ancestor request at the FIFO head" do
+    port = open_port()
+    {id, work} = register_parsed_buffer(self())
+    indent = make_ref()
+    chain = make_ref()
+
+    work = write_exact(work, port, indent, &Protocol.encode_request_indent(&1, &2, 0))
+    work = write_exact(work, port, chain, &ancestor_command/2)
+    assert_receive {^port, {:data, <<0x47, ^id::32, 2::32, 0::32, 1::32>>}}
+
+    # Neither the unrelated head's ID nor an ancestor request behind it can settle.
+    work = route_payload(work, port, <<0x48, 1::32, 0>>)
+    work = route_payload(work, port, <<0x48, 2::32, 0>>)
+    refute_received {^indent, _}
+    refute_received {^chain, _}
+
+    work = route_payload(work, port, <<0x37, 1::32, 0::32, 4::signed-32>>)
+    assert_received {^indent, {:ok, 4}}
+    {:ok, work} = ParseSync.complete_unit(work, port, 1)
+
+    work = route_payload(work, port, <<0x48, 0::24>>)
+    refute_received {^chain, _}
+    work = route_payload(work, port, <<0x48, 2::32, 0>>)
+    assert_received {^chain, {:error, :unavailable}}
+
+    work = route_payload(work, port, <<0x48, 2::32, 0::32>>)
+    refute_received {^chain, _}
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  test "an exact empty ancestor chain is a success, unlike the short reply" do
+    port = open_port()
+    {_id, work} = register_parsed_buffer(self())
+    empty = make_ref()
+    unavailable = make_ref()
+
+    work = write_exact(work, port, empty, &ancestor_command/2)
+    work = route_payload(work, port, <<0x3D, 1::32, 0>>)
+    work = route_payload(work, port, <<0x37, 1::32>>)
+    refute_received {^empty, _}
+
+    work = route_payload(work, port, <<0x48, 1::32, 0::32>>)
+    assert_received {^empty, {:ok, []}}
+    {:ok, work} = ParseSync.complete_unit(work, port, 1)
+
+    work = write_exact(work, port, unavailable, &ancestor_command/2)
+    work = route_payload(work, port, <<0x48, 2::32>>)
+    assert_received {^unavailable, {:error, :unavailable}}
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  test "ParseSync.hold only turns syntax off when the unit matches the active :parsing phase and version" do
+    buffer = self()
+    {_id, work} = register_parsed_buffer(buffer)
+    {:ok, idle} = BufferRegistry.fetch(work.buffers, buffer)
+
+    assert ParseSync.hold(work, {:parse, buffer, idle.generation, 1, 0}) == :not_registered
+
+    parsing =
+      idle
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(2, 1, false)
+
+    work = ParseSync.put_buffers(work, BufferRegistry.put(work.buffers, buffer, parsing))
+    assert ParseSync.hold(work, {:parse, buffer, parsing.generation, 1, 0}) == :not_registered
+
+    assert {:held, ^buffer, held, _work} =
+             ParseSync.hold(work, {:parse, buffer, parsing.generation, 2, 1})
+
+    assert held.phase == :syntax_off
+  end
+
+  test "force_parse drops superseded parse unversioned metadata until the new parse reaches the FIFO head" do
+    port = open_port()
+    buffer = self()
+    {id, work} = register_buffer(buffer)
+    {:ok, %{generation: generation}} = BufferRegistry.fetch(work.buffers, buffer)
+
+    work = ParseSync.pump(work, port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token1}
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token1) | sequence: 1})
+    assert {1, {:parse, ^buffer, ^generation, 1, 1}} = InFlight.head(work.in_flight)
+
+    work = ParseSync.force_parse(work, port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token2}
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token2) | sequence: 2})
+
+    # Parse 2 owns the registration, while parse 1 still sits at the head of the Port FIFO.
+    assert {:ok, %BufferRegistration{phase: {:parsing, 2, 2}}} =
+             BufferRegistry.fetch(work.buffers, buffer)
+
+    assert {1, {:parse, ^buffer, ^generation, 1, 1}} = InFlight.head(work.in_flight)
+
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(id, ["old1"]))
+      |> route_payload(port, injection_ranges_frame(id, 0, 3, "sql"))
+
+    refute_received {:deliver_syntax, _}
+
+    work =
+      work
+      |> route_payload(port, <<Opcodes.parse_complete(), id::32, 1::32>>)
+      |> route_payload(port, <<Opcodes.language_at_response(), 1::32, 0::16>>)
+
+    refute_received {:deliver_syntax, _}
+    assert {2, {:parse, ^buffer, ^generation, 2, 2}} = InFlight.head(work.in_flight)
+
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(id, ["new2"]))
+      |> route_payload(port, injection_ranges_frame(id, 0, 4, "heex"))
+      |> route_payload(port, <<Opcodes.parse_complete(), id::32, 2::32>>)
+
+    expected_parse = {generation, 2, 2}
+
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, {:names, ["new2"]}}}
+
+    assert_receive {:deliver_syntax,
+                    {:result, ^expected_parse,
+                     {:injections,
+                      [%InjectionRange{start_byte: 0, end_byte: 4, language: "heex"}]}}}
+
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, :parse_complete}}
+
+    assert {:ok, work} = ParseSync.complete_unit(work, port, 2)
+    refute InFlight.busy?(work.in_flight)
+    Port.close(port)
+  end
+
+  # A parse the parser stops in its fold query has already sent its names and injection ranges, before
+  # `budget_exceeded`, while that parse is still the FIFO head, so they are delivered as that parse's.
+  test "a parse stopped in its fold query delivers the metadata it sent before budget_exceeded" do
+    port = open_port()
+    buffer = self()
+    {id, work} = register_buffer(buffer)
+    {:ok, %{generation: generation}} = BufferRegistry.fetch(work.buffers, buffer)
+
+    work = ParseSync.pump(work, port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token}
+    # Version 1 and sequence 5 differ, so a delivery stamped with the wrong one of them fails.
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token) | sequence: 5})
+    assert {1, {:parse, ^buffer, ^generation, 1, 5}} = InFlight.head(work.in_flight)
+
+    # The parser's order: names, line spans, injection ranges, then the fold query's budget stop.
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(id, ["keyword"]))
+      |> route_payload(port, <<Opcodes.highlight_line_spans(), id::32, 1::32, 0::32>>)
+      |> route_payload(port, injection_ranges_frame(id, 0, 3, "sql"))
+
+    expected_parse = {generation, 1, 5}
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, {:names, ["keyword"]}}}
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, {:line_spans, _lines}}}
+
+    assert_receive {:deliver_syntax,
+                    {:result, ^expected_parse,
+                     {:injections, [%InjectionRange{start_byte: 0, end_byte: 3, language: "sql"}]}}}
+
+    stop = <<Opcodes.budget_exceeded(), 0, id::32, 1::32>>
+
+    assert {:held, _contained, _work, _snippets} =
+             EventRouter.route(Protocol.decode_event(stop), port, work, SnippetState.new(), %{})
+
+    Port.close(port)
+  end
+
+  test "unversioned metadata is dropped when the FIFO head belongs to a different unit or is idle" do
+    port = open_port()
+    first = start_forwarder()
+    second = self()
+    {first_id, work} = register_buffer(first)
+    {second_id, work} = register_buffer(work, second)
+    {:ok, %{generation: second_gen}} = BufferRegistry.fetch(work.buffers, second)
+
+    work = ParseSync.pump(work, port, first)
+    assert_receive {:forwarded, {:request_sync_snapshot, :full, ^second, token1}}
+
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(first, token1) | sequence: 1})
+    assert {1, {:parse, ^first, _, 1, 1}} = InFlight.head(work.in_flight)
+
+    # Second is marked :parsing manually (no matching FIFO head yet), so unversioned frames for it drop.
+    {:ok, second_reg} = BufferRegistry.fetch(work.buffers, second)
+
+    second_parsing =
+      second_reg
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(2, 5, true)
+
+    work = ParseSync.put_buffers(work, BufferRegistry.put(work.buffers, second, second_parsing))
+
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(second_id, ["stray"]))
+      |> route_payload(port, injection_ranges_frame(second_id, 0, 2, "json"))
+
+    refute_received {:deliver_syntax, _}
+
+    # First's matching FIFO head delivers cleanly; once idle, second's unversioned events still drop.
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(first_id, ["first"]))
+      |> route_payload(port, <<Opcodes.language_at_response(), 1::32, 0::16>>)
+
+    assert_receive {:forwarded, {:deliver_syntax, {:result, {_, 1, 1}, {:names, ["first"]}}}}
+    assert InFlight.head(work.in_flight) == :idle
+
+    work = route_payload(work, port, highlight_names_frame(second_id, ["idle_stray"]))
+    refute_received {:deliver_syntax, _}
+
+    assert {:ok, %BufferRegistration{generation: ^second_gen}} =
+             BufferRegistry.fetch(work.buffers, second)
+
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  defp ancestor_command(id, request_id),
+    do: Protocol.encode_request_ancestor_chain(id, request_id, 0, 1)
+
+  defp defer_exact(requests, token, tag, sequence, builder) do
+    buffer = self()
+    handle = RenderRevision.new()
+    :ok = RenderRevision.publish(handle, sequence)
+
+    requests =
+      RequestState.defer(requests, token, %{
+        from: {:exact, {buffer, tag}, sequence},
+        buffer: buffer,
+        command_builder: builder,
+        fence: nil
+      })
+
+    {:ok, requests} = RequestState.satisfy_fence(requests, token, buffer, {sequence, handle})
+    requests
+  end
+
+  defp write_exact(work, port, tag, builder) do
+    buffer = self()
+    requests = defer_exact(work.requests, make_ref(), tag, 0, builder)
+
+    {requests, in_flight} =
+      RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 0)
+
+    work |> ParseSync.put_requests(requests) |> ParseSync.put_in_flight(in_flight)
+  end
+
+  defp route_payload(work, port, payload) do
+    case EventRouter.route(Protocol.decode_event(payload), port, work, SnippetState.new(), %{}) do
+      {:parsed, work, _snippets} -> work
+      {work, _snippets} -> work
+    end
+  end
+
+  defp highlight_names_frame(buffer_id, names) do
+    encoded =
+      for name <- names, into: <<>> do
+        <<byte_size(name)::16, name::binary>>
+      end
+
+    <<Opcodes.highlight_names(), buffer_id::32, length(names)::16, encoded::binary>>
+  end
+
+  defp injection_ranges_frame(buffer_id, start_byte, end_byte, language) do
+    <<Opcodes.injection_ranges(), buffer_id::32, 1::32, start_byte::32, end_byte::32,
+      byte_size(language)::16, language::binary>>
+  end
+
+  defp fenced_request(requests, buffer, token, tag, sequence \\ 0, handle \\ RenderRevision.new()) do
     requests =
       RequestState.defer(requests, token, %{
         from: {buffer, tag},
         buffer: buffer,
         command_builder: &Protocol.encode_request_indent(&1, &2, 0),
-        required_sequence: nil
+        fence: nil
       })
 
-    {:ok, requests} = RequestState.satisfy_fence(requests, token, buffer, 0)
+    {:ok, requests} = RequestState.satisfy_fence(requests, token, buffer, {sequence, handle})
     requests
   end
 
@@ -332,12 +731,13 @@ defmodule Minga.Parser.ParseSyncTest do
       token: token,
       version: 1,
       sequence: 1,
-      changes: {:full, "content"}
+      changes: {:full, "content"},
+      revision_handle: RenderRevision.new()
     }
   end
 
   defp open_port do
-    # The state transitions only need a writable Port; highlighting is tested against Zig.
+    # The state transitions only need a writable Port; highlighting is tested against the Rust parser binary.
     Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, {:packet, 4}])
   end
 end

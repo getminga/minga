@@ -64,7 +64,7 @@ defmodule MingaAgent.SessionStoreTest do
            started_at: nil,
            duration_ms: 42
          }},
-        {:thinking, "Let me think about this...", true},
+        {:thinking, "Let me think about this...", true, 4_200},
         {:usage, %TurnUsage{input: 100, output: 50, cache_read: 200, cache_write: 0, cost: 0.003}}
       ],
       message_ids: [10, 20, 30, 40, 50, 60],
@@ -136,6 +136,38 @@ defmodule MingaAgent.SessionStoreTest do
     sessions_dir = SessionStore.sessions_dir(dir)
     File.mkdir_p!(sessions_dir)
     Path.join(sessions_dir, "#{id}.json")
+  end
+
+  test "legacy outcomes do not reconstruct missing counts or summaries from display text",
+       %{tmp_dir: dir} do
+    id = "legacy-outcomes"
+
+    edit =
+      legacy_tool_message("edit", "complete", "Edited file")
+      |> Map.put("name", "edit_file")
+      |> Map.put("preview", %{
+        "kind" => "diff",
+        "summary" => "file.txt",
+        "lines" => ["file: file.txt", "-previous", "+next"]
+      })
+
+    shell = legacy_tool_message("shell", "error", "10 tests, 1 failure\n[exit code: 2]")
+
+    record =
+      id
+      |> version_two_record()
+      |> Map.put("messages", [edit, shell])
+      |> Map.put("message_ids", [1, 2])
+
+    File.write!(fixture_path(dir, id), JSON.encode!(record))
+
+    assert {:ok,
+            %{
+              messages: [
+                {:tool_call, %ToolCall{diff_counts: nil, preview: %{kind: :diff}}},
+                {:tool_call, %ToolCall{failure_summary: nil, status: :error}}
+              ]
+            }} = SessionStore.load(id, dir)
   end
 
   describe "persisted tool sources" do
@@ -1033,7 +1065,7 @@ defmodule MingaAgent.SessionStoreTest do
       post_rename =
         [fault_injector: %{after_session_snapshot_rename: {:error, :after_rename}}] ++ opts
 
-      assert {:error, :after_rename} =
+      assert {:error, {:snapshot_commit_uncertain, :after_rename}} =
                SessionStore.save_presentation(id, 1, draft, dir, post_rename)
 
       assert :ok = ArtifactStore.release(store, candidate_delivery)
@@ -1213,10 +1245,20 @@ defmodule MingaAgent.SessionStoreTest do
 
     {:ok, checkpoint_id, pending} =
       Continuation.checkpoint_tool_group(
-        continuation,
+        Minga.Test.SessionCase.admit_continuation_dispatch(continuation, request.request_id),
         request.request_id,
-        List.insert_at(request.messages, -1, assistant),
+        request.messages ++ [assistant],
         [%{tool_call_id: "legacy-call", name: "shell", arguments: %{}}]
+      )
+
+    {:ok, admitted} =
+      Continuation.admit_tool_effect(
+        pending,
+        request.request_id,
+        checkpoint_id,
+        "legacy-call",
+        "shell",
+        %{}
       )
 
     opaque = %{"provider-owned" => %{"blocks" => [1, "kept"]}}
@@ -1224,7 +1266,7 @@ defmodule MingaAgent.SessionStoreTest do
 
     assert {:ok, legacy_continuation} =
              Continuation.complete_tool_effect(
-               pending,
+               admitted,
                request.request_id,
                checkpoint_id,
                "legacy-call",
@@ -1486,6 +1528,21 @@ defmodule MingaAgent.SessionStoreTest do
       assert loaded.messages == [{:user, "see image", [%{filename: "chart.png", size_kb: 42}]}]
     end
 
+    test "keeps a message sent now marked as sent now, with its attachments", %{tmp_dir: dir} do
+      sent_now = {:user, "use :rand", [%{filename: "chart.png", size_kb: 42}], :sent_now}
+
+      data = %{
+        sample_data()
+        | messages: [{:user, "fix it"}, {:assistant, "on it"}, sent_now],
+          message_ids: [10, 11, 12],
+          pinned_ids: MapSet.new()
+      }
+
+      assert :ok = SessionStore.save(data, dir)
+      assert {:ok, loaded} = SessionStore.load(data.id, dir)
+      assert List.last(loaded.messages) == sent_now
+    end
+
     test "old notebook tool results remain readable as conversation history", %{tmp_dir: dir} do
       call =
         ToolCall.new("old-notebook", "notebook_read") |> ToolCall.complete("Historical notes")
@@ -1568,6 +1625,55 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert {:error, :legacy_import_required} = SessionStore.load("bad-atoms", dir)
       assert {:error, :invalid_session_record} = SessionStore.load_legacy("bad-atoms", dir)
+    end
+
+    test "round-trips thinking duration_ms, treats absent duration as nil, and rejects invalid values",
+         %{tmp_dir: dir} do
+      data = %{
+        sample_data("thinking-duration")
+        | messages: [
+            {:thinking, "Quick thought", true, 450},
+            {:thinking, "Untimed thought", true, nil}
+          ],
+          message_ids: [1, 2],
+          pinned_ids: MapSet.new()
+      }
+
+      assert :ok = SessionStore.save(data, dir)
+
+      raw =
+        Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+        |> File.read!()
+        |> JSON.decode!()
+
+      [saved_timed, saved_untimed] = raw["messages"]
+      assert saved_timed["duration_ms"] == 450
+      refute Map.has_key?(saved_untimed, "duration_ms")
+
+      assert {:ok, loaded} = SessionStore.load(data.id, dir)
+
+      assert [
+               {:thinking, "Quick thought", true, 450},
+               {:thinking, "Untimed thought", true, nil}
+             ] = loaded.messages
+
+      max_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], 4_294_967_295)
+      max_path = Path.join(SessionStore.sessions_dir(dir), "max-thinking-duration.json")
+      File.write!(max_path, JSON.encode!(Map.put(max_payload, "id", "max-thinking-duration")))
+      assert {:ok, max_loaded} = SessionStore.load("max-thinking-duration", dir)
+
+      assert [
+               {:thinking, "Quick thought", true, 4_294_967_295},
+               {:thinking, "Untimed thought", true, nil}
+             ] = max_loaded.messages
+
+      for {suffix, invalid_ms} <- [{"neg", -5}, {"overflow", 4_294_967_296}] do
+        bad_id = "bad-thinking-duration-#{suffix}"
+        bad_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], invalid_ms)
+        bad_path = Path.join(SessionStore.sessions_dir(dir), "#{bad_id}.json")
+        File.write!(bad_path, JSON.encode!(Map.put(bad_payload, "id", bad_id)))
+        assert {:error, :invalid_session_record} = SessionStore.load(bad_id, dir)
+      end
     end
 
     test "rejects malformed preview payloads defensively", %{tmp_dir: dir} do
@@ -2073,9 +2179,9 @@ defmodule MingaAgent.SessionStoreTest do
 
       {:ok, _checkpoint, continuation} =
         Continuation.checkpoint_tool_group(
-          continuation,
+          Minga.Test.SessionCase.admit_continuation_dispatch(continuation, request.request_id),
           request.request_id,
-          List.insert_at(request.messages, -1, assistant),
+          request.messages ++ [assistant],
           [%{tool_call_id: "nested-call", name: "inspect", arguments: %{"captures" => [output]}}]
         )
 
@@ -2353,7 +2459,7 @@ defmodule MingaAgent.SessionStoreTest do
       assert :ok = ArtifactStore.release(store, old_delivery)
       {new_output, _new_delivery} = store_output(store, "new", "new bytes", "text/plain")
 
-      assert {:error, :injected_post_rename_failure} =
+      assert {:error, {:snapshot_commit_uncertain, :injected_post_rename_failure}} =
                SessionStore.save(
                  data_with_output(session_id, new_output, Continuation.new()),
                  config_dir,
@@ -3207,9 +3313,9 @@ defmodule MingaAgent.SessionStoreTest do
 
     {:ok, checkpoint_id, continuation} =
       Continuation.checkpoint_tool_group(
-        continuation,
+        Minga.Test.SessionCase.admit_continuation_dispatch(continuation, request.request_id),
         request.request_id,
-        List.insert_at(request.messages, -1, assistant),
+        request.messages ++ [assistant],
         [
           %{
             tool_call_id: "current-call",

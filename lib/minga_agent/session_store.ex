@@ -36,6 +36,7 @@ defmodule MingaAgent.SessionStore do
   @version 6
   @legacy_version 2
   @envelope_version 7
+  @max_u32 0xFFFFFFFF
 
   @type draft_revision :: non_neg_integer()
   @typep presentation :: {draft_revision(), DraftSnapshot.t() | nil}
@@ -84,6 +85,7 @@ defmodule MingaAgent.SessionStore do
           optional(:model_selection) => ModelSelection.t() | ModelSelection.Stored.t() | nil,
           optional(:selection_intent) => map(),
           optional(:last_message_at) => String.t(),
+          optional(:created_at) => DateTime.t() | nil,
           optional(:title) => String.t(),
           optional(:custom_title) => String.t() | nil,
           optional(:archived?) => boolean(),
@@ -92,6 +94,7 @@ defmodule MingaAgent.SessionStore do
           optional(:provider_thinking_level) => String.t() | nil,
           optional(:branches) => [MingaAgent.Branch.t()],
           optional(:message_ids) => [pos_integer()],
+          optional(:entry_facts) => MingaAgent.TranscriptEntry.facts_by_id(),
           optional(:pinned_ids) => MapSet.t(pos_integer()),
           optional(:memory) => String.t() | nil,
           optional(:checklist) => Checklist.t(),
@@ -110,6 +113,7 @@ defmodule MingaAgent.SessionStore do
            required(:id) => String.t(),
            required(:timestamp) => String.t(),
            required(:last_message_at) => String.t(),
+           required(:created_at) => DateTime.t() | nil,
            required(:title) => String.t(),
            optional(:custom_title) => String.t() | nil,
            required(:archived?) => boolean(),
@@ -121,6 +125,7 @@ defmodule MingaAgent.SessionStore do
            optional(:selection_intent) => map(),
            required(:messages) => [MingaAgent.Message.t()],
            required(:message_ids) => [pos_integer()],
+           required(:entry_facts) => MingaAgent.TranscriptEntry.facts_by_id(),
            required(:pinned_ids) => MapSet.t(pos_integer()),
            required(:usage) => MingaAgent.TurnUsage.t(),
            required(:branches) => [MingaAgent.Branch.t()],
@@ -268,7 +273,14 @@ defmodule MingaAgent.SessionStore do
   @spec write_metadata_record(String.t(), map(), :rename | :archive, keyword()) ::
           :ok | {:error, term()}
   defp write_metadata_record(path, record, action, opts) do
-    case atomic_write_private_result(path, JSON.encode!(record), fault_injector(opts)) do
+    synchronous = synchronous_mode(opts)
+
+    case atomic_write_private_result(
+           path,
+           JSON.encode!(record),
+           fault_injector(opts),
+           synchronous
+         ) do
       {:ok, :durable} ->
         :ok
 
@@ -276,13 +288,14 @@ defmodule MingaAgent.SessionStore do
         {:error, reason}
 
       {:error, reason, :after_rename} ->
-        confirm_metadata_commit(Path.dirname(path), action, reason)
+        confirm_metadata_commit(Path.dirname(path), action, reason, synchronous)
     end
   end
 
-  @spec confirm_metadata_commit(String.t(), :rename | :archive, term()) :: :ok | {:error, term()}
-  defp confirm_metadata_commit(directory, action, reason) do
-    case sync_directory(directory) do
+  @spec confirm_metadata_commit(String.t(), :rename | :archive, term(), :full | :off) ::
+          :ok | {:error, term()}
+  defp confirm_metadata_commit(directory, action, reason, synchronous) do
+    case sync_directory(directory, synchronous) do
       :ok -> :ok
       {:error, sync_reason} -> {:error, {uncertain_metadata_change(action), reason, sync_reason}}
     end
@@ -1165,9 +1178,11 @@ defmodule MingaAgent.SessionStore do
          opts,
          mode
        ) do
+    synchronous = synchronous_mode(opts)
+
     with :ok <- ensure_private_dir(Path.dirname(path)),
          {:ok, store} <- pin_candidate(id, generation, references, opts) do
-      case atomic_write_private_result(path, json, fault_injector(opts)) do
+      case atomic_write_private_result(path, json, fault_injector(opts), synchronous) do
         {:ok, :durable} ->
           finish_committed_snapshot(id, store, generation, references)
 
@@ -1180,11 +1195,12 @@ defmodule MingaAgent.SessionStore do
             Path.dirname(path),
             {id, store, generation, references},
             mode,
-            reason
+            reason,
+            synchronous
           )
 
         {:error, reason, :after_rename} ->
-          {:error, reason}
+          {:error, {:snapshot_commit_uncertain, reason}}
       end
     end
   end
@@ -1193,10 +1209,17 @@ defmodule MingaAgent.SessionStore do
           String.t(),
           {String.t(), GenServer.server() | nil, String.t(), [Reference.t()]},
           :attach_draft | :admit_draft | :queue_transition,
-          term()
+          term(),
+          :full | :off
         ) :: :ok | {:error, term()}
-  defp confirm_record_commit(directory, {id, store, generation, references}, mode, reason) do
-    case sync_directory(directory) do
+  defp confirm_record_commit(
+         directory,
+         {id, store, generation, references},
+         mode,
+         reason,
+         synchronous
+       ) do
+    case sync_directory(directory, synchronous) do
       :ok ->
         finish_committed_snapshot(id, store, generation, references)
 
@@ -1557,7 +1580,7 @@ defmodule MingaAgent.SessionStore do
   @spec read_durable_record(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   defp read_durable_record(path, opts) do
     with :ok <- FaultInjector.run(fault_injector(opts), :before_session_snapshot_recovery_sync),
-         :ok <- sync_existing_directory(Path.dirname(path)),
+         :ok <- sync_existing_directory(Path.dirname(path), synchronous_mode(opts)),
          {:ok, json} <- File.read(path),
          {:ok, data} when is_map(data) <- decode_json(json) do
       {:ok, data}
@@ -1935,10 +1958,15 @@ defmodule MingaAgent.SessionStore do
   end
 
   defp valid_snapshot_message?(
-         %{"type" => "thinking", "text" => text, "collapsed" => collapsed},
+         %{"type" => "thinking", "text" => text, "collapsed" => collapsed} = message,
          _version
-       ),
-       do: is_binary(text) and is_boolean(collapsed)
+       ) do
+    duration_ms = Map.get(message, "duration_ms")
+
+    is_binary(text) and is_boolean(collapsed) and
+      (is_nil(duration_ms) or
+         (is_integer(duration_ms) and duration_ms >= 0 and duration_ms <= @max_u32))
+  end
 
   defp valid_snapshot_message?(%{"type" => "assistant", "text" => text}, _version)
        when is_binary(text),
@@ -2001,6 +2029,7 @@ defmodule MingaAgent.SessionStore do
 
   defp valid_tool_reason?("error", {:ok, "approval_timeout"}), do: true
   defp valid_tool_reason?("denied", {:ok, "no_working_folder"}), do: true
+  defp valid_tool_reason?("cancelled", {:ok, "before_execution"}), do: true
 
   defp valid_tool_reason?(status, {:ok, nil})
        when status in ["running", "complete", "denied", "cancelled", "error"], do: true
@@ -2017,6 +2046,7 @@ defmodule MingaAgent.SessionStore do
   defp valid_tool_duration?("denied", _reason, duration), do: is_nil(duration)
   defp valid_tool_duration?("error", "approval_timeout", nil), do: true
   defp valid_tool_duration?("error", "approval_timeout", _duration), do: false
+  defp valid_tool_duration?("cancelled", "before_execution", duration), do: is_nil(duration)
   defp valid_tool_duration?(_status, _reason, nil), do: true
 
   defp valid_tool_duration?(_status, _reason, duration),
@@ -2199,14 +2229,38 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec write_private_file(String.t(), String.t()) :: :ok | {:error, term()}
-  defp write_private_file(path, contents) do
+  @default_synchronous Application.compile_env(:minga, :storage_default_synchronous, :full)
+
+  @spec synchronous_mode(keyword()) :: :full | :off
+  defp synchronous_mode(opts) do
+    case Keyword.fetch(opts, :synchronous) do
+      {:ok, :off} ->
+        :off
+
+      {:ok, :full} ->
+        :full
+
+      _other ->
+        case Keyword.get(opts, :artifact_runtime) do
+          %MingaAgent.ArtifactStores.Runtime{synchronous: :off} -> :off
+          %MingaAgent.ArtifactStores.Runtime{synchronous: :full} -> :full
+          _other -> @default_synchronous
+        end
+    end
+  end
+
+  @spec sync_file(:file.io_device(), :full | :off) :: :ok | {:error, term()}
+  defp sync_file(_io, :off), do: :ok
+  defp sync_file(io, :full), do: :file.sync(io)
+
+  @spec write_private_file(String.t(), String.t(), :full | :off) :: :ok | {:error, term()}
+  defp write_private_file(path, contents, synchronous) do
     case :file.open(String.to_charlist(path), [:write, :binary, :raw]) do
       {:ok, io} ->
         result =
           with :ok <- :file.write(io, contents),
                :ok <- File.chmod(path, 0o600) do
-            :file.sync(io)
+            sync_file(io, synchronous)
           end
 
         _closed = :file.close(io)
@@ -2227,21 +2281,21 @@ defmodule MingaAgent.SessionStore do
 
   @spec atomic_write_private(String.t(), String.t()) :: :ok | {:error, term()}
   defp atomic_write_private(path, contents) do
-    case atomic_write_private_result(path, contents, nil) do
+    case atomic_write_private_result(path, contents, nil, :full) do
       {:ok, :durable} -> :ok
       {:error, reason, _phase} -> {:error, reason}
     end
   end
 
-  @spec atomic_write_private_result(String.t(), String.t(), FaultInjector.t()) ::
+  @spec atomic_write_private_result(String.t(), String.t(), FaultInjector.t(), :full | :off) ::
           {:ok, :durable} | {:error, term(), :before_rename | :after_rename}
-  defp atomic_write_private_result(path, contents, fault_injector) do
+  defp atomic_write_private_result(path, contents, fault_injector, synchronous) do
     tmp_path = path <> ".tmp"
     directory = Path.dirname(path)
 
     before_rename =
       with :ok <- ensure_private_dir(directory),
-           :ok <- write_private_file(tmp_path, contents),
+           :ok <- write_private_file(tmp_path, contents, synchronous),
            :ok <- FaultInjector.run(fault_injector, :before_session_snapshot_rename),
            :ok <- File.rename(tmp_path, path) do
         :renamed
@@ -2250,7 +2304,7 @@ defmodule MingaAgent.SessionStore do
     case before_rename do
       :renamed ->
         with :ok <- FaultInjector.run(fault_injector, :after_session_snapshot_rename),
-             :ok <- sync_directory(directory) do
+             :ok <- sync_directory(directory, synchronous) do
           {:ok, :durable}
         else
           {:error, reason} -> {:error, reason, :after_rename}
@@ -2262,8 +2316,10 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec sync_directory(String.t()) :: :ok | {:error, term()}
-  defp sync_directory(path) do
+  @spec sync_directory(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp sync_directory(_path, :off), do: :ok
+
+  defp sync_directory(path, :full) do
     case :file.open(String.to_charlist(path), [:read, :raw, :directory]) do
       {:ok, io} ->
         result = :file.sync(io)
@@ -2288,23 +2344,23 @@ defmodule MingaAgent.SessionStore do
 
   @spec delete_record(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   defp delete_record(path, id, opts) do
-    with :ok <- remove_session_record(path) do
+    with :ok <- remove_session_record(path, synchronous_mode(opts)) do
       delete_artifact_record(id, opts)
     end
   end
 
-  @spec remove_session_record(String.t()) :: :ok | {:error, term()}
-  defp remove_session_record(path) do
+  @spec remove_session_record(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp remove_session_record(path, synchronous) do
     case File.rm(path) do
-      :ok -> sync_directory(Path.dirname(path))
-      {:error, :enoent} -> sync_existing_directory(Path.dirname(path))
+      :ok -> sync_directory(Path.dirname(path), synchronous)
+      {:error, :enoent} -> sync_existing_directory(Path.dirname(path), synchronous)
       {:error, _reason} = error -> error
     end
   end
 
-  @spec sync_existing_directory(String.t()) :: :ok | {:error, term()}
-  defp sync_existing_directory(path) do
-    case sync_directory(path) do
+  @spec sync_existing_directory(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp sync_existing_directory(path, synchronous) do
+    case sync_directory(path, synchronous) do
       {:error, :enoent} -> :ok
       result -> result
     end
@@ -2423,6 +2479,7 @@ defmodule MingaAgent.SessionStore do
   defp serialize(data) do
     messages = Map.get(data, :messages, [])
     message_ids = Map.get(data, :message_ids) || default_message_ids(messages)
+    entry_facts = Map.get(data, :entry_facts, %{})
     timestamp = Map.get(data, :timestamp) || DateTime.to_iso8601(DateTime.utc_now())
 
     %{
@@ -2439,16 +2496,17 @@ defmodule MingaAgent.SessionStore do
           "model" => data.model_name,
           "provider" => Map.get(data, :provider_name, "unknown")
         }),
-      "messages" => Enum.map(messages, &serialize_message/1),
+      "messages" => serialize_messages(messages, message_ids, entry_facts),
       "message_ids" => message_ids,
       "pinned_ids" => serialize_pinned_ids(Map.get(data, :pinned_ids)),
       "usage" => serialize_usage(data.usage),
       "branches" => Enum.map(Map.get(data, :branches, []), &serialize_branch/1),
-      "memory" => Map.get(data, :memory),
       "continuation" => ContinuationCodec.encode(data.continuation),
       "tool_worktree" => MingaAgent.WorktreeScope.stored(Map.get(data, :tool_worktree))
     }
+    |> put_timestamp("created_at", Map.get(data, :created_at))
     |> carry_custom_title(%{"custom_title" => Map.get(data, :custom_title)})
+    |> put_memory_snapshot(Map.fetch(data, :memory))
     |> put_checklist(Map.get(data, :checklist))
     |> put_checklist_archive(Map.get(data, :checklist_archive))
     |> put_file_changes(Map.get(data, :file_changes, []))
@@ -2458,6 +2516,11 @@ defmodule MingaAgent.SessionStore do
     |> put_provider_id(Map.get(data, :provider_id))
     |> put_provider_thinking_level(Map.get(data, :provider_thinking_level))
   end
+
+  # Don't write null for an omitted legacy field: older readers treat null as a request to clear memory.
+  @spec put_memory_snapshot(map(), {:ok, String.t() | nil} | :error) :: map()
+  defp put_memory_snapshot(data, {:ok, memory}), do: Map.put(data, "memory", memory)
+  defp put_memory_snapshot(data, :error), do: data
 
   @spec put_provider_id(map(), String.t() | nil) :: map()
   defp put_provider_id(data, provider_id) when is_binary(provider_id) and provider_id != "",
@@ -2530,16 +2593,58 @@ defmodule MingaAgent.SessionStore do
   defp default_message_ids(messages) when messages == [], do: []
   defp default_message_ids(messages), do: Enum.to_list(1..length(messages))
 
+  @spec serialize_messages(
+          [MingaAgent.Message.t()],
+          [pos_integer()],
+          MingaAgent.TranscriptEntry.facts_by_id()
+        ) :: [map()]
+  defp serialize_messages(messages, _ids, facts) when map_size(facts) == 0,
+    do: Enum.map(messages, &serialize_message/1)
+
+  defp serialize_messages(messages, ids, facts) do
+    Enum.zip_with(messages, ids, fn message, id ->
+      put_entry_facts(serialize_message(message), Map.get(facts, id))
+    end)
+  end
+
+  @spec put_entry_facts(map(), MingaAgent.TranscriptEntry.facts() | nil) :: map()
+  defp put_entry_facts(raw, nil), do: raw
+
+  defp put_entry_facts(raw, %{occurred_at: occurred_at, reply_summary: summary}) do
+    raw = put_timestamp(raw, "occurred_at", occurred_at)
+    if summary, do: Map.put(raw, "reply_summary", summary), else: raw
+  end
+
+  @spec put_timestamp(map(), String.t(), DateTime.t() | nil) :: map()
+  defp put_timestamp(raw, _key, nil), do: raw
+
+  defp put_timestamp(raw, key, %DateTime{} = timestamp),
+    do: Map.put(raw, key, DateTime.to_iso8601(timestamp))
+
   @spec serialize_message(MingaAgent.Message.t()) :: map()
   defp serialize_message({:user, text, attachments}) do
     %{"type" => "user", "text" => text, "attachments" => attachments}
   end
 
+  defp serialize_message({:user, text, attachments, :sent_now}) do
+    %{"type" => "user", "text" => text, "attachments" => attachments, "sent_now" => true}
+  end
+
   defp serialize_message({:user, text}), do: %{"type" => "user", "text" => text}
   defp serialize_message({:assistant, text}), do: %{"type" => "assistant", "text" => text}
 
-  defp serialize_message({:thinking, text, collapsed}) do
+  defp serialize_message({:thinking, text, collapsed, nil}) do
     %{"type" => "thinking", "text" => text, "collapsed" => collapsed}
+  end
+
+  defp serialize_message({:thinking, text, collapsed, duration_ms})
+       when is_integer(duration_ms) and duration_ms >= 0 do
+    %{
+      "type" => "thinking",
+      "text" => text,
+      "collapsed" => collapsed,
+      "duration_ms" => duration_ms
+    }
   end
 
   defp serialize_message({:tool_call, tc}) do
@@ -2556,7 +2661,9 @@ defmodule MingaAgent.SessionStore do
       "collapsed" => tc.collapsed,
       "auto_approved_scope" => serialize_auto_approved_scope(tc.auto_approved_scope),
       "duration_ms" => tc.duration_ms,
-      "preview" => serialize_tool_preview(tc.preview)
+      "preview" => serialize_tool_preview(tc.preview),
+      "diff_counts" => serialize_diff_counts(tc.diff_counts),
+      "failure_summary" => tc.failure_summary
     }
     |> put_recovery_text(MingaAgent.ToolCall.recovery_text(tc))
     |> put_tool_source(tc)
@@ -2586,6 +2693,7 @@ defmodule MingaAgent.SessionStore do
   defp serialize_terminal_reason(nil), do: nil
   defp serialize_terminal_reason(:approval_timeout), do: "approval_timeout"
   defp serialize_terminal_reason(:no_working_folder), do: "no_working_folder"
+  defp serialize_terminal_reason(:before_execution), do: "before_execution"
 
   @spec serialize_output(Output.t() | nil) :: map() | nil
   defp serialize_output(nil), do: nil
@@ -2757,7 +2865,7 @@ defmodule MingaAgent.SessionStore do
 
   @spec deserialize_transcript(map(), String.t(), map() | nil, function()) :: Transcript.t()
   defp deserialize_transcript(data, timestamp, source_paths, restore) do
-    messages = Enum.map(data["messages"] || [], &deserialize_message(&1, source_paths))
+    messages = Enum.map(data["messages"] || [], &deserialize_entry_payload(&1, source_paths))
     message_ids = data["message_ids"]
     branches = Enum.map(data["branches"] || [], &deserialize_branch(&1, source_paths))
 
@@ -2777,13 +2885,14 @@ defmodule MingaAgent.SessionStore do
   @spec deserialize_session(map(), String.t(), Transcript.t()) ::
           deserialized_transcript_session()
   defp deserialize_session(data, timestamp, transcript) do
-    {messages, message_ids} = Transcript.messages_and_ids(transcript)
+    {messages, message_ids, entry_facts} = Transcript.persistence_rows(transcript)
     custom_title = stored_custom_title(data)
 
     session = %{
       id: string_or_default(data["id"], "unknown"),
       timestamp: timestamp,
       last_message_at: string_or_default(data["last_message_at"], timestamp),
+      created_at: optional_datetime(data["created_at"]),
       title: string_or_default(custom_title || data["title"], title_from_messages(messages)),
       custom_title: custom_title,
       archived?: data["archived"] == true,
@@ -2793,6 +2902,7 @@ defmodule MingaAgent.SessionStore do
       provider_thinking_level: optional_non_empty_string(data["provider_thinking_level"]),
       messages: messages,
       message_ids: message_ids,
+      entry_facts: entry_facts,
       pinned_ids: Transcript.pinned_ids(transcript),
       usage: Transcript.usage(transcript),
       branches: Transcript.branches(transcript)
@@ -2816,7 +2926,34 @@ defmodule MingaAgent.SessionStore do
   defp deserialize_pinned_ids(ids) when is_list(ids), do: MapSet.new(ids)
   defp deserialize_pinned_ids(_), do: MapSet.new()
 
+  @spec deserialize_entry_payload(map(), map() | nil) :: MingaAgent.TranscriptEntry.payload()
+  defp deserialize_entry_payload(raw, source_paths) do
+    message = deserialize_message(raw, source_paths)
+    occurred_at = optional_datetime(raw["occurred_at"]) || optional_datetime(raw["timestamp"])
+    summary = deserialize_reply_summary(raw["reply_summary"])
+
+    case {occurred_at, summary} do
+      {nil, nil} -> message
+      _facts -> {message, %{occurred_at: occurred_at, reply_summary: summary}}
+    end
+  end
+
+  @spec deserialize_reply_summary(term()) :: MingaAgent.TranscriptEntry.reply_summary() | nil
+  defp deserialize_reply_summary(%{"files_changed" => files, "duration_ms" => duration})
+       when is_integer(files) and files > 0 and is_integer(duration) and duration >= 0,
+       do: %{files_changed: files, duration_ms: duration}
+
+  defp deserialize_reply_summary(_summary), do: nil
+
   @spec deserialize_message(map(), map() | nil) :: MingaAgent.Message.t()
+  defp deserialize_message(
+         %{"type" => "user", "text" => text, "attachments" => attachments, "sent_now" => true},
+         _paths
+       )
+       when is_list(attachments) do
+    {:user, text, Enum.map(attachments, &deserialize_attachment/1), :sent_now}
+  end
+
   defp deserialize_message(
          %{"type" => "user", "text" => text, "attachments" => attachments},
          _paths
@@ -2831,10 +2968,16 @@ defmodule MingaAgent.SessionStore do
     do: {:assistant, text}
 
   defp deserialize_message(
-         %{"type" => "thinking", "text" => text, "collapsed" => collapsed},
+         %{"type" => "thinking", "text" => text, "collapsed" => collapsed} = raw,
          _paths
        ) do
-    {:thinking, text, collapsed}
+    duration_ms =
+      case raw["duration_ms"] do
+        ms when is_integer(ms) and ms >= 0 -> ms
+        _ -> nil
+      end
+
+    {:thinking, text, collapsed, duration_ms}
   end
 
   defp deserialize_message(%{"type" => "tool_call"} = raw, source_paths) do
@@ -2854,8 +2997,10 @@ defmodule MingaAgent.SessionStore do
         collapsed: Map.get(raw, "collapsed", true),
         auto_approved_scope: deserialize_auto_approved_scope(raw["auto_approved_scope"]),
         preview: deserialize_tool_preview(raw["preview"]),
+        diff_counts: deserialize_diff_counts(raw["diff_counts"]),
         started_at: nil,
-        duration_ms: raw["duration_ms"]
+        duration_ms: raw["duration_ms"],
+        failure_summary: optional_non_empty_string(raw["failure_summary"])
       )
 
     {:tool_call, tool_call}
@@ -2914,6 +3059,18 @@ defmodule MingaAgent.SessionStore do
       size_kb: Map.get(attachment, "size_kb", 0)
     }
   end
+
+  @spec serialize_diff_counts(MingaAgent.ToolCall.diff_counts() | nil) ::
+          [non_neg_integer()] | nil
+  defp serialize_diff_counts({added, removed}), do: [added, removed]
+  defp serialize_diff_counts(nil), do: nil
+
+  @spec deserialize_diff_counts(term()) :: MingaAgent.ToolCall.diff_counts() | nil
+  defp deserialize_diff_counts([added, removed])
+       when is_integer(added) and added >= 0 and is_integer(removed) and removed >= 0,
+       do: {added, removed}
+
+  defp deserialize_diff_counts(_counts), do: nil
 
   @spec serialize_tool_preview(MingaAgent.ToolApproval.Preview.t() | nil) :: map() | nil
   defp serialize_tool_preview(nil), do: nil
@@ -2975,6 +3132,7 @@ defmodule MingaAgent.SessionStore do
   defp deserialize_terminal_reason(nil), do: nil
   defp deserialize_terminal_reason("approval_timeout"), do: :approval_timeout
   defp deserialize_terminal_reason("no_working_folder"), do: :no_working_folder
+  defp deserialize_terminal_reason("before_execution"), do: :before_execution
 
   @spec deserialize_system_level(String.t() | nil) :: MingaAgent.Message.system_level()
   defp deserialize_system_level("error"), do: :error
@@ -2984,7 +3142,13 @@ defmodule MingaAgent.SessionStore do
   defp serialize_branch(%MingaAgent.Branch{} = branch) do
     %{
       "name" => branch.name,
-      "messages" => branch |> MingaAgent.Branch.messages() |> Enum.map(&serialize_message/1),
+      "messages" =>
+        Enum.map(branch.entries, fn entry ->
+          put_entry_facts(serialize_message(entry.message), %{
+            occurred_at: entry.occurred_at,
+            reply_summary: entry.reply_summary
+          })
+        end),
       "message_ids" => MingaAgent.Branch.entry_ids(branch),
       "created_at" => DateTime.to_iso8601(branch.created_at)
     }
@@ -2992,7 +3156,7 @@ defmodule MingaAgent.SessionStore do
 
   @spec deserialize_branch(map(), map() | nil) :: Transcript.restore_branch()
   defp deserialize_branch(data, source_paths) do
-    messages = Enum.map(data["messages"] || [], &deserialize_message(&1, source_paths))
+    messages = Enum.map(data["messages"] || [], &deserialize_entry_payload(&1, source_paths))
     ids = if is_list(data["message_ids"]), do: data["message_ids"], else: []
 
     {data["name"] || "branch", messages, ids, parse_datetime(data["created_at"])}
@@ -3010,14 +3174,17 @@ defmodule MingaAgent.SessionStore do
   end
 
   @spec parse_datetime(String.t() | nil) :: DateTime.t()
-  defp parse_datetime(nil), do: DateTime.utc_now()
+  defp parse_datetime(value), do: optional_datetime(value) || DateTime.utc_now()
 
-  defp parse_datetime(value) do
+  @spec optional_datetime(term()) :: DateTime.t() | nil
+  defp optional_datetime(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _offset} -> dt
-      _ -> DateTime.utc_now()
+      _invalid -> nil
     end
   end
+
+  defp optional_datetime(_missing), do: nil
 
   # ── Private: metadata extraction ───────────────────────────────────────────
 

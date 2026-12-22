@@ -61,7 +61,7 @@
 
           # ── Test isolation ────────────────────────────────────────────────
           {Minga.Credo.NoEventBusBroadcastInTestCheck, []},
-          {Minga.Credo.NoGlobalStateInTestCheck, [exit_status: 0]},
+          {Minga.Credo.NoGlobalStateInTestCheck, []},
           {Minga.Credo.NoShortAssertReceiveTimeoutCheck, []},
 
           # ── Readability ────────────────────────────────────────────────────

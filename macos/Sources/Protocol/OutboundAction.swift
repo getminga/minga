@@ -96,12 +96,13 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
 
 /// Every event the native frontend can send to the BEAM.
 ///
-/// This is the only production outbound action hierarchy. `ProtocolEncoder`
-/// exhaustively chooses the wire encoding for every case.
+/// This is the only production outbound action hierarchy. `OutboundWireMessage`
+/// maps every case to its wire message, which the shared core encodes.
 nonisolated public enum OutboundAction: Equatable, Sendable {
-    case ready(cols: UInt16, rows: UInt16)
+    /// `textInset` is the columns at the end of every editor pane's text area that the gutter margins cover (`GridFit.textInsetColumns`).
+    case ready(cols: UInt16, rows: UInt16, textInset: UInt8 = 0, connEpoch: UInt32? = nil)
     case keyPress(codepoint: UInt32, modifiers: UInt8, sequence: UInt32, composerOffer: UInt64 = 0)
-    case resize(cols: UInt16, rows: UInt16)
+    case resize(cols: UInt16, rows: UInt16, textInset: UInt8 = 0)
     /// Whether the app is in the foreground (active) or in the background. Sent once after `ready` and on every change.
     case frontendForeground(Bool)
     case requestKeyframe(lastGoodFrameSequence: UInt32, generation: UInt32)
@@ -120,7 +121,20 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case agentPromptFit(windowID: UInt16, generation: UInt64, columns: UInt16, maxRows: UInt16)
     /// Wrapped viewport movement; positive rows scroll down.
     case agentPromptScroll(windowID: UInt16, generation: UInt64, deltaRows: Int32)
-    case scrollBatch(windowID: UInt16, deltaLines: Int16, direction: UInt8)
+    case scrollBatch(
+        windowID: UInt16,
+        flags: UInt8 = 0,
+        deltaLines: Int16,
+        direction: UInt8,
+        seq: UInt32 = 0,
+        anchorLine: UInt32 = 0,
+        anchorOffset: UInt16 = 0,
+        bufferSequence: UInt64 = 0,
+        /// The opaque ordered token from the last committed scroll presentation, echoed unchanged.
+        authoritativeScrollSeq: UInt64 = 0,
+        foldGeneration: UInt32 = 0,
+        contentEpoch: UInt32 = 0
+    )
     /// Signed viewport movement; the BEAM echoes the positive input sequence for this pane.
     case horizontalPan(windowID: UInt16, deltaColumns: Int16, inputSeq: UInt32)
     /// Asks for a frame whose commit echoes `sequence` once the BEAM has handled every event sent before it (#4656).
@@ -139,6 +153,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case diagnosticsDrawerAction(offer: UInt64, kind: UInt8, row: UInt64)
     /// A jump to a row of, or the dismissal of, the exact quickfix list on screen. Row is the row id (its index plus one).
     case quickfixDrawerAction(offer: UInt64, kind: UInt8, row: UInt32)
+    /// Close (0), retry (1) or put the cursor on a line (2, with its 1-based id) in the exact Show output run on screen.
+    case installOutputDrawerAction(offer: UInt64, kind: UInt8, line: UInt32)
     case outputDrawerAction(offer: UInt64, streamInstance: UInt32, intent: Wire.OutputDrawerIntent)
     /// A click on a "needs you" notification: the BEAM opens the tasks drawer on the alert's task.
     case agentNotificationOpen(alert: UUID)
@@ -182,6 +198,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
     case agentQuestionAction(offer: UInt64, step: UInt8, action: AgentQuestionOffer.Action, index: UInt8)
     case agentStopTurn(AgentStopTarget)
+    /// Opens Review for the exact Talk pane displayed by the footer.
+    case agentReviewOpen(AgentPaneTarget)
     case agentContinueTurn(AgentStopTarget)
     /// Runs the remedy the displayed failed Agent start offers; the BEAM ignores it once the tab no longer offers it.
     case agentStartRemedy(AgentStartRemedy.Kind)
@@ -216,6 +234,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case scrollToVisualRank(windowID: UInt16, presentationID: UInt64, rank: UInt32)
     case foldToggleAtLine(windowID: UInt16, generation: UInt64, bufferLine: UInt32)
     case focusWindow(windowID: UInt16, generation: UInt64)
+    case paneRowFit(windowID: UInt16, generation: UInt64, rows: UInt16)
     case configQuery
     case configUpdate(key: String, value: SettingValue)
     case notificationDismiss(id: String)

@@ -218,6 +218,22 @@ fn write_array_u16_inline_object(out: &mut Vec<u8>, items: &[InlineObject]) -> R
     Ok(())
 }
 
+fn write_array_u16_notification_card(out: &mut Vec<u8>, items: &[NotificationCard]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_notification_card(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_output_drawer_row(out: &mut Vec<u8>, items: &[OutputDrawerRow]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -394,6 +410,38 @@ fn write_array_u16_tasks_drawer_row(out: &mut Vec<u8>, items: &[TasksDrawerRow])
     Ok(())
 }
 
+fn write_array_u16_which_key_panel_entry(out: &mut Vec<u8>, items: &[WhichKeyPanelEntry]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_which_key_panel_entry(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u32_agent_transcript_entry_details(out: &mut Vec<u8>, items: &[AgentTranscriptEntryDetails]) -> Result<(), TooLarge> {
+    match write_count_u32(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_agent_transcript_entry_details(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u32_diagnostics_drawer_row(out: &mut Vec<u8>, items: &[DiagnosticsDrawerRow]) -> Result<(), TooLarge> {
     match write_count_u32(out, items.len()) {
         Ok(()) => {}
@@ -418,6 +466,22 @@ fn write_array_u32_hidden_row_range(out: &mut Vec<u8>, items: &[HiddenRowRange])
     let mut index = 0;
     while index < items.len() {
         match encode_hidden_row_range(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u32_install_output_line(out: &mut Vec<u8>, items: &[InstallOutputLine]) -> Result<(), TooLarge> {
+    match write_count_u32(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_install_output_line(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -514,6 +578,22 @@ fn write_array_u8_act_menu_row(out: &mut Vec<u8>, items: &[ActMenuRow]) -> Resul
     let mut index = 0;
     while index < items.len() {
         match encode_act_menu_row(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_agent_queue_attachment(out: &mut Vec<u8>, items: &[AgentQueueAttachment]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_agent_queue_attachment(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -634,6 +714,22 @@ fn write_array_u8_empty_list_action(out: &mut Vec<u8>, items: &[EmptyListAction]
     Ok(())
 }
 
+fn write_array_u8_extension_overlay_entry(out: &mut Vec<u8>, items: &[ExtensionOverlayEntry]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_extension_overlay_entry(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_hit_region(out: &mut Vec<u8>, items: &[HitRegion]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -650,6 +746,22 @@ fn write_array_u8_hit_region(out: &mut Vec<u8>, items: &[HitRegion]) -> Result<(
     Ok(())
 }
 
+fn write_array_u8_install_output_hint(out: &mut Vec<u8>, items: &[InstallOutputHint]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_install_output_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_key_hint(out: &mut Vec<u8>, items: &[KeyHint]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -658,6 +770,22 @@ fn write_array_u8_key_hint(out: &mut Vec<u8>, items: &[KeyHint]) -> Result<(), T
     let mut index = 0;
     while index < items.len() {
         match encode_key_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_notification_card_action(out: &mut Vec<u8>, items: &[NotificationCardAction]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_notification_card_action(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -757,6 +885,211 @@ fn write_array_u8_u16(out: &mut Vec<u8>, items: &[u16]) -> Result<(), TooLarge> 
         index += 1;
     }
     Ok(())
+}
+
+fn write_array_u8_which_key_crumb(out: &mut Vec<u8>, items: &[WhichKeyCrumb]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_which_key_crumb(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_which_key_hint(out: &mut Vec<u8>, items: &[WhichKeyHint]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_which_key_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn remaining_gutter_entry(value: &GutterEntry, remaining: usize) -> Result<usize, TooLarge> {
+    if 10 > remaining {
+        return Err(TooLarge);
+    }
+    let remaining = remaining - 10;
+    if value.sign_type == 8 {
+        if 3 > remaining {
+            return Err(TooLarge);
+        }
+        let remaining = remaining - 3;
+        let remaining = match remaining_string(remaining, 1, value.sign_text.len()) {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        return Ok(remaining);
+    }
+    Ok(remaining)
+}
+
+fn remaining_string(remaining: usize, header: usize, size: usize) -> Result<usize, TooLarge> {
+    if header > remaining || size > remaining - header {
+        return Err(TooLarge);
+    }
+    Ok(remaining - header - size)
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_authored_region_sectioned_chunks(items: &[GutterAuthoredRegion], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_authored_region_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_authored_region_sectioned_chunk(items: &[GutterAuthoredRegion], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let left = items.len() - start;
+    let end = if left > 3120 { start + 3120 } else { items.len() };
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_authored_region(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_diagnostic_mark_sectioned_chunks(items: &[GutterDiagnosticMark], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_diagnostic_mark_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_diagnostic_mark_sectioned_chunk(items: &[GutterDiagnosticMark], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let left = items.len() - start;
+    let end = if left > 13106 { start + 13106 } else { items.len() };
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_diagnostic_mark(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_entry_sectioned_chunks(items: &[GutterEntry], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_entry_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_entry_sectioned_chunk(items: &[GutterEntry], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let end = measure_array_u16_gutter_entry_sectioned(items, start);
+    if end == start && start < items.len() {
+        return Err(TooLarge);
+    }
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_entry(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
+fn measure_array_u16_gutter_entry_sectioned(items: &[GutterEntry], start: usize) -> usize {
+    let mut end = start;
+    let mut remaining = 65533;
+    while end < items.len() && end - start < 65535 {
+        remaining = match remaining_gutter_entry(&items[end], remaining) {
+            Ok(n) => n,
+            Err(_) => return end,
+        };
+        end += 1;
+    }
+    end
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_review_mark_sectioned_chunks(items: &[GutterReviewMark], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_review_mark_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_review_mark_sectioned_chunk(items: &[GutterReviewMark], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let left = items.len() - start;
+    let end = if left > 7281 { start + 7281 } else { items.len() };
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_review_mark(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
 }
 
 /// Encodes one `ThinkingOption`.
@@ -926,6 +1259,19 @@ pub fn encode_pane_file_identity(value: &PaneFileIdentity, out: &mut Vec<u8>) ->
         Err(e) => return Err(e),
     }
     match write_string16(out, &value.qualifier) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `PaneFileIcon`.
+pub fn encode_pane_file_icon(value: &PaneFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.icon) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_u24(out, value.color) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -1119,6 +1465,14 @@ pub fn encode_modeline_segment(value: &ModelineSegment, out: &mut Vec<u8>) -> Re
         Err(e) => return Err(e),
     }
     match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.icon) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.detail) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -1353,6 +1707,39 @@ pub fn encode_which_key_entry(value: &WhichKeyEntry, out: &mut Vec<u8>) -> Resul
     Ok(())
 }
 
+/// Encodes one `WhichKeyPanelEntry`.
+pub fn encode_which_key_panel_entry(value: &WhichKeyPanelEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.kind);
+    match write_string8(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.codepoint);
+    out.push(value.modifiers);
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.section) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.count) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.count_tone);
+    match write_string8(out, &value.platform_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.icon) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `TasksDrawerCount`.
 pub fn encode_tasks_drawer_count(value: &TasksDrawerCount, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.state);
@@ -1502,6 +1889,30 @@ pub fn encode_tasks_drawer_row(value: &TasksDrawerRow, out: &mut Vec<u8>) -> Res
     Ok(())
 }
 
+/// Encodes one `InstallOutputHint`.
+pub fn encode_install_output_hint(value: &InstallOutputHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.action.to_wire());
+    match write_string8(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `InstallOutputLine`.
+pub fn encode_install_output_line(value: &InstallOutputLine, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.id);
+    match write_string16(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `AgentQueueHint`.
 pub fn encode_agent_queue_hint(value: &AgentQueueHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.action.to_wire());
@@ -1509,6 +1920,15 @@ pub fn encode_agent_queue_hint(value: &AgentQueueHint, out: &mut Vec<u8>) -> Res
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `AgentQueueAttachment`.
+pub fn encode_agent_queue_attachment(value: &AgentQueueAttachment, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_string16(out, &value.label) {
         Ok(()) => {}
         Err(e) => return Err(e),
@@ -1530,6 +1950,44 @@ pub fn encode_agent_queue_row(value: &AgentQueueRow, out: &mut Vec<u8>) -> Resul
         Err(e) => return Err(e),
     }
     write_u16(out, value.attachment_count);
+    write_u16(out, value.more_lines);
+    out.push(value.send_now);
+    match write_array_u8_agent_queue_attachment(out, &value.attachments) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `AgentTranscriptEntryDetails`.
+pub fn encode_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.id);
+    out.push(value.has_diff);
+    write_u32(out, value.lines_added);
+    write_u32(out, value.lines_removed);
+    match write_string16(out, &value.edit_filename) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u64(out, value.started_at_unix_ms);
+    match write_string16(out, &value.stop_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.timestamp) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.footer_kind);
+    match write_string16(out, &value.footer_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.footer_duration) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u64(out, value.occurred_at_unix_ms);
     Ok(())
 }
 
@@ -1641,6 +2099,80 @@ pub fn encode_edit_timeline_file(value: &EditTimelineFile, out: &mut Vec<u8>) ->
     write_u32(out, value.lines_added);
     write_u32(out, value.lines_removed);
     out.push(value.review_status);
+    Ok(())
+}
+
+/// Encodes one `NotificationCard`.
+pub fn encode_notification_card(value: &NotificationCard, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.level.to_wire());
+    out.push(value.flags);
+    write_u64(out, value.created_at);
+    write_u64(out, value.updated_at);
+    write_u32(out, value.auto_dismiss_ms);
+    match write_string16(out, &value.title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.body) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.source) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u16(out, value.repeat_count);
+    match write_array_u8_notification_card_action(out, &value.actions) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `NotificationCardAction`.
+pub fn encode_notification_card_action(value: &NotificationCardAction, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `ExtensionOverlayEntry`.
+pub fn encode_extension_overlay_entry(value: &ExtensionOverlayEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.extension) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.overlay_id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u16(out, value.window_id);
+    write_u16(out, value.row);
+    write_u16(out, value.col);
+    out.push(value.shape.to_wire());
+    match write_u24(out, value.fg) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.opacity);
+    match write_string16(out, &value.content) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -1785,6 +2317,10 @@ pub fn encode_gui_window_content_scroll_presentation(value: &GuiWindowContentScr
     write_u32(out, value.scroll_seq);
     write_u32(out, value.horizontal_pan_ack);
     write_u16(out, value.horizontal_pan_limit);
+    write_u32(out, value.scroll_ack);
+    write_u64(out, value.authoritative_scroll_seq);
+    write_u32(out, value.fold_generation);
+    write_u64(out, value.buffer_sequence);
     Ok(())
 }
 
@@ -1848,6 +2384,15 @@ pub fn encode_gui_window_content_minga_cursor(value: &GuiWindowContentMingaCurso
 /// Section 18 (`minga_cursors`) of `gui_window_content`.
 pub fn encode_gui_window_content_minga_cursors(value: &[PaneMingaCursor], out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_array_u16_pane_minga_cursor(out, value)
+}
+
+/// Encodes one `GuiWindowContentFileIcon`.
+pub fn encode_gui_window_content_file_icon(value: &GuiWindowContentFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match encode_pane_file_icon(&value.icon, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
 }
 
 /// Encodes one `GuiStatusBarIdentity`.
@@ -2156,6 +2701,15 @@ pub fn encode_gui_window_viewport_delta_minga_cursors(value: &[PaneMingaCursor],
     write_array_u16_pane_minga_cursor(out, value)
 }
 
+/// Encodes one `GuiWindowViewportDeltaFileIcon`.
+pub fn encode_gui_window_viewport_delta_file_icon(value: &GuiWindowViewportDeltaFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match encode_pane_file_icon(&value.icon, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiWindowRowsDeltaHeader`.
 pub fn encode_gui_window_rows_delta_header(value: &GuiWindowRowsDeltaHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -2233,6 +2787,15 @@ pub fn encode_gui_window_rows_delta_minga_cursor(value: &GuiWindowRowsDeltaMinga
 /// Section 18 (`minga_cursors`) of `gui_window_rows_delta`.
 pub fn encode_gui_window_rows_delta_minga_cursors(value: &[PaneMingaCursor], out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_array_u16_pane_minga_cursor(out, value)
+}
+
+/// Encodes one `GuiWindowRowsDeltaFileIcon`.
+pub fn encode_gui_window_rows_delta_file_icon(value: &GuiWindowRowsDeltaFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match encode_pane_file_icon(&value.icon, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
 }
 
 /// Section 1 (`placements`) of `gui_surface_layout`.
@@ -2447,6 +3010,58 @@ pub fn encode_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOption
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatPaneLabel`.
+pub fn encode_gui_agent_chat_pane_label(value: &GuiAgentChatPaneLabel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.focused);
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatModelPill`.
+pub fn encode_gui_agent_chat_model_pill(value: &GuiAgentChatModelPill, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatReplyChrome`.
+pub fn encode_gui_agent_chat_reply_chrome(value: &GuiAgentChatReplyChrome, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.session_started_at_unix_ms);
+    match write_string16(out, &value.review_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatPaneTarget`.
+pub fn encode_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u16(out, value.window_id);
+    write_u64(out, value.generation);
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatStopKeyHint`.
+pub fn encode_gui_agent_chat_stop_key_hint(value: &GuiAgentChatStopKeyHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatTranscriptFocus`.
+pub fn encode_gui_agent_chat_transcript_focus(value: &GuiAgentChatTranscriptFocus, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.focused_entry_id);
+    write_u32(out, value.focused_block_index);
+    write_u32(out, value.rail_toggle_entry_id);
+    write_u32(out, value.rail_toggle_gen);
+    out.push(value.scroll_cmd);
+    write_u32(out, value.scroll_gen);
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);
@@ -2470,10 +3085,6 @@ pub fn encode_gui_completion(value: &GuiCompletion, out: &mut Vec<u8>) -> Result
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        match write_string16(out, &value.documentation) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
         match write_string8(out, &value.selected_item_id) {
             Ok(()) => {}
             Err(e) => return Err(e),
@@ -2486,9 +3097,48 @@ pub fn encode_gui_completion(value: &GuiCompletion, out: &mut Vec<u8>) -> Result
     Ok(())
 }
 
-/// Encodes one `GuiWhichKey`.
-pub fn encode_gui_which_key(value: &GuiWhichKey, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiWhichKeyPrefix`.
+pub fn encode_gui_which_key_prefix(value: &GuiWhichKeyPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
+    Ok(())
+}
+
+/// Encodes one `GuiWhichKeyPanel`.
+pub fn encode_gui_which_key_panel(value: &GuiWhichKeyPanel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.visible);
+    if value.visible == 1 {
+        match write_string16(out, &value.path) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match write_array_u8_which_key_crumb(out, &value.crumbs) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match write_string16(out, &value.count) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        out.push(value.count_tone);
+        match write_array_u8_which_key_hint(out, &value.hints) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match write_array_u16_which_key_panel_entry(out, &value.entries) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentTranscriptDetails`.
+pub fn encode_gui_agent_transcript_details(value: &GuiAgentTranscriptDetails, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.epoch);
+    match write_array_u32_agent_transcript_entry_details(out, &value.entries) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -2501,26 +3151,26 @@ pub fn encode_gui_focus_owner(value: &GuiFocusOwner, out: &mut Vec<u8>) -> Resul
     Ok(())
 }
 
-/// Encodes one `GuiMinibuffer`.
-pub fn encode_gui_minibuffer(value: &GuiMinibuffer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiMinibufferPrefix`.
+pub fn encode_gui_minibuffer_prefix(value: &GuiMinibufferPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
 
-/// Encodes one `GuiHoverPopup`.
-pub fn encode_gui_hover_popup(value: &GuiHoverPopup, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiHoverPopupPrefix`.
+pub fn encode_gui_hover_popup_prefix(value: &GuiHoverPopupPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
 
-/// Encodes one `GuiSignatureHelp`.
-pub fn encode_gui_signature_help(value: &GuiSignatureHelp, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiSignatureHelpPrefix`.
+pub fn encode_gui_signature_help_prefix(value: &GuiSignatureHelpPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
 
-/// Encodes one `GuiFloatPopup`.
-pub fn encode_gui_float_popup(value: &GuiFloatPopup, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiFloatPopupPrefix`.
+pub fn encode_gui_float_popup_prefix(value: &GuiFloatPopupPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
@@ -2707,6 +3357,39 @@ pub fn encode_gui_quickfix_drawer(value: &GuiQuickfixDrawer, out: &mut Vec<u8>) 
     Ok(())
 }
 
+/// Encodes one `GuiInstallOutputDrawer`.
+pub fn encode_gui_install_output_drawer(value: &GuiInstallOutputDrawer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.offer);
+    out.push(value.focused);
+    match write_string16(out, &value.name) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.stage.to_wire());
+    match write_string16(out, &value.stage_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.caption) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_install_output_hint(out, &value.hints) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.follow);
+    write_u32(out, value.selected_id);
+    write_u32(out, value.marked_id);
+    out.push(value.replace_lines);
+    write_u32(out, value.first_retained_id);
+    match write_array_u32_install_output_line(out, &value.lines) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiTaskReview`.
 pub fn encode_gui_task_review(value: &GuiTaskReview, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -2752,6 +3435,15 @@ pub fn encode_gui_output_drawer(value: &GuiOutputDrawer, out: &mut Vec<u8>) -> R
     write_u32(out, value.anchor_id);
     write_u32(out, value.resume_generation);
     write_u32(out, value.scroll_sequence);
+    match write_string16(out, &value.level_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.subsystem_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.filters_changed);
     Ok(())
 }
 
@@ -2842,8 +3534,8 @@ pub fn encode_gui_act_menu(value: &GuiActMenu, out: &mut Vec<u8>) -> Result<(), 
     Ok(())
 }
 
-/// Encodes one `GuiEditTimeline`.
-pub fn encode_gui_edit_timeline(value: &GuiEditTimeline, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiEditTimelinePrefix`.
+pub fn encode_gui_edit_timeline_prefix(value: &GuiEditTimelinePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     write_u16(out, value.viewing_index);
     match write_array_u8_edit_timeline_entry(out, &value.entries) {
@@ -2859,8 +3551,11 @@ pub fn encode_gui_edit_timeline(value: &GuiEditTimeline, out: &mut Vec<u8>) -> R
 
 /// Encodes one `GuiNotifications`.
 pub fn encode_gui_notifications(value: &GuiNotifications, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    write_u16(out, value.notification_count);
+    out.push(value.version);
+    match write_array_u16_notification_card(out, &value.notifications) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -2873,12 +3568,15 @@ pub fn encode_gui_sidebars_prefix(value: &GuiSidebarsPrefix, out: &mut Vec<u8>) 
 
 /// Encodes one `GuiExtensionOverlay`.
 pub fn encode_gui_extension_overlay(value: &GuiExtensionOverlay, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.entry_count);
+    match write_array_u8_extension_overlay_entry(out, &value.entries) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
-/// Encodes one `GuiExtensionPanel`.
-pub fn encode_gui_extension_panel(value: &GuiExtensionPanel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiExtensionPanelPrefix`.
+pub fn encode_gui_extension_panel_prefix(value: &GuiExtensionPanelPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.panel_count);
     Ok(())
 }
@@ -2888,6 +3586,12 @@ pub fn encode_gui_file_tree_prefix(value: &GuiFileTreePrefix, out: &mut Vec<u8>)
     out.push(value.visible);
     out.push(value.flags);
     out.push(value.status);
+    Ok(())
+}
+
+/// Encodes one `ResetProbe`.
+pub fn encode_reset_probe(value: &ResetProbe, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.epoch);
     Ok(())
 }
 
@@ -3122,55 +3826,63 @@ pub fn encode_gui_gutter(value: &GuiGutter, out: &mut Vec<u8>) -> Result<(), Too
     out.push(0);
     let mut count: u8 = 0;
     count += match encode_gui_gutter_window_section(&value.window, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_config_section(&value.config, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_entries_section(&value.entries, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_resident_section(&value.resident, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
-    count += match encode_gui_gutter_resident_overrides_section(&value.resident_overrides, out) {
+    count += match encode_gui_gutter_resident_overrides_section(&value.resident_overrides, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_authorship_section(&value.authorship, out) {
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_authorship_added_section(&value.authorship_added, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
-    count += match encode_gui_gutter_authorship_added_section(&value.authorship_added, out) {
-        Ok(n) => n,
-        Err(e) => return Err(e),
-    };
-    count += match encode_gui_gutter_authorship_removed_section(&value.authorship_removed, out) {
+    count += match encode_gui_gutter_authorship_removed_section(&value.authorship_removed, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_cursor_diagnostic_section(&value.cursor_diagnostic, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_diagnostic_overview_section(&value.diagnostic_overview, out) {
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_diagnostic_overview_marks_section(&value.diagnostic_overview_marks, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
-    count += match encode_gui_gutter_diagnostic_overview_marks_section(&value.diagnostic_overview_marks, out) {
-        Ok(n) => n,
-        Err(e) => return Err(e),
-    };
-    count += match encode_gui_gutter_review_marks_section(&value.review_marks, out) {
+    count += match encode_gui_gutter_review_marks_section(&value.review_marks, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_authorship_labels_section(&value.authorship_labels, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     out[count_at] = count;
@@ -3257,22 +3969,10 @@ fn encode_gui_gutter_resident_section(value: &Option<GuiGutterResident>, out: &m
     }
 }
 
-/// Writes section 5 (`resident_overrides`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_resident_overrides_section(value: &Option<Vec<GutterEntry>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `resident_overrides` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_resident_overrides_section(value: &Option<Vec<GutterEntry>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(5);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_resident_overrides(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_entry_sectioned_chunks(items, out, 5, available),
         None => Ok(0),
     }
 }
@@ -3297,42 +3997,18 @@ fn encode_gui_gutter_authorship_section(value: &Option<GuiGutterAuthorship>, out
     }
 }
 
-/// Writes section 7 (`authorship_added`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_authorship_added_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `authorship_added` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_authorship_added_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(7);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_authorship_added(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_authored_region_sectioned_chunks(items, out, 7, available),
         None => Ok(0),
     }
 }
 
-/// Writes section 8 (`authorship_removed`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_authorship_removed_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `authorship_removed` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_authorship_removed_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(8);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_authorship_removed(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_authored_region_sectioned_chunks(items, out, 8, available),
         None => Ok(0),
     }
 }
@@ -3377,42 +4053,18 @@ fn encode_gui_gutter_diagnostic_overview_section(value: &Option<GuiGutterDiagnos
     }
 }
 
-/// Writes section 11 (`diagnostic_overview_marks`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_diagnostic_overview_marks_section(value: &Option<Vec<GutterDiagnosticMark>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `diagnostic_overview_marks` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_diagnostic_overview_marks_section(value: &Option<Vec<GutterDiagnosticMark>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(11);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_diagnostic_overview_marks(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_diagnostic_mark_sectioned_chunks(items, out, 11, available),
         None => Ok(0),
     }
 }
 
-/// Writes section 12 (`review_marks`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_review_marks_section(value: &Option<Vec<GutterReviewMark>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `review_marks` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_review_marks_section(value: &Option<Vec<GutterReviewMark>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(12);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_review_marks(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_review_mark_sectioned_chunks(items, out, 12, available),
         None => Ok(0),
     }
 }

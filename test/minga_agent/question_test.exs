@@ -260,6 +260,151 @@ defmodule MingaAgent.QuestionTest do
     end
   end
 
+  test "validate/1 validates both Question structs and raw argument maps" do
+    assert {:ok, legacy} =
+             Question.validate(%Question{prompt: "Legacy?", choices: ["A", "B"]})
+
+    assert legacy == %Question{prompt: "Legacy?", choices: ["A", "B"], steps: nil}
+
+    valid_step = %{
+      header: "Mode",
+      prompt: "Pick mode",
+      multi_select: false,
+      options: [
+        %{label: "Slow", description: "", recommended: false},
+        %{label: "Fast", description: "Recommended", recommended: true}
+      ]
+    }
+
+    assert {:ok, structured} =
+             Question.validate(%Question{
+               prompt: "Pick mode",
+               choices: ["Slow", "Fast"],
+               steps: [valid_step]
+             })
+
+    assert structured.choices == ["Fast", "Slow"]
+    assert Enum.map(hd(structured.steps).options, & &1.label) == ["Fast", "Slow"]
+
+    assert {:ok, _from_map} =
+             Question.validate(%{"prompt" => "From map?", "choices" => ["One", "Two"]})
+
+    for {bad, expected} <- [
+          {%Question{prompt: "", choices: []}, "prompt must not be empty"},
+          {%Question{prompt: "Bad choices", choices: ["A" | :bad]},
+           "choices must contain 0 to 8 entries"},
+          {%Question{prompt: "Bad steps", choices: [], steps: [valid_step | :bad]},
+           "questions must contain 1 to 4 entries"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: ["Fast", "Slow"],
+             steps: [%{valid_step | options: [hd(valid_step.options) | :bad]}]
+           }, "options must contain 2 to 8 entries"},
+          {%Question{prompt: "Dup", choices: ["A", "A"]}, "duplicate labels"},
+          {%Question{prompt: "Ctrl\0", choices: []}, "control characters"},
+          {%Question{prompt: "NL", choices: ["A\nB"]}, "newlines or tabs"},
+          {%Question{prompt: "Many", choices: Enum.map(1..9, &Integer.to_string/1)},
+           "choices must contain 0 to 8 entries"},
+          {%Question{prompt: "Empty", choices: [], steps: []},
+           "questions must contain 1 to 4 entries"},
+          {%Question{prompt: "Too many", choices: [], steps: List.duplicate(valid_step, 5)},
+           "questions must contain 1 to 4 entries"},
+          {%Question{prompt: "Miss", choices: [], steps: [Map.delete(valid_step, :header)]},
+           "requires header, prompt, multi_select and options"},
+          {%Question{prompt: "Extra", choices: [], steps: [Map.put(valid_step, :extra, true)]},
+           "Unknown field in question"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: ["Only"],
+             steps: [%{valid_step | options: [hd(valid_step.options)]}]
+           }, "options must contain 2 to 8 entries"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: Enum.map(1..9, &Integer.to_string/1),
+             steps: [
+               %{
+                 valid_step
+                 | options:
+                     Enum.map(
+                       1..9,
+                       &%{label: Integer.to_string(&1), description: "", recommended: false}
+                     )
+               }
+             ]
+           }, "options must contain 2 to 8 entries"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: ["A", "A"],
+             steps: [
+               %{
+                 valid_step
+                 | options: [
+                     %{label: "A", description: "", recommended: false},
+                     %{label: "A", description: "", recommended: false}
+                   ]
+               }
+             ]
+           }, "duplicate labels"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: ["A", "B"],
+             steps: [
+               %{
+                 valid_step
+                 | options: [
+                     %{label: "A", description: "", recommended: true},
+                     %{label: "B", description: "", recommended: true}
+                   ]
+               }
+             ]
+           }, "at most one recommended option"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: ["A", "B"],
+             steps: [
+               %{
+                 valid_step
+                 | options: [
+                     %{label: "A", description: " \n ", recommended: false},
+                     %{label: "B", description: "", recommended: false}
+                   ]
+               }
+             ]
+           }, "description must not be empty"},
+          {%Question{
+             prompt: "Wrong prompt",
+             choices: ["Fast", "Slow"],
+             steps: [valid_step]
+           }, "prompt must match"},
+          {%Question{
+             prompt: "Pick mode",
+             choices: ["Other", "Slow"],
+             steps: [valid_step]
+           }, "choices must match"},
+          {URI.parse("https://example.com"), "MingaAgent.Question struct or argument map"}
+        ] do
+      assert {:error, reason} = Question.validate(bad)
+      assert reason =~ expected
+    end
+
+    for bad_map <- [
+          %{"prompt" => "Bad map choices", "choices" => ["A" | :bad]},
+          %{"questions" => [item() | :bad]},
+          %{"questions" => [item(%{"options" => [%{"label" => "A"} | :bad]})]}
+        ] do
+      assert {:error, reason} = Question.validate(bad_map)
+      assert reason =~ "entries"
+    end
+
+    {:ok, structured_q} = Question.from_arguments(%{"questions" => [item()]})
+
+    assert {:error, :invalid_answer} =
+             Question.resolve(structured_q, {:answers, [%{choices: [0 | :bad], text: ""}]})
+
+    assert {:error, :invalid_answer} =
+             Question.resolve(structured_q, {:answers, [%{choices: [0], text: ""} | :bad]})
+  end
+
   defp with_option(option),
     do: %{"questions" => [item(%{"options" => [option, %{"label" => "B"}]})]}
 

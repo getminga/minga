@@ -4,7 +4,15 @@ defmodule MingaAgent.InferenceRouteRegistry.Entry do
   alias MingaAgent.InferenceRoute.{Model, Spec, Status}
 
   @enforce_keys [:spec, :models, :status, :registration]
-  defstruct [:spec, :models, :status, :registration, config: [], availability_version: 0]
+  defstruct [
+    :spec,
+    :models,
+    :status,
+    :registration,
+    config: [],
+    availability_version: 0,
+    models_pending?: false
+  ]
 
   @typedoc """
   A registered route.
@@ -17,7 +25,8 @@ defmodule MingaAgent.InferenceRouteRegistry.Entry do
           status: Status.t(),
           registration: reference(),
           config: keyword(),
-          availability_version: non_neg_integer()
+          availability_version: non_neg_integer(),
+          models_pending?: boolean()
         }
 
   @doc "Builds a newly registered entry with an unknown status and a fresh registration identity."
@@ -32,6 +41,10 @@ defmodule MingaAgent.InferenceRouteRegistry.Entry do
     }
   end
 
+  @doc "Registers a discovery route before its initial catalog has been read."
+  @spec defer_models(t()) :: t()
+  def defer_models(%__MODULE__{models: []} = entry), do: %{entry | models_pending?: true}
+
   @doc "Marks a new availability update, so checks started before it are recognized as stale."
   @spec availability_updated(t()) :: t()
   def availability_updated(%__MODULE__{availability_version: version} = entry),
@@ -39,7 +52,8 @@ defmodule MingaAgent.InferenceRouteRegistry.Entry do
 
   @doc "Returns the entry with a refreshed, already validated model list."
   @spec with_models(t(), [Model.t()]) :: t()
-  def with_models(%__MODULE__{} = entry, [_first | _rest] = models), do: %{entry | models: models}
+  def with_models(%__MODULE__{} = entry, models) when is_list(models),
+    do: %{entry | models: models, models_pending?: false}
 
   @doc "Returns the entry with a new status."
   @spec with_status(t(), Status.t()) :: t()

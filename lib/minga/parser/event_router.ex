@@ -21,9 +21,12 @@ defmodule Minga.Parser.EventRouter do
   alias Minga.Parser.PortLifecycle
   alias Minga.Parser.Protocol
   alias Minga.Parser.RequestHandler
+  alias Minga.Parser.RequestState
   alias Minga.Parser.SnippetState
+  alias Minga.Protocol.Opcodes
 
   @snippet_buffer_id_start 4_000_000_000
+  @op_request_ancestor_chain Opcodes.request_ancestor_chain()
 
   @typedoc """
   The work and snippet state to install.
@@ -71,17 +74,35 @@ defmodule Minga.Parser.EventRouter do
 
   @doc "Routes one decoded parser frame (`Minga.Parser.Protocol.decode_event/1`) to a synchronous requester or subscriber."
   @spec route(
-          {:ok, term()} | :unknown | {:error, :malformed},
+          Protocol.decoded_event(),
           port() | nil,
           ParseSync.t(),
           SnippetState.t(),
           %{pid() => reference()}
         ) :: route_result()
+  def route(
+        {:ok, {:indent_result, request_id, _line, indent_level}},
+        _port,
+        work,
+        snippets,
+        _subs
+      ),
+      do: {reply_request(work, request_id, indent_level), snippets}
+
+  def route({:ok, {:indent_unavailable, request_id}}, _port, work, snippets, _subs) do
+    if ancestor_request?(work, request_id),
+      do: {work, snippets},
+      else: {fail_head_request(work, request_id), snippets}
+  end
+
+  def route({:ok, {:ancestor_chain_result, request_id, result}}, _port, work, snippets, _subs),
+    do: {reply_ancestor_chain(work, request_id, result), snippets}
+
+  def route({:error, {:malformed_ancestor_chain, request_id}}, _port, work, snippets, _subs),
+    do: {reply_ancestor_chain(work, request_id, :unavailable), snippets}
+
   def route(decoded, port, work, snippets, subscribers) do
     case decoded do
-      {:ok, {:indent_result, request_id, _line, indent_level}} ->
-        {reply_request(work, request_id, indent_level), snippets}
-
       {:ok, {kind, request_id, result}}
       when kind in [
              :textobject_result,
@@ -230,8 +251,8 @@ defmodule Minga.Parser.EventRouter do
 
         stop_snippet(buffer_id, port, work, snippets)
 
-      {:request, {_barrier, {:request, buffer_pid, _generation, _sequence}}} ->
-        work = work |> ParseSync.report_stop() |> reply_request(id, nil)
+      {:request, {_barrier, {:request, ^id, {buffer_pid, ^buffer_id}, _sequence, _tree}}} ->
+        work = work |> fail_request(id) |> ParseSync.report_stop()
 
         Log.warning(
           :port,
@@ -354,7 +375,7 @@ defmodule Minga.Parser.EventRouter do
         ) :: ParseSync.t()
   defp broadcast_editor_event(event, work, _port, subscribers) do
     case buffer_event_identity(event) do
-      {buffer_id, version} -> deliver_registered(work.buffers, buffer_id, version, event)
+      {buffer_id, version} -> deliver_registered(work, buffer_id, version, event)
       :global -> broadcast(subscribers, {:minga_highlight, event})
     end
 
@@ -372,21 +393,52 @@ defmodule Minga.Parser.EventRouter do
   defp buffer_event_identity(_event), do: :global
 
   @spec deliver_registered(
-          BufferRegistry.t(),
+          ParseSync.t(),
           non_neg_integer(),
           pos_integer() | :unversioned,
           term()
         ) ::
           :ok
-  defp deliver_registered(buffers, buffer_id, version, event) do
-    with buffer_pid when is_pid(buffer_pid) <- BufferRegistry.resolve(buffers, buffer_id),
-         {:ok, registration} <- BufferRegistry.fetch(buffers, buffer_pid),
-         {:ok, correlation} <- BufferRegistration.correlation_for(registration, version) do
+  defp deliver_registered(work, buffer_id, version, event) do
+    with buffer_pid when is_pid(buffer_pid) <- BufferRegistry.resolve(work.buffers, buffer_id),
+         {:ok, %BufferRegistration{id: ^buffer_id} = registration} <-
+           BufferRegistry.fetch(work.buffers, buffer_pid),
+         {:ok, correlation} <-
+           correlate_registered(work.in_flight, buffer_pid, registration, version) do
       Buffer.deliver_syntax(buffer_pid, {:result, parse(correlation), syntax_output(event)})
     end
 
     :ok
   end
+
+  # Unversioned frames carry no wire version, so they must match the head FIFO :parse unit.
+  # Without this guard, force_parse advances phase while older frames remain unread.
+  @spec correlate_registered(
+          InFlight.t(),
+          pid(),
+          BufferRegistration.t(),
+          pos_integer() | :unversioned
+        ) :: {:ok, EventCorrelation.t()} | :stale
+  defp correlate_registered(
+         in_flight,
+         buffer_pid,
+         %BufferRegistration{generation: generation, phase: {:parsing, version, sequence}} =
+           registration,
+         :unversioned
+       ) do
+    case InFlight.head(in_flight) do
+      {_barrier, {:parse, ^buffer_pid, ^generation, ^version, ^sequence}} ->
+        BufferRegistration.correlation_for(registration, :unversioned)
+
+      _other_unit ->
+        :stale
+    end
+  end
+
+  defp correlate_registered(_in_flight, _buffer_pid, _registration, :unversioned), do: :stale
+
+  defp correlate_registered(_in_flight, _buffer_pid, registration, version),
+    do: BufferRegistration.correlation_for(registration, version)
 
   @spec syntax_output(term()) :: term()
   defp syntax_output({:highlight_names, _id, names}), do: {:names, names}
@@ -502,10 +554,70 @@ defmodule Minga.Parser.EventRouter do
   @spec event_name(tuple()) :: atom()
   defp event_name(event), do: elem(event, 0)
 
-  @spec reply_request(ParseSync.t(), non_neg_integer(), term()) :: ParseSync.t()
-  defp reply_request(work, request_id, result) do
-    {:noreply, requests} = RequestHandler.reply(work.requests, request_id, result)
-    ParseSync.put_requests(work, requests)
+  # An ID-only result belongs to the command at the head of this Port's FIFO.
+  # Its write recorded the exact attempted tree; a newer registration, change
+  # or parse attempt cannot use the answer.
+  @spec reply_request(ParseSync.t(), non_neg_integer(), term(), :ancestor | :other) ::
+          ParseSync.t()
+  defp reply_request(work, request_id, result, kind \\ :other) do
+    if ancestor_request?(work, request_id) == (kind == :ancestor),
+      do: complete_head_request(work, request_id, result),
+      else: work
+  end
+
+  @spec complete_head_request(ParseSync.t(), non_neg_integer(), term()) :: ParseSync.t()
+  defp complete_head_request(work, request_id, result) do
+    case InFlight.head(work.in_flight) do
+      {_barrier,
+       {:request, ^request_id, {_buffer, buffer_id}, sequence,
+        %EventCorrelation{sequence: sequence} = tree}} ->
+        requests =
+          RequestHandler.complete_result(
+            work.requests,
+            work.buffers,
+            request_id,
+            buffer_id,
+            tree,
+            result
+          )
+
+        ParseSync.put_requests(work, requests)
+
+      _other_unit ->
+        work
+    end
+  end
+
+  @spec reply_ancestor_chain(
+          ParseSync.t(),
+          non_neg_integer(),
+          [Protocol.ancestor_range()] | :unavailable
+        ) :: ParseSync.t()
+  defp reply_ancestor_chain(work, request_id, :unavailable) do
+    if ancestor_request?(work, request_id), do: fail_head_request(work, request_id), else: work
+  end
+
+  defp reply_ancestor_chain(work, request_id, ranges),
+    do: reply_request(work, request_id, ranges, :ancestor)
+
+  @spec ancestor_request?(ParseSync.t(), non_neg_integer()) :: boolean()
+  defp ancestor_request?(work, request_id),
+    do: RequestState.matches_opcode?(work.requests, request_id, @op_request_ancestor_chain)
+
+  @spec fail_head_request(ParseSync.t(), non_neg_integer()) :: ParseSync.t()
+  defp fail_head_request(work, request_id) do
+    case InFlight.head(work.in_flight) do
+      {_barrier, {:request, ^request_id, _buffer, _sequence, _tree}} ->
+        fail_request(work, request_id)
+
+      _other_unit ->
+        work
+    end
+  end
+
+  @spec fail_request(ParseSync.t(), non_neg_integer()) :: ParseSync.t()
+  defp fail_request(work, request_id) do
+    ParseSync.put_requests(work, RequestHandler.fail_request(work.requests, request_id))
   end
 
   @spec broadcast(%{pid() => reference()}, term()) :: :ok

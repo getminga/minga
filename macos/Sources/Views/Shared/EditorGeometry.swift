@@ -63,25 +63,39 @@ public struct EditorGeometry: Equatable, Sendable {
 
 /// Read-only native geometry projected from the accepted editor snapshot and font metrics.
 /// The conversation placement and composer use the same committed row pitch.
-public struct ConversationPaneGeometry: Equatable, Sendable {
+nonisolated public struct ConversationPaneGeometry: Equatable, Sendable {
     public let cellWidth: CGFloat
     public let rowPitch: CGFloat
     public let columns: UInt16
     public let rows: UInt16
     public let verticalSeparators: [Wire.VerticalSeparator]
+    public let horizontalSeparators: [Wire.HorizontalSeparator]
 
     public init(cellWidth: CGFloat, rowPitch: CGFloat, columns: UInt16, rows: UInt16,
-                verticalSeparators: [Wire.VerticalSeparator]) {
+                verticalSeparators: [Wire.VerticalSeparator],
+                horizontalSeparators: [Wire.HorizontalSeparator] = []) {
         self.cellWidth = cellWidth
         self.rowPitch = rowPitch
         self.columns = columns
         self.rows = rows
         self.verticalSeparators = verticalSeparators
+        self.horizontalSeparators = horizontalSeparators
     }
 
-    /// Project a committed conversation or peek rect into native pane bounds.
-    /// The split reserves a column, but Metal paints only its first device pixel.
-    /// The last pane also owns the native remainder after the fitted grid.
+    /// True when a horizontal separator runs immediately above `rect`'s top edge (`horiz.row + 1 == rect.row`).
+    public func hasTopHorizontalDivider(for rect: GUICellRect) -> Bool {
+        let endColumn = Int(rect.col) + Int(rect.width)
+        return horizontalSeparators.contains {
+            Int($0.row) + 1 == Int(rect.row) &&
+            Int($0.col) <= Int(rect.col) &&
+            Int($0.col) + Int($0.width) >= endColumn
+        }
+    }
+
+    /// Project a committed pane or conversation rect into native pane bounds.
+    /// Vertical splits reserve a column, with Metal painting only its first device pixel;
+    /// horizontal splits center their 1 px Metal divider at `(horiz.row + 0.5) * rowPitch`
+    /// so top and bottom panes meet seamlessly at `splitY`.
     public func frame(
         for rect: GUICellRect, viewport: CGSize, displayScale: CGFloat
     ) -> CGRect {
@@ -94,14 +108,53 @@ public struct ConversationPaneGeometry: Equatable, Sendable {
         }) {
             left -= max(0, cellWidth - 1 / displayScale)
         }
-        let top = CGFloat(rect.row) * rowPitch
+        let top: CGFloat = if hasTopHorizontalDivider(for: rect) {
+            (CGFloat(rect.row) - 0.5) * rowPitch
+        } else {
+            CGFloat(rect.row) * rowPitch
+        }
         let right = Int(columns) == endColumn ? viewport.width : CGFloat(endColumn) * cellWidth
-        let bottom = Int(rows) == endRow ? viewport.height : CGFloat(endRow) * rowPitch
+        let bottom: CGFloat = if horizontalSeparators.contains(where: {
+            Int($0.row) == endRow &&
+            Int($0.col) <= Int(rect.col) &&
+            Int($0.col) + Int($0.width) >= endColumn
+        }) {
+            (CGFloat(endRow) + 0.5) * rowPitch
+        } else if Int(rows) == endRow {
+            viewport.height
+        } else {
+            CGFloat(endRow) * rowPitch
+        }
         return CGRect(
             x: left, y: top,
             width: max(0, min(right, viewport.width) - left),
             height: max(0, min(bottom, viewport.height) - top)
         )
+    }
+
+    /// Splits a projected `paneFrame` into its optional top `32 pt` header rail and remaining body `contentFrame`.
+    public func splitHeaderFrames(
+        for paneFrame: CGRect,
+        hasHeader: Bool
+    ) -> (headerFrame: CGRect?, contentFrame: CGRect) {
+        guard hasHeader, paneFrame.height > 0 else {
+            return (nil, paneFrame)
+        }
+        let headerHeight = min(PaneHeaderMetrics.height, paneFrame.height)
+        let headerFrame = CGRect(x: paneFrame.minX, y: paneFrame.minY, width: paneFrame.width, height: headerHeight)
+        let contentFrame = CGRect(
+            x: paneFrame.minX,
+            y: paneFrame.minY + headerHeight,
+            width: paneFrame.width,
+            height: max(0, paneFrame.height - headerHeight)
+        )
+        return (headerFrame, contentFrame)
+    }
+
+    /// Integer document rows that fit completely inside `contentFrame` at the current spaced row pitch.
+    public func bodyRowCapacity(for contentFrame: CGRect) -> Int {
+        guard rowPitch > 0, contentFrame.height > 0 else { return 0 }
+        return max(Int(floor(contentFrame.height / rowPitch)), 0)
     }
 
 }

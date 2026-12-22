@@ -52,6 +52,7 @@ defmodule MingaEditor.Startup do
     :ok = MingaEditor.LaunchWarmup.start()
     state = MingaEditor.Agent.CatalogStartup.preload(state)
     state = MingaEditor.Effects.UpdateCheck.schedule(state)
+    state = MingaEditor.Effects.ExtensionUpdateCheck.schedule(state)
 
     %{
       state
@@ -115,6 +116,10 @@ defmodule MingaEditor.Startup do
   def build_initial_state(opts) do
     if allocator = Keyword.get(opts, :pane_generation_allocator) do
       Window.bind_generation_allocator(allocator)
+    end
+
+    if epoch_allocator = Keyword.get(opts, :content_epoch_allocator) do
+      MingaEditor.Renderer.ContentEpoch.bind_allocator(epoch_allocator)
     end
 
     backend = Keyword.get(opts, :backend, :headless)
@@ -209,7 +214,7 @@ defmodule MingaEditor.Startup do
           capabilities: Capabilities.for_backend(backend)
         ),
       render: RenderState.new(),
-      parser: ParserState.new(parser_manager),
+      parser: ParserState.new(parser_manager, Keyword.get(opts, :parser_query_timeout)),
       agent_connection:
         AgentConnection.new(
           Keyword.get(opts, :agent_provider_module),
@@ -220,7 +225,8 @@ defmodule MingaEditor.Startup do
             AgentConnection.default_arrival_budget_ms()
           ),
           Keyword.get(opts, :agent_session_manager, MingaAgent.SessionManager),
-          Keyword.get(opts, :agent_task_clock)
+          Keyword.get(opts, :agent_task_clock),
+          Keyword.get(opts, :agent_monotonic_clock)
         ),
       interaction:
         Interaction.new(
@@ -246,7 +252,10 @@ defmodule MingaEditor.Startup do
       extension_surfaces:
         ExtensionSurfaces.new(
           events_registry: events_registry,
-          sidebar_registry: sidebar_registry
+          sidebar_registry: sidebar_registry,
+          extension_registry: Keyword.get(opts, :extension_registry, Minga.Extension.Registry),
+          extension_installer:
+            Keyword.get(opts, :extension_installer, Minga.Extension.BackgroundInstall)
         ),
       effect_scheduler: Keyword.get(opts, :effect_scheduler),
       session:
@@ -344,7 +353,7 @@ defmodule MingaEditor.Startup do
   """
   @spec build_initial_window(Window.id(), pid() | nil, pos_integer(), pos_integer()) :: Window.t()
   def build_initial_window(win_id, active_buf, rows, cols) when is_pid(active_buf),
-    do: Window.new(win_id, active_buf, rows, cols)
+    do: win_id |> Window.new(active_buf, rows, cols) |> MingaEditor.WindowSync.attach_window()
 
   def build_initial_window(win_id, nil, rows, cols),
     do: Window.new_empty_state(win_id, rows, cols)

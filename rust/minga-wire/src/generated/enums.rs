@@ -692,6 +692,75 @@ impl GitFileStatus {
     }
 }
 
+/// The `notification_level` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotificationLevel {
+    #[default]
+    Info,
+    Warning,
+    Error,
+    Success,
+    Progress,
+}
+
+impl NotificationLevel {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<NotificationLevel> {
+        match raw {
+            0 => Some(NotificationLevel::Info),
+            1 => Some(NotificationLevel::Warning),
+            2 => Some(NotificationLevel::Error),
+            3 => Some(NotificationLevel::Success),
+            4 => Some(NotificationLevel::Progress),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            NotificationLevel::Info => 0,
+            NotificationLevel::Warning => 1,
+            NotificationLevel::Error => 2,
+            NotificationLevel::Success => 3,
+            NotificationLevel::Progress => 4,
+        }
+    }
+}
+
+/// The `extension_overlay_shape` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExtensionOverlayShape {
+    Cursor,
+    CursorWithLabel,
+    Label,
+    #[default]
+    Indicator,
+}
+
+impl ExtensionOverlayShape {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<ExtensionOverlayShape> {
+        match raw {
+            0 => Some(ExtensionOverlayShape::Cursor),
+            1 => Some(ExtensionOverlayShape::CursorWithLabel),
+            2 => Some(ExtensionOverlayShape::Label),
+            3 => Some(ExtensionOverlayShape::Indicator),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            ExtensionOverlayShape::Cursor => 0,
+            ExtensionOverlayShape::CursorWithLabel => 1,
+            ExtensionOverlayShape::Label => 2,
+            ExtensionOverlayShape::Indicator => 3,
+        }
+    }
+}
+
 /// The `git_repo_state` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GitRepoState {
@@ -872,6 +941,75 @@ impl OperationStatus {
     }
 }
 
+/// The `install_stage` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InstallStage {
+    #[default]
+    Waiting,
+    Resolving,
+    Downloading,
+    Compiling,
+    Ready,
+    Failed,
+}
+
+impl InstallStage {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<InstallStage> {
+        match raw {
+            0 => Some(InstallStage::Waiting),
+            1 => Some(InstallStage::Resolving),
+            2 => Some(InstallStage::Downloading),
+            3 => Some(InstallStage::Compiling),
+            4 => Some(InstallStage::Ready),
+            5 => Some(InstallStage::Failed),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            InstallStage::Waiting => 0,
+            InstallStage::Resolving => 1,
+            InstallStage::Downloading => 2,
+            InstallStage::Compiling => 3,
+            InstallStage::Ready => 4,
+            InstallStage::Failed => 5,
+        }
+    }
+}
+
+/// The `install_output_action` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InstallOutputAction {
+    #[default]
+    Close,
+    Retry,
+    Select,
+}
+
+impl InstallOutputAction {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<InstallOutputAction> {
+        match raw {
+            0 => Some(InstallOutputAction::Close),
+            1 => Some(InstallOutputAction::Retry),
+            2 => Some(InstallOutputAction::Select),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            InstallOutputAction::Close => 0,
+            InstallOutputAction::Retry => 1,
+            InstallOutputAction::Select => 2,
+        }
+    }
+}
+
 /// The `agent_queue_action` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentQueueAction {
@@ -882,6 +1020,7 @@ pub enum AgentQueueAction {
     Edit,
     Close,
     Composer,
+    SendNow,
     #[default]
     Unknown,
 }
@@ -897,6 +1036,7 @@ impl AgentQueueAction {
             4 => Some(AgentQueueAction::Edit),
             5 => Some(AgentQueueAction::Close),
             6 => Some(AgentQueueAction::Composer),
+            7 => Some(AgentQueueAction::SendNow),
             255 => Some(AgentQueueAction::Unknown),
             _ => None,
         }
@@ -912,6 +1052,7 @@ impl AgentQueueAction {
             AgentQueueAction::Edit => 4,
             AgentQueueAction::Close => 5,
             AgentQueueAction::Composer => 6,
+            AgentQueueAction::SendNow => 7,
             AgentQueueAction::Unknown => 255,
         }
     }

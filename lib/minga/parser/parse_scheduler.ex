@@ -123,7 +123,10 @@ defmodule Minga.Parser.ParseScheduler do
 
   @doc "Returns whether a timeout belongs to the current active admission."
   @spec timeout?(t(), pid(), term()) :: boolean()
-  def timeout?(%__MODULE__{active: buffer_pid, timeout_token: token}, buffer_pid, token), do: true
+  def timeout?(%__MODULE__{active: buffer_pid, timeout_token: token}, buffer_pid, token)
+      when is_pid(buffer_pid) and not is_nil(token),
+      do: true
+
   def timeout?(%__MODULE__{}, _buffer_pid, _token), do: false
 
   @doc "Returns the current admission timer reference."

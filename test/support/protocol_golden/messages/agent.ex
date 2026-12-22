@@ -2,7 +2,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
   @moduledoc """
   Message golden fixtures for the agent surfaces: the chat chrome, the resident transcript and its subagent twin, and Agent Help.
 
-  The transcript fixtures cover every message body type (0x01 to 0x0F), every markdown block kind, every preview kind, tool status, auto-approval scope and approval decision, styled runs with and without a link, a run longer than 65,535 bytes that the encoder splits, and the full-replace and append modes with eviction.
+  The transcript fixtures cover every message body type (0x01 to 0x10), every markdown block kind, every preview kind, tool status, auto-approval scope and approval decision, styled runs with and without a link, a run longer than 65,535 bytes that the encoder splits, and the full-replace and append modes with eviction.
   """
 
   import Bitwise
@@ -32,7 +32,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   @spec fixtures() :: [Messages.fixture()]
   def fixtures,
-    do: chat_fixtures() ++ transcript_fixtures() ++ subagent_fixtures() ++ help_fixtures()
+    do:
+      chat_fixtures() ++
+        transcript_fixtures() ++
+        transcript_detail_fixtures() ++ subagent_fixtures() ++ help_fixtures()
 
   @spec encoded({binary() | nil, Caches.t()}) :: binary()
   defp encoded({bytes, _caches}) when is_binary(bytes), do: bytes
@@ -93,13 +96,16 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
           id: "/clear",
           name: "clear",
           detail: "Clear the conversation",
-          tag: ""
+          tag: "",
+          group: "Conversation",
+          matches: [0, 1]
         },
         %PromptCompletion.Candidate{
           id: "lib/café.ex",
           name: "café.ex",
           detail: "lib",
-          tag: "open"
+          tag: "open",
+          matches: [2, 3, 4]
         }
       ]
     }
@@ -107,6 +113,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
     everything = %AgentChat{
       visible?: true,
       title: "Fix the λ parser",
+      pane_label: :focused,
+      pane_target: {2, 7},
       context_usage: {"62k / 200k context · 31%", "60k reported, 2k estimated"},
       lifecycle:
         {:failed, "The provider rejected the key.",
@@ -115,7 +123,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       draft_note: "Your draft is saved.",
       status: :approval_waiting,
       model_name: "claude-λ",
+      model_pill: "Sonnet 5 · High",
       thinking_level: "high",
+      thinking_options: [{"off", "Off"}, {"low", "Low"}, {"high", "High"}],
+      pending_model_change: "Next request: Sonnet 4.5 · thinking high",
       prompt: "line one\nline two",
       prompt_line_count: 2,
       prompt_cursor_line: 1,
@@ -128,7 +139,18 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       queue_target: {"session-1", "request-1", 9},
       pending_question: card,
       stop_target: {"session-1", "request-1"},
+      stop_key_hint: "⌘.",
+      transcript_focus: %{
+        focused_entry_id: 42,
+        focused_block_index: 1,
+        rail_toggle_entry_id: 17,
+        rail_toggle_gen: 3,
+        scroll_cmd: :page_up,
+        scroll_gen: 5
+      },
       continue_target: {"session-1", "request-0"},
+      session_started_at_unix_ms: 1_765_432_100_123,
+      reply_review_key: "SPC a r",
       prompt_completion: completion,
       input_focused: true,
       composer_hints: [{"⌥↩", "queue"}, {"esc ↩", "send"}]
@@ -219,6 +241,33 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
         {0x0B, "pending_question", question_node(m.pending_question)}
       end)
       |> maybe(m.stop_target != nil, fn -> {0x0C, "stop_target", turn_target(m.stop_target)} end)
+      |> maybe(m.stop_key_hint != nil, fn -> s.("stop_key_hint", %{key: m.stop_key_hint}) end)
+      |> maybe(
+        m.transcript_focus != nil and
+          (m.transcript_focus.focused_entry_id > 0 or m.transcript_focus.rail_toggle_gen > 0 or
+             m.transcript_focus.scroll_gen > 0),
+        fn ->
+          tf = m.transcript_focus
+
+          scroll_cmd =
+            case tf.scroll_cmd do
+              :none -> 0
+              :page_down -> 1
+              :page_up -> 2
+              :bottom -> 3
+              :top -> 4
+            end
+
+          s.("transcript_focus", %{
+            focused_entry_id: tf.focused_entry_id,
+            focused_block_index: band(tf.focused_block_index, 0xFFFF_FFFF),
+            rail_toggle_entry_id: tf.rail_toggle_entry_id,
+            rail_toggle_gen: tf.rail_toggle_gen,
+            scroll_cmd: scroll_cmd,
+            scroll_gen: tf.scroll_gen
+          })
+        end
+      )
       |> maybe(m.continue_target != nil, fn ->
         {session, request} = m.continue_target
         s.("continue_target", %{session_id: session, request_id: request})
@@ -237,6 +286,31 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       |> maybe(m.context_usage != nil, fn ->
         {label, detail} = m.context_usage
         s.("context_usage", %{label: label, detail: detail})
+      end)
+      |> maybe(m.pending_model_change not in [nil, ""], fn ->
+        s.("pending_model_change", %{label: m.pending_model_change})
+      end)
+      |> maybe(m.thinking_options != [], fn ->
+        s.("thinking_options", %{
+          options:
+            Enum.map(m.thinking_options, fn {level, label} -> %{level: level, label: label} end)
+        })
+      end)
+      |> maybe(m.pane_label in [:focused, :unfocused], fn ->
+        s.("pane_label", %{focused: bool(m.pane_label == :focused)})
+      end)
+      |> maybe(m.pane_target != nil, fn ->
+        {window_id, generation} = m.pane_target
+        s.("pane_target", %{window_id: window_id, generation: generation})
+      end)
+      |> maybe(m.model_pill not in [nil, ""], fn ->
+        s.("model_pill", %{label: m.model_pill})
+      end)
+      |> maybe(m.session_started_at_unix_ms != nil or m.reply_review_key != nil, fn ->
+        s.("reply_chrome", %{
+          session_started_at_unix_ms: m.session_started_at_unix_ms || 0,
+          review_key: m.reply_review_key || ""
+        })
       end)
       |> maybe(m.prompt_presentation != nil, fn ->
         s.("prompt_presentation", %{generation: m.prompt_presentation})
@@ -294,7 +368,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               name: str16(cand.name),
               detail: str16(cand.detail),
               id: str16(cand.id),
-              tag: str16(cand.tag)
+              tag: str16(cand.tag),
+              group: str16(cand.group),
+              matches: list(8, Enum.map(cand.matches, &u16/1))
             )
           end
         ),
@@ -415,6 +491,120 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
     full ++ deltas
   end
 
+  defp transcript_detail_fixtures do
+    model = %AgentChat{
+      visible?: true,
+      transcript_epoch: 9,
+      resident_messages: [
+        {1, {:tool_call, %ToolCallView{diff_counts: {3, 1}, status: :complete}}},
+        {2, {:tool_call, %ToolCallView{started_at_unix_ms: 1_800_000_000_000, stop_key: "⌘."}}},
+        {3,
+         {:approval_tool_call,
+          %ApprovalView{
+            tool_call_id: "tc",
+            session_id: "s",
+            request_id: "r",
+            filename: "λ.ex",
+            diff_counts: {0, 2}
+          }}, %{timestamp: nil, occurred_at_unix_ms: nil, footer: {:waiting, "Waiting for you"}}},
+        {4, {:user, "Retry read"},
+         %{timestamp: "8:55 PM", occurred_at_unix_ms: 1_800_000_000_000, footer: nil}},
+        {5, {:assistant, "Retry updated"},
+         %{
+           timestamp: "8:56 PM",
+           occurred_at_unix_ms: 1_800_000_060_000,
+           footer: {:changed, "1 file changed", "12 s"}
+         }}
+      ]
+    }
+
+    <<_opcode, size::32, _payload::binary-size(size), _transcript::binary>> =
+      wire = encoded(AgentTranscriptEncoder.encode(model, Caches.new()))
+
+    [
+      Messages.inbound(
+        "gui_agent_transcript_details",
+        "tool_and_approval",
+        binary_part(wire, 0, 5 + size),
+        Schema.command_fields("gui_agent_transcript_details", %{
+          epoch: 9,
+          entries: [
+            %{
+              id: 1,
+              has_diff: 1,
+              lines_added: 3,
+              lines_removed: 1,
+              edit_filename: "",
+              started_at_unix_ms: 0,
+              stop_key: "",
+              timestamp: "",
+              footer_kind: 0,
+              footer_label: "",
+              footer_duration: "",
+              occurred_at_unix_ms: 0
+            },
+            %{
+              id: 2,
+              has_diff: 0,
+              lines_added: 0,
+              lines_removed: 0,
+              edit_filename: "",
+              started_at_unix_ms: 1_800_000_000_000,
+              stop_key: "⌘.",
+              timestamp: "",
+              footer_kind: 0,
+              footer_label: "",
+              footer_duration: "",
+              occurred_at_unix_ms: 0
+            },
+            %{
+              id: 3,
+              has_diff: 1,
+              lines_added: 0,
+              lines_removed: 2,
+              edit_filename: "λ.ex",
+              started_at_unix_ms: 0,
+              stop_key: "",
+              timestamp: "",
+              footer_kind: 1,
+              footer_label: "Waiting for you",
+              footer_duration: "",
+              occurred_at_unix_ms: 0
+            },
+            %{
+              id: 4,
+              has_diff: 0,
+              lines_added: 0,
+              lines_removed: 0,
+              edit_filename: "",
+              started_at_unix_ms: 0,
+              stop_key: "",
+              timestamp: "8:55 PM",
+              footer_kind: 0,
+              footer_label: "",
+              footer_duration: "",
+              occurred_at_unix_ms: 1_800_000_000_000
+            },
+            %{
+              id: 5,
+              has_diff: 0,
+              lines_added: 0,
+              lines_removed: 0,
+              edit_filename: "",
+              started_at_unix_ms: 0,
+              stop_key: "",
+              timestamp: "8:56 PM",
+              footer_kind: 2,
+              footer_label: "1 file changed",
+              footer_duration: "12 s",
+              occurred_at_unix_ms: 1_800_000_060_000
+            }
+          ]
+        })
+      )
+    ]
+  end
+
   defp transcript_full(epoch, truncated, messages) do
     record(
       version: u8(1),
@@ -527,7 +717,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       {1, {:user, "Hello λ"}},
       {2, {:user, "with attachments", [:ignored]}},
       {3, {:assistant, "Hi there"}},
-      {4, {:thinking, "Considering…", true}},
+      {4, {:thinking, "Considering…", true, 4_200}},
       {5, {:tool_call, tool}},
       {6,
        {:tool_call,
@@ -590,7 +780,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
                 n <- 1..255,
                 do: %{key: "k#{n}", decision: :approve, label: "Action #{n}"}
               )
-        }}}
+        }}},
+      {26, {:user, "Steer now λ", [], :sent_now}}
     ]
   end
 
@@ -609,10 +800,20 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   defp body_node({:user, text}), do: record(type: u8(0x01), text: str32(text))
   defp body_node({:user, text, _attachments}), do: body_node({:user, text})
+
+  defp body_node({:user, text, _attachments, :sent_now}),
+    do: record(type: u8(0x10), text: str32(text))
+
   defp body_node({:assistant, text}), do: record(type: u8(0x02), text: str32(text))
 
-  defp body_node({:thinking, text, collapsed}),
-    do: record(type: u8(0x03), collapsed: u8(bool(collapsed)), text: str32(text))
+  defp body_node({:thinking, text, collapsed, duration_ms}),
+    do:
+      record(
+        type: u8(0x03),
+        collapsed: u8(bool(collapsed)),
+        text: str32(text),
+        duration_ms: u32(duration_ms || 0)
+      )
 
   defp body_node({:system, text, level}),
     do: record(type: u8(0x05), level: u8(if(level == :error, do: 1, else: 0)), text: str32(text))
@@ -812,10 +1013,16 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   defp subagent_fixtures do
     pane = %{token: "child-1", title: "Child", state: :working}
-    messages = [{1, {:user, "Child task λ"}}, {2, {:assistant, "On it"}}]
+
+    messages = [
+      {1, {:user, "Child task λ"}},
+      {2, {:thinking, "Considering…", true, 4_200}},
+      {3, {:assistant, "On it"}}
+    ]
+
     peek = %SubagentPeek{pane: pane, transcript: {9, messages, false}}
     {_seed, caches} = SubagentPeekTranscriptEncoder.encode(peek, Caches.new())
-    added = {3, {:system, "done", :info}}
+    added = [{4, {:thinking, "Checking child steps", true, 4_200}}, {5, {:system, "done", :info}}]
 
     [
       Messages.inbound(
@@ -829,11 +1036,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
         "append",
         encoded(
           SubagentPeekTranscriptEncoder.encode(
-            %{peek | transcript: {9, messages ++ [added], true}},
+            %{peek | transcript: {9, messages ++ added, true}},
             caches
           )
         ),
-        transcript_append(9, true, 0, 2, [added])
+        transcript_append(9, true, 0, 3, added)
       ),
       Messages.inbound(
         "gui_subagent_peek_transcript",

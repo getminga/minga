@@ -436,12 +436,17 @@ defmodule MingaEditor.UI.Picker.FileSource do
        do: state
 
   defp publish_open_error(state, %ProjectFileCandidate{path: path}) do
-    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Could not open #{path}")
+    state
+    |> MingaEditor.Input.Ordered.picker_failed()
+    |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Could not open #{path}")
   end
 
   @spec publish_stale_candidate(term()) :: term()
-  defp publish_stale_candidate(state),
-    do: MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, stale_candidate_message())
+  defp publish_stale_candidate(state) do
+    state
+    |> MingaEditor.Input.Ordered.picker_failed()
+    |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(stale_candidate_message())
+  end
 
   @spec stale_candidate_message() :: String.t()
   defp stale_candidate_message,

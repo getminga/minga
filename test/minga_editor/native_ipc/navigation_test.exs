@@ -73,16 +73,22 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     @impl true
     def init(owner) do
       Process.put(:"$initial_call", {Minga.Buffer.Process, :init, 1})
-      {:ok, %{version: 1, cursor: {0, 0}, owner: owner}}
+      {:ok, %{version: 1, sequence: 1, cursor: {0, 0}, owner: owner}}
     end
 
     @impl true
     def handle_call(:version, _from, state), do: {:reply, state.version, state}
 
+    def handle_call(:file_sync_revision, _from, state),
+      do: {:reply, {nil, state.version, state.sequence}, state}
+
     def handle_call(:cursor, _from, state), do: {:reply, state.cursor, state}
 
     def handle_call(:cursor_checkpoint, _from, state),
       do: {:reply, {state.cursor, state.version - 1}, state}
+
+    def handle_call(:sync_revision, _from, state),
+      do: {:reply, {state.version, state.version - 1}, state}
 
     def handle_call(:filetype, _from, state) do
       send(state.owner, :precommit_highlight_effect)
@@ -99,6 +105,15 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     end
 
     def handle_call(
+          {:resolve_utf16_position_if_snapshot, {nil, version, sequence}, 1, 0},
+          _from,
+          %{version: version, sequence: sequence} = state
+        ) do
+      send(self(), :interleaving_edit)
+      {:reply, {:ok, {0, 0}}, state}
+    end
+
+    def handle_call(
           {:move_to_utf16_if_version, version, _line, _column},
           _from,
           %{version: actual} = state
@@ -106,9 +121,17 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
         when version != actual,
         do: {:reply, {:error, :stale}, state}
 
+    def handle_call(
+          {:move_to_utf16_if_snapshot, {nil, version, sequence}, _line, _column},
+          _from,
+          %{version: actual_version, sequence: actual_sequence} = state
+        )
+        when version != actual_version or sequence != actual_sequence,
+        do: {:reply, {:error, :stale}, state}
+
     @impl true
     def handle_info(:interleaving_edit, state),
-      do: {:noreply, %{state | version: state.version + 1}}
+      do: {:noreply, %{state | version: state.version + 1, sequence: state.sequence + 1}}
   end
 
   defmodule PostCommitFailingBuffer do
@@ -120,20 +143,35 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     @impl true
     def init(owner) do
       Process.put(:"$initial_call", {Minga.Buffer.Process, :init, 1})
-      {:ok, %{version: 1, cursor: {0, 0}, owner: owner}}
+      {:ok, %{version: 1, sequence: 1, cursor: {0, 0}, owner: owner}}
     end
 
     @impl true
     def handle_call(:version, _from, state), do: {:reply, state.version, state}
+
+    def handle_call(:file_sync_revision, _from, state),
+      do: {:reply, {nil, state.version, state.sequence}, state}
+
     def handle_call(:cursor, _from, state), do: {:reply, state.cursor, state}
 
     def handle_call(:cursor_checkpoint, _from, state),
       do: {:reply, {state.cursor, 0}, state}
 
+    def handle_call(:sync_revision, _from, state),
+      do: {:reply, {state.version, 0}, state}
+
     def handle_call({:resolve_utf16_position_if_version, 1, 1, 1}, _from, state),
       do: {:reply, {:ok, {0, 1}}, state}
 
+    def handle_call({:resolve_utf16_position_if_snapshot, {nil, 1, 1}, 1, 1}, _from, state),
+      do: {:reply, {:ok, {0, 1}}, state}
+
     def handle_call({:move_to_utf16_if_version, 1, 1, 1}, _from, state) do
+      send(state.owner, :post_commit_cursor_moved)
+      {:reply, {:ok, {0, 1}}, %{state | cursor: {0, 1}}}
+    end
+
+    def handle_call({:move_to_utf16_if_snapshot, {nil, 1, 1}, 1, 1}, _from, state) do
       send(state.owner, :post_commit_cursor_moved)
       {:reply, {:ok, {0, 1}}, %{state | cursor: {0, 1}}}
     end
@@ -200,6 +238,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
         "target_token" => pane["target_token"],
         "buffer_id" => pane["buffer"]["id"],
         "buffer_revision" => pane["buffer"]["revision"],
+        "buffer_sequence" => pane["buffer"]["sequence"],
         "line" => 2,
         "column" => 3
       })
@@ -212,6 +251,54 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     cursor = Buffer.cursor(buffer)
     assert {:error, :stale_revision} = Navigation.apply(state, identity, command)
     assert Buffer.cursor(buffer) == cursor
+
+    # Edit+undo returning version back to initial value still invalidates by sequence.
+    :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == pane["buffer"]["revision"]
+    assert {:error, :stale_revision} = Navigation.apply(state, identity, command)
+  end
+
+  test "v1 goto_location without buffer_sequence works from fresh inspection and still fences edit+undo without filling sequence",
+       %{identity: identity, state: state} do
+    {:ok, inspection} = Navigation.inspect(state, identity, nil, 25)
+    [tab] = inspection["authoritative"]["tabs"]
+    [pane] = tab["panes"]
+    buffer = state.workspace.buffers.active
+
+    v1_command =
+      command!(%{
+        "version" => 1,
+        "type" => "goto_location",
+        "app_instance_id" => identity.app_instance_id,
+        "core_instance_id" => identity.core_instance_id,
+        "tab_id" => tab["id"],
+        "pane_id" => pane["id"],
+        "target_token" => pane["target_token"],
+        "buffer_id" => pane["buffer"]["id"],
+        "buffer_revision" => pane["buffer"]["revision"],
+        "line" => 2,
+        "column" => 3
+      })
+
+    assert v1_command.buffer_sequence == nil
+    assert {:ok, _moved, :editor_visible_focused} = Navigation.apply(state, identity, v1_command)
+    assert Buffer.cursor(buffer) == {1, 5}
+
+    # Edit+undo restores Buffer.version while advancing sequence; the v1 opaque target must reject.
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == pane["buffer"]["revision"]
+    cursor = Buffer.cursor(buffer)
+    assert {:error, :stale_revision} = Navigation.apply(state, identity, v1_command)
+    assert Buffer.cursor(buffer) == cursor
+
+    # An unsequenced legacy token without buffer_sequence must never silently read current sequence.
+    unsequenced_v1 = %{
+      v1_command
+      | buffer_id: Navigation.token(identity, :buffer, [inspect(buffer)])
+    }
+
+    assert {:error, :stale_revision} = Navigation.apply(state, identity, unsequenced_v1)
   end
 
   test "goto-location rejects a UTF-16 surrogate midpoint", %{identity: identity, state: state} do
@@ -229,6 +316,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
         "target_token" => pane["target_token"],
         "buffer_id" => pane["buffer"]["id"],
         "buffer_revision" => pane["buffer"]["revision"],
+        "buffer_sequence" => pane["buffer"]["sequence"],
         "line" => 2,
         "column" => 2
       })
@@ -265,6 +353,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
         "target_token" => pane["target_token"],
         "buffer_id" => pane["buffer"]["id"],
         "buffer_revision" => pane["buffer"]["revision"],
+        "buffer_sequence" => pane["buffer"]["sequence"],
         "line" => 2,
         "column" => 3
       })
@@ -313,6 +402,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
           |> Integer.to_string(),
         "buffer_id" => Integer.to_string(buffer_id),
         "buffer_revision" => 1,
+        "buffer_sequence" => 1,
         "line" => 1,
         "column" => 0
       })
@@ -356,6 +446,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
           |> Integer.to_string(),
         "buffer_id" => Integer.to_string(buffer_id),
         "buffer_revision" => 1,
+        "buffer_sequence" => 1,
         "line" => 1,
         "column" => 1
       })
@@ -538,7 +629,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     assert {:ok, activated, :beam_applied} = Navigation.apply(opened, identity, command)
     assert activated.shell_runtime.state.modal == :none
 
-    replaced = PickerUI.open(opened, ChoiceSource)
+    replaced = PickerUI.open(activated, ChoiceSource)
 
     assert {:error, :stale_continuation} =
              Navigation.inspect(replaced, identity, picker["continuation"], 10)

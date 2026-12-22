@@ -13,13 +13,20 @@ defmodule MingaEditor.State.BufferLifecycle do
   alias Minga.Events.BufferCrashedEvent
   alias MingaEditor.State.BufferLifecycle.FileIdentities
 
+  @type conflict_reason :: Minga.Events.BufferSaveConflictEvent.reason() | :external
+  @type deferred_conflict :: {pid(), String.t(), conflict_reason()}
+
   @type t :: %__MODULE__{
           buffer_monitors: %{pid() => reference()},
           file_identities: FileIdentities.t(),
           buffer_crashes: %{pid() => BufferCrashedEvent.t()},
+          deferred_conflicts: [deferred_conflict()],
           crash_recovered: MapSet.t(pid()),
           retained_files: MapSet.t(pid()),
-          result_lists: %{optional(pid()) => {non_neg_integer(), MingaEditor.ResultList.t()}},
+          result_lists: %{
+            optional(pid()) =>
+              {{non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, MingaEditor.ResultList.t()}
+          },
           result_open: MingaEditor.ResultListWorkflow.batch() | nil,
           buffer_add_context: MingaEditor.Shell.buffer_add_context()
         }
@@ -32,6 +39,7 @@ defmodule MingaEditor.State.BufferLifecycle do
   defstruct buffer_monitors: %{},
             file_identities: %FileIdentities{},
             buffer_crashes: %{},
+            deferred_conflicts: [],
             crash_recovered: MapSet.new(),
             retained_files: MapSet.new(),
             result_lists: %{},
@@ -58,6 +66,7 @@ defmodule MingaEditor.State.BufferLifecycle do
       | buffer_monitors: Map.delete(lifecycle.buffer_monitors, pid),
         file_identities: FileIdentities.remove(lifecycle.file_identities, pid),
         buffer_crashes: Map.delete(lifecycle.buffer_crashes, pid),
+        deferred_conflicts: Enum.reject(lifecycle.deferred_conflicts, &(elem(&1, 0) == pid)),
         crash_recovered: MapSet.delete(lifecycle.crash_recovered, pid),
         retained_files: MapSet.delete(lifecycle.retained_files, pid),
         result_lists: Map.delete(lifecycle.result_lists, pid)
@@ -78,11 +87,19 @@ defmodule MingaEditor.State.BufferLifecycle do
     }
 
   @doc "Associates an immutable result list with its registered read-only buffer."
-  @spec retain_result_list(t(), pid(), non_neg_integer(), MingaEditor.ResultList.t()) :: t()
-  def retain_result_list(%__MODULE__{} = lifecycle, pid, version, list) when is_pid(pid),
-    do: %{lifecycle | result_lists: Map.put_new(lifecycle.result_lists, pid, {version, list})}
+  @spec retain_result_list(
+          t(),
+          pid(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+          MingaEditor.ResultList.t()
+        ) :: t()
+  def retain_result_list(%__MODULE__{} = lifecycle, pid, {_version, _seq} = revision, list)
+      when is_pid(pid),
+      do: %{lifecycle | result_lists: Map.put_new(lifecycle.result_lists, pid, {revision, list})}
 
-  @spec result_list(t(), pid()) :: {non_neg_integer(), MingaEditor.ResultList.t()} | nil
+  @spec result_list(t(), pid()) ::
+          {{non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, MingaEditor.ResultList.t()}
+          | nil
   def result_list(%__MODULE__{result_lists: lists}, pid), do: Map.get(lists, pid)
 
   @doc "Installs or clears the result-open batch owned by the Editor mailbox."
@@ -135,4 +152,52 @@ defmodule MingaEditor.State.BufferLifecycle do
   @spec consume_buffer_context(t()) :: {MingaEditor.Shell.buffer_add_context(), t()}
   def consume_buffer_context(%__MODULE__{} = lifecycle),
     do: {lifecycle.buffer_add_context, %{lifecycle | buffer_add_context: :open}}
+
+  @doc "Records a buffer's unresolved conflict while another buffer holds the conflict modal."
+  @spec defer_conflict(t(), pid(), String.t(), conflict_reason()) :: t()
+  def defer_conflict(%__MODULE__{deferred_conflicts: conflicts} = lifecycle, buffer, path, reason)
+      when is_pid(buffer) and is_binary(path) and reason in [:deleted, :file_changed, :external] do
+    %{lifecycle | deferred_conflicts: upsert_deferred_conflict(conflicts, buffer, path, reason)}
+  end
+
+  @doc "Takes the oldest deferred conflict to recheck once the active conflict slot frees."
+  @spec take_deferred_conflict(t()) :: {deferred_conflict() | nil, t()}
+  def take_deferred_conflict(%__MODULE__{deferred_conflicts: []} = lifecycle),
+    do: {nil, lifecycle}
+
+  def take_deferred_conflict(%__MODULE__{deferred_conflicts: [first | rest]} = lifecycle),
+    do: {first, %{lifecycle | deferred_conflicts: rest}}
+
+  @doc "Drops any queued conflict entry for a buffer after it saves or resolves cleanly."
+  @spec clear_deferred_conflict(t(), pid()) :: t()
+  def clear_deferred_conflict(%__MODULE__{deferred_conflicts: conflicts} = lifecycle, buffer)
+      when is_pid(buffer) do
+    %{lifecycle | deferred_conflicts: Enum.reject(conflicts, &(elem(&1, 0) == buffer))}
+  end
+
+  @spec upsert_deferred_conflict(
+          [deferred_conflict()],
+          pid(),
+          String.t(),
+          conflict_reason()
+        ) :: [deferred_conflict()]
+  defp upsert_deferred_conflict([], buffer, path, reason), do: [{buffer, path, reason}]
+
+  defp upsert_deferred_conflict(
+         [{buffer, _old_path, old_reason} = existing | rest],
+         buffer,
+         _path,
+         :external
+       )
+       when old_reason in [:deleted, :file_changed] do
+    [existing | rest]
+  end
+
+  defp upsert_deferred_conflict([{buffer, _old_path, _old_reason} | rest], buffer, path, reason) do
+    [{buffer, path, reason} | rest]
+  end
+
+  defp upsert_deferred_conflict([head | rest], buffer, path, reason) do
+    [head | upsert_deferred_conflict(rest, buffer, path, reason)]
+  end
 end

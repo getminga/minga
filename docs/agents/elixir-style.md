@@ -112,10 +112,10 @@ Minga has project-specific Credo checks in `credo/checks/`. Use `make lint` to r
 | `NoBlockingEditorCallCheck` | EX9008 | Move blocking calls off the Editor process. |
 | `NoBlockingHandleInfoCheck` | EX9009 | Keep expensive synchronous work out of Editor `handle_info/2`. |
 | `NoDelegateInEditorCheck` | EX9010 | Update editor callers instead of adding forwarding stubs (advisory). |
-| `NoGlobalStateInTestCheck` | EX9011 | Isolate test state instead of mutating global resources (advisory). |
+| `NoGlobalStateInTestCheck` | EX9011 | Isolate test state instead of mutating global resources (legacy calls are tracked in `credo/checks/no_global_state_in_test_baseline.tsv`). |
 | `EditorStateOwnershipCheck` | EX9012 | Editor state values have one writer and pure owner APIs. |
 | `NoEventBusBroadcastInTestCheck` | EX9013 | Do not broadcast on the global EventBus in tests. |
 | `NoLossyGuiEncoderCheck` | EX9014 | GUI encoders must not silently truncate out-of-range values. |
 | `ExplicitTargetCheck` | EX9015 | Targeted clauses cannot rediscover their subject from active state; GUI activations carry identity, not a list position. |
 | `NoTrueWithCheck` | EX9016 | Rejects new literal `true <-` clauses in `with` without flagging generators in `for`. |
-| `NoShortAssertReceiveTimeoutCheck` | EX9017 | Test files do not pass an `assert_receive` timeout below the suite default. |
+| `NoShortAssertReceiveTimeoutCheck` | EX9017 | Test files do not pass an `assert_receive` timeout below the suite default or use `receive do after N -> ... end` as a sleep. |

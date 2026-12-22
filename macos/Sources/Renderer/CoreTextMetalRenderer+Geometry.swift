@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 extension CoreTextMetalRenderer {
     package nonisolated static func smoothScrollOffset(for windowId: UInt16?, targetWindowId: UInt16?, scrollOffsetPx: SIMD2<Float>) -> SIMD2<Float> {
@@ -24,7 +25,7 @@ extension CoreTextMetalRenderer {
     }
 
     /// Visible rows a local scroll may move up before the committed origin: the origin's visible rank.
-    package nonisolated static func presentationOverscanBeforeRows(_ content: GUIWindowContent) -> Int {
+    package nonisolated static func presentationOverscanBeforeRows(_ content: CommittedWindow) -> Int {
         content.presentationRowOrigin
     }
 
@@ -47,6 +48,57 @@ extension CoreTextMetalRenderer {
         return low
     }
 
+    package nonisolated static func paneContentBoundsPt(
+        surface: PresentedWindowSurface,
+        frameCols: UInt16,
+        frameRows: UInt16,
+        metadata: EditorSnapshotMetadata,
+        cellW: Float,
+        displayCellH: Float,
+        viewportSizePx: CGSize,
+        scale: Float
+    ) -> (paneFrame: CGRect, headerFrame: CGRect?, contentFrame: CGRect) {
+        let hasHeader = surface.content.fileIdentity?.showsLabel == true
+        let s = max(CGFloat(scale), 1)
+        let cw = CGFloat(cellW)
+        let rp = CGFloat(displayCellH)
+        let vp = CGSize(width: viewportSizePx.width / s, height: viewportSizePx.height / s)
+        if frameCols > 0, frameRows > 0, vp.width > 0, vp.height > 0, surface.paneGeometry.totalRect.height > 0 {
+            let geo = ConversationPaneGeometry(
+                cellWidth: cw,
+                rowPitch: rp,
+                columns: frameCols,
+                rows: frameRows,
+                verticalSeparators: metadata.verticalSeparators,
+                horizontalSeparators: metadata.horizontalSeparators
+            )
+            let paneFrame = geo.frame(for: surface.paneGeometry.totalRect, viewport: vp, displayScale: s)
+            let split = geo.splitHeaderFrames(for: paneFrame, hasHeader: hasHeader)
+            return (paneFrame, split.headerFrame, split.contentFrame)
+        }
+        let headerH: CGFloat = hasHeader ? PaneHeaderMetrics.height : 0
+        let total = surface.paneGeometry.totalRect
+        let top = CGFloat(surface.paneGeometry.textRect.row) * rp
+        let paneFrame = CGRect(
+            x: CGFloat(total.col) * cw,
+            y: top,
+            width: CGFloat(total.width) * cw,
+            height: CGFloat(total.height) * rp
+        )
+        let bodyOffset = total.row == surface.paneGeometry.textRect.row ? headerH : 0
+        let bodyTop = top + bodyOffset
+        let contentFrame = CGRect(
+            x: paneFrame.minX,
+            y: bodyTop,
+            width: paneFrame.width,
+            height: max(0, paneFrame.maxY - bodyTop)
+        )
+        let headerFrame = hasHeader
+            ? CGRect(x: paneFrame.minX, y: paneFrame.minY, width: paneFrame.width, height: min(headerH, paneFrame.height))
+            : nil
+        return (paneFrame, headerFrame, contentFrame)
+    }
+
     package nonisolated static func gutterChromeRects(
         frameState: FrameState,
         metadata: EditorSnapshotMetadata = .empty,
@@ -56,7 +108,8 @@ extension CoreTextMetalRenderer {
         scale: Float,
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        viewportWidth: Float = 0
     ) -> (leftFills: [(x: Float, y: Float, width: Float, height: Float)], rightFills: [(x: Float, y: Float, width: Float, height: Float)], separators: [(x: Float, y: Float, width: Float, height: Float)]) {
         guard gutterLeftMarginPx > 0 || gutterPaddingPx > 0 || frameState.gutterSeparatorColor != 0 else { return ([], [], []) }
         var leftFills: [(x: Float, y: Float, width: Float, height: Float)] = []
@@ -64,12 +117,30 @@ extension CoreTextMetalRenderer {
         var separators: [(x: Float, y: Float, width: Float, height: Float)] = []
 
         if !surfaces.isEmpty {
+            let vpPx = CGSize(width: CGFloat(viewportWidth), height: CGFloat(viewportHeight))
             for surface in surfaces.sorted(by: { $0.windowId < $1.windowId }) {
                 let gutter = surface.renderGutter
                 let gutterWidthCols = Int(gutter.lineNumberWidth) + Int(gutter.signColWidth)
                 guard gutterWidthCols > 0 else { continue }
-                let top = Float(gutter.contentRow) * cellH * scale
-                let height = Float(gutter.contentHeight) * cellH * scale
+                let top: Float
+                let height: Float
+                if viewportWidth > 0 {
+                    let bounds = paneContentBoundsPt(
+                        surface: surface,
+                        frameCols: frameState.cols,
+                        frameRows: frameState.rows,
+                        metadata: metadata,
+                        cellW: cellW,
+                        displayCellH: cellH,
+                        viewportSizePx: vpPx,
+                        scale: scale
+                    )
+                    top = Float(bounds.contentFrame.minY) * scale
+                    height = Float(bounds.contentFrame.height) * scale
+                } else {
+                    top = Float(gutter.contentRow) * cellH * scale
+                    height = Float(gutter.contentHeight) * cellH * scale
+                }
                 guard let vertical = clipVerticalQuad(y: top, height: height, top: 0, bottom: viewportHeight) else { continue }
                 let gutterLeftX = Float(gutter.contentCol) * cellW * scale
                 if gutterLeftMarginPx > 0 {
@@ -110,6 +181,7 @@ extension CoreTextMetalRenderer {
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
         viewportHeight: Float,
+        viewportWidth: Float = 0,
         defaultBg: SIMD3<Float>,
         separatorColor: SIMD3<Float>
     ) -> [QuadGPU] {
@@ -122,7 +194,8 @@ extension CoreTextMetalRenderer {
             scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx,
             gutterPaddingPx: gutterPaddingPx,
-            viewportHeight: viewportHeight
+            viewportHeight: viewportHeight,
+            viewportWidth: viewportWidth
         )
         var quads: [QuadGPU] = []
         for rect in rects.leftFills + rects.rightFills {
@@ -162,7 +235,7 @@ extension CoreTextMetalRenderer {
         return min(pitch, max(gapBelow, 0))
     }
 
-    package nonisolated static func committedVisibleRows(paneGeometry: GUIPaneGeometry?, gutter: Wire.WindowGutter, fallback: Int) -> Int {
+    package nonisolated static func committedVisibleRows(paneGeometry: GUIPaneGeometry?, gutter: CommittedGutter, fallback: Int) -> Int {
         if let paneGeometry {
             let rows = Int(paneGeometry.textRect.height)
             if rows > 0 { return rows }
@@ -171,6 +244,33 @@ extension CoreTextMetalRenderer {
             return Int(gutter.contentHeight)
         }
         return fallback
+    }
+
+    package nonisolated static func paneVerticalBounds(
+        surface: PresentedWindowSurface,
+        frameState: FrameState,
+        metadata: EditorSnapshotMetadata,
+        cellW: Float,
+        displayCellH: Float,
+        scale: Float,
+        viewportSize: CGSize
+    ) -> (top: Float, bottom: Float)? {
+        let bounds = paneContentBoundsPt(
+            surface: surface,
+            frameCols: frameState.cols,
+            frameRows: frameState.rows,
+            metadata: metadata,
+            cellW: cellW,
+            displayCellH: displayCellH,
+            viewportSizePx: viewportSize,
+            scale: scale
+        )
+        let top = Float(bounds.contentFrame.minY) * scale
+        let contentBottom = min(Float(bounds.contentFrame.maxY) * scale, Float(viewportSize.height))
+        let rows = max(Int(surface.paneGeometry.textRect.height), 0)
+        let rowBottom = top + Float(rows) * displayCellH * scale
+        let bottom = min(rowBottom, contentBottom)
+        return bottom > top ? (top, bottom) : nil
     }
 
     package nonisolated static func paneVerticalBounds(
@@ -225,7 +325,7 @@ extension CoreTextMetalRenderer {
         return (top, bottom)
     }
 
-    nonisolated static func windowWidthCols(gutter: Wire.WindowGutter, frameCols: UInt16) -> Int {
+    nonisolated static func windowWidthCols(gutter: CommittedGutter, frameCols: UInt16) -> Int {
         if gutter.contentWidth > 0 {
             return Int(gutter.contentWidth)
         }
@@ -235,7 +335,7 @@ extension CoreTextMetalRenderer {
 
     package nonisolated static func visibleTextCols(
         geometry: GUIPaneGeometry?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         frameCols: UInt16,
         cellW: Float,
         scale: Float,
@@ -257,7 +357,7 @@ extension CoreTextMetalRenderer {
 
     nonisolated static func windowHorizontalBounds(
         geometry: GUIPaneGeometry?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         frameCols: UInt16,
         cellW: Float,
         scale: Float,
@@ -276,7 +376,7 @@ extension CoreTextMetalRenderer {
 
     package nonisolated static func textHorizontalBounds(
         geometry: GUIPaneGeometry?,
-        gutter: Wire.WindowGutter,
+        gutter: CommittedGutter,
         frameCols: UInt16,
         cellW: Float,
         scale: Float,

@@ -53,14 +53,15 @@ defmodule Minga.Keymap.Scope.Tasks do
        [
          {"j / k", "Move"},
          {"/", "Filter agents"},
-         {"y", "Approve once"},
+         {"y", "Allow once"},
          {"a", "Always: for this session, or for this project on a command rule"},
          {"l", "Trust commands like this for the session"},
          {"t", "This turn"},
          {"n", "Deny"},
          {"=", "Show the request's diff"},
          {"c", "New background agent"},
-         {"r", "Retry"},
+         {"r",
+          "Retry a waiting agent or failed start, or continue a stopped agent, when offered"},
          {"o", "Output"},
          {"i", "Inspect"},
          {"x", "Stop, after asking"},
@@ -88,14 +89,14 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind([{@arrow_up, 0}], :tasks_prev, "Previous agent")
     |> Bindings.bind([{@arrow_up_mac, 0}], :tasks_prev, "Previous agent")
     |> Bindings.bind(~k(/), :tasks_filter, "Filter agents")
-    |> Bindings.bind(~k(y), :tasks_approve, "Approve once")
+    |> Bindings.bind(~k(y), :tasks_approve, "Allow once")
     |> Bindings.bind(~k(a), :tasks_approve_session, "Always (this session, or this project)")
     |> Bindings.bind(~k(t), :tasks_approve_turn, "This turn")
     |> Bindings.bind(~k(l), :tasks_approve_rule, "Trust commands like this")
     |> Bindings.bind(~k(n), :tasks_deny, "Deny")
     |> Bindings.bind(~k(=), :tasks_show_diff, "Show diff")
     |> Bindings.bind(~k(c), :tasks_new, "New background agent")
-    |> Bindings.bind(~k(r), :tasks_retry, "Retry")
+    |> Bindings.bind(~k(r), :tasks_retry, "Retry or continue when offered")
     |> Bindings.bind(~k(o), :tasks_output, "Output")
     |> Bindings.bind(~k(i), :tasks_inspect, "Inspect")
     |> Bindings.bind(~k(x), :tasks_stop, "Stop")

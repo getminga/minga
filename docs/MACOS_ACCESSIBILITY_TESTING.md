@@ -18,8 +18,7 @@ The command builds an isolated Minga app with its embedded BEAM release, creates
 Install the pinned XcodeGen version when needed:
 
 ```bash
-scripts/install_xcodegen "$TMPDIR/minga-xcodegen"
-export PATH="$TMPDIR/minga-xcodegen:$PATH"
+export PATH="$(scripts/install_xcodegen "$TMPDIR/minga-xcodegen"):$PATH"
 ```
 
 Xcode can ask you to authenticate to Enable UI Automation on the first run. Approve that request while the command is running. This enables XCTest interaction, but does not grant raw Accessibility access to the test runner.

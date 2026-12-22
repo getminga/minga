@@ -9,7 +9,7 @@ import ViewInspector
 @MainActor
 struct TasksDrawerPresentationTests {
     private let approvalActions: [Wire.TasksDrawer.Hint] = [
-        .init(key: "y", label: "Approve once"),
+        .init(key: "y", label: "Allow once"),
         .init(key: "a", label: "Always for this session"),
         .init(key: "t", label: "This turn"),
         .init(key: "n", label: "Deny"),
@@ -35,7 +35,7 @@ struct TasksDrawerPresentationTests {
                   age: "9m", detail: [], actions: [.init(key: "r", label: "Retry now")]),
             .init(id: "failed", depth: 0, isLastChild: false, isSelected: false, state: .failed,
                   title: "Run the session test suite", words: "Failed · test run crashed",
-                  age: "11m", detail: [], actions: [.init(key: "o", label: "Output"), .init(key: "r", label: "Retry")]),
+                  age: "11m", detail: [], actions: [.init(key: "o", label: "Output")]),
             .init(id: "done", depth: 0, isLastChild: false, isSelected: false, state: .done,
                   title: "Update the docs for the Spine", words: "Done",
                   age: "12m", detail: [], actions: [.init(key: "↩", label: "Review")])
@@ -84,10 +84,10 @@ struct TasksDrawerPresentationTests {
         #expect(firstAction.frame.minY >= request.frame.maxY)
         #expect(controls.allSatisfy {
             $0.frame.minX >= 0 && $0.frame.maxX <= width + 1 && $0.frame.maxY <= 600
-                && $0.frame.height >= TasksDrawerMetrics.rowPitch
+                && $0.frame.height >= ListDrawerMetrics.pillHeight
         })
         #expect(words.allSatisfy { $0.frame.width > Typography.Step.small.rawValue * 4 })
-        #expect(ages.allSatisfy { abs($0.frame.maxX - (width - Spacing.lg)) < 1 })
+        #expect(ages.allSatisfy { abs($0.frame.maxX - (width - ListDrawerMetrics.sideInset)) < 1 })
         if width > 1000 {
             #expect(titles.allSatisfy { abs($0.frame.minX - firstTitle.frame.minX) < 1 })
             let firstWords = try #require(words.first)
@@ -96,6 +96,87 @@ struct TasksDrawerPresentationTests {
         } else {
             #expect(approvalControls.contains { $0.frame.minY > firstAction.frame.maxY })
         }
+        let drawerHeader = try #require(parts.first { $0.name == "drawer.header" })
+        #expect(abs(drawerHeader.frame.height - ListDrawerMetrics.headerHeight) < 1)
+        let drawerTitles = parts.filter { $0.name == "drawer.title" }
+        #expect(drawerTitles.map(\.text) == ["Agents"])
+        let rowFrames = parts.filter { $0.name == "listRow" }
+        #expect(rowFrames.allSatisfy { $0.frame.height >= ListDrawerMetrics.rowHeight - 0.5 })
+    }
+
+    @Test("Quickfix drawer shares the 42pt header, 32pt rows, 16pt insets, and omits the raw buffer prefix")
+    func quickfixDrawerParity() throws {
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let drawer = Wire.QuickfixDrawer(
+            offer: 7, focused: true, selectedID: 1, currentID: 1,
+            title: "Quickfix 2 · from :Minga review",
+            hints: [.init(key: "↩", label: "jump"), .init(key: "]q [q", label: "next / prev"), .init(key: "q", label: "close")],
+            rows: [
+                .init(id: 1, location: "lib/a.ex:12", text: "replaced 1 line with 3"),
+                .init(id: 2, location: "lib/b.ex:40", text: "added 2 lines")
+            ]
+        )
+        let state = QuickfixDrawerState()
+        state.update(drawer)
+        let host = NSHostingView(rootView: QuickfixDrawerView(state: state, sendAction: nil, availableHeight: 900)
+            .environment(\.themeColors, PreviewFixtures.theme()))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 400),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        let parts = recorder.frames
+        let header = try #require(parts.first { $0.name == "drawer.header" })
+        #expect(abs(header.frame.height - ListDrawerMetrics.headerHeight) < 1)
+        let titlePart = try #require(parts.first { $0.name == "drawer.title" })
+        #expect(titlePart.text == "Quickfix 2 · from :Minga review")
+        #expect(abs(titlePart.frame.minX - ListDrawerMetrics.sideInset) < 1)
+        let rowFrames = parts.filter { $0.name == "listRow" }
+        #expect(rowFrames.count == 2)
+        #expect(rowFrames.allSatisfy { $0.frame.height >= ListDrawerMetrics.rowHeight - 0.5 })
+    }
+
+    @Test("Tasks diff and output views lay out consecutive monospaced lines at 18pt pitch",
+          arguments: [Wire.TasksDrawer.View.output, .diff])
+    func viewBodyLinePitch(viewMode: Wire.TasksDrawer.View) throws {
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let drawer = Wire.TasksDrawer(
+            visible: true, focused: true,
+            name: viewMode == .output ? "*minga-output*" : "*minga-approval*",
+            title: viewMode == .output ? "Read only" : "Add tests",
+            note: "",
+            counts: [(.failed, 1)],
+            hints: [.init(key: "q", label: "close")],
+            rows: [],
+            view: viewMode,
+            viewTitle: "Line 1\nLine 2",
+            viewLines: ["+line one", "+line two", "+line three"],
+            viewLineNumbers: viewMode == .diff ? [1, 2, 3] : [],
+            viewOffset: 0,
+            prompt: "",
+            empty: nil,
+            keyOffer: 0
+        )
+        let state = TasksDrawerState(drawer: drawer)
+        let host = NSHostingView(rootView: TasksDrawerView(state: state, sendAction: nil, availableHeight: 900)
+            .environment(\.themeColors, PreviewFixtures.theme()))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 400),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        let partName = viewMode == .output ? "output.body" : "approval.body"
+        let lines = recorder.frames.filter { $0.name == partName }
+        #expect(lines.count == 3)
+        for index in 1..<lines.count {
+            let pitch = lines[index].frame.minY - lines[index - 1].frame.minY
+            #expect(abs(pitch - ListDrawerMetrics.monoLineHeight) < 0.5,
+                    "Expected \(ListDrawerMetrics.monoLineHeight)pt pitch, got \(pitch)pt")
+        }
     }
 
     @Test("A long provider error cannot collapse the other task goals", arguments: [CGFloat(1440), 720])
@@ -103,7 +184,7 @@ struct TasksDrawerPresentationTests {
         var tasks = rows
         tasks[3] = .init(id: "failed", depth: 0, isLastChild: false, isSelected: false, state: .failed,
                          title: "Run the session test suite", words: "Failed · " + String(repeating: "provider error ", count: 40),
-                         age: "11m", detail: [], actions: [.init(key: "o", label: "Output"), .init(key: "r", label: "Retry")])
+                         age: "11m", detail: [], actions: [.init(key: "o", label: "Output")])
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }

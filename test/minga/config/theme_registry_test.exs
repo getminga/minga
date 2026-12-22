@@ -71,15 +71,15 @@ defmodule Minga.Config.ThemeRegistryTest do
                rem(i, 2) == 0 == match?({:ok, {:data, ^i}}, ThemeRegistry.get_theme(name))
              end)
 
-      assert :doom_one in ThemeRegistry.available()
+      assert :catppuccin_frappe in ThemeRegistry.available()
     end
   end
 
   test "available includes pack themes after registration" do
     available = ThemeRegistry.available()
-    assert :doom_one in available
-    assert :catppuccin_mocha in available
-    assert :one_dark in available
+    assert :catppuccin_frappe in available
+    assert :catppuccin_latte in available
+    assert :astrodark in available
     assert :minga_default in available
   end
 

@@ -37,7 +37,8 @@ defmodule Minga.Test.GUIWindowDecoder do
       scroll_presentation: nil,
       hidden_ranges: [],
       minga_cursor: nil,
-      minga_cursors: []
+      minga_cursors: [],
+      file_icon: nil
     }
 
     {result, <<>>} = decode_sections(rest, section_count, result)
@@ -132,6 +133,15 @@ defmodule Minga.Test.GUIWindowDecoder do
     %{result | minga_cursors: result.minga_cursors ++ extra}
   end
 
+  defp decode_section(
+         0x13,
+         <<icon_len::8, icon::binary-size(icon_len), color::24>>,
+         result
+       ) do
+    file_icon = if icon == "", do: nil, else: %{icon: icon, color: color}
+    %{result | file_icon: file_icon}
+  end
+
   defp decode_section(_unknown, _payload, result), do: result
   @doc "Decodes the exact semantic edit cursor replacement or clear."
   @spec decode_minga_cursor(binary()) :: map() | nil
@@ -194,7 +204,8 @@ defmodule Minga.Test.GUIWindowDecoder do
          <<window_id::16, flags::8, anchor_top::32, anchor_left::16, anchor_visual_row_offset::16,
            visible_start_line::32, visible_end_line::32, overscan_start_line::32,
            overscan_end_line::32, content_epoch::32, layout_generation::32, scroll_seq::32,
-           horizontal_pan_ack::32, horizontal_pan_limit::16, rest::binary>>
+           horizontal_pan_ack::32, horizontal_pan_limit::16, scroll_ack::32,
+           authoritative_scroll_seq::64, fold_generation::32, buffer_sequence::64, rest::binary>>
        ) do
     scroll_presentation = %{
       window_id: window_id,
@@ -212,7 +223,11 @@ defmodule Minga.Test.GUIWindowDecoder do
       layout_generation: layout_generation,
       scroll_seq: scroll_seq,
       horizontal_pan_ack: horizontal_pan_ack,
-      horizontal_pan_limit: horizontal_pan_limit
+      horizontal_pan_limit: horizontal_pan_limit,
+      scroll_ack: scroll_ack,
+      authoritative_scroll_seq: authoritative_scroll_seq,
+      fold_generation: fold_generation,
+      buffer_sequence: buffer_sequence
     }
 
     {scroll_presentation, rest}

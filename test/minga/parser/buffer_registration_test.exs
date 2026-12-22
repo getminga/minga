@@ -47,8 +47,7 @@ defmodule Minga.Parser.BufferRegistrationTest do
     generation = make_ref()
     initial = BufferRegistration.new(1, %BufferConfig{language: "elixir"}, generation)
 
-    assert {:ok, %EventCorrelation{generation: ^generation, version: 0}} =
-             BufferRegistration.correlation_for(initial, :unversioned)
+    assert :stale = BufferRegistration.correlation_for(initial, :unversioned)
 
     parsing =
       initial
@@ -73,8 +72,7 @@ defmodule Minga.Parser.BufferRegistrationTest do
   test "a correlation names the buffer sequence its parse read" do
     initial = BufferRegistration.new(1, %BufferConfig{language: "elixir"}, make_ref())
 
-    assert {:ok, %EventCorrelation{sequence: 0}} =
-             BufferRegistration.correlation_for(initial, :unversioned)
+    assert :stale = BufferRegistration.correlation_for(initial, :unversioned)
 
     parsing =
       initial
@@ -144,7 +142,7 @@ defmodule Minga.Parser.BufferRegistrationTest do
       syntax_off?: [false, false, false, true],
       synchronized?: [true, false, false, false],
       mark_dirty: [:idle, :same, :same, :syntax_off],
-      turn_syntax_off: [:syntax_off, :syntax_off, :syntax_off, :syntax_off],
+      turn_syntax_off: [:stale, :stale, :syntax_off, :stale],
       turn_syntax_on: [:same, :same, :same, :idle],
       restart: [:idle, :idle, :idle, :syntax_off],
       accepts_requests?: [true, true, true, false],
@@ -169,7 +167,7 @@ defmodule Minga.Parser.BufferRegistrationTest do
     end
 
     test "an edit does not turn syntax back on; turning it on requires a full parse" do
-      off = BufferRegistration.turn_syntax_off(registration_in(:parsing))
+      {:ok, off} = BufferRegistration.turn_syntax_off(registration_in(:parsing), 3)
 
       edited = BufferRegistration.mark_dirty(off, 1_000)
       assert BufferRegistration.syntax_off?(edited)
@@ -247,7 +245,8 @@ defmodule Minga.Parser.BufferRegistrationTest do
         |> BufferRegistration.begin_parse(3, 6, false)
 
       :syntax_off ->
-        BufferRegistration.turn_syntax_off(idle)
+        {:ok, off} = BufferRegistration.turn_syntax_off(registration_in(:parsing), 3)
+        off
     end
   end
 
@@ -260,8 +259,12 @@ defmodule Minga.Parser.BufferRegistrationTest do
   defp outcome(:mark_dirty, registration),
     do: BufferRegistration.mark_dirty(registration, 7).phase
 
-  defp outcome(:turn_syntax_off, registration),
-    do: BufferRegistration.turn_syntax_off(registration).phase
+  defp outcome(:turn_syntax_off, registration) do
+    case BufferRegistration.turn_syntax_off(registration, 3) do
+      {:ok, off} -> off.phase
+      :stale -> :stale
+    end
+  end
 
   defp outcome(:turn_syntax_on, registration),
     do: BufferRegistration.turn_syntax_on(registration).phase
@@ -294,4 +297,17 @@ defmodule Minga.Parser.BufferRegistrationTest do
 
   defp resolve(:same, registration), do: registration.phase
   defp resolve(expected, _registration), do: expected
+
+  test "turn_syntax_off rejects mismatched parse versions and synchronized? requires exact sequence" do
+    parsing = registration_in(:parsing)
+    assert BufferRegistration.turn_syntax_off(parsing, 99) == :stale
+
+    assert {:ok, %BufferRegistration{phase: :syntax_off}} =
+             BufferRegistration.turn_syntax_off(parsing, 3)
+
+    {:ok, idle_at_six} = BufferRegistration.complete_parse(parsing, 3)
+    assert BufferRegistration.synchronized?(idle_at_six, 6)
+    refute BufferRegistration.synchronized?(idle_at_six, 5)
+    assert BufferRegistration.settled_through?(idle_at_six, 5)
+  end
 end

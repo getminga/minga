@@ -4,6 +4,7 @@ defmodule MingaEditor.WindowFocus do
   alias Minga.Buffer
   alias Minga.Buffer.Cursor
   alias MingaEditor.HighlightSync
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.NativeIPC.NavigationFinalizer
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
@@ -55,6 +56,7 @@ defmodule MingaEditor.WindowFocus do
        focused
        |> commit_conversation_focus(old_window.content, target_window.content, arrival)
        |> blur_drawer()
+       |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
        |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
     end
   end
@@ -173,6 +175,10 @@ defmodule MingaEditor.WindowFocus do
     accepted_state
     |> NavigationFinalizer.run(:pane_presentation, &blur_drawer/1)
     |> NavigationFinalizer.run(
+      :pane_completion,
+      &MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale/1
+    )
+    |> NavigationFinalizer.run(
       :pane_highlight,
       &HighlightSync.ensure_active_buffer_presentation(&1, old_buffer)
     )
@@ -212,6 +218,7 @@ defmodule MingaEditor.WindowFocus do
 
     state
     |> install_focused_workspace(workspace)
+    |> MingaEditor.WindowSync.sync_active_window()
     |> end_full_window(departing)
   end
 
@@ -292,7 +299,11 @@ defmodule MingaEditor.WindowFocus do
          :ok <- restore_target_cursor(target_window) do
       state = apply_workspace_focus(state, target_id, nil)
 
-      {:ok, blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
+      {:ok,
+       state
+       |> blur_drawer()
+       |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+       |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
     else
       _failure -> :error
     end
@@ -313,21 +324,49 @@ defmodule MingaEditor.WindowFocus do
   @spec focus_surviving_window(state(), Windows.t(), Window.id()) :: state()
   def focus_surviving_window(%EditorState{} = state, %Windows{} = windows, target_id) do
     old_buffer = state.workspace.buffers.active
+    previous_windows = state.workspace.windows
 
     with {:ok, target_window} <- Windows.fetch(windows, target_id),
-         :ok <- restore_target_cursor(target_window) do
+         :ok <- restore_surviving_cursor(state, target_window) do
       state =
         install_focused_workspace(
           state,
           SessionState.focus_surviving_window(state.workspace, windows, target_id)
         )
 
-      blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)
+      state
+      |> blur_drawer()
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+      |> Ordered.observe_closed_focus()
+      |> MingaEditor.Shell.Traditional.InFileReview.retire_closed_panes(previous_windows)
+      |> present_surviving_window(target_id, old_buffer)
     else
       _failure -> state
     end
   catch
     :exit, _reason -> state
+  end
+
+  @spec present_surviving_window(state(), Window.id(), pid() | nil) :: state()
+  defp present_surviving_window(state, window, old_buffer) do
+    buffer = state.workspace.buffers.active
+
+    if MingaEditor.Shell.Traditional.InFileReview.rejecting_buffer?(state, buffer) do
+      EditorState.hold_review_operation(
+        state,
+        {:surviving_window, window, buffer},
+        &resume_surviving_window(&1, window, buffer, old_buffer)
+      )
+    else
+      HighlightSync.ensure_active_buffer_presentation(state, old_buffer)
+    end
+  end
+
+  @spec resume_surviving_window(state(), Window.id(), pid(), pid() | nil) :: state()
+  defp resume_surviving_window(state, window, buffer, old_buffer) do
+    if state.workspace.windows.active == window and state.workspace.buffers.active == buffer,
+      do: present_surviving_window(state, window, old_buffer),
+      else: state
   end
 
   @doc "Snapshots the active cursor only when the active window owns its buffer source."
@@ -383,6 +422,17 @@ defmodule MingaEditor.WindowFocus do
   defp outgoing_cursor(%Window{}, nil), do: {:ok, nil}
   defp outgoing_cursor(%Window{}, _active_buffer), do: {:error, :cursor_source_mismatch}
 
+  @spec restore_surviving_cursor(state(), Window.t()) :: :ok | {:error, :buffer_unavailable}
+  defp restore_surviving_cursor(state, %Window{content: {:buffer, buffer}} = window) do
+    # A pane close can commit the new focus using its cached cursor. The
+    # still-writing review retains the Buffer cursor until it reports back.
+    if MingaEditor.Shell.Traditional.InFileReview.rejecting_buffer?(state, buffer),
+      do: :ok,
+      else: restore_target_cursor(window)
+  end
+
+  defp restore_surviving_cursor(_state, window), do: restore_target_cursor(window)
+
   @spec restore_target_cursor(Window.t()) :: :ok | {:error, :buffer_unavailable}
   defp restore_target_cursor(%Window{
          content: {:buffer, buffer},
@@ -437,14 +487,22 @@ defmodule MingaEditor.WindowFocus do
     workspace = SessionState.focus_window(state.workspace, target_id, nil)
     state = install_focused_workspace(state, SessionState.activate_buffer(workspace, buffers))
 
-    {:ok, blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
+    {:ok,
+     state
+     |> blur_drawer()
+     |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+     |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
   end
 
   @spec repair_focus_with_empty_surface(state(), Window.id()) :: {:ok, state()}
   defp repair_focus_with_empty_surface(%EditorState{} = state, target_id) do
     workspace = SessionState.focus_window(state.workspace, target_id, nil)
     state = install_focused_workspace(state, SessionState.enter_empty_state(workspace))
-    repaired = blur_drawer(state)
+
+    repaired =
+      state
+      |> blur_drawer()
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
 
     {:ok, repaired}
   end

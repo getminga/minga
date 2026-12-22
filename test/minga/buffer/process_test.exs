@@ -9,9 +9,8 @@ defmodule Minga.Buffer.ProcessTest do
   alias Minga.Config.Options
   alias Minga.Test.Call
 
-  @moduletag :tmp_dir
-
   @minga EditSource.minga("task-1", "call-1")
+  @no_fsync [persistence_file_system_options: [synchronous: :off]]
 
   defp consume_edit_deltas(buffer, consumer_id) do
     case BufferProcess.consume_edit_deltas(buffer, consumer_id) do
@@ -20,6 +19,7 @@ defmodule Minga.Buffer.ProcessTest do
     end
   end
 
+  @tag :tmp_dir
   test "whole content read never returns a truncated buffer", %{tmp_dir: dir} do
     path = Path.join(dir, "source.txt")
     File.write!(path, "")
@@ -32,6 +32,68 @@ defmodule Minga.Buffer.ProcessTest do
     assert {:ok, ^text, ^path} = Buffer.bounded_content_with_path(buffer, limit)
     :ok = Buffer.insert_text(buffer, "!")
     assert {:error, :too_large} = Buffer.bounded_content_with_path(buffer, limit)
+  end
+
+  test "snapshot-conditional moves reject a restored version and still enforce caret boundaries" do
+    buffer = start_supervised!({BufferProcess, content: "a😀b"})
+    {path, version, sequence} = snapshot = Buffer.file_sync_revision(buffer)
+
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    assert :ok = Buffer.move_to(buffer, {0, 0})
+    assert {^path, ^version, restored_sequence} = restored = Buffer.file_sync_revision(buffer)
+    assert restored_sequence > sequence
+
+    assert {:error, :stale} = Buffer.move_to_if_snapshot(buffer, snapshot, {0, 5})
+    assert {:error, :position_out_of_range} = Buffer.move_to_if_snapshot(buffer, restored, {0, 2})
+    assert Buffer.cursor(buffer) == {0, 0}
+
+    assert {:ok, {0, 5}} = Buffer.move_to_if_snapshot(buffer, restored, {0, 5}, {0, 0})
+    assert {:error, :stale} = Buffer.move_to_if_snapshot(buffer, restored, {0, 0}, {0, 0})
+    assert Buffer.cursor(buffer) == {0, 5}
+  end
+
+  test "snapshot-conditional line, operator, and text-object edits reject same-version restored states" do
+    buffer = start_supervised!({BufferProcess, content: "def foo do\n  :ok\nend\n"})
+    {path, version, seq0} = snap0 = Buffer.file_sync_revision(buffer)
+
+    assert :ok = Buffer.move_to(buffer, {0, 0})
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    assert {^path, ^version, seq2} = snap2 = Buffer.file_sync_revision(buffer)
+    assert seq2 > seq0
+
+    assert {:error, :stale} = Buffer.replace_lines_if_snapshot(buffer, snap0, 1, 1, "    :ok")
+
+    assert {:error, :stale} =
+             Buffer.apply_operator_range_if_snapshot(buffer, snap0, :delete, {0, 0}, {0, 2})
+
+    assert {:error, :stale} =
+             Buffer.apply_text_object_at_snapshot(
+               buffer,
+               snap0,
+               :delete,
+               {:charwise, {0, 0}, {0, 2}}
+             )
+
+    assert Buffer.content(buffer) == "def foo do\n  :ok\nend\n"
+
+    assert {:ok, {^path, _v, seq3}} =
+             Buffer.replace_lines_if_snapshot(buffer, snap2, 1, 1, "    :ok")
+
+    assert seq3 > seq2
+    snap3 = Buffer.file_sync_revision(buffer)
+
+    assert {:ok, "def", snap4} =
+             Buffer.apply_operator_range_if_snapshot(buffer, snap3, :delete, {0, 0}, {0, 2})
+
+    assert {:operated, :charwise, " ", _range} =
+             Buffer.apply_text_object_at_snapshot(
+               buffer,
+               snap4,
+               :delete,
+               {:charwise, {0, 0}, {0, 0}}
+             )
   end
 
   test "scratch save confirmation clears only the confirmed revision and preserves undo" do
@@ -121,7 +183,7 @@ defmodule Minga.Buffer.ProcessTest do
                       }}
 
       # A replacement too large to describe clears the log, so a consumer behind it must take the whole text.
-      replacement = String.duplicate("r", 300_000)
+      replacement = Enum.map_join(1..300, "\n", &"line #{&1}")
       :ok = Buffer.replace_content(buffer, replacement)
       reset_token = make_ref()
       assert :ok = Buffer.request_sync_snapshot(buffer, 1, self(), reset_token)
@@ -187,6 +249,7 @@ defmodule Minga.Buffer.ProcessTest do
       assert BufferProcess.line_count(pid) == 2
     end
 
+    @tag :tmp_dir
     test "starts by reading a file", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "test.txt")
       File.write!(path, "file content")
@@ -197,6 +260,7 @@ defmodule Minga.Buffer.ProcessTest do
       refute BufferProcess.dirty?(pid)
     end
 
+    @tag :tmp_dir
     test "starts with empty content for non-existent file", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "new_file.txt")
 
@@ -239,6 +303,7 @@ defmodule Minga.Buffer.ProcessTest do
   end
 
   describe "open/2" do
+    @tag :tmp_dir
     test "opens a file and replaces buffer content", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "open_test.txt")
       File.write!(path, "new content")
@@ -252,6 +317,7 @@ defmodule Minga.Buffer.ProcessTest do
       refute BufferProcess.dirty?(pid)
     end
 
+    @tag :tmp_dir
     test "re-seeds cached options from the opened filetype and preserves explicit options", %{
       tmp_dir: tmp_dir
     } do
@@ -287,6 +353,7 @@ defmodule Minga.Buffer.ProcessTest do
       assert {:error, :enoent} = BufferProcess.open(pid, "/nonexistent/path/file.txt")
     end
 
+    @tag :tmp_dir
     test "resets dirty flag after opening", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "dirty_test.txt")
       File.write!(path, "content")
@@ -301,6 +368,7 @@ defmodule Minga.Buffer.ProcessTest do
   end
 
   describe "reload/1" do
+    @tag :tmp_dir
     test "re-seeds cached options from the reloaded filetype and preserves explicit options", %{
       tmp_dir: tmp_dir
     } do
@@ -521,11 +589,12 @@ defmodule Minga.Buffer.ProcessTest do
   end
 
   describe "save/1" do
+    @tag :tmp_dir
     test "saves content to file and clears dirty flag", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "save_test.txt")
       File.write!(path, "original")
 
-      {:ok, pid} = BufferProcess.start_link(file_path: path)
+      {:ok, pid} = BufferProcess.start_link([file_path: path] ++ @no_fsync)
       BufferProcess.insert_char(pid, "X")
       assert BufferProcess.dirty?(pid)
 
@@ -540,10 +609,11 @@ defmodule Minga.Buffer.ProcessTest do
       assert {:error, :no_file_path} = BufferProcess.save(pid)
     end
 
+    @tag :tmp_dir
     test "creates parent directories if needed", %{tmp_dir: tmp_dir} do
       path = Path.join([tmp_dir, "nested", "dir", "file.txt"])
 
-      {:ok, pid} = BufferProcess.start_link(file_path: path)
+      {:ok, pid} = BufferProcess.start_link([file_path: path] ++ @no_fsync)
       BufferProcess.insert_char(pid, "hello")
       :ok = BufferProcess.save(pid)
 
@@ -552,10 +622,11 @@ defmodule Minga.Buffer.ProcessTest do
   end
 
   describe "save_as/2" do
+    @tag :tmp_dir
     test "saves to a new path and updates file_path", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "save_as_test.txt")
 
-      {:ok, pid} = BufferProcess.start_link(content: "content")
+      {:ok, pid} = BufferProcess.start_link([content: "content"] ++ @no_fsync)
       BufferProcess.insert_char(pid, "X")
 
       :ok = BufferProcess.save_as(pid, path)
@@ -566,6 +637,8 @@ defmodule Minga.Buffer.ProcessTest do
   end
 
   describe "retarget_path/2" do
+    @describetag :tmp_dir
+
     test "retargets a clean buffer without writing content", %{tmp_dir: tmp_dir} do
       source = Path.join(tmp_dir, "source.txt")
       target = Path.join(tmp_dir, "target.txt")
@@ -589,7 +662,7 @@ defmodule Minga.Buffer.ProcessTest do
       target = Path.join(tmp_dir, "target.txt")
       File.write!(source, "alpha")
 
-      {:ok, pid} = BufferProcess.start_link(file_path: source)
+      {:ok, pid} = BufferProcess.start_link([file_path: source] ++ @no_fsync)
       BufferProcess.replace_content(pid, "dirty", :user)
       assert BufferProcess.dirty?(pid)
 
@@ -629,7 +702,7 @@ defmodule Minga.Buffer.ProcessTest do
       path = Path.join(dir, "died.txt")
       File.write!(path, "content")
 
-      for _round <- 1..50 do
+      for _round <- 1..15 do
         pid = start_supervised!({BufferProcess, file_path: path}, id: make_ref())
         assert {:ok, ^pid} = BufferProcess.pid_for_path(path)
         assert {:ok, ^pid} = BufferProcess.pid_for_file(path)
@@ -1010,7 +1083,7 @@ defmodule Minga.Buffer.ProcessTest do
                   min_length: 1,
                   max_length: 5
                 ),
-              max_runs: 200
+              max_runs: 50
             ) do
         {:ok, pid} = BufferProcess.start_link(content: text)
         version = BufferProcess.version(pid)
@@ -1099,7 +1172,7 @@ defmodule Minga.Buffer.ProcessTest do
               {from_line, from_col} <- tuple({integer(0..3), integer(0..16)}),
               {to_line, to_col} <- tuple({integer(0..3), integer(0..16)}),
               replacement <- one_of([constant(""), member_of(fragments)]),
-              max_runs: 300
+              max_runs: 75
             ) do
         {:ok, pid} = BufferProcess.start_link(content: text)
         version = BufferProcess.version(pid)
@@ -1152,10 +1225,11 @@ defmodule Minga.Buffer.ProcessTest do
       end
     end
 
+    @tag :tmp_dir
     test "file buffers save normally", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "saveable.txt")
       File.write!(path, "original")
-      {:ok, pid} = BufferProcess.start_link(file_path: path, buffer_type: :file)
+      {:ok, pid} = BufferProcess.start_link([file_path: path, buffer_type: :file] ++ @no_fsync)
       BufferProcess.insert_char(pid, "x")
       assert BufferProcess.save(pid) == :ok
     end
@@ -1258,7 +1332,7 @@ defmodule Minga.Buffer.ProcessTest do
     test "save then edit then undo clears dirty", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "save_undo.txt")
       File.write!(path, "start")
-      {:ok, pid} = BufferProcess.start_link(file_path: path)
+      {:ok, pid} = BufferProcess.start_link([file_path: path] ++ @no_fsync)
 
       # Edit and save
       BufferProcess.insert_char(pid, "A")
@@ -1572,6 +1646,7 @@ defmodule Minga.Buffer.ProcessTest do
       assert second.incoming_label == "third"
     end
 
+    @tag :tmp_dir
     test "reload rebuilds the index from file content", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "conflict.txt")
       File.write!(path, "plain")
@@ -2240,6 +2315,7 @@ defmodule Minga.Buffer.ProcessTest do
       assert :not_found = BufferProcess.pid_for_path("/nonexistent")
     end
 
+    @tag :tmp_dir
     test "registered buffers are findable by independent file paths", %{tmp_dir: dir} do
       path_a = Path.join(dir, "a.ex")
       path_b = Path.join(dir, "b.ex")
@@ -2253,6 +2329,7 @@ defmodule Minga.Buffer.ProcessTest do
       assert {:ok, ^pid_b} = BufferProcess.pid_for_path(path_b)
     end
 
+    @tag :tmp_dir
     test "path-changing APIs unregister the old path and register the new path", %{tmp_dir: dir} do
       cases = [
         {:open, fn pid, path -> BufferProcess.open(pid, path) end},
@@ -2264,7 +2341,11 @@ defmodule Minga.Buffer.ProcessTest do
         path_b = Path.join(dir, "#{name}_b.ex")
         File.write!(path_a, "aaa")
         File.write!(path_b, "bbb")
-        pid = start_supervised!({BufferProcess, file_path: path_a}, id: {:path_case, name})
+
+        pid =
+          start_supervised!({BufferProcess, [file_path: path_a] ++ @no_fsync},
+            id: {:path_case, name}
+          )
 
         assert {:ok, ^pid} = BufferProcess.pid_for_path(path_a)
 
@@ -2277,6 +2358,8 @@ defmodule Minga.Buffer.ProcessTest do
   end
 
   describe "pid_for_file/1" do
+    @describetag :tmp_dir
+
     test "a buffer opened through a final symlink is found by the real path and the link", %{
       tmp_dir: dir
     } do

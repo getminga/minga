@@ -35,8 +35,8 @@ defmodule Minga.Keymap.Scope.Editor do
   @impl true
   @spec keymap(Minga.Keymap.Scope.vim_state(), Minga.Keymap.Scope.context()) ::
           Bindings.node_t()
-  def keymap(:cua, _context), do: cua_trie() |> bind_stop()
-  def keymap(:normal, _context), do: Bindings.new() |> bind_stop()
+  def keymap(:cua, _context), do: cua_trie() |> bind_stop() |> bind_review_chords()
+  def keymap(:normal, _context), do: Bindings.new() |> bind_stop() |> bind_review_chords()
   def keymap(_vim_state, _context), do: Bindings.new()
 
   @impl true
@@ -47,6 +47,16 @@ defmodule Minga.Keymap.Scope.Editor do
   # Stop, so it works from a file as it does in the agent view.
   @spec bind_stop(Bindings.node_t()) :: Bindings.node_t()
   defp bind_stop(trie), do: Bindings.bind(trie, [{?., 0x08}], :agent_abort, "Stop")
+
+  # In-file Minga change review chords (docs/design/keys.md, rules 4 and 5): ⌘↩ and ⌘⌫ keep or reject the pending change from a code buffer on macOS, with ⌃↩ and ⌃⌫ as terminal and Linux twins.
+  @spec bind_review_chords(Bindings.node_t()) :: Bindings.node_t()
+  defp bind_review_chords(trie) do
+    trie
+    |> Bindings.bind([{13, 0x08}], :keep_minga_change, "Keep Minga change")
+    |> Bindings.bind([{127, 0x08}], :reject_minga_change, "Reject Minga change")
+    |> Bindings.bind([{13, 0x02}], :keep_minga_change, "Keep Minga change")
+    |> Bindings.bind([{127, 0x02}], :reject_minga_change, "Reject Minga change")
+  end
 
   @impl true
   @spec help_groups(atom()) :: [Minga.Keymap.Scope.help_group()]

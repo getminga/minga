@@ -1,5 +1,6 @@
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import Observation
 import Synchronization
@@ -21,7 +22,7 @@ struct GUIFrameRoutingTests {
                 spans: []
             ))
         }
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1,
             fullRefresh: true,
             cursorRow: 0,
@@ -33,11 +34,11 @@ struct GUIFrameRoutingTests {
             diagnosticUnderlines: [],
             documentHighlights: []
         )
-        let gui = GUIState(windowContents: [1: content])
-        let original = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
+        let gui = GUIState(windowContents: [1: try committed(content)])
+        let original = try #require(gui.editorInput.windowContent(for: 1))
 
-        let afterShell = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
-        #expect(afterShell.sharesStorage(with: original))
+        let afterShell = try #require(gui.editorInput.windowContent(for: 1))
+        #expect(afterShell === original)
 
         gui.completionState.update(
             visible: false,
@@ -45,83 +46,48 @@ struct GUIFrameRoutingTests {
             anchorCol: 0,
             selectedIndex: 0,
             rawItems: [],
-            documentation: ""
+            documentation: []
         )
-        let afterOverlay = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
-        #expect(afterOverlay.sharesStorage(with: original))
+        let afterOverlay = try #require(gui.editorInput.windowContent(for: 1))
+        #expect(afterOverlay === original)
     }
 
-    @Test("semantic impact maps focused and implicit cross-region commands")
+    @Test("Which-key transitions publish without borrowing an editor draw")
+    @MainActor func whichKeyPublishesIndependently() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher)
+        try #require(dispatcher.committedEditorSnapshot?.frameSeq == 1)
+        var editorRequests = 0
+        dispatcher.onFrameReady = { editorRequests += 1 }
+
+        let whichKey = Wire.WhichKey(visible: true, path: "SPC", breadcrumb: [.init(key: "SPC", path: "SPC")],
+                                     entries: [.init(kind: 0, key: "f", label: "Find file", icon: "file")])
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.whichKey(whichKey))
+        #expect(gui.whichKeyState.visible)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+                     coreOnly: CoreFrameHarness.whichKey(.hidden))
+        #expect(!gui.whichKeyState.visible)
+        #expect(editorRequests == 0)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
+    }
+
+    @Test("semantic impact maps what the core reports a frame changed to the regions it redraws")
     func semanticImpact() throws {
-        let content = try GUIWindowContent(
-            windowId: 1,
-            fullRefresh: true,
-            cursorRow: 0,
-            cursorCol: 0,
-            cursorShape: .block,
-            rows: [],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: []
-        )
-        let cases: [(String, RenderCommand, GUIFrameImpact)] = [
-            ("theme", .guiTheme(slots: []), .all),
-            ("resident rows and geometry", .guiWindowContent(data: content), [.editor, .editorOverlay]),
-            ("line spacing", .guiLineSpacing(spacing: 1.2), [.editor, .editorOverlay]),
-            ("completion", .guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: ""), .editorOverlay),
-            ("completion selection", .guiCompletionSelection(generation: 1, selectedItemID: "item", documentation: "docs"), .editorOverlay),
-            ("hover", .guiHoverPopup(visible: false, anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, lines: []), .editorOverlay),
-            ("picker selection", .guiPickerSelection(generation: 1, selectedItemID: 2), .windowOverlay),
-            ("act menu", .guiActMenu(nil), .windowOverlay),
-            ("sidebar", .guiFileTree(version: 1, treeFlags: 0, treeState: 0, selectedId: "", treeWidth: 0, rootPath: "", errorReason: "", entries: []), .shell),
-            ("status", .guiStatusBar(status()), [.shell, .editor]),
-            ("independent agent help", .guiAgentHelp(visible: true, groups: []), .editor),
-            ("output drawer inset", .guiOutputDrawer(OutputDrawerFixture.update(offer: 0, stream: 0)), [.shell, .windowOverlay]),
-            ("extension panels", .guiExtensionPanel([]), [.shell, .windowOverlay]),
-            ("resync overlay", .protocolError(message: "mismatch"), .windowOverlay),
-            ("frame marker", .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), []),
-            ("window callback", .setWindowBg(r: 0, g: 0, b: 0), [])
+        let cases: [(String, MingaFrameFacts, GUIFrameImpact)] = [
+            ("keyframe", MingaFrameFacts(keyframe: true), [.editor, .editorOverlay]),
+            ("resident rows and geometry", MingaFrameFacts(contentChanged: [1]), [.editor, .editorOverlay]),
+            ("gutter", MingaFrameFacts(chromeChanged: [1]), [.editor, .editorOverlay]),
+            ("line spacing", MingaFrameFacts(editorChanged: true, textMetricsChanged: true, lineSpacingX100: 120), [.editor, .editorOverlay]),
+            ("cursor shape", MingaFrameFacts(editorChanged: true), .editor),
+            ("nothing the editor draws", MingaFrameFacts(), [])
         ]
 
-        for (name, command, expected) in cases {
-            #expect(GUIFrameImpact.impact(for: command) == expected, Comment(rawValue: name))
+        for (name, facts, expected) in cases {
+            #expect(GUIFrameImpact.impact(for: facts) == expected, Comment(rawValue: name))
         }
-    }
-
-    private func status() -> StatusBarUpdate {
-        StatusBarUpdate(
-            contentKind: 0,
-            mode: 0,
-            cursorLine: 1,
-            cursorCol: 1,
-            lineCount: 1,
-            flags: 0,
-            lspStatus: 0,
-            gitBranch: "",
-            message: "",
-            filetype: "",
-            errorCount: 0,
-            warningCount: 0,
-            modelName: "",
-            messageCount: 0,
-            sessionStatus: 0,
-            infoCount: 0,
-            hintCount: 0,
-            macroRecording: 0,
-            parserStatus: 0,
-            agentStatus: 0,
-            gitAdded: 0,
-            gitModified: 0,
-            gitDeleted: 0,
-            icon: "",
-            iconColorR: 0,
-            iconColorG: 0,
-            iconColorB: 0,
-            filename: "",
-            backgroundSubagentCount: 0,
-            backgroundSubagentLabel: ""
-        )
     }
 }
 

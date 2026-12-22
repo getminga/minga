@@ -127,6 +127,13 @@ pub struct PaneFileIdentity {
     pub qualifier: Vec<u8>,
 }
 
+/// The `pane_file_icon` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneFileIcon {
+    pub icon: Vec<u8>,
+    pub color: u32,
+}
+
 /// The `pane_review_source` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaneReviewSource {
@@ -241,6 +248,8 @@ pub struct ModelineSegment {
     pub compact: Vec<u8>,
     pub key: Vec<u8>,
     pub label: Vec<u8>,
+    pub icon: Vec<u8>,
+    pub detail: Vec<u8>,
 }
 
 /// The `theme_color` structure.
@@ -357,6 +366,21 @@ pub struct WhichKeyEntry {
     pub platform_key: Vec<u8>,
 }
 
+/// The `which_key_panel_entry` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WhichKeyPanelEntry {
+    pub kind: u8,
+    pub key: Vec<u8>,
+    pub codepoint: u32,
+    pub modifiers: u8,
+    pub label: Vec<u8>,
+    pub section: Vec<u8>,
+    pub count: Vec<u8>,
+    pub count_tone: u8,
+    pub platform_key: Vec<u8>,
+    pub icon: Vec<u8>,
+}
+
 /// The `tasks_drawer_count` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TasksDrawerCount {
@@ -449,11 +473,32 @@ pub struct TasksDrawerRow {
     pub approval_offer: u64,
 }
 
+/// The `install_output_hint` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallOutputHint {
+    pub action: InstallOutputAction,
+    pub key: Vec<u8>,
+    pub label: Vec<u8>,
+}
+
+/// The `install_output_line` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallOutputLine {
+    pub id: u32,
+    pub text: Vec<u8>,
+}
+
 /// The `agent_queue_hint` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentQueueHint {
     pub action: AgentQueueAction,
     pub key: Vec<u8>,
+    pub label: Vec<u8>,
+}
+
+/// The `agent_queue_attachment` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentQueueAttachment {
     pub label: Vec<u8>,
 }
 
@@ -466,6 +511,26 @@ pub struct AgentQueueRow {
     pub label: Vec<u8>,
     pub preview: Vec<u8>,
     pub attachment_count: u16,
+    pub more_lines: u16,
+    pub send_now: u8,
+    pub attachments: Vec<AgentQueueAttachment>,
+}
+
+/// The `agent_transcript_entry_details` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentTranscriptEntryDetails {
+    pub id: u32,
+    pub has_diff: u8,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+    pub edit_filename: Vec<u8>,
+    pub started_at_unix_ms: u64,
+    pub stop_key: Vec<u8>,
+    pub timestamp: Vec<u8>,
+    pub footer_kind: u8,
+    pub footer_label: Vec<u8>,
+    pub footer_duration: Vec<u8>,
+    pub occurred_at_unix_ms: u64,
 }
 
 /// The `subagent_peek_step` structure.
@@ -523,6 +588,44 @@ pub struct EditTimelineFile {
     pub lines_added: u32,
     pub lines_removed: u32,
     pub review_status: u8,
+}
+
+/// The `notification_card` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationCard {
+    pub id: Vec<u8>,
+    pub level: NotificationLevel,
+    pub flags: u8,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub auto_dismiss_ms: u32,
+    pub title: Vec<u8>,
+    pub body: Vec<u8>,
+    pub source: Vec<u8>,
+    pub repeat_count: u16,
+    pub actions: Vec<NotificationCardAction>,
+}
+
+/// The `notification_card_action` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationCardAction {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub key: Vec<u8>,
+}
+
+/// The `extension_overlay_entry` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtensionOverlayEntry {
+    pub extension: Vec<u8>,
+    pub overlay_id: Vec<u8>,
+    pub window_id: u16,
+    pub row: u16,
+    pub col: u16,
+    pub shape: ExtensionOverlayShape,
+    pub fg: u32,
+    pub opacity: u8,
+    pub content: Vec<u8>,
 }
 
 /// The `git_status_entry` structure.
@@ -611,6 +714,10 @@ pub struct GuiWindowContentScrollPresentation {
     pub scroll_seq: u32,
     pub horizontal_pan_ack: u32,
     pub horizontal_pan_limit: u16,
+    pub scroll_ack: u32,
+    pub authoritative_scroll_seq: u64,
+    pub fold_generation: u32,
+    pub buffer_sequence: u64,
 }
 
 /// Section 12 (`accessibility`) of `gui_window_content`.
@@ -645,6 +752,12 @@ pub struct GuiWindowContentReviewFrame {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowContentMingaCursor {
     pub cursor: PaneMingaCursor,
+}
+
+/// Section 19 (`file_icon`) of `gui_window_content`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWindowContentFileIcon {
+    pub icon: PaneFileIcon,
 }
 
 /// Section 1 (`identity`) of `gui_status_bar`.
@@ -847,6 +960,12 @@ pub struct GuiWindowViewportDeltaMingaCursor {
     pub cursor: PaneMingaCursor,
 }
 
+/// Section 19 (`file_icon`) of `gui_window_viewport_delta`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWindowViewportDeltaFileIcon {
+    pub icon: PaneFileIcon,
+}
+
 /// Section 1 (`header`) of `gui_window_rows_delta`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowRowsDeltaHeader {
@@ -891,6 +1010,12 @@ pub struct GuiWindowRowsDeltaReviewFrame {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowRowsDeltaMingaCursor {
     pub cursor: PaneMingaCursor,
+}
+
+/// Section 19 (`file_icon`) of `gui_window_rows_delta`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWindowRowsDeltaFileIcon {
+    pub icon: PaneFileIcon,
 }
 
 /// Section 1 (`header`) of `gui_picker`.
@@ -1020,6 +1145,49 @@ pub struct GuiAgentChatThinkingOptions {
     pub options: Vec<ThinkingOption>,
 }
 
+/// Section 22 (`pane_label`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatPaneLabel {
+    pub focused: u8,
+}
+
+/// Section 23 (`model_pill`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatModelPill {
+    pub label: Vec<u8>,
+}
+
+/// Section 25 (`reply_chrome`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatReplyChrome {
+    pub session_started_at_unix_ms: u64,
+    pub review_key: Vec<u8>,
+}
+
+/// Section 24 (`pane_target`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatPaneTarget {
+    pub window_id: u16,
+    pub generation: u64,
+}
+
+/// Section 26 (`stop_key_hint`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatStopKeyHint {
+    pub key: Vec<u8>,
+}
+
+/// Section 27 (`transcript_focus`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatTranscriptFocus {
+    pub focused_entry_id: u32,
+    pub focused_block_index: u32,
+    pub rail_toggle_entry_id: u32,
+    pub rail_toggle_gen: u32,
+    pub scroll_cmd: u8,
+    pub scroll_gen: u32,
+}
+
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {
@@ -1040,7 +1208,6 @@ pub struct GuiCompletion {
     pub cursor_col: u16,
     pub selected_offset: u16,
     pub items: Vec<CompletionItem>,
-    pub documentation: Vec<u8>,
     pub selected_item_id: Vec<u8>,
     pub total_count: u32,
     pub matched_count: u32,
@@ -1048,10 +1215,29 @@ pub struct GuiCompletion {
     pub generation: u32,
 }
 
-/// The `gui_which_key` command.
+/// The leading fields of the `gui_which_key` command; the rest is decoded by hand in `crate::hand::gui_which_key`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiWhichKey {
+pub struct GuiWhichKeyPrefix {
     pub visible: u8,
+}
+
+/// The `gui_which_key_panel` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWhichKeyPanel {
+    pub visible: u8,
+    pub path: Vec<u8>,
+    pub crumbs: Vec<WhichKeyCrumb>,
+    pub count: Vec<u8>,
+    pub count_tone: u8,
+    pub hints: Vec<WhichKeyHint>,
+    pub entries: Vec<WhichKeyPanelEntry>,
+}
+
+/// The `gui_agent_transcript_details` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentTranscriptDetails {
+    pub epoch: u32,
+    pub entries: Vec<AgentTranscriptEntryDetails>,
 }
 
 /// The `gui_focus_owner` command.
@@ -1063,27 +1249,27 @@ pub struct GuiFocusOwner {
     pub generation: u32,
 }
 
-/// The `gui_minibuffer` command.
+/// The leading fields of the `gui_minibuffer` command; the rest is decoded by hand in `crate::hand::gui_minibuffer`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiMinibuffer {
+pub struct GuiMinibufferPrefix {
     pub visible: u8,
 }
 
-/// The `gui_hover_popup` command.
+/// The leading fields of the `gui_hover_popup` command; the rest is decoded by hand in `crate::hand::gui_hover_popup`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiHoverPopup {
+pub struct GuiHoverPopupPrefix {
     pub visible: u8,
 }
 
-/// The `gui_signature_help` command.
+/// The leading fields of the `gui_signature_help` command; the rest is decoded by hand in `crate::hand::gui_signature_help`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiSignatureHelp {
+pub struct GuiSignatureHelpPrefix {
     pub visible: u8,
 }
 
-/// The `gui_float_popup` command.
+/// The leading fields of the `gui_float_popup` command; the rest is decoded by hand in `crate::hand::gui_float_popup`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiFloatPopup {
+pub struct GuiFloatPopupPrefix {
     pub visible: u8,
 }
 
@@ -1188,6 +1374,24 @@ pub struct GuiQuickfixDrawer {
     pub rows: Vec<QuickfixDrawerRow>,
 }
 
+/// The `gui_install_output_drawer` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiInstallOutputDrawer {
+    pub offer: u64,
+    pub focused: u8,
+    pub name: Vec<u8>,
+    pub stage: InstallStage,
+    pub stage_label: Vec<u8>,
+    pub caption: Vec<u8>,
+    pub hints: Vec<InstallOutputHint>,
+    pub follow: u8,
+    pub selected_id: u32,
+    pub marked_id: u32,
+    pub replace_lines: u8,
+    pub first_retained_id: u32,
+    pub lines: Vec<InstallOutputLine>,
+}
+
 /// The `gui_task_review` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiTaskReview {
@@ -1219,6 +1423,9 @@ pub struct GuiOutputDrawer {
     pub anchor_id: u32,
     pub resume_generation: u32,
     pub scroll_sequence: u32,
+    pub level_label: Vec<u8>,
+    pub subsystem_label: Vec<u8>,
+    pub filters_changed: u8,
 }
 
 /// The `gui_agent_queue` command.
@@ -1262,9 +1469,9 @@ pub struct GuiActMenu {
     pub rows: Vec<ActMenuRow>,
 }
 
-/// The `gui_edit_timeline` command.
+/// The leading fields of the `gui_edit_timeline` command; the rest is decoded by hand in `crate::hand::gui_edit_timeline`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiEditTimeline {
+pub struct GuiEditTimelinePrefix {
     pub visible: u8,
     pub viewing_index: u16,
     pub entries: Vec<EditTimelineEntry>,
@@ -1274,8 +1481,8 @@ pub struct GuiEditTimeline {
 /// The `gui_notifications` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiNotifications {
-    pub visible: u8,
-    pub notification_count: u16,
+    pub version: u8,
+    pub notifications: Vec<NotificationCard>,
 }
 
 /// The leading fields of the `gui_sidebars` command; the rest is decoded by hand in `crate::hand::gui_sidebars`.
@@ -1288,12 +1495,12 @@ pub struct GuiSidebarsPrefix {
 /// The `gui_extension_overlay` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiExtensionOverlay {
-    pub entry_count: u8,
+    pub entries: Vec<ExtensionOverlayEntry>,
 }
 
-/// The `gui_extension_panel` command.
+/// The leading fields of the `gui_extension_panel` command; the rest is decoded by hand in `crate::hand::gui_extension_panel`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiExtensionPanel {
+pub struct GuiExtensionPanelPrefix {
     pub panel_count: u8,
 }
 
@@ -1303,6 +1510,12 @@ pub struct GuiFileTreePrefix {
     pub visible: u8,
     pub flags: u8,
     pub status: u8,
+}
+
+/// The `reset_probe` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResetProbe {
+    pub epoch: u32,
 }
 
 /// The `gui_picker` command (0x77). A section the frame did not send is `None`.

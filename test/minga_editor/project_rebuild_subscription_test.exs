@@ -1,5 +1,5 @@
 defmodule MingaEditor.ProjectRebuildSubscriptionTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   test "the Editor listens for both rebuild outcomes so an open file picker never waits on a failed rebuild" do
     ctx = start_editor("hello")

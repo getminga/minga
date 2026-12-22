@@ -134,8 +134,8 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
 
     _ = Manager.register_buffer(good, %BufferConfig{language: "json"}, server: server)
 
-    barrier = await_stalled_parse(server, bad, signal)
-    send(server, {:parser_stalled, barrier})
+    {barrier, timer} = await_stalled_parse(server, bad, signal)
+    send(server, {:timeout, timer, {:parser_stalled, barrier}})
 
     assert_receive {:DOWN, ^port_ref, :port, ^port, _reason}
     assert_receive {:minga_event, :log_message, %Events.LogMessageEvent{text: text}}
@@ -226,8 +226,8 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
         in_flight = state.work.in_flight
 
         with {barrier, {:parse, ^buffer, _, _, _}} <- InFlight.head(in_flight),
-             {^barrier, _timer} <- InFlight.watchdog(in_flight) do
-          barrier
+             {^barrier, timer} <- InFlight.watchdog(in_flight) do
+          {barrier, timer}
         else
           _ -> nil
         end
@@ -238,7 +238,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   end
 
   defp build_hostile_toml(dir, name, flags) do
-    toml = Path.expand("../../../zig/vendor/grammars/toml/src", __DIR__)
+    toml = Path.expand("../../../rust/minga-treesitter-sys/vendor/grammars/toml/src", __DIR__)
 
     scanner =
       Path.expand("../../support/fixtures/parser_fault_grammars/hostile_scanner.c", __DIR__)

@@ -20,6 +20,24 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
 
   @moduletag :tmp_dir
 
+  setup %{tmp_dir: dir} do
+    on_exit(fn -> cleanup_tmp_buffers(dir) end)
+    :ok
+  end
+
+  @spec cleanup_tmp_buffers(String.t()) :: :ok
+  defp cleanup_tmp_buffers(dir) do
+    prefix = Path.expand(dir) <> "/"
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if is_binary(path) and String.starts_with?(path, prefix) do
+        DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
+  end
+
   test "Visual g. sends exactly the chosen rows to Quickfix from a read-only export", %{
     tmp_dir: dir
   } do
@@ -388,11 +406,15 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     target = Path.join(dir, "symbols.txt")
     File.write!(target, "é😀 target\n")
     source = ctx.buffer
+    parent = self()
 
     client =
       start_supervised!(
         {Task,
          fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+           send(parent, {:workspace_symbol_client_ready, self()})
+
            serve_workspace_symbols(%{
              "name" => "target",
              "kind" => 12,
@@ -403,6 +425,8 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
            })
          end}
       )
+
+    assert_receive {:workspace_symbol_client_ready, ^client}
 
     SyncServer.put_clients(source, [client])
     on_exit(fn -> :ets.delete(SyncServer.registry_table(), source) end)

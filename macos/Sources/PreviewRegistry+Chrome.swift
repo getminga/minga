@@ -18,16 +18,17 @@ extension PreviewRegistry {
 
         let leftSegments = [
             Wire.StatusBarSegment(id: 0, kind: "mode", text: " NORMAL ", fgColor: 0x000000, bgColor: 0x7AA2F7, attrs: 1, command: ""),
-            Wire.StatusBarSegment(id: 1, kind: "git", text: " main ", fgColor: 0xBB9AF7, bgColor: 0x000000, attrs: 0, command: "git_branch_picker"),
-            Wire.StatusBarSegment(id: 2, kind: "filename", text: " editor.ex [+] ", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "buffer_list"),
+            Wire.StatusBarSegment(id: 1, kind: "filename", text: "editor.ex ●", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "buffer_list", compact: "editor.ex ●", label: "lib/minga_editor/editor.ex, unsaved", icon: "file", detail: "lib/minga_editor"),
+            Wire.StatusBarSegment(id: 2, kind: "git", text: "main", fgColor: 0xBB9AF7, bgColor: 0x000000, attrs: 0, command: "git_branch_picker", drop: 4, label: "Branch main, 11 changed lines", icon: "branch"),
+            Wire.StatusBarSegment(id: 3, kind: "errors", text: "1", fgColor: 0xF7768E, bgColor: 0x000000, attrs: 0, command: "diagnostic_list", label: "1 error", icon: "error"),
+            Wire.StatusBarSegment(id: 4, kind: "warnings", text: "2", fgColor: 0xE0AF68, bgColor: 0x000000, attrs: 0, command: "diagnostic_list", drop: 6, label: "2 warnings", icon: "warning"),
             // Near-limit subscription usage: the BEAM sends this generic chip only at 80% or more.
-            Wire.StatusBarSegment(id: 3, kind: "plan_limit", text: " Claude 82% · 5h ", fgColor: 0xE0AF68, bgColor: 0x000000, attrs: 0, command: "agent_pick_model"),
+            Wire.StatusBarSegment(id: 5, kind: "plan_limit", text: "Claude 82% · 5h", fgColor: 0xE0AF68, bgColor: 0x000000, attrs: 0, command: "agent_pick_model", icon: "plan_limit"),
         ]
         let rightSegments = [
-            Wire.StatusBarSegment(id: 0, kind: "diagnostics", text: " 0 ", fgColor: 0xF7768E, bgColor: 0x000000, attrs: 0, command: "diagnostic_list"),
-            Wire.StatusBarSegment(id: 1, kind: "diagnostics", text: " 2 ", fgColor: 0xE0AF68, bgColor: 0x000000, attrs: 0, command: "diagnostic_list"),
-            Wire.StatusBarSegment(id: 2, kind: "filetype", text: " Elixir ", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "set_language"),
-            Wire.StatusBarSegment(id: 3, kind: "position", text: " Ln 42, Col 9 ", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "goto_line"),
+            Wire.StatusBarSegment(id: 0, kind: "mcp", text: "MCP on · 1 client", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "", compact: "MCP on", icon: "mcp"),
+            Wire.StatusBarSegment(id: 1, kind: "filetype", text: "Elixir", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "set_language", drop: 2, icon: "filetype"),
+            Wire.StatusBarSegment(id: 2, kind: "position", text: "Ln 42, Col 9", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "goto_line", drop: 3),
         ]
 
         state.update(from: StatusBarUpdate(
@@ -304,15 +305,23 @@ extension PreviewRegistry {
                       text: "Snippet definitions reloaded."),
                 .init(id: 3, level: .warning, subsystem: .git, tsSecs: 34869, hasSource: true,
                       text: "Could not refresh Git status. Try opening Git status again."),
+                .init(id: 4, level: .error, subsystem: .lsp, tsSecs: 34878, hasSource: false,
+                      text: """
+                      elixir-ls failed to start
+                      ** (ErlangError) Erlang error: :enoent
+                          (elixir 1.20.5) lib/system.ex:1121: System.cmd/3
+                      """),
             ]
         }
         let height: CGFloat = 250
         state.update(.init(
             offer: 1, streamInstance: 1, focused: true, title: title, levelMask: warnings ? 12 : 14,
             subsystemMask: 255, query: empty ? "ownership" : "", selectedID: rows.last?.id ?? 0,
-            follow: !narrow, heightPercent: 50, replaceRows: true, firstRetainedID: 1, rows: rows,
-            anchorID: narrow ? rows.first?.id ?? 0 : 0, resumeGeneration: 0, scrollSequence: 0
-        ))
+            follow: !narrow, heightPercent: 50,
+            anchorID: narrow ? rows.first?.id ?? 0 : 0, resumeGeneration: 0, scrollSequence: 0,
+            levelLabel: warnings ? "Warnings and errors" : "Info and up", subsystemLabel: "All sources",
+            filtersChanged: empty
+        ), rows: OutputDrawerState.Rows(rows))
         return OutputDrawerView(state: state, sendAction: { _ in }, availableHeight: height * 2)
             .frame(width: narrow ? 180 : 800, height: height)
             .background(theme.editorBg)

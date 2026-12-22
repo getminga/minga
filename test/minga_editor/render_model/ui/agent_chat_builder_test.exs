@@ -19,6 +19,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   alias MingaAgent.ToolCall
   alias Minga.Config.Options
   alias Minga.Editing.Scroll
+  alias Minga.Frontend.Adapter.GUI.AgentChatEncoder
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
@@ -116,6 +117,19 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert built_model_name(selection) == "Anthropic:Claude Sonnet 4.5"
     end
 
+    test "the model pill reads the short model name and the level it runs at" do
+      selection =
+        ModelSelectionFixture.selection(
+          request_provider: :anthropic,
+          model_id: "claude-sonnet-5",
+          display_name: "Claude Sonnet 5",
+          provider_label: "Anthropic",
+          reasoning: %{effort: "low", options: ["off", "low", "high"]}
+        )
+
+      assert built(selection).model_pill == "Sonnet 5 · Low"
+    end
+
     test "a route display name containing the frontend separator is not split" do
       selection =
         ModelSelectionFixture.selection(
@@ -129,6 +143,36 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         )
 
       assert built_model_name(selection) == "Claude Haiku"
+    end
+  end
+
+  describe "the conversation pane's label" do
+    test "is absent while the conversation fills the window, and follows focus once the layout labels its pane" do
+      ctx = context(fake_session_pid(), synced_panel([]))
+      assert %{pane_label: nil, pane_target: {1, _}} = AgentChatBuilder.build(ctx)
+
+      chat = Map.fetch!(ctx.layout.window_layouts, 1)
+      labelled = Map.put(chat, :file_label, {0, 41, 39, 1})
+      ctx = %{ctx | layout: %{ctx.layout | window_layouts: %{1 => labelled}}}
+
+      assert AgentChatBuilder.build(%{ctx | windows: %{ctx.windows | active: 1}}).pane_label ==
+               :focused
+
+      assert AgentChatBuilder.build(%{ctx | windows: %{ctx.windows | active: 2}}).pane_label ==
+               :unfocused
+
+      headered = Map.put(chat, :pane_header, true)
+      gui_ctx = %{ctx | layout: %{ctx.layout | window_layouts: %{1 => headered}}}
+
+      focused_model = AgentChatBuilder.build(%{gui_ctx | windows: %{gui_ctx.windows | active: 1}})
+      assert focused_model.pane_label == :focused
+      assert {1, _} = focused_model.pane_target
+
+      unfocused_model =
+        AgentChatBuilder.build(%{gui_ctx | windows: %{gui_ctx.windows | active: 2}})
+
+      assert unfocused_model.pane_label == :unfocused
+      assert {1, _} = unfocused_model.pane_target
     end
   end
 
@@ -252,7 +296,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     {model.model_name, model.thinking_level, model.pending_model_change}
   end
 
-  defp built_model_name(selection) do
+  defp built_model_name(selection), do: built(selection).model_name
+
+  defp built(selection) do
     session = fake_session_pid()
 
     connection = %ConnectionSnapshot{
@@ -264,9 +310,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       problem: nil
     }
 
-    context(session, synced_panel([]), connection: connection)
-    |> AgentChatBuilder.build()
-    |> Map.fetch!(:model_name)
+    AgentChatBuilder.build(context(session, synced_panel([]), connection: connection))
   end
 
   describe "a failed start" do
@@ -419,8 +463,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
              {101, :assistant, "old pinned"},
              {_, :system, "── pinned ──"},
              {_, :system, "── 2 earlier messages hidden ──"},
-             {103, :assistant, "visible"},
-             {_, :system, "Agent UI registry online"}
+             {103, :assistant, "visible"}
            ] = summaries
 
     refute {:user, "hidden"} in Enum.map(summaries, fn {_id, type, text} -> {type, text} end)
@@ -455,6 +498,64 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert Enum.count(moved.candidates) == 8
       assert Enum.at(moved.candidates, moved.selected).id == "lib/dir_13/file_13.ex"
       assert moved.selected == 7
+    end
+
+    test "the inline model chooser encodes eight fully highlighted gateway IDs" do
+      alias MingaAgent.{ModelCandidate, ModelSelection}
+      alias MingaAgent.ModelSelection.Route
+      alias MingaEditor.Agent.SlashCommand
+
+      id = String.duplicate("x", 255)
+
+      models =
+        for gateway <- 1..9 do
+          name = "gateway-#{gateway}"
+
+          selection =
+            ModelSelectionFixture.selection(
+              request_provider: :contributed,
+              origin: {:contributed, name, id},
+              model_provider: name,
+              model_id: id,
+              route_id: Route.contributed_id(name, id)
+            )
+
+          ModelCandidate.new(selection, [], nil, %{
+            display_name: name,
+            status: MingaAgent.InferenceRoute.Status.unknown()
+          })
+        end
+
+      rows =
+        SlashCommand.model_completion_candidates(
+          "model " <> id,
+          SlashCommand.model_entries(models)
+        )
+
+      expected = "model " <> ModelSelection.id(Enum.fetch!(models, 8).selection)
+
+      panel = %{
+        synced_panel([])
+        | mention_completion: %{
+            candidates: Enum.map(rows, & &1.insert),
+            slash_candidates: Enum.map(rows, &{&1.label, &1.description}),
+            slash_presentation: Enum.map(rows, &Map.take(&1, [:tag, :group, :matches])),
+            selected: 8,
+            anchor_col: 0,
+            anchor_line: 0,
+            total: 9
+          }
+      }
+
+      model = context(fake_session_pid(), panel) |> AgentChatBuilder.build()
+      assert %{candidates: candidates, selected: index, note: "+1 more"} = model.prompt_completion
+      assert [_, _, _, _, _, _, _, _] = candidates
+      assert %{id: ^expected, name: ^id, matches: positions} = Enum.at(candidates, index)
+      assert positions == Enum.to_list(0..254)
+
+      {packet, _caches} = AgentChatEncoder.encode(model, Caches.new())
+      assert :binary.match(packet, expected) != :nomatch
+      assert byte_size(packet) < 10_000
     end
 
     test "a file row leads with the file name and follows with its directory" do
@@ -523,6 +624,77 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert Enum.count(model.candidates) == 8
       selected = Enum.at(model.candidates, model.selected)
       assert {selected.id, selected.name, selected.detail} == {"cmd11", "/cmd11", "Run cmd11"}
+    end
+
+    test "a slash row carries its tag, group and matched letters" do
+      comp =
+        ["thinking off", "thinking low"]
+        |> mention(0)
+        |> Map.merge(%{
+          prefix: "thinking ",
+          slash_candidates: [{"off", "No additional reasoning effort"}, {"low", "Low"}],
+          slash_presentation: [
+            %{tag: "", group: "Thinking · Sonnet", matches: []},
+            %{tag: "current", group: "Thinking · Sonnet", matches: [0]}
+          ]
+        })
+
+      assert [
+               %{name: "off", tag: "", group: "Thinking · Sonnet", matches: []},
+               %{name: "low", tag: "current", group: "Thinking · Sonnet", matches: [0]}
+             ] = completion(comp).candidates
+    end
+
+    test "a file row highlights the typed letters in its name, using the last segment of a folder query" do
+      alias MingaEditor.Agent.MentionCompletion
+      alias MingaEditor.Agent.MentionRanking.Signals
+
+      files = ["lib/minga_agent/retry.ex", "lib/minga_agent/credentials/secret_store.ex"]
+      opened = MentionCompletion.new(files, %Signals{}, 0, 0)
+
+      rows =
+        opened
+        |> MentionCompletion.update_prefix("ret")
+        |> completion()
+        |> Map.fetch!(:candidates)
+
+      assert %{matches: [0, 1, 2]} = Enum.find(rows, &(&1.name == "retry.ex"))
+      assert %{matches: [3, 4, 5]} = Enum.find(rows, &(&1.name == "secret_store.ex"))
+
+      rows =
+        opened
+        |> MentionCompletion.update_prefix("lib/minga_agent/re")
+        |> completion()
+        |> Map.fetch!(:candidates)
+
+      assert %{matches: [0, 1]} = Enum.find(rows, &(&1.name == "retry.ex"))
+    end
+
+    test "while the popup is open the composer's border names the popup's keys, not send" do
+      session = fake_session_pid()
+      comp = mention(["lib/a.ex", "lib/b.ex"], 0)
+
+      panel = %{
+        synced_panel([{:assistant, "hi"}])
+        | input_focused: true,
+          mention_completion: comp
+      }
+
+      model = context(session, panel) |> AgentChatBuilder.build()
+
+      assert model.composer_hints == [
+               {"↑↓", "move"},
+               {"⇥", "select"},
+               {"↩", "attach"},
+               {"esc", "close"}
+             ]
+
+      commands = Map.put(comp, :slash_candidates, [{"clear", "Start"}, {"compact", "Summarise"}])
+
+      model =
+        context(session, %{panel | mention_completion: commands}) |> AgentChatBuilder.build()
+
+      assert model.composer_hints == [{"↑↓", "move"}, {"⇥", "select"}, {"esc", "close"}]
     end
   end
 
@@ -708,6 +880,23 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  # The Session announces the Continue offer before the stopped status, and ↩ acts on the offer
+  # (`MingaEditor.Commands.Agent.scope_send_or_queue/1`), so the hint names continue, not queue.
+  test "the focused composer hints ↩ continue while the stopped status is still on its way" do
+    session = fake_session_pid()
+    panel = %{synced_panel([{:assistant, "hi"}]) | input_focused: true}
+
+    agent =
+      %AgentState{}
+      |> AgentState.apply_session_snapshot(session, :thinking, nil, nil, nil)
+      |> AgentState.project_continue_target(session, {"session-A", "stopped-request"})
+
+    model = context(session, panel, agent: agent) |> AgentChatBuilder.build()
+
+    assert {"↩", "continue"} in model.composer_hints
+    refute {"↩", "queue"} in model.composer_hints
+  end
+
   test "build/1 emits semantic assistant markdown blocks in resident transcript when cache has them" do
     session = fake_session_pid()
 
@@ -750,8 +939,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert [
              {1, :assistant, "first"},
              {2, :assistant, "second"},
-             {3, :assistant, "third"},
-             {_, :system, "Agent UI registry online"}
+             {3, :assistant, "third"}
            ] = Enum.map(model.resident_messages, &message_summary/1)
 
     # transcript_epoch is a stable, non-nil change token for the session.
@@ -771,7 +959,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end)
 
     session = fake_session_pid()
-    panel = synced_panel([{:assistant, "first"}, {:assistant, "second"}])
+    panel = synced_panel([{:assistant, "first"}, {:assistant, "second"}, {:assistant, "third"}])
     uncapped = context(session, panel) |> AgentChatBuilder.build()
     retained = Enum.take(uncapped.resident_messages, -2)
 
@@ -800,7 +988,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       context(session, panel)
       |> AgentChatBuilder.build()
 
-    assert [{_, :system, text}, {_, :system, "Agent UI registry online"}] =
+    assert [{_, :system, text}] =
              Enum.map(model.resident_messages, &message_summary/1)
 
     assert text =~ "Connect a provider"
@@ -818,7 +1006,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       context(session, panel)
       |> AgentChatBuilder.build()
 
-    assert [{_, :system, text}, {_, :system, "Agent UI registry online"}] =
+    assert [{_, :system, text}] =
              Enum.map(model.resident_messages, &message_summary/1)
 
     assert text =~ "Pick a model"
@@ -835,7 +1023,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       context(session, panel)
       |> AgentChatBuilder.build()
 
-    assert [{_, :system, "Session started"}, {_, :system, "Agent UI registry online"}] =
+    assert [{_, :system, "Session started"}] =
              Enum.map(model.resident_messages, &message_summary/1)
   end
 
@@ -865,6 +1053,32 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert "+new" in view.preview_lines
   end
 
+  test "build/1 gives completed external edit_file calls a diff preview even with empty result" do
+    session = fake_session_pid()
+
+    tool_call =
+      ToolCall.new("tc-ext-edit", "edit_file", %{
+        "Path" => "lib/protocol.ex",
+        "Target" => "old_line",
+        "Replacement" => "new_line"
+      })
+      |> ToolCall.complete("")
+
+    panel = synced_panel([{:tool_call, tool_call}], styled_messages: [nil])
+
+    model =
+      context(session, panel)
+      |> AgentChatBuilder.build()
+
+    assert {1, {:tool_call, view}} = List.first(model.resident_messages)
+    assert view.name == "edit_file"
+    assert view.summary == "lib/protocol.ex"
+    assert {view.state, view.step} == {:done, "Edited lib/protocol.ex"}
+    assert view.result == ""
+    assert view.preview_kind == :diff
+    assert view.preview_lines == ["file: lib/protocol.ex", "-old_line", "+new_line"]
+  end
+
   test "build/1 omits raw inspected preview lines for completed read-only tool calls" do
     session = fake_session_pid()
 
@@ -875,12 +1089,16 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       {"list_directory", %{"path" => "lib"}, "lib"}
     ]
 
+    # A note between the calls keeps each one its own row; adjacent ones would fold into one grouped row.
     panel =
       read_only_calls
-      |> Enum.map(fn {name, args, _summary} ->
-        {:tool_call, ToolCall.new("tc-#{name}", name, args) |> ToolCall.complete("ok")}
+      |> Enum.flat_map(fn {name, args, _summary} ->
+        [
+          {:tool_call, ToolCall.new("tc-#{name}", name, args) |> ToolCall.complete("ok")},
+          {:system, "between", :info}
+        ]
       end)
-      |> synced_panel(styled_messages: List.duplicate(nil, Enum.count(read_only_calls)))
+      |> synced_panel(styled_messages: List.duplicate(nil, 2 * Enum.count(read_only_calls)))
 
     model =
       context(session, panel)
@@ -899,6 +1117,38 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
            ]
 
     assert Enum.all?(views, &(&1.preview_lines == []))
+  end
+
+  test "a run of finished reads and searches shows as one row that counts them and lists each call" do
+    session = fake_session_pid()
+
+    calls = [
+      ToolCall.new("tc-a", "read_file", %{"path" => "lib/a.ex"}) |> ToolCall.complete("ok"),
+      ToolCall.new("tc-b", "read_file", %{"path" => "lib/b.ex"}) |> ToolCall.complete("ok"),
+      ToolCall.new("tc-c", "grep", %{"pattern" => "retry", "path" => "lib"})
+      |> ToolCall.complete("ok"),
+      ToolCall.new("tc-d", "shell", %{"command" => "mix test"}) |> ToolCall.complete("ok"),
+      ToolCall.new("tc-e", "read_file", %{"path" => "lib/e.ex"}) |> ToolCall.complete("ok")
+    ]
+
+    panel =
+      calls
+      |> Enum.map(&{:tool_call, &1})
+      |> synced_panel(styled_messages: List.duplicate(nil, Enum.count(calls)))
+
+    model = context(session, panel) |> AgentChatBuilder.build()
+    views = for {_id, {:tool_call, view}} <- model.resident_messages, do: view
+
+    assert Enum.map(views, &{&1.state, &1.step}) == [
+             {:done, "Read 2 files and searched for 1 pattern"},
+             {:done, "Ran `mix test`"},
+             {:done, "Read lib/e.ex"}
+           ]
+
+    [group | _] = views
+    assert group.result == "Read lib/a.ex\nRead lib/b.ex\nSearched for retry in lib"
+    assert group.collapsed
+    assert group.preview_lines == []
   end
 
   test "build/1 uses captured write_file previews instead of recomputing current disk state" do
@@ -1055,7 +1305,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     for {name, args, headline} <- [
           {"write_file", %{"path" => "./notes.txt", "content" => "hello"}, "Write ./notes.txt?"},
           {"shell", %{"command" => "mix ecto.reset"}, "Run `mix ecto.reset`?"},
+          {"edit_file", %{"path" => "lib/a.ex"}, "Edit lib/a.ex?"},
           {"multi_edit_file", %{"path" => "lib/a.ex"}, "Edit lib/a.ex?"},
+          {"apply_diff", %{"path" => "lib/a.ex"}, "Apply a diff to lib/a.ex?"},
           {"lsp_rename", %{}, "Run lsp rename?"}
         ] do
       target = ApprovalTarget.new("session-A", "request-1", "tool-1")
@@ -1073,6 +1325,43 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       refute headline =~ name
     end
+  end
+
+  test "a queued tool shows a waiting step until the worker starts its clock" do
+    session = fake_session_pid()
+    tool = ToolCall.waiting("tool-1", "shell", %{"command" => "mix test"}, nil)
+    started = ToolCall.begin_execution(tool, -10, 100)
+
+    waiting_chat =
+      context(session, synced_panel([{:tool_call, tool}])) |> AgentChatBuilder.build()
+
+    assert [
+             {id,
+              {:tool_call,
+               %ToolCallView{
+                 state: :waiting,
+                 step: "Waiting to run `mix test`",
+                 started_at_unix_ms: nil,
+                 stop_key: nil
+               } = waiting}}
+             | _
+           ] = waiting_chat.resident_messages
+
+    assert {^id, _body, nil} = AgentChatMessageCodec.resident_entry({id, {:tool_call, waiting}})
+
+    running_chat =
+      context(session, synced_panel([{:tool_call, started}])) |> AgentChatBuilder.build()
+
+    assert [
+             {^id,
+              {:tool_call,
+               %ToolCallView{
+                 state: :working,
+                 step: "Running `mix test`",
+                 started_at_unix_ms: 100
+               }}}
+             | _
+           ] = running_chat.resident_messages
   end
 
   test "build/1 does not reactivate historical tool cards when a request reuses a tool ID" do
@@ -1354,7 +1643,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     panel = synced_panel([message], message_ids: [{42, message}])
     pending = context(session, panel, agent: agent) |> AgentChatBuilder.build()
 
-    assert [{42, {:approval_tool_call, %ApprovalView{}}} | _] = pending.resident_messages
+    assert [
+             {42, {:approval_tool_call, %ApprovalView{}}}
+             | _
+           ] =
+             pending.resident_messages
 
     failure = StartFailure.timed_out(StartRequest.default())
 
@@ -1370,7 +1663,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert model.visible?
       assert model.lifecycle == presented
       assert model.prompt == "Unsent draft café"
-      refute Enum.any?(model.resident_messages, &match?({_, {:approval_tool_call, _}}, &1))
+
+      refute Enum.any?(
+               model.resident_messages,
+               &(match?({_, {:approval_tool_call, _}}, &1) or
+                   match?({_, {:approval_tool_call, _}, _}, &1))
+             )
     end
 
     resolved_agent = AgentState.clear_approval(agent, target, session)
@@ -1390,11 +1688,47 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert view.is_error == resolved_tool.is_error
       assert view.preview_kind == :command
       assert view.preview_lines == ["echo hello"]
-      refute Enum.any?(model.resident_messages, &match?({_, {:approval_tool_call, _}}, &1))
+
+      refute Enum.any?(
+               model.resident_messages,
+               &(match?({_, {:approval_tool_call, _}}, &1) or
+                   match?({_, {:approval_tool_call, _}, _}, &1))
+             )
     end
   end
 
   describe "streamed transcript transfer" do
+    test "carries occurred_at_unix_ms on annotated transcript entries and omits it when absent" do
+      session = fake_session_pid()
+      at = ~U[2026-12-20 18:15:30.456Z]
+      style = {nil, %{}, fn _message, _id, _syntax -> nil end}
+
+      source =
+        SourceTranscript.new([], at, make_ref())
+        |> SourceTranscript.append(MingaAgent.TranscriptEntry.occurring({:user, "Hello"}, at))
+
+      {:snapshot, snapshot} = SourceTranscript.since(source, :snapshot)
+
+      projection =
+        TranscriptProjection.replace(
+          TranscriptProjection.new(),
+          snapshot.entries,
+          snapshot.pinned_ids,
+          snapshot.cursor,
+          style
+        )
+
+      panel = Panel.install_transcript(Panel.new(), projection, :keep)
+      model = session |> context(panel) |> AgentChatBuilder.build()
+
+      assert [{1, {:user, "Hello"}, presentation} | _rest] = model.resident_messages
+      assert presentation.occurred_at_unix_ms == DateTime.to_unix(at, :millisecond)
+
+      plain_panel = synced_panel([{:user, "Legacy"}])
+      plain_model = session |> context(plain_panel) |> AgentChatBuilder.build()
+      assert [{1, {:user, "Legacy"}} | _rest] = plain_model.resident_messages
+    end
+
     test "a streamed text batch sends only the changed tail entry within the epoch" do
       frame = streamed_frame(100)
 
@@ -1581,6 +1915,160 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   defp resident_messages(root) do
     {messages, _truncated?} = MingaEditor.RenderModel.UI.AgentChatResident.resident_messages(root)
     messages
+  end
+
+  describe "transcript focus" do
+    test "emits focus when transcript owns keys and suppresses it when composer, question, queue, approval, or another surface competes" do
+      session = fake_session_pid()
+
+      base_panel = %{
+        synced_panel([{:user, "hi"}])
+        | input_focused: false,
+          focused_transcript_item: {10, 1},
+          rail_toggle_entry_id: 4,
+          rail_toggle_gen: 2,
+          scroll_cmd: :page_down,
+          scroll_gen: 5
+      }
+
+      # Active transcript focus
+      model = context(session, base_panel) |> AgentChatBuilder.build()
+
+      assert model.transcript_focus == %{
+               focused_entry_id: 10,
+               focused_block_index: 1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
+      # Suppressed while composer holds focus (still carries rail toggle and scroll signals)
+      composer = context(session, %{base_panel | input_focused: true}) |> AgentChatBuilder.build()
+
+      assert composer.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
+      # Suppressed while a question card is pending
+      q_target = %MingaAgent.Question.Target{
+        session_id: "fixture-agent",
+        request_id: "request",
+        checkpoint_id: "checkpoint",
+        tool_call_id: "question"
+      }
+
+      {:ok, question} = MingaAgent.Question.new("Pick one?", ["A", "B"])
+      q_agent = AgentState.project_question(%AgentState{}, session, {q_target, question})
+      with_q = context(session, base_panel, agent: q_agent) |> AgentChatBuilder.build()
+
+      assert with_q.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
+      # Suppressed while queue surface is focused
+      origin = {"fixture-agent", session, "fixture-agent"}
+
+      focused_queue =
+        %MingaEditor.Agent.QueueSurface{}
+        |> MingaEditor.Agent.QueueSurface.bind(origin)
+        |> MingaEditor.Agent.QueueSurface.open(:transcript)
+
+      with_queue = context(session, base_panel, queue: focused_queue) |> AgentChatBuilder.build()
+
+      assert with_queue.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
+      # Suppressed while an approval card is waiting
+      approval_target = ApprovalTarget.new("session-A", "request-1", "tool-1")
+
+      approval =
+        PublicApproval.new(
+          approval_target,
+          "shell",
+          %{"command" => "mix test"},
+          Preview.new(:command, "mix test", [])
+        )
+
+      a_agent =
+        AgentState.set_pending_approval(%AgentState{}, PendingApproval.new(session, approval))
+
+      with_approval = context(session, base_panel, agent: a_agent) |> AgentChatBuilder.build()
+
+      assert with_approval.transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
+      # Suppressed when focus_owner surface is not :agent
+      other_ctx = context(session, base_panel)
+      other_ctx = put_in(other_ctx.intent.frame.focus_owner.surface, :editor)
+
+      assert AgentChatBuilder.build(other_ctx).transcript_focus == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 4,
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
+             }
+
+      # Still emits transcript_focus when only scroll_gen is nonzero
+      scroll_only_panel = %{
+        base_panel
+        | input_focused: true,
+          focused_transcript_item: nil,
+          rail_toggle_entry_id: 0,
+          rail_toggle_gen: 0,
+          scroll_cmd: :bottom,
+          scroll_gen: 3
+      }
+
+      assert context(session, scroll_only_panel)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:transcript_focus) == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 0,
+               rail_toggle_gen: 0,
+               scroll_cmd: :bottom,
+               scroll_gen: 3
+             }
+
+      # Returns nil when unfocused and no rail toggle or scroll command has occurred
+      idle_panel = %{
+        base_panel
+        | focused_transcript_item: nil,
+          rail_toggle_entry_id: 0,
+          rail_toggle_gen: 0,
+          scroll_cmd: :none,
+          scroll_gen: 0
+      }
+
+      assert context(session, idle_panel)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:transcript_focus) == nil
+    end
   end
 
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))

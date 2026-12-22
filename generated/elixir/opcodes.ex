@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 102
+  def protocol_version, do: 122
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -82,6 +82,8 @@ defmodule Minga.Protocol.Opcodes do
   def agent_desktop_notification, do: 0x61
   @spec protocol_error() :: non_neg_integer()
   def protocol_error, do: 0x18
+  @spec reset_probe() :: non_neg_integer()
+  def reset_probe, do: 0x63
 
   # Config
   @spec set_font() :: non_neg_integer()
@@ -134,6 +136,8 @@ defmodule Minga.Protocol.Opcodes do
   def set_budget, do: 0x44
   @spec prepare_language() :: non_neg_integer()
   def prepare_language, do: 0x46
+  @spec request_ancestor_chain() :: non_neg_integer()
+  def request_ancestor_chain, do: 0x47
 
   # Parser Responses
   @spec highlight_names() :: non_neg_integer()
@@ -170,6 +174,8 @@ defmodule Minga.Protocol.Opcodes do
   def highlight_line_spans, do: 0x41
   @spec budget_exceeded() :: non_neg_integer()
   def budget_exceeded, do: 0x45
+  @spec ancestor_chain_result() :: non_neg_integer()
+  def ancestor_chain_result, do: 0x48
 
   # Gui Chrome
   @spec gui_which_key() :: non_neg_integer()
@@ -290,6 +296,12 @@ defmodule Minga.Protocol.Opcodes do
   def gui_task_review, do: 0xB6
   @spec gui_drop_result() :: non_neg_integer()
   def gui_drop_result, do: 0xB7
+  @spec gui_which_key_panel() :: non_neg_integer()
+  def gui_which_key_panel, do: 0xB8
+  @spec gui_agent_transcript_details() :: non_neg_integer()
+  def gui_agent_transcript_details, do: 0xB9
+  @spec gui_install_output_drawer() :: non_neg_integer()
+  def gui_install_output_drawer, do: 0xBA
 
 
   # GUI action sub-opcodes (Frontend to BEAM)
@@ -469,5 +481,11 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_task_review_action, do: 0x80
   @spec gui_action_agent_open_transcript_source() :: non_neg_integer()
   def gui_action_agent_open_transcript_source, do: 0x81
+  @spec gui_action_pane_row_fit() :: non_neg_integer()
+  def gui_action_pane_row_fit, do: 0x86
+  @spec gui_action_install_output_drawer_action() :: non_neg_integer()
+  def gui_action_install_output_drawer_action, do: 0x87
+  @spec gui_action_chat_visible_anchor() :: non_neg_integer()
+  def gui_action_chat_visible_anchor, do: 0x88
 
 end

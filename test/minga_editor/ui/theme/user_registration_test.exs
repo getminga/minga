@@ -19,7 +19,7 @@ defmodule MingaEditor.UI.Theme.UserRegistrationTest do
   end
 
   test "register_user_themes makes themes available via get/1" do
-    doom = Theme.get!(:doom_one)
+    doom = Theme.get!(:catppuccin_frappe)
 
     loaded = %MingaEditor.UI.Theme.Loader.LoadedTheme{
       name: :test_user_theme,
@@ -36,24 +36,24 @@ defmodule MingaEditor.UI.Theme.UserRegistrationTest do
   end
 
   test "user themes take precedence over built-in" do
-    doom = Theme.get!(:doom_one)
-    custom = %{doom | name: :doom_one, editor: %{doom.editor | fg: 0x123456}}
+    doom = Theme.get!(:catppuccin_frappe)
+    custom = %{doom | name: :catppuccin_frappe, editor: %{doom.editor | fg: 0x123456}}
 
     loaded = %MingaEditor.UI.Theme.Loader.LoadedTheme{
-      name: :doom_one,
+      name: :catppuccin_frappe,
       theme: custom,
       face_registry: MingaEditor.UI.Face.Registry.from_theme(custom),
-      source_path: "/tmp/doom_one.exs"
+      source_path: "/tmp/catppuccin_frappe.exs"
     }
 
-    Theme.register_user_themes(%{doom_one: loaded})
-    {:ok, theme} = Theme.get(:doom_one)
+    Theme.register_user_themes(%{catppuccin_frappe: loaded})
+    {:ok, theme} = Theme.get(:catppuccin_frappe)
     assert theme.editor.fg == 0x123456
   end
 
   test "same-source theme replacement keeps the latest value" do
     source = {:extension, :theme_registration_test}
-    doom = Theme.get!(:doom_one)
+    doom = Theme.get!(:catppuccin_frappe)
 
     first = %{doom | name: :shared_extension_theme, editor: %{doom.editor | fg: 0x111111}}
     second = %{doom | name: :shared_extension_theme, editor: %{doom.editor | fg: 0x222222}}
@@ -68,7 +68,7 @@ defmodule MingaEditor.UI.Theme.UserRegistrationTest do
   test "rejects duplicate theme names from different sources" do
     source_a = {:extension, :theme_registration_test}
     source_b = {:extension, :theme_registration_other}
-    doom = Theme.get!(:doom_one)
+    doom = Theme.get!(:catppuccin_frappe)
 
     first = %{doom | name: :duplicate_extension_theme, editor: %{doom.editor | fg: 0x333333}}
     second = %{doom | name: :duplicate_extension_theme, editor: %{doom.editor | fg: 0x444444}}
@@ -83,7 +83,7 @@ defmodule MingaEditor.UI.Theme.UserRegistrationTest do
   end
 
   test "unregister_source removes only themes owned by that source and keeps built-in fallback" do
-    doom = Theme.get!(:doom_one)
+    doom = Theme.get!(:catppuccin_frappe)
     source = {:extension, :theme_registration_test}
     other_source = {:extension, :theme_registration_other}
 
@@ -99,11 +99,11 @@ defmodule MingaEditor.UI.Theme.UserRegistrationTest do
 
     assert :error = Theme.get(:extension_theme)
     assert {:ok, %Theme{name: :other_extension_theme}} = Theme.get(:other_extension_theme)
-    assert {:ok, %Theme{name: :doom_one}} = Theme.get(:doom_one)
+    assert {:ok, %Theme{name: :catppuccin_frappe}} = Theme.get(:catppuccin_frappe)
   end
 
   test "registering empty map clears user themes" do
-    doom = Theme.get!(:doom_one)
+    doom = Theme.get!(:catppuccin_frappe)
 
     loaded = %MingaEditor.UI.Theme.Loader.LoadedTheme{
       name: :ephemeral_theme,

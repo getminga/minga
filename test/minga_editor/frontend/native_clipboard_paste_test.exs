@@ -162,6 +162,11 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
         send(ctx.editor, {:minga_input, {:key_press, ?x, 0, 101}})
       end)
 
+    editor_state(ctx)
+
+    assert {:error, :inactive} =
+             MingaEditor.Renderer.TextInteractionIndex.Reader.resolve(reader, event)
+
     send(worker, {:release, nil})
     assert {:ok, %{input_seq: 210}} = HeadlessPort.collect_frame(ref)
     assert buffer_content(ctx) == "abcdxef"
@@ -278,8 +283,8 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert_receive {:read_started, worker}
     ref = barrier(ctx, 204, fn -> send(ctx.editor, {:minga_input, {:key_press, ?x, 0, 101}}) end)
     # Deliver the current deadline rather than waiting for wall-clock time.
-    request = editor_state(ctx).interaction.clipboard_paste.request
-    send(ctx.editor, {:clipboard_paste_timeout, request})
+    wait = MingaEditor.Input.Ordered.waiting_for(editor_state(ctx))
+    send(ctx.editor, {:ordered_input_timeout, wait})
     assert {:ok, %{input_seq: 204}} = HeadlessPort.collect_frame(ref)
     assert buffer_content(ctx) == "x"
 
@@ -298,6 +303,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     paste(ctx)
     assert_receive {:read_started, worker}
 
+    _ = Call.replace_state(ctx.editor, &MingaEditor.PromptUI.close/1)
     assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
 

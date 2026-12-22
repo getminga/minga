@@ -3,7 +3,9 @@ import AppKit
 import Foundation
 import MingaProtocol
 @testable import MingaUI
+import SwiftUI
 import Testing
+import ViewInspector
 
 @Suite("Agent queue")
 @MainActor
@@ -22,6 +24,10 @@ struct AgentQueueTests {
         #expect(queue.selectedRow?.label == "32")
         #expect(queue.selectedRow?.preview == "Preview 32 🧩")
         #expect(queue.selectedRow?.attachmentCount == 2)
+        #expect(queue.selectedRow?.moreLines == 12)
+        #expect(queue.selectedRow?.sendNow == true)
+        #expect(queue.selectedRow?.attachments == ["file 0.ex", "file 1.ex"])
+        #expect(queue.pending.first?.sendNow == false)
         #expect(queue.removed.map(\.id) == [51, 52])
         #expect(queue.hints == [.init(action: .pasteBefore, key: "P", label: "before")])
         #expect(queue.empty == nil)
@@ -31,18 +37,21 @@ struct AgentQueueTests {
     func commandBoundaries() throws {
         let hide = framed([0])
         let show = queueCommand()
-        let commands = try decodeFrame(from: hide + show + hide).commands
-        #expect(commands.count == 3)
-        guard case .guiAgentQueue(nil) = commands.first?.command,
-              case .guiAgentQueue(nil) = commands.last?.command else {
-            Issue.record("Expected both queue hide commands")
-            return
+        // The last queue command in a frame is the one it commits.
+        #expect(try committedQueue(hide + show + hide) == nil)
+        #expect(try committedQueue(hide + hide + show) != nil)
+        // The core refuses a queue command that is not exactly one well-formed window, so the frame never publishes.
+        for malformed in [
+            framed([0, 0]), framed([2]), framed(Array(show.dropFirst(5).dropLast())) + hide,
+            framed(Array(show.dropFirst(5)) + [0]), queueCommand(rowRevision: 0),
+        ] {
+            let gui = GUIState()
+            let harness = CoreFrameHarness()
+            let dispatcher = harness.makeDispatcher(guiState: gui)
+            harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: show)
+            harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: malformed)
+            #expect(gui.agentQueueState.snapshot?.pending.count == 32)
         }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed([0, 0])) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed([2])) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed(Array(show.dropFirst(5).dropLast())) + hide) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed(Array(show.dropFirst(5)) + [0])) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: queueCommand(rowRevision: 0)) }
 
         let empty = try visibleQueue(in: queueCommand(empty: true))
         #expect(empty.selectedRow == nil)
@@ -56,37 +65,43 @@ struct AgentQueueTests {
     func commitVisibility() throws {
         let gui = GUIState()
         let policy = EditorFocusPolicy(editorView: NSView(), focusOwnerState: gui.focusOwnerState)
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui, applicationEffectSink: { effect in
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: { effect in
             if case .focusOwnerChanged(let owner) = effect { policy.focusOwnerDidChange(owner) }
         })
         let queue = try visibleQueue(in: queueCommand())
-        let empty = try visibleQueue(in: queueCommand(empty: true))
-        let (focusCommand, _) = try decodeCommand(data: Data([OP_GUI_FOCUS_OWNER, 0, 10, 0, 15, 0, 0, 0, 1, 0, 0, 0, 7]), offset: 0)
-        let slots = CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
-        dispatcher.dispatch(.guiAgentQueue(empty))
-        dispatcher.dispatch(.guiAgentQueue(queue))
-        dispatcher.dispatch(try #require(focusCommand))
-        #expect(gui.agentQueueState.snapshot == nil)
-        #expect(gui.focusOwnerState.decodedOwner == nil)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        // The shared Rust core owns gui_focus_owner and the queue, so both go to it as bytes.
+        let focus = Data([OP_GUI_FOCUS_OWNER, 0, 10, 0, 15, 0, 0, 0, 1, 0, 0, 0, 7])
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: focus + queueCommand(empty: true) + queueCommand()
+        )
         #expect(gui.editorInput.agentQueueState.snapshot == queue)
         #expect(gui.focusOwnerState.decodedOwner?.ownsAgentQueue == true)
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .editorView)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiAgentQueue(nil))
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        // An incomplete theme refuses the frame, so it never publishes.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: framed([0]), theme: CoreFrameHarness.theme([]))
         #expect(gui.agentQueueState.snapshot == queue)
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
-        dispatcher.dispatch(.guiAgentQueue(nil))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: framed([0]))
         #expect(gui.agentQueueState.snapshot == nil)
-        dispatcher.applyForTesting(.guiAgentQueue(queue))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher, coreOnly: queueCommand())
+        #expect(gui.agentQueueState.snapshot == queue)
         gui.resetProtocolConnection()
         #expect(gui.agentQueueState.snapshot == nil)
+    }
+
+    @Test("A queued message whose text is not UTF-8 still shows, with U+FFFD where each invalid byte was")
+    func displayTextThatIsNotUTF8() throws {
+        // The BEAM's gui_agent_queue.messages golden sends a removed row like this one.
+        let queue = try visibleQueue(in: queueCommand(removedPreview: Array("bad ".utf8) + [0xFF, 0xFE] + Array(" text ".utf8) + [0xC0]))
+        let shown = "bad \u{FFFD}\u{FFFD} text \u{FFFD}"
+        #expect(queue.removed.first?.preview == shown)
+        #expect(queue.origin.recordID == "récord")
+        let view = AgentQueueView(queue: queue, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(texts.contains { $0.contains(shown) })
     }
 
     @Test("Row, paste, close and empty controls send only their displayed identities over 0x76")
@@ -102,12 +117,17 @@ struct AgentQueueTests {
         let empty = try #require(state.snapshot)
         let action = try #require(empty.empty?.actions.first)
         let composer = try #require(empty.request(forEmptyAction: action))
+        // A row's own icons act on that row; send now only where the row offers it.
+        let waiting = try #require(drawn.selectedRow)
+        #expect(drawn.request(for: .sendNow, row: waiting) == AgentQueueRequest(action: .sendNow, origin: drawn.origin, row: waiting.identity))
+        #expect(drawn.request(for: .sendNow, row: row) == nil)
+        #expect(drawn.request(for: .remove, row: row) == AgentQueueRequest(action: .remove, origin: drawn.origin, row: row.identity))
         #expect(empty.request(for: .remove) == nil)
         #expect(empty.request(for: .edit) == nil)
         #expect(empty.request(for: .pasteAfter) == nil)
 
         let pipe = Pipe()
-        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         for request in [select, paste, close, composer] {
             #expect(encoder.send(FrontendActionComposition.outbound(AgentChatView.Action.queue(request))) == .accepted)
         }
@@ -133,20 +153,24 @@ struct AgentQueueTests {
         #expect(raw.prefix(expectedActions.count) == expectedActions)
         // Invalid payloads report a diagnostic frame, not a GUI action.
         try #require(raw.count > expectedActions.count)
-        var diagnostic = try ByteCursor(raw, range: expectedActions.count..<raw.count)
-        let diagnosticLength = try diagnostic.readUInt32()
-        let diagnosticOpcode = try diagnostic.readUInt8()
-        #expect(diagnosticLength == diagnostic.remaining + 1)
-        #expect(diagnosticOpcode == OP_LOG_MESSAGE)
+        let diagnostic = raw.dropFirst(expectedActions.count)
+        try #require(diagnostic.count > 5)
+        let diagnosticLength = diagnostic.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        #expect(diagnosticLength == diagnostic.count - 4)
+        #expect(diagnostic[diagnostic.startIndex + 4] == OP_LOG_MESSAGE)
+    }
+
+    /// The queue the dispatcher shows after the core commits one keyframe holding `commands`.
+    private func committedQueue(_ commands: Data) throws -> Wire.AgentQueue? {
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: commands)
+        return gui.agentQueueState.snapshot
     }
 
     private func visibleQueue(in packet: Data) throws -> Wire.AgentQueue {
-        let (command, size) = try decodeCommand(data: packet, offset: 0)
-        #expect(size == packet.count)
-        guard case .guiAgentQueue(let queue) = command else {
-            throw ProtocolDecodeError.malformed
-        }
-        return try #require(queue)
+        try #require(try committedQueue(packet))
     }
 
     private func framed(_ body: [UInt8]) -> Data {
@@ -156,7 +180,7 @@ struct AgentQueueTests {
         return result
     }
 
-    private func queueCommand(empty: Bool = false, rowRevision: UInt64 = 0x0102030405060708) -> Data {
+    private func queueCommand(empty: Bool = false, rowRevision: UInt64 = 0x0102030405060708, removedPreview: [UInt8]? = nil) -> Data {
         var payload: [UInt8] = [1, 1, 0x12, 0x34, 0x56, 0x78]
         func append<T: FixedWidthInteger>(_ value: T) {
             withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) }
@@ -169,13 +193,20 @@ struct AgentQueueTests {
             append(UInt16(text.utf8.count))
             payload.append(contentsOf: text.utf8)
         }
-        func row(id: UInt64, revision: UInt64, kind: UInt8, attachments: UInt16) {
+        func row(id: UInt64, revision: UInt64, kind: UInt8, attachments: UInt16, preview: [UInt8]? = nil) {
             append(id)
             append(revision)
             append(kind)
             string8(String(id))
-            string16("Preview \(id) 🧩")
+            let previewBytes = preview ?? Array("Preview \(id) 🧩".utf8)
+            append(UInt16(previewBytes.count))
+            payload.append(contentsOf: previewBytes)
             append(attachments)
+            // more_lines, send_now, then the attachment labels.
+            append(UInt16(kind == 1 ? 12 : 0))
+            append(UInt8(kind == 1 ? 1 : 0))
+            append(UInt8(attachments))
+            for index in 0..<Int(attachments) { string16("file \(index).ex") }
         }
         string16("récord")
         string16("*minga-queue*")
@@ -196,7 +227,7 @@ struct AgentQueueTests {
                 row(id: UInt64(id), revision: rowRevision, kind: id == 32 ? 1 : 0, attachments: id == 32 ? 2 : 0)
             }
             payload.append(2)
-            row(id: 51, revision: 0x0807060504030201, kind: 1, attachments: 0)
+            row(id: 51, revision: 0x0807060504030201, kind: 1, attachments: 0, preview: removedPreview)
             row(id: 52, revision: 7, kind: 0, attachments: 3)
         }
         string8("")
@@ -209,5 +240,131 @@ struct AgentQueueTests {
             string16("Back to the composer")
         }
         return framed(payload)
+    }
+
+    @Test("Unfocused queue collapses into a dashed outbox strip that expands on click, and focused queue shows inline hints and draft cards")
+    func queueViewHeaderAndButtons() throws {
+        let row1 = Wire.AgentQueue.Row(
+            identity: .init(id: 1, revision: 1), kind: .followUp, label: "1",
+            preview: "first line\n  indented", attachmentCount: 1,
+            moreLines: 3, sendNow: true, attachments: ["retry-graph.png"]
+        )
+        let row2 = Wire.AgentQueue.Row(
+            identity: .init(id: 2, revision: 1), kind: .followUp, label: "2",
+            preview: "second queued draft", attachmentCount: 0,
+            moreLines: 0, sendNow: true, attachments: []
+        )
+        let unfocused = Wire.AgentQueue(
+            focused: false, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "2 queued", removedNote: "",
+            selectedID: nil, hints: [], pending: [row1, row2], removed: [], empty: nil
+        )
+        var recorded: [AgentQueueRequest] = []
+        let unfocusedView = AgentQueueView(queue: unfocused, maximumHeight: 260, sendAction: { recorded.append($0) })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let unfocusedTexts = try unfocusedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(!unfocusedTexts.contains("Queued"))
+        #expect(unfocusedTexts.contains("+1 queued"))
+
+        // Clicking the collapsed strip body / +N queued badge requests .select on the first item to expand.
+        let expandButton = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+            ((try? btn.accessibilityLabel().string()) ?? "").hasPrefix("Queued:")
+        }
+        try expandButton.tap()
+        #expect(recorded == [unfocused.select(row1)])
+
+        // Clicking the stepped peek edge underneath also requests .select on the first item.
+        recorded.removeAll()
+        let peekButton = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+            (try? btn.accessibilityIdentifier()) == "queue.peek"
+        }
+        try peekButton.tap()
+        #expect(recorded == [unfocused.select(row1)])
+
+        // Unfocused queues with removed entries stay expanded rather than collapsing.
+        let unfocusedWithRemoved = Wire.AgentQueue(
+            focused: false, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "1 queued", removedNote: "Removed, not sent.",
+            selectedID: nil, hints: [], pending: [row1], removed: [row2], empty: nil
+        )
+        let removedView = AgentQueueView(queue: unfocusedWithRemoved, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let removedTexts = try removedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(removedTexts.contains("Queued"))
+        #expect(removedTexts.contains("Removed, not sent."))
+        #expect(removedTexts.contains("second queued draft"))
+
+        let sendNowBtn = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+            (try? btn.accessibilityLabel().string()) == "Send now: interrupts the current turn and sends immediately"
+        }
+        let sendNowTexts = sendNowBtn.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(sendNowTexts.contains("Send now"))
+
+        for helpText in ["Edit in the composer", "Remove, not sent"] {
+            let button = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+                (try? btn.accessibilityLabel().string()) == helpText
+            }
+            let frame = try button.labelView().fixedFrame()
+            #expect(frame.width == 24 && frame.height == 24)
+        }
+
+        let focused = Wire.AgentQueue(
+            focused: true, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "2 queued", removedNote: "",
+            selectedID: 1, hints: [.init(action: .close, key: "q", label: "close")],
+            pending: [row1, row2], removed: [], empty: nil
+        )
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let host = NSHostingView(rootView: AgentQueueView(queue: focused, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme()))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
+        host.layoutSubtreeIfNeeded()
+        #expect(recorder.frames.contains { $0.name == "queue.title" && $0.text == "Queued" })
+        #expect(recorder.frames.contains { $0.name == "queue.summary" && $0.text == "2 queued" })
+        #expect(recorder.frames.contains { $0.name == "queue.hintLabel" && $0.text == "close" })
+        #expect(recorder.frames.contains { $0.name == "queue.hintKey" && $0.text == "q" })
+
+        let focusedView = AgentQueueView(queue: focused, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let focusedTexts = try focusedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(focusedTexts.contains("+3 more lines"))
+        #expect(focusedTexts.contains("retry-graph.png"))
+        #expect(focusedTexts.contains("Send now"))
+    }
+
+    @Test("Empty focused queue renders a slim 1-line dashed capsule without Back to the composer, and collapsed previews strip inline backticks")
+    func emptyCapsuleAndInlineBackticks() throws {
+        let empty = Wire.AgentQueue(
+            focused: true, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "0 queued", removedNote: "",
+            selectedID: nil, hints: [.init(action: .close, key: "q", label: "close")],
+            pending: [], removed: [],
+            empty: Wire.EmptyList(glyph: "", title: "Nothing queued", why: "", selected: 0, actions: [])
+        )
+        let emptyView = AgentQueueView(queue: empty, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let emptyTexts = try emptyView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(emptyTexts.contains("Nothing queued"))
+        #expect(emptyTexts.contains("q"))
+        #expect(emptyTexts.contains("close"))
+        #expect(!emptyTexts.contains("Back to the composer"))
+
+        let backtickRow = Wire.AgentQueue.Row(
+            identity: .init(id: 9, revision: 1), kind: .followUp, label: "1",
+            preview: "Check `AgentQueueView` and `tool_step.ex`", attachmentCount: 0,
+            moreLines: 0, sendNow: true, attachments: []
+        )
+        let collapsed = Wire.AgentQueue(
+            focused: false, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "1 queued", removedNote: "",
+            selectedID: nil, hints: [], pending: [backtickRow], removed: [], empty: nil
+        )
+        let collapsedView = AgentQueueView(queue: collapsed, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let collapsedTexts = try collapsedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(collapsedTexts.contains("Check AgentQueueView and tool_step.ex"))
+        #expect(collapsedTexts.contains("Send now"))
     }
 }

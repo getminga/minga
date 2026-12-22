@@ -56,16 +56,16 @@ defmodule MingaEditor.State.ModalOverlayTest do
     end
   end
 
-  test "open replaces ordinary modals but preserves an active conflict" do
+  test "open avoids silent overwrite over non-none overlays and preserves an active conflict" do
     picker = ModalOverlay.open(:none, {:picker, picker_payload()})
     prompt = prompt_payload("hello")
-    assert ModalOverlay.open(picker, {:prompt, prompt}) == {:prompt, prompt}
+    assert ModalOverlay.open(picker, {:prompt, prompt}) == picker
 
     conflict = {:conflict, conflict_payload()}
     assert ModalOverlay.open(conflict, {:picker, picker_payload()}) == conflict
 
     next_conflict = conflict_payload(self())
-    assert ModalOverlay.open(conflict, {:conflict, next_conflict}) == {:conflict, next_conflict}
+    assert ModalOverlay.open(conflict, {:conflict, next_conflict}) == conflict
   end
 
   test "modal transitions reject mismatched payload and legacy split arguments" do
@@ -106,10 +106,10 @@ defmodule MingaEditor.State.ModalOverlayTest do
     end
   end
 
-  test "transition bypasses conflict stickiness and close or dismiss returns none" do
+  test "transition preserves conflict stickiness and close or dismiss returns none" do
     conflict = {:conflict, conflict_payload()}
     picker = picker_payload()
-    assert ModalOverlay.transition(conflict, {:picker, picker}) == {:picker, picker}
+    assert ModalOverlay.transition(conflict, {:picker, picker}) == conflict
     assert ModalOverlay.close({:picker, picker}) == :none
     assert ModalOverlay.dismiss(conflict) == :none
     assert ModalOverlay.close(:none) == :none
@@ -125,6 +125,23 @@ defmodule MingaEditor.State.ModalOverlayTest do
     assert ModalOverlay.completion({:picker, picker_payload()}) == nil
   end
 
+  test "update_completion and navigate_completion skip pending modals with nil completion, while put_completion installs one" do
+    pending = {:completion, CompletionPayload.new(7, presentation_generation: 5)}
+
+    never_called = fn _ -> flunk("callback must not be invoked when completion is nil") end
+
+    assert ModalOverlay.update_completion(pending, never_called) == pending
+    assert ModalOverlay.navigate_completion(pending, never_called) == pending
+
+    installed_completion = Completion.new([], {2, 4})
+    installed = ModalOverlay.put_completion(pending, installed_completion)
+    assert ModalOverlay.completion(installed) == installed_completion
+    assert ModalOverlay.completion_generation(installed) == 5
+
+    navigated = ModalOverlay.navigate_completion(installed, &%{&1 | selected: 1})
+    assert %Completion{selected: 1} = ModalOverlay.completion(navigated)
+  end
+
   test "completion generation is stable within one modal lifecycle and changes on replacement" do
     payload = completion_payload(7)
     generation = CompletionPayload.presentation_generation(payload)
@@ -137,24 +154,33 @@ defmodule MingaEditor.State.ModalOverlayTest do
     refute CompletionPayload.presentation_generation(replacement) == generation
   end
 
-  test "completion trigger bookkeeping receives active-tab context explicitly" do
-    assert ModalOverlay.put_completion_trigger(:none, CompletionTrigger.new(), 42, 11) == :none
+  test "completion trigger bookkeeping receives its tab and buffer explicitly" do
+    buffer = self()
+    source = {42, buffer}
 
-    debounced = %CompletionTrigger{phase: {:debounced, make_ref(), {0, 0}}}
+    assert ModalOverlay.put_completion_trigger(:none, CompletionTrigger.new(), source, 11) ==
+             :none
 
-    assert {:completion, %CompletionPayload{owner: 42, trigger: ^debounced}} =
-             ModalOverlay.put_completion_trigger(:none, debounced, 42, 11)
+    debounced = %CompletionTrigger{
+      phase: {:debounced, make_ref(), [self()], self(), {nil, 0, 0}, {0, 0}}
+    }
+
+    assert {:completion, %CompletionPayload{owner: 42, buffer: ^buffer, trigger: ^debounced}} =
+             ModalOverlay.put_completion_trigger(:none, debounced, source, 11)
 
     ref = make_ref()
     trigger = %CompletionTrigger{phase: {:pending, %{ref => :primary}, {0, 0}}}
-    modal = ModalOverlay.put_completion_trigger(:none, trigger, 42, 11)
-    assert {:completion, %CompletionPayload{owner: 42, trigger: ^trigger}} = modal
+    modal = ModalOverlay.put_completion_trigger(:none, trigger, source, 11)
 
-    replacement = %CompletionTrigger{phase: {:debounced, make_ref(), {0, 0}}}
-    updated = ModalOverlay.put_completion_trigger(modal, replacement, 99, 12)
+    assert {:completion, %CompletionPayload{owner: 42, buffer: ^buffer, trigger: ^trigger}} =
+             modal
+
+    replacement = %CompletionTrigger{debounced | gen: 2}
+    updated = ModalOverlay.put_completion_trigger(modal, replacement, source, 12)
     assert ModalOverlay.completion_trigger(updated) == replacement
+    assert ModalOverlay.put_completion_trigger(updated, CompletionTrigger.new(), 42, 11) == :none
 
-    assert ModalOverlay.put_completion_trigger({:picker, picker_payload()}, trigger, 42, 11) ==
+    assert ModalOverlay.put_completion_trigger({:picker, picker_payload()}, trigger, source, 11) ==
              {:picker, picker_payload()}
   end
 
@@ -165,6 +191,16 @@ defmodule MingaEditor.State.ModalOverlayTest do
 
     picker = {:picker, picker_payload()}
     assert ModalOverlay.dismiss_if_stale(picker, 8) == picker
+  end
+
+  test "open rejects completion over non-none overlays other than completion" do
+    picker = {:picker, picker_payload()}
+    prompt = {:prompt, prompt_payload("find")}
+    comp = {:completion, completion_payload(1)}
+
+    assert ModalOverlay.open(picker, comp) == picker
+    assert ModalOverlay.open(prompt, comp) == prompt
+    assert ModalOverlay.open(:none, comp) == comp
   end
 
   # The indirection lets runtime boundary tests pass intentionally invalid typed values.

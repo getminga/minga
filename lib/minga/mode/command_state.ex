@@ -9,32 +9,55 @@ defmodule Minga.Mode.CommandState do
             cursor: 0,
             candidate_index: 0,
             count: nil,
-            leader_node: nil,
-            leader_keys: [],
-            visual_lines: nil
+            prefix_node: nil,
+            mode_trie: nil,
+            visual_lines: nil,
+            rename_target: nil
 
   @type t :: %__MODULE__{
           input: String.t(),
           cursor: non_neg_integer(),
           candidate_index: integer(),
           count: non_neg_integer() | nil,
-          leader_node: Minga.Keymap.Bindings.node_t() | nil,
-          leader_keys: [String.t()],
-          visual_lines: visual_lines() | nil
+          prefix_node: Minga.Keymap.Bindings.node_t() | nil,
+          mode_trie: Minga.Keymap.Bindings.node_t() | nil,
+          visual_lines: visual_lines() | nil,
+          rename_target: rename_target() | nil
         }
 
-  @typedoc "The buffer and text version that supplied the inclusive Visual line bounds."
-  @type visual_lines :: {pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
+  @typedoc "The buffer and text revision that supplied the inclusive Visual line bounds."
+  @type visual_lines ::
+          {pid(), {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, non_neg_integer(),
+           non_neg_integer()}
+
+  @typedoc "The exact document revision and LSP position shown by the rename prompt."
+  @type rename_target :: %{
+          buffer: pid(),
+          client: pid(),
+          identity: {String.t(), non_neg_integer(), non_neg_integer()},
+          position: map()
+        }
 
   @doc "Creates command input with the cursor at its end."
   @spec new(String.t()) :: t()
   def new(input \\ "") when is_binary(input), do: replace_input(%__MODULE__{}, input)
 
   @doc "Opens the Ex prompt on the exact lines offered by the active Visual selection."
-  @spec for_visual(pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()) :: t()
-  def for_visual(buffer, version, anchor, cursor) do
-    %__MODULE__{visual_lines: {buffer, version, min(anchor, cursor), max(anchor, cursor)}}
+  @spec for_visual(
+          pid(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: t()
+  def for_visual(buffer, {_version, _sequence} = revision, anchor, cursor) do
+    %__MODULE__{visual_lines: {buffer, revision, min(anchor, cursor), max(anchor, cursor)}}
     |> replace_input("'<,'>")
+  end
+
+  @doc "Opens the Ex prompt for a prepared rename without losing its document target."
+  @spec for_rename(String.t(), rename_target()) :: t()
+  def for_rename(placeholder, target) do
+    replace_input(%__MODULE__{rename_target: target}, "rename #{placeholder}")
   end
 
   @doc "Replaces command input, moves the cursor to its end, and resets completion selection."

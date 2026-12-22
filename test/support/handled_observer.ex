@@ -82,7 +82,7 @@ defmodule Minga.Test.HandledObserver do
   @doc """
   Returns the first truthy result of `check`, running it again each time one of `servers` finishes handling a message.
 
-  Use it when the condition reads more than one process: list every process whose handled messages can change the answer. The hooks are installed before the first check, so a change that lands during the check runs it again. `opts` takes `:message`, the failure message if no change ever satisfies `check`.
+  Use it when the condition reads more than one process: list every process whose handled messages can change the answer. The hooks are installed before the first check, so a change that lands during the check runs it again. `opts` takes `:message`, the failure message if no change ever satisfies `check`: a string, or a zero-arity function called only on failure so it can describe the state the wait gave up on.
 
   Requests the calling process makes itself are not reported, so `check` may call the servers without waking the wait.
   """
@@ -179,11 +179,17 @@ defmodule Minga.Test.HandledObserver do
     end
   end
 
-  @spec await_check(reference(), (-> result), String.t()) :: result when result: term()
+  @spec await_check(reference(), (-> result), String.t() | (-> String.t())) :: result
+        when result: term()
   defp await_check(ref, check, message) do
     case check.() do
       empty when empty in [nil, false] ->
-        assert_receive {__MODULE__, ^ref, _message, _state}, assert_receive_timeout(), message
+        receive do
+          {__MODULE__, ^ref, _message, _state} -> :ok
+        after
+          assert_receive_timeout() -> flunk(failure_message(message))
+        end
+
         flush(__MODULE__, ref)
         await_check(ref, check, message)
 
@@ -191,6 +197,10 @@ defmodule Minga.Test.HandledObserver do
         result
     end
   end
+
+  @spec failure_message(String.t() | (-> String.t())) :: String.t()
+  defp failure_message(message) when is_function(message, 0), do: message.()
+  defp failure_message(message) when is_binary(message), do: message
 
   defp assert_receive_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 

@@ -30,7 +30,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       name = unique_name()
 
       renderer_path =
-        Path.join(System.tmp_dir!(), "minga-renderer-go-#{System.unique_integer([:positive])}")
+        Path.join(System.tmp_dir!(), "minga-renderer-#{System.unique_integer([:positive])}")
 
       File.write!(renderer_path, "")
       parent = self()
@@ -66,7 +66,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       name = unique_name()
 
       renderer_path =
-        Path.join(System.tmp_dir!(), "minga-renderer-go-#{System.unique_integer([:positive])}")
+        Path.join(System.tmp_dir!(), "minga-renderer-#{System.unique_integer([:positive])}")
 
       File.write!(renderer_path, "")
       parent = self()
@@ -112,7 +112,10 @@ defmodule MingaEditor.Frontend.ManagerTest do
     end)
 
     {pid, port} = start_connected(unique_name())
-    <<header::binary-size(7), 0, rest::binary>> = ready_packet(80, 24)
+
+    <<header::binary-size(7), 0, rest::binary>> =
+      ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), 1)
+
     send_port_data(pid, port, <<header::binary, 1, rest::binary>>)
     tag = "gui-log-#{System.unique_integer([:positive])}"
 
@@ -346,16 +349,115 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_receive {:minga_input, {:key_press, ?h, 0, 1}}
     end
 
-    test "request_keyframe is routed opaquely to subscribers (#2219)" do
+    test "request_keyframe is routed when correlated with live flight and observed publication" do
       name = unique_name()
-      pid = start_manager(name)
+      {pid, fake_port} = start_connected(name)
       :ok = Manager.subscribe(name)
+      mark_ready(name, pid, fake_port)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
 
-      # opcode 0x08 + last_good_frame_seq:u32 + generation:u32. The Manager stays opaque transport
-      # and only broadcasts the decoded event; the BEAM owns keyframe forcing.
-      send_port_data(pid, nil, <<0x08, 42::32, 7::32>>)
+      assert :accepted = Manager.send_render_commands(name, frame_commands(42, 0, 7))
+      send_port_data(pid, fake_port, <<0x0A, 7::32, 42::32>>)
+      assert_receive {:minga_input, {:frame_applied, 7, 42}}
 
+      # Stale request when nothing is in flight or generation/base mismatches is dropped
+      send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
+      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+
+      assert :accepted = Manager.send_render_commands(name, frame_commands(43, 42, 7))
+      send_port_data(pid, fake_port, <<0x08, 41::32, 7::32>>)
+      send_port_data(pid, fake_port, <<0x08, 42::32, 6::32>>)
+      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+
+      send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
       assert_receive {:minga_input, {:request_keyframe, 42, 7}}
+    end
+
+    test "request_keyframe correlates failed_generation while replacement is unwritten and clears on publication" do
+      name = unique_name()
+      writable = start_supervised!({Agent, fn -> true end})
+
+      {pid, fake_port} =
+        start_connected(name,
+          port_commander: fn _port, _batch, [:nosuspend] -> Agent.get(writable, & &1) end,
+          output_retry_ms: 60_000,
+          output_failure_ms: 60_000
+        )
+
+      :ok = Manager.subscribe(name)
+      mark_ready(name, pid, fake_port)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      assert :accepted = Manager.send_render_commands(name, frame_commands(42, 0, 7))
+      send_port_data(pid, fake_port, <<0x0A, 7::32, 42::32>>)
+      assert_receive {:minga_input, {:frame_applied, 7, 42}}
+
+      # Rejection of (7, 43) at observed base 42 records failed_generation 7 and clears in_flight
+      assert :accepted = Manager.send_render_commands(name, frame_commands(43, 42, 7))
+      send_port_data(pid, fake_port, <<0x0B, 7::32, 43::32, 42::32, 1::8, 1::8>>)
+      assert_receive {:minga_input, {:frame_rejected, 7, 43, 42, _, _}}
+
+      # Queue replacement (8, 44) under Port backpressure so it stays unwritten in current
+      Agent.update(writable, fn _ -> false end)
+      assert :unwritable = Manager.send_render_commands(name, frame_commands(44, 0, 8))
+      assert %{current_frame_seq: 44, in_flight: nil} = Manager.output_pressure(name)
+
+      # Exact publication base correlates rejected generation 7 without settling queued credit; wrong base is stale
+      send_port_data(pid, fake_port, <<0x08, 41::32, 7::32>>)
+      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+
+      send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
+      assert_receive {:minga_input, {:request_keyframe, 42, 7}}
+
+      assert %{current_frame_seq: 44, in_flight: nil, last_applied_frame_seq: 42} =
+               Manager.output_pressure(name)
+
+      # Once recovery replaces it and applies, earlier failed_generation 7 is stale
+      Agent.update(writable, fn _ -> true end)
+      {recovery_gen, recovery_seq} = Manager.reserve_recovery_context(name)
+      assert recovery_gen == 8
+      assert recovery_seq == 44
+
+      assert :accepted =
+               Manager.send_render_commands(name, frame_commands(recovery_seq, 0, recovery_gen))
+
+      send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
+      assert_receive {:minga_input, {:request_keyframe, 42, 7}}
+
+      send_port_data(pid, fake_port, <<0x0A, recovery_gen::32, recovery_seq::32>>)
+      assert_receive {:minga_input, {:frame_applied, ^recovery_gen, ^recovery_seq}}
+
+      next_seq = recovery_seq + 1
+
+      assert :accepted =
+               Manager.send_render_commands(
+                 name,
+                 frame_commands(next_seq, recovery_seq, recovery_gen)
+               )
+
+      send_port_data(pid, fake_port, <<0x08, recovery_seq::32, 7::32>>)
+      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+    end
+
+    test "terminal rejection keeps subsequent request_keyframe inert" do
+      name = unique_name()
+      {pid, fake_port} = start_connected(name)
+      :ok = Manager.subscribe(name)
+      mark_ready(name, pid, fake_port)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      assert :accepted = Manager.send_render_commands(name, frame_commands(42, 0, 7))
+      send_port_data(pid, fake_port, <<0x0A, 7::32, 42::32>>)
+      assert_receive {:minga_input, {:frame_applied, 7, 42}}
+
+      assert :accepted = Manager.send_render_commands(name, frame_commands(43, 42, 7))
+      send_port_data(pid, fake_port, <<0x0B, 7::32, 43::32, 42::32, 15::8, 4::8>>)
+
+      assert_receive {:minga_input,
+                      {:frame_rejected, 7, 43, 42, :resource_policy, :terminal_frontend_failure}}
+
+      send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
+      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
     end
 
     test "what a frontend said about itself reaches a subscriber that registers late, after its ready" do
@@ -376,7 +478,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_receive {:minga_input, second}
       assert_receive {:minga_input, third}
 
-      assert first == {:ready, 80, 24}
+      assert first == {:ready, 80, 24, 0, :new_connection}
       assert second == {:frontend_foreground, :background}
       assert {:terminal_report, report} = third
       assert report.features == %{true_color: {:detected, :answered}}
@@ -389,14 +491,28 @@ defmodule MingaEditor.Frontend.ManagerTest do
       send_port_data(pid, nil, ready_packet(80, 24))
       send_port_data(pid, nil, <<0x13, 0>>)
       send_port_data(pid, nil, <<0x62, 4::16, 1, 1, 2, 1>>)
+      send(pid, {nil, {:exit_status, 0}})
       send_port_data(pid, nil, ready_packet(100, 30))
       assert Manager.terminal_size(name) == {100, 30}
 
       :ok = Manager.subscribe(name)
 
-      assert_receive {:minga_input, {:ready, 100, 30}}
+      assert_receive {:minga_input, {:ready, 100, 30, 0, :new_connection}}
       refute_receive {:minga_input, {:frontend_foreground, _status}}, 50
       refute_receive {:minga_input, {:terminal_report, _report}}, 50
+    end
+
+    test "duplicate ready in spawn mode while already ready is ignored" do
+      name = unique_name()
+      pid = start_manager(name)
+      :ok = Manager.subscribe(name)
+
+      send_port_data(pid, nil, ready_packet(80, 24))
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      send_port_data(pid, nil, ready_packet(120, 40))
+      assert Manager.terminal_size(name) == {80, 24}
+      refute_receive {:minga_input, {:ready, _, _, _, _}}, 30
     end
 
     test "a frontend that said nothing about itself replays only its ready" do
@@ -407,7 +523,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
 
-      assert_receive {:minga_input, {:ready, 80, 24}}
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
       refute_receive {:minga_input, {:frontend_foreground, _status}}, 50
       refute_receive {:minga_input, {:terminal_report, _report}}, 50
     end
@@ -420,8 +536,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       send_port_data(pid, nil, ready_packet(80, 24))
 
-      assert_receive {:minga_input, {:ready, 80, 24}}
-      refute_receive {:minga_input, {:ready, 80, 24}}, 50
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+      refute_receive {:minga_input, {:ready, 80, 24, 0, _origin}}, 50
     end
   end
 
@@ -436,7 +552,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       assert Manager.ready?(name)
       assert Manager.terminal_size(name) == {120, 40}
-      assert_receive {:minga_input, {:ready, 120, 40}}
+      assert_receive {:minga_input, {:ready, 120, 40, 0, :new_connection}}
     end
 
     test "an admitted mismatch control revokes frames and invalidates their retry" do
@@ -464,7 +580,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
       mark_ready(name, pid, fake_port)
-      assert_receive {:minga_input, {:ready, 80, 24}}
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
 
       old_frame_commands = frame_commands(1, 0, 1)
       old_frame_batch = IO.iodata_to_binary(old_frame_commands)
@@ -479,13 +595,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute Manager.ready?(name)
       assert_receive {:port_command, true, <<0x18, _::binary>> = protocol_error}
       assert protocol_error =~ "this frontend speaks protocol v#{bad}"
-      refute_receive {:minga_input, {:ready, 120, 40}}, 50
+      refute_receive {:minga_input, {:ready, 120, 40, 0, _origin}}, 50
 
       pressure = Call.state(pid).output_pressure
       assert pressure.current == nil
       assert pressure.replacement == nil
       assert pressure.retry_token == nil
-      assert pressure.unwritable_since == nil
+      assert pressure.frame_unwritable == nil
 
       later_frame_commands = frame_commands(2, 1, 1)
       later_frame_batch = IO.iodata_to_binary(later_frame_commands)
@@ -522,7 +638,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
       mark_ready(name, pid, fake_port)
-      assert_receive {:minga_input, {:ready, 80, 24}}
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
 
       old_frame_commands = frame_commands(1, 0, 1)
       old_frame_batch = IO.iodata_to_binary(old_frame_commands)
@@ -531,7 +647,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       old_pressure = Call.state(pid).output_pressure
       old_retry_token = old_pressure.retry_token
-      old_unwritable_since = old_pressure.unwritable_since
+      assert {1, 1, _since} = old_pressure.frame_unwritable
 
       bad = Minga.Protocol.Opcodes.protocol_version() + 99
       send_port_data(pid, fake_port, ready_packet(120, 40, bad))
@@ -542,7 +658,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert mismatch_pressure.current == nil
       assert mismatch_pressure.replacement == nil
       assert mismatch_pressure.retry_token == old_retry_token
-      assert mismatch_pressure.unwritable_since == old_unwritable_since
+      assert mismatch_pressure.frame_unwritable == nil
 
       later_frame_commands = frame_commands(2, 1, 1)
       later_frame_batch = IO.iodata_to_binary(later_frame_commands)
@@ -574,7 +690,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       refute Manager.ready?(name)
       assert Manager.terminal_size(name) == nil
-      refute_receive {:minga_input, {:ready, 120, 40}}, 50
+      refute_receive {:minga_input, {:ready, 120, 40, 0, _origin}}, 50
     end
 
     test "resize event updates terminal size" do
@@ -585,7 +701,23 @@ defmodule MingaEditor.Frontend.ManagerTest do
       send_port_data(pid, nil, <<0x02, 100::16, 50::16>>)
 
       assert Manager.terminal_size(name) == {100, 50}
-      assert_receive {:minga_input, {:resize, 100, 50}}
+      assert_receive {:minga_input, {:resize, 100, 50, 0}}
+    end
+
+    test "a frontend's text inset reaches the editor with its ready and every resize, and a late subscriber" do
+      name = unique_name()
+      pid = start_manager(name)
+      :ok = Manager.subscribe(name)
+
+      send_port_data(pid, nil, ready_packet(80, 24) <> <<3>>)
+      assert_receive {:minga_input, {:ready, 80, 24, 3, :new_connection}}
+
+      send_port_data(pid, nil, <<0x02, 100::16, 50::16, 2>>)
+      assert_receive {:minga_input, {:resize, 100, 50, 2}}
+      assert Manager.terminal_size(name) == {100, 50}
+
+      :ok = Manager.subscribe(name)
+      assert_receive {:minga_input, {:ready, 100, 50, 2, :new_connection}}
     end
 
     test "malformed event data is ignored without crashing" do
@@ -620,7 +752,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
 
-      assert_receive {:minga_input, {:ready, 80, 24}}
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
     end
 
     test "replayed ready uses current terminal size" do
@@ -633,8 +765,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
 
-      assert_receive {:minga_input, {:ready, 120, 40}}
-      refute_receive {:minga_input, {:ready, 80, 24}}, 50
+      assert_receive {:minga_input, {:ready, 120, 40, 0, :new_connection}}
+      refute_receive {:minga_input, {:ready, 80, 24, 0, _origin}}, 50
     end
 
     test "no spurious ready when port is not yet ready" do
@@ -643,7 +775,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
 
-      refute_receive {:minga_input, {:ready, _, _}}, 50
+      refute_receive {:minga_input, {:ready, _, _, _, _}}, 50
     end
 
     @tag :heavy
@@ -651,12 +783,17 @@ defmodule MingaEditor.Frontend.ManagerTest do
       name = unique_name()
       {pid, fake_port} = start_connected(name)
 
-      send_port_data(pid, fake_port, ready_packet(80, 24))
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), 1)
+      )
+
       assert Manager.ready?(name)
 
       :ok = Manager.subscribe(name)
 
-      assert_receive {:minga_input, {:ready, 80, 24}}
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
     end
 
     @tag :heavy
@@ -664,214 +801,251 @@ defmodule MingaEditor.Frontend.ManagerTest do
       name = unique_name()
       {pid, fake_port} = start_connected(name)
 
-      send_port_data(pid, fake_port, ready_packet(80, 24))
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), 1)
+      )
+
       assert Manager.ready?(name)
       send(pid, {fake_port, :eof})
       refute Manager.ready?(name)
 
       :ok = Manager.subscribe(name)
 
-      refute_receive {:minga_input, {:ready, _, _}}, 50
+      refute_receive {:minga_input, {:ready, _, _, _, _}}, 50
     end
   end
 
   describe "output pressure" do
-    test "a control-only interval past the unresponsive budget reports once, invalidates its timer, and stops attempts" do
-      name = unique_name()
-      attempts = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+    test "a control-only stall past the former deadline drains exactly the controls still retained" do
+      {pid, port, writable} = start_stalled_reader()
+      :ok = Manager.subscribe(pid)
+      assert_received {:minga_input, {:ready, 80, 24, 0, :new_connection}}
 
-      commander = fn _port, _batch, [:nosuspend] ->
-        Agent.update(attempts, &(&1 + 1))
-        false
-      end
+      old_clipboard = ProtocolGUI.encode_clipboard_write("old", :general)
+      clipboard = ProtocolGUI.encode_clipboard_write("latest", :general)
+      find = ProtocolGUI.encode_clipboard_write("find", :find)
 
-      {pid, _fake_port} =
-        start_connected(name,
-          port_commander: commander,
-          output_retry_ms: 60_000,
-          output_failure_ms: 0,
-          output_unresponsive_ms: 0
-        )
+      assert :unwritable = Manager.send_commands(pid, [old_clipboard])
+      assert_received {:output_attempt, ^port, false, ^old_clipboard}
+      assert :unwritable = Manager.send_commands(pid, [find])
+      assert :unwritable = Manager.send_commands(pid, [clipboard])
 
-      :ok = Manager.subscribe(name)
-      clipboard = ProtocolGUI.encode_clipboard_write("retained clipboard", :general)
+      requests =
+        for id <- 1..19 do
+          action = Protocol.encode_file_location_action(:reveal, "/project/#{id}.ex")
+          result = Protocol.encode_drop_result(id, :opened, "Opened file #{id}")
+          assert :unwritable = Manager.send_commands(pid, [action])
+          assert :unwritable = Manager.send_commands(pid, [result])
+          {action, result}
+        end
 
-      assert :unwritable = Manager.send_commands(name, [clipboard])
-      retry_token = Call.state(pid).output_pressure.retry_token
+      {actions, drop_results} = requests |> Enum.take(-16) |> Enum.unzip()
+      retained = [clipboard, find] ++ actions ++ drop_results
+      retained_bytes = IO.iodata_length(retained)
 
-      log =
-        capture_log(fn ->
-          send(pid, {:retry_frontend_output, retry_token})
-          _state = Call.state(pid)
-          send(pid, {:retry_frontend_output, retry_token})
-          _state = Call.state(pid)
-        end)
+      age_output_stall(pid, 10_001)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
 
-      assert log =~ "Frontend output transport remained unwritable with retained control messages"
+      assert %{
+               control_batches: 34,
+               control_bytes: ^retained_bytes,
+               total_retained_bytes: ^retained_bytes
+             } = Manager.output_pressure(pid)
 
-      assert [["Frontend output transport remained unwritable"]] =
-               Regex.scan(~r/Frontend output transport remained unwritable/, log)
-
+      assert_received {:output_attempt, ^port, false, ^clipboard}
+      refute_received {:output_attempt, ^port, _, _}
       refute_received {:minga_input, {:request_keyframe, _, _}}
-      refute_received {:minga_input, {:frame_applied, _, _}}
-      assert Agent.get(attempts, & &1) == 1
+      assert Manager.ready?(pid)
 
-      pressure = Manager.output_pressure(name)
-      assert pressure.current_bytes == 0
-      assert pressure.replacement_bytes == 0
-      assert pressure.control_batches == 0
-      assert pressure.total_retained_bytes == 0
-      assert :unwritable = Manager.send_commands(name, [clipboard])
-      assert Agent.get(attempts, & &1) == 1
-    end
-
-    test "a frame-plus-control interval past the unresponsive budget fails the transport without requesting a keyframe" do
-      name = unique_name()
-      attempts = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
-
-      commander = fn _port, _batch, [:nosuspend] ->
-        Agent.update(attempts, &(&1 + 1))
-        false
-      end
-
-      {pid, fake_port} =
-        start_connected(name,
-          port_commander: commander,
-          output_retry_ms: 60_000,
-          output_failure_ms: 0,
-          output_unresponsive_ms: 0
-        )
-
-      :ok = Manager.subscribe(name)
-      mark_ready(name, pid, fake_port)
-      assert :unwritable = Manager.send_render_commands(name, frame_commands(11, 0, 1))
-      assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = Call.state(pid).output_pressure.retry_token
-
-      send(pid, {:retry_frontend_output, retry_token})
-      _state = Call.state(pid)
-
-      refute_received {:minga_input, {:request_keyframe, _, _}}
-      assert Manager.output_pressure(name).total_retained_bytes == 0
-      assert Agent.get(attempts, & &1) == 1
-    end
-
-    test "a frame-only timeout keeps correlated keyframe recovery" do
-      name = unique_name()
-      attempts = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
-
-      commander = fn _port, _batch, [:nosuspend] ->
-        Agent.update(attempts, &(&1 + 1))
-        false
-      end
-
-      {pid, fake_port} =
-        start_connected(name,
-          port_commander: commander,
-          output_retry_ms: 60_000,
-          output_failure_ms: 0
-        )
-
-      :ok = Manager.subscribe(name)
-      mark_ready(name, pid, fake_port)
-      assert :unwritable = Manager.send_render_commands(name, frame_commands(11, 0, 1))
-      retry_token = Call.state(pid).output_pressure.retry_token
-
-      send(pid, {:retry_frontend_output, retry_token})
-      _state = Call.state(pid)
-
-      assert_received {:minga_input, {:request_keyframe, 0, 1}}
-      assert Agent.get(attempts, & &1) == 1
-
-      send(pid, {:retry_frontend_output, retry_token})
-      _state = Call.state(pid)
-
-      refute_received {:minga_input, {:request_keyframe, _, _}}
-      assert Agent.get(attempts, & &1) == 1
-
-      pressure = Manager.output_pressure(name)
-      assert pressure.minimum_ack_generation == 2
-      assert pressure.total_retained_bytes == 0
-    end
-
-    test "a frontend that stops reading past the frame budget keeps its connection and recovers when it catches up" do
-      name = unique_name()
-      parent = self()
-      writable = start_supervised!({Agent, fn -> false end}, id: make_ref())
-
-      commander = fn _port, batch, [:nosuspend] ->
-        admitted? = Agent.get(writable, & &1)
-        if admitted?, do: send(parent, {:stalled_write, batch})
-        admitted?
-      end
-
-      {pid, fake_port} = start_connected(name, port_commander: commander)
-      manager_ref = Process.monitor(pid)
-      :ok = Manager.subscribe(name)
-      mark_ready(name, pid, fake_port)
-      title = Protocol.encode_set_title("busy frontend")
-
-      log =
-        capture_log(fn ->
-          assert :unwritable = Manager.send_render_commands(name, frame_commands(11, 0, 1))
-          assert :unwritable = Manager.send_commands(name, [title])
-          assert :unwritable = Manager.send_render_commands(name, frame_commands(12, 11, 1))
-
-          # The frontend stays unwritable well past the 50 ms frame budget while real retry timers run, then
-          # catches up.
-          Process.send_after(self(), :frontend_caught_up, 150)
-          assert_receive :frontend_caught_up
-          Agent.update(writable, fn _ -> true end)
-
-          # The retained control is delivered, not treated as a dead transport, and the stale frames give way to
-          # a keyframe.
-          assert_receive {:stalled_write, ^title}
-          assert_receive {:minga_input, {:request_keyframe, 0, 1}}
-        end)
-
-      refute log =~ "Frontend output transport remained unwritable"
-      refute_received {:DOWN, ^manager_ref, :process, ^pid, _reason}
-      assert Manager.ready?(name)
-      assert Manager.output_pressure(name).total_retained_bytes == 0
-
-      keyframe = frame_commands(13, 0, 2)
-      keyframe_batch = IO.iodata_to_binary(keyframe)
-      assert :accepted = Manager.send_render_commands(name, keyframe)
-      assert_receive {:stalled_write, ^keyframe_batch}
-    end
-
-    test "file location actions held through a stall are all delivered in the order they were made" do
-      name = unique_name()
-      parent = self()
-      writable = start_supervised!({Agent, fn -> false end}, id: make_ref())
-
-      commander = fn _port, batch, [:nosuspend] ->
-        admitted? = Agent.get(writable, & &1)
-        if admitted?, do: send(parent, {:action_write, batch})
-        admitted?
-      end
-
-      {pid, fake_port} =
-        start_connected(name, port_commander: commander, output_retry_ms: 60_000)
-
-      mark_ready(name, pid, fake_port)
-      reveal = Protocol.encode_file_location_action(:reveal, "/project/lib/a.ex")
-      terminal = Protocol.encode_file_location_action(:terminal, "/project/lib")
-      second_reveal = Protocol.encode_file_location_action(:reveal, "/project/lib/b.ex")
-
-      for action <- [reveal, terminal, second_reveal] do
-        assert :unwritable = Manager.send_commands(name, [action])
-      end
-
-      assert Manager.output_pressure(name).control_batches == 3
       Agent.update(writable, fn _ -> true end)
-      send(pid, {:retry_frontend_output, Call.state(pid).output_pressure.retry_token})
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      assert Manager.output_pressure(pid).total_retained_bytes == 0
 
-      assert_receive {:action_write, first}
-      assert_receive {:action_write, second}
-      assert_receive {:action_write, third}
-      assert [first, second, third] == [reveal, terminal, second_reveal]
-      assert Manager.output_pressure(name).control_batches == 0
+      for expected <- retained do
+        assert_received {:output_attempt, ^port, true, actual}
+        assert actual == expected
+      end
+
+      refute_received {:output_attempt, ^port, _, _}
+      assert Manager.ready?(pid)
+
+      fresh = Protocol.encode_set_title("same connection")
+      assert :accepted = Manager.send_commands(pid, [fresh])
+      assert_received {:output_attempt, ^port, true, ^fresh}
+    end
+
+    test "a mixed stall past the former deadline writes controls before recovering the latest frame" do
+      {pid, port, writable} = start_stalled_reader()
+      :ok = Manager.subscribe(pid)
+      assert_received {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      title = Protocol.encode_set_title("busy frontend")
+      current = frame_commands(11, 0, 1)
+      current_batch = IO.iodata_to_binary(current)
+      assert :unwritable = Manager.send_render_commands(pid, current)
+      assert_received {:output_attempt, ^port, false, ^current_batch}
+      assert :unwritable = Manager.send_commands(pid, [title])
+
+      for seq <- 12..40 do
+        assert :unwritable =
+                 Manager.send_render_commands(pid, frame_commands(seq, 11, 1, <<seq>>))
+      end
+
+      latest_payload = <<40>>
+      latest = frame_commands(40, 11, 1, latest_payload)
+      frame_bytes = IO.iodata_length(current) + IO.iodata_length(latest)
+      total_bytes = frame_bytes + byte_size(title)
+
+      age_output_stall(pid, 10_001)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+
+      assert %{
+               current_frame_seq: 11,
+               replacement_frame_seq: 40,
+               retained_bytes: ^frame_bytes,
+               control_batches: 1,
+               total_retained_bytes: ^total_bytes
+             } = Manager.output_pressure(pid)
+
+      assert_received {:output_attempt, ^port, false, ^title}
+      refute_received {:output_attempt, ^port, _, _}
+      refute_received {:minga_input, {:request_keyframe, _, _}}
+      assert Manager.ready?(pid)
+
+      Agent.update(writable, fn _ -> fn batch -> batch == title end end)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      assert Manager.output_pressure(pid).total_retained_bytes == 0
+
+      assert_received event when elem(event, 0) in [:output_attempt, :minga_input]
+      assert event == {:output_attempt, port, true, title}
+      assert_received {:output_attempt, ^port, false, ^current_batch}
+      assert_received {:minga_input, {:frame_write_expired, 1, 11}}
+      refute_received {:output_attempt, ^port, _, _}
+      assert Manager.ready?(pid)
+
+      Agent.update(writable, fn _ -> true end)
+      latest_keyframe = frame_commands(41, 0, 2, latest_payload)
+      keyframe_batch = IO.iodata_to_binary(latest_keyframe)
+      assert :accepted = Manager.send_render_commands(pid, latest_keyframe)
+      assert_received {:output_attempt, ^port, true, ^keyframe_batch}
+      send_port_data(pid, port, <<0x0A, 2::32, 41::32>>)
+      assert_receive {:minga_input, {:frame_applied, 2, 41}}
+    end
+
+    test "a frame-only stall past the frame budget requests correlated recovery without disconnecting" do
+      {pid, port, writable} = start_stalled_reader()
+      :ok = Manager.subscribe(pid)
+      assert_received {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      Agent.update(writable, fn _ -> true end)
+      applied = frame_commands(10, 0, 7)
+      applied_batch = IO.iodata_to_binary(applied)
+      assert :accepted = Manager.send_render_commands(pid, applied)
+      assert_received {:output_attempt, ^port, true, ^applied_batch}
+      send_port_data(pid, port, <<0x0A, 7::32, 10::32>>)
+      assert_receive {:minga_input, {:frame_applied, 7, 10}}
+
+      Agent.update(writable, fn _ -> false end)
+      blocked = frame_commands(11, 10, 7)
+      blocked_batch = IO.iodata_to_binary(blocked)
+      assert :unwritable = Manager.send_render_commands(pid, blocked)
+      assert_received {:output_attempt, ^port, false, ^blocked_batch}
+      assert :unwritable = Manager.send_render_commands(pid, frame_commands(12, 11, 7))
+      assert Manager.output_pressure(pid).replacement_frame_seq == 12
+
+      age_output_stall(pid, 51)
+      retry_token = output_retry_token(pid)
+      send(pid, {:retry_frontend_output, retry_token})
+      assert %{minimum_ack_generation: 8, total_retained_bytes: 0} = Manager.output_pressure(pid)
+      assert_received {:output_attempt, ^port, false, ^blocked_batch}
+      assert_received {:minga_input, {:frame_write_expired, 7, 11}}
+      refute_received {:output_attempt, ^port, _, _}
+
+      Agent.update(writable, fn _ -> true end)
+      send(pid, {:retry_frontend_output, retry_token})
+      assert Manager.ready?(pid)
+      refute_received {:minga_input, {:request_keyframe, _, _}}
+      refute_received {:output_attempt, ^port, _, _}
+
+      keyframe = frame_commands(13, 0, 8)
+      keyframe_batch = IO.iodata_to_binary(keyframe)
+      assert :accepted = Manager.send_render_commands(pid, keyframe)
+      assert_received {:output_attempt, ^port, true, ^keyframe_batch}
+    end
+
+    test "replacing an expired or aged frame via reserve_recovery_context never pre-expires its replacement" do
+      {pid, port, writable} = start_stalled_reader()
+      :ok = Manager.subscribe(pid)
+      assert_received {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      Agent.update(writable, fn _ -> true end)
+      applied = frame_commands(10, 0, 7)
+      applied_batch = IO.iodata_to_binary(applied)
+      assert :accepted = Manager.send_render_commands(pid, applied)
+      assert_received {:output_attempt, ^port, true, ^applied_batch}
+      send_port_data(pid, port, <<0x0A, 7::32, 10::32>>)
+      assert_receive {:minga_input, {:frame_applied, 7, 10}}
+
+      Agent.update(writable, fn _ -> false end)
+      stalled = frame_commands(11, 10, 7)
+      stalled_batch = IO.iodata_to_binary(stalled)
+      assert :unwritable = Manager.send_render_commands(pid, stalled)
+      assert_received {:output_attempt, ^port, false, ^stalled_batch}
+
+      age_output_stall(pid, 51)
+      assert {8, 11} = Manager.reserve_recovery_context(pid)
+      assert Call.state(pid).output_pressure.frame_unwritable == nil
+
+      # Even if the replacement arrives before the Port turns writable, it starts its own fresh budget
+      replacement = frame_commands(12, 0, 8)
+      replacement_batch = IO.iodata_to_binary(replacement)
+      assert :unwritable = Manager.send_render_commands(pid, replacement)
+      assert_received {:output_attempt, ^port, false, ^replacement_batch}
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      _state = Call.state(pid)
+      assert_received {:output_attempt, ^port, false, ^replacement_batch}
+      refute_received {:minga_input, {:frame_write_expired, _, _}}
+
+      # Once the Port becomes writable, even an aged current frame attempts write first and admits cleanly
+      age_output_stall(pid, 51)
+      Agent.update(writable, fn _ -> true end)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      _state = Call.state(pid)
+      assert_received {:output_attempt, ^port, true, ^replacement_batch}
+      refute_received {:minga_input, {:frame_write_expired, _, _}}
+    end
+
+    test "control retries never advance or pre-expire a newly queued frame's unwritable clock" do
+      {pid, port, writable} = start_stalled_reader()
+      :ok = Manager.subscribe(pid)
+      assert_received {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      Agent.update(writable, fn _ -> false end)
+      title = Protocol.encode_set_title("busy")
+      assert :unwritable = Manager.send_commands(pid, [title])
+      assert_received {:output_attempt, ^port, false, ^title}
+      assert Call.state(pid).output_pressure.frame_unwritable == nil
+
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      assert Call.state(pid).output_pressure.frame_unwritable == nil
+      assert_received {:output_attempt, ^port, false, ^title}
+
+      Agent.update(writable, fn _ -> true end)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      assert Call.state(pid).output_pressure.controls == %{}
+      assert_received {:output_attempt, ^port, true, ^title}
+
+      Agent.update(writable, fn _ -> false end)
+      fresh = frame_commands(20, 0, 1)
+      fresh_batch = IO.iodata_to_binary(fresh)
+      assert :unwritable = Manager.send_render_commands(pid, fresh)
+      assert_received {:output_attempt, ^port, false, ^fresh_batch}
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      assert Manager.output_pressure(pid).current_frame_seq == 20
+      assert_received {:output_attempt, ^port, false, ^fresh_batch}
+      refute_received {:minga_input, {:frame_write_expired, _, _}}
     end
 
     test "a presentation operation is written now or reported unwritable, never delivered later" do
@@ -916,166 +1090,51 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_received {:presentation_write, true, ^operation}
     end
 
-    test "a closed pipe still ends the connection at once while controls wait out a stall" do
-      name = unique_name()
+    for {port_option, notification, script} <- [
+          {:eof, :eof, "head -c 5 >/dev/null"},
+          {:exit_status, {:exit_status, 42}, "head -c 5 >/dev/null; exit 42"}
+        ] do
+      test "real #{port_option} disconnects a stalled reader and fences its pending retry" do
+        parent = self()
+        notification = unquote(Macro.escape(notification))
+        open_script = script_port_opener(unquote(script), [])
 
-      {pid, fake_port} =
-        start_connected(name, port_commander: fn _port, _batch, _opts -> false end)
+        opener = fn spec, opts ->
+          open_script.(spec, [unquote(port_option) | List.delete(opts, :eof)])
+        end
 
-      mark_ready(name, pid, fake_port)
+        {pid, port, writable} = start_stalled_reader(opener)
 
-      assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      assert Manager.output_pressure(name).control_batches == 1
+        hook = fn
+          parent, {:in, {^port, ^notification}}, _state ->
+            send(parent, {:reader_disconnected, port})
+            parent
 
-      send(pid, {fake_port, :eof})
+          parent, _event, _state ->
+            parent
+        end
 
-      refute Manager.ready?(name)
-      assert Manager.output_pressure(name).total_retained_bytes == 0
-      assert :disconnected = Manager.send_lifecycle_command(name, Protocol.encode_set_title("x"))
+        :ok = :sys.install(pid, {hook, parent}, Call.timeout())
 
-      other = unique_name()
+        title = Protocol.encode_set_title("waiting")
+        assert :unwritable = Manager.send_commands(pid, [title])
+        assert_received {:output_attempt, ^port, false, ^title}
+        assert Manager.output_pressure(pid).control_batches == 1
+        retry_token = output_retry_token(pid)
+        assert is_reference(retry_token)
 
-      {other_pid, other_port} =
-        start_connected(other, port_commander: fn _port, _batch, _opts -> false end)
+        # Let the real peer exit without consuming the retained write.
+        assert Port.command(port, <<0>>, [:nosuspend])
+        assert_receive {:reader_disconnected, ^port}
+        refute Manager.ready?(pid)
+        assert Manager.output_pressure(pid).total_retained_bytes == 0
+        assert output_retry_token(pid) == nil
 
-      other_ref = Process.monitor(other_pid)
-      assert :unwritable = Manager.send_commands(other, [Protocol.encode_set_title("title")])
-
-      capture_log(fn ->
-        send(other_pid, {:EXIT, other_port, :epipe})
-        assert_receive {:DOWN, ^other_ref, :process, ^other_pid, :epipe}
-      end)
-    end
-
-    test "temporary control pressure drains before the failure budget" do
-      name = unique_name()
-
-      transport =
-        start_supervised!({Agent, fn -> %{attempts: 0, writable: false} end}, id: make_ref())
-
-      commander = fn _port, _batch, [:nosuspend] ->
-        Agent.get_and_update(transport, fn state ->
-          {state.writable, %{state | attempts: state.attempts + 1}}
-        end)
+        Agent.update(writable, fn _ -> true end)
+        send(pid, {:retry_frontend_output, retry_token})
+        assert :disconnected = Manager.send_lifecycle_command(pid, title)
+        refute_received {:output_attempt, ^port, _, _}
       end
-
-      {pid, _fake_port} =
-        start_connected(name,
-          port_commander: commander,
-          output_retry_ms: 60_000,
-          output_failure_ms: 1_000
-        )
-
-      assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = Call.state(pid).output_pressure.retry_token
-      Agent.update(transport, &%{&1 | writable: true})
-
-      send(pid, {:retry_frontend_output, retry_token})
-      state = Call.state(pid)
-
-      assert state.port != nil
-      assert Manager.output_pressure(name).total_retained_bytes == 0
-      assert Agent.get(transport, & &1.attempts) == 2
-    end
-
-    test "a protocol-mismatch response timeout stays not-ready and terminates transport" do
-      name = unique_name()
-      attempts = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
-
-      commander = fn _port, _batch, [:nosuspend] ->
-        Agent.update(attempts, &(&1 + 1))
-        false
-      end
-
-      {pid, fake_port} =
-        start_connected(name,
-          port_commander: commander,
-          output_retry_ms: 60_000,
-          output_failure_ms: 0,
-          output_unresponsive_ms: 0
-        )
-
-      :ok = Manager.subscribe(name)
-      bad_version = Minga.Protocol.Opcodes.protocol_version() + 1
-      send_port_data(pid, fake_port, ready_packet(80, 24, bad_version))
-      refute Manager.ready?(name)
-      retry_token = Call.state(pid).output_pressure.retry_token
-
-      send(pid, {:retry_frontend_output, retry_token})
-      _state = Call.state(pid)
-
-      refute Manager.ready?(name)
-      refute_received {:minga_input, {:ready, _, _}}
-      refute_received {:minga_input, {:request_keyframe, _, _}}
-      assert Manager.output_pressure(name).total_retained_bytes == 0
-      assert Agent.get(attempts, & &1) == 1
-    end
-
-    test "a concurrent port exit after terminal failure is ignored" do
-      name = unique_name()
-      attempts = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
-
-      commander = fn _port, _batch, [:nosuspend] ->
-        Agent.update(attempts, &(&1 + 1))
-        false
-      end
-
-      {pid, fake_port} =
-        start_connected(name,
-          port_commander: commander,
-          output_retry_ms: 60_000,
-          output_failure_ms: 0,
-          output_unresponsive_ms: 0
-        )
-
-      assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = Call.state(pid).output_pressure.retry_token
-
-      log =
-        capture_log(fn ->
-          send(pid, {:retry_frontend_output, retry_token})
-          send(pid, {fake_port, {:exit_status, 1}})
-          _state = Call.state(pid)
-        end)
-
-      assert [["Frontend output transport remained unwritable"]] =
-               Regex.scan(~r/Frontend output transport remained unwritable/, log)
-
-      refute log =~ "Renderer: crashed"
-      assert Agent.get(attempts, & &1) == 1
-    end
-
-    test "a port exit before the timeout invalidates the pending retry" do
-      name = unique_name()
-      attempts = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
-
-      commander = fn _port, _batch, [:nosuspend] ->
-        Agent.update(attempts, &(&1 + 1))
-        false
-      end
-
-      {pid, fake_port} =
-        start_connected(name,
-          port_commander: commander,
-          output_retry_ms: 60_000,
-          output_failure_ms: 0,
-          output_unresponsive_ms: 0
-        )
-
-      assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = Call.state(pid).output_pressure.retry_token
-
-      log =
-        capture_log(fn ->
-          send(pid, {fake_port, {:exit_status, 1}})
-          send(pid, {:retry_frontend_output, retry_token})
-          _state = Call.state(pid)
-        end)
-
-      assert [["Renderer: crashed"]] = Regex.scan(~r/Renderer: crashed/, log)
-      refute log =~ "Frontend output transport remained unwritable"
-      assert Agent.get(attempts, & &1) == 1
-      assert Manager.output_pressure(name).total_retained_bytes == 0
     end
 
     test "future acknowledgements do not poison correlation for later admitted frames" do
@@ -1151,13 +1210,11 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert :accepted = Manager.send_render_commands(name, old_commands)
       assert_receive {:context_write, true, ^old_batch}
 
-      Agent.update(writable, fn _ -> false end)
+      # While (1, 80) is in flight, newer frames wait silently in current without a Port write.
       retained_commands = frame_commands(81, 80, 1)
-      retained_batch = IO.iodata_to_binary(retained_commands)
       assert :unwritable = Manager.send_render_commands(name, retained_commands)
-      assert_receive {:context_write, false, ^retained_batch}
       assert :unwritable = Manager.send_render_commands(name, frame_commands(82, 81, 1))
-      retry_token = Call.state(pid).output_pressure.retry_token
+      refute_receive {:context_write, _, _}, 30
 
       # The admitted frame has not acknowledged: its sequence still fences the
       # replacement. Retained frames never crossed the wire and are revoked.
@@ -1168,26 +1225,39 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert reserved.last_admitted_frame_seq == 80
       assert reserved.last_applied_frame_seq == 0
 
-      # An old-generation write ordered after reservation must not touch either
-      # the commander or the pressure/retention/admission watermarks.
+      # An old-generation write ordered after reservation is rejected while the genuine
+      # late acknowledgement for the already-admitted (1, 80) flight settles last_applied.
       assert :unwritable = Manager.send_render_commands(name, frame_commands(999, 0, 1))
-      send_port_data(pid, fake_port, <<0x0A, 1::32, 80::32>>)
-      assert Call.state(pid).output_pressure == reserved
       refute_receive {:context_write, _, _}, 30
-      refute_receive {:minga_input, {:frame_applied, 1, 80}}, 30
+      send_port_data(pid, fake_port, <<0x0A, 1::32, 80::32>>)
+      assert_receive {:minga_input, {:frame_applied, 1, 80}}
+      pressure = Call.state(pid).output_pressure
+      assert pressure.in_flight == nil
+      assert pressure.last_applied_generation == 1
+      assert pressure.last_applied_frame_seq == 80
+
+      # An unwritable frame attempted with free credit retains and gets revoked on reservation.
+      Agent.update(writable, fn _ -> false end)
+      blocked_commands = frame_commands(81, 0, 2)
+      blocked_batch = IO.iodata_to_binary(blocked_commands)
+      assert :unwritable = Manager.send_render_commands(name, blocked_commands)
+      assert_receive {:context_write, false, ^blocked_batch}
+      retry_token = Call.state(pid).output_pressure.retry_token
+      assert is_reference(retry_token)
+      assert Manager.reserve_recovery_context(name) == {3, 81}
 
       Agent.update(writable, fn _ -> true end)
       send(pid, {:retry_frontend_output, retry_token})
       _state = Call.state(pid)
       refute_receive {:context_write, _, _}, 30
 
-      replacement_commands = frame_commands(81, 0, 2)
+      replacement_commands = frame_commands(81, 0, 3)
       replacement_batch = IO.iodata_to_binary(replacement_commands)
       assert :accepted = Manager.send_render_commands(name, replacement_commands)
       assert_receive {:context_write, true, ^replacement_batch}
-      send_port_data(pid, fake_port, <<0x0A, 2::32, 81::32>>)
-      assert_receive {:minga_input, {:frame_applied, 2, 81}}
-      assert Manager.reserve_recovery_context(name) == {3, 82}
+      send_port_data(pid, fake_port, <<0x0A, 3::32, 81::32>>)
+      assert_receive {:minga_input, {:frame_applied, 3, 81}}
+      assert Manager.reserve_recovery_context(name) == {4, 82}
     end
 
     test "an unwritable font configuration is retained and retried before later frames" do
@@ -1324,7 +1394,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       mark_ready(name, pid, fake_port)
       assert :unwritable = Manager.send_render_commands(name, frame_commands(10, 9, 1))
       assert :unwritable = Manager.send_render_commands(name, frame_commands(12, 11, 1))
-      assert_receive {:minga_input, {:request_keyframe, 0, 1}}
+      assert_receive {:minga_input, {:frame_write_expired, 1, 12}}
 
       pressure = Manager.output_pressure(name)
       assert pressure.minimum_ack_generation == 2
@@ -1348,6 +1418,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
            name: name,
            renderer_path: "/nonexistent",
            port_mode: :connected,
+           conn_epoch: 1,
            port_opener: opener,
            output_retry_ms: 1_000,
            output_failure_ms: 10_000},
@@ -1375,7 +1446,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert pressure.retained_bytes <= frame_bytes * 2
 
       send_port_data(pid, port, <<0x02, 101::16, 51::16>>)
-      assert_receive {:minga_input, {:resize, 101, 51}}
+      assert_receive {:minga_input, {:resize, 101, 51, 0}}
       assert Manager.terminal_size(name) == {101, 51}
 
       {:message_queue_len, queue_len} = Process.info(pid, :message_queue_len)
@@ -1384,7 +1455,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
   end
 
   describe "transport failure lifecycle" do
-    test "spawn mode restarts the manager and downstream children through rest-for-one" do
+    test "a real Port failure restarts the spawned manager and downstream children through rest-for-one" do
       renderer_path = temporary_renderer_path()
       name = unique_name()
       parent = self()
@@ -1403,9 +1474,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
          renderer_path: renderer_path,
          port_opener: opener,
          port_commander: commander,
-         output_retry_ms: 60_000,
-         output_failure_ms: 0,
-         output_unresponsive_ms: 0}
+         output_retry_ms: 60_000}
 
       probe_child = %{
         id: :transport_failure_probe,
@@ -1425,37 +1494,40 @@ defmodule MingaEditor.Frontend.ManagerTest do
       Process.unlink(supervisor)
       on_exit(fn -> stop_if_alive(supervisor) end)
 
-      assert_receive {:spawn_port_opened, _first_port}
+      assert_receive {:spawn_port_opened, first_port}
       assert_receive {:probe_started, first_probe}
       first_manager = Process.whereis(name)
       manager_ref = Process.monitor(first_manager)
 
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = Call.state(first_manager).output_pressure.retry_token
-      send(first_manager, {:retry_frontend_output, retry_token})
+      assert :erlang.exit(first_port, :epipe)
+      assert_receive {:DOWN, ^manager_ref, :process, ^first_manager, :epipe}
 
-      assert_receive {:DOWN, ^manager_ref, :process, ^first_manager,
-                      :frontend_output_transport_failure}
-
-      assert_receive {:spawn_port_opened, _replacement_port}
+      assert_receive {:spawn_port_opened, replacement_port}
       assert_receive {:probe_started, replacement_probe}
       replacement_manager = Process.whereis(name)
 
       assert replacement_manager != first_manager
       assert replacement_probe != first_probe
-      assert Process.alive?(replacement_manager)
-      assert Process.alive?(replacement_probe)
+      mark_ready(name, replacement_manager, replacement_port)
+      assert Agent.get(replacement_probe, & &1) == :ready
     end
 
     test "a failed spawn-mode restart terminates the supervising generation" do
       renderer_path = temporary_renderer_path()
       name = unique_name()
       opens = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+      parent = self()
 
       opener = fn _spec, _opts ->
         case Agent.get_and_update(opens, fn count -> {count, count + 1} end) do
-          0 -> Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
-          _restart -> raise "replacement transport unavailable"
+          0 ->
+            port = Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
+            send(parent, {:spawn_port_opened, port})
+            port
+
+          _restart ->
+            raise "replacement transport unavailable"
         end
       end
 
@@ -1465,9 +1537,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
          renderer_path: renderer_path,
          port_opener: opener,
          port_commander: fn _port, _batch, [:nosuspend] -> false end,
-         output_retry_ms: 60_000,
-         output_failure_ms: 0,
-         output_unresponsive_ms: 0}
+         output_retry_ms: 60_000}
 
       {:ok, supervisor} =
         Supervisor.start_link([manager_child],
@@ -1478,11 +1548,10 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       Process.unlink(supervisor)
       supervisor_ref = Process.monitor(supervisor)
-      manager = Process.whereis(name)
 
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = Call.state(manager).output_pressure.retry_token
-      send(manager, {:retry_frontend_output, retry_token})
+      assert_receive {:spawn_port_opened, port}
+      assert :erlang.exit(port, :epipe)
 
       assert_receive {:DOWN, ^supervisor_ref, :process, ^supervisor, :shutdown}
       assert Agent.get(opens, & &1) >= 2
@@ -1490,13 +1559,20 @@ defmodule MingaEditor.Frontend.ManagerTest do
     end
 
     @tag :heavy
-    test "connected mode exits the BEAM with failure status" do
+    test "a real renderer exit with failure stops the connected BEAM with failure status" do
       script = ~S'''
       Application.put_env(:minga, :start_editor, true)
       {:ok, _apps} = Application.ensure_all_started(:telemetry)
 
+      parent = self()
+
       opener = fn _spec, _opts ->
-        Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
+        port =
+          Port.open({:spawn_executable, "/bin/sh"}, [
+            :binary, {:packet, 4}, :exit_status, {:args, ["-c", "head -c 5 >/dev/null; exit 42"]}
+          ])
+        send(parent, {:frontend_port, port})
+        port
       end
 
       {:ok, manager} =
@@ -1506,15 +1582,19 @@ defmodule MingaEditor.Frontend.ManagerTest do
           port_mode: :connected,
           port_opener: opener,
           port_commander: fn _port, _batch, [:nosuspend] -> false end,
-          output_retry_ms: 1,
-          output_failure_ms: 0,
-          output_unresponsive_ms: 0
+          output_retry_ms: 60_000
         )
 
       :unwritable =
         MingaEditor.Frontend.Manager.send_commands(manager, [
-          MingaEditor.Frontend.Protocol.encode_set_title("timeout")
+          MingaEditor.Frontend.Protocol.encode_set_title("waiting")
         ])
+
+      receive do
+        {:frontend_port, port} -> true = Port.command(port, <<0>>, [:nosuspend])
+      after
+        30_000 -> System.halt(98)
+      end
 
       receive do
       after
@@ -1524,10 +1604,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       {output, status} = run_isolated_elixir(script)
 
+      assert output =~ "Renderer: crashed (exit 42)"
       assert status == 1
-
-      assert [["Frontend output transport remained unwritable"]] =
-               Regex.scan(~r/Frontend output transport remained unwritable/, output)
     end
   end
 
@@ -1623,13 +1701,17 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute Manager.ready?(name)
     end
 
-    test "connected mode opens stdin/stdout with eof handling" do
+    test "connected mode opens the stdin socket in both directions with eof handling" do
       name = unique_name()
       test_pid = self()
 
       capturing_opener = fn spec, opts ->
         send(test_pid, {:port_open_args, spec, opts})
-        Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
+
+        Port.open(
+          {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
+          [:binary, {:packet, 4}]
+        )
       end
 
       start_supervised!(
@@ -1641,7 +1723,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
         id: name
       )
 
-      assert_receive {:port_open_args, {:fd, 0, 1}, opts}
+      # Stdout stays an ordinary output the app logs, so stray prints cannot corrupt the protocol.
+      assert_receive {:port_open_args, {:fd, 0, 0}, opts}
       assert :binary in opts
       assert {:packet, 4} in opts
       assert :eof in opts
@@ -1652,11 +1735,15 @@ defmodule MingaEditor.Frontend.ManagerTest do
       {pid, fake_port} = start_connected(name)
       :ok = Manager.subscribe(name)
 
-      send_port_data(pid, fake_port, ready_packet(80, 24))
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), 1)
+      )
 
       assert Manager.ready?(name)
       assert Manager.terminal_size(name) == {80, 24}
-      assert_receive {:minga_input, {:ready, 80, 24}}
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
 
       send_port_data(pid, fake_port, <<0x01, ?j::32, 0::8, 1::32>>)
 
@@ -1668,7 +1755,12 @@ defmodule MingaEditor.Frontend.ManagerTest do
       {pid, fake_port} = start_connected(name)
       :ok = Manager.subscribe(name)
 
-      send_port_data(pid, fake_port, ready_packet(80, 24))
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), 1)
+      )
+
       assert Manager.ready?(name)
 
       send(pid, {fake_port, :eof})
@@ -1710,6 +1802,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       try do
         {_pid, _fake_port} = start_connected(name)
+        assert_receive {:port_write, _, %{byte_count: 5}}
         command = Protocol.encode_commit_frame(0)
 
         assert :accepted = Manager.send_commands(name, [command])
@@ -1722,6 +1815,303 @@ defmodule MingaEditor.Frontend.ManagerTest do
         :telemetry.detach(handler_id)
       end
     end
+
+    test "connected mode sends ResetProbe, ignores pre-ready statuses and mismatched Ready, and accepts matching Ready(epoch)" do
+      name = unique_name()
+      parent = self()
+
+      commander = fn _port, batch, [:nosuspend] ->
+        send(parent, {:connected_probe_batch, batch})
+        true
+      end
+
+      opener = fn _spec, _opts ->
+        port =
+          Port.open(
+            {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
+            [:binary, {:packet, 4}]
+          )
+
+        send(parent, {:fake_port, port})
+        port
+      end
+
+      pid =
+        start_supervised!(
+          {Manager,
+           name: name,
+           renderer_path: "/nonexistent",
+           port_mode: :connected,
+           port_opener: opener,
+           port_commander: commander},
+          id: name
+        )
+
+      assert_receive {:fake_port, fake_port}
+      assert_receive {:connected_probe_batch, <<0x63, epoch::32>>}
+      assert epoch > 0
+      :ok = Manager.subscribe(name)
+
+      # Pre-ready statuses (frame_applied, frame_rejected, window_ref_miss, request_keyframe) are dropped
+      send_port_data(pid, fake_port, <<0x0A, 1::32, 10::32>>)
+      send_port_data(pid, fake_port, <<0x0B, 1::32, 10::32, 0::32, 1, 1>>)
+      send_port_data(pid, fake_port, <<0x0C, 1::32, 10::32, 0::32, 2::16>>)
+      send_port_data(pid, fake_port, <<0x08, 0::32, 1::32>>)
+      refute_receive {:minga_input, _}, 30
+
+      # Un-epoched matching-version Ready and wrong-epoch Ready are dropped
+      send_port_data(pid, fake_port, ready_packet(80, 24))
+
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), epoch + 1)
+      )
+
+      refute Manager.ready?(name)
+      refute_receive {:minga_input, {:ready, _, _, _, _}}, 30
+
+      # Incompatible-version Ready still receives protocol_error instead of hanging on the epoch guard
+      bad_version = Minga.Protocol.Opcodes.protocol_version() + 99
+      send_port_data(pid, fake_port, ready_packet(80, 24, bad_version))
+      assert_receive {:connected_probe_batch, <<0x18, _::binary>> = protocol_error}
+      assert protocol_error =~ "this frontend speaks protocol v#{bad_version}"
+      refute Manager.ready?(name)
+
+      # Matching Ready(epoch) completes handshake cleanly; duplicate Ready is ignored
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(100, 30, Minga.Protocol.Opcodes.protocol_version(), epoch)
+      )
+
+      assert Manager.ready?(name)
+      assert_receive {:minga_input, {:ready, 100, 30, 0, :new_connection}}
+
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(120, 40, Minga.Protocol.Opcodes.protocol_version(), epoch)
+      )
+
+      refute_receive {:minga_input, {:ready, _, _, _, _}}, 30
+      assert Manager.terminal_size(name) == {100, 30}
+    end
+
+    test "a queued result cancels a due probe, but a lost result writes it after retained controls" do
+      name = unique_name()
+      parent = self()
+      writable = start_supervised!({Agent, fn -> true end}, id: make_ref())
+
+      commander = fn _port, batch, [:nosuspend] ->
+        admitted? = Agent.get(writable, & &1)
+        send(parent, {:probe_fence_write, admitted?, batch})
+        admitted?
+      end
+
+      {pid, fake_port} =
+        start_supervised!(
+          {Manager,
+           name: name,
+           renderer_path: "/nonexistent",
+           port_mode: :connected,
+           port_opener: fake_port_opener(),
+           port_commander: commander,
+           frame_ack_timeout_ms: 60_000,
+           output_retry_ms: 60_000},
+          id: name
+        )
+        |> then(fn manager_pid ->
+          assert_receive {:fake_port, port}
+          {manager_pid, port}
+        end)
+
+      assert_receive {:probe_fence_write, true, <<0x63, initial_epoch::32>>}
+      :ok = Manager.subscribe(name)
+
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), initial_epoch)
+      )
+
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      # 1. Queue both messages before Manager handles either. The result may settle before the probe.
+      assert :accepted = Manager.send_render_commands(name, frame_commands(10, 0, 1))
+      assert_receive {:probe_fence_write, true, _}
+      :ok = :sys.suspend(pid)
+      Manager.report_frame_timeout(name, 1, 10)
+      send_port_data(pid, fake_port, <<0x0A, 1::32, 10::32>>)
+      :ok = :sys.resume(pid)
+      assert_receive {:minga_input, {:frame_applied, 1, 10}}
+      assert Call.state(pid).pending_probe == :none
+      refute_received {:probe_fence_write, _, <<0x63, _::32>>}
+
+      # 2. Let a written frame lose its result with a control already retained behind backpressure.
+      assert :accepted = Manager.send_render_commands(name, frame_commands(11, 10, 1))
+      assert_receive {:probe_fence_write, true, _}
+      Agent.update(writable, fn _ -> false end)
+      title = Protocol.encode_set_title("preserved across probe")
+      assert :unwritable = Manager.send_commands(name, [title])
+      assert_receive {:probe_fence_write, false, ^title}
+
+      :erlang.trace(pid, true, [:receive])
+      Manager.report_frame_timeout(name, 1, 11)
+      assert_receive {:trace, ^pid, :receive, {:write_due_reset_probe, ^initial_epoch, 1, 11}}
+      :erlang.trace(pid, false, [:receive])
+
+      next_state = Call.state(pid)
+      refute next_state.ready
+      assert next_state.pending_probe == :sent
+      probe_epoch = next_state.pending_probe_epoch
+      assert probe_epoch > initial_epoch
+      refute_received {:probe_fence_write, true, ^title}
+
+      # Drain only after the reset has fenced admission and retained both controls.
+      Agent.update(writable, fn _ -> true end)
+      send(pid, {:retry_frontend_output, output_retry_token(pid)})
+      assert_receive {:probe_fence_write, true, first_write}
+      assert first_write == title
+      assert_receive {:probe_fence_write, true, second_write}
+      assert <<0x63, ^probe_epoch::32>> = second_write
+
+      # The ordinary recovery frame is fenced, without queuing a second probe.
+      assert {:refused, :not_ready} =
+               Manager.send_render_commands(name, frame_commands(12, 0, 2))
+
+      refute_received {:probe_fence_write, true, <<0x63, _::32>>}
+
+      # Stale pre-probe Ready is ignored.
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), initial_epoch)
+      )
+
+      refute Manager.ready?(name)
+
+      # Matching Ready(probe_epoch) clears flight & last_applied and reopens readiness
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), probe_epoch)
+      )
+
+      assert Manager.ready?(name)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}}
+
+      :ok = Manager.subscribe(name)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}}
+
+      pressure = Manager.output_pressure(name)
+      assert pressure.in_flight == nil
+      assert pressure.last_applied_frame_seq == 0
+
+      assert :accepted = Manager.send_render_commands(name, frame_commands(13, 0, 3))
+      assert_receive {:probe_fence_write, true, _}
+
+      # 3. If admission runs before the deferred probe callback, it writes the only probe.
+      :ok = :sys.suspend(pid)
+      Manager.report_frame_timeout(name, 3, 13)
+      request = :gen_server.send_request(pid, {:send_commands, frame_commands(14, 0, 4)})
+      :ok = :sys.resume(pid)
+
+      assert {:reply, {:refused, :not_ready}} =
+               :gen_server.wait_response(
+                 request,
+                 Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+               )
+
+      assert_receive {:probe_fence_write, true, <<0x63, next_epoch::32>>}
+      assert next_epoch > probe_epoch
+      refute Manager.ready?(name)
+      refute_received {:probe_fence_write, true, <<0x63, _::32>>}
+    end
+
+    test "Manager-owned in_flight_frame_timeout fences a queued successor even without RendererServer timeouts" do
+      name = unique_name()
+      parent = self()
+
+      commander = fn _port, batch, [:nosuspend] ->
+        send(parent, {:manager_timeout_write, batch})
+        true
+      end
+
+      opener = fn _spec, _opts ->
+        port =
+          Port.open(
+            {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
+            [:binary, {:packet, 4}]
+          )
+
+        send(parent, {:fake_port, port})
+        port
+      end
+
+      pid =
+        start_supervised!(
+          {Manager,
+           name: name,
+           renderer_path: "/nonexistent",
+           port_mode: :connected,
+           port_opener: opener,
+           port_commander: commander,
+           frame_ack_timeout_ms: 25},
+          id: name
+        )
+
+      assert_receive {:fake_port, fake_port}
+      assert_receive {:manager_timeout_write, <<0x63, initial_epoch::32>>}
+      :ok = Manager.subscribe(name)
+
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), initial_epoch)
+      )
+
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
+
+      # Admit (1, 10) without acknowledging it and without calling report_frame_timeout/3
+      token = Call.state(pid).output_pressure.in_flight_timeout_token
+      :erlang.trace(pid, true, [:receive])
+
+      on_exit(fn ->
+        if Process.alive?(pid), do: :erlang.trace(pid, false, [:receive])
+      end)
+
+      assert :accepted = Manager.send_render_commands(name, frame_commands(10, 0, 1))
+      assert_receive {:manager_timeout_write, _}
+      timer_token = Call.state(pid).output_pressure.in_flight_timeout_token
+      assert is_reference(timer_token)
+      assert token == nil
+
+      # Wait deterministically for Manager's own frame_ack_timeout_ms timer to fire
+      assert_receive {:trace, ^pid, :receive, {:in_flight_frame_timeout, ^timer_token, 1, 10}}
+      :erlang.trace(pid, false, [:receive])
+
+      assert_receive {:manager_timeout_write, <<0x63, probe_epoch::32>>}
+      assert probe_epoch > initial_epoch
+
+      # Even if a replacement Renderer queues a recovery keyframe without seeing the timeout,
+      # Manager fences it until matching Ready(new_epoch).
+      assert {:refused, :not_ready} =
+               Manager.send_render_commands(name, frame_commands(11, 0, 2))
+
+      refute_received {:manager_timeout_write, <<0x63, _::32>>}
+      refute Manager.ready?(name)
+
+      send_port_data(
+        pid,
+        fake_port,
+        ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), probe_epoch)
+      )
+
+      assert Manager.ready?(name)
+      assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}}
+      assert :accepted = Manager.send_render_commands(name, frame_commands(12, 0, 3))
+    end
   end
 
   defp start_manager(name) do
@@ -1732,21 +2122,52 @@ defmodule MingaEditor.Frontend.ManagerTest do
     send(pid, {port, {:data, payload}})
   end
 
-  defp mark_ready(server, pid, port) do
-    send_port_data(pid, port, ready_packet(80, 24))
+  defp mark_ready(server, pid, port, epoch \\ 1) do
+    send_port_data(
+      pid,
+      port,
+      ready_packet(80, 24, Minga.Protocol.Opcodes.protocol_version(), epoch)
+    )
+
     assert Manager.ready?(server)
   end
 
-  defp ready_packet(width, height, version \\ Minga.Protocol.Opcodes.protocol_version()) do
+  defp ready_packet(
+         width,
+         height,
+         version \\ Minga.Protocol.Opcodes.protocol_version(),
+         conn_epoch \\ nil
+       ) do
     capabilities = <<0, 2, 1, 0, 0, 0, 1, 1, 64 * 1024 * 1024::32, 0::32, 0::32>>
-    <<0x03, width::16, height::16, 2, 20, capabilities::binary, version::16>>
+
+    case conn_epoch do
+      nil ->
+        <<0x03, width::16, height::16, 2, 20, capabilities::binary, version::16>>
+
+      epoch ->
+        <<0x03, width::16, height::16, 2, 20, capabilities::binary, version::16, 0::8, epoch::32>>
+    end
+  end
+
+  defp admit_probe(commander) do
+    fn port, batch, opts ->
+      case batch do
+        <<0x63, _epoch::32>> -> true
+        _ -> commander.(port, batch, opts)
+      end
+    end
   end
 
   defp fake_port_opener do
     test_pid = self()
 
     fn _spec, _opts ->
-      port = Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
+      port =
+        Port.open(
+          {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
+          [:binary, {:packet, 4}]
+        )
+
       send(test_pid, {:fake_port, port})
       port
     end
@@ -1755,19 +2176,74 @@ defmodule MingaEditor.Frontend.ManagerTest do
   defp start_connected(name, extra_opts \\ []) do
     opener = fake_port_opener()
 
+    wrapped_opts =
+      Keyword.update(extra_opts, :port_commander, admit_probe(&Port.command/3), &admit_probe/1)
+
     opts =
       [
         name: name,
         renderer_path: "/nonexistent",
         port_mode: :connected,
+        conn_epoch: 1,
         port_opener: opener
-      ] ++ extra_opts
+      ] ++ wrapped_opts
 
     pid = start_supervised!({Manager, opts}, id: name)
 
     assert_receive {:fake_port, fake_port}
     {pid, fake_port}
   end
+
+  defp start_stalled_reader(opener \\ fake_port_opener()) do
+    parent = self()
+    writable = start_supervised!({Agent, fn -> false end}, id: make_ref())
+
+    commander =
+      admit_probe(fn port, batch, [:nosuspend] ->
+        admitted? =
+          case Agent.get(writable, & &1) do
+            fun when is_function(fun, 1) -> fun.(batch)
+            value -> value
+          end
+
+        send(parent, {:output_attempt, port, admitted?, batch})
+        admitted?
+      end)
+
+    pid =
+      start_supervised!(
+        {Manager,
+         name: nil,
+         renderer_path: "/nonexistent",
+         port_mode: :connected,
+         conn_epoch: 1,
+         port_opener: opener,
+         port_commander: commander,
+         output_retry_ms: 60_000},
+        id: make_ref()
+      )
+
+    port = Call.state(pid).port
+    mark_ready(pid, pid, port)
+    {pid, port, writable}
+  end
+
+  # Age the recorded stall and drive the correlated retry directly, rather than sleeping through a deadline.
+  defp age_output_stall(pid, elapsed_ms) do
+    since = System.monotonic_time(:millisecond) - elapsed_ms
+
+    Call.replace_state(pid, fn state ->
+      update_in(state.output_pressure.frame_unwritable, fn
+        {generation, frame_seq, previous} when is_integer(previous) ->
+          {generation, frame_seq, since}
+
+        nil ->
+          nil
+      end)
+    end)
+  end
+
+  defp output_retry_token(pid), do: Call.state(pid).output_pressure.retry_token
 
   defp frame_commands(frame_seq, base_frame_seq, generation, payload \\ <<>>) do
     [

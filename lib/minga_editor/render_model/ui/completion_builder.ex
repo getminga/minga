@@ -5,6 +5,9 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
   alias Minga.Editing.Completion, as: EditingCompletion
   alias Minga.RenderModel.UI.Completion
   alias Minga.RenderModel.UI.Completion.Item
+  alias Minga.RenderModel.UI.HoverPopup.Line
+  alias MingaAgent.Markdown
+  alias MingaEditor.RenderModel.UI.HoverPopupBuilder
   alias MingaEditor.FoldMap
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Renderer.Gutter
@@ -12,15 +15,17 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
 
   # Cap the selected item's documentation at 4 KiB of UTF-8. Docs re-emit on
   # every selection move, so a small cap keeps the per-keystroke payload bounded.
-  # The wire field is a string16 (max 65535 bytes); this cap is the product
-  # decision, documented in docs/protocol_schema.toml under gui_completion.
+  # The cap applies to the Markdown source, before it is split into styled lines.
   @doc_byte_cap 4096
 
   @spec build(Context.t()) :: Completion.t()
   def build(%{completion: comp} = ctx) do
-    {cursor_row, cursor_col} = current_cursor_screen_pos(ctx)
-
-    completion_model(comp, completion_generation(ctx), cursor_row, cursor_col)
+    if EditingCompletion.has_candidates?(comp) do
+      {cursor_row, cursor_col} = current_cursor_screen_pos(ctx)
+      completion_model(comp, completion_generation(ctx), cursor_row, cursor_col)
+    else
+      %Completion{}
+    end
   end
 
   @spec completion_generation(map()) :: non_neg_integer()
@@ -33,47 +38,39 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
   defp completion_generation(_ctx), do: 0
 
   @spec completion_model(
-          EditingCompletion.t() | nil,
+          EditingCompletion.t(),
           non_neg_integer(),
           non_neg_integer(),
           non_neg_integer()
         ) ::
           Completion.t()
-  defp completion_model(nil, _generation, _cursor_row, _cursor_col), do: %Completion{}
-
   defp completion_model(%EditingCompletion{} = comp, generation, cursor_row, cursor_col) do
     {items, selected_offset} = EditingCompletion.visible_items(comp)
 
-    case items do
-      [] ->
-        %Completion{}
-
-      visible_items ->
-        %Completion{
-          visible?: true,
-          generation: generation,
-          cursor_row: cursor_row,
-          cursor_col: cursor_col,
-          selected_offset: selected_offset,
-          selected_item_id: selected_wire_id(comp),
-          items: Enum.map(visible_items, &item_model/1),
-          documentation: selected_documentation(comp),
-          total_count: comp.total_count,
-          matched_count: comp.matched_count,
-          incomplete?: comp.incomplete?
-        }
-    end
+    %Completion{
+      visible?: true,
+      generation: generation,
+      cursor_row: cursor_row,
+      cursor_col: cursor_col,
+      selected_offset: selected_offset,
+      selected_item_id: selected_wire_id(comp),
+      items: Enum.map(items, &item_model/1),
+      documentation: selected_documentation(comp),
+      total_count: comp.total_count,
+      matched_count: comp.matched_count,
+      incomplete?: comp.incomplete?
+    }
   end
 
-  # The selected item's documentation (markdown or plaintext from the LSP
-  # completion item, already parsed by Minga.Editing.Completion.parse_item/1),
-  # truncated to @doc_byte_cap. Empty string when there is no selected item or it
-  # has no docs.
-  @spec selected_documentation(EditingCompletion.t()) :: String.t()
+  # The selected item's Markdown, capped at @doc_byte_cap and styled like hover documentation.
+  @spec selected_documentation(EditingCompletion.t()) :: [Line.t()]
   defp selected_documentation(%EditingCompletion{} = comp) do
     case EditingCompletion.selected_item(comp) do
-      %{documentation: doc} when is_binary(doc) -> truncate_utf8(doc, @doc_byte_cap)
-      _ -> ""
+      %{documentation: doc} when is_binary(doc) and doc != "" ->
+        doc |> truncate_utf8(@doc_byte_cap) |> Markdown.parse() |> HoverPopupBuilder.lines()
+
+      _ ->
+        []
     end
   end
 

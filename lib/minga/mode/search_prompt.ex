@@ -23,6 +23,8 @@ defmodule Minga.Mode.SearchPrompt do
   alias Minga.Mode
   alias Minga.Mode.SearchPromptState
 
+  require Minga.Mode
+
   @escape 27
   @enter 13
 
@@ -33,25 +35,25 @@ defmodule Minga.Mode.SearchPrompt do
   @impl Mode
   @spec handle_key(Mode.key(), SearchPromptState.t()) :: Mode.result()
 
-  def handle_key({@enter, mods}, %SearchPromptState{input: ""} = state)
+  def handle_key({@enter, mods}, %SearchPromptState{input: ""})
       when band(mods, @chord_mods) == 0 do
-    {:transition, :normal, state}
+    {:transition, :normal, Mode.initial_state()}
   end
 
-  def handle_key({@enter, mods}, %SearchPromptState{} = state)
+  def handle_key({@enter, mods}, %SearchPromptState{})
       when band(mods, @chord_mods) == 0 do
-    {:execute_then_transition, [:confirm_project_search], :normal, state}
+    {:execute_then_transition, [:confirm_project_search], :normal, Mode.initial_state()}
   end
 
-  def handle_key({@escape, _mods}, %SearchPromptState{} = state) do
-    {:transition, :normal, %{state | input: ""}}
+  def handle_key({@escape, _mods}, %SearchPromptState{}) do
+    {:transition, :normal, Mode.initial_state()}
   end
 
   # Backspace
   def handle_key({cp, _mods}, %SearchPromptState{input: input} = state) when cp in [8, 127] do
     case input do
       "" ->
-        {:transition, :normal, state}
+        {:transition, :normal, Mode.initial_state()}
 
       _ ->
         new_input = String.slice(input, 0, String.length(input) - 1)
@@ -61,18 +63,8 @@ defmodule Minga.Mode.SearchPrompt do
 
   # Printable characters
   def handle_key({codepoint, 0}, %SearchPromptState{input: input} = state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char =
-      try do
-        <<codepoint::utf8>>
-      rescue
-        ArgumentError -> nil
-      end
-
-    case char do
-      nil -> {:continue, state}
-      c -> {:continue, %{state | input: input <> c}}
-    end
+      when Mode.is_printable_codepoint(codepoint) do
+    {:continue, %{state | input: input <> <<codepoint::utf8>>}}
   end
 
   # Ignore all other keys

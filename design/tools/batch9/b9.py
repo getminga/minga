@@ -57,7 +57,7 @@ def m_option(n, label, desc, sel=False, multi=False, checked=False, chosen=False
     tick = f'<span style="color:#7fbf7a;font-size:12px;margin-left:8px">✓ chosen</span>' if chosen else ""
     return f'''<div style="display:flex;align-items:flex-start;border-radius:5px;padding:3px 10px 4px 10px;min-height:18px;{bg}">
 <span style="width:{keyw}px;flex:none;font-family:{MONO};font-size:12px;font-weight:700;color:{kc};line-height:18px">{n}</span>{box}
-<span style="flex:1;min-width:0"><span style="display:block;font-size:13px;font-weight:600;color:#ecebe8;line-height:18px">{rec_label(label, rec, rec_style or REC_STYLE)}{tick}</span><span style="display:block;font-size:12px;color:#a5a39e;line-height:17px">{desc}</span></span></div>'''
+<span style="flex:1;min-width:0"><span style="display:block;font-size:12.5px;font-weight:600;color:#ecebe8;line-height:18px">{rec_label(label, rec, rec_style or REC_STYLE)}{tick}</span><span style="display:block;font-size:12px;color:#a5a39e;line-height:17px">{desc}</span></span></div>'''
 
 FIELD_MAX_LINES = 6  # a typed answer grows to six lines, then the field scrolls inside itself
 
@@ -123,26 +123,25 @@ def m_card(qi, steps=None, hl=0, checked=(), chosen=None, field=None, field_focu
     hints = hints or []
     hint_html = "".join(mhint(k_, l_) for k_, l_ in hints)
     sub = submit or ""
-    return f'''<div style="flex:none;margin:0 14px 10px;border:1px solid {AMB};border-radius:8px;background:#23242a;padding:12px 12px 10px">
+    return f'''<div style="flex:none;margin:0 16px 10px"><div style="max-width:760px;margin:0 auto;border:1px solid rgba(242,181,68,0.75);border-radius:10px;background:#1b1c21;padding:12px 12px 10px">
 {head}{strip}
-<div style="margin:10px 0 10px;font-size:14px;line-height:20px;font-weight:400;color:#ecebe8">{q["text"]}</div>
+<div style="margin:10px 0 10px;font-size:13.5px;line-height:20px;font-weight:400;color:#ecebe8">{q["text"]}</div>
 <div style="display:flex;flex-direction:column;gap:2px;margin:0 -6px">{"".join(rows)}</div>
-<div style="margin-top:10px;padding-top:8px;border-top:1px solid #33343c;display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;font-size:11.5px">{hint_html}<span style="flex:1"></span>{sub}</div></div>'''
+<div style="margin-top:10px;padding-top:8px;border-top:1px solid #33343c;display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;font-size:11px">{hint_html}<span style="flex:1"></span>{sub}</div></div></div>'''
 
 def m_composer(text=None, focus=False):
     bc = "#5b9bd5" if focus else "#3a3b43"
     t = f'<span style="color:#ecebe8">{text}</span>' if text else '<span style="color:#7a7c85">Message Minga</span>'
-    return f'<div style="flex:none;margin:0 14px 12px;border:1px solid {bc};border-radius:8px;padding:8px 10px;font-size:13px;line-height:19px">{t}</div>'
+    return f'<div style="flex:none;margin:0 16px 12px"><div style="max-width:760px;margin:0 auto;border:1px solid {bc};border-radius:12px;padding:10px 14px;font-size:13.5px;line-height:20px">{t}</div></div>'
 
 def m_transcript(short=False):
-    lines = [f'<div style="color:#6cb8f5;font-size:11px;font-weight:600">You</div><div>Show the plan limit and when it resets instead of “rate limited”.</div>',
-             f'<div style="display:flex;gap:8px;color:#a5a39e">{B.st("Done",13)}Read native.ex and found where 429s are classified</div>',
-             f'<div style="display:flex;gap:8px;color:#a5a39e">{B.st("Done",13)}Edited retry.ex so a usage limit is not retried <span style="color:#7fbf7a">+12</span> <span style="color:#e5707a">−3</span></div>',
-             f'<div style="color:#b98cf0;font-size:11px;font-weight:600;margin-top:4px">Minga</div><div style="color:#dcdce2">The 429 body carries both a reset time and a retry-after window. Before I change the modeline I need a decision on how to show it.</div>',
-             f'<div style="display:flex;gap:8px;color:#c9c7c2">{B.st("Needs you",13)}Asked you a question · waiting for your answer</div>']
+    lines = [f'<div style="padding:9px 14px 11px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.10);color:#ecebe8">Show the plan limit and when it resets instead of “rate limited”.</div>',
+             f'<div style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#a5a39e"><div style="display:flex;gap:8px">{B.st("Done",12)}Read native.ex and found where 429s are classified</div><div style="display:flex;gap:8px">{B.st("Done",12)}Edited retry.ex so a usage limit is not retried <span style="color:#7fbf7a">+12</span> <span style="color:#e5707a">−3</span></div></div>',
+             f'<div style="color:rgba(236,235,232,0.85)">The 429 body carries both a reset time and a retry-after window. Before I change the modeline I need a decision on how to show it.</div>',
+             f'<div style="display:flex;gap:8px;font-size:12px;color:#c9c7c2">{B.st("Needs you",12)}Asked you a question · waiting for your answer</div>']
     if short:
-        lines = lines[3:]
-    return f'<div style="flex:1;min-height:0;overflow:hidden;padding:12px 18px;display:flex;flex-direction:column;justify-content:flex-end;gap:7px;font-size:13px;line-height:19px">{"".join(lines)}</div>'
+        lines = lines[2:]
+    return f'<div style="flex:1;min-height:0;overflow:hidden;padding:12px 16px;display:flex;flex-direction:column;justify-content:flex-end"><div style="max-width:760px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:10px;font-size:13.5px;line-height:21.5px">{"".join(lines)}</div></div>'
 
 def m_pane(card, width=None, short=False, composer_focus=False, border=True, composer=None):
     w = f"width:{width}px;flex:1;" if width else "flex:1;min-width:0;"
@@ -150,10 +149,9 @@ def m_pane(card, width=None, short=False, composer_focus=False, border=True, com
     hdr = f'<div style="height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;white-space:nowrap;overflow:hidden">{B.st("Needs you",12)}<span style="font-weight:600;overflow:hidden;text-overflow:ellipsis">Show the plan limit instead of “rate limited”</span><span style="color:#8f8d88">4 min</span></div>'
     return f'<div style="{w}display:flex;flex-direction:column;{bl}background:#1e1f24;min-height:0">{hdr}{m_transcript(short)}{card}{composer or m_composer(focus=composer_focus)}</div>'
 
-def needs_modeline(file=None, pos="12:1"):
-    m = f'<span style="display:flex;align-items:center;gap:6px;color:{AMB}">{B.st("Needs you",12)}Needs you</span>'
-    minga = f'{B.st("Needs you",13)}<span style="color:#b98cf0">Minga</span><span style="color:#8f8d88">2/3</span>'
-    return modeline(mode="NORMAL", file=file, minga=f'{m}<span style="width:14px"></span>{minga}', right=None, pos=pos)
+def needs_modeline(file="Show the plan limit instead of “rat…", pos=""):
+    m = f'<span style="display:flex;align-items:center;gap:6px;color:{AMB};font-weight:600">{B.st("Needs you",12)}1 needs you</span>'
+    return modeline(mode="NORMAL", file=file, minga=m, right=None, pos=pos)
 
 CARD_HINTS_ONE = [("1–3", "choose"), ("j k", "move"), ("i", "type"), ("n", "don’t answer"), ("esc", "later")]
 
@@ -341,8 +339,7 @@ TRANS = [[("You", G.BLUE, None, "b")], [("Show the plan limit and when it resets
 
 def t_modeline(g, r, W):
     g.fill(r, 0, W, "#25262c")
-    x = g.segs(r, 0, [(" NORMAL ", "#12304a", G.BLUE, "b"), (" ", None, "#25262c"), (" ◉ Needs you ", AMB, "#3a3120", "b"), (" ", None, "#25262c"), (" ◉ Minga 2/3 ", G.PURPLE, "#25262c")])
-    g.segs(r, W - 6, [(" 12:1 ", G.TXT, "#30313a")])
+    g.segs(r, 0, [(" NORMAL ", "#12304a", G.BLUE, "b"), (" ", None, "#25262c"), (" Show the plan limit… ", G.TXT, "#30313a", "b"), (" ", None, "#25262c"), (" ◉ 1 needs you ", AMB, "#3a3120", "b")])
 
 # ================================================================ board 4: TUI 120x40
 TW1, TH1 = 120, 40

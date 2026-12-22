@@ -3,7 +3,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   Pasting image file paths into the agent composer attaches the images as numbered markers (#5296).
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import Hammox
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]

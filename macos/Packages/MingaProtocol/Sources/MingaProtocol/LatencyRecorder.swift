@@ -43,6 +43,7 @@ public final class LatencyRecorder: Sendable {
         case dropped
         case gpuFailure = "gpu_failure"
         case connectionReplaced = "connection_replaced"
+        case noEditorPresentation = "no_editor_presentation"
     }
 
     /// Fixed-capacity circular buffer that overwrites the oldest entry on append.
@@ -229,6 +230,17 @@ public final class LatencyRecorder: Sendable {
             _ = state.removePending(seq)
             state.presentSamples.append(
                 Double(now().uptimeNanoseconds &- entry.received.uptimeNanoseconds))
+        }
+    }
+
+    /// A later input echo closed a chrome-only sample's chance to receive an editor frame.
+    /// A repeated chrome echo of an already-submitted editor input must not retire that sample.
+    public func finishWithoutEditorPresentation(seq: UInt32) {
+        guard seq != 0 else { return }
+        state.withLock { state in
+            guard let entry = state.pending[seq], entry.applied != nil, entry.submitted == nil else { return }
+            _ = state.removePending(seq)
+            state.discardCounts[.noEditorPresentation, default: 0] &+= 1
         }
     }
 

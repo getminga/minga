@@ -1,11 +1,10 @@
-"""Storyboard renders: draw every built scenario on both frontends, compare with main's renders, build the page.
+"""Storyboard renders: draw every built scenario on macOS, compare with main's renders, build the page.
 
 Usage, from the repository root:
 
   python3 design/tools/storyboard/renders.py render [--out DIR] [--check] [--only PATTERN ...]
-      Records every built scenario through the real editor (test/storyboard/render_test.exs) and draws the
-      TUI frames with the Go renderer. Writes DIR/manifest.json, DIR/transcripts/ and DIR/renders/.
-      --check runs the storyboard suite, exporting TUI packets from its text-grid checks.
+      Records every built scenario through the real editor (test/storyboard/render_test.exs). Writes DIR/manifest.json and DIR/transcripts/.
+      --check runs the storyboard suite.
       --only records only the scenarios whose ids match a glob (repeatable) and writes DIR/selection.json, which
       render-macos, check-frames and audit.py read to judge only those scenarios (selection.py).
   python3 design/tools/storyboard/renders.py render-macos [--out DIR]
@@ -15,18 +14,17 @@ Usage, from the repository root:
       Fetches the baseline for REF (default origin/main): the renders recorded for REF's newest commit that has them
       (the storyboard-baselines artifact, through `gh`), by the merge queue's CI run of that commit or main's. --require-compatible
       requires the same source tree as REF. Writes DIR (default _build/storyboard-baseline).
-  python3 design/tools/storyboard/renders.py diff [--out DIR] [--baseline DIR] [--base REF] [--frontends tui,macos]
+  python3 design/tools/storyboard/renders.py diff [--out DIR] [--baseline DIR] [--base REF] [--frontends macos]
                                                   [--description FILE] [--check]
       Compares the renders with the baseline and lists the changed scenarios. With --description (a pull request
       description), also judges the pull request rules. Writes DIR/diff.json and DIR/diff.md. With --check, exit
       status 1 when a render is missing or unexpected, or, with a description, when renders changed but the change
-      touches no UI path (UI_PATHS), a changed scenario is not listed under "Render changes", or a scenario changed
-      on one frontend only without a reason for that frontend.
+      touches no UI path (UI_PATHS) or a changed scenario is not listed under "Render changes".
   python3 design/tools/storyboard/renders.py page [--out DIR] [--baseline DIR]
-      Writes DIR/page/index.html: each changed scenario before and after on both frontends, then every scenario
-      in rows and frontends in columns, and the journeys as frame strips.
+      Writes DIR/page/index.html: each changed scenario before and after, then every scenario
+      in rows, and the journeys as frame strips.
   python3 design/tools/storyboard/renders.py record [--out DIR] [--baseline DIR] --dest DIR --commit SHA
-                                                    [--frontends tui,macos]
+                                                    [--frontends macos]
       Main's and the merge queue's CI only. Writes this run's renders as the next baseline; a frontend the run did not
       draw keeps the previous baseline's frames.
   python3 design/tools/storyboard/renders.py comment [--out DIR] --pr N --page URL --run-url URL
@@ -42,6 +40,7 @@ See docs/design/storyboard.md, "Renders and baselines". Python 3.12+, standard l
 """
 
 import argparse
+import base64
 import difflib
 import hashlib
 import html
@@ -50,6 +49,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -62,6 +62,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import selection  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+import xcode_build_settings  # noqa: E402
 BOARDS = ROOT / "design" / "boards"
 DEFAULT_OUT = ROOT / "_build" / "storyboard"
 DEFAULT_BASELINE = ROOT / "_build" / "storyboard-baseline"
@@ -86,10 +88,6 @@ UI_PATHS = (
     "priv/queries/",
     "macos/Sources/",
     "macos/Resources/",
-    "go/tui/",
-    "go/internal/",
-    "go/go.mod",
-    "go/go.sum",
     "generated/",
     "docs/design_tokens.toml",
     "docs/protocol_schema.toml",
@@ -99,7 +97,7 @@ UI_PATHS = (
     "test/support/storyboard/",
     "test/fixtures/storyboard/",
 )
-FRONTENDS = ("tui", "macos")
+FRONTENDS = ("macos",)
 JOURNEY_PREFIX = "journey."
 
 
@@ -146,12 +144,15 @@ def check_scenario_transcripts(out):
     manifest = load_manifest(out)
     chosen = selection.load(out)
     selection.check_built(chosen, [s["id"] for s in manifest["scenarios"] if s["status"] == "built"])
-    # Capture both frontends even for scenarios whose baseline is platform-specific.
     for scenario in built_scenarios(manifest, chosen):
         expected = {name for frontend in FRONTENDS
                     for name in target_filenames(manifest, scenario, frontend, "json")}
         directory = out / "transcripts" / scenario["id"]
-        actual = {path.name for path in directory.iterdir()} if directory.is_dir() else set()
+        actual = {
+            path.name
+            for path in (directory.iterdir() if directory.is_dir() else [])
+            if any(path.name.startswith(f"{frontend}-") for frontend in FRONTENDS)
+        }
         missing = sorted(name for name in expected if not (directory / name).is_file())
         unexpected = sorted(actual - expected)
         if missing or unexpected:
@@ -178,22 +179,17 @@ def cmd_render(args):
         shutil.rmtree(out)
     out.mkdir(parents=True)
     env = dict(os.environ, MIX_ENV="test", MINGA_STORYBOARD_OUT=str(out))
-    env.pop("MINGA_STORYBOARD_REUSE_TUI", None)
     env.pop(selection.ENV, None)
     if chosen:
         selection.write(out, chosen["patterns"], chosen["scenarios"])
         env[selection.ENV] = ",".join(chosen["scenarios"])
     if args.check:
-        env["MINGA_STORYBOARD_REUSE_TUI"] = "1"
         run(["mix", "test", "--warnings-as-errors", "--only", "storyboard", *suite_paths(chosen)], env=env)
         check_scenario_transcripts(out)
     else:
         run(["mix", "test", "--only", "storyboard_export", "test/storyboard/render_test.exs"], env=env)
-    renders = out / "renders"
-    env = dict(os.environ, MINGA_STORYBOARD_TRANSCRIPTS=str(out / "transcripts"), MINGA_STORYBOARD_RENDERS=str(renders))
-    run(["go", "test", "./internal/ui/", "-run", "^TestStoryboardRenders$", "-count=1"], cwd=ROOT / "go" / "tui", env=env)
-    count = len(list(renders.glob("*/tui-*.txt")))
-    print(f"rendered {count} TUI frames into {renders}")
+    count = len(list((out / "transcripts").glob("*/macos-*.json")))
+    print(f"exported {count} macOS transcripts into {out / 'transcripts'}")
     print_coverage(out)
 
 
@@ -228,13 +224,20 @@ def cmd_render_macos(args):
             return
     jobs_path = out / "macos-jobs.json"
     jobs_path.write_text(json.dumps(passive_jobs, indent=2) + "\n")
-    derived = Path(os.environ.get("STORYBOARD_DERIVED_DATA", out / "DerivedData"))
+    derived = Path(os.environ.get("STORYBOARD_DERIVED_DATA", ROOT / "macos" / "DerivedData"))
     if not args.skip_build:
         if os.environ.get("MINGA_APP_PROTOCOL_PREGENERATED") != "1":
             run(["mix", "protocol.gen"])
-        run(["xcodegen", "generate", "--quiet"], cwd=ROOT / "macos")
-        run(["xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
-             "-configuration", "Debug", "-derivedDataPath", str(derived), "CODE_SIGNING_ALLOWED=NO", "-quiet"])
+        run(xcode_build_settings.xcodegen_args(ROOT / "macos"), cwd=ROOT / "macos")
+        with xcode_build_settings.xcodebuild_lock():
+            run([
+                "xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
+                "-configuration", "Debug", "-derivedDataPath", str(derived),
+                *xcode_build_settings.job_limit_args(),
+                *xcode_build_settings.BASE_BUILD_SETTINGS,
+                *xcode_build_settings.local_cache_settings(),
+                "-quiet",
+            ])
     binary = derived / "Build/Products/Debug/PreviewHost.app/Contents/MacOS/PreviewHost"
     if not binary.is_file():
         raise Failure(f"PreviewHost executable missing: {binary}")
@@ -251,6 +254,83 @@ def cmd_render_macos(args):
     print(f"rendered {len(jobs)} macOS frames into {renders}")
 
 
+def cmd_render_gtk(args):
+    out = args.out
+    transcripts = sorted((out / "transcripts").glob("*/macos-*.json"))
+    if not transcripts:
+        raise Failure(f"no macOS transcripts under {out / 'transcripts'}; run `renders.py render` first")
+    renders = out / "renders"
+    streams_dir = out / "gtk-streams"
+    if streams_dir.exists():
+        shutil.rmtree(streams_dir)
+    streams_dir.mkdir(parents=True, exist_ok=True)
+
+    jobs = []
+    tsv_lines = []
+    for path in transcripts:
+        payload = json.loads(path.read_text())
+        window = payload.get("window")
+        if not window:
+            continue
+        width = int(window["width"])
+        height = int(window["height"])
+        scenario = payload.get("scenario", path.parent.name)
+        gtk_stem = "gtk-" + path.stem.removeprefix("macos-")
+        stream_path = streams_dir / path.parent.name / f"{gtk_stem}.stream"
+        stream_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_stream = bytearray()
+        for encoded in payload.get("packets", []):
+            packet = base64.b64decode(encoded)
+            raw_stream.extend(struct.pack(">I", len(packet)))
+            raw_stream.extend(packet)
+        stream_path.write_bytes(bytes(raw_stream))
+
+        output_prefix = renders / path.parent.name / gtk_stem
+        output_prefix.parent.mkdir(parents=True, exist_ok=True)
+        jobs.append(output_prefix)
+        tsv_lines.append(f"{width}\t{height}\t{scenario}\t{stream_path}\t{output_prefix}\n")
+
+    if not tsv_lines:
+        raise Failure(f"no windowed transcripts found under {out / 'transcripts'}")
+
+    jobs_path = out / "gtk-jobs.tsv"
+    jobs_path.write_text("".join(tsv_lines))
+
+    if args.binary:
+        binary = Path(args.binary).resolve()
+    else:
+        if not args.skip_build:
+            run(["cargo", "build", "--locked", "-p", "minga-gtk"], cwd=ROOT / "rust")
+        binary = ROOT / "rust" / "target" / "debug" / "minga-gtk"
+    if not binary.is_file():
+        raise Failure(f"minga-gtk executable missing: {binary}")
+
+    env = dict(
+        os.environ,
+        MINGA_STORYBOARD_JOBS=str(jobs_path),
+        GDK_BACKEND="x11",
+        GSK_RENDERER="cairo",
+        GDK_DISABLE="gl,vulkan",
+        LIBGL_ALWAYS_SOFTWARE="1",
+        GSETTINGS_BACKEND="memory",
+        GTK_THEME="Adwaita",
+        GTK_A11Y="none",
+        LC_ALL="en_US.UTF-8",
+        TZ="UTC",
+    )
+    env.pop("WAYLAND_DISPLAY", None)
+    run(["xvfb-run", "-a", "-s", "-screen 0 1920x1200x24", str(binary)], env=env)
+
+    missing = [
+        prefix for prefix in jobs
+        if not Path(f"{prefix}.png").is_file() or Path(f"{prefix}.png").stat().st_size == 0
+        or not Path(f"{prefix}.json").is_file()
+    ]
+    if missing:
+        raise Failure(f"minga-gtk did not write {len(missing)} renders, first {missing[0]}.png")
+    print(f"rendered {len(jobs)} GTK frames into {renders}")
+
+
 def check_render_sidecar(directory, frame, suffix, sidecar):
     path = directory / (frame.removesuffix(suffix) + sidecar)
     if not path.is_file() or path.stat().st_size == 0:
@@ -261,7 +341,7 @@ def check_frames(out, quarantine_native_tooltip):
     manifest = load_manifest(out)
     for scenario in built_scenarios(manifest, selection.load(out)):
         directory = out / "renders" / scenario["id"]
-        for frontend, suffix, sidecar in (("tui", ".txt", ".parts.json"), ("macos", ".json", ".png")):
+        for frontend, suffix, sidecar in (("macos", ".json", ".png"),):
             if frontend not in expected_frontends(scenario):
                 continue
             actual = set(render_files(directory, frontend))
@@ -276,7 +356,7 @@ def check_frames(out, quarantine_native_tooltip):
 
 def cmd_check_frames(args):
     check_frames(args.out, args.quarantine_native_tooltip)
-    print("Both frontends produced their expected Storyboard frames and sidecars.")
+    print("macOS produced its expected Storyboard frames and sidecars.")
     print_coverage(args.out)
 
 
@@ -735,7 +815,7 @@ def cmd_diff(args):
                 changed_on[frontend] = targets
         if changed_on:
             report["changed"].append({"scenario": sid, "frontends": changed_on})
-        both = set(expected_frontends(scenario)) == set(FRONTENDS) and judged >= set(FRONTENDS)
+        both = len(FRONTENDS) > 1 and set(expected_frontends(scenario)) == set(FRONTENDS) and judged >= set(FRONTENDS)
         if both and len(parity_changed_on) == 1:
             (only,) = parity_changed_on
             report["one_frontend"].append({"scenario": sid, "frontend": only})
@@ -832,7 +912,7 @@ def cmd_record(args):
             if scenario["status"] != "built":
                 continue
             directory = renders / scenario["id"]
-            for frontend, suffix, sidecar in (("tui", ".txt", ".parts.json"), ("macos", ".json", ".png")):
+            for frontend, suffix, sidecar in (("macos", ".json", ".png"),):
                 for frame in render_files(directory, frontend):
                     check_render_sidecar(directory, frame, suffix, sidecar)
     shutil.copytree(renders, dest)
@@ -1284,6 +1364,9 @@ def main(argv=None):
     macos.add_argument("--skip-build", action="store_true", help="reuse the PreviewHost in STORYBOARD_DERIVED_DATA")
     macos.add_argument("--interactive-tooltip", action="store_true",
                        help="allow PreviewHost to take focus and send mouse motion on a dedicated desktop")
+    gtk_cmd = add("render-gtk")
+    gtk_cmd.add_argument("--skip-build", action="store_true", help="reuse target/debug/minga-gtk without running cargo build")
+    gtk_cmd.add_argument("--binary", default=None, help="path to a prebuilt minga-gtk binary")
     fetch = add("baseline")
     fetch.add_argument("--ref", default="main", help="the commit whose baseline to fetch (default main)")
     fetch.add_argument("--dest", type=Path, default=DEFAULT_BASELINE)
@@ -1300,7 +1383,7 @@ def main(argv=None):
     diff = add("diff")
     diff.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
     diff.add_argument("--base", default="main", help="the base revision: the pull request rules judge base...HEAD")
-    diff.add_argument("--frontends", default="tui,macos")
+    diff.add_argument("--frontends", default="macos")
     diff.add_argument("--description", default=None, help="a file with the pull request description; judges the PR rules")
     diff.add_argument("--check", action="store_true", help="exit 1 on a missing render or a broken pull request rule")
     diff.add_argument("--github-output", default=None)
@@ -1321,7 +1404,7 @@ def main(argv=None):
     record.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE, help="the previous baseline")
     record.add_argument("--dest", type=Path, required=True)
     record.add_argument("--commit", required=True)
-    record.add_argument("--frontends", default="tui,macos", help="the frontends this run drew")
+    record.add_argument("--frontends", default="macos", help="the frontends this run drew")
     record.add_argument("--verify-sidecars", action="store_true", help="require the audit export or image for every rendered frame")
     group = add("describe-merge-group")
     group.add_argument("--base", required=True, help="the merge group's base revision")
@@ -1333,7 +1416,7 @@ def main(argv=None):
     for name in ("baseline", "dest"):
         if isinstance(getattr(args, name, None), Path):
             setattr(args, name, getattr(args, name).resolve())
-    handlers = {"render": cmd_render, "render-macos": cmd_render_macos, "check-frames": cmd_check_frames, "baseline": cmd_baseline, "pinned-baseline": cmd_pinned_baseline, "diff": cmd_diff,
+    handlers = {"render": cmd_render, "render-macos": cmd_render_macos, "render-gtk": cmd_render_gtk, "check-frames": cmd_check_frames, "baseline": cmd_baseline, "pinned-baseline": cmd_pinned_baseline, "diff": cmd_diff,
                 "page": cmd_page, "record": cmd_record, "comment": cmd_comment,
                 "describe-merge-group": cmd_describe_merge_group}
     try:

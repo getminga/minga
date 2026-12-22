@@ -50,6 +50,7 @@ defmodule Minga.Command.Registry do
     MingaEditor.Commands.GitStatus,
     MingaEditor.Commands.Testing,
     MingaEditor.Commands.Extensions,
+    MingaEditor.Commands.ErrorCard,
     MingaEditor.Commands.Macros,
     MingaEditor.Commands.Formatting,
     MingaEditor.Commands.Health,

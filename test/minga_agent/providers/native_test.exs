@@ -237,26 +237,46 @@ defmodule MingaAgent.Providers.NativeTest do
         )
 
       {:"$gen_call", from,
-       {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, _change}} ->
-        send(
-          owner,
-          {:terminal_persistence_attempt, request_id, checkpoint_id, tool_call_id, result_message}
-        )
-
-        [terminal_reply | remaining_replies] = terminal_replies
-
-        if terminal_reply == :ok do
-          remember_completed_result(request_id, checkpoint_id, tool_call_id, result_message)
-        end
-
-        GenServer.reply(from, terminal_reply)
+       {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, _change,
+        _preview}} ->
+        remaining_replies =
+          handle_terminal_persistence(
+            owner,
+            from,
+            request_id,
+            checkpoint_id,
+            tool_call_id,
+            result_message,
+            terminal_replies
+          )
 
         effect_barrier_subscriber_loop(
           owner,
           owner_ref,
           checkpoint_reply,
           admission_reply,
-          if(remaining_replies == [], do: [:ok], else: remaining_replies)
+          remaining_replies
+        )
+
+      {:"$gen_call", from,
+       {:cancel_unadmitted_tool, request_id, checkpoint_id, tool_call_id, result_message}} ->
+        remaining_replies =
+          handle_terminal_persistence(
+            owner,
+            from,
+            request_id,
+            checkpoint_id,
+            tool_call_id,
+            result_message,
+            terminal_replies
+          )
+
+        effect_barrier_subscriber_loop(
+          owner,
+          owner_ref,
+          checkpoint_reply,
+          admission_reply,
+          remaining_replies
         )
 
       {:"$gen_call", from, {:register_test_request, request}} ->
@@ -327,6 +347,30 @@ defmodule MingaAgent.Providers.NativeTest do
     end
   end
 
+  defp handle_terminal_persistence(
+         owner,
+         from,
+         request_id,
+         checkpoint_id,
+         tool_call_id,
+         result_message,
+         terminal_replies
+       ) do
+    send(
+      owner,
+      {:terminal_persistence_attempt, request_id, checkpoint_id, tool_call_id, result_message}
+    )
+
+    [terminal_reply | remaining_replies] = terminal_replies
+
+    if terminal_reply == :ok do
+      remember_completed_result(request_id, checkpoint_id, tool_call_id, result_message)
+    end
+
+    GenServer.reply(from, terminal_reply)
+    if(remaining_replies == [], do: [:ok], else: remaining_replies)
+  end
+
   # A custom tool whose Spec declares its scheduling effect explicitly.
   defp declared_tool(name, effect, callback) do
     Spec.new!(
@@ -373,7 +417,7 @@ defmodule MingaAgent.Providers.NativeTest do
         StreamChunk.tool_call(name, %{}, %{id: "tc_#{name}", index: index})
       end)
 
-    List.insert_at(calls, -1, StreamChunk.meta(%{finish_reason: :tool_use}))
+    calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})]
   end
 
   defp tool_call_batch_chunks(_count, _tool_names),
@@ -812,9 +856,9 @@ defmodule MingaAgent.Providers.NativeTest do
       assert %Event.AgentEnd{
                usage: %TurnUsage{input: 10, output: 5, cost: 0.001},
                outcome: %{messages: messages}
-             } = Enum.at(events, -1)
+             } = List.last(events)
 
-      assert %ReqLLM.Message{role: :assistant, content: content} = Enum.at(messages, -1)
+      assert %ReqLLM.Message{role: :assistant, content: content} = List.last(messages)
       text = for %ContentPart{type: :text, text: text} <- content, do: text
       assert IO.iodata_to_binary(text) == "Hello world!"
     end
@@ -851,7 +895,7 @@ defmodule MingaAgent.Providers.NativeTest do
                  Enum.filter(collect_run_events(), &match?(%Event.AgentEnd{}, &1))
 
         # pi's calculateContextTokens: the full prompt, cache included, plus the output.
-        assert %{metadata: %{"minga_usage" => %{"tokens" => tokens}}} = Enum.at(messages, -1)
+        assert %{metadata: %{"minga_usage" => %{"tokens" => tokens}}} = List.last(messages)
         assert tokens == @expected + 5
       end
     end
@@ -879,7 +923,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert [%Event.AgentEnd{outcome: %{messages: messages}}] =
                Enum.filter(collect_run_events(), &match?(%Event.AgentEnd{}, &1))
 
-      assert %{metadata: %{"minga_usage" => %{"tokens" => 80_005}}} = Enum.at(messages, -1)
+      assert %{metadata: %{"minga_usage" => %{"tokens" => 80_005}}} = List.last(messages)
     end
   end
 
@@ -1441,7 +1485,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert_received :artifact_store_requested
       refute_received :artifact_store_requested
       assert_receive {:supported_image_wire, wire}
-      results = Enum.at(JSON.decode!(wire)["messages"], -1)["content"]
+      results = List.last(JSON.decode!(wire)["messages"])["content"]
       assert Enum.map(results, & &1["tool_use_id"]) == ["tc_image_first", "tc_image_second"]
 
       for result <- results do
@@ -1453,7 +1497,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
       completed = Enum.find(events, &match?(%Event.AgentEnd{outcome: %{}}, &1))
       durable_results = Enum.filter(completed.outcome.messages, &(&1.role == :tool))
-      assert Enum.count(durable_results) == 2
+      assert length(durable_results) == 2
 
       for message <- durable_results do
         refute Enum.any?(message.content, &(&1.type == :image))
@@ -1534,7 +1578,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert log =~ ":retention_unavailable"
       assert Enum.any?(events, &match?(%Event.Error{}, &1))
-      assert %Event.AgentEnd{outcome: nil} = Enum.at(events, -1)
+      assert %Event.AgentEnd{outcome: nil} = List.last(events)
       assert_received :artifact_store_requested
       refute_received :unexpected_image_request
       refute_received :artifact_store_requested
@@ -1738,7 +1782,7 @@ defmodule MingaAgent.Providers.NativeTest do
                 StreamChunk.tool_call(name, args, %{id: "admission_#{index}", index: index})
               end)
 
-            List.insert_at(calls, -1, StreamChunk.meta(%{finish_reason: :tool_use}))
+            calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})]
           else
             [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
           end
@@ -3316,8 +3360,7 @@ defmodule MingaAgent.Providers.NativeTest do
       ]
 
       messages =
-        [Context.user("Inspect fixture.txt"), assistant] ++
-          List.insert_at(results, -1, Context.user("Continue"))
+        [Context.user("Inspect fixture.txt"), assistant] ++ results ++ [Context.user("Continue")]
 
       assert {:ok, prefix} = admitted_prefix(pid)
       request = Request.new("restored-request", 1, 0, messages, prefix)

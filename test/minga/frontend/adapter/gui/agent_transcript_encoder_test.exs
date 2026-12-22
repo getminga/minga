@@ -83,6 +83,131 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
 
   defp find_section(<<>>, _remaining, _target_id, _op), do: nil
 
+  test "a metadata-only edit revision travels with just the changed transcript suffix" do
+    tool = %ToolCallView{status: :complete}
+    first = model(7, [user(1, "edit it"), {2, {:tool_call, tool}}])
+    {_, caches} = Encoder.encode(first, Caches.new())
+
+    next = %{
+      first
+      | resident_messages: [user(1, "edit it"), {2, {:tool_call, %{tool | diff_counts: {0, 1}}}}]
+    }
+
+    {frame, caches} = Encoder.encode(next, caches)
+    opcode = Opcodes.gui_agent_transcript_details()
+
+    assert <<^opcode, size::32, 7::32, 1::32, 2::32, 1, 0::32, 1::32, 0::16, 0::64, 0::16, 0::16,
+             0, 0::16, 0::16, 0::64, transcript::binary>> = frame
+
+    assert size == 48
+    assert %{mode: @mode_append, base: 1, count: 1} = decode(transcript)
+    assert ids(decode(transcript)) == [2]
+    assert {nil, ^caches} = Encoder.encode(next, caches)
+  end
+
+  test "a completed reply annotation resends only its resident row" do
+    first = model(7, [user(1, "edit it"), {2, {:assistant, "edited"}}])
+    {_, caches} = Encoder.encode(first, Caches.new())
+
+    presentation = %{
+      timestamp: "8:55 PM",
+      occurred_at_unix_ms: 1_800_000_000_000,
+      footer: {:changed, "1 file changed", "12 s"}
+    }
+
+    next = %{
+      first
+      | resident_messages: [user(1, "edit it"), {2, {:assistant, "edited"}, presentation}]
+    }
+
+    {frame, _caches} = Encoder.encode(next, caches)
+    opcode = Opcodes.gui_agent_transcript_details()
+
+    assert <<^opcode, _size::32, 7::32, 1::32, 2::32, 0, 0::32, 0::32, 0::16, 0::64, 0::16, 7::16,
+             "8:55 PM", 2, 14::16, "1 file changed", 4::16, "12 s", 1_800_000_000_000::64,
+             transcript::binary>> = frame
+
+    assert %{mode: @mode_append, base: 1, count: 1} = decode(transcript)
+    assert ids(decode(transcript)) == [2]
+  end
+
+  test "a bare legacy tool has no stable ID for companion details" do
+    body = {:tool_call, %ToolCallView{status: :complete, diff_counts: {1, 0}}}
+    {frame, _cache} = Encoder.encode(model(7, [body]), Caches.new())
+
+    assert %{mode: @mode_full_replace, count: 1} = decode(frame)
+    assert ids(decode(frame)) == [0]
+  end
+
+  describe "approval targets at the 0x86 boundary" do
+    test "an approval card carries its long UTF-8 targets, preview, access lines, actions and key hint whole" do
+      session_id = "session/" <> String.duplicate("会", 512)
+      request_id = "admitted-request/" <> String.duplicate("é", 1_024)
+      tool_call_id = "tool/" <> String.duplicate("🛠", 768)
+      message_id = 0xFEDCBA98
+      preview = ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"]
+
+      approval = %ApprovalView{
+        name: "edit_file",
+        summary: "lib/équipe.ex",
+        session_id: session_id,
+        request_id: request_id,
+        tool_call_id: tool_call_id,
+        preview_kind: :diff,
+        preview_lines: preview,
+        access_lines: ["Network access", "Why: fetch the PR"],
+        rule_text: "`gh pr view` with network",
+        actions: [
+          %{key: "y", decision: :approve, label: "Allow once"},
+          %{
+            key: "l",
+            decision: :approve_rule_session,
+            label: "Trust `gh pr view` with network for this session"
+          },
+          %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
+          %{key: "n", decision: :reject, label: "Deny"}
+        ],
+        key_hint: {"esc esc", "answer with keys"}
+      }
+
+      messages = [
+        {55, {:user, "Review the proposed change"}},
+        {message_id, {:approval_tool_call, approval}}
+      ]
+
+      {frame, _caches} = Encoder.encode(model(37, messages), Caches.new())
+      decoded = decode(frame)
+
+      assert %{mode: @mode_full_replace, epoch: 37, truncated: false, trim_front: 0, base: 0} =
+               decoded
+
+      assert ids(decoded) == [55, message_id]
+
+      s8 = fn text -> <<byte_size(text)::8, text::binary>> end
+      s16 = fn text -> <<byte_size(text)::16, text::binary>> end
+
+      expected =
+        IO.iodata_to_binary([
+          <<0x09, 0>>,
+          Enum.map(["edit_file", "lib/équipe.ex", tool_call_id, session_id, request_id], s16),
+          <<1, 3::16>>,
+          Enum.map(preview, s16),
+          <<2::16>>,
+          Enum.map(["Network access", "Why: fetch the PR"], s16),
+          s16.("`gh pr view` with network"),
+          <<4>>,
+          [s8.("y"), <<1>>, s16.("Allow once")],
+          [s8.("l"), <<5>>, s16.("Trust `gh pr view` with network for this session")],
+          [s8.("a"), <<6>>, s16.("Always for this project")],
+          [s8.("n"), <<4>>, s16.("Deny")],
+          s16.("esc esc"),
+          s16.("answer with keys")
+        ])
+
+      assert [{55, _user}, {^message_id, ^expected}] = decoded.entries
+    end
+  end
+
   describe "encode/2 mode selection" do
     test "first emit is a full_replace carrying every message" do
       messages = [user(1, "a"), user(2, "b"), user(3, "c")]
@@ -155,7 +280,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
       }
 
       messages = [
-        {1, {:thinking, "thinking", true}},
+        {1, {:thinking, "thinking", true, 4_200}},
         {2, {:system, "oops", :error}},
         {3, {:usage, usage}},
         {4, {:tool_call, tool}},
@@ -179,7 +304,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
                0x0A
              ]
 
-      assert Enum.at(bodies, 0) == <<0x03, 1, 8::32, "thinking">>
+      assert Enum.at(bodies, 0) == <<0x03, 1, 8::32, "thinking", 4_200::32>>
       assert Enum.at(bodies, 1) == <<0x05, 1, 4::32, "oops">>
       assert Enum.at(bodies, 2) == <<0x06, 10::32, 20::32, 3::32, 4::32, 500::32>>
       assert Enum.at(bodies, 3) =~ "read"
@@ -232,10 +357,17 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
       assert <<0x01, 2::32, "hi">> =
                Codec.encode_message_body({:user, "hi", [%{name: "ignored"}]})
 
+      # A message sent now has its own kind, so it is drawn inside the reply that read it.
+      assert <<0x10, 3::32, "now">> =
+               Codec.encode_message_body({:user, "now", [%{name: "ignored"}], :sent_now})
+
       assert <<0x02, 5::32, "hello">> = Codec.encode_message_body({:assistant, "hello"})
 
-      assert <<0x03, 1, 8::32, "thinking">> =
-               Codec.encode_message_body({:thinking, "thinking", true})
+      assert <<0x03, 1, 8::32, "thinking", 0::32>> =
+               Codec.encode_message_body({:thinking, "thinking", true, nil})
+
+      assert <<0x03, 1, 8::32, "thinking", 4_200::32>> =
+               Codec.encode_message_body({:thinking, "thinking", true, 4_200})
 
       assert <<0x05, 1, 4::32, "oops">> = Codec.encode_message_body({:system, "oops", :error})
 

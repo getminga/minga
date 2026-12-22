@@ -53,6 +53,7 @@ defmodule MingaEditor.Frontend.Protocol do
   @op_paste_event Opcodes.paste_event()
   @op_gui_action Opcodes.gui_action()
   @op_protocol_error Opcodes.protocol_error()
+  @op_reset_probe Opcodes.reset_probe()
   @op_renderer_shutdown Opcodes.renderer_shutdown()
   @op_begin_frame Opcodes.begin_frame()
   @op_commit_frame Opcodes.commit_frame()
@@ -89,6 +90,7 @@ defmodule MingaEditor.Frontend.Protocol do
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.TerminalReport
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias MingaEditor.Frontend.Protocol.ScrollBatch
 
   # ── Font weight encoding (shared between set_font and draw_styled_text) ──
 
@@ -202,13 +204,25 @@ defmodule MingaEditor.Frontend.Protocol do
           | :adapted_retry
           | :terminal_frontend_failure
 
+  @typedoc """
+  Columns at the end of every editor pane's text area that the frontend's own gutter margins cover.
+
+  The frontend measures it (ADR-0001); the BEAM wraps and scrolls a pane's text that many columns short of the pane's edge.
+  """
+  @type text_inset :: 0..255
+
   @typedoc "An input event decoded from a frontend."
   @type input_event ::
           {:key_press, codepoint :: non_neg_integer(), modifiers(), input_seq()}
           | {:key_press, codepoint :: non_neg_integer(), modifiers(), input_seq(), pos_integer()}
           | {:resize, width :: pos_integer(), height :: pos_integer()}
+          | {:resize, width :: pos_integer(), height :: pos_integer(), text_inset()}
           | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
              protocol_version :: non_neg_integer()}
+          | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
+             protocol_version :: non_neg_integer(), text_inset()}
+          | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
+             protocol_version :: non_neg_integer(), text_inset(), conn_epoch :: non_neg_integer()}
           | {:capabilities_updated, Capabilities.t()}
           | {:frontend_foreground, :foreground | :background}
           | {:terminal_report, TerminalReport.t()}
@@ -231,6 +245,7 @@ defmodule MingaEditor.Frontend.Protocol do
              [{start_line :: non_neg_integer(), end_line :: non_neg_integer()}]}
           | {:indent_result, request_id :: non_neg_integer(), line :: non_neg_integer(),
              indent_level :: integer()}
+          | {:indent_unavailable, request_id :: non_neg_integer()}
           | {:textobject_result, request_id :: non_neg_integer(),
              result ::
                {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
@@ -253,6 +268,7 @@ defmodule MingaEditor.Frontend.Protocol do
              frame_rejection_disposition()}
           | {:window_ref_miss, generation :: non_neg_integer(), frame_seq :: non_neg_integer(),
              last_applied_frame_seq :: non_neg_integer(), window_id :: non_neg_integer()}
+          | {:scroll_batch, ScrollBatch.t()}
           | {:scroll_batch, window_id :: non_neg_integer(), delta :: integer(),
              direction :: :down | :up}
           | {:horizontal_pan, window_id :: non_neg_integer(), delta :: integer(),
@@ -305,6 +321,12 @@ defmodule MingaEditor.Frontend.Protocol do
   @spec encode_protocol_error(String.t()) :: binary()
   def encode_protocol_error(message) when is_binary(message) do
     <<@op_protocol_error, byte_size(message)::16, message::binary>>
+  end
+
+  @doc "Encodes a reset_probe command carrying the connected BEAM Manager's epoch."
+  @spec encode_reset_probe(non_neg_integer()) :: binary()
+  def encode_reset_probe(epoch) when is_integer(epoch) and epoch >= 0 do
+    <<@op_reset_probe, epoch::32>>
   end
 
   @doc """
@@ -668,6 +690,10 @@ defmodule MingaEditor.Frontend.Protocol do
     {:ok, {:resize, width, height}}
   end
 
+  def decode_event(<<@op_resize, width::16, height::16, text_inset::8>>) do
+    {:ok, {:resize, width, height, text_inset}}
+  end
+
   # Versioned ready: extended ready followed by a u16 protocol_version tail
   # (protocol_version 2+). The frontend stamps the wire-contract version it was
   # generated against so the BEAM can reject a mismatch before streaming frames.
@@ -677,6 +703,24 @@ defmodule MingaEditor.Frontend.Protocol do
       ) do
     caps = Capabilities.from_binary(caps_data, caps_version)
     {:ok, {:ready, width, height, caps, protocol_version}}
+  end
+
+  # A frontend whose gutter margins cover text appends the text inset after the version (protocol_version 105).
+  def decode_event(
+        <<@op_ready, width::16, height::16, caps_version::8, caps_len::8,
+          caps_data::binary-size(caps_len), protocol_version::16, text_inset::8>>
+      ) do
+    caps = Capabilities.from_binary(caps_data, caps_version)
+    {:ok, {:ready, width, height, caps, protocol_version, text_inset}}
+  end
+
+  # Connected-mode rehandshake appends the echoed connection epoch (protocol_version 113).
+  def decode_event(
+        <<@op_ready, width::16, height::16, caps_version::8, caps_len::8,
+          caps_data::binary-size(caps_len), protocol_version::16, text_inset::8, conn_epoch::32>>
+      ) do
+    caps = Capabilities.from_binary(caps_data, caps_version)
+    {:ok, {:ready, width, height, caps, protocol_version, text_inset, conn_epoch}}
   end
 
   # Extended ready with capabilities, no version tail (legacy frontend): opcode(1)
@@ -873,9 +917,27 @@ defmodule MingaEditor.Frontend.Protocol do
     end
   end
 
-  def decode_event(<<@op_scroll_batch, window_id::16, delta::16-signed, direction::8>>)
+  def decode_event(
+        <<@op_scroll_batch, window_id::16, flags::8, delta_rows::16-signed, direction::8, seq::32,
+          anchor_line::32, anchor_offset::16, buffer_sequence::64, authoritative_scroll_seq::64,
+          fold_generation::32, content_epoch::32>>
+      )
       when direction in 0..1 do
-    {:ok, {:scroll_batch, window_id, delta, elem({:down, :up}, direction)}}
+    {:ok,
+     {:scroll_batch,
+      %ScrollBatch{
+        window_id: window_id,
+        anchored?: Bitwise.band(flags, 0x01) == 0x01,
+        delta_rows: delta_rows,
+        direction: elem({:down, :up}, direction),
+        seq: seq,
+        anchor_line: anchor_line,
+        anchor_offset: anchor_offset,
+        buffer_sequence: buffer_sequence,
+        authoritative_scroll_seq: authoritative_scroll_seq,
+        fold_generation: fold_generation,
+        content_epoch: content_epoch
+      }}}
   end
 
   def decode_event(<<@op_horizontal_pan, window_id::16, delta::16-signed, input_seq::32>>)

@@ -125,7 +125,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
 
     changes = [
       Highlight.put_names(highlight, ["function"]),
-      Highlight.retheme(highlight, Theme.get!(:one_light)),
+      Highlight.retheme(highlight, Theme.get!(:catppuccin_latte)),
       Highlight.with_face_registry(
         highlight,
         Registry.from_syntax(%{"keyword" => [fg: 0x123456]})
@@ -296,7 +296,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     Server.frame_status(renderer, {:frame_applied, generation, 3})
   end
 
-  test "a blocked submission installs its update for the next accepted frame", %{
+  test "a queued highlight update survives terminal rejection of the previous render", %{
     editor: editor,
     buffer: buffer,
     highlight: highlight,
@@ -305,38 +305,64 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     renderer = start_renderer()
     {generation, 0} = Server.acknowledgement_state(renderer)
     {render, first} = submit(render, editor)
-    # Establish the ack lease before testing asynchronous rejection/coalescing;
-    # cold module loading is not part of this fixture's timing contract.
-    assert {:ok, %RenderReceipt{frame_seq: 1}} = Server.render_sync(renderer, first, 1)
-    assert_received {:presented, 1, ^generation, false, ["keyword"]}
-
-    assert {:awaiting_ack, %{generation: ^generation, attempt: %FrameAttempt{seq: 1}}, nil} =
-             Call.state(renderer).frame_credit
+    Server.cast_snapshot(renderer, first, 1)
+    assert_receive {:presented, 1, ^generation, false, ["keyword"]}
 
     updated = put_highlight(editor, buffer, Highlight.put_names(highlight, ["function"]))
-    {render, change} = submit(render, updated)
+    intent = Intent.from_editor_state(updated, 2)
+
+    {_render, change} =
+      Render.prepare_submission(render, intent, updated.lsp.semantic_token_revisions)
+
     Server.cast_snapshot(renderer, change, 2)
+
+    Server.frame_status(
+      renderer,
+      {:frame_rejected, generation, 1, 0, :resource_policy, :adapted_retry}
+    )
+
+    assert_receive {:presented, 2, ^generation, false, ["function"]}
+    Server.frame_status(renderer, {:frame_applied, generation, 2})
+    assert_receive {:render_done, %RenderReceipt{frame_seq: 2, intent_revision: 2}}
+  end
+
+  test "an identical semantic token refresh stays halted but changed token records can render", %{
+    editor: editor,
+    buffer: buffer,
+    render: render
+  } do
+    renderer = start_renderer()
+    {generation, 0} = Server.acknowledgement_state(renderer)
+    {render, first} = submit(render, editor, 100)
+    Server.cast_snapshot(renderer, first, 1)
+    assert_receive {:presented, 1, ^generation, false, ["keyword"]}
+
+    names = {"@lsp.type.variable"}
+
+    identical =
+      HighlightFixture.with_semantic(editor.lsp, buffer, names, [Span.new(5, 8, 0)], "word word")
+
+    {render, refresh} = submit(render, %{editor | lsp: identical}, 101)
+    Server.cast_snapshot(renderer, refresh, 2)
 
     Server.frame_status(
       renderer,
       {:frame_rejected, generation, 1, 0, :unsupported, :terminal_frontend_failure}
     )
 
-    assert Server.terminal_failure(renderer)
-
-    {render, blocked} = submit(render, editor)
-    Server.cast_snapshot(renderer, blocked, 3)
     refute Server.rendering?(renderer)
-    refute_receive {:presented, 3, _, _, _}, 0
+    assert %{frame_seq: 1} = Server.terminal_failure(renderer)
+    refute_received {:presented, 2, _, _, _}
 
-    intent = Intent.from_editor_state(editor, 1)
+    changed =
+      HighlightFixture.with_semantic(identical, buffer, names, [Span.new(0, 4, 0)], "word word")
 
-    {_render, next} =
-      Render.prepare_submission(render, intent, editor.lsp.semantic_token_revisions)
+    {_render, submission} = submit(render, %{editor | lsp: changed}, 102)
+    Server.cast_snapshot(renderer, submission, 3)
 
-    Server.cast_snapshot(renderer, next, 4)
-    assert_receive {:presented, 4, ^generation, false, ["keyword"]}
-    Server.frame_status(renderer, {:frame_applied, generation, 4})
+    assert_receive {:presented, 3, ^generation, false, ["keyword"]}
+    Server.frame_status(renderer, {:frame_applied, generation, 3})
+    assert_receive {:render_done, %RenderReceipt{frame_seq: 3, intent_revision: 102}}
   end
 
   test "connection reset and recovery hydrate unchanged deltas", %{editor: editor, render: render} do
@@ -364,7 +390,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     assert_receive {:presented, _, _, false, ["keyword"]}
     editor = MingaEditor.Renderer.render_buffer(editor)
     assert_receive {:presented, _, _, false, ["keyword"]}
-    editor = MingaEditor.Renderer.reset_connection(editor)
+    editor = MingaEditor.Renderer.frontend_ready(editor, :new_connection)
     assert_receive {:presented, _, _, true, ["keyword"]}
     assert editor.render.submitted_highlights == editor.parser.highlighting.revisions
     assert Call.state(renderer).semantic_tokens == editor.lsp.semantic_tokens
@@ -535,7 +561,11 @@ defmodule MingaEditor.Renderer.SubmissionTest do
          input.intent.frame.force_keyframe?, names}
       )
 
-      %{input | caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}}
+      %{
+        input
+        | frame_admission: :accepted,
+          caches: %{input.caches | last_emitted_frame_seq: input.frame_seq}
+      }
     end
 
     start_supervised!(
@@ -554,11 +584,11 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     )
   end
 
-  defp submit(render, editor),
+  defp submit(render, editor, revision \\ 0),
     do:
       Render.prepare_submission(
         render,
-        Intent.from_editor_state(editor),
+        Intent.from_editor_state(editor, revision),
         editor.lsp.semantic_token_revisions
       )
 

@@ -70,7 +70,7 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilderTest do
 
   defp put_common(%EditorStatusData{} = data, fun), do: %{data | common: fun.(data.common)}
   defp put_status(%Common{} = common, fun), do: %{common | status: fun.(common.status)}
-  defp minimal_theme, do: MingaEditor.UI.Theme.get!(:doom_one)
+  defp minimal_theme, do: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
 
   defp expected_buffer_model(%EditorStatusData{common: %Common{status: status}}) do
     %StatusBar{content_kind: :buffer, data: semantic_expected_data(status)}
@@ -274,6 +274,30 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilderTest do
         assert model.data.message == message
         assert model.operation == nil
       end
+    end
+
+    test "conflict notice overrides macro recording and running operations in the rendered footer" do
+      conflict_banner = "draft.txt reload failed: :enoent"
+      running_op = Operation.new(9, :external_format, "fmt:draft.txt", "Formatting...", true, 9)
+
+      model =
+        minimal_buffer_data()
+        |> put_common(fn common ->
+          common
+          |> put_status(&%{&1 | recording: {true, "q"}})
+          |> then(
+            &%{
+              &1
+              | conflict_notice?: true,
+                notice: conflict_banner,
+                selected_operation: running_op
+            }
+          )
+        end)
+        |> StatusBarBuilder.build(minimal_theme())
+
+      assert model.data.message == conflict_banner
+      assert model.data.message_actions == []
     end
 
     test "encodes typed buffer and agent snapshots with byte parity" do

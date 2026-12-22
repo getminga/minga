@@ -1,0 +1,28 @@
+# #5849: compare the fill inside the text and past the line endings in each capture.
+# Neither fill should survive Escape. Only the new range should appear after vllll or the drag.
+{"action":"launch","copy":{"selection.txt":"test/drive/fixtures/project_search.ex.fixture"},"open":"selection.txt","width":1220,"height":800,"config":["set :cursor_animate, false","set :line_numbers, :absolute"]}
+{"action":"key","keys":"90G"}
+{"action":"waitFrame"}
+{"action":"capture","name":"start"}
+{"action":"key","keys":"vjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj"}
+{"action":"waitFrame"}
+{"action":"capture","name":"selected"}
+{"action":"assert","capture":"selected","that":"store","value":"residentWrapped"}
+{"action":"assert","capture":"selected","that":"topLine","op":">","value":"$start.topLine"}
+{"action":"key","keys":"<Esc>"}
+{"action":"waitFrame"}
+{"action":"capture","name":"cleared"}
+{"action":"assert","capture":"cleared","that":"topLine","value":"$selected.topLine"}
+{"action":"key","keys":"vllll"}
+{"action":"waitFrame"}
+{"action":"capture","name":"keyboard"}
+{"action":"key","keys":"<Esc>"}
+{"action":"waitFrame"}
+{"action":"capture","name":"keyboard-cleared"}
+{"action":"drag","from":{"row":12,"col":6},"to":{"row":12,"col":15}}
+{"action":"waitFrame"}
+{"action":"capture","name":"mouse"}
+{"action":"key","keys":"<Esc>"}
+{"action":"waitFrame"}
+{"action":"capture","name":"mouse-cleared"}
+{"action":"assert","capture":"mouse-cleared","that":"topLine","value":"$selected.topLine"}

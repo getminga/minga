@@ -5,7 +5,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
   The test holds the Editor while the autosave timer and the queue key arrive, so the key always lands while the save is in flight, the way a fast typist's does.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Config.Options
@@ -288,8 +288,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
     case save do
       %{request: {:ready, _, saved}, buffer: buffer} when is_pid(buffer) ->
-        # A net-unchanged edit, made on the composer's buffer directly,
-        # leaves it newer than the saved marker.
+        # A net-unchanged edit, made on the composer's buffer directly, leaves it newer than the saved marker.
         if Buffer.inspection_marker(buffer) == saved do
           :ok = Buffer.insert_text(buffer, "x")
           :ok = Buffer.delete_before(buffer)

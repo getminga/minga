@@ -57,10 +57,12 @@ defmodule MingaEditor.EditingTest do
   end
 
   describe "selecting?/1" do
-    test "returns true for visual modes" do
+    test "returns true for visual mode" do
       assert Minga.Editing.selecting?(build_state(mode: :visual))
-      assert Minga.Editing.selecting?(build_state(mode: :visual_line))
-      assert Minga.Editing.selecting?(build_state(mode: :visual_block))
+
+      linewise = %Minga.Mode.VisualState{visual_type: :line}
+      assert Minga.Editing.selecting?(build_state(mode: :visual, mode_state: linewise))
+
       refute Minga.Editing.selecting?(build_state(mode: :normal))
       refute Minga.Editing.selecting?(build_state(mode: :insert))
     end

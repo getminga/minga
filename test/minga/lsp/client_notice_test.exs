@@ -70,16 +70,10 @@ defmodule Minga.LSP.ClientNoticeTest do
       assert_receive {:minga_event, :lsp_status_changed,
                       %LspStatusEvent{name: ^name, status: :crashed}}
 
-      expected =
-        List.insert_at(expected, -1, {:warning, "LSP server #{name} exited with code 17"})
+      expected = expected ++ [{:warning, "LSP server #{name} exited with code 17"}]
 
       reject_name = :"reject_#{name}"
-
-      start_client(%{
-        config
-        | name: reject_name,
-          args: List.insert_at(config.args, -1, "--reject-initialize")
-      })
+      start_client(%{config | name: reject_name, args: config.args ++ ["--reject-initialize"]})
 
       assert_receive {:minga_event, :lsp_status_changed,
                       %LspStatusEvent{name: ^reject_name, status: :crashed}}
@@ -87,7 +81,7 @@ defmodule Minga.LSP.ClientNoticeTest do
       rejection =
         ~s(LSP #{reject_name} initialization failed: %{"code" => -32603, "message" => "Initialization rejected"})
 
-      expected = List.insert_at(expected, -1, {:error, rejection})
+      expected = expected ++ [{:error, rejection}]
 
       command = "missing_#{name}"
 
@@ -98,11 +92,8 @@ defmodule Minga.LSP.ClientNoticeTest do
                )
 
       expected =
-        List.insert_at(
-          expected,
-          -1,
-          {:warning, "#{name}: #{command} not found on PATH. #{Minga.SearchPath.looked_in()}"}
-        )
+        expected ++
+          [{:warning, "#{name}: #{command} not found on PATH. #{Minga.SearchPath.looked_in()}"}]
 
       assert_archive(expected)
       send_keys_sync(ctx, "<Space>bm")

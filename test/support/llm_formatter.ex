@@ -275,17 +275,17 @@ defmodule Minga.Test.LLMFormatter do
 
     parts =
       if config.invalid_counter > 0,
-        do: List.insert_at(parts, -1, "#{config.invalid_counter} invalid"),
+        do: parts ++ ["#{config.invalid_counter} invalid"],
         else: parts
 
     parts =
       if config.skipped_counter > 0,
-        do: List.insert_at(parts, -1, "#{config.skipped_counter} skipped"),
+        do: parts ++ ["#{config.skipped_counter} skipped"],
         else: parts
 
     parts =
       if config.excluded_counter > 0,
-        do: List.insert_at(parts, -1, "#{config.excluded_counter} excluded"),
+        do: parts ++ ["#{config.excluded_counter} excluded"],
         else: parts
 
     status = if config.failure_counter > 0, do: "FAIL", else: "PASS"

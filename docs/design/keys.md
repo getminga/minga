@@ -15,8 +15,8 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 1. **Mnemonic leader sequences first.** `SPC`, then the which-key group letter, then the action letter. The groups are `a` agent, `b` buffers, `c` code, `f` files, `g` git, `h` help, `o` open, `p` project, `q` quit and session, `s` search, `t` toggles, `w` windows.
 2. **Vim grammar inside buffers.** Operators, motions, text objects, `]x` / `[x` pairs and the `g` prefix.
 3. **Single mnemonic letters only in special buffers.** `y` yes or keep, `n` no or reject, `r` retry, `o` output, `q` quit, and so on, in buffers where letters are not text.
-4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩` and `⌃X ⌃S` in the composer, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
-5. **macOS platform keys only as aliases** of a binding that needs no modifier: ⌘S, ⌘Z, ⌘W, ⌘Q, ⌘., ⌘1 to ⌘4, ⌘[ and ⌘]. In the composer only, ⌘↩ sends, as `↩` does in the composer's Normal mode.
+4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩` and `⌃X ⌃S` in the composer, `⌃↩` / `⌃⌫` to keep or reject a pending Minga change in a file on terminals and Linux, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
+5. **macOS platform keys only as aliases** of a binding that needs no modifier: ⌘S, ⌘Z, ⌘W, ⌘Q, ⌘., ⌘1 to ⌘4, ⌘[ and ⌘]. In the composer only, ⌘↩ sends, as `↩` does in the composer's Normal mode. In a file, ⌘↩ and ⌘⌫ keep or reject a pending Minga change, aliasing `SPC a y` and `SPC a d`.
 6. **Never** three-modifier chords, ⌃⌘ or ⌥⌘ combinations, or function keys.
 
 **Doom first.** Where Doom Emacs has a binding, Minga matches it. Neovim and LazyVim conventions come second. A deliberate divergence is written down with its reason. The key-grammar test (`test/minga/keymap/grammar_test.exs`, with a baseline of today's violations that only ever shrinks) enforces all of this.
@@ -31,7 +31,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 - **In a file, `y n = Y q` are always Vim.** Minga's changes are handled with leader keys, a text object and ex commands. Bare single-letter actions live only in special buffers.
 - **Live prompts move into the list.** While a prompt has focus (find file, project search, new background agent, rename, the command line), actions are rows you reach with `⌃J` / `⌃K` or the arrows and run with `↩`, or click. Typing edits the query, except that `@` in New background agent opens the context chooser.
 - **Bulk actions confirm.** Keep all and Reject all ask "y/n" in the minibuffer first.
-- **Notices and error cards act through leader keys only.** A notice in the echo area and an error card never take bare keys or focus; their actions are leader bindings such as `SPC c l r` and `SPC b m`, or clicks. `esc` dismisses the newest card or notice in Normal mode only.
+- **Notices and error cards act through leader keys only.** A notice in the echo area and an error card never take bare keys or focus. An error card's actions are `SPC !` and the letter the card shows (`SPC ! r`), or clicks; a notice's are leader bindings such as `SPC b m`. A command a card runs may keep its own long binding as well (`SPC c l r` restarts the language server from anywhere), but cards show the short `SPC !` form. `esc` dismisses the newest card or notice in Normal mode only.
 - **`q` closes special buffers and splits; `esc` closes anything transient.** `q` in special buffers and splits (conversation, queue, subagent peek, checklist, attachments, retained history, the observatory) returns you to the window you came from, the way `quit-window` works in Emacs `special-mode` buffers and Doom popups. `esc` cancels or dismisses any transient surface (prompts, pickers, menus, overlays). In the conversation, `q` applies in Normal mode outside the composer, where it is not text.
 - **Groups read like leaves.** In which-key a group is written in Title Case like an action, in the group colour, with a trailing `›` and an optional dim count ("Session › 7"). Group labels never start with `+`. See [surfaces](surfaces.md#which-key).
 
@@ -61,6 +61,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 | `SPC c j` | (retired; duplicate of document symbols) | shipped, retired (107) |
 | `SPC s q` | Quickfix group: open the list (`:copen`), with `:cdo` / `:cfdo` listed as hints in which-key | new |
 | `SPC h a` | Apropos (Doom): commands and options in one search | shipped; was a duplicate of `SPC h c` (86) |
+| `SPC !` then a letter | Run an action on the newest error card: the card shows each action as a button with its key (`SPC ! r` Retry, `SPC ! o` Show output). The card's own action list decides what each letter does, as the approval card's does, so one prefix serves every card and a letter the card does not show does nothing. A click on a button acts on its own card. `esc` still dismisses | new (#5792); `SPC !` is free in `defaults.ex` |
 | `SPC h m` | Inspect modeline: read complete facts and their keys, select with Tab and activate with Enter in the focused hover, even in Visual mode | shipped |
 | `SPC o s` | Find a registered sidebar; selecting the active one closes it | shipped |
 | `SPC o t` | Toggle the terminal drawer (Doom) | new |
@@ -92,14 +93,14 @@ SPC a  Agent
 | `SPC a l` | Agents drawer | shipped; was `SPC a a` (Tasks) |
 | `SPC a a` | (retired; the agents drawer is `SPC a l`) | shipped, retired; was Tasks drawer |
 | `SPC a n` | New agent: start a new, empty agent with the composer focused | shipped (#5293); was "New conversation" |
-| `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened | new (#5335) |
+| `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened | shipped (#5335) |
 | `SPC a t` | New background agent (the minibuffer prompt, also from a Visual selection) | shipped (#5293); was `SPC a n` ("New task") |
 | `SPC a s` | Stop; ⌘. on macOS | kept (141) |
 | `SPC a u` | Reject all of an agent's changes, after "y/n" | kept key (166), now confirms |
 | `SPC a v` | Agent split; from a window with no file (the project home), the agent fills the window | kept (140); was "Conversation split" |
-| `SPC a i` | Inspect an agent or subagent in a split | new |
-| `SPC a y` | Keep Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g k` |
-| `SPC a d` | Reject Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
+| `SPC a i` | Inspect an agent or subagent in a split | shipped |
+| `SPC a y` | Keep Minga's change at the cursor or in the selection (`⌘↩` on macOS, `⌃↩` in terminals and on Linux) | shipped; replaces the proposed `SPC g k` |
+| `SPC a d` | Reject Minga's change at the cursor or in the selection (`⌘⌫` on macOS, `⌃⌫` in terminals and on Linux) | shipped; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
 | `SPC a ?` | Ask about the line or selection | kept (145) |
 | `SPC a r` | Review Minga's live changes in the agent review buffer | shipped |
 | `SPC a w` | Watch Minga: a split that follows Minga's edits and shows Minga's commands in `*run*` | new |
@@ -155,6 +156,7 @@ The modeline answers a stop of the agent it speaks for: it reads "Minga stopped"
 
 | Keys | Action | Status |
 |---|---|---|
+| `⌘↩` / `⌘⌫` (`⌃↩` / `⌃⌫` in terminals and on Linux) | Keep / reject Minga's change at the cursor or in the selection, from any editing mode | shipped; aliases `SPC a y` / `SPC a d` |
 | `]h` / `[h` | Next / previous pending Minga change in the file | Replaces the virtual timeline motion; counts skip distinct region heads |
 | `ih` / `ah` | Text object: one Minga change, inner or with context | new |
 | `vah SPC a y` | Keep every pending change touched by the selection | applies whole units, even when a selected unit also has a region elsewhere in the file |
@@ -208,16 +210,18 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `/` | Filter by goal, file or state (Enter applies; esc clears the applied filter) | list |
 | `↩` | Open: the agent, or the review for done rows | all |
 | `c` | New background agent (create, as in magit) | all |
-| `y` `a` `t` `n` | Approve once, always for this session, this turn, deny | needs-you |
+| `y` `a` `t` `n` | Allow once, always for this session, this turn, deny | needs-you |
 | `l` | Trust the shell command's rule for this session, when the card offers one (`a` then saves the rule for the project) | needs-you |
 | `=` | Show the diff of the request | needs-you |
-| `r` | Retry | waiting, failed |
+| `r` | Retry now | a local waiting agent with a turn to stop |
+| `r` | Retry | a failed start that can be retried |
+| `r` | Continue | a local stopped agent |
 | `o` | Output and log | all |
 | `i` | Inspect in a split | all |
 | `x` | Stop the agent, after confirming | working |
 | `q` | Close | all |
 
-`n` means deny on a needs-you row, so a new background agent is `c`. The approval keys are the same in the agent view (`MingaEditor.Input.ToolApproval`): `y` or Enter approve once, `a` session, `t` turn, `n` deny. A shell rule card offers `y`, `l` Trust like this (the rule for the session), `a` Always for this project and `n`; the card's own action list decides what each key does, so a key the card does not show does nothing. `esc` at any approval defers: the request stays pending and answerable from the agent view and the drawer.
+`n` means deny on a needs-you row, so a new background agent is `c`. The approval keys are the same in the agent view (`MingaEditor.Input.ToolApproval`): `y` or Enter allow once, `a` session, `t` turn, `n` deny. A shell rule card offers `y`, `l` Trust like this (the rule for the session), `a` Always for this project and `n`; the card's own action list decides what each key does, so a key the card does not show does nothing. `esc` at any approval defers: the request stays pending and answerable from the agent view and the drawer.
 
 ## Agent output (`o` on a row)
 
@@ -226,7 +230,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `]]` / `[[` | Next / previous failure |
 | `j` / `k` | Scroll the retained result |
 | `↩` on a `file:line` | Open the file at that line |
-| `r` | Retry the agent |
+| `r` | Retry or continue the agent when offered |
 | `f` | Ask Minga to fix it, with the output attached |
 | `q` | Close |
 
@@ -335,12 +339,13 @@ Special buffers (git status, the file tree, blame) follow the same rule as Minga
 
 ## Composer
 
-The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation. It sends like a chat input with Claude Code's keys: `↩` sends from Insert as well as Normal, and while Minga works it queues the draft for after the current step rather than interrupting; `⌃↩` sends now. Vim editing is a layer over sending, not a reason for `↩` to add a line. A terminal without the Kitty keyboard protocol sends `⌃↩` as `↩`, which queues, so the key that degrades never interrupts. `set :chat_enter_sends, false` restores the #4055 keys: `↩` in Insert is a newline, `⌥↩` queues, and Normal-mode `↩` or ⌘↩ sends and steers.
+The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation. It sends like a chat input with Claude Code's keys: `↩` sends from Insert as well as Normal, and while Minga works it queues the draft for after the turn rather than interrupting; a second `↩` on the emptied composer interrupts the current turn and sends the first queued message immediately. `⌃↩` sends the draft now in one step. Desktop shortcuts (CUA) use the same `↩` and `⌃↩`. Vim editing is a layer over sending, not a reason for `↩` to add a line. A terminal without the Kitty keyboard protocol sends `⌃↩` as `↩`, which queues, so the key that degrades never interrupts. `set :chat_enter_sends, false` restores the #4055 keys: `↩` in Insert is a newline, `⌥↩` queues, and Normal-mode `↩` or ⌘↩ sends and steers.
 
 | Keys | Action | Status |
 |---|---|---|
 | `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works (`SPC a q f` from Normal too) | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
-| `⌃↩` in Insert | Send now; steers while Minga works. Hinted only where the frontend can send it | shipped (#5242) |
+| `↩` on an empty composer while a message waits | Interrupt the current turn and send the first queued message immediately. The hint reads "↩ send queued now" | shipped (#5433) |
+| `⌃↩` in Insert, and with desktop shortcuts | Send now: Minga reads the draft after its current step. Hinted only where the frontend can send it | shipped (#5242); hinted "steer" until #5433; desktop shortcuts new (#5433) |
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
 | `⌘.` | Stop; the queue is kept (`SPC a s` in the terminal) | shipped (#4055) |
@@ -381,9 +386,10 @@ In the typed answer, typing edits and the readline keys work as in every prompt;
 | Keys | Action |
 |---|---|
 | `j` / `k`, Down / Up | Select the next / previous waiting message |
-| `dd` | Remove the selected message so it will not be sent |
+| `s` | Interrupt the current turn and send the selected queued message immediately (each row's ↑ button does the same) |
+| `dd` | Remove the selected message so it will not be sent (each row's × button does the same) |
 | `p` / `P` | Put the newest removed message back after / before the selected message in its own queue |
-| `↩` | Recall the selected message to the local composer, or edit it in a separate buffer on a remote Session. With nothing queued or removed, focus the composer |
+| `↩` | Recall the selected message to the local composer, or edit it in a separate buffer on a remote Session (each row's pencil button does the same). With nothing queued or removed, focus the composer |
 | `q` | Leave queue focus and return to the composer or transcript |
 | `esc` | Cancel a partial sequence. It does not close this special buffer |
 

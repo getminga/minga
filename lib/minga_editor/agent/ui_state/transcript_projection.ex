@@ -27,7 +27,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection do
 
   @typedoc "Stable display position; class `4` is the first-run empty state, which displays alone."
   @type display_key :: Index.display_key() | {4, 0}
-  @type display_change :: {:put, display_key(), Index.item()} | {:delete, display_key()}
+  @type display_change :: {:put, display_key(), Index.display_item()} | {:delete, display_key()}
 
   @typedoc "Identifies one installed transcript generation; a replacement never shares it."
   @type presentation_identity :: reference() | nil
@@ -51,22 +51,37 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection do
           [Entry.t()],
           MapSet.t(pos_integer()),
           Cursor.t() | nil,
-          presentation_context()
+          presentation_context(),
+          non_neg_integer() | nil
         ) :: t()
-  def replace(%__MODULE__{} = projection, entries, pins, cursor, context) do
-    install(projection, entries, pins, cursor, make_ref(), context)
+  def replace(%__MODULE__{} = projection, entries, pins, cursor, context, live_from \\ nil) do
+    install(projection, entries, pins, cursor, make_ref(), context, live_from)
   end
 
   @doc "Rebuilds a remote read on the same attachment without changing its presentation identity."
-  @spec refresh_remote(t(), [Entry.t()], MapSet.t(pos_integer()), presentation_context()) :: t()
-  def refresh_remote(%__MODULE__{} = projection, entries, pins, context) do
-    install(projection, entries, pins, nil, projection.generation || make_ref(), context)
+  @spec refresh_remote(
+          t(),
+          [Entry.t()],
+          MapSet.t(pos_integer()),
+          presentation_context(),
+          non_neg_integer() | nil
+        ) :: t()
+  def refresh_remote(%__MODULE__{} = projection, entries, pins, context, live_from) do
+    install(
+      projection,
+      entries,
+      pins,
+      nil,
+      projection.generation || make_ref(),
+      context,
+      live_from
+    )
   end
 
-  defp install(projection, entries, pins, cursor, generation, context) do
+  defp install(projection, entries, pins, cursor, generation, context, live_from) do
     next = %{
       projection
-      | index: Index.new(entries, pins, projection.display_start),
+      | index: Index.new(entries, pins, projection.display_start, live_from),
         generation: generation,
         source_cursor: cursor,
         syntax: nil,
@@ -78,20 +93,43 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection do
   end
 
   @doc "Applies one atomic source reply and preserves the reader's row during the update."
-  @spec apply_changes(t(), Changes.t(), Index.reading(), presentation_context()) ::
+  @spec apply_changes(
+          t(),
+          Changes.t(),
+          Index.reading(),
+          presentation_context(),
+          non_neg_integer() | nil
+        ) ::
           {t(), Index.reading()}
   def apply_changes(
         %__MODULE__{index: index} = projection,
         changes,
         reading,
-        {_, syntax, style} = context
+        {_, syntax, style} = context,
+        live_from \\ nil
       ) do
-    {next, reading} = Index.apply_changes(index, changes, reading, syntax, style)
+    {next, reading} = Index.apply_changes(index, changes, reading, syntax, style, live_from)
 
     projection =
       prepare_changed(%{projection | index: next, source_cursor: changes.cursor}, context)
 
     {projection, reading}
+  end
+
+  @doc "Applies a live boundary or compacts finished reads without requiring new source content."
+  @spec set_live_from(t(), Index.reading(), non_neg_integer() | nil, presentation_context()) ::
+          {t(), Index.reading()}
+  def set_live_from(%__MODULE__{index: nil} = projection, reading, _live_from, _context),
+    do: {projection, reading}
+
+  def set_live_from(
+        %__MODULE__{index: index} = projection,
+        reading,
+        live_from,
+        {_, syntax, style}
+      ) do
+    {next, reading} = Index.set_live_from(index, reading, live_from, syntax, style)
+    {%{projection | index: next}, reading}
   end
 
   @doc "Restyles only from the installed source when theme or display cut changed."
@@ -177,7 +215,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection do
   def presentation_identity(%__MODULE__{generation: generation}), do: generation
 
   @doc "Enumerates the keyed display for a renderer seed. This is a whole-display operation."
-  @spec presentation_entries(t()) :: [{display_key(), Index.item()}]
+  @spec presentation_entries(t()) :: [{display_key(), Index.display_item()}]
   def presentation_entries(%__MODULE__{empty_item: {item, _lines}}), do: [{{4, 0}, item}]
   def presentation_entries(%__MODULE__{index: nil}), do: []
   def presentation_entries(%__MODULE__{index: index}), do: Index.presentation_entries(index)

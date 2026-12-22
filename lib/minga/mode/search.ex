@@ -24,6 +24,8 @@ defmodule Minga.Mode.Search do
   alias Minga.Mode
   alias Minga.Mode.SearchState
 
+  require Minga.Mode
+
   # Special codepoints
   @escape 27
   @enter 13
@@ -47,35 +49,29 @@ defmodule Minga.Mode.Search do
   @spec handle_key(Mode.key(), SearchState.t()) :: Mode.result()
 
   # Enter → confirm the search and return to Normal
-  def handle_key({@enter, mods}, %SearchState{input: input} = state)
+  def handle_key({@enter, mods}, %SearchState{input: input})
       when band(mods, @chord_mods) == 0 do
     if input == "" do
-      {:transition, :normal, %{state | input: ""}}
+      {:transition, :normal, Mode.initial_state()}
     else
-      # Keep input intact — confirm_search reads ms.input to store the pattern.
-      {:execute_then_transition, [:confirm_search], :normal, state}
+      {:execute_then_transition, [:confirm_search], :normal, Mode.initial_state()}
     end
   end
 
   # Escape → cancel, restore cursor, return to Normal
-  def handle_key({@escape, _mods}, %SearchState{} = state) do
-    {:execute_then_transition, [:cancel_search], :normal, %{state | input: ""}}
+  def handle_key({@escape, _mods}, %SearchState{}) do
+    {:execute_then_transition, [:cancel_search], :normal, Mode.initial_state()}
   end
 
   # Backspace — remove last char; if empty → cancel
   def handle_key({cp, _mods}, %SearchState{input: input} = state) when cp in [8, 127] do
     case input do
       "" ->
-        {:execute_then_transition, [:cancel_search], :normal, state}
+        {:execute_then_transition, [:cancel_search], :normal, Mode.initial_state()}
 
       _ ->
         new_input = String.slice(input, 0, String.length(input) - 1)
-
-        if new_input == "" do
-          {:execute, :incremental_search, %{state | input: new_input}}
-        else
-          {:execute, :incremental_search, %{state | input: new_input}}
-        end
+        {:execute, :incremental_search, %{state | input: new_input}}
     end
   end
 
@@ -87,18 +83,8 @@ defmodule Minga.Mode.Search do
 
   # Printable Unicode characters → append to input, trigger incremental search
   def handle_key({codepoint, 0}, %SearchState{input: input} = state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char =
-      try do
-        <<codepoint::utf8>>
-      rescue
-        ArgumentError -> nil
-      end
-
-    case char do
-      nil -> {:continue, state}
-      c -> {:execute, :incremental_search, %{state | input: input <> c}}
-    end
+      when Mode.is_printable_codepoint(codepoint) do
+    {:execute, :incremental_search, %{state | input: input <> <<codepoint::utf8>>}}
   end
 
   # Ignore all other keys

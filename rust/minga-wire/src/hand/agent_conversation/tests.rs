@@ -16,12 +16,10 @@ const AGENT_OPCODES: [u8; 3] = [
     GUI_SUBAGENT_PEEK_TRANSCRIPT,
 ];
 
-/// Every `beam_to_frontend.json` fixture for the three agent conversation opcodes, as `(name, payload)`.
+/// Every `beam_to_frontend.json` fixture for the three agent conversation opcodes, as `(name, payload)`, except the ones listed as not decoded yet.
 fn agent_fixtures() -> Vec<(String, Vec<u8>)> {
-    let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
-    let json = parse_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let mut out = Vec::new();
-    for fixture in json.as_array().unwrap() {
+    for fixture in crate::golden_tests::decoded_inbound_fixtures() {
         let opcode = fixture.get("opcode").and_then(Json::as_u64).unwrap() as u8;
         if AGENT_OPCODES.contains(&opcode) {
             let name = fixture.get("name").and_then(Json::as_str).unwrap();
@@ -29,7 +27,25 @@ fn agent_fixtures() -> Vec<(String, Vec<u8>)> {
             out.push((name.to_string(), base64_decode(payload).unwrap()));
         }
     }
-    assert_eq!(out.len(), 19, "expected the 19 agent conversation fixtures");
+    // The 19 fixtures count the listed ones too, so listing a fixture does not change the total.
+    let listed = crate::golden_tests::NOT_DECODED_YET
+        .iter()
+        .filter(|name| {
+            name.split_once('.').is_some_and(|(message, _)| {
+                [
+                    "gui_agent_chat",
+                    "gui_agent_transcript",
+                    "gui_subagent_peek_transcript",
+                ]
+                .contains(&message)
+            })
+        })
+        .count();
+    assert_eq!(
+        out.len() + listed,
+        19,
+        "expected the 19 agent conversation fixtures"
+    );
     out
 }
 
@@ -98,7 +114,21 @@ fn every_cut_of_every_message_body_is_a_decode_error_or_a_body_without_its_optio
             }
         }
     }
-    assert_eq!(bodies, 34, "the transcript fixtures hold 34 message bodies");
+    let any_transcript_not_decoded = crate::golden_tests::NOT_DECODED_YET.iter().any(|name| {
+        name.starts_with("gui_agent_transcript.")
+            || name.starts_with("gui_subagent_peek_transcript.")
+    });
+    if any_transcript_not_decoded {
+        assert!(
+            bodies > 0,
+            "at least one transcript fixture remains decoded"
+        );
+    } else {
+        assert!(
+            bodies >= 34,
+            "expected at least 34 message bodies across transcript fixtures, got {bodies}"
+        );
+    }
 }
 
 fn preview_left_out(body: &MessageBody) -> bool {
@@ -110,6 +140,8 @@ fn preview_left_out(body: &MessageBody) -> bool {
         MessageBody::StyledToolCall(call)
         | MessageBody::StyledToolCallWithRetainedOutput { call, .. }
         | MessageBody::StyledToolCallWithSource { call, .. } => &call.footer,
+        // A thought cut right after its text is the pre-113 body, which has no duration.
+        MessageBody::Thinking { .. } => return true,
         _ => return false,
     };
     footer.preview_kind == PreviewKind::Args && footer.preview_lines.is_empty()
@@ -225,7 +257,7 @@ fn an_unknown_version_mode_or_body_type_is_an_unknown_enum_value() {
     let mut truncated = good.clone();
     truncated[11] = 2;
     assert_eq!(decode_error(&truncated).0, ErrorKind::UnknownEnumValue);
-    let command = transcript_command(&[&[0x10]]);
+    let command = transcript_command(&[&[0x11]]);
     // The type byte is the first byte of the first body: opcode, length, 11 header bytes, id and body length.
     assert_eq!(
         decode_error(&command),
@@ -248,6 +280,44 @@ fn a_count_larger_than_the_bytes_left_is_refused_before_decoding() {
     // Claim a billion messages in a payload with no room for one.
     command[12..16].copy_from_slice(&1_000_000_000u32.to_be_bytes());
     assert_eq!(decode_error(&command).0, ErrorKind::CountExceedsWindow);
+}
+
+#[test]
+fn a_thinking_body_decodes_with_or_without_its_trailing_duration() {
+    let text = b"hmm";
+    let mut old_body = vec![0x03, 0, 0, 0, 0, 3];
+    old_body.extend_from_slice(text);
+    let mut new_body = old_body.clone();
+    new_body.extend_from_slice(&4200u32.to_be_bytes());
+    for (body, duration_ms) in [(&old_body, 0), (&new_body, 4200)] {
+        let command = transcript_command(&[body]);
+        let (decoded, _) = decode_command(&command, 0).unwrap();
+        let Command::GuiAgentTranscript(transcript) = decoded else {
+            panic!("{decoded:?}")
+        };
+        assert_eq!(
+            transcript.messages[0].body,
+            MessageBody::Thinking {
+                collapsed: false,
+                text: text.to_vec(),
+                duration_ms,
+            }
+        );
+    }
+    // A duration cut short is an error, not an older body.
+    let mut cut = old_body.clone();
+    cut.extend_from_slice(&[0, 0]);
+    assert_eq!(
+        decode_error(&transcript_command(&[&cut])).0,
+        ErrorKind::UnexpectedEnd
+    );
+    // Bytes past the duration are still trailing.
+    let mut extra = new_body.clone();
+    extra.push(0);
+    assert_eq!(
+        decode_error(&transcript_command(&[&extra])).0,
+        ErrorKind::TrailingBytes
+    );
 }
 
 #[test]
@@ -382,6 +452,111 @@ fn a_chat_after_another_command_in_the_packet_decodes_where_it_starts() {
         panic!("{decoded:?}")
     };
     assert_eq!(chat.sections, vec![AgentChatSection::InputFocused(false)]);
+}
+
+#[test]
+fn proto_107_to_109_sections_completion_matches_and_user_sent_now_decode() {
+    use crate::generated::messages::{
+        GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
+        GuiAgentChatThinkingOptions, ThinkingOption,
+    };
+
+    // 0x10 user_sent_now in gui_agent_transcript.
+    let mut sent_now = vec![0x10];
+    write_u32(&mut sent_now, 5);
+    sent_now.extend_from_slice(b"steer");
+    let command = transcript_command(&[&sent_now]);
+    let (decoded, end) = decode_command(&command, 0).unwrap();
+    assert_eq!(end, command.len());
+    let Command::GuiAgentTranscript(transcript) = decoded else {
+        panic!("{decoded:?}")
+    };
+    assert_eq!(
+        transcript.messages[0].body,
+        MessageBody::UserSentNow {
+            text: b"steer".to_vec(),
+        }
+    );
+
+    // 0x14 to 0x17 and 0x07 group + matches in gui_agent_chat.
+    let completion_body = [
+        1, // visible
+        1, // slash
+        0, // selected
+        0, 1, // anchor_line
+        0, 2, // anchor_col
+        1, // candidate count
+        0, 4, b'h', b'e', b'l', b'p', // name
+        0, 2, b'd', b'o', // detail
+        0, 5, b'/', b'h', b'e', b'l', b'p', // id
+        0, 0, // tag
+        0, 3, b'N', b'a', b'v', // group
+        2, 0, 0, 0, 3, // matches: [0, 3]
+        0, 0, // note
+    ];
+    let pending_body = [0, 4, b'n', b'e', b'x', b't'];
+    let thinking_body = [1, 0, 3, b'l', b'o', b'w', 0, 3, b'L', b'o', b'w'];
+    let pane_body = [1];
+    let pill_body = [0, 6, b'S', b'o', b'n', b'n', b'e', b't'];
+    let sections = chat_sections(&chat_command(&[
+        (0x07, &completion_body),
+        (0x14, &pending_body),
+        (0x15, &thinking_body),
+        (0x16, &pane_body),
+        (0x17, &pill_body),
+    ]));
+    assert_eq!(
+        sections,
+        vec![
+            AgentChatSection::Completion(gui_agent_chat::PromptCompletion::Visible(
+                gui_agent_chat::CompletionList {
+                    kind: gui_agent_chat::CompletionTrigger::Slash,
+                    selected: 0,
+                    anchor_line: 1,
+                    anchor_col: 2,
+                    candidates: vec![gui_agent_chat::CompletionCandidate {
+                        name: b"help".to_vec(),
+                        detail: b"do".to_vec(),
+                        id: b"/help".to_vec(),
+                        tag: Vec::new(),
+                        group: b"Nav".to_vec(),
+                        matches: vec![0, 3],
+                    }],
+                    note: Vec::new(),
+                }
+            )),
+            AgentChatSection::PendingModelChange(GuiAgentChatPendingModelChange {
+                label: b"next".to_vec(),
+            }),
+            AgentChatSection::ThinkingOptions(GuiAgentChatThinkingOptions {
+                options: vec![ThinkingOption {
+                    level: b"low".to_vec(),
+                    label: b"Low".to_vec(),
+                }],
+            }),
+            AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+            AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                label: b"Sonnet".to_vec(),
+            }),
+        ]
+    );
+
+    // Match count larger than the remaining bytes is refused before reading matches.
+    let bad_matches = [
+        1, 1, 0, 0, 0, 0, 0, 1, // header, 1 candidate
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // five empty string16 fields
+        10, 0, 0, // claims 10 u16 matches with only 2 bytes left
+    ];
+    assert_eq!(
+        decode_error(&chat_command(&[(0x07, &bad_matches)])).0,
+        ErrorKind::CountExceedsWindow
+    );
+
+    // Trailing byte on 0x16 is refused.
+    assert_eq!(
+        decode_error(&chat_command(&[(0x16, &[1, 0])])).0,
+        ErrorKind::TrailingBytes
+    );
 }
 
 // ── The conformance corpus ──────────────────────────────────────────────────

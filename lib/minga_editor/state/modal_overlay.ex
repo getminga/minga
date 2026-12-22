@@ -15,6 +15,7 @@ defmodule MingaEditor.State.ModalOverlay do
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
   alias MingaEditor.State.ModalOverlay.Prompt, as: PromptPayload
   alias MingaEditor.State.Tab
+  alias MingaEditor.Window
 
   @type variant :: :picker | :prompt | :completion | :command_completion | :conflict
   @type active ::
@@ -71,7 +72,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def match(modal, expected) when expected == :none or expected in @variants,
     do: tag(modal) == expected
 
-  @doc "Opens an exact modal value, preserving an active conflict against other variants."
+  @doc "Opens an exact modal value without silently overwriting incompatible overlays."
   @spec open(t(), active()) :: t()
   def open({:conflict, %ConflictPayload{}} = modal, {:picker, %PickerPayload{}}), do: modal
   def open({:conflict, %ConflictPayload{}} = modal, {:prompt, %PromptPayload{}}), do: modal
@@ -85,14 +86,57 @@ defmodule MingaEditor.State.ModalOverlay do
       ),
       do: modal
 
-  def open(_modal, {:picker, %PickerPayload{}} = next), do: next
-  def open(_modal, {:prompt, %PromptPayload{}} = next), do: next
-  def open(_modal, {:completion, %CompletionPayload{}} = next), do: next
-  def open(_modal, {:command_completion, %CommandCompletionPayload{}} = next), do: next
+  def open({:conflict, %ConflictPayload{}} = modal, {:conflict, %ConflictPayload{}}),
+    do: modal
+
   def open(_modal, {:conflict, %ConflictPayload{}} = next), do: next
 
-  @doc "Transitions to an exact modal value unconditionally, bypassing conflict stickiness."
+  def open(:none, {:picker, %PickerPayload{}} = next), do: next
+  def open(modal, {:picker, %PickerPayload{}}), do: modal
+
+  def open(:none, {:prompt, %PromptPayload{}} = next), do: next
+  def open(modal, {:prompt, %PromptPayload{}}), do: modal
+
+  def open(:none, {:completion, %CompletionPayload{}} = next), do: next
+
+  def open({:completion, %CompletionPayload{}}, {:completion, %CompletionPayload{}} = next),
+    do: next
+
+  def open(modal, {:completion, %CompletionPayload{}}), do: modal
+
+  def open(:none, {:command_completion, %CommandCompletionPayload{}} = next), do: next
+
+  def open(
+        {:command_completion, %CommandCompletionPayload{}},
+        {:command_completion, %CommandCompletionPayload{}} = next
+      ),
+      do: next
+
+  def open(modal, {:command_completion, %CommandCompletionPayload{}}), do: modal
+
+  @doc "Transitions to an exact modal value while preserving an unresolved conflict."
   @spec transition(t(), active()) :: active()
+  def transition({:conflict, %ConflictPayload{}} = modal, {:picker, %PickerPayload{}}), do: modal
+  def transition({:conflict, %ConflictPayload{}} = modal, {:prompt, %PromptPayload{}}), do: modal
+
+  def transition({:conflict, %ConflictPayload{}} = modal, {:completion, %CompletionPayload{}}),
+    do: modal
+
+  def transition(
+        {:conflict, %ConflictPayload{}} = modal,
+        {:command_completion, %CommandCompletionPayload{}}
+      ),
+      do: modal
+
+  def transition(
+        {:conflict, %ConflictPayload{buffer: buffer}},
+        {:conflict, %ConflictPayload{buffer: buffer}} = next
+      ),
+      do: next
+
+  def transition({:conflict, %ConflictPayload{}} = modal, {:conflict, %ConflictPayload{}}),
+    do: modal
+
   def transition(_modal, {:picker, %PickerPayload{}} = next), do: next
   def transition(_modal, {:prompt, %PromptPayload{}} = next), do: next
   def transition(_modal, {:completion, %CompletionPayload{}} = next), do: next
@@ -147,12 +191,27 @@ defmodule MingaEditor.State.ModalOverlay do
 
   def completion_trigger({:conflict, %ConflictPayload{}}), do: CompletionTrigger.new()
 
+  @doc "Installs or replaces the active inner completion value."
+  @spec put_completion(t(), Completion.t()) :: t()
+  def put_completion({:completion, %CompletionPayload{} = payload}, %Completion{} = completion) do
+    {:completion, CompletionPayload.put_completion(payload, completion)}
+  end
+
+  def put_completion(modal, %Completion{}), do: modal
+
   @doc "Updates the active inner completion value."
   @spec update_completion(t(), (Completion.t() -> Completion.t())) :: t()
-  def update_completion({:completion, %CompletionPayload{completion: completion} = payload}, fun)
+  def update_completion(
+        {:completion, %CompletionPayload{completion: %Completion{} = completion} = payload},
+        fun
+      )
       when is_function(fun, 1) do
     {:completion, CompletionPayload.put_completion(payload, fun.(completion))}
   end
+
+  def update_completion({:completion, %CompletionPayload{completion: nil}} = modal, fun)
+      when is_function(fun, 1),
+      do: modal
 
   def update_completion(:none, fun) when is_function(fun, 1), do: :none
 
@@ -172,50 +231,141 @@ defmodule MingaEditor.State.ModalOverlay do
   @doc "Updates completion through an explicit user-navigation transition."
   @spec navigate_completion(t(), (Completion.t() -> Completion.t())) :: t()
   def navigate_completion(
-        {:completion, %CompletionPayload{completion: completion} = payload},
+        {:completion, %CompletionPayload{completion: %Completion{} = completion} = payload},
         fun
       )
       when is_function(fun, 1) do
     {:completion, CompletionPayload.navigate(payload, fun.(completion))}
   end
 
+  def navigate_completion({:completion, %CompletionPayload{completion: nil}} = modal, fun)
+      when is_function(fun, 1),
+      do: modal
+
   def navigate_completion(modal, fun) when is_function(fun, 1), do: modal
 
-  @doc "Records completion-trigger lifecycle using explicit active-tab context."
-  @spec put_completion_trigger(t(), CompletionTrigger.t(), Tab.id() | nil, pos_integer()) :: t()
+  @doc "Records completion-trigger lifecycle using explicit tab, pane, and buffer context."
+  @spec put_completion_trigger(
+          t(),
+          CompletionTrigger.t(),
+          Tab.id() | nil | {Tab.id() | nil, pid() | nil},
+          pos_integer(),
+          Window.id() | nil,
+          pid() | nil
+        ) :: t()
+  def put_completion_trigger(
+        modal,
+        trigger,
+        active_tab_or_source,
+        presentation_generation,
+        active_window_id \\ nil,
+        active_buffer \\ nil
+      )
+
+  def put_completion_trigger(
+        modal,
+        %CompletionTrigger{} = trigger,
+        {active_tab_id, buffer},
+        presentation_generation,
+        active_window_id,
+        _active_buffer
+      )
+      when ((is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id)) and
+             (is_pid(buffer) or is_nil(buffer)) and presentation_generation > 0,
+      do:
+        do_put_completion_trigger(
+          modal,
+          trigger,
+          active_tab_id,
+          presentation_generation,
+          active_window_id,
+          buffer
+        )
+
   def put_completion_trigger(
         modal,
         %CompletionTrigger{} = trigger,
         active_tab_id,
-        presentation_generation
+        presentation_generation,
+        active_window_id,
+        active_buffer
       )
       when ((is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id)) and
              presentation_generation > 0,
-      do: do_put_completion_trigger(modal, trigger, active_tab_id, presentation_generation)
+      do:
+        do_put_completion_trigger(
+          modal,
+          trigger,
+          active_tab_id,
+          presentation_generation,
+          active_window_id,
+          active_buffer
+        )
 
-  @spec do_put_completion_trigger(t(), CompletionTrigger.t(), Tab.id() | nil, pos_integer()) ::
-          t()
+  @spec do_put_completion_trigger(
+          t(),
+          CompletionTrigger.t(),
+          Tab.id() | nil,
+          pos_integer(),
+          Window.id() | nil,
+          pid() | nil
+        ) :: t()
+  defp do_put_completion_trigger(
+         {:completion, %CompletionPayload{} = payload},
+         %CompletionTrigger{phase: :idle, session: nil} = trigger,
+         _active_tab_id,
+         _presentation_generation,
+         active_window_id,
+         active_buffer
+       ) do
+    if Completion.has_candidates?(payload.completion) do
+      {:completion,
+       payload
+       |> CompletionPayload.put_trigger(trigger)
+       |> CompletionPayload.bind_origin(active_window_id, active_buffer)}
+    else
+      :none
+    end
+  end
+
   defp do_put_completion_trigger(
          {:completion, %CompletionPayload{} = payload},
          trigger,
          _active_tab_id,
-         _presentation_generation
+         _presentation_generation,
+         active_window_id,
+         active_buffer
        ),
-       do: {:completion, CompletionPayload.put_trigger(payload, trigger)}
+       do:
+         {:completion,
+          payload
+          |> CompletionPayload.put_trigger(trigger)
+          |> CompletionPayload.bind_origin(active_window_id, active_buffer)}
 
   defp do_put_completion_trigger(
          :none,
          %CompletionTrigger{phase: :idle},
          _active_tab_id,
-         _presentation_generation
+         _presentation_generation,
+         _active_window_id,
+         _active_buffer
        ),
        do: :none
 
-  defp do_put_completion_trigger(:none, trigger, active_tab_id, presentation_generation) do
+  defp do_put_completion_trigger(
+         :none,
+         trigger,
+         active_tab_id,
+         presentation_generation,
+         active_window_id,
+         active_buffer
+       ) do
     {:completion,
      CompletionPayload.new(active_tab_id,
        trigger: trigger,
-       presentation_generation: presentation_generation
+       presentation_generation: presentation_generation,
+       window_id: active_window_id,
+       buffer: active_buffer
      )}
   end
 
@@ -223,7 +373,9 @@ defmodule MingaEditor.State.ModalOverlay do
          {:picker, %PickerPayload{}} = modal,
          _trigger,
          _active_tab_id,
-         _presentation_generation
+         _presentation_generation,
+         _active_window_id,
+         _active_buffer
        ),
        do: modal
 
@@ -231,7 +383,9 @@ defmodule MingaEditor.State.ModalOverlay do
          {:prompt, %PromptPayload{}} = modal,
          _trigger,
          _active_tab_id,
-         _presentation_generation
+         _presentation_generation,
+         _active_window_id,
+         _active_buffer
        ),
        do: modal
 
@@ -239,7 +393,9 @@ defmodule MingaEditor.State.ModalOverlay do
          {:command_completion, %CommandCompletionPayload{}} = modal,
          _trigger,
          _active_tab_id,
-         _presentation_generation
+         _presentation_generation,
+         _active_window_id,
+         _active_buffer
        ),
        do: modal
 
@@ -247,7 +403,9 @@ defmodule MingaEditor.State.ModalOverlay do
          {:conflict, %ConflictPayload{}} = modal,
          _trigger,
          _active_tab_id,
-         _presentation_generation
+         _presentation_generation,
+         _active_window_id,
+         _active_buffer
        ),
        do: modal
 
@@ -262,6 +420,22 @@ defmodule MingaEditor.State.ModalOverlay do
   def command_completion({:completion, %CompletionPayload{}}), do: nil
   def command_completion({:conflict, %ConflictPayload{}}), do: nil
 
+  @doc "Returns whether completion matches the current active tab, pane, and buffer."
+  @spec completion_origin_matches?(t(), Tab.id() | nil, Window.id() | nil, pid() | nil) ::
+          boolean()
+  def completion_origin_matches?(
+        {:completion, %CompletionPayload{owner: owner} = payload},
+        active_tab_id,
+        active_window_id,
+        active_buffer
+      ) do
+    tab_matches? = is_nil(owner) or is_nil(active_tab_id) or owner == active_tab_id
+    tab_matches? and CompletionPayload.origin_matches?(payload, active_window_id, active_buffer)
+  end
+
+  def completion_origin_matches?(_modal, _active_tab_id, _active_window_id, _active_buffer),
+    do: false
+
   @doc "Dismisses completion whose owner does not match the active tab id."
   @spec dismiss_if_stale(t(), Tab.id() | nil) :: t()
   def dismiss_if_stale({:completion, %CompletionPayload{owner: owner}} = modal, active_tab_id)
@@ -269,23 +443,26 @@ defmodule MingaEditor.State.ModalOverlay do
     if owner == active_tab_id, do: modal, else: :none
   end
 
-  def dismiss_if_stale(:none, active_tab_id)
-      when (is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id),
-      do: :none
-
-  def dismiss_if_stale({:picker, %PickerPayload{}} = modal, active_tab_id)
+  def dismiss_if_stale(modal, active_tab_id)
       when (is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id),
       do: modal
 
-  def dismiss_if_stale({:prompt, %PromptPayload{}} = modal, active_tab_id)
-      when (is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id),
-      do: modal
+  @doc "Dismisses completion whose owner tab, pane, or buffer no longer matches active state."
+  @spec dismiss_if_stale(t(), Tab.id() | nil, Window.id() | nil, pid() | nil) :: t()
+  def dismiss_if_stale(
+        {:completion, %CompletionPayload{owner: owner} = payload} = modal,
+        active_tab_id,
+        active_window_id,
+        active_buffer
+      )
+      when (is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id) do
+    if owner == active_tab_id and
+         CompletionPayload.origin_matches?(payload, active_window_id, active_buffer),
+       do: modal,
+       else: :none
+  end
 
-  def dismiss_if_stale({:command_completion, %CommandCompletionPayload{}} = modal, active_tab_id)
-      when (is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id),
-      do: modal
-
-  def dismiss_if_stale({:conflict, %ConflictPayload{}} = modal, active_tab_id)
+  def dismiss_if_stale(modal, active_tab_id, _active_window_id, _active_buffer)
       when (is_integer(active_tab_id) and active_tab_id > 0) or is_nil(active_tab_id),
       do: modal
 end

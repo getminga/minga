@@ -8,6 +8,7 @@ import os
 import json
 import re
 import plistlib
+import shutil
 import subprocess
 import signal
 import struct
@@ -17,6 +18,9 @@ import time
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xcode_build_settings  # noqa: E402
+
 
 ORDINARY_TARGET = "MingaTests"
 HOSTED_TARGET = "MingaHostedTests"
@@ -24,11 +28,14 @@ POLICY = "EditorFocusPolicyTests"
 REPLAY = "FocusReplayWindowTests"
 ALLOWED_PLAN_TARGETS = {ORDINARY_TARGET, HOSTED_TARGET}
 SWIFT_PACKAGE_DIR = "macos/Packages/MingaProtocol"
+RUST_CORE_PACKAGE_DIR = "macos/Packages/MingaRustCore"
+PREBUILT_RUST_CORE_PATHS = (
+    "rust/target/release/libminga_macos_core.a",
+    "rust/target/debug/libminga_macos_core.a",
+)
 GENERATED_PROTOCOL_FILES = (
     "ProtocolOpcodes.generated.swift",
-    "ProtocolConsumers.generated.swift",
-    "ProtocolCommandSize.generated.swift",
-    "ProtocolSemanticDecode.generated.swift",
+    "ProtocolEnums.generated.swift",
 )
 SUITE_NAMES = {POLICY: "Editor focus policy", REPLAY: "Focus corpus in a production window"}
 REPLAY_CASES = {
@@ -45,8 +52,8 @@ POLICY_FUNCTIONS = {
     "pendingPasteWaitsAcrossFocus",
 }
 GEOMETRY_WIDTHS = (220, 320, 760)
-GEOMETRY_LABELS = {"[y] Approve once", "[a] Always for this session", "[t] This turn", "[n] Deny"}
-XCODEBUILD_SETTINGS = ["CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO"]
+GEOMETRY_LABELS = {"[y] Allow once", "[a] Always for this session", "[t] This turn", "[n] Deny"}
+XCODEBUILD_SETTINGS = list(xcode_build_settings.BASE_BUILD_SETTINGS)
 
 
 def node_text(node):
@@ -78,6 +85,38 @@ def verify_generated_protocol_files(root):
         if not path.is_file() or path.stat().st_size == 0:
             errors.append(f"Missing or empty generated protocol file: {path.relative_to(root)}")
     return errors
+
+
+def verify_prebuilt_rust_core(root):
+    if any((root / rel).is_file() and (root / rel).stat().st_size > 0 for rel in PREBUILT_RUST_CORE_PATHS):
+        return []
+    return [
+        "Missing or empty prebuilt Rust core static library: "
+        + " or ".join(PREBUILT_RUST_CORE_PATHS)
+    ]
+
+
+def verify_rust_core_inputs(root):
+    return verify_generated_protocol_files(root) + verify_prebuilt_rust_core(root)
+
+
+RUST_CORE_BUILD = ["cargo", "build", "--locked", "--release", "-p", "minga-macos-core"]
+
+
+def build_rust_core(root, run):
+    """Build the static library the MingaRustCore package links, so a cold checkout can run the package suite before Xcode's aggregate target has built it. CI prebuilds and caches it and sets MINGA_RUST_CORE_PREBUILT=1, which only verifies it."""
+    if os.environ.get("MINGA_RUST_CORE_PREBUILT") == "1":
+        return []
+    log = run / "rust-core-build.log"
+    started = time.monotonic()
+    with log.open("w") as stream:
+        try:
+            # From rust/, so rustup picks the toolchain rust/rust-toolchain.toml pins.
+            exit_code = subprocess.run(RUST_CORE_BUILD, cwd=root / "rust", stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+        except FileNotFoundError:
+            return [f"cargo not found; install Rust, then run: (cd rust && {' '.join(RUST_CORE_BUILD)})"]
+    print(f"[timing] Rust core build: {time.monotonic() - started:.1f}s (exit {exit_code})", flush=True)
+    return [] if exit_code == 0 else [f"Rust core build failed (exit {exit_code}); see {log}"]
 
 
 def validate_swift_package_action(log, exit_code, generated_errors=()):
@@ -115,17 +154,16 @@ def validate_swift_package_action(log, exit_code, generated_errors=()):
     return summary, errors
 
 
-def run_swift_package(root, output, run):
-    package_path = root / SWIFT_PACKAGE_DIR
+def _run_swift_package(name, package_dir, input_errors, root, output, run):
+    package_path = root / package_dir
     command = ["swift", "test", "--package-path", str(package_path)]
-    log = run / "swift-package.log"
+    log = run / f"{name}.log"
     started = time.monotonic()
-    generated_errors = verify_generated_protocol_files(root)
-    executed = not generated_errors
+    executed = not input_errors
     command_started = time.monotonic()
     with log.open("w") as stream:
         if not executed:
-            for error in generated_errors:
+            for error in input_errors:
                 stream.write(error + "\n")
             exit_code = 125
         else:
@@ -136,11 +174,11 @@ def run_swift_package(root, output, run):
                 exit_code = 127
     command_seconds = time.monotonic() - command_started
     if executed:
-        print(f"[timing] Native swift-package execution: {command_seconds:.1f}s (exit {exit_code})", flush=True)
+        print(f"[timing] Native {name} execution: {command_seconds:.1f}s (exit {exit_code})", flush=True)
     log_text = log.read_text(errors="replace")
-    summary, errors = validate_swift_package_action(log_text, exit_code, generated_errors)
+    summary, errors = validate_swift_package_action(log_text, exit_code, input_errors)
     action = {
-        "name": "swift-package",
+        "name": name,
         "command": command,
         "exit_code": exit_code,
         "seconds": time.monotonic() - started,
@@ -155,6 +193,38 @@ def run_swift_package(root, output, run):
     if executed:
         action["command_seconds"] = command_seconds
     return action
+
+
+def run_swift_package(root, output, run):
+    return _run_swift_package(
+        "swift-package",
+        SWIFT_PACKAGE_DIR,
+        verify_generated_protocol_files(root),
+        root,
+        output,
+        run,
+    )
+
+
+def discard_rust_core_test_links(root):
+    """Delete the package's linked test bundles so swift test relinks them against the current archive. Package.swift passes the archive through -L flags, and a restored .build (CI caches it with fallback keys) must never run tests linked against an older archive, whatever the build system tracks. Compiled objects stay, so this costs only the link."""
+    build = root / RUST_CORE_PACKAGE_DIR / ".build"
+    for bundle in sorted(build.rglob("*.xctest")) if build.is_dir() else []:
+        shutil.rmtree(bundle, ignore_errors=True)
+
+
+def run_rust_core_package(root, output, run):
+    input_errors = build_rust_core(root, run) or verify_rust_core_inputs(root)
+    if not input_errors:
+        discard_rust_core_test_links(root)
+    return _run_swift_package(
+        "rust-core-package",
+        RUST_CORE_PACKAGE_DIR,
+        input_errors,
+        root,
+        output,
+        run,
+    )
 
 
 def validate_action(name, summary, tests, log, exit_code):
@@ -423,13 +493,18 @@ def capture_build_settings(common, overrides, destination, cwd):
 
 def prepare_unit_build(common, products, run, cwd):
     before = snapshot_plans(products, run / "unit-plans-before")
-    command = ["xcodebuild", "build-for-testing", *common, "-destination", "platform=macOS", "-showBuildTimingSummary"]
+    command = [
+        "xcodebuild", "build-for-testing", *common,
+        *xcode_build_settings.job_limit_args(),
+        "-destination", "platform=macOS", "-showBuildTimingSummary",
+    ]
     log = run / "unit-build.log"
     execution_error = None
     build_started = time.monotonic()
     with log.open("w") as stream:
         try:
-            exit_code = subprocess.run(command, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+            with xcode_build_settings.xcodebuild_lock():
+                exit_code = subprocess.run(command, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
         except OSError as error:
             execution_error = str(error)
             stream.write(execution_error + "\n")
@@ -817,14 +892,21 @@ def run_approval_geometry(root, products, run, action):
     log = run / "approval-geometry.log"
     errors = action["validation_errors"]
     try:
-        sources = [root / name for name in ("macos/Sources", "macos/Packages/MingaProtocol/Package.swift", "macos/Packages/MingaProtocol/Sources", "macos/TestSupport", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
+        sources = [root / name for name in ("macos/Sources", "macos/Packages/MingaProtocol/Package.swift", "macos/Packages/MingaProtocol/Sources", "macos/Packages/MingaRustCore/Package.swift", "macos/Packages/MingaRustCore/Sources", "macos/TestSupport", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
         before = geometry_manifest(sources)
-        command = ["xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry", "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent), *XCODEBUILD_SETTINGS, "-destination", "platform=macOS"]
+        command = [
+            "xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry",
+            "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent),
+            *xcode_build_settings.job_limit_args(),
+            *XCODEBUILD_SETTINGS, *xcode_build_settings.local_cache_settings(),
+            "-destination", "platform=macOS",
+        ]
         action["command"], action["executed"] = command, True
         build_started = time.monotonic()
         try:
             with log.open("w") as stream:
-                action["exit_code"] = subprocess.run(command, cwd=root / "macos", stdout=stream, stderr=subprocess.STDOUT, check=False, timeout=300).returncode
+                with xcode_build_settings.xcodebuild_lock():
+                    action["exit_code"] = subprocess.run(command, cwd=root / "macos", stdout=stream, stderr=subprocess.STDOUT, check=False, timeout=300).returncode
         finally:
             action["build_seconds"] = time.monotonic() - build_started
             print(f"[timing] Native approval-geometry build: {action['build_seconds']:.1f}s", flush=True)
@@ -895,7 +977,7 @@ def save_results(output, actions, started, build_receipt=None):
         "total_passed_tests": total("passedTests"),
         "total_failed_tests": total("failedTests"),
         "seconds": time.monotonic() - started,
-        "success": {action["name"] for action in actions} == {"swift-package", "ordinary", "focus-policy", "focus-replay", "approval-geometry"} and len(actions) == 5 and all(action["success"] for action in actions) and geometry_ready,
+        "success": {action["name"] for action in actions} == {"swift-package", "rust-core-package", "ordinary", "focus-policy", "focus-replay", "approval-geometry"} and len(actions) == 6 and all(action["success"] for action in actions) and geometry_ready,
     }
     if build_receipt is not None:
         result["build"] = build_receipt
@@ -903,15 +985,88 @@ def save_results(output, actions, started, build_receipt=None):
     return result
 
 
+def normalize_only_selector(value):
+    selector = value.strip()
+    if not selector:
+        raise ValueError("--only requires a non-empty test selector")
+    if "/" in selector or selector in ALLOWED_PLAN_TARGETS:
+        return selector
+    return f"{ORDINARY_TARGET}/{selector}"
+
+
+def run_focused_tests(root, common, products, run, output, raw_selectors, skip_build):
+    selectors = [normalize_only_selector(item) for item in raw_selectors]
+    build_exit = 0
+    build_log = run / "focused-build.log"
+    if not skip_build:
+        build_command = [
+            "xcodebuild", "build-for-testing", *common,
+            *xcode_build_settings.job_limit_args(),
+            "-destination", "platform=macOS", "-showBuildTimingSummary",
+        ]
+        started = time.monotonic()
+        with build_log.open("w") as stream:
+            with xcode_build_settings.xcodebuild_lock():
+                build_exit = subprocess.run(build_command, cwd=root / "macos", stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+        print(f"[timing] Focused native build-for-testing: {time.monotonic() - started:.1f}s (exit {build_exit})", flush=True)
+        if build_exit != 0:
+            print(f"FAIL focused-build: Build log: {build_log}")
+            return build_exit
+
+    plans = sorted(products.glob("*.xctestrun"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    if not plans:
+        print(f"FAIL focused: no .xctestrun plan found in {products}; rerun without --skip-build")
+        return 1
+
+    bundle = run / "focused.xcresult"
+    log = run / "focused.log"
+    only_flags = [f"-only-testing:{selector}" for selector in selectors]
+    command = [
+        "xcodebuild", "test-without-building", "-xctestrun", str(plans[0]),
+        "-destination", "platform=macOS", *only_flags, "-resultBundlePath", str(bundle),
+    ]
+    started = time.monotonic()
+    with log.open("w") as stream:
+        exit_code = subprocess.run(command, cwd=root / "macos", stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+    elapsed = time.monotonic() - started
+    print(f"[timing] Focused native test execution: {elapsed:.1f}s (exit {exit_code})", flush=True)
+    summary = extract_result(bundle, "summary", run / "focused.summary.json") if bundle.is_dir() else None
+    passed_tests = summary.get("passedTests", 0) if isinstance(summary, dict) else 0
+    failed_tests = summary.get("failedTests", 0) if isinstance(summary, dict) else 0
+    ok = exit_code == 0 and bundle.is_dir() and passed_tests > 0 and failed_tests == 0
+    status = "PASS" if ok else "FAIL"
+    print(f"{status} focused ({', '.join(selectors)}): passed={passed_tests} failed={failed_tests} xcresult: {bundle}\nTest log: {log}")
+    print("Note: focused run skipped full MingaTests, hosted focus isolation, and approval geometry; run scripts/test_macos_unit without --only before publishing.")
+    return 0 if ok else (exit_code or 1)
+
+
+def keep_display_awake():
+    """Hold a display-sleep assertion for this run: the editor stops presenting while the screens sleep (EditorNSView.pauseForScreenSleep), so hosted suites would wait on frames that never come."""
+    if sys.platform == "darwin" and shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=root / "macos-unit-evidence", help="Retained logs, xcresults, and results.json")
+    parser.add_argument("--only", action="append", default=[], metavar="SELECTOR", help="Run only matching test suites/cases (e.g. EditorFocusTests or MingaTests/EditorFocusTests); skips full hosted/geometry verification")
+    parser.add_argument("--skip-build", action="store_true", help="Reuse the existing .xctestrun build in macos/DerivedData (requires --only)")
     args = parser.parse_args()
+    if args.skip_build and not args.only:
+        parser.error("--skip-build requires --only so full verification runs always build fresh")
+    keep_display_awake()
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
-    common = ["-project", "Minga.xcodeproj", "-scheme", "MingaUnitTests", "-configuration", "Debug", "-derivedDataPath", str(root / "macos/DerivedData"), *XCODEBUILD_SETTINGS]
+    common = [
+        "-project", "Minga.xcodeproj", "-scheme", "MingaUnitTests", "-configuration", "Debug",
+        "-derivedDataPath", str(root / "macos/DerivedData"),
+        *XCODEBUILD_SETTINGS, *xcode_build_settings.local_cache_settings(),
+    ]
+    products = root / "macos/DerivedData/Build/Products"
+    if args.only:
+        return run_focused_tests(root, common, products, run, output, args.only, args.skip_build)
     # One build-for-testing builds MingaTests bare and MingaHostedTests hosted; each test action runs via test-without-building in its own process.
     selections = [
         ("ordinary", [f"-only-testing:{ORDINARY_TARGET}"], run / "ordinary.xctestrun"),
@@ -926,7 +1081,12 @@ def main():
     print(f"{'PASS' if swift_package['success'] else 'FAIL'} swift-package: Test log: {output / swift_package['log']}")
     for error in swift_package["validation_errors"]:
         print(error)
-    products = root / "macos/DerivedData/Build/Products"
+    rust_core_package = run_rust_core_package(root, output, run)
+    actions.append(rust_core_package)
+    save_results(output, actions, started)
+    print(f"{'PASS' if rust_core_package['success'] else 'FAIL'} rust-core-package: Test log: {output / rust_core_package['log']}")
+    for error in rust_core_package["validation_errors"]:
+        print(error)
     pinned_plan = run / "focus-replay.xctestrun"
     unit_settings, unit_receipt, preparation_errors, ordinary_plan, policy_plan = prepare_unit_build(common, products, run, root / "macos")
     save_results(output, actions, started, unit_receipt)

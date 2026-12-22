@@ -45,7 +45,11 @@ defmodule MingaEditor.Agent.Transcript do
 
   def line_profile({:user, text}), do: {line_count(text), :text}
   def line_profile({:user, text, _attachments}), do: {line_count(text), :text}
-  def line_profile({:thinking, text, _collapsed?}), do: {line_count(text), :thinking}
+  def line_profile({:user, text, _attachments, :sent_now}), do: {line_count(text), :text}
+
+  def line_profile({:thinking, text, _collapsed?, _duration_ms}),
+    do: {line_count(text), :thinking}
+
   def line_profile({:system, text, _level}), do: {line_count(text), :system}
 
   def line_profile({:tool_call, %{result: result}}),
@@ -125,5 +129,6 @@ defmodule MingaEditor.Agent.Transcript do
   @spec message_kind(term()) :: atom()
   defp message_kind({kind, _}), do: kind
   defp message_kind({kind, _, _}), do: kind
+  defp message_kind({kind, _, _, _}), do: kind
   defp message_kind(_), do: :unknown
 end

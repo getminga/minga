@@ -7,61 +7,42 @@
 
 import simd
 
-/// Collision-free cache key for atlas entries.
-package struct AtlasKey: Hashable, CustomStringConvertible {
-    package enum Namespace: String, Hashable {
-        case bufferRow
-        case gutterLineNumber
-        case gutterTwist
-        case diagnosticSign
-        case cursorDiagnostic
-        case annotationIcon
-        case lineAnnotation
-        case fileLabel
-        /// An inline object capsule's icon slot: its photo icon or remove button, one slot per style.
-        case inlineObjectIcon
-        /// An inline object capsule's label, such as "Image 1", one slot per object and ink.
-        case inlineObjectLabel
+/// Unstyled gutter strings are drawn with one face and one ink. The atlas
+/// itself is replaced with the primary font, weight, ligatures or backing scale.
+package struct GutterRaster: Hashable {
+    package enum Face: Hashable { case regular, bold, italic }
+
+    package let text: String
+    package let fg: UInt32
+    package let face: Face
+    package let maxPixelWidth: Int
+
+    // CoreText consumes the original code units. Swift String equality alone
+    // would also match canonically equivalent spellings of an annotation.
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.fg == rhs.fg && lhs.face == rhs.face && lhs.maxPixelWidth == rhs.maxPixelWidth
+            && lhs.text.utf8.elementsEqual(rhs.text.utf8)
     }
+}
 
-    package let namespace: Namespace
-    package let windowId: UInt16
-    package let row: UInt64
-    package let subIndex: UInt16
+/// Every entry belongs to a pane for full-refresh invalidation. Only the
+/// content that actually owns a row or an object uses its ID as a key.
+package enum AtlasKey: Hashable {
+    case bufferRow(windowId: UInt16, rowId: UInt64)
+    case gutterText(windowId: UInt16, raster: GutterRaster)
+    case gutterTwist(windowId: UInt16, variant: UInt64, shared: Bool)
+    case lineAnnotation(windowId: UInt16, row: UInt16, subIndex: UInt16)
+    case inlineObjectIcon(windowId: UInt16, icon: UInt64)
+    case inlineObjectLabel(windowId: UInt16, objectId: UInt32, onCursor: Bool)
+    case markedText(windowId: UInt16)
 
-    package var description: String {
-        "\(namespace.rawValue)(window: \(windowId), row: \(row), sub: \(subIndex))"
-    }
-
-    package init(namespace: Namespace, windowId: UInt16, row: UInt64, subIndex: UInt16) {
-        self.namespace = namespace
-        self.windowId = windowId
-        self.row = row
-        self.subIndex = subIndex
-    }
-
-    package static func bufferRow(windowId: UInt16, rowId: UInt64) -> AtlasKey {
-        AtlasKey(namespace: .bufferRow, windowId: windowId, row: rowId, subIndex: 0)
-    }
-
-    package static func gutterLineNumber(windowId: UInt16, row: UInt16) -> AtlasKey {
-        AtlasKey(namespace: .gutterLineNumber, windowId: windowId, row: UInt64(row), subIndex: 0)
-    }
-
-    package static func diagnosticSign(windowId: UInt16, row: UInt16) -> AtlasKey {
-        AtlasKey(namespace: .diagnosticSign, windowId: windowId, row: UInt64(row), subIndex: 0)
-    }
-
-    package static func annotationIcon(windowId: UInt16, row: UInt16) -> AtlasKey {
-        AtlasKey(namespace: .annotationIcon, windowId: windowId, row: UInt64(row), subIndex: 0)
-    }
-
-    package static func lineAnnotation(windowId: UInt16, row: UInt16, subIndex: UInt16) -> AtlasKey {
-        AtlasKey(namespace: .lineAnnotation, windowId: windowId, row: UInt64(row), subIndex: subIndex)
-    }
-
-    package static func fileLabel(windowId: UInt16) -> AtlasKey {
-        AtlasKey(namespace: .fileLabel, windowId: windowId, row: 0, subIndex: 0)
+    var windowId: UInt16 {
+        switch self {
+        case .bufferRow(let id, _), .gutterText(let id, _), .gutterTwist(let id, _, _),
+             .lineAnnotation(let id, _, _), .inlineObjectIcon(let id, _), .inlineObjectLabel(let id, _, _),
+             .markedText(let id):
+            id
+        }
     }
 }
 
@@ -90,7 +71,7 @@ package enum LookupResult: Equatable {
     case hit(slotIndex: Int)
     /// Cache miss: the slot is reserved and needs new content uploaded.
     case reserved(slotIndex: Int, reason: MissReason)
-    /// No slots available (capacity 0).
+    /// No free slots or victims outside the current draw.
     case full
 }
 
@@ -138,7 +119,7 @@ package struct SlotAllocator: Equatable {
     /// - `.reserved(.hashChanged)`: existing key reused its slot with new content. Upload needed.
     /// - `.reserved(.newKey)`: new key took a free slot. Upload needed.
     /// - `.reserved(.evicted)`: an old key was evicted to make room. Upload needed.
-    /// - `.full`: no capacity.
+    /// - `.full`: no capacity, or every slot is referenced by this frame.
     package mutating func lookupOrReserve(key: AtlasKey, contentHash: Int) -> LookupResult {
         lookupOrReserveCountingEvictionScan(key: key, contentHash: contentHash).result
     }
@@ -152,7 +133,7 @@ package struct SlotAllocator: Equatable {
     ) -> (result: LookupResult, slotsScanned: Int) {
         if let slotIndex = keyToSlot[key] {
             slots[slotIndex].lastWrittenFrame = frameCounter
-            if slots[slotIndex].contentHash == contentHash {
+            if slots[slotIndex].pixelWidth > 0, slots[slotIndex].contentHash == contentHash {
                 return (.hit(slotIndex: slotIndex), 0)
             }
             return (.reserved(slotIndex: slotIndex, reason: .hashChanged), 0)
@@ -170,8 +151,9 @@ package struct SlotAllocator: Equatable {
             return (.full, eviction.slotsScanned)
         }
         keyToSlot[key] = evictIndex
-        slots[evictIndex].lastWrittenFrame = frameCounter
-        slots[evictIndex].ownerKey = key
+        // A reservation is not a hit until the upload succeeds, even if an
+        // unrenderable glyph leaves the previous owner's bytes in the slot.
+        slots[evictIndex] = AtlasSlot(lastWrittenFrame: frameCounter, ownerKey: key)
         return (.reserved(slotIndex: evictIndex, reason: .evicted(oldKey: evictedKey)), eviction.slotsScanned)
     }
 
@@ -245,7 +227,8 @@ package struct SlotAllocator: Equatable {
     /// Frees the least recently written occupied slot in one pass over the slots.
     /// Ties go to the lowest slot index. `slotsScanned` counts the slots inspected.
     private mutating func evictOldest() -> (victim: (index: Int, key: AtlasKey)?, slotsScanned: Int) {
-        var oldestFrame: UInt64 = .max
+        // Quads already encoded for this draw must keep their texture.
+        var oldestFrame = frameCounter
         var oldestIndex = -1
         var slotsScanned = 0
 

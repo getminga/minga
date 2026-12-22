@@ -42,9 +42,13 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           pill?: boolean(),
           objects: [inline_object()]
         }
+  # The composer grows with a multi-line draft to about ten lines, then scrolls inside itself.
+  @max_visible_rows 10
+
   @enforce_keys [
     :buffer,
     :version,
+    :sequence,
     :lines,
     :cursor,
     :columns,
@@ -58,6 +62,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   @type t :: %__MODULE__{
           buffer: pid(),
           version: non_neg_integer(),
+          sequence: non_neg_integer(),
           lines: [String.t()],
           cursor: position(),
           columns: pos_integer(),
@@ -127,11 +132,12 @@ defmodule MingaEditor.Agent.View.PromptProjection do
       end)
 
     row_count = length(rows)
-    visible = max(1, min(row_count, min(capacity, 8)))
+    visible = max(1, min(row_count, min(capacity, @max_visible_rows)))
 
     projection = %__MODULE__{
       buffer: panel.prompt_buffer,
       version: snapshot.version,
+      sequence: snapshot.change_sequence,
       lines: snapshot.lines,
       cursor: snapshot.cursor,
       columns: columns,
@@ -366,15 +372,10 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           WidthOracle.t()
         ) :: WrapMap.wrap_entry()
   defp insertion_row(rows, text, columns, oracle) do
-    last = Enum.at(rows, -1)
+    last = List.last(rows)
 
     if byte_size(text) > 0 and WidthOracle.display_width(oracle, last.text) >= columns do
-      List.insert_at(rows, -1, %{
-        text: "",
-        source_text: "",
-        byte_offset: byte_size(text),
-        indent_width: 0
-      })
+      rows ++ [%{text: "", source_text: "", byte_offset: byte_size(text), indent_width: 0}]
     else
       rows
     end

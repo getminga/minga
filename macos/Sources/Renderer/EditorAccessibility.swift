@@ -124,11 +124,12 @@ package struct EditorAccessibilityProjection: Sendable {
         localTransform: EditorLocalPresentationTransform?,
         cellWidth: CGFloat,
         cellHeight: CGFloat,
-        promptTransform: AgentPromptPresentationTransform? = nil
+        promptTransform: AgentPromptPresentationTransform? = nil,
+        sourceFrameOverride: CGRect? = nil
     ) -> EditorAccessibilityProjection {
         let content = surface.content
         let geometry = surface.paneGeometry
-        let sourceFrame = CGRect(
+        let sourceFrame = sourceFrameOverride ?? CGRect(
             x: CGFloat(geometry.textRect.col) * cellWidth,
             y: CGFloat(geometry.textRect.row) * cellHeight,
             width: CGFloat(geometry.textRect.width) * cellWidth,
@@ -160,16 +161,17 @@ package struct EditorAccessibilityProjection: Sendable {
         var pending: [PendingRow] = []
         pending.reserveCapacity(Int(geometry.viewport.rows))
         for (offsetIndex, row) in resident.rows.enumerated() {
-            let residentIndex = resident.storeIndices[offsetIndex]
+            let residentIndex = row.storeIndex
             let viewportRow = resident.visibleRanks.lowerBound + offsetIndex - baseRange.lowerBound
             let y = sourceFrame.minY + (promptTransform?.offset.y ?? 0) + CGFloat(viewportRow) * cellHeight - offset.y
             guard y < paneFrame.maxY, y + cellHeight > paneFrame.minY else { continue }
-            let map = GUIDisplayColumnMap(row.text, limitedTo: max(clipStart, 0)..<max(clipEnd, 0))
+            let rowText = row.text
+            let map = GUIDisplayColumnMap(rowText, limitedTo: max(clipStart, 0)..<max(clipEnd, 0))
             let exposedLower = min(max(clipStart, 0), map.displayWidth)
             let exposedUpper = min(max(clipEnd, exposedLower), map.displayWidth)
             let exposedColumns = exposedLower..<exposedUpper
             let exposedUTF16 = map.utf16Range(intersecting: exposedColumns) ?? 0..<0
-            let text = (row.text as NSString).substring(with: NSRange(location: exposedUTF16.lowerBound, length: exposedUTF16.count))
+            let text = (rowText as NSString).substring(with: NSRange(location: exposedUTF16.lowerBound, length: exposedUTF16.count))
             let sourceStart = map.displayColumn(atUTF16Offset: exposedUTF16.lowerBound)
             let sourceEnd = map.displayColumn(atUTF16Offset: exposedUTF16.upperBound)
             pending.append(PendingRow(
@@ -246,7 +248,7 @@ package struct EditorAccessibilityProjection: Sendable {
             insertionPointLineNumber: insertionLine,
             insertionViewportRow: insertion?.viewportRow,
             isActivePane: isActivePane,
-            rowsVisited: resident.counters.rowsVisited,
+            rowsVisited: resident.rows.count,
             utf16UnitsVisited: pending.reduce(into: 0) { $0 += $1.sourceMap.utf16UnitsVisited }
         )
     }

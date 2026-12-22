@@ -66,9 +66,9 @@ defmodule Minga.Mode.CommandTest do
       assert {:transition, :normal, _state} = Command.handle_key({@escape, 0}, fresh_state("wq"))
     end
 
-    test "clears the input in the returned state" do
+    test "returns clean normal state in the returned tuple" do
       {:transition, :normal, state} = Command.handle_key({@escape, 0}, fresh_state("wq"))
-      assert state.input == ""
+      assert state == Minga.Mode.initial_state()
     end
   end
 
@@ -141,11 +141,11 @@ defmodule Minga.Mode.CommandTest do
                result
     end
 
-    test "input is cleared in the state after enter" do
+    test "returns clean normal state after enter" do
       {:execute_then_transition, _, :normal, new_state} =
         Command.handle_key({@enter, 0}, fresh_state("w"))
 
-      assert new_state.input == ""
+      assert new_state == Minga.Mode.initial_state()
     end
   end
 
@@ -195,6 +195,14 @@ defmodule Minga.Mode.CommandTest do
       assert new_state.input == "wr"
       assert new_state.candidate_index == 0
     end
+
+    test "C1 controls, surrogates, Kitty functional PUA, NSEvent, and out-of-range codepoints are ignored" do
+      state = fresh_state("w")
+
+      for cp <- [128, 159, 0xD800, 0xDFFF, 57_344, 57_364, 57_454, 0xF704, 0xF747, 0x110000] do
+        assert {:continue, ^state} = Command.handle_key({cp, 0}, state)
+      end
+    end
   end
 
   describe "command cursor editing" do
@@ -233,7 +241,7 @@ defmodule Minga.Mode.CommandTest do
 
       assert {:execute_then_transition,
               [{:execute_ex_command, {:substitute, :whole_buffer, "foo", "bar", [:global]}}],
-              :normal, %{input: "", cursor: 0}} = Command.handle_key({@enter, 0}, state)
+              :normal, %Minga.Mode.State{}} = Command.handle_key({@enter, 0}, state)
     end
 
     test "backspace at the start preserves nonempty input and command mode" do
@@ -327,6 +335,46 @@ defmodule Minga.Mode.CommandTest do
       {final_mode, cmds, _} = Mode.process(:command, {@enter, 0}, state2)
       assert final_mode == :normal
       assert {:execute_ex_command, {:save, []}} in cmds
+    end
+
+    test "mode_trie takes precedence over built-in prompt bindings in :command mode" do
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{9, 0}], :custom_cmd_tab, "Custom tab")
+
+      state = %{fresh_state("w") | mode_trie: trie}
+
+      assert {:execute, :custom_cmd_tab, ^state, :preserve_count} =
+               Command.handle_key({9, 0}, state)
+    end
+
+    test "multi-key mode_trie traverses prefix_node and cleans up on match, Esc, unmatched key, and clear_pending" do
+      alias Minga.Mode
+
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?j, 0}, {?k, 0}], :custom_cmd_jk, "Custom jk")
+
+      state = %{fresh_state("w") | mode_trie: trie}
+
+      assert {:continue, %CommandState{input: "w", prefix_node: sub} = pending} =
+               Command.handle_key({?j, 0}, state)
+
+      assert is_map(sub)
+
+      assert {:command, [:custom_cmd_jk], %CommandState{input: "w", prefix_node: nil}} =
+               Mode.process(:command, {?k, 0}, pending)
+
+      # Escape exits :command cleanly to :normal.
+      assert {:transition, :normal, normal_state} = Command.handle_key({@escape, 0}, pending)
+      assert normal_state == Mode.initial_state()
+
+      # Unmatched key clears prefix_node and falls through to command input editing.
+      assert {:continue, %CommandState{input: "wq", prefix_node: nil}} =
+               Command.handle_key({?q, 0}, pending)
+
+      # Mode.clear_pending/1 clears prefix_node on CommandState.
+      assert %CommandState{prefix_node: nil} = Mode.clear_pending(pending)
     end
   end
 end

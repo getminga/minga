@@ -49,6 +49,7 @@ The keystroke-to-render critical path is instrumented with `:telemetry` spans vi
 | `[:minga, :command, :execute]` | `command` atom | Named command execution |
 | `[:minga, :port, :emit]` | `byte_count` | Protocol encoding + port write |
 | `[:minga, :swap, :write]` | `stage` atom (`snapshot`, `prepare`, `publish`), `byte_count` on `prepare` | One stage of a buffer's swap file write |
+| `[:minga, :agent, :draft_images_discard]` | `paths` | Deleting the opened copies of a sent or cleared draft's images, off the Editor |
 
 **Adding new spans:** Use `Minga.Telemetry.span/3` (not raw `:telemetry.span/3`). It handles the metadata passthrough correctly for telemetry 1.3:
 
@@ -68,4 +69,92 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md#performance-debugging-with-telemetry
 
 Commit the benchmark, not its results. A bench script under `bench/` (with any fixtures it needs in `bench/fixtures/`) is the reproducible part and belongs in the repository; so do the baselines and budgets CI reads, `bench/baselines/keystroke_latency.json` and `bench/latency_budgets.json`. Run output (samples, summaries, identity files, logs, captures, per-run folders) and write-ups of a measurement do not: they describe one machine on one day, nothing reads them after review, and they go stale with the next change to the measured path.
 
-Put the numbers where the decision is made: the PR description for a change you ship, or a comment on the issue for a measurement or a rejected approach. Include the command that produced them and the baseline and candidate commits, so anyone can rerun the script. `.gitignore` ignores everything under `bench/` except top-level `*.exs` scripts, `latency_budgets.json`, `fixtures/` and `baselines/`; do not force-add run output past it.
+Put the numbers where the decision is made: the PR description for a change you ship, or a comment on the issue for a measurement or a rejected approach. Include the command that produced them and the baseline and candidate commits, so anyone can rerun the script. `.gitignore` allows benchmark sources and fixtures under `bench/`, not run output. Do not force-add results past it.
+
+## Which frame showed my keystroke on macOS?
+
+If the modeline says Normal but the editor still shows the selection, a quick Metal submission isn't a quick Escape. `bench/visible_response.py` replays inputs in a foreground Release window and looks for the requested change in each ScreenCaptureKit sample of that window. It also records what happened to the underlying editor frames, separately.
+
+Use a Mac with the [source build prerequisites](../../CONTRIBUTING.md), Xcode 27, a desktop session, Python 3.11 or later and about 20 GB free for private raw captures. Start at the repository root. Keep the display, power settings and other load the same across comparisons. Don't switch apps or type during the replay. It uses private `scripts/minga-drive` profiles, generated files and window-local AppKit events, not global input or a physical trackpad. Loss of focus interrupts the run.
+
+```sh
+python3 -m venv tmp/response-venv
+tmp/response-venv/bin/python -m pip install numpy
+tmp/response-venv/bin/python bench/visible_response.py --out tmp/response-before
+```
+
+Choose a new directory each time. `--smoke` runs a short calibration on the numbered file, not a baseline. `--no-build` checks the launcher and embedded framework hashes against the last benchmark build receipt before reuse. `environment.json` records the renderer build revision separately from the checkout running the benchmark. Omit `--no-build` after any native change. The ordinary Release build has no replay or probes. This one opts in with `MINGA_VISIBLE_RESPONSE`, runs against the source BEAM and uses no debug socket. The test disables cursor animation and blink, not drawer animations.
+
+`environment.json` and each `window.json` record the inputs and machine conditions. `numbered` has 200 lines. `wrapped` has 10,000 lines of Elixir with syntax highlighting and wrapping. The first pass measures cold use of each interaction in that window, not a cold system boot. Three warm passes follow. Each has 34 isolated `j`/`k` inputs. Compare the pooled warm tails and check the three passes separately in `summary.json`. `small_n` marks fewer than 100 matches. Don't read the tail of three drawer opens like the tail of 102 keys.
+
+For a single Escape, ask for the requested state and the first matching window samples:
+
+```sh
+jq 'select(.case == "escape") | {requested, visible, modeline, modeline_minus_editor_refreshes, stages}' tmp/response-before/numbered/samples.jsonl
+```
+
+- `visible.sample` indexes all window capture callbacks from zero. `visible.image` indexes the corresponding complete frame in `window.bgra`. A timestamped idle callback can confirm an unchanged image but can't start a match. A missing image breaks continuity. `lower_ms` and `upper_ms` bound the change between a nonmatching sample (or dispatch) and the first matching sample. The summary uses the upper end. Refresh estimates use the window display link's median period. A positive gap means the modeline was sampled later. A zero gap means the same sample, not proof of simultaneous scanout.
+- The probes use the fixed font and theme. They check the block or beam, the `x` glyph against `six` and the rightward shift of the text after it, selection across the visible text width, the modeline pill and seven individual rows of digits. Escape requires the expected caret and row text to remain after the highlight disappears.
+- Which-key times refer to a **sampled patch** of otherwise blank space, not the entire drawer. Opening means first sampled ink. Dismissal requires the patch to return exactly to its closed appearance. `beyond_delay_ms` subtracts the nominal 300 ms wait, not measured timer delivery. The drawer link identifies a state transition. Only a matching input sequence on that commit establishes an echo.
+- `actions.jsonl` counts a hold, drag or gesture once. `first_ms` measures the first sampled progress from the first movement request, `cadence_ms` the intervals between matching steps and `settle_ms` the last request to its sustained match. Settling requires a tail of at least three distinct sample times through the end of the observation window. For scrolling and drawer animations the sampled region must also stop changing.
+- Check the statuses before comparing timings. A later dispatched state closes a skipped step as superseded. `unsettled` means the capture couldn't establish a stable tail. `regressed` means the gesture went backward or its final state stopped matching, even if it later recovered. Inspect `regression_observation`. Step counts include failed gestures for diagnosis, but their timings don't contribute to successful latency estimates. The scroll probe aligns seven rows at one shared vertical offset. An unreadable rank appears in `missing_samples`, interrupts the stable tail and doesn't count as a reversal.
+- `draws.jsonl` keeps render attempts, including discarded ones. Follow a key's input sequence to a generation and frame, then the render attempt and drawable. `beam_transport_and_decode_ms` includes BEAM work, both directions of transport, the shared Rust core's framing on the reader thread and the handoff to the main thread, up to where the main thread starts settling the frame. Don't add the overlapping BEAM spans. Their clocks aren't subtracted from frontend timestamps. `hostMinusCASeconds` brackets the host-clock comparison. Metal `presentedTime` and the window server's sample time are distinct observations. Neither a SwiftUI update nor a call to `present` proves that the requested pixels appeared.
+- The `pixels_only` control drops the stage probes, while `stages_only` drops window sampling. Both replay the numbered plan including intervening gestures and edits. Compare only identical sequences in `plan.json`, using sampled keys for the first control and drawable timestamps for the second. These separate launches can expose observer effects, but load and run order can also change the result. Don't attribute a difference to tracing alone.
+
+To check the replay against a physical drag, record a foreground horizontal selection in Instruments with Metal System Trace and Core Animation signposts. Compare the physical pointer press to the next `SemanticApply` and the return from `present` to the drawable's presented time with `press` in `actions.jsonl`. The replay reports these only for a displayed Normal-mode frame applied at the pressed cell before movement. `PresentationComplete` comes later than the return from `present`, after state publication and callbacks. Neither a press nor an applied frame identifies the first visible highlight. Keep the traces private.
+
+You can rerun the reducer without activating a window: `tmp/response-venv/bin/python bench/visible_response_report.py tmp/response-before`. Delete the private result directory when you no longer need it.
+
+### Did the change cost a refresh?
+
+Suppose Escape still produces 60 frames a second, but Normal appears a frame before the old highlight clears. Compare the **first matching window samples** for the editor and modeline separately. The native render and BEAM gates don't measure this interval.
+
+Use two clean worktrees and the Mac setup above, with **exactly one display**. Start at a base revision that contains this checker. The candidate must use the same checker, driver and probes. Don't copy a new runner into an older checkout or apply a new pin to old captures. Keep the display, desktop, power and load fixed.
+
+Use the checked-in Xcode project. From each worktree, run this command before collecting anything. It builds the traced Release renderer and recompiles the source application with `MIX_ENV=dev`, the environment used by the private launcher. The receipt binds the commit, native binaries and compiled BEAM files, including dependencies and consolidated protocols. The collector checks the BEAM before and after each launch pair. Don't run other builds in those worktrees during collection.
+
+```sh
+python3 bench/response_pairs.py --prepare
+```
+
+Run the following commands **from the unchanged base worktree**. Use new private paths. The first command opens 12 disposable windows in sequence. Don't touch the keyboard, pointer or trackpad. Physical input or loss of focus invalidates the run. Each launch pair uses the full numbered and wrapped plans with both probes, without repeating the observer-cost experiments. After checking the reduced files the runner deletes its raw BGRA, so these receipts can't be rescored from the images.
+
+```sh
+py=tmp/response-venv/bin/python
+"$py" bench/response_pairs.py --out tmp/controls
+"$py" bench/response_budgets.py --controls tmp/controls --out tmp/limits.json
+jq '{pin, reference, surfaces, work_issues, escape: .metrics["numbered/warm/escape/editor"]}' tmp/limits.json
+```
+
+The first pass in each window stays cold. The next three passes are warm. By default three pairs of unchanged builds establish the spread in AB, BA, AB order. Each side supplies 306 warm isolated inputs per fixture, 45 warm drags and nine warm opens, not one observation per animation frame. The first response to a gesture starts at the first movement request and ends at the first sampled progress, even if it skipped a position.
+
+A key sent just before a refresh can wait a different number of frames from the same key sent just after it. Each pair targets the same early, middle and late points in the refresh cycle. First uses rotate across pairs. Warm inputs cover all three points in each window. Latency and `phase_error_periods` both start at actual key dispatch or the first movement, not the press or gesture begin. On a 2x display a small animated square outside the sampled regions keeps the window changing without asking the editor to draw.
+
+Both sides must dispatch at or just after the planned instant. The driver records that instant before dispatch, so a key sent a full cycle late can't look on time. An input has unknown timing at the intended phase if it starts early, starts more than 2.5% of a refresh late, or lacks display ticks bracketing the target at the planned phase. `off_phase_actions` lists those inputs per endpoint and run.
+
+The display link can skip a callback. The two surrounding timestamps must still be a whole number of refreshes apart and each must put the scheduled target at the planned phase, all within 2.5% of one refresh. Only the display clock gets this check. Actual dispatch is always compared to the absolute target, and a missing window sample stays missing.
+
+The checker tries those inputs at both zero and unbounded latency when calculating `bounds_ms` and carries those bounds through the paired medians. A null upper bound means unbounded, not a dropped sample. Two clear one-refresh regressions in three pairs still fail even if the third launch missed its target. If the uncertainty could change the decision, the result is inconclusive. This measures observed latency. It cannot infer a missed internal submission deadline that produced no visible delay.
+
+If input or lost focus interrupts a launch, the runner discards that incomplete launch and writes `interrupted.json`. Once the desktop is idle, repeat the same collection command with `--resume`. It checks the display, binaries and all completed receipts before continuing in order. The report lists interruptions. A measured miss isn't an interruption and can't be retried this way.
+
+**Record the pin, base commit, limits and any misses with their causes before evaluating a candidate.** Keep the controls and measured base build. The pin binds the checking code and the control manifest, which binds every receipt. Take it from that independent record, never from the candidate. Don't replace the reference or relax a limit in the change under test. A new reference needs a separate review comparing it with the old one.
+
+Set `candidate` to the second worktree and `pin` to the recorded digest. Repeat the same schedule with the candidate in the B slots:
+
+```sh
+"$py" bench/response_pairs.py --head "$candidate" --out tmp/trial
+"$py" bench/response_budgets.py --controls tmp/controls --pin "$pin" --pairs tmp/trial --out tmp/verdict.json
+jq '{verdict, surfaces, work_issues, editor: .metrics["numbered/warm/escape/editor"], pill: .metrics["numbered/warm/escape/modeline"]}' tmp/verdict.json
+```
+
+Exit 0 means pass, 1 regression and 2 insufficient evidence. In calibration a pass means the probe could separate a refresh from unchanged runs, not that a candidate passed. Each surface includes both cold and warm cases. A regression outranks missing evidence. Check `work_issues` as well: stale draws, failed or unfinished GPU commands, or a peak number of outstanding GPU commands above the highest unchanged peak fail independently. A stale draw uses a different generation or frame from the latest apply at draw start. A missing positive drawable presentation time is reported separately, not treated as a pending GPU command.
+
+- `ms` gives the upper bound to the first sampled match. `refreshes` expresses it in measured periods. `missed` excludes the first opportunity and, for Which-key opening, the nominal 300 ms delay. `skew_refreshes` is modeline minus editor. A positive number means the modeline appeared later. The drawer endpoint is the sampled patch described above.
+- Check `widest_interval_ms` from the callback immediately before dispatch through the first matching image. Count the whole interval across dispatch: dispatch itself isn't a window observation. A timestamped idle callback confirms the previous image. Missing images still block a pass. Readable wrong pixels and reversals still fail.
+- A gap of at least 1.5 periods between readable samples leaves the exact first response uncertain. The report retains the gap under `failures` with both the first observed match and `earliest_ms`, the start of the first gap or dispatch, whichever came later. The checker recomputes the median and qualified p95 with every gap at both extremes. One uncertain key out of 102 need not change either statistic. A gap that could change the verdict or conceal a full refresh in a gated statistic blocks a pass. No sample is removed or counted as an earlier observed match.
+- For each case and endpoint the checker takes the median of the run medians and the median paired change. It also checks nearest-rank p95 the same way when each run has at least 100 actions. Smaller p95s are descriptive, marked insufficient and never used as evidence of tail parity. The report keeps each repeat and its count. A missing planned step, action, window sample or mode can't improve the verdict. Superseded intermediate positions count separately. A wrong final state or reversal fails, even in the original controls.
+- The absolute ceiling is the median of the slower side in each control pair plus a tenth of a refresh. The paired allowance is the median absolute within-pair difference plus the same margin. The report gives both in milliseconds and the paired allowance as a percentage of the control center. When the controls contain gaps, the widest possible spread must still distinguish one refresh, and a pass must clear the strictest possible ceilings. For example, if the paired base might have responded earlier, `worst_paired_delta_ms` compares that earlier base with the observed candidate. A definite miss of either ceiling fails. If only some possible timings miss, the result is inconclusive.
+- The checker requires the same plans, probes, fixture hashes, Release profile, hardware, displays and window settings, with measured periods within 2% of the control median. `--pairs N` on both collections increases the repeat count, never below three. The manifest and capture order prevent dropping a repeat or substituting a previous run. Keep the files private. CI exercises the decisions on controlled samples, not a foreground timing threshold.
+
+If a cold case is noisy, count new launches, not more movements in the same window. For a separate investigation, choose a larger `--pairs N` up front for both collections and keep the original verdict alongside it. This adds independent first uses and more warm medians. It doesn't turn three opens per launch into a qualified p95. That would require a separately reviewed longer plan with at least 100 opens per launch for both builds. Neither investigation changes the original reference or resolves a miss by replacing it.

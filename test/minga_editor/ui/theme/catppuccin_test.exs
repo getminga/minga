@@ -65,68 +65,6 @@ defmodule MingaEditor.UI.Theme.CatppuccinTest do
         mantle: 0x292C3C,
         crust: 0x232634
       }
-    },
-    catppuccin_macchiato: %{
-      source: "lib/minga_editor/ui/theme/catppuccin_macchiato.ex",
-      values: %{
-        rosewater: 0xF4DBD6,
-        flamingo: 0xF0C6C6,
-        pink: 0xF5BDE6,
-        mauve: 0xC6A0F6,
-        red: 0xED8796,
-        maroon: 0xEE99A0,
-        peach: 0xF5A97F,
-        yellow: 0xEED49F,
-        green: 0xA6DA95,
-        teal: 0x8BD5CA,
-        sky: 0x91D7E3,
-        sapphire: 0x7DC4E4,
-        blue: 0x8AADF4,
-        lavender: 0xB7BDF8,
-        text: 0xCAD3F5,
-        subtext1: 0xB8C0E0,
-        subtext0: 0xA5ADCB,
-        overlay2: 0x939AB7,
-        overlay1: 0x8087A2,
-        overlay0: 0x6E738D,
-        surface2: 0x5B6078,
-        surface1: 0x494D64,
-        surface0: 0x363A4F,
-        base: 0x24273A,
-        mantle: 0x1E2030,
-        crust: 0x181926
-      }
-    },
-    catppuccin_mocha: %{
-      source: "lib/minga_editor/ui/theme/catppuccin_mocha.ex",
-      values: %{
-        rosewater: 0xF5E0DC,
-        flamingo: 0xF2CDCD,
-        pink: 0xF5C2E7,
-        mauve: 0xCBA6F7,
-        red: 0xF38BA8,
-        maroon: 0xEBA0AC,
-        peach: 0xFAB387,
-        yellow: 0xF9E2AF,
-        green: 0xA6E3A1,
-        teal: 0x94E2D5,
-        sky: 0x89DCEB,
-        sapphire: 0x74C7EC,
-        blue: 0x89B4FA,
-        lavender: 0xB4BEFE,
-        text: 0xCDD6F4,
-        subtext1: 0xBAC2DE,
-        subtext0: 0xA6ADC8,
-        overlay2: 0x9399B2,
-        overlay1: 0x7F849C,
-        overlay0: 0x6C7086,
-        surface2: 0x585B70,
-        surface1: 0x45475A,
-        surface0: 0x313244,
-        base: 0x1E1E2E,
-        mantle: 0x181825,
-        crust: 0x11111B
-      }
     }
   }
 

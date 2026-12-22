@@ -118,8 +118,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     File.write!(path, "hello\n")
     state = base_state("hello\n", file_path: path)
     buffer = state.workspace.buffers.active
-    version = Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Buffer.file_sync_revision(buffer), :save}
     {state, request} = external_request(state, buffer, continuation)
     result = ExternalFormatResult.new(buffer, Buffer.file_sync_revision(buffer), "HELLO\n")
 
@@ -135,8 +134,8 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     File.write!(path, "old\n")
     state = base_state("old\n", file_path: path)
     buffer = state.workspace.buffers.active
-    requested_version = Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, requested_version, :save}
+    requested_snapshot = Buffer.file_sync_revision(buffer)
+    continuation = {:save_after_format, buffer, requested_snapshot, :save}
     Buffer.replace_content(buffer, "user edit\n")
     worker_identity = Buffer.file_sync_revision(buffer)
     {state, request} = external_request(state, buffer, continuation)
@@ -158,8 +157,8 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     File.write!(path, "old\n")
     state = base_state("old\n", file_path: path)
     buffer = state.workspace.buffers.active
-    requested_version = Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, requested_version, :save}
+    requested_snapshot = Buffer.file_sync_revision(buffer)
+    continuation = {:save_after_format, buffer, requested_snapshot, :save}
 
     assert {:ok, committed_identity} =
              Buffer.replace_content_if_snapshot(
@@ -189,10 +188,10 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     target = tmp_path("external-format-save-as-race.txt")
     state = base_state("old\n")
     buffer = state.workspace.buffers.active
-    requested_version = Buffer.version(buffer)
+    requested_snapshot = Buffer.file_sync_revision(buffer)
     assert {:ok, intent} = Buffer.prepare_save_as(buffer, target, false)
 
-    continuation = {:save_after_format, buffer, requested_version, {:save_as, intent}}
+    continuation = {:save_after_format, buffer, requested_snapshot, {:save_as, intent}}
 
     assert {:ok, committed_identity} =
              Buffer.replace_content_if_snapshot(
@@ -224,9 +223,9 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     state = base_state("origin\n")
     origin = state.workspace.buffers.active
     assert :ok = Buffer.insert_text(origin, "local ")
-    version = Buffer.version(origin)
+    snapshot = Buffer.file_sync_revision(origin)
     assert {:ok, intent} = Buffer.prepare_save_as(origin, target, false)
-    continuation = {:save_after_format, origin, version, {:save_as, intent}}
+    continuation = {:save_after_format, origin, snapshot, {:save_as, intent}}
 
     replacement =
       start_supervised!({BufferProcess, content: "replacement\n"}, id: {:buffer, make_ref()})
@@ -248,9 +247,9 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     state = base_state("origin\n")
     origin = state.workspace.buffers.active
     assert :ok = Buffer.insert_text(origin, "local ")
-    version = Buffer.version(origin)
+    snapshot = Buffer.file_sync_revision(origin)
     assert {:ok, intent} = Buffer.prepare_save_as(origin, target, false)
-    continuation = {:save_after_format, origin, version, {:save_as, intent}}
+    continuation = {:save_after_format, origin, snapshot, {:save_as, intent}}
 
     destination =
       start_supervised!({BufferProcess, file_path: target}, id: {:buffer, make_ref()})
@@ -276,7 +275,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     File.write!(path, "old\n")
     state = base_state("old\n", file_path: path)
     buffer = state.workspace.buffers.active
-    continuation = {:save_after_format, buffer, Buffer.version(buffer), :save}
+    continuation = {:save_after_format, buffer, Buffer.file_sync_revision(buffer), :save}
     monitor = Process.monitor(buffer)
     Process.exit(buffer, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^buffer, :killed}
@@ -294,8 +293,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     File.write!(path, "hello\n")
     state = base_state("hello\n", file_path: path)
     buffer = state.workspace.buffers.active
-    version = Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Buffer.file_sync_revision(buffer), :save}
     {state, request} = external_request(state, buffer, continuation)
 
     {new_state, _outcome} =
@@ -308,8 +306,8 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     File.write!(stale_path, "old\n")
     stale_state = base_state("old\n", file_path: stale_path)
     stale_buffer = stale_state.workspace.buffers.active
-    stale_version = Buffer.version(stale_buffer)
-    stale_continuation = {:save_after_format, stale_buffer, stale_version, :save}
+    stale_snapshot = Buffer.file_sync_revision(stale_buffer)
+    stale_continuation = {:save_after_format, stale_buffer, stale_snapshot, :save}
     {stale_state, stale_request} = external_request(stale_state, stale_buffer, stale_continuation)
     Buffer.insert_text(stale_buffer, "new ")
 
@@ -330,7 +328,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     assert :ok = Buffer.insert_text(buffer, "local ")
     assert :ok = Buffer.break_undo_coalescing(buffer)
     version = Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Buffer.file_sync_revision(buffer), :save}
     {state, request} = external_request(state, buffer, continuation)
 
     assert :ok = Buffer.insert_text(buffer, "temporary ")
@@ -355,7 +353,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     buffer = state.workspace.buffers.active
     assert :ok = Buffer.insert_text(buffer, "local ")
     version = Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Buffer.file_sync_revision(buffer), :save}
     {state, request} = external_request(state, buffer, continuation)
 
     state = BufferManagement.execute(state, {:execute_ex_command, {:save_as, [target]}})
@@ -475,8 +473,8 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     File.write!(path, "original\n")
     state = base_state("original\n", file_path: path)
     buffer = state.workspace.buffers.active
-    {_, version, _} = identity = Buffer.file_sync_revision(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    identity = Buffer.file_sync_revision(buffer)
+    continuation = {:save_after_format, buffer, identity, :save}
     {state, request} = external_request(state, buffer, continuation)
     result = ExternalFormatResult.new(buffer, identity, "FORMATTED\n")
     :ok = :sys.suspend(buffer)
@@ -654,7 +652,14 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
 
   @spec base_state(String.t(), keyword()) :: EditorState.t()
   defp base_state(content, opts \\ []) do
-    buffer_opts = Keyword.merge([content: content], opts)
+    events_registry =
+      Keyword.get_lazy(opts, :events_registry, fn ->
+        name = :"formatting_async_events_#{System.unique_integer([:positive])}"
+        start_supervised!({Minga.Events, name: name})
+        name
+      end)
+
+    buffer_opts = Keyword.merge([content: content, events_registry: events_registry], opts)
     buffer = start_supervised!({BufferProcess, buffer_opts}, id: {:buffer, make_ref()})
 
     workspace = %MingaEditor.Session.State{

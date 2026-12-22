@@ -36,7 +36,7 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
           into: %{},
           do: {path, label}
 
-    assert Enum.count(config.leader_menu) > 50
+    assert length(config.leader_menu) > 50
     assert groups["s"] == "Search"
     assert groups["c"] == "Code"
     assert groups["f"] == "Files"
@@ -63,9 +63,15 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
     assert %{"m a" => "alternate_file", "m t t" => "test_file"} = filetype_commands(ctx)
 
     :ok = MingaEditor.open_file(ctx.editor, text)
-    assert filetype_commands(ctx) == %{}
-
     buffer = active_buffer(ctx)
+    on_exit(fn -> DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, buffer) end)
+
+    assert filetype_commands(ctx) == %{
+             "m t a" => "test_all",
+             "m t o" => "test_output",
+             "m t r" => "test_rerun"
+           }
+
     :ok = Buffer.set_filetype(buffer, :elixir)
     # The buffer publishes its deferred invalidation before answering this barrier.
     Call.state(buffer)

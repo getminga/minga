@@ -4,6 +4,7 @@ defmodule MingaEditor.FocusOwner do
   alias Minga.RenderModel.UI.FocusOwner
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Input.AgentHelp
+  alias MingaEditor.Input.EmptyState
   alias MingaEditor.Input.InlineAsk
   alias MingaEditor.Input.InlineEdit
   alias MingaEditor.Input.InlineOverlay
@@ -78,6 +79,14 @@ defmodule MingaEditor.FocusOwner do
            ],
       do: buffer_edit_target(state) != :none
 
+  def admits_buffer_edit_command?(state, command)
+      when command in [:keep_minga_change, :reject_minga_change],
+      do: buffer_edit_target(state) == :document
+
+  def admits_buffer_edit_command?(state, {command, _count})
+      when command in [:keep_minga_change, :reject_minga_change],
+      do: buffer_edit_target(state) == :document
+
   def admits_buffer_edit_command?(state, {command, _count})
       when command in [:paste_after, :paste_before],
       do: buffer_edit_target(state) != :none
@@ -118,22 +127,80 @@ defmodule MingaEditor.FocusOwner do
   defp modal(%ShellState{modal: modal}), do: modal
   defp modal(_shell_state), do: :none
 
-  # The quit confirmation reserves input before the shell's overlay handlers.
+  # Conflict precedes pending_quit, act_menu, picker, prompt, and inline overlays.
+  defp overlay_owner(:conflict, _modal, _state), do: {:editor_view, :conflict, 0}
+
+  # An explicit ActMenu opened via C-. sits below conflict and pending_quit,
+  # and above picker, prompt, completions, search, and inline fields so C-. menus
+  # hosted over Picker or Prompt own keyboard focus.
+  defp overlay_owner(
+         _tag,
+         _modal,
+         %{
+           session: %{pending_quit: nil},
+           shell_runtime: %Runtime{state: %ShellState{act_menu: menu}}
+         }
+       )
+       when menu != nil,
+       do: {:editor_view, :act_menu, 0}
+
+  # Picker precedes pending_quit, prompt, and inline overlays per FocusPriorityLaws.
+  defp overlay_owner(:picker, {:picker, %{picker_ui: picker}}, _state) do
+    responder =
+      if MingaEditor.State.Picker.list_keys?(picker), do: :editor_view, else: :picker_query
+
+    {responder, :picker, picker.activation_offer.generation}
+  end
+
+  # The quit confirmation reserves prompt input ahead of prompt overlays and inline fields.
   defp overlay_owner(_tag, _modal, %{
          session: %{pending_quit: %MingaEditor.State.QuitPrompt{generation: generation}}
        }),
        do: {:editor_view, :prompt, generation}
 
-  # Conflict precedes both inline overlays in Input.overlay_handlers/0.
-  defp overlay_owner(:conflict, _modal, _state), do: {:editor_view, :conflict, 0}
+  defp overlay_owner(:prompt, {:prompt, %{prompt_ui: %{generation: generation}}}, _state),
+    do: {:editor_view, :prompt, generation}
 
-  defp overlay_owner(_tag, _modal, %{shell_runtime: %Runtime{state: %ShellState{act_menu: menu}}})
-       when menu != nil,
-       do: {:editor_view, :act_menu, 0}
+  # Command completion is handled by the editing model's command-mode handler
+  # and retains prompt-level priority over inline overlays.
+  defp overlay_owner(
+         :command_completion,
+         {:command_completion, %{generation: generation}},
+         %{workspace: %{editing: %{mode: :command}}}
+       ),
+       do: {:editor_view, :command_completion, generation}
 
-  defp overlay_owner(tag, modal, state) do
-    inline_owner(active_inline(state), tag, modal, state)
+  defp overlay_owner(_tag, _modal, %{workspace: %{editing: %{mode: mode}}})
+       when mode in [
+              :command,
+              :eval,
+              :search_prompt,
+              :delete_confirm,
+              :substitute_confirm,
+              :extension_confirm,
+              :tool_confirm
+            ],
+       do: {:editor_view, :prompt, 0}
+
+  defp overlay_owner(:completion, {:completion, %{completion: completion}}, state) do
+    if Minga.Editing.Completion.has_candidates?(completion) and Minga.Editing.inserting?(state) do
+      {:editor_view, :completion, ModalWorkflow.completion_generation(state)}
+    else
+      search_or_inline_owner(state)
+    end
   end
+
+  defp overlay_owner(_tag, _modal, state), do: search_or_inline_owner(state)
+
+  defp search_or_inline_owner(%{workspace: %{editing: %{mode: :search}}} = state) do
+    if Search.gui_search_active?(state.workspace.search) do
+      {:search_query, :search, 0}
+    else
+      {:editor_view, :search, 0}
+    end
+  end
+
+  defp search_or_inline_owner(state), do: inline_owner(active_inline(state), state)
 
   defp active_inline(%{shell_runtime: %{state: %ShellState{}}} = state) do
     {InlineOverlay.active(state, InlineEdit.spec()),
@@ -142,44 +209,15 @@ defmodule MingaEditor.FocusOwner do
 
   defp active_inline(_state), do: {nil, nil}
 
-  defp inline_owner({%MingaEditor.State.InlineEdit{}, _ask}, _tag, _modal, _state),
+  defp inline_owner({%MingaEditor.State.InlineEdit{}, _ask}, _state),
     do: {:inline_edit, :inline_edit, 0}
 
-  defp inline_owner({nil, %MingaEditor.State.InlineAsk{}}, _tag, _modal, _state),
+  defp inline_owner({nil, %MingaEditor.State.InlineAsk{}}, _state),
     do: {:editor_view, :inline_ask, 0}
 
-  defp inline_owner({nil, nil}, tag, modal, state), do: modal_owner(tag, modal, state)
+  defp inline_owner({nil, nil}, state), do: lower_owner(state)
 
-  defp modal_owner(:prompt, {:prompt, %{prompt_ui: %{generation: generation}}}, _state),
-    do: {:editor_view, :prompt, generation}
-
-  # A picker with nothing to filter takes no text.
-  # The editor view keeps the keyboard, so its list keys reach the picker.
-  defp modal_owner(:picker, {:picker, %{picker_ui: picker}}, _state) do
-    responder =
-      if MingaEditor.State.Picker.list_keys?(picker), do: :editor_view, else: :picker_query
-
-    {responder, :picker, picker.activation_offer.generation}
-  end
-
-  # Pending trigger bookkeeping also uses the completion tag, but does not
-  # claim input until the completion value has arrived.
-  defp modal_owner(
-         :completion,
-         {:completion, %{completion: %Minga.Editing.Completion{}}},
-         %{workspace: %{editing: %{mode: :insert}}} = state
-       ),
-       do: {:editor_view, :completion, ModalWorkflow.completion_generation(state)}
-
-  # Command completion is handled by the editing model's command-mode handler,
-  # not by Input.Completion (which only claims insert-mode completions).
-  defp modal_owner(:command_completion, {:command_completion, %{generation: generation}}, _state),
-    do: {:editor_view, :command_completion, generation}
-
-  defp modal_owner(:none, _modal, %{workspace: %{editing: %{mode: :delete_confirm}}}),
-    do: {:editor_view, :prompt, 0}
-
-  defp modal_owner(_tag, _modal, state) do
+  defp lower_owner(state) do
     if Search.gui_search_active?(state.workspace.search) do
       {:search_query, :search, 0}
     else
@@ -195,7 +233,7 @@ defmodule MingaEditor.FocusOwner do
     drawers = ShellState.drawers(shell)
 
     case Drawers.top(drawers) do
-      kind when kind in [:tasks, :diagnostics, :quickfix, :output] ->
+      kind when kind in [:tasks, :diagnostics, :quickfix, :install_output, :output] ->
         if Drawers.focused?(drawers, kind) and
              (kind != :diagnostics or MingaEditor.Layout.GUI.diagnostics_available?(state)),
            do: drawer_owner(state, kind),
@@ -264,10 +302,12 @@ defmodule MingaEditor.FocusOwner do
 
   defp yields_to_leader?(_state), do: false
 
-  defp scope_owner(%{
-         workspace: %{keymap_scope: :editor, launchpad: %{}, editing: %{mode: :normal}}
-       }),
-       do: {:editor_view, :empty_state, 0}
+  defp scope_owner(
+         %{workspace: %{keymap_scope: :editor, launchpad: %{}, editing: %{mode: :normal}}} = state
+       ) do
+    surface = if EmptyState.showing_home?(state), do: :empty_state, else: :editor
+    {:editor_view, surface, 0}
+  end
 
   defp scope_owner(state), do: {:editor_view, scope_surface(state.workspace.keymap_scope), 0}
 

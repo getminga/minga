@@ -444,6 +444,34 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     assert %{anchor_left: ^limit, horizontal_pan_ack: 2} = ScrollPresentation.from_window(panned)
   end
 
+  test "cursor motion reuses resident wrap ranks without measuring unrelated lines" do
+    content = Enum.join(List.duplicate("a\t界" <> String.duplicate("x", 80), 100), "\n")
+    editor = gui_state(content: content, rows: 12, cols: 32, filetype: :text)
+    buffer = editor.workspace.buffers.active
+    assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+    {_, state} = build_frame(editor)
+    {initial, state} = build_frame(state)
+    assert {:resident, _} = initial.row_store_mode
+    session = :trace.session_create(:resident_cursor_wraps, buffer, [])
+
+    try do
+      assert 1 = :trace.process(session, self(), true, [:call])
+      assert :ok = BufferProcess.move_to(buffer, {1, 0})
+      {{frame, state}, wraps} = count_wraps(session, fn -> build_frame(state) end)
+      assert wraps == 0
+      assert frame.cursor_visible
+      assert %{splices: []} = frame.row_delta
+
+      assert :ok = BufferProcess.move_to(buffer, {5, 70})
+      {{moved, _}, wraps} = count_wraps(session, fn -> build_frame(state) end)
+      assert wraps <= 2
+      assert moved.cursor_visible
+      assert moved.geometry.viewport.top > frame.geometry.viewport.top
+    after
+      :trace.session_destroy(session)
+    end
+  end
+
   test "wrapped wheel reaches the final continuation without changing the cursor or resending rows" do
     editor =
       gui_state(content: String.duplicate("x", 256) <> "TAIL", rows: 8, cols: 26, filetype: :text)
@@ -579,7 +607,14 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     total = ceil_div(byte_size(tail), narrow)
 
     assert %{^last_line => ^total} =
-             Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis)
+             Reader.windowed_wrap_counts(
+               reader,
+               id,
+               buffer,
+               source.version,
+               source.change_sequence,
+               basis
+             )
 
     session = :trace.session_create(:windowed_wheel_wraps, buffer, [])
 
@@ -631,7 +666,16 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       assert reflow_wraps >= 2
       assert reflowed.geometry.viewport.visual_row_offset == wide_bottom
-      assert %{} == Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis)
+
+      assert %{} ==
+               Reader.windowed_wrap_counts(
+                 reader,
+                 id,
+                 buffer,
+                 source.version,
+                 source.change_sequence,
+                 basis
+               )
 
       shorter = String.duplicate("s", wide * (fitted + 2)) <> "END"
       assert :ok = BufferProcess.replace_lines(buffer, last_line, last_line, shorter)
@@ -651,7 +695,14 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       basis = WrapLayout.basis(source, wide, oracle, last_line)
 
       assert %{^last_line => _} =
-               Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis)
+               Reader.windowed_wrap_counts(
+                 reader,
+                 id,
+                 buffer,
+                 source.version,
+                 source.change_sequence,
+                 basis
+               )
 
       replacement = String.duplicate("p", wide * 3) <> "PREVIEW"
       command = CommandState.new("%s/END/#{replacement}/")
@@ -661,7 +712,15 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       assert editor.workspace.windows.map[id].viewport.visual_row_offset > 3
       {preview, _state} = publish_windowed_frame(%{state | editor: editor})
       assert String.ends_with?(Enum.map_join(preview.rows, & &1.text), "PREVIEW")
-      assert Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis) == %{}
+
+      assert Reader.windowed_wrap_counts(
+               reader,
+               id,
+               buffer,
+               source.version,
+               source.change_sequence,
+               basis
+             ) == %{}
     after
       :trace.session_destroy(session)
     end
@@ -1283,7 +1342,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
               CommandState.new("221s/line 221:/replacement/g")
 
             :visual ->
-              CommandState.for_visual(buffer, BufferProcess.version(buffer), 220, 220)
+              CommandState.for_visual(buffer, BufferProcess.sync_revision(buffer), 220, 220)
               |> CommandState.replace_input("'<,'>s/line 221:/replacement/g")
           end
 
@@ -2008,7 +2067,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       # One lens is added: its row only.
       before = fresh_resident_frame(state.editor).rows
-      added = List.insert_at(changed, -1, {:below, 200, "new lens"})
+      added = changed ++ [{:below, 200, "new lens"}]
 
       {{model, state}, hydrations} =
         count_full_hydrations(fn ->
@@ -2140,7 +2199,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       state = 300 |> resident_state() |> fresh_state() |> warm() |> decorate([{:fold, 100, 180}])
       {_model, state} = build_frame(state)
       held = fresh_resident_frame(state.editor).rows
-      theme = Theme.OneLight.theme()
+      theme = Theme.CatppuccinLatte.theme()
       old_colors = Theme.fold_summary_colors(state.editor.appearance.theme)
       colors = Theme.fold_summary_colors(theme)
       refute colors == old_colors
@@ -4695,6 +4754,81 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       rows_per_line = div(row_count, 300)
       assert rows_per_line >= 2 and row_count == rows_per_line * 300
       {state, rows_per_line}
+    end
+
+    test "clearing a highlight inside a flag before a tab preserves the composed wrap rank" do
+      editor = narrow_wrapped_editor("aa🇺🇸\tx", 7)
+      buffer = editor.workspace.buffers.active
+      {_, state} = build_frame(editor)
+      state = state |> install_spans(1, [HighlightSpan.new(2, 6, 0)]) |> warm()
+      {initial, state} = build_frame(state)
+      assert {0, 2} = ResidentStore.line_extent(wrapped_store(state), 0)
+      assert :ok = BufferProcess.move_to(buffer, {initial.geometry.viewport.rows - 1, 0})
+      {cleared, _} = state |> install_spans(2, []) |> build_frame()
+      assert %{top: 0, visual_row_offset: 1} = cleared.geometry.viewport
+      assert cleared.cursor_visible
+    end
+
+    test "following onto a tab-expanded third row agrees before and after promotion" do
+      editor = narrow_wrapped_editor("a\naaaaaaaa\tZ", 5)
+      buffer = editor.workspace.buffers.active
+      {first, state} = build_frame(editor)
+      target = {first.geometry.viewport.rows, 0}
+      assert :ok = BufferProcess.move_to(buffer, target)
+      {promoting, state} = build_frame(state)
+      assert {:resident, _} = promoting.row_store_mode
+      assert %{top: 1, visual_row_offset: 2} = promoting.geometry.viewport
+      assert promoting.cursor_visible
+
+      assert :ok = BufferProcess.move_to(buffer, {0, 0})
+      {reset, state} = build_frame(state)
+      assert %{top: 0, visual_row_offset: 0} = reset.geometry.viewport
+      assert :ok = BufferProcess.move_to(buffer, target)
+      {resident, _} = build_frame(state)
+      assert %{top: 1, visual_row_offset: 2} = resident.geometry.viewport
+      assert resident.cursor_visible
+    end
+
+    defp narrow_wrapped_editor(prefix, width) do
+      content = prefix <> "\n" <> String.duplicate("a\n", 20)
+      cols = width + MingaEditor.Renderer.Gutter.total_width(0)
+      editor = gui_state(content: content, rows: 10, cols: cols, filetype: :text)
+      buffer = editor.workspace.buffers.active
+      assert {:ok, :none} = BufferProcess.set_option(buffer, :line_numbers, :none)
+      assert {:ok, 0} = BufferProcess.set_option(buffer, :scroll_margin, 0)
+      assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+      assert {:ok, false} = BufferProcess.set_option(buffer, :linebreak, false)
+      assert {:ok, 4} = BufferProcess.set_option(buffer, :tab_width, 4)
+      editor
+    end
+
+    test "clearing a highlight between inline hints keeps the bottom cursor in view" do
+      content = "ab cdef\n" <> String.duplicate("a\n", 20)
+      cols = 5 + MingaEditor.Renderer.Gutter.total_width(0)
+      editor = gui_state(content: content, rows: 10, cols: cols, filetype: :text)
+      buffer = editor.workspace.buffers.active
+      assert {:ok, :none} = BufferProcess.set_option(buffer, :line_numbers, :none)
+      assert {:ok, 0} = BufferProcess.set_option(buffer, :scroll_margin, 0)
+      assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+      assert {:ok, true} = BufferProcess.set_option(buffer, :linebreak, true)
+
+      for {col, text} <- [{1, "x"}, {2, "yy"}] do
+        BufferProcess.add_virtual_text(buffer, {0, col},
+          segments: [{text, Minga.Core.Face.new()}],
+          placement: :inline
+        )
+      end
+
+      {_, state} = build_frame(editor)
+      state = state |> install_spans(1, [HighlightSpan.new(0, 2, 0)]) |> warm()
+      {initial, state} = build_frame(state)
+      assert {:resident, _} = initial.row_store_mode
+      assert %{cols: 5, rows: rows} = initial.geometry.viewport
+      assert {0, 2} = ResidentStore.line_extent(wrapped_store(state), 0)
+      assert :ok = BufferProcess.move_to(buffer, {rows - 2, 0})
+      {cleared, _} = state |> install_spans(2, []) |> build_frame()
+      assert cleared.cursor_visible
+      assert cleared.geometry.viewport.visual_row_offset == 1
     end
 
     defp wrapped_store(state) do

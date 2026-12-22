@@ -1,4 +1,5 @@
 /// Container for stable protocol-backed GUI state and focused publication inputs.
+import Foundation
 import MingaProtocol
 import Observation
 
@@ -7,11 +8,48 @@ fileprivate final class GUIThemeBacking {
     var current = ThemeColors()
 }
 
+/// A committed editor window as the chrome in this module reads it. MingaCore's `CommittedWindow` reads it from the shared Rust core.
+nonisolated public protocol PaneWindowContent: AnyObject, Sendable {
+    /// Identity of this committed state of the window, kept across frames that do not change it.
+    var renderIdentity: UUID { get }
+    var windowId: UInt16 { get }
+    var paneGeometry: GUIPaneGeometry? { get }
+    var scrollLeft: UInt16 { get }
+    var fileIdentity: GUIFileIdentity? { get }
+    var cursorVisible: Bool { get }
+    var cursorRow: UInt16 { get }
+    var cursorCol: UInt16 { get }
+    var searchMatches: [GUISearchMatch] { get }
+    var selection: GUISelectionOverlay? { get }
+    /// Visible rank of the committed origin.
+    var presentationRowOrigin: Int { get }
+    /// Visible rank of store row `storeIndex`, or nil when a closed fold hides it.
+    func visibleRank(ofStoreIndex storeIndex: Int) -> Int?
+    /// The buffer line of the row drawn at `presentationRow`.
+    func bufferLine(atPresentationRow presentationRow: Int) -> UInt32?
+    /// The rows a run of visible ranks shows, in visible order.
+    func paneRows(visibleRanks ranks: Range<Int>) -> [PaneRow]
+}
+
+/// One row of a pane as the chrome reads it.
+nonisolated public struct PaneRow: Sendable {
+    public let bufLine: UInt32
+    /// Source lines the row stands for; 0 for a wrap continuation, virtual line or block row.
+    public let sourceLineCount: Int
+    public let text: String
+
+    public init(bufLine: UInt32, sourceLineCount: Int, text: String) {
+        self.bufLine = bufLine
+        self.sourceLineCount = sourceLineCount
+        self.text = text
+    }
+}
+
 @Observable
 fileprivate final class GUIWindowContentBacking {
-    var current: [UInt16: GUIWindowContent]
+    var current: [UInt16: any PaneWindowContent]
 
-    init(_ current: [UInt16: GUIWindowContent]) {
+    init(_ current: [UInt16: any PaneWindowContent]) {
         self.current = current
     }
 }
@@ -34,13 +72,16 @@ public final class GUIState {
         return true
     }
 
-    public init(windowContents: [UInt16: GUIWindowContent] = [:]) {
+    public init(windowContents: [UInt16: any PaneWindowContent] = [:]) {
         windowContentBacking = GUIWindowContentBacking(windowContents)
         localPresentationStore = LocalPresentationStore()
         fileTreeState = FileTreeState(localPresentationStore: localPresentationStore)
         completionState = CompletionState(localPresentationStore: localPresentationStore)
         pickerState = PickerState(localPresentationStore: localPresentationStore)
     }
+
+    /// Labelled split buffer pane headers published only when pane identity/rect/icon/review changes.
+    public let splitPaneHeaderState = SplitPaneHeaderState()
 
     /// Stable shell-scoped input created and owned by this GUI state.
     @ObservationIgnored public lazy private(set) var shellInput: ShellHostInput = ShellHostInput(
@@ -55,12 +96,14 @@ public final class GUIState {
         editTimelineState: editTimelineState, extensionPanelState: extensionPanelState,
         searchState: searchState, tasksDrawerState: tasksDrawerState,
         diagnosticsDrawerState: diagnosticsDrawerState, quickfixDrawerState: quickfixDrawerState,
+        installOutputDrawerState: installOutputDrawerState,
         pickerState: pickerState
     )
 
     /// Stable editor-scoped input created and owned by this GUI state.
     @ObservationIgnored public lazy private(set) var editorInput = EditorHostInput(
         theme: themeBacking, windows: windowContentBacking,
+        splitPaneHeaderState: splitPaneHeaderState,
         taskReviewPaneState: taskReviewPaneState,
         statusBarState: statusBarState, agentChatState: agentChatState,
         agentQueueState: agentQueueState,
@@ -102,6 +145,7 @@ public final class GUIState {
         themeBacking.current = ThemeColors()
         windowContentBacking.current = [:]
         taskReviewPaneState.publish([])
+        splitPaneHeaderState.publish([])
         presentFocusedFile(nil)
         settingsState.replaceConnection()
         notificationCenterState.update(rawNotifications: [])
@@ -120,6 +164,7 @@ public final class GUIState {
         agentChatState.publishConversationPaneGeometry(nil)
         agentQueueState.update(nil)
         agentHelpState.hide()
+        subagentPeekState.resetProtocolConnection()
         outputDrawerState.hide()
         minibufferState.hide()
         hoverPopupState.hide()
@@ -129,6 +174,7 @@ public final class GUIState {
         tasksDrawerState.hide()
         diagnosticsDrawerState.hide()
         quickfixDrawerState.hide()
+        installOutputDrawerState.hide()
         extensionOverlayState.update([])
         extensionPanelState.update([])
         searchState.reset()
@@ -224,6 +270,9 @@ public final class GUIState {
     /// The quickfix drawer's committed list and resident rows.
     public let quickfixDrawerState = QuickfixDrawerState()
 
+    /// The Show output drawer's committed run and resident lines.
+    public let installOutputDrawerState = InstallOutputDrawerState()
+
     /// Extension overlay state (0x9C).
     public let extensionOverlayState = ExtensionOverlayState()
 
@@ -252,11 +301,8 @@ public final class GUIState {
     /// never routes through staging.
     public let resyncState = ResyncState()
 
-    /// Semantic window content from gui_window_content (0x80).
-    /// Keyed by windowId. NOT cleared between frames; the guiWindowContent
-    /// dispatch overwrites per-window data each frame. Stale entries serve
-    /// as fallback to prevent blank viewport flashes.
-    public var windowContents: [UInt16: GUIWindowContent] {
+    /// The committed editor windows, keyed by windowId, as the last published frame left them.
+    public var windowContents: [UInt16: any PaneWindowContent] {
         get { windowContentBacking.current }
         set { windowContentBacking.current = newValue }
     }
@@ -281,6 +327,7 @@ public final class ShellHostInput {
     public let tasksDrawerState: TasksDrawerState
     public let diagnosticsDrawerState: DiagnosticsDrawerState
     public let quickfixDrawerState: QuickfixDrawerState
+    public let installOutputDrawerState: InstallOutputDrawerState
     public let pickerState: PickerState
 
     public var currentTheme: ThemeColors { theme.current }
@@ -297,6 +344,7 @@ public final class ShellHostInput {
         editTimelineState: EditTimelineState, extensionPanelState: ExtensionPanelState,
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
         diagnosticsDrawerState: DiagnosticsDrawerState, quickfixDrawerState: QuickfixDrawerState,
+        installOutputDrawerState: InstallOutputDrawerState,
         pickerState: PickerState
     ) {
         self.theme = theme
@@ -316,7 +364,41 @@ public final class ShellHostInput {
         self.tasksDrawerState = tasksDrawerState
         self.diagnosticsDrawerState = diagnosticsDrawerState
         self.quickfixDrawerState = quickfixDrawerState
+        self.installOutputDrawerState = installOutputDrawerState
         self.pickerState = pickerState
+    }
+}
+
+/// Committed metadata for one split file pane header (file identity, Devicon, and review position).
+public struct SplitPaneHeaderEntry: Identifiable, Equatable, Sendable {
+    public let id: UInt16
+    public let generation: UInt64
+    public let totalRect: GUICellRect
+    public let fileIdentity: GUIFileIdentity
+    public let fileIcon: GUIFileIcon?
+    public let reviewSource: GUIReviewSource?
+
+    public init(id: UInt16, generation: UInt64, totalRect: GUICellRect,
+                fileIdentity: GUIFileIdentity, fileIcon: GUIFileIcon? = nil,
+                reviewSource: GUIReviewSource? = nil) {
+        self.id = id
+        self.generation = generation
+        self.totalRect = totalRect
+        self.fileIdentity = fileIdentity
+        self.fileIcon = fileIcon
+        self.reviewSource = reviewSource
+    }
+}
+
+/// Observable list of labelled split buffer pane headers, isolated from cursor/scroll invalidation.
+@Observable
+public final class SplitPaneHeaderState {
+    public private(set) var headers: [SplitPaneHeaderEntry] = []
+
+    public init() {}
+
+    public func publish(_ next: [SplitPaneHeaderEntry]) {
+        if headers != next { headers = next }
     }
 }
 
@@ -324,6 +406,7 @@ public final class ShellHostInput {
 public final class EditorHostInput {
     fileprivate let theme: GUIThemeBacking
     fileprivate let windows: GUIWindowContentBacking
+    public let splitPaneHeaderState: SplitPaneHeaderState
     public let taskReviewPaneState: TaskReviewPaneState
     public let statusBarState: StatusBarState
     public let agentChatState: AgentChatState
@@ -335,11 +418,12 @@ public final class EditorHostInput {
     public let extensionPanelState: ExtensionPanelState
 
     public var currentTheme: ThemeColors { theme.current }
-    public var currentWindowContents: [UInt16: GUIWindowContent] { windows.current }
-    public func windowContent(for windowID: UInt16) -> GUIWindowContent? { windows.current[windowID] }
+    public var currentWindowContents: [UInt16: any PaneWindowContent] { windows.current }
+    public func windowContent(for windowID: UInt16) -> (any PaneWindowContent)? { windows.current[windowID] }
 
     fileprivate init(
         theme: GUIThemeBacking, windows: GUIWindowContentBacking,
+        splitPaneHeaderState: SplitPaneHeaderState,
         taskReviewPaneState: TaskReviewPaneState,
         statusBarState: StatusBarState, agentChatState: AgentChatState,
         agentQueueState: AgentQueueState, agentHelpState: AgentHelpState,
@@ -348,6 +432,7 @@ public final class EditorHostInput {
     ) {
         self.theme = theme
         self.windows = windows
+        self.splitPaneHeaderState = splitPaneHeaderState
         self.taskReviewPaneState = taskReviewPaneState
         self.statusBarState = statusBarState
         self.agentChatState = agentChatState
@@ -370,7 +455,7 @@ public final class EditorOverlayHostInput {
     public let extensionOverlayState: ExtensionOverlayState
 
     public var currentTheme: ThemeColors { theme.current }
-    public func windowContent(for windowID: UInt16) -> GUIWindowContent? { windows.current[windowID] }
+    public func windowContent(for windowID: UInt16) -> (any PaneWindowContent)? { windows.current[windowID] }
 
     fileprivate init(
         theme: GUIThemeBacking, windows: GUIWindowContentBacking,

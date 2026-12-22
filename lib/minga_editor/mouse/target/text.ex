@@ -3,14 +3,15 @@ defmodule MingaEditor.Mouse.Target.Text do
 
   alias MingaEditor.Window
 
-  @enforce_keys [:window_id, :buffer, :source_version, :line, :byte]
-  defstruct List.insert_at(@enforce_keys, -1, {:painted_source?, false})
+  @enforce_keys [:window_id, :buffer, :source_version, :source_sequence, :line, :byte]
+  defstruct @enforce_keys ++ [painted_source?: false]
 
   @type position :: {line :: non_neg_integer(), byte :: non_neg_integer()}
   @type t :: %__MODULE__{
           window_id: Window.id(),
           buffer: pid(),
           source_version: non_neg_integer(),
+          source_sequence: non_neg_integer(),
           line: non_neg_integer(),
           byte: non_neg_integer(),
           painted_source?: boolean()

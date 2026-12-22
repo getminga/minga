@@ -22,13 +22,14 @@ defmodule MingaEditor.Remote.FileEditReplayTest do
 
     session =
       start_test_session(
-        provider: Minga.Test.SessionMockProvider,
-        provider_opts: [],
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
         event_log_server: event_log
       )
 
     :ok = Session.subscribe(session)
-    assert :ok = Session.continue(session)
+    assert :ok = Session.send_prompt(session, "edit files")
+    send_provider_event(session, %Event.AgentStart{})
     %{session: session, event_log: event_log, dir: dir}
   end
 

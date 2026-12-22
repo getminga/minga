@@ -2,7 +2,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @moduledoc """
   The modeline: the one place Minga's state is always visible, said once, in words.
 
-  `gui_segments/3` turns the status bar facts into ordered `Minga.RenderModel.UI.StatusBar.Segment`s for the semantic status bar. The default order follows `docs/design/surfaces.md`: mode, needs-you, file, change position, git, Minga, diagnostics and persistent problems on the left; filetype and position on the right. Segment selection comes from `Minga.Config.Options` (`:modeline_left_segments`, `:modeline_right_segments`), and custom segments come from `Minga.Config.ModelineSegments`.
+  `gui_segments/3` turns the status bar facts into ordered `Minga.RenderModel.UI.StatusBar.Segment`s for the semantic status bar. The default order follows `docs/design/surfaces.md`: mode, needs-you, file, change position, git, Minga, diagnostics and persistent problems on the left; MCP, filetype and position on the right. Segment selection comes from `Minga.Config.Options` (`:modeline_left_segments`, `:modeline_right_segments`), and custom segments come from `Minga.Config.ModelineSegments`.
 
   Each segment carries a drop rank. When a frontend's window is too narrow it applies the ranks in order, lowest first: optional and custom segments, then filetype, position, git, then Minga's words shrink to the state mark and its step count, then warnings. Mode, needs-you, the file name, change position, errors and persistent problems never drop.
 
@@ -40,6 +40,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           :mode_state => Mode.state() | nil,
           optional(:safe_mode) => boolean(),
           :file_name => String.t(),
+          optional(:file_basename) => String.t() | nil,
+          optional(:file_folder) => String.t() | nil,
           optional(:compact_file_name) => String.t() | nil,
           optional(:result_list_hint) => MingaEditor.ResultListWorkflow.discovery() | nil,
           :filetype => atom(),
@@ -86,6 +88,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:minga_progress) => {non_neg_integer(), pos_integer()} | nil,
           optional(:minga_file) => String.t() | nil,
           optional(:minga_here?) => boolean(),
+          optional(:session_agents) => MingaEditor.Agent.WorkspaceStatus.session_summary() | nil,
           optional(:change_position) => {pos_integer(), pos_integer()} | nil,
           optional(:change_target) => Segment.review_target() | nil,
           optional(:change_key) => String.t(),
@@ -96,7 +99,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:key_hints?) => boolean(),
           optional(:commands_key?) => boolean(),
           optional(:mcp_mode) => :read_only | :sessions | nil,
-          optional(:mcp_control?) => boolean()
+          optional(:mcp_control?) => boolean(),
+          optional(:mcp_clients) => non_neg_integer(),
+          optional(:extensions_installing) => [atom()]
         }
 
   @type render_segment :: ModelineSegment.render_segment()
@@ -133,6 +138,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @needs_you_keys ~k(a l)
   @file_keys ~k(,)
   @minga_keys ~k(a v)
+  @review_keys ~k(a r)
   @diagnostics_keys ~k(c x)
   @git_keys ~k(g g)
 
@@ -151,12 +157,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     ctx = context(data, theme)
 
     {left_names, right_names} =
-      modeline_segments_table |> configured_segment_names() |> place_queue_name(data)
+      modeline_segments_table
+      |> configured_segment_names()
+      |> place_queue_name(data)
+      |> place_mcp_control(data)
+      |> place_installing()
 
     left =
       left_names
       |> render_side(ctx, modeline_segments_table)
-      |> ensure_mcp_control(left_names ++ right_names, ctx)
+      |> ensure_mcp_control(ctx)
 
     right = render_side(right_names, ctx, modeline_segments_table)
 
@@ -213,7 +223,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec configured_segment_names(ModelineSegments.table()) :: {[atom()], [atom()]}
   defp configured_segment_names(modeline_segments_table) do
     left = Minga.Config.get(:modeline_left_segments)
-    right = Minga.Config.get(:modeline_right_segments)
+    # A name on both sides draws once, on the left: an older config can still list :mcp there.
+    right = Enum.reject(Minga.Config.get(:modeline_right_segments), &(&1 in left))
     configured = MapSet.new(left ++ right)
 
     left_defaults =
@@ -245,12 +256,20 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   defp place_queue_name(names, _data), do: names
 
+  # Installing leads the right cluster unless the config placed it; an older config still shows it.
+  @spec place_installing({[atom()], [atom()]}) :: {[atom()], [atom()]}
+  defp place_installing({left, right}) do
+    if :installing in left or :installing in right,
+      do: {left, right},
+      else: {left, [:installing | right]}
+  end
+
   @spec render_side([atom()], context(), ModelineSegments.table()) :: [Segment.t()]
   defp render_side(names, ctx, modeline_segments_table) do
     names
     |> Enum.reduce([], fn name, acc ->
       rendered = render_segment(name, ctx, modeline_segments_table)
-      collect_segments(name, rendered, acc)
+      collect_segments(modeline_segments_table, name, rendered, acc)
     end)
     |> Enum.reverse()
   end
@@ -264,21 +283,21 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  @spec collect_segments(atom(), term(), [Segment.t()]) :: [Segment.t()]
-  defp collect_segments(_name, nil, acc), do: acc
-  defp collect_segments(_name, [], acc), do: acc
-  defp collect_segments(_name, %Segment{} = segment, acc), do: [segment | acc]
+  @spec collect_segments(ModelineSegments.table(), atom(), term(), [Segment.t()]) :: [Segment.t()]
+  defp collect_segments(_table, _name, nil, acc), do: acc
+  defp collect_segments(_table, _name, [], acc), do: acc
+  defp collect_segments(_table, _name, %Segment{} = segment, acc), do: [segment | acc]
 
-  defp collect_segments(name, segments, acc) when is_list(segments) do
-    collect_segment_list(segments, name, acc)
+  defp collect_segments(table, name, segments, acc) when is_list(segments) do
+    collect_segment_list(segments, table, name, acc)
   end
 
-  defp collect_segments(name, {text, fg, bg, opts, target}, acc)
+  defp collect_segments(table, name, {text, fg, bg, opts, target}, acc)
        when is_binary(text) and is_integer(fg) and is_integer(bg) and is_list(opts) and
               (is_atom(target) or is_nil(target)) do
-    with :ok <- validate_segment_text(name, text),
-         :ok <- validate_segment_colors(name, fg, bg),
-         :ok <- validate_segment_opts(name, opts) do
+    with :ok <- validate_segment_text(table, name, text),
+         :ok <- validate_segment_colors(table, name, fg, bg),
+         :ok <- validate_segment_opts(table, name, opts) do
       # A custom segment is not part of the design's order, so it is among the first to give way.
       [
         %Segment{
@@ -297,55 +316,57 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  defp collect_segments(name, invalid, acc) do
-    invalid_segment_output(name, invalid)
+  defp collect_segments(table, name, invalid, acc) do
+    invalid_segment_output(table, name, invalid)
     acc
   end
 
-  @spec collect_segment_list([term()], atom(), [Segment.t()]) :: [Segment.t()]
-  defp collect_segment_list([], _name, acc), do: acc
+  @spec collect_segment_list([term()], ModelineSegments.table(), atom(), [Segment.t()]) ::
+          [Segment.t()]
+  defp collect_segment_list([], _table, _name, acc), do: acc
 
-  defp collect_segment_list([segment | rest], name, acc) do
-    collect_segment_list(rest, name, collect_segments(name, segment, acc))
+  defp collect_segment_list([segment | rest], table, name, acc) do
+    collect_segment_list(rest, table, name, collect_segments(table, name, segment, acc))
   end
 
-  @spec validate_segment_text(atom(), binary()) :: :ok | :error
-  defp validate_segment_text(name, text) do
+  @spec validate_segment_text(ModelineSegments.table(), atom(), binary()) :: :ok | :error
+  defp validate_segment_text(table, name, text) do
     if String.valid?(text) do
       :ok
     else
-      invalid_segment_text(name, text)
+      invalid_segment_text(table, name, text)
       :error
     end
   end
 
-  @spec validate_segment_colors(atom(), integer(), integer()) :: :ok | :error
-  defp validate_segment_colors(name, fg, bg) do
+  @spec validate_segment_colors(ModelineSegments.table(), atom(), integer(), integer()) ::
+          :ok | :error
+  defp validate_segment_colors(table, name, fg, bg) do
     if valid_color?(fg) and valid_color?(bg) do
       :ok
     else
-      invalid_segment_colors(name, fg, bg)
+      invalid_segment_colors(table, name, fg, bg)
       :error
     end
   end
 
-  @spec validate_segment_opts(atom(), term()) :: :ok | :error
-  defp validate_segment_opts(name, opts) do
+  @spec validate_segment_opts(ModelineSegments.table(), atom(), term()) :: :ok | :error
+  defp validate_segment_opts(table, name, opts) do
     if Keyword.keyword?(opts) do
-      validate_keyword_opts(name, opts)
+      validate_keyword_opts(table, name, opts)
     else
-      invalid_segment_opts(name, opts)
+      invalid_segment_opts(table, name, opts)
     end
   end
 
-  @spec validate_keyword_opts(atom(), keyword()) :: :ok | :error
-  defp validate_keyword_opts(_name, []), do: :ok
+  @spec validate_keyword_opts(ModelineSegments.table(), atom(), keyword()) :: :ok | :error
+  defp validate_keyword_opts(_table, _name, []), do: :ok
 
-  defp validate_keyword_opts(name, [{key, value} | rest]) do
+  defp validate_keyword_opts(table, name, [{key, value} | rest]) do
     if valid_segment_opt?(key, value) do
-      validate_keyword_opts(name, rest)
+      validate_keyword_opts(table, name, rest)
     else
-      invalid_segment_opt(name, key, value)
+      invalid_segment_opt(table, name, key, value)
     end
   end
 
@@ -367,25 +388,28 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec valid_color?(integer()) :: boolean()
   defp valid_color?(value), do: value >= 0 and value <= 0xFF_FFFF
 
-  @spec invalid_segment_text(atom(), binary()) :: :ok
-  defp invalid_segment_text(name, text) do
+  @spec invalid_segment_text(ModelineSegments.table(), atom(), binary()) :: :ok
+  defp invalid_segment_text(table, name, text) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_text, name},
       "Invalid modeline segment #{inspect(name)} text ignored because it is not valid UTF-8: #{inspect(text, binaries: :as_binaries)}"
     )
   end
 
-  @spec invalid_segment_colors(atom(), term(), term()) :: :ok
-  defp invalid_segment_colors(name, fg, bg) do
+  @spec invalid_segment_colors(ModelineSegments.table(), atom(), term(), term()) :: :ok
+  defp invalid_segment_colors(table, name, fg, bg) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_colors, name},
       "Invalid modeline segment #{inspect(name)} colors ignored: fg=#{inspect(fg)} bg=#{inspect(bg)}"
     )
   end
 
-  @spec invalid_segment_opts(atom(), term()) :: :error
-  defp invalid_segment_opts(name, opts) do
+  @spec invalid_segment_opts(ModelineSegments.table(), atom(), term()) :: :error
+  defp invalid_segment_opts(table, name, opts) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_opts, name},
       "Invalid modeline segment #{inspect(name)} options ignored: expected a keyword list, got #{inspect(opts, limit: 20)}"
     )
@@ -393,9 +417,10 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     :error
   end
 
-  @spec invalid_segment_opt(atom(), atom(), term()) :: :error
-  defp invalid_segment_opt(name, key, value) do
+  @spec invalid_segment_opt(ModelineSegments.table(), atom(), atom(), term()) :: :error
+  defp invalid_segment_opt(table, name, key, value) do
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_opt, name, key},
       "Invalid modeline segment #{inspect(name)} option ignored: #{inspect(key)}=#{inspect(value)}"
     )
@@ -403,11 +428,12 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     :error
   end
 
-  @spec invalid_segment_output(atom(), term()) :: :ok
-  defp invalid_segment_output(name, invalid) do
+  @spec invalid_segment_output(ModelineSegments.table(), atom(), term()) :: :ok
+  defp invalid_segment_output(table, name, invalid) do
     inspected = inspect(invalid, printable_limit: 200, limit: 20)
 
     ModelineSegments.warn_once(
+      table,
       {:invalid_segment_output, name},
       "Invalid modeline segment #{inspect(name)} output ignored: #{inspected}"
     )
@@ -438,7 +464,6 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       ctx,
       :merge_conflict,
       :merge_conflict_count,
-      "X",
       :next_merge_conflict,
       "merge conflict"
     )
@@ -446,6 +471,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   defp render_segment(:selection, _ctx, _table), do: []
   defp render_segment(:mcp, ctx, _table), do: mcp_segment(ctx)
+  defp render_segment(:installing, ctx, _table), do: installing_segment(ctx)
   defp render_segment(:remote_hosts, ctx, _table), do: remote_hosts_segment(ctx)
 
   defp render_segment(name, ctx, table) do
@@ -497,17 +523,14 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   @spec needs_you_segment(context()) :: [Segment.t()]
   defp needs_you_segment(ctx) do
-    case Map.get(ctx.data, :needs_you_count, 0) do
+    case session_needs_you_count(ctx.data) do
       0 ->
         []
 
       count ->
-        word = Tokens.state_word(:needs_you)
-        text = if count == 1, do: word, else: "#{word} #{count}"
-
         segment = %Segment{
           id: :needs_you,
-          text: text,
+          text: "#{count} needs you",
           fg: Theme.state_color(ctx.theme, :needs_you),
           bg: ctx.bar_bg,
           style: [bold: true],
@@ -521,16 +544,67 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
+  @spec session_needs_you_count(modeline_data()) :: non_neg_integer()
+  defp session_needs_you_count(%{session_agents: %{needs_you_count: count}})
+       when is_integer(count) and count >= 0,
+       do: count
+
+  defp session_needs_you_count(data), do: Map.get(data, :needs_you_count, 0)
+
   @spec needs_you_label(pos_integer()) :: String.t()
   defp needs_you_label(1), do: "1 agent needs you"
   defp needs_you_label(count), do: "#{count} agents need you"
 
+  # The file's name first, then its folder in the detail colour: "server.ex lib/minga/mcp".
+  # In a focused conversation window, this surface anchor shows the conversation's goal title.
   @spec file_segment(context()) :: [Segment.t()]
   defp file_segment(ctx) do
-    name = ctx.data.file_name
+    if Map.get(ctx.data, :conversation_focus?, false) and
+         not Map.get(ctx.data, :queue_focused?, false) do
+      conversation_title_segment(ctx)
+    else
+      buffer_file_segment(ctx)
+    end
+  end
+
+  @spec conversation_title_segment(context()) :: [Segment.t()]
+  defp conversation_title_segment(ctx) do
+    name = String.trim(ctx.data.file_name)
+
+    if name == "" do
+      []
+    else
+      [
+        %Segment{
+          id: :filename,
+          text: truncate_title(name, 36),
+          fg: ctx.info_fg,
+          bg: ctx.bar_bg,
+          drop: @never,
+          compact: truncate_title(name, 20),
+          label: name
+        }
+      ]
+    end
+  end
+
+  @spec truncate_title(String.t(), pos_integer()) :: String.t()
+  defp truncate_title(text, max_graphemes) do
+    if String.length(text) > max_graphemes do
+      String.slice(text, 0, max_graphemes - 1) <> "…"
+    else
+      text
+    end
+  end
+
+  @spec buffer_file_segment(context()) :: [Segment.t()]
+  defp buffer_file_segment(ctx) do
+    name = Map.get(ctx.data, :file_basename) || ctx.data.file_name
+    folder = file_folder(Map.get(ctx.data, :file_folder))
     unsaved? = String.trim(ctx.data.dirty_marker) != ""
     compact = Map.get(ctx.data, :compact_file_name)
     dirty = if unsaved?, do: " ●", else: ""
+    path = if folder, do: Path.join(folder, name), else: name
 
     # The zero-buffers launchpad (#2689) has no file, so the segment is absent rather than blank.
     if String.trim(name) == "" do
@@ -539,16 +613,27 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       segment = %Segment{
         id: :filename,
         text: name <> dirty,
+        detail: folder,
+        icon: :file,
         fg: ctx.info_fg,
         bg: ctx.bar_bg,
         drop: @never,
-        compact: if(compact, do: compact <> dirty),
-        label: if(unsaved?, do: "#{name}, unsaved", else: name)
+        compact: file_compact(compact || (folder && name), dirty),
+        label: if(unsaved?, do: "#{path}, unsaved", else: path)
       }
 
       [with_leader_key(segment, ctx, @file_keys) | result_list_hint(ctx)]
     end
   end
+
+  # The compact form drops the folder, so a narrow window keeps the name before it gives up other items.
+  @spec file_compact(String.t() | nil, String.t()) :: String.t() | nil
+  defp file_compact(nil, _dirty), do: nil
+  defp file_compact(name, dirty), do: name <> dirty
+
+  @spec file_folder(String.t() | nil) :: String.t() | nil
+  defp file_folder(folder) when folder in [nil, ""], do: nil
+  defp file_folder(folder), do: folder
 
   @spec result_list_hint(context()) :: [Segment.t()]
   defp result_list_hint(%{data: %{result_list_hint: {hint, compact}}} = ctx) do
@@ -556,6 +641,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       %Segment{
         id: :result_list_hint,
         text: hint,
+        icon: :results,
         fg: ctx.info_fg,
         bg: ctx.bar_bg,
         drop: @never,
@@ -578,7 +664,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         [
           %Segment{
             id: :change,
-            text: "change #{index}/#{total}",
+            text: "Minga's edit #{index} of #{total}",
+            compact: "edit #{index} of #{total}",
+            icon: :minga_edit,
             fg: Theme.role_color(ctx.theme, :minga),
             bg: ctx.bar_bg,
             drop: @never,
@@ -596,10 +684,10 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec change_label(context(), Segment.review_target() | nil, pos_integer(), pos_integer()) ::
           String.t()
   defp change_label(_ctx, {:task_review_selection, :task_review_next, _}, index, total),
-    do: "Next change (Minga's change #{index} of #{total})"
+    do: "Next edit (Minga's edit #{index} of #{total})"
 
-  defp change_label(ctx, {:next_minga_change, _, _, _, _, _}, index, total) do
-    label = "Minga's change #{index} of #{total} · Inspect modeline for actions"
+  defp change_label(ctx, {:next_minga_change, _, _, _, _, _, _}, index, total) do
+    label = "Minga's edit #{index} of #{total} · Inspect modeline for actions"
 
     case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
       keys when is_list(keys) -> String.trim(label <> " " <> key_hint(ctx, keys))
@@ -607,7 +695,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  defp change_label(_ctx, _target, index, total), do: "Minga's change #{index} of #{total}"
+  defp change_label(_ctx, _target, index, total), do: "Minga's edit #{index} of #{total}"
 
   @spec git_segment(context()) :: [Segment.t()]
   defp git_segment(ctx) do
@@ -616,14 +704,15 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         []
 
       branch ->
+        # The branch alone; the changed-line count is in the tooltip, where it can say what it counts.
         changed = changed_lines(Map.get(ctx.data, :git_diff_summary))
         degraded? = Map.get(ctx.data, :git_degraded, false)
-        count = if changed > 0, do: " +#{changed}", else: ""
-        partial = if degraded?, do: " (partial)", else: ""
+        partial = if degraded?, do: " · status incomplete", else: ""
 
         segment = %Segment{
           id: :git,
-          text: branch <> count <> partial,
+          text: branch <> partial,
+          icon: :branch,
           fg: ctx.info_fg,
           bg: ctx.bar_bg,
           drop: @drop_git,
@@ -645,31 +734,205 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     "Branch #{branch}#{lines}#{partial}"
   end
 
-  # Minga's state, said once: the token mark, then words.
-  # While it works in a file it says where ("Minga here", "Minga editing retry.ex"); otherwise the state's word.
-  # Its step through the plan and the status command text follow.
-  # In a narrow window it shrinks to the mark and the step count.
+  # Session-wide Agents cluster (excluding needs-you, which is its own never-drop segment):
+  # uniform 12 pt counts in fixed urgency order (working, failed, waiting, or to-review when idle).
   @spec minga_segment(context()) :: [Segment.t()]
   defp minga_segment(ctx) do
-    state =
-      case ctx.data do
-        %{minga_state: state} -> state
-        %{review: {state, _, _}} when state != nil -> state
-        _other -> Tokens.agent_status_state(Map.get(ctx.data, :agent_status))
-      end
-
+    summary = resolve_session_agents(ctx.data)
     custom = custom_status_text(Map.get(ctx.data, :agent_status_command))
-    minga_segment(ctx, state, custom)
+
+    segments =
+      working_segments(ctx, summary) ++
+        failed_segments(ctx, summary) ++
+        waiting_segments(ctx, summary)
+
+    case segments do
+      [first | rest] ->
+        [append_custom_status(first, custom) | rest]
+
+      [] ->
+        idle_agent_segments(ctx, summary, custom)
+    end
   end
 
-  @spec minga_segment(context(), Tokens.state_id() | nil, String.t() | nil) :: [Segment.t()]
-  defp minga_segment(_ctx, nil, nil), do: []
+  @spec resolve_session_agents(modeline_data()) ::
+          MingaEditor.Agent.WorkspaceStatus.session_summary()
+  defp resolve_session_agents(%{session_agents: %{} = summary}), do: summary
 
-  defp minga_segment(ctx, nil, custom) do
+  defp resolve_session_agents(data) do
+    needs_you = Map.get(data, :needs_you_count, 0)
+
+    state =
+      case data do
+        %{minga_state: s} -> s
+        %{review: {s, _, _}} when s != nil -> s
+        _other -> Tokens.agent_status_state(Map.get(data, :agent_status))
+      end
+
+    working_agents =
+      if state == :working do
+        [
+          %{
+            id: Map.get(data, :minga_id),
+            title: Map.get(data, :minga_title) || "Agent",
+            file: legacy_file_name(Map.get(data, :minga_file)),
+            focused?: Map.get(data, :conversation_focus?, false)
+          }
+        ]
+      else
+        []
+      end
+
+    %{
+      needs_you_count: needs_you,
+      working_count: length(working_agents),
+      working_agents: working_agents,
+      failed_count: if(state == :failed, do: 1, else: 0),
+      waiting_count: if(state == :waiting, do: 1, else: 0),
+      focused_id: if(Map.get(data, :conversation_focus?, false), do: Map.get(data, :minga_id)),
+      focused_title: nil
+    }
+  end
+
+  @spec legacy_file_name(String.t() | nil) :: String.t() | nil
+  defp legacy_file_name(path) when is_binary(path), do: Path.basename(path)
+  defp legacy_file_name(_path), do: nil
+
+  @spec working_segments(context(), MingaEditor.Agent.WorkspaceStatus.session_summary()) :: [
+          Segment.t()
+        ]
+  defp working_segments(_ctx, %{working_count: 0}), do: []
+
+  defp working_segments(ctx, %{working_count: count} = summary) do
+    segment = %Segment{
+      id: :minga,
+      text: "#{count} working",
+      fg: Theme.state_color(ctx.theme, :working),
+      bg: ctx.bar_bg,
+      drop: @drop_minga,
+      compact: Integer.to_string(count),
+      state: :working,
+      label: working_agents_label(summary, ctx.data)
+    }
+
+    [attach_working_target(segment, ctx, summary)]
+  end
+
+  @spec attach_working_target(
+          Segment.t(),
+          context(),
+          MingaEditor.Agent.WorkspaceStatus.session_summary()
+        ) :: Segment.t()
+  defp attach_working_target(segment, ctx, %{working_count: 1, working_agents: [%{id: id}]})
+       when is_binary(id) do
+    if Map.get(ctx.data, :conversation_focus?, false) do
+      with_leader_key(segment, ctx, @needs_you_keys)
+    else
+      attach_direct_open_target(segment, ctx, id)
+    end
+  end
+
+  defp attach_working_target(segment, ctx, _summary),
+    do: with_leader_key(segment, ctx, @needs_you_keys)
+
+  @spec attach_direct_open_target(Segment.t(), context(), String.t()) :: Segment.t()
+  defp attach_direct_open_target(segment, ctx, id) do
+    segment = with_leader_key(segment, ctx, @minga_keys)
+
+    case segment.target do
+      :toggle_agent_split ->
+        key = if Map.get(ctx.data, :minga_id) in [nil, id], do: segment.key, else: ""
+        %{segment | target: {:open_agent_conversation, id}, key: key}
+
+      _other ->
+        segment
+    end
+  end
+
+  @spec failed_segments(context(), MingaEditor.Agent.WorkspaceStatus.session_summary()) ::
+          [Segment.t()]
+  defp failed_segments(_ctx, %{failed_count: 0}), do: []
+
+  defp failed_segments(ctx, %{failed_count: count, working_count: working_count}) do
+    segment = %Segment{
+      id: if(working_count == 0, do: :minga, else: :minga_failed),
+      text: "#{count} failed",
+      fg: Theme.state_color(ctx.theme, :failed),
+      bg: ctx.bar_bg,
+      drop: @drop_minga,
+      compact: Integer.to_string(count),
+      state: :failed,
+      label: "#{count} #{plural(count, "agent", "agents")} failed"
+    }
+
+    [with_leader_key(segment, ctx, @needs_you_keys)]
+  end
+
+  @spec waiting_segments(context(), MingaEditor.Agent.WorkspaceStatus.session_summary()) ::
+          [Segment.t()]
+  defp waiting_segments(_ctx, %{working_count: working}) when working > 0, do: []
+  defp waiting_segments(_ctx, %{waiting_count: 0}), do: []
+
+  defp waiting_segments(ctx, %{waiting_count: count, failed_count: failed_count}) do
+    segment = %Segment{
+      id: if(failed_count == 0, do: :minga, else: :minga_waiting),
+      text: "#{count} waiting",
+      fg: Theme.state_color(ctx.theme, :waiting),
+      bg: ctx.bar_bg,
+      drop: @drop_minga,
+      compact: Integer.to_string(count),
+      state: :waiting,
+      label: "#{count} #{plural(count, "agent", "agents")} waiting"
+    }
+
+    [with_leader_key(segment, ctx, @needs_you_keys)]
+  end
+
+  @spec idle_agent_segments(
+          context(),
+          MingaEditor.Agent.WorkspaceStatus.session_summary(),
+          String.t() | nil
+        ) :: [Segment.t()]
+  defp idle_agent_segments(ctx, %{needs_you_count: 0}, custom) do
+    case to_review_count(ctx.data) do
+      count when count > 0 ->
+        segment =
+          %Segment{
+            id: :minga,
+            text: "#{count} to review",
+            fg: Theme.state_color(ctx.theme, :done),
+            bg: ctx.bar_bg,
+            drop: @drop_minga,
+            compact: Integer.to_string(count),
+            state: :done,
+            label: to_review_label(count, Map.get(ctx.data, :review))
+          }
+          |> append_custom_status(custom)
+
+        [with_leader_key(segment, ctx, @review_keys)]
+
+      0 ->
+        custom_only_segment(ctx, custom)
+    end
+  end
+
+  defp idle_agent_segments(ctx, _summary, custom), do: custom_only_segment(ctx, custom)
+
+  @spec append_custom_status(Segment.t(), String.t() | nil) :: Segment.t()
+  defp append_custom_status(segment, nil), do: segment
+
+  defp append_custom_status(%Segment{text: text} = segment, custom),
+    do: %{segment | text: "#{text} #{custom}"}
+
+  @spec custom_only_segment(context(), String.t() | nil) :: [Segment.t()]
+  defp custom_only_segment(_ctx, nil), do: []
+
+  defp custom_only_segment(ctx, custom) do
     [
       %Segment{
         id: :minga,
         text: custom,
+        icon: :minga,
         fg: ctx.info_fg,
         bg: ctx.bar_bg,
         drop: @drop_minga,
@@ -678,81 +941,54 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     ]
   end
 
-  defp minga_segment(ctx, state, custom) do
-    progress = Map.get(ctx.data, :minga_progress)
-    step = progress_text(progress)
-    {where, where_label} = minga_where(state, ctx.data)
-    queued = queued_words(state, Map.get(ctx.data, :minga_queued_count, 0))
-    words = Enum.reject(["Minga", where, step, custom, if(queued, do: "· " <> queued)], &is_nil/1)
+  @spec to_review_count(modeline_data()) :: non_neg_integer()
+  defp to_review_count(%{review: {_state, count, _focus}}) when is_integer(count) and count >= 0,
+    do: count
 
-    segment = %Segment{
-      id: :minga,
-      text: Enum.join(words, " "),
-      # Regular weight, like the file name: the state's colour role carries the emphasis (docs/design/anatomy.md).
-      fg: Theme.state_color(ctx.theme, state),
-      bg: ctx.bar_bg,
-      drop: @drop_minga,
-      compact: step || "",
-      state: state,
-      label: minga_label(state, where_label, progress, ctx.data)
-    }
+  defp to_review_count(data), do: Map.get(data, :unreviewed_count, 0)
 
-    segment = with_leader_key(segment, ctx, @minga_keys)
+  @spec to_review_label(pos_integer(), term()) :: String.t()
+  defp to_review_label(count, {_state, count, _focus}),
+    do: "#{count} #{plural(count, "change", "changes")} to review"
 
-    segment =
-      case {segment.target, ctx.data} do
-        {:toggle_agent_split, %{minga_id: id}} when is_binary(id) ->
-          %{segment | target: {:toggle_agent_conversation, id}}
+  defp to_review_label(count, _review),
+    do: "#{count} #{plural(count, "file", "files")} to review in this project"
 
-        {:toggle_agent_split, %{minga_id: nil}} ->
-          %{segment | target: nil, key: ""}
+  @spec working_agents_label(
+          MingaEditor.Agent.WorkspaceStatus.session_summary(),
+          modeline_data()
+        ) :: String.t()
+  defp working_agents_label(%{working_count: count, working_agents: agents}, data) do
+    header = "#{count} #{plural(count, "agent", "agents")} working"
+    shown = agents |> Enum.take(3) |> Enum.map(&format_working_agent_detail/1)
+    overflow = max(count - length(shown), 0)
 
-        _other ->
-          segment
+    names =
+      case {shown, overflow} do
+        {[], _} -> nil
+        {list, 0} -> Enum.join(list, ", ")
+        {list, extra} -> Enum.join(list, ", ") <> ", and #{extra} more"
       end
 
-    [segment]
+    base = if names, do: "#{header}: #{names}", else: header
+    unreviewed = Map.get(data, :unreviewed_count, 0)
+
+    if unreviewed > 0 do
+      "#{base} · #{unreviewed} #{plural(unreviewed, "file", "files")} to review"
+    else
+      base
+    end
   end
 
-  # Where Minga is working, when it is working in a file: here, or the file it is editing.
-  @spec minga_where(Tokens.state_id(), modeline_data()) :: {String.t(), String.t() | nil}
-  defp minga_where(:working, %{minga_here?: true}), do: {"here", "in this file"}
+  @spec format_working_agent_detail(MingaEditor.Agent.WorkspaceStatus.working_agent()) ::
+          String.t()
+  defp format_working_agent_detail(%{title: title, focused?: true}),
+    do: "#{title} (this conversation)"
 
-  defp minga_where(:working, %{minga_file: path}) when is_binary(path) do
-    name = Path.basename(path)
-    {"editing #{name}", "editing #{path}"}
-  end
+  defp format_working_agent_detail(%{title: title, file: file}) when is_binary(file),
+    do: "#{title} (editing #{file})"
 
-  defp minga_where(:done, %{review: {:done, count, _focus}}) when count > 0 do
-    {"done #{count} to review", "#{count} #{plural(count, "change", "changes")} to review"}
-  end
-
-  defp minga_where(:done, %{review: {:done, 0, _focus}}), do: {"done", nil}
-
-  defp minga_where(:done, %{unreviewed_count: count}) when count > 0 do
-    {"done #{count} to review",
-     "#{count} #{plural(count, "file", "files")} to review in this project"}
-  end
-
-  defp minga_where(:stopped, %{review: {:stopped, count, _focus}}) when count > 0 do
-    {"stopped · #{count} to review", "#{count} #{plural(count, "change", "changes")} to review"}
-  end
-
-  defp minga_where(:stopped, %{review: {:stopped, 0, _focus}}), do: {"stopped", nil}
-
-  defp minga_where(:stopped, %{unreviewed_count: count}) when count > 0 do
-    files = "#{count} #{plural(count, "file", "files")} to review"
-    {"stopped · #{files} in project", "#{files} in this project"}
-  end
-
-  # Needs-you is spoken once, by its own segment: Minga's shows only its mark, in the needs-you role, and "Minga".
-  defp minga_where(:needs_you, _data), do: {nil, nil}
-  defp minga_where(state, _data), do: {String.downcase(Tokens.state_word(state)), nil}
-
-  @spec queued_words(Tokens.state_id(), non_neg_integer()) :: String.t() | nil
-  defp queued_words(:stopped, count) when count > 0, do: "#{count} queued, kept"
-  defp queued_words(:working, count) when count > 0, do: "#{count} queued"
-  defp queued_words(_state, _count), do: nil
+  defp format_working_agent_detail(%{title: title}), do: title
 
   @spec custom_status_text(String.t() | nil) :: String.t() | nil
   defp custom_status_text(text) when is_binary(text) do
@@ -764,45 +1000,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   defp custom_status_text(_text), do: nil
 
-  @spec progress_text({non_neg_integer(), pos_integer()} | nil) :: String.t() | nil
-  defp progress_text({step, steps}), do: "#{step}/#{steps}"
-  defp progress_text(nil), do: nil
-
-  @spec minga_label(
-          Tokens.state_id(),
-          String.t() | nil,
-          {non_neg_integer(), pos_integer()} | nil,
-          modeline_data()
-        ) :: String.t()
-  defp minga_label(state, where, progress, data) do
-    title = Map.get(data, :minga_title)
-    task = if title, do: "Agent: #{title}"
-
-    queued = queued_words(state, Map.get(data, :minga_queued_count, 0))
-
-    [
-      minga_state_label(state),
-      task,
-      Map.get(data, :minga_detail),
-      where,
-      queued,
-      step_label(progress)
-    ]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(", ")
-  end
-
-  # The needs-you segment says "1 task needs you"; Minga's own label says the same fact from Minga's side.
-  @spec minga_state_label(Tokens.state_id()) :: String.t()
-  defp minga_state_label(:needs_you), do: "Minga is waiting for you"
-  defp minga_state_label(state), do: Tokens.state(state).accessibility_label
-
-  @spec step_label({non_neg_integer(), pos_integer()} | nil) :: String.t() | nil
-  defp step_label({step, steps}), do: "step #{step} of #{steps}"
-  defp step_label(nil), do: nil
-
   # Errors never drop; warnings give way after Minga's words.
-  # The count is the text; each frontend draws the severity's mark before it (SF Symbols on macOS, E and W in the TUI).
+  # The count is the text; each frontend draws the severity's icon before it (SF Symbols on macOS, E and W in the TUI).
   @spec diagnostic_segments(context()) :: [Segment.t()]
   defp diagnostic_segments(%{data: %{lsp_status: :error}}), do: []
 
@@ -830,6 +1029,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     segment = %Segment{
       id: id,
       text: Integer.to_string(count),
+      icon: if(id == :errors, do: :error, else: :warning),
       fg: Theme.role_color(ctx.theme, role),
       bg: ctx.bar_bg,
       drop: drop,
@@ -859,6 +1059,15 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     [%{problem_segment(ctx, text, :lsp_info) | compact: "LSP failed"}]
   end
 
+  defp lsp_segment(%{data: %{lsp_status: :ready}} = ctx) do
+    [optional_segment(ctx, :lsp, "LSP running", :lsp_info, "Language server running")]
+  end
+
+  defp lsp_segment(%{data: %{lsp_status: status}} = ctx)
+       when status in [:starting, :initializing] do
+    [optional_segment(ctx, :lsp, "LSP starting", :lsp_info, "Language server starting")]
+  end
+
   defp lsp_segment(_ctx), do: []
 
   # A config that did not load leaves the editor on its defaults until a load succeeds: a persistent problem.
@@ -882,6 +1091,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     segment = %Segment{
       id: :parser,
       text: "Parser restarting",
+      icon: :problem,
       fg: Theme.role_color(ctx.theme, :warning),
       bg: ctx.bar_bg,
       drop: @drop_optional,
@@ -898,6 +1108,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     segment = %Segment{
       id: :problem,
       text: text,
+      icon: :problem,
       fg: Theme.role_color(ctx.theme, :failure),
       bg: ctx.bar_bg,
       style: [bold: true],
@@ -925,6 +1136,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     segment = %Segment{
       id: :filetype,
       text: label,
+      icon: :filetype,
       fg: ctx.info_fg,
       bg: ctx.bar_bg,
       drop: @drop_filetype,
@@ -934,7 +1146,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     [with_command_key(segment, ctx, :filetype_menu)]
   end
 
-  # Always line:col, in Visual mode too (docs/design/surfaces.md).
+  # Always "Ln 240, Col 31", in Visual mode too (docs/design/surfaces.md). With the mode badge, the one item without an icon.
   @spec position_segment(context()) :: [Segment.t()]
   defp position_segment(%{data: %{conversation_focus?: true}}), do: []
   defp position_segment(%{data: %{source_caret?: false}}), do: []
@@ -946,7 +1158,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     [
       %Segment{
         id: :position,
-        text: "#{line}:#{col}",
+        text: "Ln #{line}, Col #{col}",
         fg: ctx.info_fg,
         bg: ctx.bar_bg,
         drop: @drop_position,
@@ -964,9 +1176,12 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     label = Map.get(ctx.data, :active_background_subagent_label)
 
     if count > 0 do
-      text = if label, do: "bg:#{count} #{label}", else: "bg:#{count}"
+      agents = "#{count} background #{plural(count, "agent", "agents")}"
+      text = if label, do: "#{agents} · #{label}", else: agents
       meaning = "#{count} background #{plural(count, "subagent", "subagents")} running"
-      [optional_segment(ctx, :background_agent, text, :agent_session_switcher, meaning)]
+
+      segment = optional_segment(ctx, :background_agent, text, :agent_session_switcher, meaning)
+      [%{segment | icon: :background_agents}]
     else
       []
     end
@@ -982,7 +1197,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         segment = %{
           optional_segment(ctx, :plan_limit, text, :agent_pick_model, text)
           | fg: Theme.role_color(ctx.theme, role),
-            style: style
+            style: style,
+            icon: :plan_limit
         }
 
         [segment]
@@ -995,7 +1211,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec percent_segment(context()) :: [Segment.t()]
   defp percent_segment(ctx) do
     percent = percent_label(ctx.data.cursor_line, ctx.data.line_count)
-    [optional_segment(ctx, :percent, percent, nil, "#{percent} through the file")]
+    segment = optional_segment(ctx, :percent, percent, nil, "#{percent} through the file")
+    [%{segment | icon: :scroll}]
   end
 
   @spec percent_label(non_neg_integer(), non_neg_integer()) :: String.t()
@@ -1007,20 +1224,37 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec indent_segment(context()) :: [Segment.t()]
   defp indent_segment(%{data: %{indent_type: type, indent_size: size}} = ctx) do
     label = if type == :tabs, do: "Tabs", else: "Spaces"
-    [optional_segment(ctx, :indent, "#{label}:#{size}", :indent_picker, "#{label}, #{size} wide")]
+
+    segment =
+      optional_segment(
+        ctx,
+        :indent,
+        "#{label}: #{size}",
+        :indent_picker,
+        "#{label}, #{size} wide"
+      )
+
+    [%{segment | icon: :indent}]
   end
 
   defp indent_segment(_ctx), do: []
 
   # Outside control is a safety fact, not a preference: it shows even when a config leaves `:mcp` out of the
   # modeline, and it never drops when the window narrows (docs/design/surfaces.md, Modeline).
-  @spec ensure_mcp_control([Segment.t()], [atom()], context()) :: [Segment.t()]
-  defp ensure_mcp_control(left, names, %{data: %{mcp_control?: true}} = ctx) do
-    if :mcp in names, do: left, else: left ++ mcp_segment(ctx)
-  end
+  # It ends the left side wherever the config puts `:mcp`, so it is taken out of both configured sides first.
+  @spec place_mcp_control({[atom()], [atom()]}, modeline_data()) :: {[atom()], [atom()]}
+  defp place_mcp_control({left, right}, %{mcp_control?: true}),
+    do: {List.delete(left, :mcp), List.delete(right, :mcp)}
 
-  defp ensure_mcp_control(left, _names, _ctx), do: left
+  defp place_mcp_control(names, _data), do: names
 
+  @spec ensure_mcp_control([Segment.t()], context()) :: [Segment.t()]
+  defp ensure_mcp_control(left, %{data: %{mcp_control?: true}} = ctx),
+    do: left ++ mcp_segment(ctx)
+
+  defp ensure_mcp_control(left, _ctx), do: left
+
+  # "MCP on · 1 client" while Minga's MCP server runs; absent when it is off. A narrow window keeps "MCP on".
   @spec mcp_segment(context()) :: [Segment.t()]
   defp mcp_segment(%{data: %{mcp_control?: true}} = ctx) do
     [
@@ -1030,39 +1264,62 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         fg: Theme.role_color(ctx.theme, :warning),
         bg: ctx.bar_bg,
         drop: @never,
-        label: "An outside tool can run commands in Minga · :mcp-stop to stop"
+        label: "An outside tool can run commands in Minga · :mcp-stop to stop",
+        icon: :mcp
       }
     ]
   end
 
   defp mcp_segment(ctx) do
     case Map.get(ctx.data, :mcp_mode) do
-      :read_only ->
-        [
-          optional_segment(
-            ctx,
-            :mcp,
-            "MCP",
-            nil,
-            "MCP server active (read-only) · :mcp-stop to stop"
-          )
-        ]
-
-      :sessions ->
-        [
-          optional_segment(
-            ctx,
-            :mcp,
-            "MCP",
-            nil,
-            "MCP server active (sessions) · :mcp-stop to stop"
-          )
-        ]
-
       nil ->
         []
+
+      mode when mode in [:read_only, :sessions] ->
+        clients = mcp_clients_words(Map.get(ctx.data, :mcp_clients, 0))
+        access = if mode == :read_only, do: "read-only", else: "can run agent sessions"
+
+        segment = %{
+          optional_segment(
+            ctx,
+            :mcp,
+            "MCP on · #{clients}",
+            nil,
+            "Minga's MCP server is on (#{access}), #{clients} connected · :mcp-stop to stop"
+          )
+          | icon: :mcp,
+            compact: "MCP on"
+        }
+
+        [segment]
     end
   end
+
+  # "Installing 3 extensions" (narrow: "Installing 3") while extensions install; a click opens SPC h e l.
+  @spec installing_segment(context()) :: [Segment.t()]
+  defp installing_segment(ctx) do
+    case Map.get(ctx.data, :extensions_installing, []) do
+      [] ->
+        []
+
+      names ->
+        count = length(names)
+        text = "Installing #{count} #{plural(count, "extension", "extensions")}"
+        label = Enum.map_join(names, ", ", &Atom.to_string/1)
+
+        [
+          %{
+            optional_segment(ctx, :installing, text, :extension_list, label)
+            | icon: :package,
+              compact: "Installing #{count}"
+          }
+        ]
+    end
+  end
+
+  @spec mcp_clients_words(non_neg_integer()) :: String.t()
+  defp mcp_clients_words(0), do: "no clients"
+  defp mcp_clients_words(count), do: "#{count} #{plural(count, "client", "clients")}"
 
   @spec remote_hosts_segment(context()) :: [Segment.t()]
   defp remote_hosts_segment(ctx) do
@@ -1080,16 +1337,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  @spec count_segment(context(), atom(), atom(), String.t(), atom(), String.t()) :: [Segment.t()]
-  defp count_segment(ctx, id, key, letter, target, noun) do
+  @spec count_segment(context(), atom(), atom(), atom(), String.t()) :: [Segment.t()]
+  defp count_segment(ctx, id, key, target, noun) do
     case Map.get(ctx.data, key, 0) do
       0 ->
         []
 
       count ->
         meaning = "#{count} #{plural(count, noun, noun <> "s")}"
-        segment = optional_segment(ctx, id, "#{letter}#{count}", target, meaning)
-        [%{segment | style: [bold: true]}]
+        segment = optional_segment(ctx, id, meaning, target, meaning)
+        [%{segment | style: [bold: true], icon: :merge_conflict}]
     end
   end
 

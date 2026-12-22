@@ -29,6 +29,7 @@ defmodule Minga.Application do
       ├── Minga.Buffer.Registry (Registry, :unique)
       ├── Minga.Buffer.FileRegistry (Registry, :duplicate)
       ├── Minga.Buffer.PathAdmission (Registry, :unique)
+      ├── Minga.Buffer.CancellationGate.Registry (Registry, :duplicate)
       ├── Minga.Buffer.SwapRegistry (Registry, :unique)
       ├── Minga.Buffer.Supervisor (DynamicSupervisor, one_for_one)
       ├── Minga.Log.MessagesBuffer           (singleton *Messages* buffer owner)
@@ -61,6 +62,7 @@ defmodule Minga.Application do
       │   ├── MingaEditor.Agent.SemanticUI.Registry
       │   ├── Minga.Config.Loader
       │   ├── Minga.Config.Writer
+      │   ├── Minga.LSP.Client.Metadata
       │   ├── Minga.LSP.Supervisor
       │   ├── Minga.LSP.SyncServer
       │   ├── Minga.Project
@@ -115,6 +117,7 @@ defmodule Minga.Application do
     # This table survives process crashes so LoggerHandler can queue messages
     # before Minga.Log.MessagesBuffer subscribes and drains it on init.
     Minga.LoggerHandler.ensure_buffer_table()
+    Minga.Buffer.CancellationGate.init()
     Grammar.init_registry()
     DevHandler.attach()
 
@@ -145,7 +148,7 @@ defmodule Minga.Application do
 
     base_children =
       [
-        # The holder of the standard error redirect has its own supervisor.
+        # The owner of the standard error registration, the log-file redirect, has its own supervisor.
         # This tree is rest_for_one: a holder restarting directly under it would take every later child.
         %{
           id: Minga.LoggerHandler.Supervisor,
@@ -166,6 +169,7 @@ defmodule Minga.Application do
         {Registry, keys: :unique, name: Minga.Buffer.Registry},
         {Registry, keys: :duplicate, name: Minga.Buffer.FileRegistry},
         {Registry, keys: :unique, name: Minga.Buffer.PathAdmission},
+        {Registry, keys: :duplicate, name: Minga.Buffer.CancellationGate.Registry},
         {Registry, keys: :unique, name: Minga.Buffer.SwapRegistry},
         {DynamicSupervisor, name: Minga.Buffer.Supervisor, strategy: :one_for_one},
         Minga.Log.MessagesBuffer
@@ -332,7 +336,7 @@ defmodule Minga.Application do
   defp editor_children(minimal?) do
     cond do
       start_editor?() ->
-        backend = Application.get_env(:minga, :backend, :tui)
+        backend = Application.get_env(:minga, :backend, default_backend())
         mcp_server = if minimal?, do: :off, else: :from_config
 
         [
@@ -384,9 +388,17 @@ defmodule Minga.Application do
     standalone_cli?() or System.get_env("MINGA_PORT_MODE") == "connected"
   end
 
+  @spec default_backend() :: :gui | :gtk
+  defp default_backend do
+    case :os.type() do
+      {:unix, :darwin} -> :gui
+      _ -> :gtk
+    end
+  end
+
   @spec standalone_cli?() :: boolean()
   defp standalone_cli? do
-    System.get_env("MINGA_STANDALONE_TUI") == "1"
+    System.get_env("MINGA_STANDALONE_RELEASE") == "1"
   end
 
   @spec minimal_mode?() :: boolean()

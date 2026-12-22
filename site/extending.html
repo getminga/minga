@@ -194,6 +194,8 @@ bind <span class="tok-atom">:normal</span>, <span class="tok-str">"SPC o h"</spa
             <pre><code>extension <span class="tok-atom">:minga_hello</span>, path: <span class="tok-str">"~/code/minga_hello"</span></code></pre>
           </div>
 
+          <p>A package from Git or Hex that is not on your machine yet never holds up the window. Minga opens, you keep editing, and the modeline says <em>Installing 1 extension</em> while it downloads and compiles. Click that, or press <kbd>SPC h e l</kbd>, to watch each package's stage. The package's commands start working as soon as it is ready. If an install fails, a card says why, and <kbd>SPC ! r</kbd> retries it.</p>
+
           <p>Two things change when you move from the config card to the package card:</p>
           <ul>
             <li><strong>Where the command runs.</strong> A config command runs in its own task, outside the editor process: if it raises an error, Minga reports the error and you keep typing. A package command runs inside the editor process and receives the editor state. Minga catches a crash there and reports it, but a command that never returns blocks your input until it does, so keep slow work in the package's own process.</li>
@@ -208,7 +210,7 @@ bind <span class="tok-atom">:normal</span>, <span class="tok-str">"SPC o h"</spa
           <ul>
             <li><strong>Agent hooks.</strong> A shell command that Minga runs at a point in an agent's work, such as before a tool call, where a non-zero exit stops the call. <a href="/docs/hooks.html">Hooks guide</a></li>
             <li><strong>MCP servers.</strong> External tool servers the agent can call over the Model Context Protocol (MCP); if one exits, only its tools drop out. <a href="/docs/mcp.html">MCP guide</a></li>
-            <li><strong>Model routes.</strong> Send the agent's model requests to your company's gateway or to a subscription you already pay for, while Minga keeps running the tools and asking for your approval. <a href="/docs/extension_api.html#model-routes">Model routes</a></li>
+            <li><strong>Model routes.</strong> Send the agent's model requests to your company's gateway or to a subscription you already pay for, while Minga runs the tools. The beta approval system can be enabled in your config. <a href="/docs/extension_api.html#model-routes">Model routes</a></li>
             <li><strong>Language grammars.</strong> Add syntax highlighting for a language Minga does not ship, using a tree-sitter grammar (tree-sitter is the parser Minga highlights with) that Minga compiles and caches. <a href="/docs/extension_api.html#tree-sitter-grammars">Tree-sitter grammars</a></li>
           </ul>
         </section>

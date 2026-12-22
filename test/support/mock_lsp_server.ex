@@ -25,6 +25,7 @@ defmodule Minga.Test.MockLSPServer do
           | {:incremental_sync, boolean()}
           | {:semantic_tokens, boolean()}
           | {:formatting, boolean()}
+          | {:controlled_completion, boolean()}
           | {:stderr_banner, boolean()}
           | {:position_encoding, String.t()}
           | {:empty_diagnostics, boolean()}
@@ -48,6 +49,7 @@ defmodule Minga.Test.MockLSPServer do
         {Keyword.get(opts, :incremental_sync, false), "--incremental-sync"},
         {Keyword.get(opts, :semantic_tokens, false), "--semantic-tokens"},
         {Keyword.get(opts, :formatting, false), "--formatting"},
+        {Keyword.get(opts, :controlled_completion, false), "--controlled-completion"},
         {Keyword.get(opts, :stderr_banner, false), "--stderr-banner"},
         {Keyword.get(opts, :empty_diagnostics, false), "--empty-diagnostics"},
         {true, "--position-encoding=#{Keyword.get(opts, :position_encoding, "utf-8")}"}

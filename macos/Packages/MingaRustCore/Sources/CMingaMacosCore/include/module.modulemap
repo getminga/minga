@@ -1,0 +1,4 @@
+module CMingaMacosCore {
+    header "minga_macos_core.h"
+    export *
+}

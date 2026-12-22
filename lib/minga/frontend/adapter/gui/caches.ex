@@ -11,6 +11,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
   @type t :: %__MODULE__{
           last_theme_fp: integer() | nil,
           last_which_key_fp: integer() | nil,
+          last_which_key_panel_fp: integer() | nil,
           last_focus_owner_fp: integer() | nil,
           last_act_menu: Minga.RenderModel.UI.ActMenu.t() | nil,
           last_notifications_fp: integer() | nil,
@@ -29,6 +30,8 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_tasks_drawer_fp: integer() | nil,
           last_diagnostics_drawer: term(),
           last_quickfix_drawer: term(),
+          last_install_output_drawer:
+            Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder.cursor() | nil,
           last_task_review: term(),
           last_empty_state_fp: integer() | nil,
           last_agent_transcript: AgentTranscriptSentState.t(),
@@ -51,6 +54,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_window_pane_labels: %{
             non_neg_integer() =>
               {Minga.RenderModel.Window.file_identity() | nil,
+               Minga.RenderModel.Window.file_icon() | nil,
                Minga.RenderModel.Window.review_source() | nil,
                Minga.RenderModel.Window.review_frame() | nil,
                Minga.RenderModel.Window.minga_cursor() | nil,
@@ -70,6 +74,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
 
   defstruct last_theme_fp: nil,
             last_which_key_fp: nil,
+            last_which_key_panel_fp: nil,
             last_focus_owner_fp: nil,
             last_act_menu: nil,
             last_notifications_fp: nil,
@@ -88,6 +93,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_tasks_drawer_fp: nil,
             last_diagnostics_drawer: nil,
             last_quickfix_drawer: nil,
+            last_install_output_drawer: nil,
             last_task_review: nil,
             last_empty_state_fp: nil,
             last_agent_transcript: %AgentTranscriptSentState{},
@@ -172,10 +178,10 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
     id = window.window_id
 
     labels =
-      {window.file_identity, window.review_source, window.review_frame, window.minga_cursor,
-       window.minga_cursors}
+      {window.file_identity, window.file_icon, window.review_source, window.review_frame,
+       window.minga_cursor, window.minga_cursors}
 
-    absent = {nil, nil, nil, nil, []}
+    absent = {nil, nil, nil, nil, nil, []}
     previous = Map.get(caches.last_window_pane_labels, id, absent)
 
     if labels == previous and not MapSet.member?(caches.pending_pane_label_ids, id) do
@@ -307,6 +313,35 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           do: Minga.RenderModel.Window.Gutter.deactivate(gutter)
 
     {retired, %{caches | last_window_gutters: Map.new(visible)}}
+  end
+
+  @doc "Clears retained encoder state for one missed window so targeted recovery resends its content without disturbing siblings."
+  @spec invalidate_window(t(), non_neg_integer()) :: t()
+  def invalidate_window(%__MODULE__{} = caches, window_id)
+      when is_integer(window_id) and window_id >= 0 do
+    last_task_review =
+      case caches.last_task_review do
+        {{^window_id, _generation}, _offer, _selected_line, _closed_groups} -> nil
+        other -> other
+      end
+
+    %{
+      caches
+      | last_task_review: last_task_review,
+        last_window_content_fps: Map.delete(caches.last_window_content_fps, window_id),
+        last_window_overlay_fps: Map.delete(caches.last_window_overlay_fps, window_id),
+        last_window_pane_labels: Map.delete(caches.last_window_pane_labels, window_id),
+        pending_pane_label_ids: MapSet.delete(caches.pending_pane_label_ids, window_id),
+        last_window_content_epochs: Map.delete(caches.last_window_content_epochs, window_id),
+        last_window_gutter_fps: Map.delete(caches.last_window_gutter_fps, window_id),
+        last_window_gutters: Map.delete(caches.last_window_gutters, window_id),
+        pending_gutter_ids: MapSet.delete(caches.pending_gutter_ids, window_id),
+        pending_overview_ids: MapSet.delete(caches.pending_overview_ids, window_id),
+        last_window_row_keys: Map.delete(caches.last_window_row_keys, window_id),
+        last_resident_row_keys: Map.delete(caches.last_resident_row_keys, window_id),
+        last_window_rows: Map.delete(caches.last_window_rows, window_id),
+        pending_window_delta_ids: MapSet.delete(caches.pending_window_delta_ids, window_id)
+    }
   end
 
   @doc "Acknowledges pending row, identity and gutter updates in one successfully applied frame."

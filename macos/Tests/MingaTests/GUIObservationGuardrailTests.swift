@@ -36,6 +36,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/EditorChrome/QuickfixDrawerState.swift#QuickfixDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/EmptyStateState.swift#EmptyStateState": "protocol presentation owner",
         "Sources/Views/EditorChrome/FeedbackState.swift#FeedbackState": "protocol presentation owner",
+        "Sources/Views/EditorChrome/InstallOutputDrawerState.swift#InstallOutputDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/OutputDrawerState.swift#OutputDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/SearchState.swift#SearchState": "protocol presentation owner",
         "Sources/Views/EditorChrome/StatusBarState.swift#StatusBarState": "protocol presentation owner",
@@ -63,6 +64,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/GUIState.swift#GUIThemeBacking": "observable theme backing",
         "Sources/Views/Shared/GUIState.swift#GUIWindowContentBacking": "observable resident-window backing",
         "Sources/Views/Shared/GUIState.swift#GUIState": "aggregate observable state",
+        "Sources/Views/Shared/GUIState.swift#SplitPaneHeaderState": "protocol presentation owner",
         "Sources/Views/Shared/LocalPresentationStore.swift#LocalPresentationStore": "local presentation identity owner",
         "Sources/Views/Shared/ThemeColors.swift#ThemeColors": "observable theme slots",
         "Sources/Views/Sidebar/FileTreeState.swift#FileTreeState": "protocol presentation owner",
@@ -111,7 +113,6 @@ struct GUIObservationGuardrailTests {
     /// No enclosing pane or generic generation-driven identity is exempt.
     private static let reviewActionIdentities: [String: Int] = [
         ".id(ReviewActionIdentity(generation: document.generation, offer: document.offer, node: node.id, index: index))": 2,
-        ".id(ReviewActionIdentity(generation: document.generation, offer: document.offer, node: group.id, index: index))": 1,
         ".id(ReviewDrawIdentity(generation: document.generation, offer: document.offer))": 1
     ]
 

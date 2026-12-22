@@ -82,6 +82,21 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoderTest do
       assert Enum.at(entries, 2).auto_dismiss_ms == 3000
     end
 
+    test "flag bit 1 marks a card whose actions are chips with short keys" do
+      model = %Notifications{
+        items: [
+          item("chips", :error, "minga_org failed to install", style: :chips),
+          item("standard", :error, "Save failed")
+        ]
+      }
+
+      {cmd, _caches} = NotificationsEncoder.encode(model, Caches.new())
+      <<@op_gui_notifications, _payload_len::16, payload::binary>> = cmd
+      {_header, entries} = decode_notifications(payload)
+
+      assert Enum.map(entries, & &1.flags) == [0x03, 0x01]
+    end
+
     test "encodes progress level and explicit auto-dismiss" do
       model = %Notifications{
         items: [item("progress-1", :progress, "Loading...", auto_dismiss_ms: 3000)]
@@ -179,7 +194,8 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoderTest do
       dismissable: Keyword.get(opts, :dismissable, true),
       auto_dismiss_ms: Keyword.get(opts, :auto_dismiss_ms),
       created_at: created_at,
-      updated_at: Keyword.get(opts, :updated_at, created_at)
+      updated_at: Keyword.get(opts, :updated_at, created_at),
+      style: Keyword.get(opts, :style, :standard)
     }
   end
 

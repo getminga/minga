@@ -238,10 +238,10 @@ defmodule MingaEditor.StatusBar.Data do
           WorkspaceIntent.file_identities() | nil
         ) :: t()
   defp build_buffer_data(state, buf, file_identities) do
-    {filename, compact} =
+    {filename, compact, parts} =
       if buf,
         do: modeline_file_names(state, buf, file_identities),
-        else: {no_buffer_file_name(state), nil}
+        else: {no_buffer_file_name(state), nil, nil}
 
     common = build_common_data(state, buf, filename)
 
@@ -249,6 +249,7 @@ defmodule MingaEditor.StatusBar.Data do
       common: %{
         common
         | compact_file_name: compact,
+          file_parts: parts,
           source_caret?: is_pid(buf),
           result_list_hint: result_list_hint(state, buf)
       },
@@ -417,6 +418,7 @@ defmodule MingaEditor.StatusBar.Data do
       buf_index: state.workspace.buffers.active_index + 1,
       buf_count: Enum.count(state.workspace.buffers.list),
       notice: notice_message(state),
+      conflict_notice?: conflict_notice?(state),
       notice_actions: notice_actions(state),
       selected_operation: OperationFeedback.selected(state.feedback.operation_feedback),
       agent_status_command:
@@ -437,6 +439,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_progress: minga_progress(entry, ui),
       minga_file: minga_path,
       minga_here?: minga_here?,
+      session_agents: session_agents(state),
       change_position: change_position,
       change_target: change_target,
       change_key:
@@ -450,7 +453,9 @@ defmodule MingaEditor.StatusBar.Data do
       keymap_server: keymap_server(state),
       key_hints?: key_hints?(state),
       mcp_mode: mcp_mode(state),
-      mcp_control?: mcp_control?(state)
+      mcp_control?: mcp_control?(state),
+      mcp_clients: mcp_clients(state),
+      extensions_installing: extensions_installing(state)
     }
   end
 
@@ -466,8 +471,9 @@ defmodule MingaEditor.StatusBar.Data do
           {cursor, nil} ->
             {cursor, nil, nil}
 
-          {cursor, {rank, version, revision, point}} ->
-            {cursor, rank, {:next_minga_change, window, buffer, version, revision, point}}
+          {cursor, {rank, version, sequence, revision, point}} ->
+            {cursor, rank,
+             {:next_minga_change, window, buffer, version, sequence, revision, point}}
         end
 
       _other ->
@@ -575,6 +581,12 @@ defmodule MingaEditor.StatusBar.Data do
 
   defp remote_upgrade_required(_state), do: []
 
+  @spec extensions_installing(EditorState.t() | map()) :: [atom()]
+  defp extensions_installing(%{feedback: %MingaEditor.State.Feedback{} = feedback}),
+    do: MingaEditor.State.Feedback.installing_extensions(feedback)
+
+  defp extensions_installing(_state), do: []
+
   @spec failed_language_servers(EditorState.t() | map()) :: [String.t()]
   defp failed_language_servers(%{lsp: %MingaEditor.State.LSP{status: :error} = lsp}) do
     lsp
@@ -657,7 +669,8 @@ defmodule MingaEditor.StatusBar.Data do
   def notice_actions(
         %{shell_runtime: %{state: %{notice: %Notice{actions: [_ | _]} = notice}}} = state
       ) do
-    if NoticeWorkflow.source_identity_current?(state, notice.action_source) do
+    if not conflict_notice?(state) and
+         NoticeWorkflow.source_identity_current?(state, notice.action_source) do
       keymap = keymap_server(state)
       hints? = key_hints?(state)
 
@@ -694,7 +707,34 @@ defmodule MingaEditor.StatusBar.Data do
     if Minga.Keymap.Active.leader_key(command, keymap) == key, do: key, else: ""
   end
 
+  @spec conflict_notice?(EditorState.t() | map()) :: boolean()
+  defp conflict_notice?(%{
+         shell_runtime: %{
+           state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{}}}
+         }
+       }),
+       do: true
+
+  defp conflict_notice?(%{
+         shell_state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{}}}
+       }),
+       do: true
+
+  defp conflict_notice?(_state), do: false
+
   @spec notice_message(EditorState.t() | map()) :: String.t() | nil
+  defp notice_message(%{
+         shell_runtime: %{
+           state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
+         }
+       }),
+       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
+
+  defp notice_message(%{
+         shell_state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
+       }),
+       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
+
   defp notice_message(%{
          shell_runtime: %{state: %{notice: %Notice{message: message}}}
        }),
@@ -754,14 +794,24 @@ defmodule MingaEditor.StatusBar.Data do
           EditorState.t() | map(),
           pid(),
           WorkspaceIntent.file_identities() | nil
-        ) :: {String.t(), String.t() | nil}
+        ) :: {String.t(), String.t() | nil, Common.file_parts()}
   defp modeline_file_names(state, buf, identities) do
     name = buf_display_name(buf)
+    identity = modeline_file_identity(state, buf, identities)
 
     qualifier =
-      case modeline_file_identity(state, buf, identities) do
+      case identity do
         %{qualifier: qualifier} when qualifier != "" -> "  " <> qualifier
         _unique_or_unresolved -> ""
+      end
+
+    # The modeline shows the name, then its folder.
+    # The folder is the project-relative directory, or the distinguishing suffix outside the project.
+    folder =
+      case identity do
+        %{directory: directory} when directory != "" -> directory
+        %{qualifier: qualifier} -> qualifier
+        nil -> ""
       end
 
     # The qualifier is the identity owner's distinguishing suffix. Never abbreviate it independently of the basename.
@@ -770,7 +820,8 @@ defmodule MingaEditor.StatusBar.Data do
         String.slice(name, 0, 7) <> "…" <> String.slice(name, -6, 6) <> qualifier
       end
 
-    {name <> qualifier, compact}
+    display = name <> qualifier
+    {display, compact, %{name: display, basename: name, folder: folder}}
   end
 
   @spec modeline_file_identity(
@@ -895,7 +946,7 @@ defmodule MingaEditor.StatusBar.Data do
 
     common =
       state
-      |> build_common_data(nil, "")
+      |> build_common_data(nil, focused_conversation_name(state, queue_focused?))
       |> apply_queue_modeline_name(queue_focused?)
       |> apply_agent_modeline_theme(state)
 
@@ -1055,6 +1106,8 @@ defmodule MingaEditor.StatusBar.Data do
       mode_state: common.mode_state,
       safe_mode: status.safe_mode?,
       file_name: status.file.name,
+      file_basename: file_part(common.file_parts, status.file.name, :basename),
+      file_folder: file_part(common.file_parts, status.file.name, :folder),
       compact_file_name: common.compact_file_name,
       result_list_hint: common.result_list_hint,
       filetype: status.file.filetype,
@@ -1096,6 +1149,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_progress: common.minga_progress,
       minga_file: common.minga_file,
       minga_here?: common.minga_here?,
+      session_agents: common.session_agents,
       change_position: common.change_position,
       change_target: common.change_target,
       change_key: common.change_key,
@@ -1106,7 +1160,9 @@ defmodule MingaEditor.StatusBar.Data do
       key_hints?: common.key_hints?,
       commands_key?: common.commands_key?,
       mcp_mode: common.mcp_mode,
-      mcp_control?: common.mcp_control?
+      mcp_control?: common.mcp_control?,
+      mcp_clients: common.mcp_clients,
+      extensions_installing: common.extensions_installing
     }
   end
 
@@ -1120,6 +1176,18 @@ defmodule MingaEditor.StatusBar.Data do
     do: WorkspaceStatus.needs_you_count(state)
 
   defp needs_you_count(_state, agent_status), do: active_needs_you(agent_status)
+
+  @spec session_agents(EditorState.t() | map()) :: WorkspaceStatus.session_summary() | nil
+  defp session_agents(%EditorState{} = state), do: WorkspaceStatus.session_summary(state)
+  defp session_agents(_state), do: nil
+
+  @spec focused_conversation_name(EditorState.t() | map(), boolean()) :: String.t()
+  defp focused_conversation_name(_state, true), do: ""
+
+  defp focused_conversation_name(%EditorState{} = state, false),
+    do: WorkspaceStatus.focused_title(state) || "New agent"
+
+  defp focused_conversation_name(_state, false), do: "New agent"
 
   # The project's files with unreviewed Minga changes, open or not (ADR-0012, decision 7).
   @spec unreviewed_count(EditorState.t() | map(), String.t() | nil) :: non_neg_integer()
@@ -1138,6 +1206,18 @@ defmodule MingaEditor.StatusBar.Data do
   defp active_needs_you(agent_status) do
     if Minga.Design.Tokens.agent_status_state(agent_status) == :needs_you, do: 1, else: 0
   end
+
+  # The parts belong to the name they were split from; a surface that renamed the file slot shows its own name whole.
+  @spec file_part(Common.file_parts() | nil, String.t(), :basename | :folder) :: String.t() | nil
+  defp file_part(%{name: name} = parts, name, part), do: Map.fetch!(parts, part)
+  defp file_part(_parts, _name, _part), do: nil
+
+  @spec mcp_clients(EditorState.t() | map()) :: non_neg_integer()
+  defp mcp_clients(%EditorState{session: session}),
+    do: EditorSessionState.mcp_client_count(session)
+
+  defp mcp_clients(%{mcp_clients: count}) when is_integer(count) and count >= 0, do: count
+  defp mcp_clients(_state), do: 0
 
   @spec mcp_mode(EditorState.t() | map()) :: EditorSessionState.mcp_mode() | nil
   defp mcp_mode(%EditorState{session: session}), do: EditorSessionState.mcp_mode(session)

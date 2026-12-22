@@ -3,7 +3,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
   alias Minga.Test.Call
   alias Minga.Test.FakeCommand
+  alias MingaAgent.ArtifactQuota
+  alias MingaAgent.ArtifactStore
   alias MingaAgent.Session.JobLedger.Record
+  alias MingaAgent.Tool.Output
   alias MingaAgent.Tools.JobOwner
 
   # Jobs run through the real shell tool, but the command is a fake that reports output, exit and timeouts only when
@@ -11,6 +14,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   # group.
 
   @epoch 3
+  @moduletag :tmp_dir
 
   defmodule CrashBackend do
     @moduledoc false
@@ -26,18 +30,19 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     def shell(_command, _cwd, _timeout_secs, _opts), do: exit(:backend_crashed)
   end
 
-  setup do
+  setup %{tmp_dir: cwd} do
     # The test process stands in for the Session and receives the owner's reports.
     owner = start_supervised!({JobOwner, session: self(), epoch: @epoch})
-    %{owner: owner, id: make_ref()}
+    %{owner: owner, id: make_ref(), cwd: cwd}
   end
 
   describe "start_foreground/3" do
     test "runs the job, returns the shell result, and reports start and end", %{
       owner: owner,
-      id: id
+      id: id,
+      cwd: cwd
     } do
-      caller = start_foreground(owner, record("job-1", "echo hello"), id)
+      caller = start_foreground(owner, record(cwd, "job-1", "echo hello"), id)
       pid = await_command(id)
       feed(pid, id, "hello\n")
       FakeCommand.emit(pid, id, {:exit_status, 0})
@@ -49,8 +54,12 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert preview =~ "hello"
     end
 
-    test "a nonzero exit settles as failed with the observed exit code", %{owner: owner, id: id} do
-      caller = start_foreground(owner, record("job-1", "make test"), id)
+    test "a nonzero exit settles as failed with the observed exit code", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      caller = start_foreground(owner, record(cwd, "job-1", "make test"), id)
       pid = await_command(id)
       feed(pid, id, "PASS\n")
       FakeCommand.emit(pid, id, {:exit_status, 42})
@@ -60,13 +69,52 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert_received {:job_settled, "job-1", @epoch, :failed, 42, _output}
     end
 
+    test "a failed final capture keeps the observed successful exit and the preview", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      quota = start_supervised!({ArtifactQuota, root: cwd, synchronous: :off})
+
+      store =
+        start_supervised!(
+          {ArtifactStore,
+           root: cwd,
+           quota: quota,
+           session_id: "job-output",
+           synchronous: :off,
+           fault_injector: %{before_blob_rename: {:error, :enospc}}}
+        )
+
+      caller =
+        start_foreground(owner, record(cwd, "job-1", "echo hello"), id,
+          artifact_store: store,
+          capture_key: {:delivery, "checkpoint", "call-id"}
+        )
+
+      pid = await_command(id)
+      feed(pid, id, "hello\n")
+      FakeCommand.emit(pid, id, {:exit_status, 0})
+
+      assert {:settled,
+              {:error, %Output{capture: {:incomplete, :disk_full}, reference: nil, view: view}},
+              {:completed, 0}} = Task.await(caller, wait_timeout())
+
+      assert view == "hello\n"
+      assert_received {:job_settled, "job-1", @epoch, :completed, 0, %{preview: ^view}}
+    end
+
     test "at its deadline a job is stopped and settles as timeout, keeping its output", %{
       owner: owner,
-      id: id
+      id: id,
+      cwd: cwd
     } do
       clock = :atomics.new(1, signed: true)
       opts = [monotonic_ms: fn -> :atomics.get(clock, 1) end]
-      caller = start_foreground(owner, record("job-1", "make test", timeout_secs: 15), id, opts)
+
+      caller =
+        start_foreground(owner, record(cwd, "job-1", "make test", timeout_secs: 15), id, opts)
+
       pid = await_command(id)
       feed(pid, id, "started")
 
@@ -81,8 +129,8 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert_received {:job_settled, "job-1", @epoch, :timeout, nil, _output}
     end
 
-    test "a crashed job task settles as crashed and errors the caller", %{owner: owner} do
-      record = record("job-1", "ignored")
+    test "a crashed job task settles as crashed and errors the caller", %{owner: owner, cwd: cwd} do
+      record = record(cwd, "job-1", "ignored")
 
       assert {:settled, {:error, message}, {:crashed, nil}} =
                JobOwner.start_foreground(owner, record, process_backend: CrashBackend)
@@ -93,8 +141,12 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   end
 
   describe "start_background/3" do
-    test "returns once the task runs and reports its end later", %{owner: owner, id: id} do
-      assert :ok = start_background(owner, record("job-1", "make", background?: true), id)
+    test "returns once the task runs and reports its end later", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      assert :ok = start_background(owner, record(cwd, "job-1", "make", background?: true), id)
       assert_received {:job_started, "job-1", @epoch}
 
       pid = await_command(id)
@@ -103,8 +155,12 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert_receive {:job_settled, "job-1", @epoch, :completed, 0, _output}
     end
 
-    test "a nonzero exit fails the job and reports the real exit code", %{owner: owner, id: id} do
-      assert :ok = start_background(owner, record("job-1", "make", background?: true), id)
+    test "a nonzero exit fails the job and reports the real exit code", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      assert :ok = start_background(owner, record(cwd, "job-1", "make", background?: true), id)
       pid = await_command(id)
       feed(pid, id, "PASS\n")
       FakeCommand.emit(pid, id, {:exit_status, 42})
@@ -115,16 +171,16 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   end
 
   describe "start checks" do
-    test "refuses a record admitted under another epoch", %{owner: owner, id: id} do
-      stale = record("job-1", "echo never", epoch: @epoch - 1)
+    test "refuses a record admitted under another epoch", %{owner: owner, id: id, cwd: cwd} do
+      stale = record(cwd, "job-1", "echo never", epoch: @epoch - 1)
 
       assert {:error, :stale_epoch} = JobOwner.start_foreground(owner, stale, run_opts(id))
       refute_received {:job_started, _id, _epoch}
       refute_received {:fake_command, ^id, :started, _info}
     end
 
-    test "refuses to run the same job id twice", %{owner: owner, id: id} do
-      record = record("job-1", "serve", background?: true)
+    test "refuses to run the same job id twice", %{owner: owner, id: id, cwd: cwd} do
+      record = record(cwd, "job-1", "serve", background?: true)
 
       assert :ok = start_background(owner, record, id)
       assert {:error, :already_running} = start_background(owner, record, id)
@@ -132,16 +188,20 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   end
 
   describe "cancel/2" do
-    test "kills a running job and reports it cancelled", %{owner: owner, id: id} do
-      assert :ok = start_background(owner, record("job-1", "serve", background?: true), id)
+    test "kills a running job and reports it cancelled", %{owner: owner, id: id, cwd: cwd} do
+      assert :ok = start_background(owner, record(cwd, "job-1", "serve", background?: true), id)
       await_command(id)
 
       assert :ok = JobOwner.cancel(owner, "job-1")
       assert_received {:job_settled, "job-1", @epoch, :cancelled, nil, _output}
     end
 
-    test "errors a waiting foreground caller when its job is cancelled", %{owner: owner, id: id} do
-      caller = start_foreground(owner, record("job-1", "serve"), id)
+    test "errors a waiting foreground caller when its job is cancelled", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      caller = start_foreground(owner, record(cwd, "job-1", "serve"), id)
       await_command(id)
 
       assert :ok = JobOwner.cancel(owner, "job-1")
@@ -150,8 +210,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
                Task.await(caller, wait_timeout())
     end
 
-    test "returns not found for an ended or unknown job", %{owner: owner, id: id} do
-      assert :ok = start_background(owner, record("job-1", "echo fast", background?: true), id)
+    test "returns not found for an ended or unknown job", %{owner: owner, id: id, cwd: cwd} do
+      assert :ok =
+               start_background(owner, record(cwd, "job-1", "echo fast", background?: true), id)
+
       FakeCommand.emit(await_command(id), id, {:exit_status, 0})
       assert_receive {:job_settled, "job-1", @epoch, _outcome, _code, _output}
 
@@ -161,12 +223,13 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
     test "a start that arrives after its cancel is refused and never runs", %{
       owner: owner,
-      id: id
+      id: id,
+      cwd: cwd
     } do
       assert {:error, :job_not_found} = JobOwner.cancel(owner, "job-1")
 
       assert {:error, :cancelled} =
-               start_background(owner, record("job-1", "echo late", background?: true), id)
+               start_background(owner, record(cwd, "job-1", "echo late", background?: true), id)
 
       refute_received {:job_started, "job-1", @epoch}
       refute_received {:fake_command, ^id, :started, _info}
@@ -176,9 +239,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   describe "auto-background" do
     test "a foreground job still running at the threshold returns its id and keeps running", %{
       owner: owner,
-      id: id
+      id: id,
+      cwd: cwd
     } do
-      caller = start_foreground(owner, record("job-1", "make", timeout_secs: 30), id)
+      caller = start_foreground(owner, record(cwd, "job-1", "make", timeout_secs: 30), id)
       pid = await_command(id)
       feed(pid, id, "started\n")
 
@@ -196,8 +260,8 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert preview =~ "done"
     end
 
-    test "a job that ends before the threshold is never moved", %{owner: owner, id: id} do
-      caller = start_foreground(owner, record("job-1", "echo quick"), id)
+    test "a job that ends before the threshold is never moved", %{owner: owner, id: id, cwd: cwd} do
+      caller = start_foreground(owner, record(cwd, "job-1", "echo quick"), id)
       FakeCommand.emit(await_command(id), id, {:exit_status, 0})
       assert {:settled, {:ok, _output}, {:completed, 0}} = Task.await(caller, wait_timeout())
 
@@ -208,8 +272,8 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   end
 
   describe "live output and input" do
-    test "a running job's output can be read while it runs", %{owner: owner, id: id} do
-      assert :ok = start_background(owner, record("job-1", "serve", background?: true), id)
+    test "a running job's output can be read while it runs", %{owner: owner, id: id, cwd: cwd} do
+      assert :ok = start_background(owner, record(cwd, "job-1", "serve", background?: true), id)
       feed(await_command(id), id, "first\n")
 
       assert {:ok, view, %{total_bytes: 6}} = JobOwner.output(owner, "job-1")
@@ -222,9 +286,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     test "input sent before the command starts waits for it, and later input goes straight through",
          %{
            owner: owner,
-           id: id
+           id: id,
+           cwd: cwd
          } do
-      record = record("job-1", "read first; cat", background?: true)
+      record = record(cwd, "job-1", "read first; cat", background?: true)
       backend = FakeCommand.backend(id, hold_start: true)
       assert :ok = JobOwner.start_background(owner, record, command_backend: backend)
       assert_receive {:fake_command, ^id, :started, %{pid: pid, opts: opts}}
@@ -244,8 +309,12 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert :ok = JobOwner.cancel(owner, "job-1")
     end
 
-    test "input closed before the command starts refuses more input", %{owner: owner, id: id} do
-      record = record("job-1", "cat", background?: true)
+    test "input closed before the command starts refuses more input", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      record = record(cwd, "job-1", "cat", background?: true)
       backend = FakeCommand.backend(id, hold_start: true)
       assert :ok = JobOwner.start_background(owner, record, command_backend: backend)
       assert_receive {:fake_command, ^id, :started, _info}
@@ -255,8 +324,12 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert :ok = JobOwner.cancel(owner, "job-1")
     end
 
-    test "a foreground job reads no input, and input to it is refused", %{owner: owner, id: id} do
-      caller = start_foreground(owner, record("job-1", "cat", timeout_secs: 30), id)
+    test "a foreground job reads no input, and input to it is refused", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      caller = start_foreground(owner, record(cwd, "job-1", "cat", timeout_secs: 30), id)
       assert_receive {:fake_command, ^id, :started, %{pid: pid, opts: opts}}
       assert opts[:input?] == false
 
@@ -270,12 +343,13 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   describe "start_service/3" do
     test "a service without a readiness condition returns at once and runs with no deadline", %{
       owner: owner,
-      id: id
+      id: id,
+      cwd: cwd
     } do
       assert {:running, :none} =
                JobOwner.start_service(
                  owner,
-                 service("job-1", "web", "serve", nil),
+                 service(cwd, "job-1", "web", "serve", nil),
                  run_opts(id)
                )
 
@@ -285,13 +359,21 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert_receive {:job_settled, "job-1", @epoch, :cancelled, nil, _output}
     end
 
-    test "a service becomes ready when its port accepts connections", %{owner: owner, id: id} do
+    test "a service becomes ready when its port accepts connections", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
       {:ok, probe} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(probe)
       :ok = :gen_tcp.close(probe)
 
       waiter =
-        start_service(owner, service("job-1", "api", "serve", %{pattern: nil, port: port}), id)
+        start_service(
+          owner,
+          service(cwd, "job-1", "api", "serve", %{pattern: nil, port: port}),
+          id
+        )
 
       await_command(id)
       assert Task.yield(waiter, 0) == nil
@@ -309,9 +391,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     test "a service becomes ready when its output matches the pattern, even split across chunks",
          %{
            owner: owner,
-           id: id
+           id: id,
+           cwd: cwd
          } do
-      record = service("job-1", "web", "serve", %{pattern: "listening on \\d+", port: nil})
+      record = service(cwd, "job-1", "web", "serve", %{pattern: "listening on \\d+", port: nil})
       waiter = start_service(owner, record, id)
       pid = await_command(id)
 
@@ -324,8 +407,12 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert :ok = JobOwner.cancel(owner, "job-1")
     end
 
-    test "a readiness timeout is reported and leaves the service running", %{owner: owner, id: id} do
-      record = service("job-1", "web", "serve", %{pattern: "never", port: nil})
+    test "a readiness timeout is reported and leaves the service running", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
+      record = service(cwd, "job-1", "web", "serve", %{pattern: "never", port: nil})
       waiter = start_service(owner, record, id)
       feed(await_command(id), id, "booting\n")
 
@@ -340,9 +427,17 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert :ok = JobOwner.cancel(owner, "job-1")
     end
 
-    test "a service that exits before it is ready returns its end", %{owner: owner, id: id} do
+    test "a service that exits before it is ready returns its end", %{
+      owner: owner,
+      id: id,
+      cwd: cwd
+    } do
       waiter =
-        start_service(owner, service("job-1", "web", "serve", %{pattern: "ready", port: nil}), id)
+        start_service(
+          owner,
+          service(cwd, "job-1", "web", "serve", %{pattern: "ready", port: nil}),
+          id
+        )
 
       pid = await_command(id)
       feed(pid, id, "boom\n")
@@ -356,13 +451,14 @@ defmodule MingaAgent.Tools.JobOwnerTest do
   describe "reap_all/1" do
     test "kills running jobs without reporting ends and errors foreground callers", %{
       owner: owner,
-      id: id
+      id: id,
+      cwd: cwd
     } do
-      assert :ok = start_background(owner, record("job-1", "serve", background?: true), id)
+      assert :ok = start_background(owner, record(cwd, "job-1", "serve", background?: true), id)
       await_command(id)
 
       foreground_id = make_ref()
-      caller = start_foreground(owner, record("job-2", "serve"), foreground_id)
+      caller = start_foreground(owner, record(cwd, "job-2", "serve"), foreground_id)
       await_command(foreground_id)
 
       assert :ok = JobOwner.reap_all(owner)
@@ -371,7 +467,11 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
       # Reaped ids no longer occupy the owner.
       assert :ok =
-               start_background(owner, record("job-1", "echo y", background?: true), make_ref())
+               start_background(
+                 owner,
+                 record(cwd, "job-1", "echo y", background?: true),
+                 make_ref()
+               )
     end
   end
 
@@ -405,10 +505,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     :ok
   end
 
-  defp record(id, command, opts \\ []) do
+  defp record(cwd, id, command, opts \\ []) do
     spec = %{
       command: command,
-      cwd: "/tmp",
+      cwd: cwd,
       background?: Keyword.get(opts, :background?, false),
       timeout_secs: Keyword.get(opts, :timeout_secs, 10)
     }
@@ -416,10 +516,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     Record.admit(id, Keyword.get(opts, :epoch, @epoch), spec, DateTime.utc_now())
   end
 
-  defp service(id, name, command, ready) do
+  defp service(cwd, id, name, command, ready) do
     spec = %{
       command: command,
-      cwd: "/tmp",
+      cwd: cwd,
       background?: false,
       timeout_secs: 10,
       name: name,

@@ -14,7 +14,7 @@ OUT=os.environ["OUT_DIR"]; os.makedirs(OUT,exist_ok=True)
 def mline(num,text,bg="",numcol="#7a7c85",mark=""):
     return f'<div class="ln" style="background:{bg}"><span class="num" style="color:{numcol}">{num}</span><span class="sign"></span><span class="bar">{mark}</span><span class="code">{text}</span></div>'
 def needs_seg():
-    return f'<span style="display:flex;align-items:center;gap:6px;color:#f2b544">{B.st("Needs you",12)}Needs you</span>'
+    return f'<span style="display:flex;align-items:center;gap:6px;color:#f2b544;font-weight:600">{B.st("Needs you",12)}1 needs you</span>'
 ADDBG="rgba(127,191,122,0.10)"
 
 # ===== 1. minga.approval.diff
@@ -33,7 +33,7 @@ pb=G.Grid(TW,3,bg="#1b1c21"); pb.box(0,0,3,TW,G.AMBER,"#1b1c21",bottom=[("y",G.T
 pb.put(1,2,"Create usage_limit_test.exs?",G.TXT)
 for y in range(3):
     for x in range(TW): g.c[15+y][x]=list(pb.c[y][x])
-tmode(g,18,parts=[(" *minga-approval* ",G.TXT,"#30313a","b"),(" ◉ Needs you ",G.AMBER,"#3a3120","b")],right=" 1:1 ")
+tmode(g,18,parts=[(" *minga-approval* ",G.TXT,"#30313a","b"),(" ◉ 1 needs you ",G.AMBER,"#3a3120","b")],right=" 1:1 ")
 write("Batch2_minga_approval_diff.dc.html",board("Batch 2: approval with its diff",("= on a needs-you row","see exactly what Minga will create or change; the question stays answerable"),mac,"",tterm(g,"TUI","the diff fills the drawer; the prompt sits in a bordered minibuffer"),
  [("y","minga.tasks.working (approved once)"),("a","minga.tasks.working (always for this session)"),("t","minga.tasks.working (for this turn)"),("n","minga.tasks.working (denied, Minga is told why it stopped)"),("]h / [h","next / previous change when the request edits several places"),("esc / q","minga.tasks.needs_you")],
  "The prompt border uses the needs-you colour role. Same keys as the drawer row and the notification, so the answer does not depend on where you see the question."))
@@ -53,7 +53,7 @@ hdr=f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:10
 body=f'<div style="flex:1;min-height:0;display:flex;flex-direction:column">{hdr}<div style="flex:1;overflow:hidden;padding-top:6px;font-family:ui-monospace,monospace;font-size:12.5px">{ol}</div></div>'
 mac=macwin(body+modeline(file="*minga-output*",minga=f'{B.st("Failed",12)}<span style="color:#e5707a">1 failed</span>',right="read only",pos="5:4"),title="*minga-output*",path="Run the session test suite")
 g=G.Grid(TW,TH)
-g.box(0,0,18,TW,G.FOCUS,G.BG,title=[("*minga-output*",G.SUB),("  ◆ ",G.RED),("Run the session test suite",G.TXT,"b"),("  Failed · exit 1",G.RED)],bottom=[("r",G.TXT),(" retry  ",G.DIM),("f",G.TXT),(" ask Minga to fix  ",G.DIM),("↩",G.TXT),(" open file:line  ",G.DIM),("q",G.TXT),(" close",G.DIM)],bottom_right=[("11m ago",G.FAINT)])
+g.box(0,0,18,TW,G.FOCUS,G.BG,title=[("*minga-output*",G.SUB),("  ⊗ ",G.RED),("Run the session test suite",G.TXT,"b"),("  Failed · exit 1",G.RED)],bottom=[("r",G.TXT),(" retry  ",G.DIM),("f",G.TXT),(" ask Minga to fix  ",G.DIM),("↩",G.TXT),(" open file:line  ",G.DIM),("q",G.TXT),(" close",G.DIM)],bottom_right=[("11m ago",G.FAINT)])
 RB="#33262a"
 for i,(t,c,bg) in enumerate(out):
     r=1+i; plain=t.replace("<u>","").replace("</u>","")
@@ -65,7 +65,7 @@ for i,(t,c,bg) in enumerate(out):
         x=g.put(r,2,pre,G.CODE,b); x=g.put(r,x,link,G.BLUE,b,"bu"); g.put(r,x,post,G.CODE,b)
     else:
         g.put(r,2,plain[:TW-4],col,b)
-tmode(g,18,parts=[(" *minga-output* ",G.TXT,"#30313a","b"),(" ◆ 1 failed ",G.RED,"#3a2328","b")],right=" 5:4 ")
+tmode(g,18,parts=[(" *minga-output* ",G.TXT,"#30313a","b"),(" ⊗ 1 failed ",G.RED,"#3a2328","b")],right=" 5:4 ")
 write("Batch2_minga_task_output.dc.html",board("Batch 2: a task's output",("o on a failed or waiting row","target: read-only output buffer with highlighted failures and exact local references"),mac,"",tterm(g,"TUI","planned exact in-editor references, independent of OSC 8"),
  [("r","minga.tasks.working (retry the task)"),("f","minga.conversation (asks Minga to fix it, with this output attached)"),("↩ on a file:line","edit.plain (opens the file at that line)"),("]] / [[","next / previous failure"),("q","minga.tasks.list")],
  "Read only: Vim motions, search and yank work, nothing edits the log. A waiting task's output shows the same buffer with the Waiting state and its retry time. Today's Tasks output drawer only opens the first matching reference with Enter. Highlighted failures and exact per-reference navigation are target behavior, not shipped. Runs S1 (#4389) owns the shared output matcher."))
@@ -104,14 +104,14 @@ write("Batch2_start_first_run.dc.html",board("Batch 2: first run",("First launch
 q=f'''<div style="flex:none;background:#1b1c21;border-top:1px solid #5b9bd5;padding:8px 14px;font-size:13px;display:flex;flex-direction:column;gap:6px">
 <div style="display:flex;align-items:center;gap:10px"><span style="color:#ecebe8;font-weight:600">Quit Minga?</span><span style="color:#a5a39e">2 unsaved files</span><span style="color:#7a7c85">·</span><span style="display:flex;align-items:center;gap:6px;color:#b98cf0">{B.st("Working",12)}Minga is editing chrome_state.ex</span></div>
 <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#8f8d88"><span>Minga's task stops; its changes stay for review next time.</span><span style="flex:1"></span>{hint("s","save all and quit")}<span style="width:8px"></span>{hint("d","discard and quit")}<span style="width:8px"></span>{hint("esc","cancel")}</div></div>'''
-mac=macwin(editor_area(code(10,minga="unreviewed"))+q+modeline(file="chrome_state.ex",minga=f'{B.st("Working",12)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing 2/3</span>',right="Elixir"))
+mac=macwin(editor_area(code(10,minga="unreviewed"))+q+modeline(file="chrome_state.ex",minga=f'{B.st("Working",12)}<span style="color:#b98cf0">1 working</span>',right="Elixir"))
 g=G.Grid(TW,TH); tcode(g,13,minga="unreviewed",dim=False)
 pb=G.Grid(TW,4,bg="#1b1c21"); pb.box(0,0,4,TW,G.FOCUS,"#1b1c21",title=[("Quit Minga?",G.TXT,"b")],bottom=[("s",G.TXT),(" save all and quit  ",G.DIM),("d",G.TXT),(" discard and quit  ",G.DIM),("esc",G.TXT),(" cancel",G.DIM)])
 pb.segs(1,2,[("2 unsaved files",G.SUB),("  ·  ",G.FAINT),("◐ ",G.PURPLED),("Minga is editing chrome_state.ex",G.PURPLE)])
 pb.put(2,2,"Minga's task stops; its changes stay for review next time.",G.DIM)
 for y in range(4):
     for x in range(TW): g.c[14+y][x]=list(pb.c[y][x])
-tmode(g,18,parts=[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ◐ Minga editing 2/3 ",G.PURPLE,"#25262c")])
+tmode(g,18,parts=[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ◐ 1 working ",G.PURPLE,"#25262c")])
 write("Batch2_start_quit_confirm.dc.html",board("Batch 2: quit with something at stake",("SPC q q or ⌘Q","the prompt says what is at stake; s and d name the action, so there is no y/n guessing"),mac,"",tterm(g,"TUI","bordered minibuffer with the stakes in the title line"),
  [("s","start.quit.farewell (saves every unsaved file first)"),("d","start.quit.farewell (unsaved edits are dropped)"),("esc","edit.plain")],
  "Only shown when something is at stake; a clean quit goes straight to the farewell. Minga's unreviewed changes are never discarded by quitting."))

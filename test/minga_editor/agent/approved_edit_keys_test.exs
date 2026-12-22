@@ -2,7 +2,7 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
   @moduledoc """
   After an approved agent edit, the editor keeps handling keys (#3786).
   """
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
@@ -42,6 +42,7 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
       )
 
     options = start_supervised!({Options, name: :"approved_edit_options_#{suffix}"})
+    Options.set(options, :agent_tool_approval, :destructive)
     Options.set(options, :agent_model, "#{route_id}:#{model_id}")
 
     path = Path.join(dir, "notes.md")

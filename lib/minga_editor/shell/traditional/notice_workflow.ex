@@ -24,6 +24,8 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   @timeout_ms 2_000
 
+  @type publication_origin :: {Notice.id(), reference()}
+
   @type inspection :: %{
           id: Notice.id(),
           message: String.t(),
@@ -56,18 +58,47 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
       when is_binary(message) and is_list(actions) do
     state = cancel_current_timer(state)
 
-    case OperationFeedback.selected(state.feedback.operation_feedback) do
-      %Operation{status: status} when status in [:pending, :queued, :running] ->
-        log_hidden(state, message)
-
-      _terminal_or_absent ->
-        publish_visible(state, message, actions, action_source)
-    end
+    if operation_owns_lane?(state),
+      do: log_hidden(state, message),
+      else: publish_visible(state, message, actions, action_source, nil)
   end
 
   def publish(%EditorState{} = state, message, _actions, _action_source)
       when is_binary(message) do
     MessageLog.append_to_store(state, message, :info)
+  end
+
+  @doc "Captures the notice generation and the owner of a future asynchronous result."
+  @spec publication_origin(EditorState.t(), reference()) :: publication_origin()
+  def publication_origin(%{shell_runtime: %{state: %ShellState{notice: notice}}}, owner),
+    do: {notice.id, owner}
+
+  def publication_origin(%EditorState{}, owner), do: {0, owner}
+
+  @doc "Publishes a result unless another operation or newer unrelated notice owns the lane."
+  @spec publish_correlated(EditorState.t(), String.t(), publication_origin()) ::
+          {:ok, EditorState.t()} | :superseded
+  def publish_correlated(
+        %{shell_runtime: %{state: %ShellState{notice: notice}}} = state,
+        message,
+        {generation, owner}
+      ) do
+    if (notice.id <= generation or notice.owner == owner or not Notice.present?(notice)) and
+         not operation_owns_lane?(state) do
+      {:ok, publish_visible(cancel_current_timer(state), message, [], nil, owner)}
+    else
+      :superseded
+    end
+  end
+
+  def publish_correlated(%EditorState{}, _message, _origin), do: :superseded
+
+  @spec operation_owns_lane?(EditorState.t()) :: boolean()
+  defp operation_owns_lane?(state) do
+    match?(
+      %Operation{status: status} when status in [:pending, :queued, :running],
+      OperationFeedback.selected(state.feedback.operation_feedback)
+    )
   end
 
   @doc """
@@ -122,7 +153,9 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   @spec current_source(EditorState.t()) :: Notice.action_source() | nil
   def current_source(%{workspace: %{buffers: %{active: buffer}}} = state) when is_pid(buffer) do
     context = Buffer.cursor_context(buffer)
-    {buffer, context.version, CursorContext.position(context), active_tab_id(state)}
+
+    {buffer, {context.version, context.sequence}, CursorContext.position(context),
+     active_tab_id(state)}
   end
 
   def current_source(%EditorState{}), do: nil
@@ -133,11 +166,13 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   def source_current?(
         %{workspace: %{buffers: %{active: buffer}}} = state,
-        {buffer, version, cursor, _tab_id} = source
+        {buffer, {version, sequence}, cursor, _tab_id} = source
       ) do
     if source_identity_current?(state, source) do
       context = Buffer.cursor_context(buffer)
-      context.version == version and CursorContext.position(context) == cursor
+
+      context.version == version and context.sequence == sequence and
+        CursorContext.position(context) == cursor
     else
       false
     end
@@ -172,17 +207,27 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   def reconcile_source(state), do: state
 
   @doc "Retires a notice when a buffer change advances past its captured revision."
-  @spec source_edited(EditorState.t(), pid(), non_neg_integer() | nil) :: EditorState.t()
+  @spec source_edited(
+          EditorState.t(),
+          pid(),
+          {non_neg_integer() | nil, Minga.Buffer.ChangeLog.sequence() | nil}
+        ) :: EditorState.t()
   def source_edited(
-        %{shell_runtime: %{state: %{notice: %Notice{action_source: {buffer, shown, _, _}}}}} =
-          state,
+        %{
+          shell_runtime: %{
+            state: %{
+              notice: %Notice{action_source: {buffer, {shown_version, shown_sequence}, _, _}}
+            }
+          }
+        } = state,
         buffer,
-        version
+        {version, sequence}
       )
-      when is_integer(version) and version > shown,
+      when (is_integer(sequence) and sequence > shown_sequence) or
+             (is_nil(sequence) and is_integer(version) and version > shown_version),
       do: dismiss(state)
 
-  def source_edited(state, _buffer, _version), do: state
+  def source_edited(state, _buffer, _revision), do: state
 
   @spec active_tab_id(EditorState.t()) :: MingaEditor.State.Tab.id() | nil
   defp active_tab_id(state) do
@@ -282,12 +327,16 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
           EditorState.t(),
           String.t(),
           [Minga.RenderModel.UI.EmptyList.Action.t()],
-          Notice.action_source() | nil
+          Notice.action_source() | nil,
+          reference() | nil
         ) ::
           EditorState.t()
-  defp publish_visible(state, message, actions, action_source) do
+  defp publish_visible(state, message, actions, action_source, owner) do
     state =
-      update_shell_state(state, &ShellState.publish_notice(&1, message, actions, action_source))
+      update_shell_state(
+        state,
+        &ShellState.publish_notice(&1, message, actions, action_source, owner)
+      )
 
     %Notice{id: id} = state.shell_runtime.state.notice
 

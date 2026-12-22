@@ -4,9 +4,11 @@ defmodule MingaEditor.BufferActivation do
   alias MingaEditor.HighlightSync
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
+  alias MingaEditor.State.Windows
 
   @type state :: EditorState.t()
   @type option ::
@@ -28,25 +30,31 @@ defmodule MingaEditor.BufferActivation do
       Keyword.get(opts, :record_jump?, true) and
         state.buffer_lifecycle.buffer_add_context != :preview
 
-    state = %{
-      state
-      | workspace:
-          SessionState.activate_buffer(state.workspace, activation,
-            replace_window_content?: Keyword.get(opts, :replace_window_content?, false)
-          )
-    }
+    old_window = if record_jump?, do: Windows.active_struct(state.workspace.windows)
+
+    state =
+      %{
+        state
+        | workspace:
+            SessionState.activate_buffer(state.workspace, activation,
+              replace_window_content?: Keyword.get(opts, :replace_window_content?, false)
+            )
+      }
+      |> MingaEditor.WindowSync.sync_active_window()
+
+    state = ModalWorkflow.reconcile_completion_buffer(state)
 
     state =
       if Keyword.get(opts, :notify_shell?, true) do
         synchronize_shell(state)
       else
-        state
+        reconcile_completion_after_switch(state)
       end
 
     state = HighlightSync.ensure_active_buffer_presentation(state, old_buffer)
 
     if record_jump?,
-      do: MingaEditor.Editing.record_buffer_leave(state, old_buffer),
+      do: MingaEditor.Editing.record_buffer_leave(state, old_window, old_buffer),
       else: state
   end
 
@@ -66,6 +74,16 @@ defmodule MingaEditor.BufferActivation do
         {runtime, workspace} = Runtime.route_buffer_switched(state.shell_runtime, state.workspace)
 
         %{state | shell_runtime: runtime, workspace: workspace}
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
     end
   end
+
+  @spec reconcile_completion_after_switch(state()) :: state()
+  defp reconcile_completion_after_switch(
+         %{buffer_lifecycle: %{buffer_add_context: :preview}} = state
+       ),
+       do: state
+
+  defp reconcile_completion_after_switch(state),
+    do: MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale(state)
 end

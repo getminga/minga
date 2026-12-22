@@ -3,7 +3,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   Files dropped on the conversation in the macOS app attach as numbered markers, and a marker's capsule can be opened, removed, moved and acted on (#5297).
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import Hammox
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
@@ -34,7 +34,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "pixels">>
   @drop_result Opcodes.gui_drop_result()
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = tags do
     path = Path.join(dir, "journey.txt")
     File.write!(path, "A file beside the conversation")
     options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
@@ -55,6 +55,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         agent_arrival_budget_ms: 4_000,
         clipboard: :unnamedplus,
         clipboard_server: clipboard,
+        rendering: if(Map.get(tags, :rendered, false), do: :enabled, else: :disabled),
         record_packets: true
       )
 
@@ -67,6 +68,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   end
 
   describe "dropping files" do
+    @tag :rendered
     test "on the composer, the images land at the drop point in drop order as one undo step", %{
       editor_ctx: ctx,
       dir: dir
@@ -245,6 +247,76 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert_logged(:warning, "Not attached: #{notes}, because only PNG, JPEG, GIF or WebP")
       assert prompt(ctx) == ""
     end
+
+    test "removing the only attached image from an empty composer autosaves without crashing", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      shot = write_png(dir, "only.png")
+      drop(ctx, 9, :transcript, [shot])
+      await_markers(ctx, 1)
+
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      marker = DraftImages.marker(id)
+      action(ctx, id, :remove)
+
+      # Remove the trailing space left after the marker so the composer text is completely empty.
+      if prompt(ctx) == " " do
+        send_keys_sync(ctx, "<Esc>x")
+      end
+
+      assert prompt(ctx) == ""
+      refute DraftImages.empty?(draft_images(ctx))
+
+      empty_marker =
+        Minga.Buffer.inspection_marker(editor_state(ctx).workspace.agent_ui.panel.prompt_buffer)
+
+      wait_until(
+        ctx,
+        fn state ->
+          case state.workspace.agent_ui.draft_save do
+            %{request: {:ready, _, ^empty_marker}} -> true
+            %{request: {:saving, _, _, _, ^empty_marker}} -> true
+            %{request: {:ready, _, _}, timer: timer} when is_reference(timer) -> true
+            _ -> false
+          end
+        end,
+        message: "expected clearing the composer to schedule or complete a draft save"
+      )
+
+      state = editor_state(ctx)
+
+      case state.workspace.agent_ui.draft_save do
+        %{request: {:ready, _, ^empty_marker}} ->
+          :ok
+
+        %{timer: token} when is_reference(token) ->
+          owner = MingaEditor.State.Conversations.focused_id(state)
+          send(ctx.editor, {:composer_draft_due, owner, token})
+
+        _already_saving ->
+          :ok
+      end
+
+      wait_until(
+        ctx,
+        fn state ->
+          match?(
+            %{request: {:ready, _, ^empty_marker}},
+            state.workspace.agent_ui.draft_save
+          )
+        end,
+        message: "expected the empty-text draft with retained images to finish saving"
+      )
+
+      assert Process.alive?(ctx.editor)
+      assert prompt(ctx) == ""
+      refute DraftImages.empty?(draft_images(ctx))
+
+      send_keys_sync(ctx, "uu")
+      assert String.contains?(prompt(ctx), marker)
+      assert DraftImages.live_ids(draft_images(ctx), prompt(ctx)) == [id]
+    end
   end
 
   describe "a marker's capsule" do
@@ -301,11 +373,26 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert File.read!(opened) == bytes
       assert {:ok, %{access: :read}} = File.stat(opened)
 
-      # Clearing the draft deletes the copy.
+      # Clearing the draft deletes the copy, in a task off the Editor; the discard span's stop says it is done.
+      handler_id = {__MODULE__, :draft_images_discard, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:minga, :agent, :draft_images_discard, :stop],
+          fn _event, _measurements, %{paths: paths}, recipient ->
+            if opened in paths, do: send(recipient, :opened_copy_discarded)
+          end,
+          test
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
       Call.replace_state(ctx.editor, fn state ->
         Workflow.install_agent_ui(state, PromptBuffer.clear_input(state.workspace.agent_ui))
       end)
 
+      assert_receive :opened_copy_discarded
       refute File.exists?(opened)
     end
 
@@ -357,6 +444,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "ab cd "
     end
 
+    @tag :rendered
     test "dragging moves the marker as one undo step, keeping its number and image", %{
       editor_ctx: ctx,
       id: id,
@@ -373,6 +461,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "ab cd" <> marker <> " "
     end
 
+    @tag :rendered
     test "a landing inside the marker itself changes nothing", %{
       editor_ctx: ctx,
       id: id,
@@ -391,6 +480,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "ab cd" <> marker <> " "
     end
 
+    @tag :rendered
     test "Shift-click inside a capsule extends the selection only to the marker's edge", %{
       editor_ctx: ctx,
       marker: marker

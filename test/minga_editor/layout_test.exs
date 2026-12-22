@@ -51,7 +51,7 @@ defmodule MingaEditor.LayoutTest do
 
   # ── Helpers ──────────────────────────────────────────────────────────────────
 
-  defp new_state(rows, cols) do
+  defp new_state(rows, cols, frontend_type \\ :native_gui) do
     vp = Viewport.new(rows, cols)
 
     %EditorState{
@@ -59,7 +59,7 @@ defmodule MingaEditor.LayoutTest do
         port_manager: nil,
         terminal_viewport: vp,
         capabilities: %MingaEditor.Frontend.Capabilities{
-          frontend_type: :native_gui,
+          frontend_type: frontend_type,
           semantic_ui: true
         }
       },
@@ -212,8 +212,25 @@ defmodule MingaEditor.LayoutTest do
   # ── Splits (shared window-subdivision math) ──────────────────────────────────
 
   describe "compute/1 with vertical split" do
-    test "two buffer panes reserve a top label row but no per-window modeline" do
+    test "two buffer panes mark pane_header without reserving a TUI label row on native GUI" do
       state = new_state(24, 80) |> with_vsplit()
+      layout = Layout.compute(state)
+
+      assert map_size(layout.window_layouts) == 2
+      %{1 => left, 2 => right} = layout.window_layouts
+
+      refute Map.has_key?(left, :modeline)
+      refute Map.has_key?(right, :modeline)
+
+      for pane <- [left, right] do
+        refute Map.has_key?(pane, :file_label)
+        assert pane.pane_header == true
+        assert pane.content == pane.total
+      end
+    end
+
+    test "two buffer panes reserve a top label row on TUI" do
+      state = new_state(24, 80, :tui) |> with_vsplit()
       layout = Layout.compute(state)
 
       assert map_size(layout.window_layouts) == 2
@@ -225,6 +242,7 @@ defmodule MingaEditor.LayoutTest do
       for pane <- [left, right] do
         {row, col, width, height} = pane.total
         assert pane.file_label == {row, col, width, 1}
+        assert Layout.pane_header_visible?(pane)
         assert pane.content == {row + 1, col, width, height - 1}
       end
     end
@@ -505,6 +523,31 @@ defmodule MingaEditor.LayoutTest do
       assert {0, chat_col, chat_width, 40} = chat.total
       assert chat_col == source_width + 1
       assert chat_col + chat_width == 120
+    end
+
+    test "a conversation beside a file enables pane_header on both panes without reserving a row on native GUI" do
+      state = new_state(40, 120) |> with_window() |> with_conversation_split()
+
+      %{1 => source, 2 => chat} = Layout.compute(state).window_layouts
+
+      for pane <- [source, chat] do
+        refute Map.has_key?(pane, :file_label)
+        assert pane.pane_header == true
+        assert pane.content == pane.total
+      end
+    end
+
+    test "a conversation beside a file gives both panes the same one-row label on TUI" do
+      state = new_state(40, 120, :tui) |> with_window() |> with_conversation_split()
+
+      %{1 => source, 2 => chat} = Layout.compute(state).window_layouts
+
+      for pane <- [source, chat] do
+        {row, col, width, height} = pane.total
+        assert pane.file_label == {row, col, width, 1}
+        assert Layout.pane_header_visible?(pane)
+        assert pane.content == {row + 1, col, width, height - 1}
+      end
     end
 
     test "single-window mode has no per-window modeline (status bar handles it)" do

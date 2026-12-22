@@ -5,6 +5,8 @@ defmodule MingaEditor.RenderPipeline.Input do
   The accepted Editor-to-Renderer value is `intent`. Materialization attaches only renderer-owned working values beside it: materialized windows, mutable frame-local workspace, composed highlights, caches, font registry, layout, focus tree, frame sequence, and the frontend's admission of the emitted frame.
   """
 
+  alias Minga.Buffer
+  alias Minga.Buffer.RenderSnapshot
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.FocusTree
   alias MingaEditor.Layout
@@ -56,7 +58,7 @@ defmodule MingaEditor.RenderPipeline.Input do
           composed_highlights: Intent.displayed_highlights(),
           edit_histories: %{optional(pid()) => MingaEditor.Renderer.EditHistory.t()},
           prompt: MingaEditor.Agent.View.PromptFrame.t() | nil,
-          frame_admission: MingaEditor.Frontend.Adapter.frame_admission() | nil,
+          frame_admission: MingaEditor.Frontend.Emit.frame_admission() | nil,
           residence_promotion?: boolean()
         }
 
@@ -202,16 +204,12 @@ defmodule MingaEditor.RenderPipeline.Input do
   def refresh_focus_tree(%__MODULE__{} = input),
     do: with_focus_tree(input, FocusTree.from_state(input))
 
-  @doc """
-  Installs the emit stage's results, including the frontend's admission of the frame.
-
-  `admission` is `nil` when emit submitted no frame.
-  """
+  @doc "Installs the emit stage's results, including local refusal or frontend admission."
   @spec accept_emit_results(
           t(),
           Caches.t(),
           FontRegistry.t(),
-          MingaEditor.Frontend.Adapter.frame_admission() | nil
+          MingaEditor.Frontend.Emit.frame_admission()
         ) :: t()
   def accept_emit_results(
         %__MODULE__{} = input,
@@ -309,8 +307,12 @@ defmodule MingaEditor.RenderPipeline.Input do
 
     fingerprint_data =
       case Map.get(scrolls, active) do
-        %{cursor_line: line, cursor_byte_col: col, snapshot: %{version: version}} ->
-          {{line, col}, version}
+        %{
+          cursor_line: line,
+          cursor_byte_col: col,
+          snapshot: %RenderSnapshot{version: version, change_sequence: sequence}
+        } ->
+          {{line, col}, {version, sequence}}
 
         _ ->
           buffer_fingerprint_data(input.workspace.buffers.active)
@@ -319,15 +321,19 @@ defmodule MingaEditor.RenderPipeline.Input do
     chrome_fingerprint(input, fingerprint_data)
   end
 
-  @spec chrome_fingerprint(t(), {{non_neg_integer(), non_neg_integer()}, non_neg_integer()}) ::
+  @spec chrome_fingerprint(
+          t(),
+          {{non_neg_integer(), non_neg_integer()},
+           {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
+        ) ::
           integer()
-  def chrome_fingerprint(%__MODULE__{} = input, {buf_cursor, buf_version}) do
+  def chrome_fingerprint(%__MODULE__{} = input, {buf_cursor, buf_revision}) do
     frame = input.intent.frame
 
     :erlang.phash2({
       input.workspace.buffers.active,
       buf_cursor,
-      buf_version,
+      buf_revision,
       frame.theme,
       status_bar_fingerprint(input),
       input.workspace.editing.mode,
@@ -349,13 +355,15 @@ defmodule MingaEditor.RenderPipeline.Input do
   end
 
   @spec buffer_fingerprint_data(pid() | nil) ::
-          {{non_neg_integer(), non_neg_integer()}, non_neg_integer()}
-  defp buffer_fingerprint_data(nil), do: {{0, 0}, 0}
+          {{non_neg_integer(), non_neg_integer()},
+           {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
+  defp buffer_fingerprint_data(nil), do: {{0, 0}, {0, 0}}
 
   defp buffer_fingerprint_data(buf) when is_pid(buf) do
-    {Minga.Buffer.cursor(buf), Minga.Buffer.version(buf)}
+    {{_path, version, sequence}, cursor} = Buffer.file_cursor_marker(buf)
+    {cursor, {version, sequence}}
   catch
-    :exit, _ -> {{0, 0}, 0}
+    :exit, _ -> {{0, 0}, {0, 0}}
   end
 
   @spec sync_active_window_cursor(t()) :: t()

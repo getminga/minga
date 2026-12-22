@@ -1,63 +1,2067 @@
-//! The GTK application: Minga's identity on the desktop and the window it opens.
+//! The GTK application: Minga's identity on the desktop, the window, and the connection to the BEAM.
+//!
+//! The BEAM starts this binary as its frontend, with its own stdin and stdout as the port (`docs/PROTOCOL.md`). Once the window knows how many rows and columns fit, the shell opens the connection with `ready`, and from then on:
+//!
+//! - **Frames.** The reader thread decodes each transaction and wakes the main loop, which hands it to `Model::handle_checked` with [`Chrome::stage`] as the check, so the model and the chrome publish together or not at all, and queues the status the model returns. Only then do the frame's effects run and the surfaces present the published model (`rust/AGENTS.md`, standing rule 6).
+//! - **Input.** Keys, input method text and pointer input go out through the surfaces' [`IntentSink`]; `ready`, `resize`, frame statuses and the quit handshake are sent here.
+//! - **Ending.** When the BEAM ends the input, or sends `renderer_shutdown`, the app exits, as the macOS app does; the BEAM's frontend manager starts a new frontend if the editor is still running. A `protocol_error` stops decoding and covers the window with the error.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
-use gtk::glib;
 use gtk::prelude::*;
-use minga_gtk::style::{Stylesheet, bundled_themes};
+use gtk::{gdk, gio, glib};
+use minga_gtk::editor::{EditorTheme, FontSpec, GridSize};
+use minga_gtk::shell::chrome::{Chrome, Effect, MAX_FRAME_COMMANDS, MAX_WINDOW_ROWS, effect_of};
+use minga_gtk::shell::composition::Ime;
+use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::shell::keys::{self, Commit, CommitOwner, KeyRoute};
+use minga_gtk::shell::notifications::DesktopNotifications;
+use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
+use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::editor::EditorSurface;
+use minga_gtk::surface::{
+    Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
+    install_output_drawer, minibuffer, modeline, notifications, output_drawer, panels, picker,
+    popups, task_review, tasks_drawer, which_key,
+};
+use minga_model::Model;
+use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
+use minga_model::design_tokens::ColorRole;
+use minga_model::model::Theme;
+use minga_wire::Command;
+use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
+use minga_wire::generated::opcodes::PROTOCOL_VERSION;
+use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
+use minga_wire::outbound::{
+    ActMenuAction, ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground,
+    GuiAction, LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction,
+    TasksDrawerInput, TextCommit, WindowRefMiss,
+};
 
 use crate::window::MingaWindow;
+use minga_gtk::overlay::{
+    ErrorOverlay, Notice, ResyncOverlay, ResyncState, route_overlay_key_press,
+};
 
 /// The app ID. KWin, GNOME Shell and the task switchers match the window to `dev.mingacode.Minga.desktop` and to the icon of the same name by it, and the remapper notes in docs/design/linux.md give it as the window class.
 pub const APP_ID: &str = "dev.mingacode.Minga";
 
-/// The theme the window is coloured with until the BEAM sends one: the editor's default theme (`:theme` in `lib/minga/config/options.ex`). The app shell replaces it with each `gui_theme` through [`Stylesheet::set_roles`].
+/// The theme the window is coloured with until the BEAM sends one: the editor's default theme (`:theme` in `lib/minga/config/options.ex`). Each `gui_theme` then recolours the window through [`Stylesheet::set_roles`].
 const DEFAULT_THEME: &str = "catppuccin_frappe";
 
-/// Runs the application until its window closes.
+/// The editor font family until the BEAM names one; an empty `set_font` name also means this primary font.
+const PRIMARY_FAMILY: &str = "monospace";
+
+/// Runs the application until the BEAM ends it.
 pub fn run() -> glib::ExitCode {
+    init_process_identity();
+    // Every BEAM starts its own frontend, so a second one must not hand its window to the first.
+    let app = gtk::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let shell: Rc<OnceCell<Rc<Shell>>> = Rc::new(OnceCell::new());
+    app.connect_startup(startup);
+    let held = Rc::clone(&shell);
+    app.connect_activate(move |app| {
+        if let Some(shell) = held.get() {
+            shell.window.present();
+            return;
+        }
+        let _ = held.set(Shell::build(app));
+    });
+    app.run_with_args::<&str>(&[])
+}
+
+pub(crate) fn init_process_identity() {
     glib::set_application_name("Minga");
     // The X11 window class is the program name, so the app ID is the window class on X11 too, as it is on Wayland.
     glib::set_prgname(Some(APP_ID));
-    let app = gtk::Application::builder().application_id(APP_ID).build();
-    // The stylesheet stays installed for as long as the application runs.
-    let stylesheet = OnceCell::new();
-    app.connect_startup(move |app| startup(app, &stylesheet));
-    app.connect_activate(activate);
-    app.run()
 }
 
-fn startup(_app: &gtk::Application, stylesheet: &OnceCell<Stylesheet>) {
-    let Some(display) = gtk::gdk::Display::default() else {
-        return;
-    };
-    match default_theme_roles() {
-        Ok(roles) => {
-            let _ = stylesheet.set(Stylesheet::install(&display, &roles));
-        }
-        Err(reason) => glib::g_warning!("minga", "the window keeps the desktop's theme: {reason}"),
-    }
+pub(crate) fn startup(_app: &gtk::Application) {
     // The icon an X11 window manager reads from the window itself; a Wayland compositor finds it through the desktop entry instead.
     gtk::Window::set_default_icon_name(APP_ID);
     // GTK capitalizes the program name for the class half of WM_CLASS; set it whole, so both halves are the app ID the remapper notes give.
-    if let Some(x11) = display.downcast_ref::<gdk_x11::X11Display>() {
+    if let Some(display) = gdk::Display::default()
+        && let Some(x11) = display.downcast_ref::<gdk_x11::X11Display>()
+    {
         x11.set_program_class(APP_ID);
     }
 }
 
-fn activate(app: &gtk::Application) {
-    // A second launch activates the running instance, which raises the window it already has.
-    if let Some(window) = app.active_window() {
-        window.present();
-        return;
+fn default_theme_roles() -> RoleColors {
+    match bundled_themes() {
+        Ok(themes) => {
+            if let Some(theme) = themes.into_iter().find(|t| t.id == DEFAULT_THEME) {
+                return theme.roles;
+            }
+            glib::g_warning!("minga", "no bundled theme {DEFAULT_THEME}");
+        }
+        Err(reason) => glib::g_warning!("minga", "the bundled themes did not load: {reason}"),
     }
-    MingaWindow::new(app).present();
+    RoleColors::from_fn(|_| minga_gtk::style::Rgb(0x80, 0x80, 0x80))
 }
 
-fn default_theme_roles() -> Result<minga_gtk::style::RoleColors, String> {
-    bundled_themes()?
-        .into_iter()
-        .find(|theme| theme.id == DEFAULT_THEME)
-        .map(|theme| theme.roles)
-        .ok_or_else(|| format!("no bundled theme {DEFAULT_THEME}"))
+/// The font the BEAM asked for, before it becomes a [`FontSpec`].
+#[derive(Clone, Debug)]
+struct FontState {
+    family: String,
+    size: f64,
+    fallback: Vec<String>,
+}
+
+impl Default for FontState {
+    fn default() -> FontState {
+        let spec = FontSpec::default();
+        FontState {
+            family: spec.family,
+            size: spec.size_px,
+            fallback: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReplayStats {
+    pub frames_committed: u64,
+    pub frames_rejected: u64,
+    pub decode_failures: Vec<String>,
+    pub rejection_reasons: Vec<String>,
+    pub protocol_errors: Vec<String>,
+}
+
+pub(crate) struct Shell {
+    app: gtk::Application,
+    window: MingaWindow,
+    connection: Rc<RefCell<Option<Connection>>>,
+    model: RefCell<Model>,
+    chrome: RefCell<Chrome>,
+    sink: IntentSink,
+    editor: Rc<EditorSurface>,
+    agent_chat: Option<agent::AgentSurface>,
+    agent_peek: Option<agent::AgentSurface>,
+    task_review: Rc<task_review::TaskReviewSurface>,
+    tasks_drawer: Rc<tasks_drawer::TasksDrawer>,
+    output_drawer: Rc<output_drawer::OutputDrawer>,
+    act_menu: Rc<act_menu::ActMenu>,
+    picker: picker::Picker,
+    drawers_box: gtk::Box,
+    surfaces: Vec<Box<dyn Surface>>,
+    stylesheet: Option<Stylesheet>,
+    default_roles: RoleColors,
+    theme: RefCell<Option<Theme>>,
+    font: RefCell<FontState>,
+    quit: RefCell<QuitHandshake>,
+    notifications: RefCell<DesktopNotifications>,
+    error: ErrorOverlay,
+    resync: ResyncOverlay,
+    resync_state: Rc<RefCell<ResyncState>>,
+    notice: Notice,
+    im: gtk::IMMulticontext,
+    /// The composition lifecycle on `im`, set once the shell exists.
+    ime: OnceCell<Rc<Ime>>,
+    /// Set by a `protocol_error`: nothing more is decoded.
+    halted: Cell<bool>,
+    /// Set by `renderer_shutdown`; the app exits once the current delivery returns.
+    exit_requested: Cell<bool>,
+    /// True during offline Storyboard transcript replay: disables live stdin/stdout connections and desktop notifications.
+    storyboard_mode: bool,
+    /// Replay metrics accumulated for the current Storyboard transcript.
+    storyboard_stats: RefCell<ReplayStats>,
+    /// The text last put on the primary selection, so an unchanged selection is not set again.
+    primary: RefCell<Option<String>>,
+    /// Coalesces the connection's wakes: true while a pump is scheduled.
+    wake_pending: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// The shell the main loop pumps when the connection wakes it. The wake comes from the connection's threads, which can only send a `Send` closure to the main context; the closure finds the shell here.
+    static PUMP: RefCell<Option<std::rc::Weak<Shell>>> = const { RefCell::new(None) };
+}
+
+impl Shell {
+    fn build(app: &gtk::Application) -> Rc<Shell> {
+        Shell::build_with(app, None)
+    }
+
+    pub(crate) fn build_for_storyboard(
+        app: &gtk::Application,
+        width: i32,
+        height: i32,
+    ) -> Rc<Shell> {
+        Shell::build_with(app, Some((width, height)))
+    }
+
+    pub(crate) fn window(&self) -> &MingaWindow {
+        &self.window
+    }
+
+    fn build_with(app: &gtk::Application, storyboard_size: Option<(i32, i32)>) -> Rc<Shell> {
+        let storyboard_mode = storyboard_size.is_some();
+        if storyboard_mode {
+            agent::transcript::set_storyboard_mode(true);
+        }
+        let default_roles = default_theme_roles();
+        let stylesheet = gdk::Display::default().map(|d| Stylesheet::install(&d, &default_roles));
+        let window = MingaWindow::new(app);
+        if let Some((width, height)) = storyboard_size {
+            window.fix_size(width, height);
+        }
+        let connection: Rc<RefCell<Option<Connection>>> = Rc::new(RefCell::new(None));
+        let sink = {
+            let connection = Rc::clone(&connection);
+            IntentSink::new(move |message| {
+                connection
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| c.send(message).is_ok())
+            })
+        };
+
+        let editor = EditorSurface::new(sink.clone());
+        editor.set_theme(EditorTheme::from_roles(&default_roles));
+        let mut surfaces: Vec<Box<dyn Surface>> = vec![
+            Box::new(Rc::clone(&editor)),
+            Box::new(modeline::Modeline::new(sink.clone())),
+        ];
+        for kind in panels::KINDS {
+            surfaces.push(Box::new(panels::Panel::new(kind, sink.clone())));
+        }
+        surfaces.push(Box::new(file_tree::FileTree::new(sink.clone())));
+        for kind in drawers::KINDS {
+            surfaces.push(Box::new(drawers::Drawer::new(kind, sink.clone())));
+        }
+        let tasks_drawer = Rc::new(tasks_drawer::TasksDrawer::new(sink.clone()));
+        surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
+        let output_drawer = Rc::new(output_drawer::OutputDrawer::new(sink.clone()));
+        surfaces.push(Box::new(Rc::clone(&output_drawer)));
+        let install_output_drawer = Rc::new(install_output_drawer::InstallOutputDrawer::new(
+            sink.clone(),
+        ));
+        surfaces.push(Box::new(Rc::clone(&install_output_drawer)));
+        let mut agent_chat = None;
+        let mut agent_peek = None;
+        for kind in agent::KINDS {
+            let surface = agent::AgentSurface::new(kind, sink.clone());
+            if kind == minga_gtk::surface::SurfaceKind::AgentChat {
+                surface.set_theme(
+                    default_roles.clone(),
+                    EditorTheme::from_roles(&default_roles),
+                );
+                agent_chat = Some(surface.clone());
+            } else if kind == minga_gtk::surface::SurfaceKind::SubagentPeek {
+                surface.set_theme(
+                    default_roles.clone(),
+                    EditorTheme::from_roles(&default_roles),
+                );
+                agent_peek = Some(surface.clone());
+            }
+            surfaces.push(Box::new(surface));
+        }
+        let task_review = Rc::new(task_review::TaskReviewSurface::new(sink.clone()));
+        task_review.set_theme(default_roles.clone());
+        surfaces.push(Box::new(Rc::clone(&task_review)));
+        for kind in popups::KINDS {
+            surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
+        }
+        surfaces.push(Box::new(notifications::NotificationStack::new(
+            sink.clone(),
+        )));
+        let act_menu = act_menu::ActMenu::new(sink.clone());
+        surfaces.push(Box::new(Rc::clone(&act_menu)));
+        let picker = picker::Picker::new(sink.clone());
+        surfaces.push(Box::new(picker.clone()));
+        surfaces.push(Box::new(which_key::WhichKey::new(sink.clone())));
+        surfaces.push(Box::new(minibuffer::Minibuffer::new(sink.clone())));
+
+        let error = ErrorOverlay::new();
+        let resync_state = Rc::new(RefCell::new(ResyncState::default()));
+        let resync = {
+            let connection = Rc::clone(&connection);
+            let resync_state = Rc::clone(&resync_state);
+            ResyncOverlay::new(move || {
+                if let Some(req) = resync_state.borrow().retry_request()
+                    && let Some(conn) = connection.borrow().as_ref()
+                {
+                    let _ = conn.send(&Outbound::RequestKeyframe(req));
+                }
+            })
+        };
+        let notice = Notice::new();
+        let (content, drawers_box) = layout(
+            &surfaces,
+            &tasks_drawer,
+            &output_drawer,
+            &install_output_drawer,
+            &resync,
+            &error,
+            &notice,
+        );
+        window.set_content(&content);
+
+        let shell = Rc::new(Shell {
+            app: app.clone(),
+            window,
+            connection,
+            model: RefCell::new(Model::new()),
+            chrome: RefCell::new(Chrome::default()),
+            sink,
+            editor,
+            agent_chat,
+            agent_peek,
+            task_review,
+            tasks_drawer,
+            output_drawer,
+            act_menu,
+            picker,
+            drawers_box,
+            surfaces,
+            stylesheet,
+            default_roles,
+            theme: RefCell::new(None),
+            font: RefCell::new(FontState::default()),
+            quit: RefCell::new(QuitHandshake::default()),
+            notifications: RefCell::new(DesktopNotifications::new()),
+            error,
+            resync,
+            resync_state,
+            notice,
+            im: gtk::IMMulticontext::new(),
+            ime: OnceCell::new(),
+            halted: Cell::new(false),
+            exit_requested: Cell::new(false),
+            storyboard_mode,
+            storyboard_stats: RefCell::new(ReplayStats::default()),
+            primary: RefCell::new(None),
+            wake_pending: Arc::new(AtomicBool::new(false)),
+        });
+        let shell_for_anchor = Rc::downgrade(&shell);
+        let act_widget = shell.act_menu.widget();
+        shell.act_menu.set_anchor_provider(move || {
+            let Some(shell) = shell_for_anchor.upgrade() else {
+                return act_menu::AnchorContext::default();
+            };
+            let metrics = shell.editor.cell_metrics();
+            let origin = shell
+                .editor
+                .widget()
+                .compute_point(&act_widget, &gtk::graphene::Point::new(0.0, 0.0))
+                .map(|p| (f64::from(p.x()), f64::from(p.y())));
+            let caret_view = if shell.composer_focused() {
+                shell
+                    .agent_chat
+                    .as_ref()
+                    .and_then(|s| s.as_chat())
+                    .map(|c| c.composer().editor_view().clone())
+            } else {
+                shell.editor.active_view()
+            };
+            let caret_rect = caret_view.and_then(|view| {
+                let rect = view.caret_rect()?;
+                let pt = view.compute_point(
+                    &act_widget,
+                    &gtk::graphene::Point::new(rect.x() as f32, rect.y() as f32),
+                )?;
+                Some((
+                    f64::from(pt.x()),
+                    f64::from(pt.y()),
+                    f64::from(rect.width()),
+                    f64::from(rect.height()),
+                ))
+            });
+            act_menu::AnchorContext {
+                editor_origin: origin,
+                cell_w: metrics.cell_w,
+                pitch: metrics.pitch,
+                caret_rect,
+            }
+        });
+        shell.install_keys();
+        if !storyboard_mode {
+            PUMP.with(|pump| *pump.borrow_mut() = Some(Rc::downgrade(&shell)));
+            let open_shell = Rc::downgrade(&shell);
+            DesktopNotifications::install_action(app, move |identity| {
+                let Some(shell) = open_shell.upgrade() else {
+                    return;
+                };
+                shell.window.present();
+                if let Some(identity) = identity {
+                    shell
+                        .sink
+                        .action(GuiAction::AgentNotificationOpen { identity });
+                }
+            });
+            shell.install_window_signals();
+        }
+        let weak = Rc::downgrade(&shell);
+        shell.editor.connect_grid(move |grid| {
+            if let Some(shell) = weak.upgrade() {
+                shell.grid_changed(grid);
+            }
+        });
+        shell.window.present();
+        shell
+    }
+
+    /// Opens the connection with the first grid, and reports every later one as `resize`.
+    fn grid_changed(self: &Rc<Self>, grid: GridSize) {
+        if let Some(chat) = &self.agent_chat {
+            chat.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
+        }
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), Some(grid));
+        if self.storyboard_mode {
+            return;
+        }
+        if self.connection.borrow().is_some() {
+            self.send(&Outbound::Resize(Resize {
+                width: grid.cols,
+                height: grid.rows,
+                text_inset: None,
+            }));
+            return;
+        }
+        if self.halted.get() || self.exit_requested.get() {
+            return;
+        }
+        let wake_pending = Arc::clone(&self.wake_pending);
+        let wake = move || {
+            if !wake_pending.swap(true, Ordering::AcqRel) {
+                glib::MainContext::default().invoke_with_priority(glib::Priority::DEFAULT, || {
+                    PUMP.with(|pump| {
+                        let shell = pump.borrow().as_ref().and_then(|w| w.upgrade());
+                        if let Some(shell) = shell {
+                            shell.pump();
+                        }
+                    })
+                });
+            }
+        };
+        match Connection::open(std::io::stdin(), std::io::stdout(), ready(grid), wake) {
+            Ok(connection) => *self.connection.borrow_mut() = Some(connection),
+            Err(error) => {
+                glib::g_critical!("minga", "could not start the connection: {error}");
+                self.app.quit();
+            }
+        }
+    }
+
+    fn send(&self, message: &Outbound) -> bool {
+        self.connection
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.send(message).is_ok())
+    }
+
+    /// Delivers every item the reader has ready, one at a time.
+    fn pump(self: &Rc<Self>) {
+        self.wake_pending.store(false, Ordering::Release);
+        loop {
+            let step = {
+                let connection = self.connection.borrow();
+                let Some(connection) = connection.as_ref() else {
+                    return;
+                };
+                connection.deliver(|item| self.handle(item))
+            };
+            match step {
+                Step::Handled if self.exit_requested.get() => break,
+                Step::Handled => {}
+                Step::Idle => break,
+                Step::Ended(end) => {
+                    self.end(Some(end));
+                    return;
+                }
+            }
+        }
+        if self.exit_requested.get() {
+            self.end(None);
+        }
+    }
+
+    /// One item from the connection: the status to queue, and what to do once it is queued.
+    fn handle(self: &Rc<Self>, item: Delivery) -> Handled<Box<dyn FnOnce()>> {
+        if let Delivery::Commands(commands) = &item {
+            if let Some(probe_epoch) = commands.iter().rev().find_map(|cmd| match cmd {
+                Command::ResetProbe(probe) => Some(probe.epoch),
+                _ => None,
+            }) {
+                let remaining: Vec<Effect> = commands
+                    .iter()
+                    .filter(|cmd| !matches!(cmd, Command::ResetProbe(_)))
+                    .filter_map(effect_of)
+                    .collect();
+                apply_reset_probe_state(
+                    &mut self.model.borrow_mut(),
+                    &mut self.resync_state.borrow_mut(),
+                    &self.halted,
+                );
+                let had_retry_focus = self.resync.hide();
+                self.error.hide();
+                self.notice.hide();
+                let grid = self
+                    .editor
+                    .grid()
+                    .unwrap_or(GridSize { cols: 80, rows: 24 });
+                let ready_msg = Outbound::Ready(ready_with_epoch(grid, probe_epoch));
+                let foreground = self.window.widget().is_active();
+                let shell = Rc::clone(self);
+                return Handled::with_effects(
+                    Some(ready_msg),
+                    Box::new(move || {
+                        shell.send(&Outbound::FrontendForeground(FrontendForeground {
+                            foreground,
+                        }));
+                        shell.run_effects(remaining);
+                        shell.present();
+                        if had_retry_focus {
+                            shell.restore_primary_focus();
+                        }
+                    }),
+                );
+            }
+            if self.halted.get() {
+                return Handled::with_effects(None, Box::new(|| {}));
+            }
+            // Outside a transaction only the sanctioned out-of-band commands do anything; they run at once.
+            let effects: Vec<Effect> = commands.iter().filter_map(effect_of).collect();
+            let shell = Rc::clone(self);
+            return Handled::with_effects(None, Box::new(move || shell.run_effects(effects)));
+        }
+        if self.halted.get() {
+            return Handled::with_effects(None, Box::new(|| {}));
+        }
+        if let Delivery::Failed(failure) = &item {
+            let msg = format!("{:?}", failure.cause);
+            glib::g_warning!("minga", "could not decode from the BEAM: {msg}");
+            self.storyboard_stats.borrow_mut().decode_failures.push(msg);
+        }
+        if let Some(incoming_gen) = delivery_generation(&item) {
+            self.resync_state
+                .borrow_mut()
+                .observe_generation(incoming_gen);
+        }
+        let keyframe_incoming =
+            matches!(&item, Delivery::Frame(frame) if frame.begin.base_frame_seq == 0);
+        let had_committed = {
+            let model = self.model.borrow();
+            model.committed().identity().is_some() || !model.committed().windows().is_empty()
+        };
+        let chrome = self.chrome.borrow().clone();
+        let mut missed_window_ref = None;
+        let (raw_status, staged) = self
+            .model
+            .borrow_mut()
+            .handle_checked(&item, |next, frame| {
+                chrome.stage_recording_miss(next, frame, &mut missed_window_ref)
+            });
+        let status = resolve_frame_status(raw_status, missed_window_ref);
+        if let Some(Outbound::FrameRejected(rejected)) = &status {
+            let message = format!(
+                "minga-gtk rejected frame {} of generation {}: reason {}",
+                rejected.frame_seq, rejected.generation, rejected.reason
+            );
+            glib::g_warning!("minga", "{message}");
+            {
+                let mut stats = self.storyboard_stats.borrow_mut();
+                stats.frames_rejected += 1;
+                stats.rejection_reasons.push(message.clone());
+            }
+            self.send(&Outbound::LogMessage(LogMessage {
+                level: 1,
+                message: message.into_bytes(),
+            }));
+        }
+        let resync_outcome = {
+            let mut resync = self.resync_state.borrow_mut();
+            update_resync_state(
+                &mut resync,
+                status.as_ref(),
+                keyframe_incoming && staged.is_some(),
+                had_committed,
+            )
+        };
+        match resync_outcome {
+            ResyncOutcome::Unchanged => {}
+            ResyncOutcome::SyncOverlay => {
+                if !self.halted.get() {
+                    self.error.hide();
+                }
+                self.notice.hide();
+                self.resync.sync(&self.resync_state.borrow());
+            }
+            ResyncOutcome::Cleared => {
+                let had_retry_focus = self.resync.hide();
+                if !self.halted.get() {
+                    self.error.hide();
+                }
+                self.notice.hide();
+                if had_retry_focus {
+                    self.restore_primary_focus();
+                }
+            }
+            ResyncOutcome::TerminalWithCommitted(message) => {
+                let had_retry_focus = self.resync.hide();
+                self.notice.show(message);
+                if had_retry_focus {
+                    self.restore_primary_focus();
+                }
+            }
+            ResyncOutcome::TerminalFirstFrame(message) => {
+                let had_retry_focus = self.resync.hide();
+                self.error.show(message);
+                if had_retry_focus {
+                    self.restore_primary_focus();
+                }
+            }
+        }
+        let Some(staged) = staged else {
+            return Handled::with_effects(status, Box::new(|| {}));
+        };
+        self.storyboard_stats.borrow_mut().frames_committed += 1;
+        *self.chrome.borrow_mut() = staged.chrome;
+        #[cfg(feature = "visible-response")]
+        if let Delivery::Frame(frame) = &item {
+            minga_gtk::response::commit(
+                frame.begin.generation,
+                frame.begin.frame_seq,
+                frame.commit.input_seq,
+                self.chrome
+                    .borrow()
+                    .is_open(minga_gtk::surface::SurfaceKind::WhichKey),
+            );
+        }
+        let effects = staged.effects;
+        let shell = Rc::clone(self);
+        Handled::with_effects(
+            status,
+            Box::new(move || {
+                shell.run_effects(effects);
+                shell.present();
+            }),
+        )
+    }
+
+    fn run_effects(&self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Title(title) => self.window.set_title(&title),
+                // The window and editor backgrounds come from the theme's roles and editor slots, which carry this colour too.
+                Effect::WindowBackground(_) => {}
+                Effect::Clipboard { target, text } => match target {
+                    ClipboardTarget::General => self.window.widget().clipboard().set_text(&text),
+                    // Linux has no find pasteboard.
+                    ClipboardTarget::Find => {}
+                },
+                Effect::Font(font) => {
+                    {
+                        let mut state = self.font.borrow_mut();
+                        let name = String::from_utf8_lossy(&font.name).into_owned();
+                        state.family = if name.is_empty() {
+                            PRIMARY_FAMILY.to_string()
+                        } else {
+                            name
+                        };
+                        if font.size > 0 {
+                            state.size = f64::from(font.size);
+                        }
+                    }
+                    self.apply_font();
+                }
+                Effect::FontFallback(families) => {
+                    self.font.borrow_mut().fallback = families;
+                    self.apply_font();
+                }
+                Effect::ProtocolError(message) => {
+                    self.halted.set(true);
+                    self.storyboard_stats
+                        .borrow_mut()
+                        .protocol_errors
+                        .push(message.clone());
+                    self.error.show(&message);
+                }
+                Effect::QuitResponse(response) => {
+                    let outcome = self.quit.borrow_mut().receive(&response);
+                    if let QuitOutcome::Notice(text) = outcome {
+                        self.notice.show(&text);
+                    }
+                }
+                Effect::AgentDesktopNotification(notification) => {
+                    if !self.storyboard_mode {
+                        self.notifications
+                            .borrow_mut()
+                            .receive(&notification, Some(&self.app));
+                    }
+                }
+                Effect::NeedsYouCount(count) => {
+                    self.notifications.borrow_mut().set_needs_you_count(count);
+                    self.window.set_needs_you_count(count);
+                }
+                Effect::ResetProbe { .. } => {}
+                Effect::Shutdown => self.exit_requested.set(true),
+                // The Linux app hosts no frontend extension runtimes, so a message for one has no reader.
+                Effect::ExtensionRuntime(_) => {}
+                // The editor reads a frame's registered fonts from the committed model (`apply_font`).
+                Effect::RegisterFont(_) => {}
+                // The Linux shell has no link cursor, presentation receipts, native file dialog, file location actions or drop target yet, so these have no reader.
+                Effect::LinkCursor(_)
+                | Effect::PresentationOperation(_)
+                | Effect::FileDialog(_)
+                | Effect::FileLocation(_)
+                | Effect::DropResult(_) => {}
+            }
+        }
+    }
+
+    /// The editor font: the `set_font` family with the `set_font_fallback` families after it, the registered fonts, and the committed line spacing.
+    fn apply_font(&self) {
+        let state = self.font.borrow().clone();
+        let mut family = state.family;
+        for fallback in &state.fallback {
+            family.push_str(", ");
+            family.push_str(fallback);
+        }
+        // The text sits on a cell grid, so a family this machine lacks (the default Menlo, on most Linux systems) must fall to a monospaced font, not to fontconfig's proportional default.
+        family.push_str(", ");
+        family.push_str(PRIMARY_FAMILY);
+        let registered = self
+            .model
+            .borrow()
+            .committed()
+            .fonts()
+            .values()
+            .map(|f| (f.id, f.family.to_string()))
+            .collect();
+        let line_spacing = self.chrome.borrow().line_spacing();
+        let font_spec = FontSpec {
+            family,
+            size_px: state.size,
+            line_spacing,
+            registered,
+        };
+        self.editor.set_font(font_spec.clone());
+        if let Some(chat) = &self.agent_chat {
+            chat.set_font(font_spec.clone());
+            chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
+        self.task_review.set_font(font_spec);
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+    }
+
+    /// Presents the published model to every surface.
+    fn present(&self) {
+        self.apply_theme();
+        self.apply_font();
+        if let Some(chat) = &self.agent_chat {
+            chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        let picker_had_focus = self.picker.query_has_focus();
+        let (switcher_open, picker_owns_focus, focus_surface) = {
+            let model = self.model.borrow();
+            let chrome = self.chrome.borrow();
+            let presented = Presented {
+                committed: model.committed(),
+                chrome: &chrome,
+            };
+            for surface in &self.surfaces {
+                surface.present(presented);
+            }
+            (
+                chrome.is_switcher_open(),
+                chrome.picker_query_owns_focus(),
+                chrome.focus().map(|f| f.surface),
+            )
+        };
+        // Bottom Switcher docks in the TasksDrawer slot when open; hiding drawers_box preserves drawer state across Switcher toggles without showing two bottom drawers at once.
+        self.drawers_box.set_visible(!switcher_open);
+        match picker_focus_transition(
+            picker_owns_focus,
+            picker_had_focus,
+            self.composer_focused(),
+            focus_surface,
+        ) {
+            PickerFocusTransition::GrabQuery => {
+                if !self.resync.retry_has_focus() {
+                    self.picker.grab_query_focus();
+                }
+            }
+            PickerFocusTransition::RestoreComposer => {
+                if !self.resync.retry_has_focus()
+                    && let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
+                {
+                    chat.composer().editor_view().grab_focus();
+                }
+            }
+            PickerFocusTransition::RestoreEditor => {
+                if !self.resync.retry_has_focus()
+                    && let Some(view) = self.editor.active_view()
+                {
+                    view.grab_focus();
+                }
+            }
+            PickerFocusTransition::ReleaseQuery => {
+                if self.picker.query_has_focus()
+                    && let Some(root) = self.picker.widget().root()
+                {
+                    root.set_focus(None::<&gtk::Widget>);
+                }
+            }
+            PickerFocusTransition::Unchanged => {}
+        }
+        self.update_primary();
+        // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
+        self.ime().check_target();
+        self.sync_im_cursor();
+    }
+
+    /// Recolours the whole window from a new committed theme: the stylesheet's roles and the editor's slots.
+    fn apply_theme(&self) {
+        let model = self.model.borrow();
+        let theme = model.committed().theme();
+        if theme.colors().is_empty() || self.theme.borrow().as_ref() == Some(theme) {
+            return;
+        }
+        let roles = RoleColors::from_fn(|role: ColorRole| {
+            theme
+                .color(role.slot())
+                .map(minga_gtk::editor::theme::rgb24)
+                .unwrap_or_else(|| self.default_roles.get(role))
+        });
+        if let Some(stylesheet) = &self.stylesheet {
+            stylesheet.set_roles(&roles);
+        }
+        let slots = GuiTheme {
+            slots: theme
+                .colors()
+                .iter()
+                .map(|c| ThemeSlot {
+                    slot_id: c.slot,
+                    r: (c.rgb >> 16) as u8,
+                    g: (c.rgb >> 8) as u8,
+                    b: c.rgb as u8,
+                })
+                .collect(),
+        };
+        let editor_theme = EditorTheme::from_gui_theme(&roles, &slots);
+        self.editor.set_theme(editor_theme.clone());
+        self.task_review.set_theme(roles.clone());
+        if let Some(chat) = &self.agent_chat {
+            chat.set_theme(roles.clone(), editor_theme.clone());
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_theme(roles, editor_theme);
+        }
+        *self.theme.borrow_mut() = Some(theme.clone());
+    }
+
+    /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
+    fn restore_primary_focus(&self) {
+        if self.chrome.borrow().picker_query_owns_focus() {
+            self.picker.grab_query_focus();
+        } else if self.composer_focused() {
+            if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                chat.composer().editor_view().grab_focus();
+            }
+        } else if let Some(view) = self.editor.active_view() {
+            view.grab_focus();
+        }
+    }
+
+    fn update_primary(&self) {
+        let Some(text) = self.editor.active_source().and_then(|s| s.selected_text()) else {
+            *self.primary.borrow_mut() = None;
+            return;
+        };
+        if self.primary.borrow().as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.window.widget().primary_clipboard().set_text(&text);
+        *self.primary.borrow_mut() = Some(text);
+    }
+
+    /// Replays a BEAM-recorded length-prefixed packet stream offline and returns frame statistics.
+    pub(crate) fn replay_storyboard(
+        self: &Rc<Self>,
+        bytes: Vec<u8>,
+    ) -> Result<ReplayStats, String> {
+        let context = glib::MainContext::default();
+        let map_deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let wake_timer = glib::timeout_add_local(std::time::Duration::from_millis(50), || {
+            glib::ControlFlow::Continue
+        });
+        while !self.window.widget().is_mapped() || self.editor.grid().is_none() {
+            if Instant::now() >= map_deadline {
+                wake_timer.remove();
+                return Err("timed out waiting for Storyboard window initial grid".to_string());
+            }
+            context.iteration(true);
+        }
+        wake_timer.remove();
+
+        *self.storyboard_stats.borrow_mut() = ReplayStats::default();
+        let grid = self
+            .editor
+            .grid()
+            .unwrap_or(GridSize { cols: 80, rows: 24 });
+        let connection = Connection::open(
+            std::io::Cursor::new(bytes),
+            std::io::sink(),
+            ready(grid),
+            || glib::MainContext::default().invoke_with_priority(glib::Priority::DEFAULT, || {}),
+        )
+        .map_err(|e| format!("could not open replay stream: {e}"))?;
+
+        let replay_deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let guard_timer = glib::timeout_add_local(std::time::Duration::from_millis(50), || {
+            glib::ControlFlow::Continue
+        });
+        let result = loop {
+            match connection.deliver(|item| self.handle(item)) {
+                Step::Handled => continue,
+                Step::Idle => {
+                    if Instant::now() >= replay_deadline {
+                        break Err("timed out replaying Storyboard packet stream".to_string());
+                    }
+                    context.iteration(true);
+                }
+                Step::Ended(TransportEnd::InputEnded) => {
+                    connection.finish();
+                    break Ok(self.storyboard_stats.borrow().clone());
+                }
+                Step::Ended(other) => {
+                    break Err(format!("replay stream ended unexpectedly: {other:?}"));
+                }
+            }
+        };
+        guard_timer.remove();
+        while context.iteration(false) {}
+        result
+    }
+
+    /// The connection ended, or the BEAM asked the app to stop: exit, as the macOS app does.
+    fn end(&self, end: Option<TransportEnd>) {
+        if self.storyboard_mode {
+            return;
+        }
+        self.notifications
+            .borrow_mut()
+            .retire_connection(Some(&self.app));
+        self.window.set_needs_you_count(0);
+        let connection = self.connection.borrow_mut().take();
+        if let Some(connection) = connection {
+            match end {
+                // The reader has stopped or will not be waited for, so this only lets the writer send what is queued.
+                Some(TransportEnd::InputEnded | TransportEnd::WriteFailed(_)) => {
+                    connection.finish()
+                }
+                // After `renderer_shutdown` the BEAM may keep stdin open, and a read error leaves nothing to drain: stop without waiting.
+                _ => drop(connection),
+            }
+        }
+        self.exit_requested.set(true);
+        self.app.quit();
+    }
+
+    fn install_window_signals(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.window.widget().connect_close_request(move |_| {
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if shell.connection.borrow().is_none() || shell.halted.get() {
+                return glib::Propagation::Proceed;
+            }
+            // The BEAM decides; the window stays until the BEAM ends the connection.
+            let request = shell.quit.borrow_mut().begin();
+            if let Some(request_id) = request
+                && !shell.send(&Outbound::ApplicationQuitRequest(ApplicationQuitRequest {
+                    request_id,
+                }))
+            {
+                shell.quit.borrow_mut().failed();
+                shell
+                    .notice
+                    .show("Minga could not reach the editor core. Quit was cancelled.");
+            }
+            glib::Propagation::Stop
+        });
+        let weak = Rc::downgrade(self);
+        self.window
+            .widget()
+            .connect_is_active_notify(move |window| {
+                let Some(shell) = weak.upgrade() else { return };
+                let active = window.is_active();
+                shell.window.set_active(active);
+                if active {
+                    shell.ime().focus_in();
+                } else {
+                    shell.ime().focus_out();
+                }
+                shell.send(&Outbound::FrontendForeground(FrontendForeground {
+                    foreground: active,
+                }));
+            });
+    }
+
+    fn install_keys(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        // Capture, so Tab and the other keys GTK would use for focus navigation reach the BEAM first.
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // The shell filters keys through the input method itself (`Ime::key_pressed`), so a key's handling starts at one point.
+        self.im.set_client_widget(Some(self.window.widget()));
+        let owner = Rc::downgrade(self);
+        let preedit = Rc::downgrade(self);
+        let commit = Rc::downgrade(self);
+        let ime = Ime::connect(
+            &self.im,
+            move || {
+                owner
+                    .upgrade()
+                    .map_or(CommitOwner::Unknown, |s| s.commit_owner())
+            },
+            move |text| {
+                if let Some(shell) = preedit.upgrade() {
+                    if shell.composer_focused() {
+                        shell.editor.set_preedit(None);
+                        if let Some(chat) = &shell.agent_chat {
+                            chat.set_preedit(text);
+                        }
+                    } else {
+                        if let Some(chat) = &shell.agent_chat {
+                            chat.set_preedit(None);
+                        }
+                        shell.editor.set_preedit(text);
+                    }
+                }
+            },
+            move |routed| {
+                let Some(shell) = commit.upgrade() else {
+                    return;
+                };
+                if shell.halted.get() {
+                    return;
+                }
+                shell.notice.hide();
+                if let Some(routed) = routed {
+                    shell.commit(routed);
+                }
+            },
+        );
+        let _ = self.ime.set(ime);
+        // The active editor or composer draws the preedit at its caret, and the input method's candidate window follows that caret.
+        let weak = Rc::downgrade(self);
+        self.editor.connect_caret(move |view, rect| {
+            let Some(shell) = weak.upgrade() else { return };
+            if shell.composer_focused() {
+                return;
+            }
+            shell.update_im_cursor_for(view, rect);
+        });
+        if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+            let weak = Rc::downgrade(self);
+            chat.composer().connect_caret(move |view, rect| {
+                let Some(shell) = weak.upgrade() else { return };
+                if !shell.composer_focused() {
+                    return;
+                }
+                shell.update_im_cursor_for(view, rect);
+            });
+        }
+
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |controller, keyval, keycode, state| {
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if let Some(propagation) = route_overlay_key_press(
+                shell.halted.get(),
+                shell.picker_owns_query_input(),
+                &shell.notice,
+                &shell.resync,
+                || shell.restore_primary_focus(),
+                keyval,
+                state,
+            ) {
+                return propagation;
+            }
+            if let Some(event) = controller.current_event()
+                && shell.ime().key_pressed(&event)
+            {
+                return glib::Propagation::Stop;
+            }
+            let widget = controller.widget();
+            // A benchmark signal has no underlying GdkEvent or keyboard group.
+            #[cfg(feature = "visible-response")]
+            let widget = widget.filter(|_| controller.current_event().is_some());
+            let unshifted = widget
+                .and_then(|w| {
+                    w.display().translate_key(
+                        keycode,
+                        gdk::ModifierType::empty(),
+                        controller.group() as i32,
+                    )
+                })
+                .map(|(key, ..)| key);
+            match keys::route(keyval, unshifted, state) {
+                KeyRoute::Key {
+                    codepoint,
+                    modifiers,
+                } => {
+                    shell.send_key(codepoint, modifiers);
+                }
+                KeyRoute::Copy => {
+                    shell.sink.action(GuiAction::CmdCopy);
+                }
+                KeyRoute::Paste => {
+                    let sink = shell.sink.clone();
+                    shell.window.widget().clipboard().read_text_async(
+                        None::<&gio::Cancellable>,
+                        move |text| {
+                            if let Ok(Some(text)) = text
+                                && !text.is_empty()
+                            {
+                                sink.paste(&text);
+                            }
+                        },
+                    );
+                }
+                KeyRoute::Ignore => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_released(move |controller, _, _, _| {
+            if let Some(shell) = weak.upgrade()
+                && !shell.picker_owns_query_input()
+                && !shell.resync.retry_has_focus()
+                && let Some(event) = controller.current_event()
+            {
+                shell.ime().key_released(&event);
+            }
+        });
+        #[cfg(feature = "visible-response")]
+        if !self.storyboard_mode {
+            let drawer = self
+                .surfaces
+                .iter()
+                .find(|s| s.kind() == minga_gtk::surface::SurfaceKind::WhichKey)
+                .unwrap();
+            minga_gtk::response::start(
+                self.window.widget().clone(),
+                self.editor.clone(),
+                self.sink.clone(),
+                keys.clone(),
+                drawer.widget(),
+            );
+        }
+        self.window.widget().add_controller(keys);
+    }
+
+    fn picker_owns_query_input(&self) -> bool {
+        self.chrome.borrow().picker_query_owns_focus() && self.picker.query_has_focus()
+    }
+
+    fn composer_focused(&self) -> bool {
+        let chrome = self.chrome.borrow();
+        let peek_focused = chrome
+            .subagent_peek()
+            .is_some_and(|p| p.panes.first().is_some_and(|pane| pane.flags & 0x01 != 0));
+        if peek_focused {
+            return false;
+        }
+        let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
+        let model = self.model.borrow();
+        let chat = model.committed().conversation().chat();
+        focus_is_agent && chat.visible && chat.input_focused
+    }
+
+    fn update_im_cursor_for(
+        &self,
+        view: &minga_gtk::editor::EditorView,
+        rect: Option<gdk::Rectangle>,
+    ) {
+        let Some(rect) = rect else { return };
+        let corner = gtk::graphene::Point::new(rect.x() as f32, rect.y() as f32);
+        if let Some(at) = view.compute_point(self.window.widget(), &corner) {
+            self.im.set_cursor_location(&gdk::Rectangle::new(
+                at.x().round() as i32,
+                at.y().round() as i32,
+                rect.width(),
+                rect.height(),
+            ));
+        }
+    }
+
+    fn sync_im_cursor(&self) {
+        if self.composer_focused() {
+            if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                let view = chat.composer().editor_view();
+                self.update_im_cursor_for(view, view.caret_rect());
+            }
+        } else if let Some(view) = self.editor.active_view() {
+            self.update_im_cursor_for(&view, view.caret_rect());
+        }
+    }
+
+    fn ime(&self) -> &Ime {
+        self.ime
+            .get()
+            .expect("the input method is connected when the shell is built")
+    }
+
+    /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
+    fn commit_owner(&self) -> CommitOwner {
+        self.chrome.borrow().commit_owner()
+    }
+
+    fn focused_review_decision_window(&self) -> Option<u32> {
+        let chrome = self.chrome.borrow();
+        if chrome.is_open(minga_gtk::surface::SurfaceKind::WhichKey) {
+            return None;
+        }
+        let bar = chrome.status_bar()?;
+        let mode = bar.identity.as_ref().map_or(0, |id| id.mode);
+        let pending_empty = bar.pending_keys.as_ref().is_none_or(|p| p.keys.is_empty());
+        if mode != 0 || !pending_empty {
+            return None;
+        }
+        let focus = chrome.focus()?;
+        if focus.responder != 0 || focus.surface != 0 {
+            return None;
+        }
+        self.task_review
+            .accepts_keyboard_decision(focus.window_id)
+            .then_some(focus.window_id)
+    }
+
+    /// Returns `(offer, target_visible)` when a bound act menu owns keyboard focus (`surface == 16`, `bound_keys != 0`).
+    fn act_menu_key_offer(&self) -> Option<(u64, bool)> {
+        let chrome = self.chrome.borrow();
+        let focus_is_act_menu = chrome.focus().is_some_and(|f| f.surface == 16);
+        let menu = chrome.act_menu()?;
+        if !focus_is_act_menu || menu.visible == 0 || menu.bound_keys == 0 {
+            return None;
+        }
+        let offer = menu.offer_id;
+        let target_visible = offer != 0 && self.act_menu.request_visible(offer);
+        Some((offer, target_visible))
+    }
+
+    /// Returns `(offer, target_visible)` when the tasks drawer owns keyboard focus (`surface == 14`).
+    fn tasks_key_offer(&self) -> Option<(u64, bool)> {
+        let chrome = self.chrome.borrow();
+        let focus_is_tasks = chrome.focus().is_some_and(|f| f.surface == 14);
+        let drawer = chrome.tasks_drawer()?;
+        if !focus_is_tasks || drawer.visible == 0 {
+            return None;
+        }
+        let offer = drawer.key_offer;
+        let target_visible = offer != 0 && self.tasks_drawer.request_visible(offer);
+        Some((offer, target_visible))
+    }
+
+    /// Sends a key press immediately to the BEAM.
+    fn send_key(&self, codepoint: char, modifiers: u8) -> bool {
+        if let Some((offer_id, target_visible)) = self.act_menu_key_offer() {
+            if offer_id != 0 {
+                return self
+                    .sink
+                    .action(GuiAction::ActMenuAction(ActMenuAction::Key {
+                        offer_id,
+                        codepoint,
+                        modifiers,
+                        target_visible,
+                    }));
+            }
+            return false;
+        }
+        if let Some((offer, target_visible)) = self.tasks_key_offer() {
+            return self.sink.action(GuiAction::TasksDrawerAction {
+                offer,
+                target_visible,
+                input: TasksDrawerInput::Key {
+                    codepoint,
+                    modifiers,
+                },
+            });
+        }
+        if self.focused_review_decision_window().is_some()
+            && self.task_review.decide_key(codepoint, modifiers)
+        {
+            return true;
+        }
+        self.output_drawer.before_key_input();
+        self.sink.key(codepoint, modifiers)
+    }
+
+    /// Sends input method text as `Ime` routed it, with no local key delay or filter.
+    fn commit(&self, routed: Commit) {
+        let routed = if let Commit::Keys(ref chars) = routed {
+            if let Some((offer_id, target_visible)) = self.act_menu_key_offer() {
+                if offer_id != 0 {
+                    for &codepoint in chars {
+                        self.sink
+                            .action(GuiAction::ActMenuAction(ActMenuAction::Key {
+                                offer_id,
+                                codepoint,
+                                modifiers: 0,
+                                target_visible,
+                            }));
+                    }
+                }
+                return;
+            }
+            if let Some((offer, target_visible)) = self.tasks_key_offer() {
+                for &codepoint in chars {
+                    self.sink.action(GuiAction::TasksDrawerAction {
+                        offer,
+                        target_visible,
+                        input: TasksDrawerInput::Key {
+                            codepoint,
+                            modifiers: 0,
+                        },
+                    });
+                }
+                return;
+            }
+            if self.focused_review_decision_window().is_some() {
+                let rest: Vec<char> = chars
+                    .iter()
+                    .copied()
+                    .filter(|&c| !self.task_review.decide_key(c, 0))
+                    .collect();
+                if rest.is_empty() {
+                    return;
+                }
+                Commit::Keys(rest)
+            } else {
+                routed
+            }
+        } else {
+            routed
+        };
+        if matches!(routed, Commit::Keys(_)) {
+            self.output_drawer.before_key_input();
+        }
+        let chrome = self.chrome.borrow();
+        let peek_target = chrome.active_subagent_peek_insert_target();
+        send_commit(&self.sink, peek_target, routed);
+    }
+}
+
+fn send_commit(sink: &IntentSink, peek_target: Option<(u16, &[u8])>, routed: Commit) {
+    match routed {
+        Commit::Keys(chars) => {
+            for c in chars {
+                sink.key(c, 0);
+            }
+        }
+        Commit::Ordered(text) => {
+            sink.text_commit(TextCommit::Ordered {
+                text: text.into_bytes(),
+            });
+        }
+        Commit::Document {
+            window_id,
+            presentation_id,
+            text,
+        } => {
+            sink.text_commit(TextCommit::DocumentComposition {
+                window_id,
+                presentation_id,
+                text: text.into_bytes(),
+            });
+        }
+        Commit::SubagentPeek { window_id, text } => {
+            if let Some((target_window, displayed)) = peek_target
+                && target_window == window_id
+            {
+                sink.action(GuiAction::SubagentPeekAction(
+                    SubagentPeekAction::InsertText {
+                        window_id,
+                        displayed: displayed.to_vec(),
+                        text: text.into_bytes(),
+                    },
+                ));
+            }
+        }
+        Commit::ActMenuFilter { offer_id, text } => {
+            if offer_id != 0 && !text.is_empty() {
+                sink.action(GuiAction::ActMenuAction(ActMenuAction::FilterText {
+                    offer_id,
+                    text: text.into_bytes(),
+                }));
+            }
+        }
+        Commit::Discard => {}
+    }
+}
+
+/// `ready` with the grid and what this frontend can do: a native GUI with semantic surfaces, on GTK (`docs/PROTOCOL.md`, capability negotiation). It draws no images and reports focus from the window's active state.
+fn gtk_capabilities() -> Capabilities {
+    Capabilities {
+        frontend_type: 1,
+        color_depth: 2,
+        unicode_width: 1,
+        image_support: 0,
+        float_support: 1,
+        text_rendering: 1,
+        semantic_ui: 1,
+        resource_policy_version: 1,
+        max_frame_bytes: minga_wire::MAX_PACKET_BYTES as u32,
+        max_frame_commands: MAX_FRAME_COMMANDS as u32,
+        max_window_rows: MAX_WINDOW_ROWS as u32,
+        v3: Some(CapabilitiesV3 {
+            platform: 2,
+            presentation_boundary: 0,
+            focus_evidence: 1,
+        }),
+    }
+}
+
+fn ready(grid: GridSize) -> Ready {
+    Ready {
+        width: grid.cols,
+        height: grid.rows,
+        body: ReadyBody::Versioned {
+            capabilities: gtk_capabilities(),
+            protocol_version: PROTOCOL_VERSION,
+            text_inset: None,
+        },
+    }
+}
+
+fn ready_with_epoch(grid: GridSize, conn_epoch: u32) -> Ready {
+    Ready {
+        width: grid.cols,
+        height: grid.rows,
+        body: ReadyBody::VersionedWithEpoch {
+            capabilities: gtk_capabilities(),
+            protocol_version: PROTOCOL_VERSION,
+            text_inset: 0,
+            conn_epoch,
+        },
+    }
+}
+
+fn apply_reset_probe_state(model: &mut Model, resync: &mut ResyncState, halted: &Cell<bool>) {
+    model.reset_connection();
+    resync.clear();
+    halted.set(false);
+}
+
+fn resolve_frame_status(
+    raw_status: Option<Outbound>,
+    missed_window_ref: Option<u16>,
+) -> Option<Outbound> {
+    match (raw_status, missed_window_ref) {
+        (Some(Outbound::FrameRejected(rejected)), Some(window_id))
+            if rejected.reason == FrameRejectionReason::MissingWindowReference.to_wire() =>
+        {
+            Some(Outbound::WindowRefMiss(WindowRefMiss {
+                generation: rejected.generation,
+                frame_seq: rejected.frame_seq,
+                last_applied_frame_seq: rejected.last_applied_frame_seq,
+                window_id,
+            }))
+        }
+        (status, _) => status,
+    }
+}
+
+fn delivery_generation(item: &Delivery) -> Option<u32> {
+    match item {
+        Delivery::Frame(frame) => Some(frame.begin.generation),
+        Delivery::Failed(failure) => failure.begin.as_ref().map(|b| b.generation),
+        Delivery::Commands(_) => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResyncOutcome {
+    Unchanged,
+    SyncOverlay,
+    Cleared,
+    TerminalWithCommitted(&'static str),
+    TerminalFirstFrame(&'static str),
+}
+
+fn update_resync_state(
+    resync: &mut ResyncState,
+    status: Option<&Outbound>,
+    keyframe_committed: bool,
+    had_committed: bool,
+) -> ResyncOutcome {
+    match status {
+        Some(Outbound::FrameApplied(applied)) => {
+            if keyframe_committed || resync.terminal_active() {
+                let was_visible = resync.pending() || resync.terminal_active();
+                resync.clear_pending();
+                let _ = resync.observe_committed(applied.generation, applied.frame_seq);
+                if was_visible {
+                    ResyncOutcome::Cleared
+                } else {
+                    ResyncOutcome::Unchanged
+                }
+            } else {
+                let changed = resync.observe_committed(applied.generation, applied.frame_seq);
+                if resync.pending() && changed {
+                    ResyncOutcome::SyncOverlay
+                } else {
+                    ResyncOutcome::Unchanged
+                }
+            }
+        }
+        Some(Outbound::WindowRefMiss(miss)) => {
+            let changed = resync.observe_committed(miss.generation, miss.last_applied_frame_seq);
+            if resync.pending() && changed {
+                ResyncOutcome::SyncOverlay
+            } else {
+                ResyncOutcome::Unchanged
+            }
+        }
+        Some(Outbound::FrameRejected(rejected)) => {
+            if rejected.disposition == FrameRejectionDisposition::TerminalFrontendFailure.to_wire()
+            {
+                resync.mark_terminal();
+                if had_committed {
+                    ResyncOutcome::TerminalWithCommitted(
+                        "Frame rejected: exceeds frontend resource limits.",
+                    )
+                } else {
+                    ResyncOutcome::TerminalFirstFrame(
+                        "The editor's first frame exceeds the Linux frontend's resource limits.",
+                    )
+                }
+            } else {
+                let reason = FrameRejectionReason::from_wire(rejected.reason).map_or_else(
+                    || format!("reason {}", rejected.reason),
+                    |r| format!("{r:?}"),
+                );
+                resync.mark_pending(rejected.last_applied_frame_seq, rejected.generation, reason);
+                ResyncOutcome::SyncOverlay
+            }
+        }
+        _ => ResyncOutcome::Unchanged,
+    }
+}
+
+/// The window's content: the panes and bottom drawers above the modeline, the overlays over the panes, and the notice and protocol error over everything.
+fn layout(
+    surfaces: &[Box<dyn Surface>],
+    tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
+    output_drawer: &Rc<output_drawer::OutputDrawer>,
+    install_output_drawer: &Rc<install_output_drawer::InstallOutputDrawer>,
+    resync: &ResyncOverlay,
+    error: &ErrorOverlay,
+    notice: &Notice,
+) -> (gtk::Widget, gtk::Box) {
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let split_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let mut drawers = Vec::new();
+    let mut bottom = Vec::new();
+    let mut window_overlays = Vec::new();
+    let mut overlaid_drawers = Vec::new();
+    use minga_gtk::surface::SurfaceKind as K;
+    for surface in surfaces {
+        let kind = surface.kind();
+        let widget = surface.widget();
+        match kind.placement() {
+            Placement::Editor => panes.set_child(Some(&widget)),
+            Placement::Drawer => drawers.push(widget),
+            Placement::Bottom => bottom.push(widget),
+            Placement::Over { halign, valign } => {
+                widget.set_halign(halign);
+                widget.set_valign(valign);
+                panes.add_overlay(&widget);
+                match kind {
+                    K::DiagnosticsDrawer | K::QuickfixDrawer => {
+                        overlaid_drawers.push(widget);
+                    }
+                    K::Notifications => {
+                        notifications::anchor_stack(
+                            &panes,
+                            &widget,
+                            std::mem::take(&mut overlaid_drawers),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Placement::Window => window_overlays.push(widget),
+        }
+    }
+    split_box.append(&panes);
+    let drawers_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .build();
+    for widget in drawers {
+        drawers_box.append(&widget);
+    }
+    split_box.append(&drawers_box);
+    let split_overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    split_overlay.set_child(Some(&split_box));
+    let split_sizer = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .can_target(false)
+        .focusable(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    let tasks = Rc::downgrade(tasks_drawer);
+    let output = Rc::downgrade(output_drawer);
+    let install_output = Rc::downgrade(install_output_drawer);
+    split_sizer.connect_resize(move |_, _w, h| {
+        if let Some(drawer) = tasks.upgrade() {
+            drawer.set_available_height(h);
+        }
+        if let Some(drawer) = output.upgrade() {
+            drawer.set_available_height(h);
+        }
+        if let Some(drawer) = install_output.upgrade() {
+            drawer.set_available_height(h);
+        }
+    });
+    split_overlay.add_overlay(&split_sizer);
+
+    column.append(&split_overlay);
+    for widget in bottom {
+        column.append(&widget);
+    }
+    let root = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    root.set_child(Some(&column));
+    for widget in window_overlays {
+        root.add_overlay(&widget);
+    }
+    root.add_overlay(&resync.widget());
+    root.add_overlay(&notice.widget());
+    root.add_overlay(&error.widget());
+    (root.upcast(), drawers_box)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerFocusTransition {
+    GrabQuery,
+    RestoreComposer,
+    RestoreEditor,
+    ReleaseQuery,
+    Unchanged,
+}
+
+fn picker_focus_transition(
+    picker_owns_focus: bool,
+    picker_had_focus: bool,
+    composer_focused: bool,
+    focus_surface: Option<u8>,
+) -> PickerFocusTransition {
+    if picker_owns_focus {
+        PickerFocusTransition::GrabQuery
+    } else if !picker_had_focus {
+        PickerFocusTransition::Unchanged
+    } else if composer_focused {
+        PickerFocusTransition::RestoreComposer
+    } else if focus_surface.is_none_or(|s| s == 0) {
+        PickerFocusTransition::RestoreEditor
+    } else {
+        PickerFocusTransition::ReleaseQuery
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minga_gtk::overlay::{ResyncKeyAction, resync_key_action};
+
+    type RecordedKeys = Rc<RefCell<Vec<(char, u8)>>>;
+
+    fn recording_sink() -> (IntentSink, RecordedKeys) {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&sent);
+        let sink = IntentSink::new(move |msg| {
+            if let Outbound::KeyPress(key) = msg {
+                log.borrow_mut().push((key.codepoint, key.modifiers));
+            }
+            true
+        });
+        (sink, sent)
+    }
+
+    #[test]
+    fn commit_keys_and_sink_key_pass_through_immediately_with_no_local_guard() {
+        let (sink, sent) = recording_sink();
+        send_commit(&sink, None, Commit::Keys(vec!['1', 'n', ' ', 'j']));
+        sink.key('\r', 0);
+        sink.key('\r', keys::mods::SUPER);
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[
+                ('1', 0),
+                ('n', 0),
+                (' ', 0),
+                ('j', 0),
+                ('\r', 0),
+                ('\r', keys::mods::SUPER),
+            ]
+        );
+    }
+
+    #[test]
+    fn subagent_peek_ime_commit_routes_only_when_active_target_matches() {
+        let recorded = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+        let log = Rc::clone(&recorded);
+        let sink = IntentSink::new(move |msg| {
+            log.borrow_mut().push(msg.clone());
+            true
+        });
+
+        // Active surface == 2 peek target sends InsertText.
+        send_commit(
+            &sink,
+            Some((2, b"roaster-3")),
+            Commit::SubagentPeek {
+                window_id: 2,
+                text: "\u{732b}".to_string(),
+            },
+        );
+        assert_eq!(
+            recorded.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::SubagentPeekAction(
+                SubagentPeekAction::InsertText {
+                    window_id: 2,
+                    displayed: b"roaster-3".to_vec(),
+                    text: "\u{732b}".as_bytes().to_vec(),
+                }
+            ))]
+        );
+
+        // When a modal overlay took focus (peek_target == None), a stale SubagentPeek commit is dropped.
+        recorded.borrow_mut().clear();
+        send_commit(
+            &sink,
+            None,
+            Commit::SubagentPeek {
+                window_id: 2,
+                text: "\u{732b}".to_string(),
+            },
+        );
+        assert!(recorded.borrow().is_empty());
+    }
+
+    #[test]
+    fn picker_focus_transition_restores_underlying_surface_when_picker_loses_ownership() {
+        assert_eq!(
+            picker_focus_transition(true, false, false, Some(8)),
+            PickerFocusTransition::GrabQuery
+        );
+        assert_eq!(
+            picker_focus_transition(false, false, false, Some(0)),
+            PickerFocusTransition::Unchanged
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, true, Some(2)),
+            PickerFocusTransition::RestoreComposer
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, false, Some(0)),
+            PickerFocusTransition::RestoreEditor
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, false, None),
+            PickerFocusTransition::RestoreEditor
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, false, Some(16)),
+            PickerFocusTransition::ReleaseQuery
+        );
+    }
+
+    #[test]
+    fn resolve_frame_status_translates_gui_task_review_delta_ref_miss() {
+        let rejected = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 2,
+            frame_seq: 9,
+            last_applied_frame_seq: 8,
+            reason: FrameRejectionReason::MissingWindowReference.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        assert_eq!(
+            resolve_frame_status(Some(rejected.clone()), Some(7)),
+            Some(Outbound::WindowRefMiss(WindowRefMiss {
+                generation: 2,
+                frame_seq: 9,
+                last_applied_frame_seq: 8,
+                window_id: 7,
+            }))
+        );
+        assert_eq!(
+            resolve_frame_status(Some(rejected), None),
+            Some(Outbound::FrameRejected(
+                minga_wire::outbound::FrameRejected {
+                    generation: 2,
+                    frame_seq: 9,
+                    last_applied_frame_seq: 8,
+                    reason: FrameRejectionReason::MissingWindowReference.to_wire(),
+                    disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn resync_state_clears_on_terminal_failure_and_keyframe_commit() {
+        let mut resync = ResyncState::default();
+        let retryable = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 3,
+            frame_seq: 5,
+            last_applied_frame_seq: 4,
+            reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&retryable), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        assert!(resync.pending());
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 4,
+                failed_generation: 3,
+            })
+        );
+
+        let ref_miss = Outbound::WindowRefMiss(WindowRefMiss {
+            generation: 3,
+            frame_seq: 6,
+            last_applied_frame_seq: 4,
+            window_id: 7,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&ref_miss), false, true),
+            ResyncOutcome::Unchanged
+        );
+        assert!(resync.pending());
+
+        let terminal = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 3,
+            frame_seq: 7,
+            last_applied_frame_seq: 4,
+            reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+            disposition: FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        });
+        assert!(matches!(
+            update_resync_state(&mut resync, Some(&terminal), false, true),
+            ResyncOutcome::TerminalWithCommitted(_)
+        ));
+        assert!(!resync.pending());
+        assert_eq!(resync.retry_request(), None);
+
+        // Re-enter resync and verify same-generation delta commit leaves it open, newer-generation delta advances failed_generation, and clean keyframe clears it.
+        update_resync_state(&mut resync, Some(&retryable), false, true);
+        let same_gen_delta = Outbound::FrameApplied(minga_wire::outbound::FrameApplied {
+            generation: 3,
+            frame_seq: 4,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&same_gen_delta), false, true),
+            ResyncOutcome::Unchanged
+        );
+        assert!(resync.pending());
+
+        let newer_gen_delta = Outbound::FrameApplied(minga_wire::outbound::FrameApplied {
+            generation: 4,
+            frame_seq: 8,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&newer_gen_delta), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        assert!(resync.pending());
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 8,
+                failed_generation: 4,
+            })
+        );
+
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&newer_gen_delta), true, true),
+            ResyncOutcome::Cleared
+        );
+        assert!(!resync.pending());
+    }
+
+    #[test]
+    fn resync_terminal_first_frame_keeps_connection_alive_and_clears_on_recovery() {
+        let mut resync = ResyncState::default();
+        let terminal = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 1,
+            frame_seq: 1,
+            last_applied_frame_seq: 0,
+            reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+            disposition: FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        });
+        assert!(matches!(
+            update_resync_state(&mut resync, Some(&terminal), false, false),
+            ResyncOutcome::TerminalFirstFrame(_)
+        ));
+        assert!(resync.terminal_active());
+
+        let valid_first = Outbound::FrameApplied(minga_wire::outbound::FrameApplied {
+            generation: 2,
+            frame_seq: 2,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&valid_first), true, false),
+            ResyncOutcome::Cleared
+        );
+        assert!(!resync.terminal_active());
+        assert!(!resync.pending());
+    }
+
+    #[test]
+    fn resync_window_ref_miss_advances_retired_generation() {
+        let mut resync = ResyncState::default();
+        let retryable = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 3,
+            frame_seq: 5,
+            last_applied_frame_seq: 4,
+            reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        update_resync_state(&mut resync, Some(&retryable), false, true);
+
+        let next_gen_miss = Outbound::WindowRefMiss(WindowRefMiss {
+            generation: 4,
+            frame_seq: 6,
+            last_applied_frame_seq: 4,
+            window_id: 7,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&next_gen_miss), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 4,
+                failed_generation: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn resync_key_action_routes_tab_return_and_escape_cleanly() {
+        assert_eq!(
+            resync_key_action(false, false, gdk::Key::Tab, gdk::ModifierType::empty()),
+            ResyncKeyAction::None
+        );
+        assert_eq!(
+            resync_key_action(true, false, gdk::Key::Tab, gdk::ModifierType::empty()),
+            ResyncKeyAction::FocusRetry
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::Return, gdk::ModifierType::empty()),
+            ResyncKeyAction::PropagateToRetry
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::space, gdk::ModifierType::empty()),
+            ResyncKeyAction::PropagateToRetry
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::Tab, gdk::ModifierType::empty()),
+            ResyncKeyAction::ReturnToEditor
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::Escape, gdk::ModifierType::empty()),
+            ResyncKeyAction::ReturnToEditor
+        );
+        assert_eq!(
+            resync_key_action(
+                true,
+                true,
+                gdk::Key::Return,
+                gdk::ModifierType::CONTROL_MASK
+            ),
+            ResyncKeyAction::None
+        );
+    }
+
+    #[test]
+    fn reset_probe_preserves_pending_quit_handshake() {
+        let mut model = Model::new();
+        let mut resync = ResyncState::default();
+        resync.mark_pending(4, 2, "BaseSequenceMismatch");
+        let halted = Cell::new(true);
+        let mut quit = QuitHandshake::default();
+        assert_eq!(quit.begin(), Some(1));
+
+        apply_reset_probe_state(&mut model, &mut resync, &halted);
+        assert!(!halted.get());
+        assert!(!resync.pending());
+        assert_eq!(quit.begin(), None);
+
+        let response = minga_wire::hand::application_quit_response::ApplicationQuitResponse {
+            request_id: 1,
+            outcome: minga_wire::generated::enums::ApplicationQuitOutcome::Proceeding,
+            dirty_count: 0,
+            buffer_name: Vec::new(),
+            detail: Vec::new(),
+        };
+        assert_eq!(quit.receive_transition(&response), Some(QuitOutcome::Quiet));
+        assert!(quit.proceeding());
+    }
+
+    #[test]
+    fn stalled_replacement_retry_keeps_attributable_request() {
+        let mut resync = ResyncState::default();
+        let rejected = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 2,
+            frame_seq: 5,
+            last_applied_frame_seq: 1,
+            reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&rejected), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        // Before any replacement frame reaches GTK, Retry still targets the rejected generation and last good committed frame.
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 1,
+                failed_generation: 2,
+            })
+        );
+    }
 }

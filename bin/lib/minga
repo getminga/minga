@@ -3,7 +3,7 @@
 #
 # Usage:
 #   bin/minga [filename]
-#   bin/minga +gui [filename]
+#   bin/minga --headless
 #
 # Override any flag via ERL_FLAGS:
 #   ERL_FLAGS="+S 2:2" bin/minga README.md
@@ -14,10 +14,8 @@ PROJECT_DIR="$(cd "$(dirname "$0")/../.." && pwd -P)"
 source "$PROJECT_DIR/bin/lib/source-cli.sh"
 source "$PROJECT_DIR/bin/lib/frontend.sh"
 
-selection=auto
 case "${1:-}" in
-  +gui) selection=gui; shift ;;
-  --tui|--standalone) selection=tui; shift ;;
+  +gui) shift ;;
 esac
 
 purpose=$(launch_purpose "$@")
@@ -36,9 +34,12 @@ if [ "$purpose" = mcp ]; then
   if [ -z "$mcp_bin" ]; then
     mcp_bin="$PROJECT_DIR/priv/minga-mcp"
     if [ ! -x "$mcp_bin" ]; then
-      if [ "${MINGA_SKIP_NATIVE_LAUNCH_BUILD:-}" != "1" ] && command -v go >/dev/null 2>&1; then
+      if [ "${MINGA_SKIP_NATIVE_LAUNCH_BUILD:-}" != "1" ] && command -v cargo >/dev/null 2>&1; then
         mkdir -p "$PROJECT_DIR/priv"
-        (cd "$PROJECT_DIR/go" && go build -o "$mcp_bin" ./mcp/cmd/minga-mcp) >&2
+        (cd "$PROJECT_DIR/rust" && cargo build --locked -p minga-mcp) >&2
+        target_dir="${CARGO_TARGET_DIR:-$PROJECT_DIR/rust/target}"
+        cp "$target_dir/debug/minga-mcp" "$mcp_bin"
+        chmod 755 "$mcp_bin"
       else
         printf 'minga: MCP bridge binary not found at %s. Run `make native.mcp` from the source tree.\n' "$mcp_bin" >&2
         exit 1
@@ -53,7 +54,7 @@ if [ "$purpose" = mcp ]; then
 fi
 
 platform=$(uname -s)
-if [ "$purpose" = editor ] && [ "$selection" != tui ] && [ "$platform" = Darwin ]; then
+if [ "$platform" = Darwin ] && { [ "$purpose" = editor ] || [ "$purpose" = attach ]; }; then
   exec "$PROJECT_DIR/bin/lib/minga-mac" "$@"
 fi
 
@@ -64,34 +65,26 @@ if [ "$purpose" = cli ]; then
   exec mix minga -- "$@"
 fi
 
-build_task=native.build.tui
 if [ "$platform" = Linux ]; then
-  if [ "$purpose" = attach ]; then selection=tui; fi
-  renderer="$PROJECT_DIR/priv/minga-renderer-gtk"
-  if [ ! -x "$renderer" ]; then renderer="$PROJECT_DIR/go/gtk4/minga-renderer-gtk"; fi
-  frontend=$(linux_frontend "$selection" "$renderer" 'Run `make native.gtk` from the source tree.')
+  renderer="${MINGA_GTK_RENDERER:-$PROJECT_DIR/priv/minga-renderer-gtk}"
+  if [ -z "${MINGA_GTK_RENDERER:-}" ] && [ ! -x "$renderer" ]; then
+    if [ -x "$PROJECT_DIR/rust/target/release/minga-gtk" ]; then
+      renderer="$PROJECT_DIR/rust/target/release/minga-gtk"
+    else
+      renderer="$PROJECT_DIR/rust/target/debug/minga-gtk"
+    fi
+  fi
+  frontend=$(linux_frontend "$renderer" 'Run `make native.gtk` from the source tree.')
   if [ "$frontend" = gtk ]; then
     export MINGA_LAUNCH_BACKEND=gtk
-    build_task=native.build.support
   fi
-elif [ "$selection" = gui ] && [ "$purpose" = editor ]; then
-  printf 'minga: +gui is supported on macOS and graphical Linux.\n' >&2
+else
+  printf 'minga: graphical editor requires macOS or Linux with GTK4; pass --headless for headless mode.\n' >&2
   exit 1
 fi
 
-if [ "$build_task" = native.build.tui ] && [ -z "${MINGA_TTY:-}" ] && command -v tty >/dev/null 2>&1; then
-  DETECTED_TTY="$(tty 2>/dev/null || true)"
-  if [ -n "$DETECTED_TTY" ] && [ "$DETECTED_TTY" != "not a tty" ]; then
-    export MINGA_TTY="$DETECTED_TTY"
-  fi
-fi
-
-if [ "$build_task" = native.build.tui ] && [ -t 2 ]; then
-  export MINGA_BOOT_PROGRESS=terminal
-fi
-
 if [ "${MINGA_SKIP_NATIVE_LAUNCH_BUILD:-}" != "1" ]; then
-  mix "$build_task"
+  mix native.build.support
 fi
 
 # Editor-tuned VM flags, shared with bin/minga-dev (see rel/vm.args.eex).
@@ -99,73 +92,4 @@ fi
 # shellcheck source=bin/lib/erl-flags.sh
 source "$PROJECT_DIR/bin/lib/erl-flags.sh"
 
-should_redirect_stdio() {
-  if [ "${MINGA_DISABLE_LAUNCH_STDIO_REDIRECT:-}" = "1" ]; then
-    return 1
-  fi
-
-  local args=("$@")
-  local first=""
-  local i=0
-  while [ "$i" -lt "${#args[@]}" ]; do
-    local arg="${args[$i]}"
-    case "$arg" in
-      --minimal|--safe|-Q|--editor)
-        return 1
-        ;;
-      --config|--debug-log|-D|--name|--sname|--cookie-file|--host|--port)
-        i=$((i + 2))
-        continue
-        ;;
-      --no-context)
-        i=$((i + 1))
-        continue
-        ;;
-      *)
-        first="$arg"
-        break
-        ;;
-    esac
-  done
-
-  case "$first" in
-    sessions|detach|kill-session|login|remote)
-      return 1
-      ;;
-  esac
-
-  return 0
-}
-
-if [ "$build_task" = native.build.tui ] && should_redirect_stdio "$@"; then
-  LOG_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/minga"
-  mkdir -p "$LOG_DIR"
-
-  # The editor draws on the terminal, so its output goes to the log.
-  # A start that fails would then fail silently: say so on the terminal, with the end of the log.
-  # The editor runs as a child so this script can do that. Signals sent to the script go on to the editor.
-  mix minga -- "$@" >> "$LOG_DIR/minga.log" 2>&1 <&0 &
-  editor=$!
-  trap 'kill -TERM "$editor" 2>/dev/null' TERM
-  trap 'kill -INT "$editor" 2>/dev/null' INT
-  trap 'kill -HUP "$editor" 2>/dev/null' HUP
-
-  # A forwarded signal ends `wait` early, with the signal's status and not the editor's.
-  # Wait until the editor has really gone, then ask for its own status.
-  wait "$editor" || true
-  while kill -0 "$editor" 2>/dev/null; do
-    wait "$editor" || true
-  done
-  status=0
-  wait "$editor" || status=$?
-
-  if [ "$status" -ne 0 ]; then
-    printf 'minga: the editor exited with status %s. The last lines of %s:\n' "$status" "$LOG_DIR/minga.log" >&2
-    # The log is the editor's output. Control characters in it must not drive this terminal.
-    tail -n 20 "$LOG_DIR/minga.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' >&2
-  fi
-
-  exit "$status"
-else
-  exec mix minga -- "$@"
-fi
+exec mix minga -- "$@"

@@ -88,7 +88,7 @@ defmodule MingaEditor.Layout.GUI do
           {%{windows.active => Layout.subdivide_window(editor_area)}, []}
       end
 
-    window_layouts = reserve_file_labels(window_layouts, windows.map)
+    window_layouts = reserve_file_labels(window_layouts, windows.map, native_gui?)
     frames = review_frames(state)
 
     window_layouts =
@@ -118,34 +118,45 @@ defmodule MingaEditor.Layout.GUI do
       tasks_drawer: if(drawer_kind == :tasks, do: drawer),
       diagnostics_drawer: if(drawer_kind == :diagnostics, do: drawer),
       quickfix_drawer: if(drawer_kind == :quickfix, do: drawer),
+      install_output_drawer: if(drawer_kind == :install_output, do: drawer),
       output_drawer: if(match?({:output, _}, drawer_kind), do: drawer),
       minibuffer: minibuffer
     }
   end
 
-  @spec reserve_file_labels(%{Window.id() => Layout.window_layout()}, map()) ::
+  @spec reserve_file_labels(%{Window.id() => Layout.window_layout()}, map(), boolean()) ::
           %{Window.id() => Layout.window_layout()}
-  defp reserve_file_labels(layouts, _windows) when map_size(layouts) < 2, do: layouts
+  defp reserve_file_labels(layouts, _windows, _native_gui?) when map_size(layouts) < 2,
+    do: layouts
 
-  defp reserve_file_labels(layouts, windows) do
+  defp reserve_file_labels(layouts, windows, native_gui?) do
     # Headered drawers are separate surfaces, not leaves in the editor split tree.
+    # A conversation pane is a window like a file pane: beside a file, both carry the same split header.
     # Keep at least one document row in a pane squeezed by a very short grid.
     eligible =
       for {id, %{total: {_row, _col, width, height}}} <- layouts,
           width > 0 and height > 1,
-          match?(%{content: {:buffer, pid}} when is_pid(pid), Map.get(windows, id)),
+          labelled_content?(Map.get(windows, id)),
           do: id
 
     case eligible do
       [_, _ | _] ->
-        Enum.reduce(eligible, layouts, fn id, acc ->
-          Map.update!(acc, id, &Layout.reserve_file_label/1)
-        end)
+        reserve_fn =
+          if native_gui?,
+            do: &Map.put(&1, :pane_header, true),
+            else: &Layout.reserve_file_label/1
+
+        Enum.reduce(eligible, layouts, fn id, acc -> Map.update!(acc, id, reserve_fn) end)
 
       _ ->
         layouts
     end
   end
+
+  @spec labelled_content?(Window.t() | nil) :: boolean()
+  defp labelled_content?(%{content: {:buffer, pid}}) when is_pid(pid), do: true
+  defp labelled_content?(%{content: content}), do: Content.agent_chat?(content)
+  defp labelled_content?(nil), do: false
 
   @spec review_frames(EditorState.t() | RenderInput.t()) ::
           %{optional(Window.id()) => TaskReviewWorkflow.frame_labels()}
@@ -215,7 +226,8 @@ defmodule MingaEditor.Layout.GUI do
        when height < @editor_min_rows + @diagnostics_min_rows,
        do: {height, nil}
 
-  defp reserve_drawer(height, cols, false, kind) when kind in [:tasks, :diagnostics, :quickfix] do
+  defp reserve_drawer(height, cols, false, kind)
+       when kind in [:tasks, :diagnostics, :quickfix, :install_output] do
     minimum = if kind == :diagnostics, do: @diagnostics_min_rows, else: @drawer_min_rows
 
     rows =

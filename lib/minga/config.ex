@@ -446,7 +446,7 @@ defmodule Minga.Config do
 
   * `:before` — `fn state -> state end` — transforms state before the command
   * `:after` — `fn state -> state end` — transforms state after the command
-  * `:around` — `fn execute, state -> state end` — receives the original command function; full control over whether and how it runs
+  * `:around` — `fn execute, state -> state end` — controls whether and how the command runs. For Editor commands, `fn execute, state, on_completion -> state end` can attach work that must wait for the command to finish.
   * `:override` — `fn state -> state end` — completely replaces the command
 
   Multiple advice functions for the same phase and command run in
@@ -948,6 +948,36 @@ defmodule Minga.Config do
     case Options.set(server, :agent_mcp_servers, Enum.concat(current, [config])) do
       {:ok, _servers} -> :ok
       {:error, message} -> raise ArgumentError, "mcp_server #{inspect(name)}: #{message}"
+    end
+  end
+
+  @doc """
+  Declares a named HTTPS gateway that you can connect from `/model`.
+
+      model_gateway :work, base_url: "https://gateway.example.com/v1"
+
+  The gateway discovers model IDs. Use `:models` only for IDs it omits or models that need explicit limits or tool support.
+  """
+  @spec model_gateway(atom() | String.t(), keyword()) :: :ok
+  def model_gateway(name, opts) when (is_atom(name) or is_binary(name)) and is_list(opts) do
+    case Process.get(:minga_config_model_gateways) do
+      gateways when is_map(gateways) ->
+        case MingaAgent.ModelGateway.new(name, opts) do
+          {:ok, %{name: id}} when is_map_key(gateways, id) ->
+            raise ArgumentError,
+                  "model_gateway #{id}: each gateway name can be declared only once"
+
+          {:ok, gateway} ->
+            Process.put(:minga_config_model_gateways, Map.put(gateways, gateway.name, gateway))
+            :ok
+
+          {:error, message} ->
+            raise ArgumentError, "model_gateway: #{message}"
+        end
+
+      nil ->
+        raise ArgumentError,
+              "Declare model_gateway in your main config.exs, not in a project config."
     end
   end
 

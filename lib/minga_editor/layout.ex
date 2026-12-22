@@ -25,6 +25,7 @@ defmodule MingaEditor.Layout do
 
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.RenderPipeline.Input, as: RenderInput
+  alias MingaEditor.Renderer.RenderWindow
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
@@ -44,10 +45,12 @@ defmodule MingaEditor.Layout do
   - `total` — the full window rect (from WindowTree.layout)
   - `content` — the text area within the window
   - `sidebar` — optional info panel (agent chat dashboard)
-  - `file_label` — the reserved top row, present only in labelled buffer panes
+  - `file_label` — the reserved top row, present in each file or conversation pane when two or more such panes are visible
+  - `pane_header`: true when a native GUI pane header sits over the top of a split pane without reserving a BEAM grid row
   """
   @type window_layout :: %{
           optional(:file_label) => rect(),
+          optional(:pane_header) => true,
           optional(:review_frame) => true,
           optional(:review_text) => true,
           total: rect(),
@@ -72,6 +75,7 @@ defmodule MingaEditor.Layout do
           tasks_drawer: rect() | nil,
           diagnostics_drawer: rect() | nil,
           quickfix_drawer: rect() | nil,
+          install_output_drawer: rect() | nil,
           output_drawer: rect() | nil,
           minibuffer: rect()
         }
@@ -91,6 +95,7 @@ defmodule MingaEditor.Layout do
     tasks_drawer: nil,
     diagnostics_drawer: nil,
     quickfix_drawer: nil,
+    install_output_drawer: nil,
     output_drawer: nil
   ]
 
@@ -127,11 +132,21 @@ defmodule MingaEditor.Layout do
   def fit_windows(%EditorState{workspace: %{windows: %{tree: nil}}} = state), do: state
 
   def fit_windows(%EditorState{} = state) do
-    state = put(state)
+    state = state |> MingaEditor.WindowSync.sync_all_windows() |> put()
 
     Enum.reduce(get(state).window_layouts, state, fn {id, window_layout}, acc ->
       {_row, _col, width, height} = window_layout.content
-      windows = MingaEditor.State.Windows.resize(acc.workspace.windows, id, height, width)
+      label_visible? = pane_header_visible?(window_layout)
+
+      windows =
+        MingaEditor.State.Windows.resize(
+          acc.workspace.windows,
+          id,
+          height,
+          width,
+          label_visible?
+        )
+
       %{acc | workspace: MingaEditor.Session.State.set_windows(acc.workspace, windows)}
     end)
   end
@@ -235,6 +250,12 @@ defmodule MingaEditor.Layout do
     |> Map.put(:file_label, {row, col, width, 1})
   end
 
+  @doc "Returns true when the pane layout shows a split pane header (TUI file_label or native GUI pane_header)."
+  @spec pane_header_visible?(window_layout()) :: boolean()
+  def pane_header_visible?(%{file_label: _}), do: true
+  def pane_header_visible?(%{pane_header: true}), do: true
+  def pane_header_visible?(_layout), do: false
+
   @doc """
   Splits a window layout's content rect to carve out a sidebar.
 
@@ -265,6 +286,30 @@ defmodule MingaEditor.Layout do
   def active_window_layout(%__MODULE__{window_layouts: wl}, state) do
     Map.get(wl, state.workspace.windows.active)
   end
+
+  @doc """
+  Returns how many text columns a buffer pane can show: its width after the gutter, less the frontend's text inset.
+
+  A native frontend draws margins around the gutter in points, so the last `text_inset` columns of every pane's text area are covered (ADR-0001: the frontend measured that number). Wrapping, horizontal scrolling and cursor motion all use this width, so a wrapped row always ends inside its pane. `state` is the editor state or a render input; without one the inset is 0. A pane whose fit the frontend measured itself (`Window.report_content_fit/3`) already excludes its margins.
+  """
+  @spec text_width(
+          EditorState.t() | RenderInput.t() | nil,
+          Window.t() | RenderWindow.t() | nil,
+          pos_integer(),
+          non_neg_integer()
+        ) :: pos_integer()
+  def text_width(state, window, pane_cols, gutter_width)
+      when is_integer(pane_cols) and is_integer(gutter_width),
+      do: max(pane_cols - gutter_width - text_inset(state, window), 1)
+
+  @doc "Returns the text inset a pane loses: the frontend's report, or 0 for a pane the frontend measured itself."
+  @spec text_inset(EditorState.t() | RenderInput.t() | nil, Window.t() | RenderWindow.t() | nil) ::
+          non_neg_integer()
+  def text_inset(_state, %Window{content_fit: {_cols, _rows}}), do: 0
+  def text_inset(_state, %RenderWindow{content_fit: {_cols, _rows}}), do: 0
+  def text_inset(%EditorState{frontend: %{text_inset: inset}}, _window), do: inset
+  def text_inset(%RenderInput{intent: %{frame: %{text_inset: inset}}}, _window), do: inset
+  def text_inset(_state, _window), do: 0
 
   @doc """
   Returns the content width for the active window.

@@ -6,10 +6,13 @@ defmodule MingaEditor.Input.TextCommit do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.CursorContext
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.DocumentSelection
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State
@@ -36,21 +39,41 @@ defmodule MingaEditor.Input.TextCommit do
 
     if reader && is_pid(buffer) && FocusOwner.document_keyboard?(state) &&
          FocusOwner.derive(state).window_id == window_id do
-      case Reader.source(reader, window_id, presentation_id) do
-        {:ok, {^buffer, version}} -> commit_to_source(state, buffer, version, text)
-        _stale -> state
+      case Reader.source_revision(reader, window_id, presentation_id) do
+        {:ok, {^buffer, version, sequence}} when is_integer(sequence) ->
+          admit_presented_text(state, buffer, version, sequence, text)
+
+        _stale ->
+          state
       end
     else
       state
     end
   end
 
-  defp commit_to_source(state, buffer, version, text) do
+  @spec admit_presented_text(State.t(), pid(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          State.t()
+  defp admit_presented_text(state, buffer, version, sequence, text) do
+    case InFileReview.defer_reject_input(state, buffer, {:ime, buffer, {version, sequence}, text}) do
+      {:held, state} -> state
+      :independent -> commit_to_source(state, buffer, version, sequence, text)
+    end
+  end
+
+  @doc "Revalidates a text commit whose exact presentation was admitted before a write."
+  @spec replay(State.t(), pid(), {non_neg_integer(), non_neg_integer()}, String.t()) :: State.t()
+  def replay(state, buffer, {version, sequence}, text) do
+    if FocusOwner.document_keyboard?(state),
+      do: commit_to_source(state, buffer, version, sequence, text),
+      else: state
+  end
+
+  defp commit_to_source(state, buffer, version, sequence, text) do
     cond do
       Minga.Editing.active_model(state) == Minga.Editing.Model.CUA ->
-        edit_presented_document(state, buffer, version, text)
+        edit_presented_document(state, buffer, version, sequence, text)
 
-      Buffer.version(buffer) == version ->
+      Buffer.sync_revision(buffer) == {version, sequence} ->
         replay_keys(state, text)
 
       true ->
@@ -58,33 +81,62 @@ defmodule MingaEditor.Input.TextCommit do
     end
   end
 
-  defp edit_presented_document(state, buffer, version, text) do
+  defp edit_presented_document(state, buffer, version, sequence, text) do
     case DocumentSelection.capture(state) do
       %DocumentSelection{} = selection ->
         # Capture the range before reading the source revision; replace also
         # checks its cursor/change sequence in the same buffer turn as the edit.
-        if Buffer.version(buffer) == version,
+        if Buffer.sync_revision(buffer) == {version, sequence},
           do: DocumentSelection.replace(state, selection, text),
           else: state
 
       nil ->
-        insert_at_presented_caret(state, buffer, version, text)
+        insert_at_presented_caret(state, buffer, version, sequence, text)
     end
   end
 
-  defp insert_at_presented_caret(state, buffer, version, text) do
-    with {^version, position} <- Buffer.inspection_marker(buffer),
+  defp insert_at_presented_caret(state, buffer, version, sequence, text) do
+    with %CursorContext{version: ^version, sequence: ^sequence} = ctx <-
+           Buffer.cursor_context(buffer),
          {:error, :read_only} <-
-           Buffer.replace_byte_range_if_version(buffer, version, position, 0, text) do
+           Buffer.replace_byte_range_if_snapshot(
+             buffer,
+             CursorContext.identity(ctx),
+             CursorContext.position(ctx),
+             0,
+             text
+           ) do
       NoticeWorkflow.publish(state, "Buffer is read-only")
     else
       _edited_or_stale -> state
     end
   end
 
-  defp replay_keys(state, text) do
-    Enum.reduce(String.to_charlist(text), state, fn codepoint, current ->
-      Router.route_key(current, codepoint, 0)
-    end)
+  defp replay_keys(state, text), do: replay_codepoints(state, String.to_charlist(text))
+
+  @spec replay_codepoints(State.t(), [non_neg_integer()]) :: State.t()
+  defp replay_codepoints(state, []), do: state
+
+  defp replay_codepoints(state, [codepoint | rest] = keys) do
+    if Ordered.suspended_replay?(state) do
+      Ordered.continue_replay(state, &play_step(&1, &2, keys))
+    else
+      play_step(state, &Router.route_key(&1, codepoint, 0), rest)
+    end
+  end
+
+  @spec play_step(State.t(), Ordered.continuation(), [non_neg_integer()]) :: State.t()
+  defp play_step(state, step, rest) do
+    case Ordered.replay_step(state, step) do
+      {:continue, next} ->
+        if MingaEditor.Input.Target.text_commit_owner_unchanged?(state, next) do
+          replay_codepoints(next, rest)
+        else
+          next
+        end
+
+      {:retired, next} ->
+        next
+    end
   end
 end

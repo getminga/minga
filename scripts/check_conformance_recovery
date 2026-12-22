@@ -49,16 +49,38 @@ def _remove_path(path):
 
 
 def clone_cache(source, destination):
-    """Clone a cache directory into a private copy, using APFS copy-on-write on macOS."""
+    """Clone a cache directory into a private copy, preserving timestamps so Elixir incremental compilation keeps cache hits."""
     if sys.platform == "darwin":
         destination.parent.mkdir(parents=True, exist_ok=True)
         _remove_path(destination)
         try:
-            subprocess.run(["cp", "-cR", str(source), str(destination)], check=True)
+            subprocess.run(["cp", "-cpR", str(source), str(destination)], check=True)
             return
         except subprocess.CalledProcessError:
             _remove_path(destination)
     shutil.copytree(source, destination, symlinks=False, dirs_exist_ok=True)
+
+
+def sync_source_mtimes(source_root, dest_root):
+    """Copy source timestamps from the checkout into the detached worktree so cloned `_build/test` manifests stay newer than unchanged `.ex` files."""
+    for rel in ("lib", "config", "mix", "mix.exs", "mix.lock"):
+        src_path = source_root / rel
+        dst_path = dest_root / rel
+        if src_path.is_file() and dst_path.is_file():
+            src_stat = src_path.stat()
+            if src_stat.st_size == dst_path.stat().st_size:
+                os.utime(dst_path, ns=(src_stat.st_atime_ns, src_stat.st_mtime_ns))
+        elif src_path.is_dir() and dst_path.is_dir():
+            for walk_root, _, files in os.walk(src_path):
+                walk_dir = Path(walk_root)
+                rel_dir = walk_dir.relative_to(source_root)
+                for filename in files:
+                    src_file = walk_dir / filename
+                    dst_file = dest_root / rel_dir / filename
+                    if dst_file.is_file():
+                        src_stat = src_file.stat()
+                        if src_stat.st_size == dst_file.stat().st_size:
+                            os.utime(dst_file, ns=(src_stat.st_atime_ns, src_stat.st_mtime_ns))
 
 
 def inverse(source):
@@ -447,6 +469,7 @@ def main():
                                             (ROOT / "_build/test", worktree / "_build/test")]:
                     if source.exists():
                         clone_cache(source, destination)
+                sync_source_mtimes(ROOT, worktree)
                 evidence["cache_copy_seconds"] = time.monotonic() - cache_copy_started
                 environment = dict(os.environ, MIX_ENV="test", MIX_DEPS_PATH=str(worktree / "deps"),
                                    MIX_BUILD_PATH=str(worktree / "_build/test"), NO_COLOR="1")

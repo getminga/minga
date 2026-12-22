@@ -98,6 +98,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
     state
     |> EditorState.mark_home_waiting(resume.waiting_projects)
     |> announce(restored, recovered_count)
+    |> maybe_announce_conversation_durability_warning(Map.get(resume, :conversations, %{}))
   end
 
   @doc """
@@ -210,6 +211,9 @@ defmodule MingaEditor.Handlers.SessionRestore do
       {%{id: id}, {:local, _title}} ->
         ConversationWorkflow.activate(state, id)
 
+      {%{id: id}, {:local, _title, _warning}} ->
+        ConversationWorkflow.activate(state, id)
+
       {%{id: id}, _snapshot} when id == focus ->
         state
         |> ConversationWorkflow.activate(id, :remote_snapshot)
@@ -220,6 +224,20 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
       nil ->
         state
+    end
+  end
+
+  @spec maybe_announce_conversation_durability_warning(
+          state(),
+          %{ConversationRestore.reference_key() => ConversationRestore.attachment()}
+        ) :: state()
+  defp maybe_announce_conversation_durability_warning(state, conversations) do
+    case Enum.find_value(conversations, fn
+           {_key, {_entry, {:local, _title, warning}}} -> warning
+           _other -> nil
+         end) do
+      nil -> state
+      warning -> NoticeWorkflow.publish(state, warning)
     end
   end
 
@@ -323,7 +341,11 @@ defmodule MingaEditor.Handlers.SessionRestore do
     tops = Enum.zip(leaves, Enum.map(panes, & &1.top))
     focused = Enum.at(leaves, focus)
 
-    windows = windows |> Windows.set_tree(tree) |> Windows.set_active(focused)
+    windows =
+      windows
+      |> Windows.set_tree(tree)
+      |> Windows.set_active(focused)
+      |> restore_full_window(focused, Enum.at(panes, focus))
 
     case Windows.fetch(windows, focused) do
       {:ok, %Window{content: {:buffer, buffer}, cursor: cursor}} ->
@@ -398,6 +420,12 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
   defp restored_window(%Pane{} = pane, id, opened, _launchers),
     do: Window.new(id, Map.fetch!(opened, pane.file), 24, 80, {pane.cursor_line, pane.cursor_col})
+
+  @spec restore_full_window(Windows.t(), Window.id(), Pane.t() | nil) :: Windows.t()
+  defp restore_full_window(windows, focused, %Pane{fills_editor: true}),
+    do: Windows.fill_editor(windows, focused)
+
+  defp restore_full_window(windows, _focused, _pane), do: windows
 
   # One notice for one start: what was restored and what was recovered, never two competing messages.
   @spec announce(state(), non_neg_integer(), non_neg_integer()) :: state()

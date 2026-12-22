@@ -23,18 +23,105 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   @doc "Stable uint32 id for a message, or 0 for a bare (unwrapped) body."
   @spec message_id(AgentChat.message()) :: non_neg_integer()
   def message_id({id, _body}) when is_integer(id), do: id
+  def message_id({id, _body, _presentation}) when is_integer(id), do: id
   def message_id(_body), do: 0
 
-  @doc "Returns the 0x86 byte cost of one resident transcript entry."
+  @doc "Returns the byte cost of one resident entry, including its optional details."
   @spec resident_entry_size(AgentChat.message()) :: pos_integer()
-  def resident_entry_size({id, body}) when is_integer(id),
-    do: 8 + byte_size(encode_message_body(body))
+  def resident_entry_size(message) do
+    {_id, body, details} = resident_entry(message)
+    8 + byte_size(body) + details_size(details)
+  end
 
-  def resident_entry_size(body), do: 8 + byte_size(encode_message_body(body))
+  @doc "Encodes one transcript row and returns its optional native presentation facts."
+  @spec resident_entry(AgentChat.message()) :: {non_neg_integer(), binary(), map() | nil}
+  def resident_entry({id, body, presentation}) when is_integer(id) do
+    details = body_details(id, body) || details(id, nil, nil, nil, nil)
+    {kind, label, duration} = footer_fields(presentation.footer)
+
+    {id, encode_message_body(body),
+     %{
+       details
+       | timestamp: presentation.timestamp || "",
+         footer_kind: kind,
+         footer_label: label,
+         footer_duration: duration,
+         occurred_at_unix_ms: Map.get(presentation, :occurred_at_unix_ms) || 0
+     }}
+  end
+
+  def resident_entry({id, body}) when is_integer(id),
+    do: {id, encode_message_body(body), body_details(id, body)}
+
+  def resident_entry(body), do: {0, encode_message_body(body), nil}
+
+  @spec footer_fields(AgentChat.reply_footer() | nil) :: {byte(), String.t(), String.t()}
+  defp footer_fields(nil), do: {0, "", ""}
+  defp footer_fields({:waiting, label}), do: {1, label, ""}
+  defp footer_fields({:changed, label, duration}), do: {2, label, duration}
+
+  @spec body_details(non_neg_integer(), AgentChat.message_body()) :: map() | nil
+  defp body_details(id, {:tool_call, %ToolCallView{} = tool}), do: tool_details(id, tool)
+
+  defp body_details(id, {:styled_tool_call, %ToolCallView{} = tool, _}),
+    do: tool_details(id, tool)
+
+  defp body_details(id, {:approval_tool_call, %ApprovalView{diff_counts: {_, _}} = approval}),
+    do: details(id, approval.diff_counts, approval.filename, nil, nil)
+
+  defp body_details(_id, _body), do: nil
+
+  @spec tool_details(non_neg_integer(), ToolCallView.t()) :: map() | nil
+  defp tool_details(id, %ToolCallView{
+         diff_counts: counts,
+         started_at_unix_ms: started,
+         stop_key: key
+       })
+       when counts != nil or started != nil,
+       do: details(id, counts, nil, started, key)
+
+  defp tool_details(_id, %ToolCallView{}), do: nil
+
+  @spec details(
+          non_neg_integer(),
+          {non_neg_integer(), non_neg_integer()} | nil,
+          String.t() | nil,
+          non_neg_integer() | nil,
+          String.t() | nil
+        ) :: map()
+  defp details(id, counts, filename, started, key) do
+    {added, removed} = counts || {0, 0}
+
+    %{
+      id: id,
+      has_diff: bool_byte(counts != nil),
+      lines_added: added,
+      lines_removed: removed,
+      edit_filename: filename || "",
+      started_at_unix_ms: started || 0,
+      stop_key: key || "",
+      timestamp: "",
+      footer_kind: 0,
+      footer_label: "",
+      footer_duration: "",
+      occurred_at_unix_ms: 0
+    }
+  end
+
+  @spec details_size(map() | nil) :: non_neg_integer()
+  defp details_size(nil), do: 0
+
+  defp details_size(details),
+    do: IO.iodata_length(Minga.Protocol.Encode.encode_agent_transcript_entry_details(details))
 
   @spec encode_message_body(AgentChat.message_body()) :: binary()
   def encode_message_body({:user, text}), do: encode_text_message(0x01, text)
   def encode_message_body({:user, text, _attachments}), do: encode_text_message(0x01, text)
+
+  # A message sent now (0x10) has the user message's layout; frontends draw it inside the reply it joined.
+  def encode_message_body({:user, text, _attachments, :sent_now}),
+    do: encode_text_message(0x10, text)
+
   def encode_message_body({:assistant, text}), do: encode_text_message(0x02, text)
 
   def encode_message_body({:styled_assistant, styled_lines}) do
@@ -53,11 +140,12 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     |> Writer.finish()
   end
 
-  def encode_message_body({:thinking, text, collapsed}) do
+  def encode_message_body({:thinking, text, collapsed, duration_ms}) do
     Writer.new(@command)
     |> Writer.uint8(:message_kind, 0x03)
     |> Writer.uint8(:collapsed, bool_byte(collapsed))
     |> Writer.string32(:text, text)
+    |> Writer.uint32(:duration_ms, duration_ms || 0)
     |> Writer.finish()
   end
 
@@ -419,8 +507,9 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   defp preview_kind_byte(:target), do: 3
   defp preview_kind_byte(_), do: 0
 
+  # The legacy status byte represents an unfinished call; the step state distinguishes waiting.
   @spec tool_call_status_byte(ToolCallView.status()) :: 0..5
-  defp tool_call_status_byte(:running), do: 0
+  defp tool_call_status_byte(status) when status in [:waiting, :running], do: 0
   defp tool_call_status_byte(:complete), do: 1
   defp tool_call_status_byte(:error), do: 2
   defp tool_call_status_byte(:denied), do: 3

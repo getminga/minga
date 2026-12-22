@@ -21,7 +21,7 @@ defmodule MingaAgent.Session.Transcript.Legacy do
 
   @doc "Identifies legacy display snapshots before they enter the canonical transcript."
   @spec identify(
-          [Message.t()],
+          [TranscriptEntry.payload()],
           term(),
           [Transcript.restore_branch()],
           MapSet.t(pos_integer()),
@@ -40,7 +40,7 @@ defmodule MingaAgent.Session.Transcript.Legacy do
     {active, branches, retain_known_pins(pins, index.claims), index.next_id}
   end
 
-  @spec active_ids([Message.t()], term()) :: [term()]
+  @spec active_ids([TranscriptEntry.payload()], term()) :: [term()]
   defp active_ids([], _ids), do: []
   defp active_ids(_messages, [_id | _rest] = ids), do: ids
 
@@ -66,13 +66,14 @@ defmodule MingaAgent.Session.Transcript.Legacy do
     {Branch.new(name, entries, created_at), index}
   end
 
-  @spec identify_path([Message.t()], candidates(), index()) :: {[TranscriptEntry.t()], index()}
+  @spec identify_path([TranscriptEntry.payload()], candidates(), index()) ::
+          {[TranscriptEntry.t()], index()}
   defp identify_path(messages, candidates, index) do
     identify_entries(messages, candidates, :root, index, [])
   end
 
   @spec identify_entries(
-          [Message.t()],
+          [TranscriptEntry.payload()],
           candidates(),
           pos_integer() | :root,
           index(),
@@ -81,16 +82,17 @@ defmodule MingaAgent.Session.Transcript.Legacy do
   defp identify_entries([], _ids, _parent, index, entries),
     do: {:lists.reverse(entries), index}
 
-  defp identify_entries([message | rest], candidates, parent, index, entries) do
-    prefix = {parent, substantive_message(message)}
+  defp identify_entries([payload | rest], candidates, parent, index, entries) do
+    prefix = {parent, payload |> TranscriptEntry.message() |> substantive_message()}
     {id, remaining, index} = identify_entry(candidates, prefix, index)
     index = remember_prefix(index, prefix, id)
-    identify_entries(rest, remaining, id, index, [TranscriptEntry.new(id, message) | entries])
+    identify_entries(rest, remaining, id, index, [TranscriptEntry.new(id, payload) | entries])
   end
 
   # Branch snapshots keep their own display state. It isn't identity evidence.
   @spec substantive_message(Message.t()) :: Message.t()
-  defp substantive_message({:thinking, text, _collapsed}), do: {:thinking, text, false}
+  defp substantive_message({:thinking, text, _collapsed, _duration_ms}),
+    do: {:thinking, text, false, nil}
 
   defp substantive_message({:tool_call, tool}),
     do: {:tool_call, ToolCall.set_collapsed(tool, false)}

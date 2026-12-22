@@ -169,6 +169,24 @@ defmodule MingaAgent.Tools.OutputCapture do
     :exit, _reason -> {:error, :storage_unavailable}
   end
 
+  @doc "Describes a bounded preview when an observed command exit has no retained capture."
+  @spec unretained_failure(String.t(), term()) :: Output.t()
+  def unretained_failure(view, reason) when is_binary(view) do
+    capture = incomplete(reason)
+
+    view =
+      case capture do
+        {:incomplete, :capture_failed} ->
+          view <> "\n[output retention failed: #{inspect(reason)}]"
+
+        {:incomplete, _reason} ->
+          view
+      end
+
+    {:ok, output} = Output.new(view, capture, selection([], capture, 0, nil))
+    output
+  end
+
   @spec stream_status(:complete | {:incomplete, term()}) :: Output.capture_status()
   defp stream_status(:complete), do: :complete
   defp stream_status({:incomplete, reason}), do: incomplete(reason)

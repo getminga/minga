@@ -5,8 +5,9 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   describe "toggle_tool_collapse/2" do
     test "toggles collapsed state of tool call messages" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tool")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -41,8 +42,9 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "stable ID targets later tool without toggling earlier full-transcript entry" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tools")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -94,8 +96,9 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   describe "tool execution timing" do
     test "tool auto-expands on first ToolUpdate" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run bash")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -120,8 +123,9 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "tool re-collapses on ToolEnd with duration" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run bash")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -144,8 +148,8 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   describe "ToolFileChanged event" do
     test "broadcasts file_changed with before/after content" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "edit file")
 
       event = %Event.ToolFileChanged{
         tool_call_id: "tc1",
@@ -162,8 +166,9 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "captures file diff preview on the matching tool call" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "write file")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -213,12 +218,205 @@ defmodule MingaAgent.SessionTranscriptTest do
       assert "-old content" in tool_call.preview.lines
       assert "+new content" in tool_call.preview.lines
     end
+
+    test "appends the file-change notice synchronously before the subsequent assistant reply" do
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "edit file")
+      send_provider_event(session, %Event.AgentStart{})
+
+      send_provider_event(
+        session,
+        %Event.ToolStart{
+          tool_call_id: "tc1",
+          name: "edit",
+          args: %{"path" => "lib/retry.ex"}
+        }
+      )
+
+      send_provider_event(
+        session,
+        %Event.ToolFileChanged{
+          tool_call_id: "tc1",
+          path: "lib/retry.ex",
+          before_content: "old",
+          after_content: "new"
+        }
+      )
+
+      send_provider_event(session, %Event.TextDelta{delta: "Updated retry logic."})
+      Call.state(session)
+
+      messages = Session.messages(session)
+
+      notice_index =
+        Enum.find_index(messages, fn
+          {:system, "Edited retry.ex", :info} -> true
+          _other -> false
+        end)
+
+      reply_index =
+        Enum.find_index(messages, fn
+          {:assistant, text} -> String.contains?(text, "Updated retry logic.")
+          _other -> false
+        end)
+
+      assert is_integer(notice_index)
+      assert is_integer(reply_index)
+      assert notice_index < reply_index
+    end
+
+    test "orders Native edit_file notice before the immediately streamed assistant reply" do
+      {:ok, dir} = Minga.Project.Root.canonical_path(Minga.Test.TempDir.create!())
+      lib_dir = Path.join(dir, "lib")
+      File.mkdir_p!(lib_dir)
+      path = Path.join(lib_dir, "retry.ex")
+      original = "def retry?(_reason), do: true\n"
+      File.write!(path, original)
+
+      oauth_path = Path.join(dir, "credentials/oauth.json")
+
+      assert :ok =
+               MingaAgent.OAuth.write_oauth_file(
+                 %{
+                   access: "fixture-access",
+                   refresh: "fixture-refresh",
+                   account_id: "fixture-account",
+                   expires: System.system_time(:millisecond) + 3_600_000
+                 },
+                 oauth_path
+               )
+
+      credential_opts = [
+        config_dir: Path.join(dir, "credentials"),
+        env: %{},
+        oauth_path: oauth_path
+      ]
+
+      resolver_opts =
+        MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+        |> Keyword.delete(:credential_snapshot)
+
+      events = :"native_order_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: events})
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+      assert {:ok, :none} = Minga.Config.Options.set(options, :agent_tool_approval, :none)
+
+      event_log =
+        start_supervised!(
+          {MingaAgent.EventLog,
+           name: nil,
+           db_dir: Path.join(dir, "events"),
+           retention_sweep?: false,
+           health_check: :none}
+        )
+
+      artifact_suffix = System.unique_integer([:positive])
+
+      artifact_opts = [
+        name: nil,
+        root: Path.join(dir, "artifacts"),
+        quota: Module.concat(__MODULE__, "NativeOrderQuota#{artifact_suffix}"),
+        registry: Module.concat(__MODULE__, "NativeOrderRegistry#{artifact_suffix}"),
+        store_supervisor: Module.concat(__MODULE__, "NativeOrderStores#{artifact_suffix}")
+      ]
+
+      start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts})
+      {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
+
+      call_count = :counters.new(1, [:atomics])
+
+      client = fn _model, messages, opts ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+          count = :counters.get(call_count, 1)
+          :counters.add(call_count, 1, 1)
+
+          chunks =
+            if count == 0 do
+              [
+                ReqLLM.StreamChunk.tool_call(
+                  "edit_file",
+                  %{
+                    "path" => path,
+                    "expected_revision" =>
+                      Minga.Buffer.FileMutation.revision(original, nil, {:project_view, path}),
+                    "edits" => [
+                      %{
+                        "old_text" => "def retry?(_reason), do: true",
+                        "new_text" => "def retry?(reason), do: reason != :usage_limit_reached"
+                      }
+                    ]
+                  },
+                  %{id: "tc_edit_retry", index: 0}
+                ),
+                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+              ]
+            else
+              [
+                ReqLLM.StreamChunk.text("Updated retry logic."),
+                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+              ]
+            end
+
+          MingaAgent.Test.NativeProviderFixture.build_stream_response(chunks)
+        end
+      end
+
+      session =
+        start_test_session(
+          provider: MingaAgent.Providers.Native,
+          options_server: options,
+          event_log_server: event_log,
+          artifact_runtime: artifact_runtime,
+          credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end,
+          provider_opts: [
+            model: "openai:gpt-6.1-sol",
+            model_resolver_opts: resolver_opts,
+            credential_opts: credential_opts,
+            project_root: dir,
+            llm_client: client,
+            tools: MingaAgent.Tools.all(project_root: dir),
+            config: MingaAgent.Test.NativeProviderFixture.agent_config(tool_approval: :none)
+          ]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Stop retrying on usage limits.")
+
+      receive do
+        {:agent_event, ^session, {:status_changed, :idle}} ->
+          :ok
+
+        {:agent_event, ^session, {:error, message}} ->
+          flunk("native turn failed: #{inspect(message)}")
+      after
+        10_000 ->
+          flunk("timed out waiting for native turn to finish")
+      end
+
+      messages = Session.messages(session)
+
+      notice_index =
+        Enum.find_index(messages, fn
+          {:system, "Modified lib/retry.ex", :info} -> true
+          _other -> false
+        end)
+
+      reply_index =
+        Enum.find_index(messages, fn
+          {:assistant, text} -> String.contains?(text, "Updated retry logic.")
+          _other -> false
+        end)
+
+      assert is_integer(notice_index), "expected Modified lib/retry.ex in #{inspect(messages)}"
+      assert is_integer(reply_index), "expected assistant reply in #{inspect(messages)}"
+      assert notice_index < reply_index
+    end
   end
 
   describe "thinking block collapse" do
-    test "thinking blocks stay expanded during streaming and collapse on AgentEnd" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+    test "live thinking stays open while it streams and folds when the answer starts" do
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "Let me think..."})
 
@@ -227,24 +425,25 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       thinking =
         Enum.find(messages, fn
-          {:thinking, _, _} -> true
+          {:thinking, _, _, _} -> true
           _ -> false
         end)
 
-      assert {:thinking, _, false} = thinking
+      assert {:thinking, _, false, nil} = thinking
 
-      # TextDelta arrives: thinking should remain expanded during the turn
+      # TextDelta arrives: the thinking folds to its one row so the answer reads from its first word
       send_provider_event(session, %Event.TextDelta{delta: "Here is my answer"})
 
       messages = Session.messages(session)
 
       thinking =
         Enum.find(messages, fn
-          {:thinking, _, _} -> true
+          {:thinking, _, _, _} -> true
           _ -> false
         end)
 
-      assert {:thinking, _, false} = thinking
+      assert {:thinking, _, true, duration_ms} = thinking
+      assert is_integer(duration_ms) and duration_ms >= 1
 
       # AgentEnd: thinking collapses now that the turn is complete
       send_provider_event(session, %Event.AgentEnd{usage: nil})
@@ -253,16 +452,34 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       thinking =
         Enum.find(messages, fn
-          {:thinking, _, _} -> true
+          {:thinking, _, _, _} -> true
           _ -> false
         end)
 
-      assert {:thinking, _, true} = thinking
+      assert {:thinking, _, true, ^duration_ms} = thinking
+    end
+
+    test "stopping a turn while thinking is live folds it and records duration" do
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think")
+      send_provider_event(session, %Event.AgentStart{})
+      send_provider_event(session, %Event.ThinkingDelta{delta: "Working out the answer..."})
+
+      assert :ok = Session.abort(session)
+
+      thinking =
+        Enum.find(Session.messages(session), fn
+          {:thinking, _, _, _} -> true
+          _ -> false
+        end)
+
+      assert {:thinking, "Working out the answer...", true, duration_ms} = thinking
+      assert is_integer(duration_ms) and duration_ms >= 1
     end
 
     test "toggle_all_tool_collapses also toggles thinking blocks" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think and run")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "hmm"})
       send_provider_event(session, %Event.TextDelta{delta: "answer"})
@@ -282,14 +499,24 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       # Both should be collapsed
       messages = Session.messages(session)
-      assert Enum.any?(messages, &match?({:thinking, _, true}, &1))
+
+      assert Enum.any?(
+               messages,
+               &match?({:thinking, _, true, duration_ms} when is_integer(duration_ms), &1)
+             )
+
       assert Enum.any?(messages, &match?({:tool_call, %{collapsed: true}}, &1))
 
-      # Toggle all should expand both
+      # Toggle all should expand both while preserving recorded thinking duration
       :ok = Session.toggle_all_tool_collapses(session)
 
       messages = Session.messages(session)
-      assert Enum.any?(messages, &match?({:thinking, _, false}, &1))
+
+      assert Enum.any?(
+               messages,
+               &match?({:thinking, _, false, duration_ms} when is_integer(duration_ms), &1)
+             )
+
       assert Enum.any?(messages, &match?({:tool_call, %{collapsed: false}}, &1))
     end
   end
@@ -372,27 +599,28 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "thinking deltas get one stable ID, then assistant gets the next" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "hmm"})
       send_provider_event(session, %Event.ThinkingDelta{delta: " ok"})
 
       pairs_thinking = Session.messages_with_ids(session)
-      assert Enum.map(pairs_thinking, &elem(&1, 0)) == [1, 2]
-      assert {2, {:thinking, "hmm ok", _collapsed}} = Enum.at(pairs_thinking, -1)
+      assert Enum.map(pairs_thinking, &elem(&1, 0)) == [1, 2, 3]
+      assert {3, {:thinking, "hmm ok", _collapsed, nil}} = Enum.at(pairs_thinking, -1)
 
       send_provider_event(session, %Event.TextDelta{delta: "answer"})
       pairs_with_assistant = Session.messages_with_ids(session)
 
-      assert Enum.map(pairs_with_assistant, &elem(&1, 0)) == [1, 2, 3]
-      assert {3, {:assistant, "answer"}} = Enum.at(pairs_with_assistant, -1)
+      assert Enum.map(pairs_with_assistant, &elem(&1, 0)) == [1, 2, 3, 4]
+      assert {4, {:assistant, "answer"}} = Enum.at(pairs_with_assistant, -1)
       assert length(pairs_with_assistant) == length(Session.messages(session))
     end
 
     test "tool updates keep a stable tool message ID" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tool")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -422,8 +650,9 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "message mutations preserve existing IDs" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "mutate")
+      send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "thinking..."})
 
       send_provider_event(

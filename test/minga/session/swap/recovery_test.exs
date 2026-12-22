@@ -252,6 +252,114 @@ defmodule Minga.Session.Swap.RecoveryTest do
     end
   end
 
+  describe "nearest checkpoint and externally modified dirty recovery" do
+    test "on clean swap with external changes, rebases from pending when pending is closer to disk",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "nearest.txt")
+      File.write!(file, "alpha\nbeta patched\n")
+
+      committed_text = "before\nother\n"
+      pending_text = "alpha\nbeta\n"
+      committed_saved = {:crypto.hash(:sha256, committed_text), "committed review"}
+      pending_saved = {:crypto.hash(:sha256, pending_text), "pending review"}
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: committed_saved,
+        text: committed_text,
+        unreviewed: true,
+        pending: %{saved: pending_saved, text: pending_text, unreviewed: true}
+      }
+
+      opts = [swap_dir: dir, os_pid: 99_999, incarnation: 2, generation: 3, review: review]
+      assert :ok = Swap.write(file, "", opts)
+
+      assert {:rebase, ^pending_saved, ^pending_text, _meta} =
+               Recovery.clean_for(file, "alpha\nbeta patched\n", scan_opts(dir))
+    end
+
+    test "on clean swap with external changes, breaks equidistant ties in favor of committed checkpoint",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "tie.txt")
+      File.write!(file, "X")
+
+      committed_saved = {:crypto.hash(:sha256, "A"), "committed review"}
+      pending_saved = {:crypto.hash(:sha256, "B"), "pending review"}
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: committed_saved,
+        text: "A",
+        unreviewed: true,
+        pending: %{saved: pending_saved, text: "B", unreviewed: true}
+      }
+
+      opts = [swap_dir: dir, os_pid: 99_999, incarnation: 2, generation: 3, review: review]
+      assert :ok = Swap.write(file, "", opts)
+
+      assert {:rebase, ^committed_saved, "A", _meta} =
+               Recovery.clean_for(file, "X", scan_opts(dir))
+    end
+
+    test "lost_review_marks preserves a clean swap whose pending checkpoint has rebasable text",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "pending-rebase.txt")
+      File.write!(file, "changed outside")
+      pending_saved = {:crypto.hash(:sha256, "pending text"), "pending review"}
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: {:crypto.hash(:sha256, "old digest"), "committed review"},
+        text: nil,
+        unreviewed: true,
+        pending: %{saved: pending_saved, text: "pending text", unreviewed: true}
+      }
+
+      opts = [swap_dir: dir, os_pid: 99_999, incarnation: 1, generation: 1, review: review]
+      assert :ok = Swap.write(file, "", opts)
+      swap = Swap.swap_path(file, opts)
+
+      assert Recovery.lost_review_marks(scan_opts(dir)) == 0
+      assert File.exists?(swap)
+
+      assert {:rebase, ^pending_saved, "pending text", _meta} =
+               Recovery.clean_for(file, "changed outside", scan_opts(dir))
+    end
+
+    test "on dirty swap with external disk modification, preserves review attribution via nearest rebase",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "dirty-external.txt")
+      File.write!(file, "AFTER\nexternal\n")
+      committed_saved = {:crypto.hash(:sha256, "AFTER\nother\n"), "committed review"}
+
+      review = %{
+        kind: :dirty,
+        dirty: "dirty review",
+        saved: committed_saved,
+        text: "AFTER\nother\n",
+        unreviewed: true,
+        pending: nil
+      }
+
+      opts = [
+        swap_dir: dir,
+        os_pid: 99_999,
+        incarnation: 4,
+        generation: 2,
+        review: review,
+        disk_base: :crypto.hash(:sha256, "AFTER\nother\n")
+      ]
+
+      assert :ok = Swap.write(file, "AFTER\nUSER\n", opts)
+
+      assert {:rebase, ^committed_saved, "AFTER\nother\n", _meta} =
+               Recovery.clean_for(file, "AFTER\nexternal\n", scan_opts(dir))
+    end
+  end
+
   describe "lost_review_marks/1" do
     test "counts and removes a dead run's unreviewed record that can no longer restore", %{
       tmp_dir: dir
@@ -557,29 +665,24 @@ defmodule Minga.Session.Swap.RecoveryTest do
     end
 
     test "a project scope returns only that project's swaps and leaves the others on disk", ctx do
-      opts = List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.alpha.root}})
+      opts = scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.alpha.root}]
 
       assert [%{path: path}] = Recovery.scan(opts)
       assert path == ctx.alpha.file
 
       # Project beta's text was not recovered into alpha, and it is still waiting.
       assert [%{path: beta_path}] =
-               Recovery.scan(
-                 List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.beta.root}})
-               )
+               Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.beta.root}])
 
       assert beta_path == ctx.beta.file
     end
 
     test "a file scope returns the swap of that one file", ctx do
-      opts = List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:file, ctx.beta.file}})
+      opts = scan_opts(ctx.swap_dir) ++ [scope: {:file, ctx.beta.file}]
 
       assert [%{path: path}] = Recovery.scan(opts)
       assert path == ctx.beta.file
-
-      assert Recovery.scan(
-               List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:file, "/no/such/file.ex"}})
-             ) == []
+      assert Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:file, "/no/such/file.ex"}]) == []
     end
 
     test "a project opened through a symlink finds the swaps of its files", ctx do
@@ -587,9 +690,7 @@ defmodule Minga.Session.Swap.RecoveryTest do
       File.ln_s!(ctx.alpha.root, link)
 
       assert [%{path: path}] =
-               Recovery.scan(
-                 List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, link}})
-               )
+               Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, link}])
 
       assert path == ctx.alpha.file
     end
@@ -600,20 +701,14 @@ defmodule Minga.Session.Swap.RecoveryTest do
       unparseable = Path.join(ctx.swap_dir, "unparseable.swap")
       File.write!(unparseable, "garbage")
 
-      beta =
-        Recovery.scan(
-          List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.beta.root}})
-        )
+      beta = Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.beta.root}])
 
       assert Enum.map(beta, & &1.path) == [ctx.beta.file]
       assert File.exists?(alpha_swap)
       assert File.exists?(unparseable)
 
       # Opening alpha itself returns the text of the missing file for recovery.
-      alpha =
-        Recovery.scan(
-          List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.alpha.root}})
-        )
+      alpha = Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.alpha.root}])
 
       assert alpha |> Enum.map(& &1.path) |> Enum.sort() == Enum.sort([ctx.alpha.file, missing])
       assert File.exists?(alpha_swap)
@@ -627,7 +722,7 @@ defmodule Minga.Session.Swap.RecoveryTest do
       write_swap_file(ctx.swap_dir, missing, "unsaved text")
 
       paths =
-        List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.alpha.root}})
+        (scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.alpha.root}])
         |> Recovery.scan()
         |> Enum.map(& &1.path)
 
@@ -635,33 +730,24 @@ defmodule Minga.Session.Swap.RecoveryTest do
     end
 
     test "a files scope returns the swaps of the named files", ctx do
-      opts =
-        List.insert_at(
-          scan_opts(ctx.swap_dir),
-          -1,
-          {:scope, {:files, [ctx.beta.file, "/no/such/file.ex"]}}
-        )
+      opts = scan_opts(ctx.swap_dir) ++ [scope: {:files, [ctx.beta.file, "/no/such/file.ex"]}]
 
       assert [%{path: path}] = Recovery.scan(opts)
       assert path == ctx.beta.file
-
-      assert Recovery.scan(List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:files, []}})) ==
-               []
+      assert Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:files, []}]) == []
     end
 
     test "an any scope returns what one of its scopes returns", ctx do
       scope = {:any, [{:project, ctx.alpha.root}, {:files, [ctx.beta.file]}]}
 
       paths =
-        List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, scope})
+        (scan_opts(ctx.swap_dir) ++ [scope: scope])
         |> Recovery.scan()
         |> Enum.map(& &1.path)
         |> Enum.sort()
 
       assert paths == Enum.sort([ctx.alpha.file, ctx.beta.file])
-
-      assert Recovery.scan(List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:any, []}})) ==
-               []
+      assert Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:any, []}]) == []
     end
 
     test "the default scope returns every recoverable swap", ctx do
@@ -803,17 +889,13 @@ defmodule Minga.Session.Swap.RecoveryTest do
       {:ok, nested_root} = Minga.Project.Root.canonical_path(nested)
 
       # Only the outer project is known: the nested file belongs to it, as a scan scoped to the outer root finds it.
-      assert Recovery.recoverable_projects(
-               List.insert_at(scan_opts(swap_dir), -1, {:roots, [outer]})
-             ) == [
+      assert Recovery.recoverable_projects(scan_opts(swap_dir) ++ [roots: [outer]]) == [
                %{root: outer_root, files: 2},
                %{root: nil, files: 1}
              ]
 
       # Both are known: the nested file counts under the deepest root that contains it.
-      assert Recovery.recoverable_projects(
-               List.insert_at(scan_opts(swap_dir), -1, {:roots, [outer, nested]})
-             ) == [
+      assert Recovery.recoverable_projects(scan_opts(swap_dir) ++ [roots: [outer, nested]]) == [
                %{root: outer_root, files: 1},
                %{root: nested_root, files: 1},
                %{root: nil, files: 1}
@@ -836,7 +918,7 @@ defmodule Minga.Session.Swap.RecoveryTest do
         end
 
       {:ok, other_root} = Minga.Project.Root.canonical_path(other)
-      opts = List.insert_at(scan_opts(swap_dir), -1, {:outside, {:project, opened}})
+      opts = scan_opts(swap_dir) ++ [outside: {:project, opened}]
 
       assert Recovery.recoverable_projects(opts) == [%{root: other_root, files: 1}]
     end

@@ -11,6 +11,7 @@ import CoreText
 import Foundation
 import Metal
 import MingaProtocol
+import ViewInspector
 
 @Suite("Window Content Renderer - Display Column Mapping")
 struct DisplayColumnMappingTests {
@@ -140,7 +141,7 @@ struct DisplayColumnMappingTests {
         guard let renderer = makeRenderer() else { return }
         let span = GUIHighlightSpan(startCol: 1, endCol: 3, fg: 0xFF0000, bg: 0, attrs: 0x04, fontWeight: 0, fontId: 0)
         let row = GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a😀b", spans: [span])
-        let clipped = ResidentRenderPreparation.clip(row: row, scrollLeft: 0, viewportCols: 2)
+        let clipped = RenderRowPreparation.clip(row: RenderRow(row), scrollLeft: 0, viewportCols: 2)
         let attributed = renderer.buildAttributedString(text: clipped.text, spans: clipped.spans)
         try #require(attributed.string == "a")
         #expect(attributed.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
@@ -165,7 +166,7 @@ struct DisplayColumnMappingTests {
 }
 
 @Suite("Window Content Renderer - Frame Metrics")
-struct WindowContentFrameMetricsTests {
+@MainActor struct WindowContentFrameMetricsTests {
     @MainActor
     private func makeRendererAndAtlas() -> (WindowContentRenderer, LineTextureAtlas)? {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -177,6 +178,7 @@ struct WindowContentFrameMetricsTests {
         return (renderer, atlas)
     }
 
+    @MainActor
     private func surface(
         content: GUIWindowContent,
         gutter: Wire.WindowGutter,
@@ -196,12 +198,14 @@ struct WindowContentFrameMetricsTests {
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: UInt16(gutter.lineNumberWidth), signColWidth: UInt16(gutter.signColWidth)),
             hitRegions: []
         )
-        return PresentedWindowSurface(content: content, gutter: .present(gutter), paneGeometry: geometry, indentGuides: nil)
+        return committedSurface(
+            content: content.replacingPaneGeometry(geometry), gutter: gutter, frameState: FrameState(cols: 200, rows: 100)
+        )
     }
 
     private func preparedSurface(_ surface: PresentedWindowSurface) -> PreparedPresentedSurface {
-        let prepared = ResidentRenderPreparation.prepare(
-            content: surface.content,
+        let prepared = RenderRowPreparation.prepare(
+            window: surface.content,
             fallbackVisibleRows: Int(surface.paneGeometry.textRect.height),
             overscanRows: RendererSignposts.configuredOverscanRows,
             scrollLeft: Int(surface.content.scrollLeft),
@@ -335,7 +339,7 @@ struct WindowContentFrameMetricsTests {
         #expect(first != nil)
         #expect(metrics.bufferRowsRasterized == 1)
 
-        let content = try GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
+        let content = GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
         let gutter = Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 1, isActive: true, contentWidth: 80, cursorLine: 0, lineNumberStyle: .none, lineNumberWidth: 0, signColWidth: 0, entries: [])
         let presentedSurface = surface(content: content, gutter: gutter, totalLines: 1)
         var lastIdentities: [UInt16: UUID] = [:]
@@ -402,7 +406,7 @@ struct WindowContentFrameMetricsTests {
         #expect(narrow.text == "abcd")
         #expect(wide.text == "abcdefghij")
         #expect(narrow.contentHash != wide.contentHash)
-        #expect(whole == row)
+        #expect(whole.text == row.text && whole.contentHash == row.contentHash && whole.spans == row.spans)
 
         atlas.beginFrame()
         var metrics = FrameMetrics()
@@ -419,11 +423,40 @@ struct WindowContentFrameMetricsTests {
         #expect(CTLineGetStringRange(layout).length == wide.text.utf16.count)
     }
 
+    @Test("gutter text reuses only the same spelling, ink, face and pane")
+    func gutterAppearance() throws {
+        let (renderer, atlas) = try #require(makeRendererAndAtlas())
+        var metrics = FrameMetrics()
+        func slot(_ text: String, ink: UInt32 = 0xCCCCCC, face: GutterRaster.Face = .regular,
+                  pane: UInt16 = 1) throws -> Int {
+            let entry = renderer.renderGutterText(text, fg: ink, face: face, windowId: pane,
+                                                  atlas: atlas, metrics: &metrics)
+            return try #require(entry).slotIndex
+        }
+        atlas.beginFrame()
+        let normal = try slot("42")
+        let other = try slot("42", pane: 2)
+        let variants = try [normal, other, slot("42", face: .bold), slot("42", face: .italic),
+                            slot("42", ink: 0xEE4433), slot("65578"), slot("é"), slot("e\u{301}")]
+        #expect(Set(variants).count == variants.count)
+        #expect(metrics.otherTexturesRasterized == variants.count)
+        atlas.finishFrame()
+
+        atlas.beginFrame()
+        #expect(try slot("42") == normal)
+        #expect(atlas.frameTextureUploads == 0)
+        atlas.invalidateWindow(1)
+        #expect(try slot("42", pane: 2) == other)
+        #expect(atlas.frameTextureUploads == 0)
+        _ = try slot("42")
+        #expect(atlas.frameTextureUploads == 1)
+    }
+
     @Test("Atlas slot demand accounts for split-window texture entries")
     func atlasDemandCountsSplitWindows() throws {
         let rows = [GUIVisualRow(kind: .normal, rowId: 700, bufLine: 0, contentHash: 1, text: "row", spans: [])]
-        let left = try GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [GUILineAnnotation(row: 0, kind: .inlineText, fg: 0xFFFFFF, bg: 0, text: "hint")])
-        let right = try GUIWindowContent(windowId: 2, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
+        let left = GUIWindowContent(windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [GUILineAnnotation(row: 0, kind: .inlineText, fg: 0xFFFFFF, bg: 0, text: "hint")])
+        let right = GUIWindowContent(windowId: 2, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [])
 
         var frameState = FrameState(cols: 80, rows: 2)
         let gutters: [UInt16: Wire.WindowGutter] = [
@@ -451,107 +484,107 @@ struct WindowContentFrameMetricsTests {
         #expect(chrome.separators.map(\.x) == [84, 724])
 
         let demand = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frameState,
             preparedSurfaces: [preparedSurface(leftSurface), preparedSurface(rightSurface)]
         )
 
-        // Two rows, an inline annotation, two line numbers and one text sign, plus slack.
-        #expect(demand == 2 + 1 + 2 + 1 + 32)
+        // Two rows, an inline annotation, two line numbers and one text sign.
+        #expect(demand == 2 + 1 + 2 + 1)
     }
 
-    @Test("Compact duplicate labels keep the distinguishing directory and modified dot")
-    @MainActor func compactFileLabelKeepsDistinguishingDirectory() {
-        let regular = NSFont.systemFont(ofSize: Typography.Step.body.rawValue) as CTFont
-        let focused = NSFont.systemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold) as CTFont
-        func reference(_ basename: String, _ trailing: String, nameFont: CTFont, modified: Bool = false) -> CTLine {
-            let name = (modified ? "● " : "") + basename
-            let text = NSMutableAttributedString(string: name, attributes: [.font: nameFont])
-            text.append(NSAttributedString(string: " " + trailing, attributes: [.font: regular]))
-            return CTLineCreateWithAttributedString(text)
-        }
-        func width(_ basename: String, _ trailing: String, nameFont: CTFont, modified: Bool = false) -> CGFloat {
-            func advance(_ text: String, font: CTFont) -> CGFloat {
-                let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
-                return CTLineGetTypographicBounds(line, nil, nil, nil)
-            }
-            return ceil(advance(basename, font: nameFont) + Spacing.xl + advance(trailing, font: regular)
-                        + (modified ? advance("●", font: nameFont) + Spacing.sm : 0))
-        }
-        func glyphs(_ line: CTLine) -> [CGGlyph] {
-            guard let runs = CTLineGetGlyphRuns(line) as NSArray as? [CTRun] else {
-                Issue.record("CoreText line did not contain glyph runs")
-                return []
-            }
-            return runs.flatMap { run -> [CGGlyph] in
-                var result = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
-                CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &result)
-                return result
-            }
-        }
-        // A full parent fits in a wide pane without repeating the basename.
-        let wide = reference("config.ex", "services/platform/api/src", nameFont: focused, modified: true)
-        let api = reference("config.ex", "api/src", nameFont: focused, modified: true)
-        let web = reference("config.ex", "web/src", nameFont: regular)
-        let compactWidth = max(width("config.ex", "api/src", nameFont: focused, modified: true),
-                               width("config.ex", "web/src", nameFont: regular))
-        let left = GUIFileIdentity(basename: "config.ex", directory: "services/platform/api/src",
-                                   qualifier: "api/src", isFocused: true, isModified: true, showsLabel: true)
-        let right = GUIFileIdentity(basename: "config.ex", directory: "services/platform/web/src",
-                                    qualifier: "web/src", isFocused: false, showsLabel: true)
-        let external = GUIFileIdentity(basename: "config.ex", directory: "", qualifier: "web/src", isFocused: false)
-        for (identity, expected) in [(left, api), (right, web), (external, web)] {
-            let line = WindowContentRenderer.fileLabelLine(
-                identity, width: compactWidth, nameFont: identity.isFocused ? focused : regular,
-                directoryFont: regular, primary: .white, secondary: .gray
-            )
-            #expect(glyphs(line) == glyphs(expected))
-        }
-        let full = WindowContentRenderer.fileLabelLine(
-            left, width: 1_000, nameFont: focused, directoryFont: regular, primary: .white, secondary: .gray
+    @Test("Horizontal split panes meet at the 1 px Metal divider")
+    @MainActor func horizontalSplitPanesMeetAtDivider() {
+        let geometry = ConversationPaneGeometry(
+            cellWidth: 8,
+            rowPitch: 20,
+            columns: 80,
+            rows: 24,
+            verticalSeparators: [],
+            horizontalSeparators: [.init(row: 11, col: 0, width: 80)]
         )
-        #expect(glyphs(full) == glyphs(wide))
-        let directoryIndex = ("● config.ex" as NSString).length
-        let directoryGap = CTLineGetOffsetForStringIndex(full, directoryIndex + 1, nil)
-            - CTLineGetOffsetForStringIndex(full, directoryIndex, nil)
-        #expect(abs(directoryGap - Spacing.xl) < 0.05)
-        let markerGap = CTLineGetOffsetForStringIndex(full, 2, nil) - CTLineGetOffsetForStringIndex(full, 1, nil)
-        #expect(abs(markerGap - Spacing.sm) < 0.05)
-
-        let source = GUIReviewSource(ordinal: 1, total: 2, path: "/work/services/platform/api/src/config.ex")
-        let wanted = reference("config.ex", "change 1 of 2", nameFont: focused, modified: true)
-        let review = WindowContentRenderer.fileLabelLine(
-            left, width: width("config.ex", "change 1 of 2", nameFont: focused, modified: true),
-            nameFont: focused, directoryFont: regular, primary: .white, secondary: .gray, source: source
-        )
-        #expect(glyphs(review) == glyphs(wanted))
-
-        let named = GUIFileIdentity(basename: "project_search.ex", directory: "lib/ledger/search",
-                                    isFocused: false, isModified: true, showsLabel: true)
-        let exact = GUIReviewSource(ordinal: 1, total: 2, path: "/work/lib/ledger/search/project_search.ex")
-        let shortest = reference("project_search.ex", "1/2", nameFont: regular, modified: true)
-        let compact = WindowContentRenderer.fileLabelLine(
-            named, width: width("project_search.ex", "1/2", nameFont: regular, modified: true),
-            nameFont: regular, directoryFont: regular, primary: .white, secondary: .gray, source: exact
-        )
-        #expect(glyphs(compact) == glyphs(shortest))
+        let viewport = CGSize(width: 640, height: 480)
+        let topPane = geometry.frame(for: GUICellRect(row: 0, col: 0, width: 80, height: 11), viewport: viewport, displayScale: 2)
+        let bottomPane = geometry.frame(for: GUICellRect(row: 12, col: 0, width: 80, height: 12), viewport: viewport, displayScale: 2)
+        let splitY: CGFloat = 11.5 * 20
+        #expect(topPane.maxY == splitY)
+        #expect(bottomPane.minY == splitY)
+        let topSplit = geometry.splitHeaderFrames(for: topPane, hasHeader: true)
+        let bottomSplit = geometry.splitHeaderFrames(for: bottomPane, hasHeader: true)
+        #expect(topSplit.headerFrame?.height == PaneHeaderMetrics.height)
+        #expect(bottomSplit.headerFrame?.height == PaneHeaderMetrics.height)
+        #expect(topSplit.contentFrame.minY == PaneHeaderMetrics.height)
+        #expect(bottomSplit.contentFrame.minY == splitY + PaneHeaderMetrics.height)
+        #expect(geometry.hasTopHorizontalDivider(for: GUICellRect(row: 12, col: 0, width: 80, height: 12)))
+        #expect(!geometry.hasTopHorizontalDivider(for: GUICellRect(row: 0, col: 0, width: 80, height: 11)))
     }
 
-    @Test("Pane labels fit their actual glyph bounds in a short editor row")
-    @MainActor func fileLabelFitsCustomRowMetrics() {
-        let identity = GUIFileIdentity(basename: "Ág_日本.swift", directory: "work/🚀", qualifier: "", isFocused: true)
-        for rowHeight in [CGFloat(7), 11, 18] {
-            let (line, baseline) = WindowContentRenderer.fileLabelLayout(
-                identity, width: 1_000, rowHeight: rowHeight, editorFontSize: 12, primary: .white, secondary: .gray
-            )
-            var ascent: CGFloat = 0, descent: CGFloat = 0
-            let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-            #expect(width > 0)
-            #expect(baseline - descent >= -0.01)
-            #expect(baseline + ascent <= rowHeight + 0.01)
-            #expect(baseline + ink.minY >= -0.01)
-            #expect(baseline + ink.maxY <= rowHeight + 0.01)
-        }
+    @Test("Split file pane headers expose basename, progressive breadcrumbs, and review position in SwiftUI")
+    @MainActor func splitFileHeaderContent() throws {
+        let identity = GUIFileIdentity(basename: "project_search.ex", directory: "lib/ledger/search",
+                                       isFocused: true, isModified: true, showsLabel: true)
+        let source = GUIReviewSource(ordinal: 1, total: 2, path: "/work/lib/ledger/search/project_search.ex")
+        let inspected = try SplitPaneHeaderView(
+            kind: .file(identity, icon: GUIFileIcon(icon: "", color: 0x9B59B6), reviewSource: source),
+            focused: true
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        let texts = inspected.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(texts.contains("project_search.ex"))
+        #expect(texts.contains("lib"))
+        #expect(texts.contains("ledger"))
+        #expect(texts.contains("search"))
+        #expect(texts.contains("…"))
+        #expect(texts.contains("change 1 of 2"))
+        #expect(texts.contains(""))
+
+        let segments = SplitPaneHeaderView.fileFolderSegments(for: identity)
+        #expect(segments == ["lib", "ledger", "search"])
+        let qualifiedOnly = GUIFileIdentity(basename: "notes.md", directory: "", qualifier: "~/Desktop",
+                                            isFocused: false, isModified: false, showsLabel: true)
+        #expect(SplitPaneHeaderView.fileFolderSegments(for: qualifiedOnly) == ["~", "Desktop"])
+        let rootFile = GUIFileIdentity(basename: "README.md", directory: "",
+                                       isFocused: false, isModified: false, showsLabel: true)
+        #expect(SplitPaneHeaderView.fileFolderSegments(for: rootFile).isEmpty)
+
+        // Focused header renders both the 1 pt hairline and the 2 pt focus underline; unfocused renders only the hairline.
+        let underline = try inspected.find(viewWithAccessibilityIdentifier: "pane.header.focus-underline")
+        #expect(try underline.fixedHeight() == PaneHeaderMetrics.focusUnderlineHeight)
+        let hairline = try inspected.find(viewWithAccessibilityIdentifier: "pane.header.hairline")
+        #expect(try hairline.fixedHeight() == PaneHeaderMetrics.hairlineHeight)
+        let unfocused = try SplitPaneHeaderView(
+            kind: .file(identity, icon: nil, reviewSource: nil),
+            focused: false
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        #expect((try? unfocused.find(viewWithAccessibilityIdentifier: "pane.header.focus-underline")) == nil)
+        #expect(try unfocused.find(viewWithAccessibilityIdentifier: "pane.header.hairline").fixedHeight() == PaneHeaderMetrics.hairlineHeight)
+    }
+
+    @Test("Split session header uses StateMark when active, cpu icon when idle, and Session prefix")
+    @MainActor func splitAgentHeaderIconSizing() throws {
+        #expect(PaneHeaderMetrics.iconSize == 14)
+        #expect(PaneHeaderMetrics.focusUnderlineHeight == 2)
+        let working = try SplitPaneHeaderView(
+            kind: .agent(status: .thinking, title: "Show the plan limit"),
+            focused: true,
+            accessibilityID: "minga.agent-pane-header"
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        let mark = try working.find(StateMark.self)
+        let size = try mark.fixedFrame()
+        #expect(size.width == PaneHeaderMetrics.iconSize)
+        #expect(size.height == PaneHeaderMetrics.iconSize)
+        let workingTexts = working.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(workingTexts.contains("Session"))
+        #expect(workingTexts.contains("Show the plan limit"))
+        #expect(try working.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session, Show the plan limit")
+
+        let idle = try SplitPaneHeaderView(
+            kind: .agent(status: .idle, title: ""),
+            focused: false,
+            accessibilityID: "minga.agent-pane-header"
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        let cpuIcon = try idle.find(ViewType.Image.self)
+        #expect(try cpuIcon.actualImage().name() == "cpu")
+        let idleTexts = idle.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(idleTexts == ["Session"])
+        #expect(try idle.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session")
     }
 
     @Test("Atlas slot demand ignores retained rows outside the visible pane")
@@ -572,17 +605,15 @@ struct WindowContentFrameMetricsTests {
             hitRegions: []
         )
 
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry
         )
-        let frameState = FrameState(cols: 80, rows: 40)
         let gutter = Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 40, isActive: true, contentWidth: 80, cursorLine: 0, lineNumberStyle: .none, lineNumberWidth: 0, signColWidth: 0, entries: [])
         let presentedSurface = surface(content: content, gutter: gutter, totalLines: 5_000)
 
         let demand = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frameState,
             preparedSurfaces: [preparedSurface(presentedSurface)]
         )
 
@@ -593,7 +624,7 @@ struct WindowContentFrameMetricsTests {
     @Test("extreme pill width fails before raster allocation or atlas reservation")
     @MainActor func extremePillWidthFailsBeforeAllocation() {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let policy = FrameResourcePolicy.NativeRendererLimits(
+        let policy = NativeRendererLimits(
             rasterBytes: 1_048_576, atlasBytes: 16_777_216,
             aggregateDrawBufferBytes: 1_048_576,
             textureWidth: 32, textureHeight: 1_024
@@ -640,7 +671,7 @@ struct WindowContentFrameMetricsTests {
     @Test("pill raster byte excess fails before allocation and partial upload")
     @MainActor func pillRasterBytesFailBeforeAllocation() {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
-        let policy = FrameResourcePolicy.NativeRendererLimits(
+        let policy = NativeRendererLimits(
             rasterBytes: 64, atlasBytes: 16_777_216,
             aggregateDrawBufferBytes: 1_048_576,
             textureWidth: 1_024, textureHeight: 1_024
@@ -714,20 +745,46 @@ struct GUIStateFrameTests {
     @Test("beginFrame preserves windowContents as fallback")
     @MainActor func beginFramePreservesContents() throws {
         let state = GUIState()
-        let content = try GUIWindowContent(
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: state)
+        let rect = GUICellRect(row: 0, col: 0, width: 80, height: 24)
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil,
             searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: []
+            documentHighlights: [],
+            paneGeometry: GUIPaneGeometry(
+                windowId: 1, totalRect: rect, contentRect: rect, textRect: rect,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 24), clipRect: rect,
+                viewport: GUIViewportSummary(top: 0, left: 0, rows: 24, cols: 80, totalLines: 24, visualRowOffset: 0, totalVisualRows: 24),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            )
         )
-        state.windowContents[1] = content
+        state.replaceTheme(slots: CoreFrameHarness.completeTheme())
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: content)]), to: dispatcher)
         // Stale window content persists across frames by design: it is the
         // fallback that prevents blank-viewport flashes if frame delivery is
         // interrupted. The guiWindowContent dispatch overwrites per-window
         // data each frame (the cell-era beginFrame no-op was removed with
         // the clear opcode).
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         #expect(state.windowContents.count == 1)
         #expect(state.windowContents[1]?.windowId == 1)
+    }
+}
+
+extension WindowContentRenderer {
+    /// `row` drawn as the renderer draws a committed row with its contents.
+    @MainActor
+    func renderRowToAtlas(displayRow: UInt16, row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32 = 0,
+                          atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+        renderRowToAtlas(displayRow: displayRow, row: RenderRow(row), windowId: windowId, contentEpoch: contentEpoch, atlas: atlas, metrics: &metrics)
+    }
+
+    /// `row` clipped as the renderer clips a committed row with its contents.
+    @MainActor
+    func clipRowToViewport(_ row: GUIVisualRow, scrollLeft: Int, viewportCols: Int) -> RenderRow {
+        clipRowToViewport(RenderRow(row), scrollLeft: scrollLeft, viewportCols: viewportCols)
     }
 }

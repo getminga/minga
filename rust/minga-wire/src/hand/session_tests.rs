@@ -4,7 +4,7 @@ use crate::corpus_tests::corpus_packets;
 use crate::framing::split_commands;
 use crate::generated::command::decode_command;
 use crate::generated::opcodes::HAND_WRITTEN;
-use crate::test_support::{Json, base64_decode, parse_json, repo_root};
+use crate::test_support::{Json, base64_decode};
 use crate::{ErrorKind, Framing};
 
 /// The 26 opcodes of #5458, with how each frames its command.
@@ -41,13 +41,10 @@ fn is_session_opcode(opcode: u8) -> bool {
     SESSION_OPCODES.iter().any(|(op, _)| *op == opcode)
 }
 
-/// Every `beam_to_frontend.json` fixture of a session opcode, as its name and bytes.
+/// Every `beam_to_frontend.json` fixture of a session opcode, as its name and bytes, except the ones listed as not decoded yet.
 fn session_fixtures() -> Vec<(String, Vec<u8>)> {
-    let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let fixtures = parse_json(&text).unwrap();
     let mut out = Vec::new();
-    for fixture in fixtures.as_array().unwrap() {
+    for fixture in crate::golden_tests::decoded_inbound_fixtures() {
         let opcode = fixture.get("opcode").and_then(Json::as_u64).unwrap() as u8;
         if is_session_opcode(opcode) {
             let name = fixture.get("name").and_then(Json::as_str).unwrap();

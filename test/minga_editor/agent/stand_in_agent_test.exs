@@ -5,7 +5,7 @@ defmodule MingaEditor.Agent.StandInAgentTest do
 
   # The stand-in's route reads its script from the process registered as `MingaAgent.ProviderPacks.StandIn`,
   # one name per VM, so this file cannot run beside another that starts it.
-  use Minga.Test.EditorCase, async: false
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
@@ -54,6 +54,7 @@ defmodule MingaEditor.Agent.StandInAgentTest do
     start_supervised!({StandIn, env: env, enabled?: true, registry: registry})
 
     options = start_supervised!({Options, name: :"stand_in_agent_options_#{suffix}"})
+    Options.set(options, :agent_tool_approval, :destructive)
     Options.set(options, :agent_model, StandIn.model_reference())
     Options.set(options, :auto_save_delay_ms, 0)
 

@@ -17,6 +17,13 @@ defmodule Minga.Keymap.Scope.TaskReviewTest do
       {~k([ q), :quickfix_previous},
       {~k(RET), :task_review_jump},
       {~k(Y), :task_review_keep_all},
+      {~k(N), :task_review_reject_all},
+      {~k(E), :task_review_expand_all},
+      {~k(C), :task_review_collapse_settled},
+      {~k(j), :task_review_step_down},
+      {~k(k), :task_review_step_up},
+      {[{57_353, 0}], :task_review_step_down},
+      {[{57_352, 0}], :task_review_step_up},
       {~k(q), :task_review_close},
       {~k(ESC), :task_review_escape}
     ]

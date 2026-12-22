@@ -21,7 +21,7 @@ if args == ['start']:
             for value in os.environ['MINGA_CLI_ARGS_B64'].split(',') if value]
 elif args[:2] == ['minga', '--']:
     args = args[2:]
-backend = os.environ.get('MINGA_LAUNCH_BACKEND', 'tui')
+backend = os.environ.get('MINGA_LAUNCH_BACKEND', 'cli')
 if os.path.basename(sys.argv[0]) == 'minga-mac':
     backend = 'mac'
 print(json.dumps([backend, args, os.environ.get('WAYLAND_DISPLAY'), os.environ.get('DISPLAY')]))
@@ -38,8 +38,9 @@ class FrontendLauncherTest(unittest.TestCase):
         self.bin = self.root / "usr/bin"
         self.home = self.root / "home"
         self.home.mkdir()
-        for relative in ("bin/minga", "bin/minga-go", "bin/lib/minga", "bin/lib/source-cli.sh",
-                         "bin/lib/frontend.sh", "bin/lib/erl-flags.sh", "scripts/dev_profile.py"):
+        for relative in ("bin/minga", "bin/minga-dev", "bin/lib/minga", "bin/lib/minga-dev",
+                         "bin/lib/source-cli.sh", "bin/lib/frontend.sh", "bin/lib/erl-flags.sh",
+                         "scripts/dev_profile.py"):
             destination = self.source / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / relative, destination)
@@ -49,13 +50,13 @@ class FrontendLauncherTest(unittest.TestCase):
         self.put(self.release / "releases/start_erl.data", f"17.1.1 {VERSION}")
         launchers = self.release / "launchers"
         launchers.mkdir()
-        shutil.copy2(REPO / "macos/Resources/bin/minga-tui", launchers / "minga")
+        shutil.copy2(REPO / "macos/Resources/bin/minga-headless", launchers / "minga")
         shutil.copy2(REPO / "bin/lib/frontend.sh", launchers / "frontend.sh")
         (self.bin / "minga").symlink_to("../lib/minga/launchers/minga")
         self.platform("Linux")
         self.commands = (self.source / "bin/minga", self.bin / "minga")
         self.env = {"HOME": str(self.home), "PATH": str(self.bin) + ":" + os.environ["PATH"],
-                    "MINGA_SKIP_NATIVE_LAUNCH_BUILD": "1", "MINGA_DISABLE_LAUNCH_STDIO_REDIRECT": "1"}
+                    "MINGA_SKIP_NATIVE_LAUNCH_BUILD": "1"}
 
     def put(self, path, content, executable=False):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,39 +82,30 @@ class FrontendLauncherTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), [backend, list(args) if forwarded is None else forwarded,
                                                      env.get("WAYLAND_DISPLAY"), env.get("DISPLAY")])
 
-    def test_graphical_default_preserves_path_and_display_environment(self):
+    def test_graphical_default_and_attach_select_gtk_on_linux(self):
         self.install_renderer_file()
         for command in self.commands:
             self.check_launch(command, FILE, backend="gtk", WAYLAND_DISPLAY="wayland-1")
             self.check_launch(command, "+gui", FILE, backend="gtk", forwarded=[FILE], DISPLAY=":2")
+            self.check_launch(command, "attach", "ssh://example.test/repo", backend="gtk", DISPLAY=":2")
 
-    def test_forced_terminal_and_no_display_do_not_choose_installed_gui(self):
-        self.install_renderer_file()
+    def test_headless_only_install_rejects_graphical_launch(self):
         for command in self.commands:
-            self.check_launch(command, "--tui", FILE, backend="tui", forwarded=[FILE],
-                              DISPLAY=":2", MINGA_TTY="/dev/null")
-            self.check_launch(command, FILE, backend="tui", MINGA_TTY="/dev/null")
-        self.check_launch(self.source / "bin/minga-go", FILE, backend="tui",
-                          DISPLAY=":2", MINGA_TTY="/dev/null")
-
-    def test_terminal_only_install_falls_back_only_when_a_terminal_is_available(self):
-        for command in self.commands:
-            self.check_launch(command, FILE, backend="tui", DISPLAY=":2", MINGA_TTY="/dev/null")
             failure = self.run_launcher(command, FILE, DISPLAY=":2")
             self.assertNotEqual(failure.returncode, 0)
-            self.assertIn("no terminal available", failure.stderr)
-            failure = self.run_launcher(command, "+gui", FILE, DISPLAY=":2", MINGA_TTY="/dev/null")
+            self.assertIn("GTK4 renderer not installed", failure.stderr)
+            failure = self.run_launcher(command, "+gui", FILE, DISPLAY=":2")
             self.assertNotEqual(failure.returncode, 0)
             self.assertIn("GTK4 renderer not installed", failure.stderr)
 
-    def test_explicit_gui_needs_a_display_and_cli_bypasses_gui_checks(self):
+    def test_linux_requires_display_and_cli_bypasses_gui_checks(self):
         for command in self.commands:
-            result = self.run_launcher(command, "+gui", FILE, MINGA_TTY="/dev/null")
+            result = self.run_launcher(command, FILE)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("requires a Wayland or X11 display", result.stderr)
             for args in (("--version",), ("--help",), ("--headless",),
                          ("sessions", "ssh://example.test")):
-                self.check_launch(command, "+gui", *args, backend="tui", forwarded=list(args))
+                self.check_launch(command, *args, backend="cli", forwarded=list(args))
 
     def test_mcp_subcommand_execs_minga_mcp_without_booting_beam(self):
         mcp_recorder = """#!/usr/bin/env python3
@@ -144,7 +136,7 @@ print(json.dumps({"bin": sys.argv[0], "args": sys.argv[1:], "cwd": os.getcwd()})
                  "#!/bin/sh\nprintf '%s\\n' \"${MINGA_READ_LOGIN_SHELL_PATH:-unset}\"\n", executable=True)
 
         def marker(**env):
-            result = subprocess.run([self.bin / "minga", "+gui", FILE], cwd=self.home,
+            result = subprocess.run([self.bin / "minga", FILE], cwd=self.home,
                                     env={**self.env, "WAYLAND_DISPLAY": "wayland-1", **env},
                                     stdin=subprocess.DEVNULL, text=True, capture_output=True,
                                     start_new_session=True, timeout=3)
@@ -153,17 +145,22 @@ print(json.dumps({"bin": sys.argv[0], "args": sys.argv[1:], "cwd": os.getcwd()})
 
         # A desktop entry starts Minga with no terminal attached to any standard stream.
         self.assertEqual(marker(), "1")
-        self.assertEqual(marker(MINGA_TTY="/dev/null"), "unset")
         # An inherited marker is not trusted: only the launcher's own check sets it.
-        self.assertEqual(marker(MINGA_TTY="/dev/null", MINGA_READ_LOGIN_SHELL_PATH="1"), "unset")
+        result = subprocess.run(
+            ["sh", "-c", 'exec "$1" "$2" </dev/null >/tmp/out 2>&1 || true', "_", str(self.bin / "minga"), FILE],
+            cwd=self.home, env={**self.env, "WAYLAND_DISPLAY": "wayland-1", "MINGA_READ_LOGIN_SHELL_PATH": "1"},
+            capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 0)
 
-    def test_mac_default_delegates_to_native_launcher_not_mix_tui(self):
+    def test_mac_editor_and_attach_delegate_to_native_launcher(self):
         self.platform("Darwin")
-        bundled = self.home / "Applications/Minga.app/Contents/Resources/bin/minga"
+        app = self.home / "Applications/Minga.app"
+        bundled = app / "Contents/Resources/bin/minga"
         self.put(bundled, RECORDER.replace("== 'minga-mac'", "== 'minga'"), executable=True)
         for command in self.commands:
-            self.check_launch(command, FILE, backend="mac")
-            self.check_launch(command, "--tui", FILE, backend="tui", forwarded=[FILE])
+            self.check_launch(command, FILE, backend="mac", MINGA_APP_PATH=str(app))
+            self.check_launch(command, "attach", "ssh://example.test/repo", backend="mac", MINGA_APP_PATH=str(app))
+            self.check_launch(command, "--headless", backend="cli", MINGA_APP_PATH=str(app))
 
 
 if __name__ == "__main__":

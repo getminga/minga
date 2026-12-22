@@ -12,7 +12,7 @@ defmodule MingaAgent.RemoteAPI.AttachResult do
     :pid,
     :token,
     :role,
-    :messages,
+    :transcript,
     :snapshot,
     :metadata,
     :events,
@@ -23,7 +23,7 @@ defmodule MingaAgent.RemoteAPI.AttachResult do
     :pid,
     :token,
     :role,
-    :messages,
+    :transcript,
     :snapshot,
     :metadata,
     events: [],
@@ -35,7 +35,7 @@ defmodule MingaAgent.RemoteAPI.AttachResult do
           pid: pid(),
           token: String.t(),
           role: role(),
-          messages: [MingaAgent.Message.t()],
+          transcript: Session.editor_transcript_snapshot(),
           snapshot: Session.editor_snapshot(),
           metadata: SessionMetadata.t(),
           events: [MingaAgent.EventLog.EventRecord.t()],
@@ -46,24 +46,24 @@ defmodule MingaAgent.RemoteAPI.AttachResult do
   @spec new(
           SessionInfo.t(),
           role(),
-          [MingaAgent.Message.t()],
+          Session.editor_transcript_snapshot(),
           Session.editor_snapshot(),
           keyword()
         ) :: t()
   def new(
         %SessionInfo{details: {:available, metadata}} = info,
         role,
-        messages,
+        transcript,
         snapshot,
         opts \\ []
       )
-      when role in [:driver, :viewer] and is_list(messages) and is_map(snapshot) do
+      when role in [:driver, :viewer] do
     %__MODULE__{
       session_id: info.session_id,
       pid: info.pid,
       token: info.token,
       role: role,
-      messages: messages,
+      transcript: transcript,
       snapshot: snapshot,
       metadata: metadata,
       events: Keyword.get(opts, :events, []),

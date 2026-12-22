@@ -96,7 +96,7 @@ defmodule MingaEditor.Agent.PromptInput do
          %MingaEditor.Window{content: {:agent_chat, _conversation_id}} <-
            Windows.active_struct(state.workspace.windows),
          reader when reader != nil <- state.render.text_interaction_reader,
-         {:ok, {^buffer, _version, owner}} <-
+         {:ok, {^buffer, _revision, owner}} <-
            Reader.prompt_source(reader, 65_534, generation),
          ^owner <- current_owner(state) do
       Workflow.install_agent_ui(state, PromptBuffer.insert_char(ui, text))
@@ -109,23 +109,24 @@ defmodule MingaEditor.Agent.PromptInput do
           state()
   defp with_displayed_draft(state, generation, offer, dispatch) do
     with reader when reader != nil <- state.render.text_interaction_reader,
-         {:ok, {buffer, version, owner}} <-
+         {:ok, {buffer, revision, owner}} <-
            Reader.prompt_source(reader, 65_534, generation),
          ^buffer <- state.workspace.agent_ui.panel.prompt_buffer,
          ^owner <- current_owner(state),
          %{content: {:agent_chat, _conversation_id}} <-
            Windows.active_struct(state.workspace.windows),
          ^offer <- DraftSave.attachment_offer(state.workspace.agent_ui.draft_save),
-         {:ok, ^version} <- prompt_version(buffer) do
+         {:ok, ^revision} <- prompt_revision(buffer) do
       dispatch.(state)
     else
       _stale -> stale_submission(state)
     end
   end
 
-  @spec prompt_version(pid()) :: {:ok, non_neg_integer()} | :unavailable
-  defp prompt_version(buffer) do
-    {:ok, Buffer.version(buffer)}
+  @spec prompt_revision(pid()) ::
+          {:ok, {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}} | :unavailable
+  defp prompt_revision(buffer) do
+    {:ok, Buffer.sync_revision(buffer)}
   catch
     :exit, _reason -> :unavailable
   end
@@ -262,10 +263,10 @@ defmodule MingaEditor.Agent.PromptInput do
 
     with {:ok, %Text{} = target} <- Reader.resolve(reader, event),
          {:ok, target} <- current_target(state, target),
-         {:ok, resolved} <-
-           Buffer.resolve_position_if_version(
+         {:ok, resolved, _snapshot} <-
+           Buffer.resolve_position_if_sync_revision(
              target.buffer,
-             target.source_version,
+             {target.source_version, target.source_sequence},
              Text.position(target)
            ) do
       {:ok, target.buffer, resolved}

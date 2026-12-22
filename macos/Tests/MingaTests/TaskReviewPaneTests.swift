@@ -25,18 +25,47 @@ struct TaskReviewPaneTests {
         var framed = Data([OP_GUI_TASK_REVIEW])
         withUnsafeBytes(of: UInt32(payload.count).bigEndian) { framed.append(contentsOf: $0) }
         framed.append(payload)
-        let decoded = try decodeFrame(from: framed)
-        guard case .guiTaskReview(let review) = decoded.commands.first?.command else {
-            Issue.record("Expected Review projection")
-            return
+        // The shared Rust core decodes the review; the pane on window 7 shows the document built from its snapshot.
+        func committedReview(_ bytes: Data) throws -> Wire.TaskReviewDocument? {
+            let gui = GUIState()
+            let harness = CoreFrameHarness()
+            let dispatcher = harness.makeDispatcher(guiState: gui)
+            harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: try windowContent(anchor: 0))]), to: dispatcher, coreOnly: bytes)
+            return gui.taskReviewPaneState.panes.first?.document
         }
+        let review = try #require(try committedReview(framed))
         #expect(review.windowID == 7)
         #expect(review.generation == 0x0102030405060708)
         #expect(review.offer == 99)
         #expect(review.selectedLine == nil)
-        #expect(review.nodes.first?.line == 0xFFFFFFF1)
-        #expect(review.nodes.first?.fields == [.init(role: .keepKey, state: 0, action: 4, firstByte: 3, lastByte: 5, text: "é")])
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed.dropLast()) }
+        #expect(review.pinned.first?.line == 0xFFFFFFF1)
+        #expect(review.pinned.first?.fields == [.init(role: .keepKey, state: 0, action: 4, firstByte: 3, lastByte: 5, text: "é")])
+        // The core refuses a truncated review, so its frame never publishes.
+        #expect(try committedReview(framed.dropLast()) == nil)
+    }
+
+    @Test("A review whose fold and selection name no node is shown with neither, not dropped after its frame is acknowledged")
+    func unresolvedFoldAndSelection() throws {
+        var payload = Data()
+        func append<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.bigEndian) { payload.append(contentsOf: $0) } }
+        func string16(_ text: String) { append(UInt16(text.utf8.count)); payload.append(contentsOf: text.utf8) }
+        // Window 7, generation 3, offer 1, selected line 9, one closed group on line 4, then one expandable file node on line 0.
+        append(UInt16(7)); append(UInt64(3)); append(UInt64(1))
+        append(UInt32(9)); append(UInt32(1)); append(UInt32(4)); append(UInt8(1)); append(UInt32(1))
+        string16("file:a"); string16(""); append(UInt8(Wire.TaskReview.Kind.file.rawValue)); append(UInt32(0)); append(UInt8(1)); append(UInt16(0))
+        var framed = Data([OP_GUI_TASK_REVIEW])
+        withUnsafeBytes(of: UInt32(payload.count).bigEndian) { framed.append(contentsOf: $0) }
+        framed.append(payload)
+
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: try windowContent(anchor: 0))]), to: dispatcher, coreOnly: framed)
+        let review = try #require(gui.taskReviewPaneState.panes.first?.document)
+        #expect(review.windowID == 7 && review.generation == 3)
+        #expect(review.nodes.keys.sorted() == [0])
+        #expect(review.closedGroups.isEmpty)
+        #expect(review.selectedLine == nil && review.selectedFileID == nil)
     }
 
     @Test("Metadata retains resident nodes and folds read committed visual ranks, not the list index")
@@ -48,11 +77,11 @@ struct TaskReviewPaneTests {
         #expect(folded.selectedLine == nil)
         #expect(Wire.TaskReviewDocument(update: update(generation: 2, replace: false), previous: original) == nil)
         let hidden = try #require(HiddenRowRanges(ranges: [(startRow: 1, rowCount: 1)]))
-        let content = try windowContent(anchor: 0, hidden: hidden, resident: true)
+        let content = try committed(windowContent(anchor: 0, hidden: hidden, resident: true))
         let pane = TaskReviewPane(document: folded, content: content)
         #expect(pane.bodyRows(capacity: 2).map { $0.node.line } == [0, 2])
         #expect(pane.bodyRows(capacity: 2).map(\.viewportRow) == [0, 1])
-        let scrolled = TaskReviewPane(document: folded, content: try windowContent(anchor: 2, hidden: hidden, resident: true))
+        let scrolled = TaskReviewPane(document: folded, content: try committed(try windowContent(anchor: 2, hidden: hidden, resident: true)))
         #expect(scrolled.bodyRows(capacity: 2).map { $0.node.line } == [2])
         #expect(scrolled.bodyRows(capacity: 2).first?.viewportRow == 0)
         #expect(pane.selectedFileID == "file:a")
@@ -60,10 +89,12 @@ struct TaskReviewPaneTests {
 
     @Test("Native fitting reserves header and toolbar once, independent of editor pitch")
     func fitAndRanges() throws {
-        let fit = TaskReviewFit(size: CGSize(width: 264, height: 121), headerRows: 2, columnWidth: 8)
+        #expect(TaskReviewFit.rowPitch == 28)
+        let fit = TaskReviewFit(size: CGSize(width: 272, height: 141), headerRows: 2, columnWidth: 8)
         #expect(fit.columns == 30)
         #expect(fit.rows == 3)
-        #expect(TaskReviewFit(size: CGSize(width: 264, height: 119), headerRows: 2, columnWidth: 8).rows == 2)
+        #expect(TaskReviewFit(size: CGSize(width: 272, height: 139), headerRows: 2, columnWidth: 8).rows == 2)
+        #expect(TaskReviewFit(size: CGSize(width: 360, height: 420), pinnedHeight: 168, columnWidth: 8).rows == 9)
         let row = TaskReviewBodyRow(node: update().nodes[2], logicalText: "aé中", viewportRow: 0)
         #expect(row.byteRange(columns: 1..<2) == 1..<3)
         #expect(row.byteRange(columns: 2..<4) == 3..<6)
@@ -83,7 +114,7 @@ struct TaskReviewPaneTests {
                                                  verticalSeparators: [.init(col: 60, startRow: 0, endRow: 32)])
         let viewport = CGSize(width: 1200, height: 633.5)
         let document = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
-        let pane = TaskReviewPane(document: document, content: try windowContent(anchor: 0, rect: rect))
+        let pane = TaskReviewPane(document: document, content: try committed(try windowContent(anchor: 0, rect: rect)))
 
         let frame = try #require(pane.frame(in: placement, viewport: viewport, displayScale: 2))
 
@@ -96,31 +127,85 @@ struct TaskReviewPaneTests {
     @Test("Uncommitted and rejected Review replacements do not leak into the mounted pane")
     func atomicCommit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
-        let slots = CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let content = try windowContent(anchor: 0)
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiTaskReview(update()))
-        #expect(gui.taskReviewPaneState.panes.isEmpty)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: content)]), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update())
+        )
         let committed = try #require(gui.taskReviewPaneState.panes.first)
         #expect(committed.document.offer == 101)
         #expect(committed.content.renderIdentity == dispatcher.committedEditorSnapshot?.content(for: 7)?.renderIdentity)
         #expect(dispatcher.committedEditorSnapshot?.surface(for: 7)?.review?.offer == 101)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiTaskReview(update(offer: 202, replace: false)))
-        #expect(gui.taskReviewPaneState.panes.first?.document.offer == 101)
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
-        #expect(gui.taskReviewPaneState.panes.first?.document.offer == 101)
+        // A frame that sends only review metadata publishes it on the committed window in that same frame, keeping the node index.
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update(offer: 202, replace: false))
+        )
+        let moved = try #require(gui.taskReviewPaneState.panes.first)
+        #expect(moved.document.offer == 202)
+        #expect(moved.document.nodes == committed.document.nodes)
+        #expect(moved.content.renderIdentity == committed.content.renderIdentity)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 2)
+        #expect(dispatcher.committedEditorSnapshot?.surface(for: 7)?.review?.offer == 202)
+
+        // An incomplete theme makes the core refuse the frame, so it never publishes.
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update(offer: 303, replace: false)), theme: CoreFrameHarness.theme([])
+        )
+        #expect(gui.taskReviewPaneState.panes.first?.document.offer == 202)
+
+        // A close removes the pane; a review whose window the frame does not hold is committed but shows on no pane.
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 4, [.guiWindowContent(data: content)]), to: dispatcher,
+            coreOnly: CoreFrameHarness.closedTaskReview
+        )
+        #expect(gui.taskReviewPaneState.panes.isEmpty)
+        let elsewhere = Wire.TaskReview(windowID: 9, generation: 1, offer: 1, selectedLine: nil, closedGroups: [], replaceNodes: true, nodes: [])
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 5, [.guiWindowContent(data: content)]), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(elsewhere)
+        )
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 5)
+        #expect(gui.taskReviewPaneState.panes.isEmpty)
+    }
+
+    @Test("A review-only frame republishes the panes without the prior frame's presentation target, and keeps the window's text presentation")
+    func reviewOnlyFrameDropsPresentationMetadata() throws {
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let target = PresentationTarget(token: 41, windowID: 7, applicationRevision: 7, focusRequired: true)
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [
+                .guiWindowContent(data: try windowContent(anchor: 0)),
+                .presentationTarget(target),
+                .guiTextPresentation(windowID: 7, presentationID: 39),
+            ]),
+            to: dispatcher, coreOnly: CoreFrameHarness.taskReview(update())
+        )
+        #expect(dispatcher.committedEditorSnapshot?.metadata.presentationTarget == target)
+        #expect(dispatcher.committedEditorSnapshot?.metadata.textPresentations == [7: 39])
+
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update(offer: 202, replace: false))
+        )
+        let republished = try #require(dispatcher.committedEditorSnapshot)
+        #expect(republished.frameSeq == 2)
+        #expect(republished.surface(for: 7)?.review?.offer == 202)
+        #expect(republished.metadata.presentationTarget == nil)
+        // The core keeps a window's text presentation until the next one names it.
+        #expect(republished.metadata.textPresentations == [7: 39])
     }
 
     @Test("A fresh review selection cannot acquire an old draw witness, including the keep-all toolbar")
     func staleDraw() throws {
         let state = TaskReviewPaneState()
-        let content = try windowContent(anchor: 0)
+        let content = try committed(windowContent(anchor: 0))
         let old = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
         state.publish([TaskReviewPane(document: old, content: content)])
         let witness = try #require(state.presentation(for: 7))
@@ -151,7 +236,7 @@ struct TaskReviewPaneTests {
         func view(_ pane: TaskReviewPane) -> TaskReviewPaneView {
             TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) { sent.append($0) }
         }
-        let content = try windowContent(anchor: 0, resident: true)
+        let content = try committed(windowContent(anchor: 0, resident: true))
         let original = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
         let first = TaskReviewPane(document: original, content: content)
         state.publish([first])
@@ -172,7 +257,7 @@ struct TaskReviewPaneTests {
 
         // Wheel away without changing the selection or offer. Even a delayed
         // activation of the old toolbar control must not decide the hidden row.
-        let scrolled = TaskReviewPane(document: original, content: try windowContent(anchor: 2, resident: true))
+        let scrolled = TaskReviewPane(document: original, content: try committed(try windowContent(anchor: 2, resident: true)))
         state.publish([scrolled])
         selected.removeFromSuperview()
         #expect(scrolled.bodyRows(capacity: 3).map(\.node.line) == [2])
@@ -214,7 +299,7 @@ struct TaskReviewPaneTests {
     @Test("The mounted Review repaints the witness when a decision replaces the selected row at the same line")
     func replacementSelectionDraw() async throws {
         let state = TaskReviewPaneState()
-        let content = try windowContent(anchor: 0, resident: true)
+        let content = try committed(windowContent(anchor: 0, resident: true))
         let original = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
         let next = try #require(Wire.TaskReviewDocument(
             update: update(generation: 2, offer: 202, changeID: "change:b"),
@@ -258,7 +343,8 @@ struct TaskReviewPaneTests {
     func emptyActionsDraw(width: CGFloat) async throws {
         let gui = GUIState()
         let state = gui.taskReviewPaneState
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }
@@ -314,19 +400,16 @@ struct TaskReviewPaneTests {
                 diagnostics: keyframe ? .replace([]) : .retain,
                 annotations: keyframe ? .replace([]) : .retain)
         }
-        let slots = CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiResidentSemantics(data: semantics(row: 3, revision: 1)))
-        dispatcher.dispatch(.guiTaskReview(review))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: content), .guiResidentSemantics(data: semantics(row: 3, revision: 1))]),
+            to: dispatcher, coreOnly: CoreFrameHarness.taskReview(review)
+        )
         let pane = try #require(state.panes.first)
         #expect(!pane.content.cursorVisible)
         var sent: [TaskReviewPaneView.Action] = []
         let view = TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) { sent.append($0) }
         let host = NSHostingView(rootView: MountedReview(state: state))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 160),
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 180),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         window.orderFront(nil)
@@ -353,8 +436,8 @@ struct TaskReviewPaneTests {
         let parts = recorder.frames
         let paneFrame = try #require(parts.first { $0.name == "review.pane" }).frame
         let header = try #require(parts.first { $0.name == "review.header" }).frame
-        #expect(paneFrame.height == 160)
-        #expect(header.height == TaskReviewFit.rowPitch)
+        #expect(paneFrame.height == 180)
+        #expect(header.height == PaneHeaderMetrics.height)
         let selected = try #require(parts.first { $0.name == "review.emptySelection" })
         for (node, key, label) in [(show, "SPC a l", " Show agents"), (create, "SPC a t", " New background agent")] {
             let keyPart = try #require(parts.first { $0.text == key })
@@ -372,16 +455,12 @@ struct TaskReviewPaneTests {
 
         // A cursor-only A9 commit changes neither the document nor its row
         // store. The mounted pane must still move its selection to New task.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiResidentSemantics(data: semantics(row: 4, revision: 2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiResidentSemantics(data: semantics(row: 4, revision: 2))]), to: dispatcher)
         try await awaitSelection(" New background agent")
         #expect(state.panes.first?.content.renderIdentity == pane.content.renderIdentity)
 
         // Hiding the committed cursor cannot restore the primary action's tint.
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiResidentSemantics(data: semantics(row: 4, revision: 3, eligible: false)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2, [.guiResidentSemantics(data: semantics(row: 4, revision: 3, eligible: false))]), to: dispatcher)
         try await awaitSelection(nil)
     }
 
@@ -411,7 +490,7 @@ struct TaskReviewPaneTests {
             selectedLine: 1, closedGroups: [], replaceNodes: true,
             nodes: original.nodes.map { $0.kind == .actions ? actions : $0 }), previous: nil))
         let state = TaskReviewPaneState()
-        let pane = TaskReviewPane(document: document, content: try windowContent(anchor: 0, resident: true))
+        let pane = TaskReviewPane(document: document, content: try committed(try windowContent(anchor: 0, resident: true)))
         state.publish([pane])
         let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors(), sendAction: nil))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 300),
@@ -422,12 +501,101 @@ struct TaskReviewPaneTests {
         for (key, label) in [("y", " Keep"), ("n", " Reject"), ("=", " Hide diff")] {
             let keyPart = try #require(recorder.frames.first { $0.name == "review.hintKey" && $0.text == key })
             let labelPart = try #require(recorder.frames.first { $0.name == "review.hintLabel" && $0.text == label })
-            let font = NSFont.systemFont(ofSize: Typography.Step.small.rawValue)
+            let font = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
             let textWidth = (label.trimmingCharacters(in: .whitespaces) as NSString).size(withAttributes: [.font: font]).width
             #expect(labelPart.frame.width >= textWidth - 1)
             #expect(keyPart.frame.minX >= 0 && labelPart.frame.maxX <= width)
             #expect(abs(keyPart.frame.midY - labelPart.frame.midY) < 2)
         }
+    }
+
+    @Test("Direction A header rail (32pt), pinned Task Summary card, recessed keycaps, middle path, and grouped diff render cleanly")
+    func directionASummaryAndDiffDraw() async throws {
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let nodes: [Node] = [
+            Node(id: "header", parentID: "", kind: .header, line: 0xFFFFFFF0, flags: 0, fields: [
+                Field(role: .title, state: 0, action: 0, firstByte: 0, lastByte: 14, text: "*minga-review*")
+            ]),
+            Node(id: "actions", parentID: "", kind: .actions, line: 0xFFFFFFF1, flags: 0, fields: [
+                Field(role: .keepKey, state: 0, action: 4, firstByte: 0, lastByte: 1, text: "y"),
+                Field(role: .action, state: 0, action: 4, firstByte: 1, lastByte: 6, text: " Keep"),
+                Field(role: .rejectKey, state: 0, action: 4, firstByte: 6, lastByte: 7, text: "n"),
+                Field(role: .action, state: 0, action: 4, firstByte: 7, lastByte: 14, text: " Reject"),
+                Field(role: .key, state: 0, action: 4, firstByte: 14, lastByte: 15, text: "="),
+                Field(role: .action, state: 0, action: 4, firstByte: 15, lastByte: 25, text: " Hide diff"),
+                Field(role: .key, state: 0, action: 3, firstByte: 25, lastByte: 26, text: "Y"),
+                Field(role: .action, state: 0, action: 3, firstByte: 26, lastByte: 35, text: " Keep all"),
+                Field(role: .key, state: 0, action: 3, firstByte: 35, lastByte: 36, text: "q"),
+                Field(role: .action, state: 0, action: 3, firstByte: 36, lastByte: 42, text: " Close")
+            ]),
+            Node(id: "task", parentID: "", kind: .task, line: 0xFFFFFFF3, flags: 0, fields: [
+                Field(role: .state, state: 1, action: 0, firstByte: 0, lastByte: 2, text: "✓ "),
+                Field(role: .title, state: 0, action: 0, firstByte: 2, lastByte: 26, text: "Clarify plan limit error")
+            ]),
+            Node(id: "summary", parentID: "task", kind: .summary, line: 0xFFFFFFF4, flags: 0, fields: [
+                Field(role: .meta, state: 0, action: 0, firstByte: 0, lastByte: 25, text: "  Done just now · 2 files"),
+                Field(role: .addition, state: 0, action: 0, firstByte: 25, lastByte: 28, text: "+12"),
+                Field(role: .removal, state: 0, action: 0, firstByte: 28, lastByte: 31, text: " −4"),
+                Field(role: .meta, state: 0, action: 0, firstByte: 31, lastByte: 52, text: " · 1 of 3 changes kept"),
+                Field(role: .meta, state: 0, action: 0, firstByte: 52, lastByte: 65, text: " · 1 rejected")
+            ]),
+            Node(id: "sec:unrev", parentID: "task", kind: .section, line: 0, flags: 0, fields: [
+                Field(role: .section, state: 0, action: 0, firstByte: 0, lastByte: 22, text: "Unreviewed · 1 change")
+            ]),
+            Node(id: "file:a", parentID: "sec:unrev", kind: .file, line: 1, flags: 1, fields: [
+                Field(role: .connector, state: 0, action: 2, firstByte: 0, lastByte: 3, text: "└─ "),
+                Field(role: .file, state: 0, action: 1, firstByte: 3, lastByte: 38, text: "lib/minga_editor/agent/very_long_file.ex")
+            ]),
+            Node(id: "change:a", parentID: "file:a", kind: .change, line: 2, flags: 0, fields: [
+                Field(role: .position, state: 0, action: 1, firstByte: 0, lastByte: 5, text: "L42: "),
+                Field(role: .meta, state: 0, action: 1, firstByte: 5, lastByte: 24, text: "replaced 1 line with 2")
+            ]),
+            Node(id: "diff:0", parentID: "change:a", kind: .diff, line: 3, flags: 0, fields: [
+                Field(role: .removed, state: 0, action: 0, firstByte: 0, lastByte: 2, text: "- "),
+                Field(role: .diffCode, state: 0, action: 0, firstByte: 2, lastByte: 12, text: "old_line()")
+            ]),
+            Node(id: "diff:1", parentID: "change:a", kind: .diff, line: 4, flags: 0, fields: [
+                Field(role: .added, state: 0, action: 0, firstByte: 0, lastByte: 2, text: "+ "),
+                Field(role: .diffCode, state: 0, action: 0, firstByte: 2, lastByte: 12, text: "new_line()")
+            ])
+        ]
+
+        let doc = try #require(Wire.TaskReviewDocument(update: .init(windowID: 7, generation: 1, offer: 55,
+            selectedLine: 2, closedGroups: [], replaceNodes: true, nodes: nodes), previous: nil))
+        #expect(doc.pinned.map(\.kind) == [.header, .actions, .task, .summary])
+
+        let texts = [
+            "Unreviewed · 1 change",
+            "└─ lib/minga_editor/agent/very_long_file.ex",
+            "L42: replaced 1 line with 2",
+            "- old_line()",
+            "+ new_line()"
+        ]
+        let state = TaskReviewPaneState()
+        let pane = TaskReviewPane(document: doc, content: try committed(try windowContent(anchor: 0, resident: true, texts: texts)))
+        state.publish([pane])
+        var sent: [TaskReviewPaneView.Action] = []
+        let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) {
+            sent.append($0)
+        })
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 380, height: 500),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+
+        let header = try #require(recorder.frames.first { $0.name == "pane.header" }).frame
+        #expect(header.height == PaneHeaderMetrics.height)
+        let title = try #require(recorder.frames.first { $0.name == "pane.header.title" })
+        #expect(title.text == "Review")
+        let taskTitle = try #require(recorder.frames.first { $0.name == "review.taskTitle" })
+        #expect(taskTitle.text == "Clarify plan limit error")
+        #expect(recorder.frames.contains { $0.name == "review.hintKey" && $0.text == "q" })
+        #expect(recorder.frames.contains { $0.name == "review.diff" && $0.text == "new_line()" })
+        _ = sent
     }
 
     private struct MountedReview: View {
@@ -471,7 +639,7 @@ struct TaskReviewPaneTests {
         let rows = texts.enumerated().map { index, text in
             GUIVisualRow(kind: .normal, rowId: UInt64(index + 1), bufLine: UInt32(index), contentHash: UInt32(index), text: text, spans: [])
         }
-        return try GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: cursorVisible,
+        return GUIWindowContent(windowId: 7, fullRefresh: true, contentEpoch: 1, cursorVisible: cursorVisible,
             cursorRow: 0, cursorCol: 0,
             cursorShape: .block, rowStoreMode: resident ? .resident : .windowed, rows: rows,
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],

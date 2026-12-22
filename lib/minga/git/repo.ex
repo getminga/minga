@@ -135,13 +135,15 @@ defmodule Minga.Git.Repo do
   @doc """
   Looks up the Git.Repo process for a git root.
 
-  Returns the pid or nil if no repo is tracked for that root.
+  Returns the pid or nil if no repo is tracked for that root, including when the git services are not running (minimal mode).
   """
   @spec lookup(String.t()) :: pid() | nil
   def lookup(git_root) when is_binary(git_root) do
-    case Registry.lookup(@registry, git_root) do
-      [{pid, _}] -> pid
-      [] -> nil
+    if services_running?() do
+      case Registry.lookup(@registry, git_root) do
+        [{pid, _}] -> pid
+        [] -> nil
+      end
     end
   end
 
@@ -149,7 +151,7 @@ defmodule Minga.Git.Repo do
   Ensures a Git.Repo process exists for the given git root.
 
   Returns `{:ok, pid}` if one already exists or was started successfully,
-  or `{:error, reason}` if it couldn't be started.
+  or `{:error, reason}` if it couldn't be started. Returns `{:error, :git_services_not_running}` when the git services are not running (minimal mode).
   """
   @spec ensure_started(String.t(), String.t() | nil, Minga.Events.registry()) ::
           {:ok, pid()} | {:error, term()}
@@ -159,11 +161,14 @@ defmodule Minga.Git.Repo do
         events_registry \\ Minga.Events.default_registry()
       )
       when is_binary(git_root) do
-    case lookup(git_root) do
-      pid when is_pid(pid) ->
+    cond do
+      pid = lookup(git_root) ->
         {:ok, pid}
 
-      nil ->
+      not services_running?() ->
+        {:error, :git_services_not_running}
+
+      true ->
         DynamicSupervisor.start_child(
           @supervisor,
           {__MODULE__,
@@ -178,7 +183,7 @@ defmodule Minga.Git.Repo do
     GenServer.call(server, :status)
   end
 
-  @doc "Returns cached status for the tracked repo containing `path`, without shelling out to git."
+  @doc "Returns cached status for the tracked repo containing `path`, without shelling out to git. Answers `:not_tracked` when the git services are not running."
   @spec cached_status_for_path(String.t()) :: {:ok, status_snapshot()} | :not_tracked
   def cached_status_for_path(path) when is_binary(path) do
     case tracked_repo_for_path(path) do
@@ -394,15 +399,22 @@ defmodule Minga.Git.Repo do
 
   @spec tracked_repo_for_path(String.t()) :: {String.t(), pid()} | nil
   defp tracked_repo_for_path(path) do
-    path = Path.expand(path)
+    if services_running?() do
+      path = Path.expand(path)
 
-    @registry
-    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
-    |> Stream.filter(fn {git_root, pid} ->
-      is_binary(git_root) and path_under_root?(path, git_root) and Process.alive?(pid)
-    end)
-    |> Enum.max_by(fn {git_root, _pid} -> byte_size(git_root) end, fn -> nil end)
+      @registry
+      |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+      |> Stream.filter(fn {git_root, pid} ->
+        is_binary(git_root) and path_under_root?(path, git_root) and Process.alive?(pid)
+      end)
+      |> Enum.max_by(fn {git_root, _pid} -> byte_size(git_root) end, fn -> nil end)
+    end
   end
+
+  # Minimal mode does not start `Minga.Services.Supervisor`, so the registry may not exist.
+  # `Registry` raises ArgumentError for an unknown name, so ask whether it is running first.
+  @spec services_running?() :: boolean()
+  defp services_running?, do: is_pid(Process.whereis(@registry))
 
   @spec path_under_root?(String.t(), String.t()) :: boolean()
   defp path_under_root?(path, root) do

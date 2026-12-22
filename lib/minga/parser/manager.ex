@@ -64,6 +64,22 @@ defmodule Minga.Parser.Manager do
 
   # ── Calls about one buffer ──
 
+  @doc "Asks the buffer's worker for a result from exactly the supplied edit sequence."
+  @spec query(
+          pid(),
+          Minga.Buffer.ChangeLog.sequence(),
+          Worker.query(),
+          pos_integer(),
+          GenServer.server()
+        ) ::
+          :gen_server.request_id()
+  def query(buffer, sequence, query, timeout, server) when is_pid(buffer) do
+    :gen_server.send_request(
+      worker_for(buffer, server),
+      {:query, buffer, sequence, query, timeout}
+    )
+  end
+
   @doc "Forces a callback-free full parse request for a registered buffer."
   @spec request_parse(pid(), GenServer.server()) :: :ok
   def request_parse(buffer_pid, server \\ __MODULE__) when is_pid(buffer_pid),
@@ -160,7 +176,7 @@ defmodule Minga.Parser.Manager do
   @doc """
   Requests structural AST navigation synchronously.
 
-  Action values are `0` for parent, `1` for first child, `2` for next sibling, and `3` for previous sibling. `16 + n` names the n-th meaningful named ancestor of the deepest named node at the point; see `request_syntax_ancestor/5`.
+  Action values are `0` for parent, `1` for first child, `2` for next sibling, and `3` for previous sibling.
 
   Returns `%Minga.Parser.StructuralNavResult{}` for the target node, or `nil` if no target exists or the parser is unavailable.
   """
@@ -172,25 +188,9 @@ defmodule Minga.Parser.Manager do
           GenServer.server()
         ) :: structural_nav_result() | nil
   def request_structural_nav(buffer_pid, row, col, action, server \\ __MODULE__)
-      when is_pid(buffer_pid) do
+      when is_pid(buffer_pid) and action in 0..3 do
     Worker.request_structural_nav(buffer_pid, row, col, action, worker_for(buffer_pid, server))
   end
-
-  @doc """
-  Returns the syntax node `depth` levels out from the deepest named node at a point.
-
-  Depth `0` is the node itself and depth `n` its n-th meaningful named parent. Returns `nil` past the outermost node below the root, or when the parser is unavailable.
-  """
-  @spec request_syntax_ancestor(
-          pid(),
-          non_neg_integer(),
-          non_neg_integer(),
-          0..239,
-          GenServer.server()
-        ) :: structural_nav_result() | nil
-  def request_syntax_ancestor(buffer_pid, row, col, depth, server \\ __MODULE__)
-      when is_integer(depth) and depth >= 0 and depth <= 239,
-      do: request_structural_nav(buffer_pid, row, col, Protocol.ancestor_action(depth), server)
 
   @doc """
   Registers a buffer through `register_buffer_correlated/3` and returns its parser buffer ID.

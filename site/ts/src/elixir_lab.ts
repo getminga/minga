@@ -100,7 +100,7 @@ export function mountElixirTranslator(root: HTMLElement): void {
 
 /* The config builder. */
 
-export const MINGA_THEMES = ["catppuccin_frappe", "catppuccin_latte", "astrodark", "doom_one", "one_light"] as const;
+export const MINGA_THEMES = ["catppuccin_frappe", "catppuccin_latte", "astrodark"] as const;
 export type MingaTheme = (typeof MINGA_THEMES)[number];
 
 export const LINE_NUMBER_MODES = ["relative", "absolute", "none"] as const;
@@ -174,8 +174,6 @@ export const THEME_PALETTES: Record<MingaTheme, ThemePalette> = {
   catppuccin_frappe: { bg: "#303446", chrome: "#292c3c", border: "#414559", fg: "#c6d0f5", muted: "#838ba7", kw: "#ca9ee6", cursor: "#8caaee", num: "#ef9f76" },
   catppuccin_latte: { bg: "#eff1f5", chrome: "#e6e9ef", border: "#ccd0da", fg: "#4c4f69", muted: "#7c7f93", kw: "#8839ef", cursor: "#1e66f5", num: "#d35400" },
   astrodark: { bg: "#1a1d23", chrome: "#14171c", border: "#2a2f3a", fg: "#adb0bb", muted: "#696c76", kw: "#dd97f1", cursor: "#50a4e9", num: "#f5983a" },
-  doom_one: { bg: "#282c34", chrome: "#21242b", border: "#3f444a", fg: "#bbc2cf", muted: "#6d7580", kw: "#c678dd", cursor: "#51afef", num: "#da8548" },
-  one_light: { bg: "#fafafa", chrome: "#f0f0f1", border: "#dcdfe4", fg: "#383a42", muted: "#787c8a", kw: "#a626a4", cursor: "#4078f2", num: "#986801" },
 };
 
 export function mountElixirPlayground(root: HTMLElement): void {

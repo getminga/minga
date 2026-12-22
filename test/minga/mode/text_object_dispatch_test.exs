@@ -49,35 +49,23 @@ defmodule Minga.Mode.TextObjectDispatchTest do
     end
   end
 
-  test "a prefix does not swallow operator counts, ordinary motions, modified keys, or Escape" do
+  test "non-text-object keys after i or a cancel cleanly in OperatorPending" do
     pending = %OperatorPendingState{operator: :delete, op_count: 1, text_object_modifier: :inner}
 
-    assert {:continue, %OperatorPendingState{count: 2, text_object_modifier: :inner}} =
-             OperatorPending.handle_key({?2, 0}, pending)
-
-    assert {:execute_then_transition, [{:delete_motion, :word_end}], :normal, _state} =
-             OperatorPending.handle_key({?e, 0}, pending)
-
-    assert {:execute_then_transition, [{:delete_motion, :page_down}], :normal, _state} =
-             OperatorPending.handle_key({?f, 0x02}, pending)
-
-    assert {:continue, ^pending} = OperatorPending.handle_key({?z, 0}, pending)
-    assert {:transition, :normal, _state} = OperatorPending.handle_key({27, 0}, pending)
+    for key <- [{?2, 0}, {?e, 0}, {?f, 0x02}, {?z, 0}, {27, 0}] do
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key(key, pending)
+    end
   end
 
-  test "visual comment, delete, and user bindings still take precedence or fall through" do
+  test "non-text-object keys after i or a clear text_object_modifier in Visual instead of running motions or operators" do
     trie = Bindings.bind(Bindings.new(), [{?z, 0}], :word_end, "Move to word end")
     state = %VisualState{visual_anchor: {0, 0}, visual_type: :char, mode_trie: trie}
     assert {:continue, selecting} = Visual.handle_key({?i, 0}, state)
-    assert {:continue, prefix} = Visual.handle_key({?g, 0}, selecting)
 
-    assert {:execute_then_transition, [:comment_visual_selection], :normal, _state} =
-             Visual.handle_key({?c, 0}, prefix)
-
-    assert {:execute_then_transition, [:delete_visual_selection], :normal, _state} =
-             Visual.handle_key({?d, 0}, selecting)
-
-    assert {:execute, :word_end, ^selecting} = Visual.handle_key({?z, 0}, selecting)
-    assert {:continue, ^selecting} = Visual.handle_key({?`, 0}, selecting)
+    for key <- [{?g, 0}, {?d, 0}, {?z, 0}, {?`, 0}] do
+      assert {:continue, %VisualState{text_object_modifier: nil}} =
+               Visual.handle_key(key, selecting)
+    end
   end
 end

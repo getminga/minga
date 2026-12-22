@@ -4,6 +4,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias Minga.Buffer
   alias Minga.Buffer.CursorContext
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Buffer.UndoHistory
   alias Minga.Buffer.ReviewRibbon
   alias Minga.Diagnostics
@@ -30,6 +31,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.HoverPopup
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
@@ -45,14 +47,19 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.Prompt
+  alias MingaEditor.State.Tab
+  alias MingaEditor.State.Tab.Context, as: TabContext
+  alias MingaEditor.State.TabBar
   alias MingaEditor.UI.Picker.DiagnosticAttachmentSource
   alias MingaEditor.UI.Prompt.RejectReviewSelection
   alias MingaEditor.Target
+  alias MingaEditor.VimState
   alias MingaEditor.VimState.PendingKeep
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
@@ -151,7 +158,12 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         do: {:review_confirmation, prompt.generation},
         else: {:prompt, prompt.generation}
 
-    {:handled, replace(state, ActMenu.new(prompt.label, role, nil, source, lead, rows))}
+    next =
+      state
+      |> WhichKeyWorkflow.dismiss_scope()
+      |> replace(ActMenu.new(prompt.label, role, nil, source, lead, rows))
+
+    {:handled, next}
   end
 
   def open_for_typing(%State{shell_runtime: %Runtime{state: %ShellState{modal: {:picker, _}}}}),
@@ -166,7 +178,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     lead = [{"This prompt", "↩", "Submit", "↩", "", false, {:input, 13}}]
     rows = [{"This prompt", "c", "Cancel", "esc", "", false, {:input, 27}}]
     source = {:input, mode, input, state.workspace.windows.active}
-    {:handled, replace(state, ActMenu.new(title, :neutral, nil, source, lead, rows))}
+
+    next =
+      state
+      |> WhichKeyWorkflow.dismiss_scope()
+      |> replace(ActMenu.new(title, :neutral, nil, source, lead, rows))
+
+    {:handled, next}
   end
 
   def open_for_typing(
@@ -185,7 +203,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp open_composer(state) do
     if available?(state) do
       case composer_source(state) do
-        {:composer, _, _, _} = source ->
+        {:composer, _, _, _, _} = source ->
           {lead, rows} =
             composer_choices(PromptBuffer.prompt_text(state.workspace.agent_ui.panel))
 
@@ -209,8 +227,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       {[newline], []}
     else
       submit =
-        {"Draft", "↩", "Submit draft", "↩", "Sends now or steers an active turn", false,
-         {:composer, :submit}}
+        {"Draft", "↩", "Submit draft", "↩",
+         "Sends now; while Minga works, it reads it after this step", false, {:composer, :submit}}
 
       {[submit], [newline]}
     end
@@ -228,7 +246,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       attachment = DraftSave.attachment_offer(ui.draft_save)
 
       {:composer, {window, buffer, cursor.version, CursorContext.position(cursor)}, owner,
-       attachment}
+       attachment, cursor.sequence}
     else
       _outside -> nil
     end
@@ -266,12 +284,18 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @doc "Opens the existing Act menu on an exact presented modeline change."
   @spec open_presented(State.t(), Window.id(), pid(), BufferProcess.review_selection()) ::
           State.t()
-  def open_presented(state, window, buffer, {:presented_cursor, version, _, _} = selection) do
+  def open_presented(
+        state,
+        window,
+        buffer,
+        {:presented_cursor, version, sequence, _revision, _point} = selection
+      ) do
     if available?(state) do
-      with %CursorContext{version: ^version} = cursor <- Buffer.cursor_context(buffer),
-           {:ok, _, _, _, _} = offer <- Buffer.prepare_review_with_extent(buffer, selection) do
+      with {:ok, _, _, _, _} = offer <- Buffer.prepare_review_with_extent(buffer, selection),
+           %CursorContext{version: ^version, sequence: ^sequence} = cursor <-
+             Buffer.cursor_context(buffer) do
         source = {window, buffer, version, CursorContext.position(cursor)}
-        open_review(state, :caret, source, offer, :notice)
+        open_review(state, :caret, source, offer, :notice, CursorContext.identity(cursor))
       else
         _stale -> stale(state)
       end
@@ -286,12 +310,24 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec open_hover(State.t(), HoverPopup.code_source()) :: State.t()
   def open_hover(state, source) do
     state = HoverPopupWorkflow.dismiss(state)
-    %{window: window, buffer: buffer, version: version, position: point, anchor: anchor} = source
+
+    %{
+      window: window,
+      buffer: buffer,
+      version: version,
+      sequence: sequence,
+      path: path,
+      position: point,
+      anchor: anchor
+    } = source
+
+    snapshot = {path, version, sequence}
 
     with :ok <- hover_file_current(state, source),
          {:ok, prepared} <- WindowFocus.prepare_buffer_focus_result(state, window, buffer),
-         {:ok, ^point} <- Buffer.move_to_if_version(buffer, version, point),
-         %CursorContext{version: ^version} = cursor <- Buffer.cursor_context(buffer),
+         {:ok, ^point} <- Buffer.move_to_if_snapshot(buffer, snapshot, point),
+         %CursorContext{version: ^version, sequence: ^sequence} = cursor <-
+           Buffer.cursor_context(buffer),
          ^point <- CursorContext.position(cursor) do
       focused = WindowFocus.prepared_buffer_focus_state(prepared)
       file = {window, buffer, version, point}
@@ -326,13 +362,16 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp open_current_file(state, anchor) do
     with %Window{id: window, content: {:buffer, buffer}} <-
            SessionState.active_window_struct(state.workspace),
-         %{version: version} = cursor <- Buffer.cursor_context(buffer) do
+         %{version: version, sequence: sequence} = cursor <- Buffer.cursor_context(buffer) do
       point = CursorContext.position(cursor)
       source = {window, buffer, version, point}
 
-      case ResultListWorkflow.open_menu(state, anchor, source) do
-        :not_a_list -> present_file(state, anchor, source, cursor, file_selection(state, source))
-        next -> next
+      case ResultListWorkflow.open_menu(state, anchor, source, sequence) do
+        :not_a_list ->
+          present_file(state, anchor, source, cursor, file_selection(state, source, sequence))
+
+        next ->
+          next
       end
     else
       _outside -> state
@@ -360,7 +399,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     case Buffer.prepare_review_with_extent(buffer, selection) do
       {:ok, target, _, _, _} = offer ->
         if review_target_matches?(expected, target),
-          do: open_review(state, anchor, source, offer, continuation),
+          do:
+            open_review(
+              state,
+              anchor,
+              source,
+              offer,
+              continuation,
+              CursorContext.identity(cursor)
+            ),
           else: stale(state)
 
       {:empty, selection_extent} ->
@@ -392,14 +439,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           State.t()
   def open_ribbon(%State{} = state, window, revision, head, anchor) do
     if available?(state) do
-      with {:ok, {buffer, version, _} = lease} <-
+      with {:ok, {buffer, version, _} = lease, {version, sequence}} <-
              Reader.gutter_source(state.render.text_interaction_reader, window, revision),
            %Window{content: {:buffer, ^buffer}} <- Map.get(state.workspace.windows.map, window),
+           {_, ^version, ^sequence} = snapshot <- Buffer.file_sync_revision(buffer),
            {:ok, _, _, _, _} = offer <-
              Buffer.prepare_review_with_extent(buffer, {:presented_ribbon, lease, head}),
            {:ok, focused} <- WindowFocus.focus_buffer_result(state, window, buffer) do
         source = {window, buffer, version, elem(head, 2)}
-        open_review(focused, anchor, source, offer, :notice)
+        open_review(focused, anchor, source, offer, :notice, snapshot)
       else
         :empty -> state
         _stale -> stale(state)
@@ -475,9 +523,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp open_chrome(state, {:fold, window, generation, line}) do
     case Target.resolve(state, {:window, window, generation}) do
       {:ok, {:window, %Window{content: {:buffer, buffer}}}} ->
+        {_, version, _} = snapshot = Buffer.file_sync_revision(buffer)
         lead = [{"This fold", "f", "Toggle fold", "za", "", false, {:fold, :toggle}}]
-        source = {:fold, window, generation, line, buffer, Buffer.version(buffer)}
-        replace(state, ActMenu.new("Fold at line #{line + 1}", :neutral, nil, source, lead, []))
+        source = {:fold, window, generation, line, buffer, version}
+
+        menu =
+          ActMenu.new("Fold at line #{line + 1}", :neutral, nil, source, lead, [])
+          |> ActMenu.with_file_snapshot(snapshot)
+
+        replace(state, menu)
 
       _gone ->
         stale(state)
@@ -569,8 +623,9 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   end
 
   def choose(state, menu, action) do
+    snapshot = ActMenu.file_snapshot(menu)
     state = replace(state, nil)
-    choose_source(state, ActMenu.source(menu), action)
+    choose_source(state, ActMenu.source(menu), action, snapshot)
   catch
     :exit, _gone -> stale(state)
   end
@@ -598,26 +653,36 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     :exit, _gone -> {:error, :choice_not_found}
   end
 
-  @spec choose_source(State.t(), ActMenu.source(), ActMenu.action()) :: State.t()
-  defp choose_source(state, {:prompt, generation}, {:prompt, action}),
+  @spec choose_source(
+          State.t(),
+          ActMenu.source(),
+          ActMenu.action(),
+          TextSnapshot.identity() | nil
+        ) :: State.t()
+  defp choose_source(state, {:prompt, generation}, {:prompt, action}, _snapshot),
     do: PromptUI.activate(state, generation, action)
 
-  defp choose_source(state, {:review_confirmation, generation}, {:prompt, action}),
+  defp choose_source(state, {:review_confirmation, generation}, {:prompt, action}, _snapshot),
     do: PromptUI.activate(state, generation, action)
 
-  defp choose_source(state, {:approval, target}, {:approval, action}),
+  defp choose_source(state, {:approval, target}, {:approval, action}, _snapshot),
     do: AgentSubStates.respond_to_tool_approval(state, target, action)
 
-  defp choose_source(state, {:task, _row, {session, target, _offer}}, {:task_approval, action}),
-    do: TaskWorkflow.answer_presented(state, session, target, action)
+  defp choose_source(
+         state,
+         {:task, _row, {session, target, _offer}},
+         {:task_approval, action},
+         _snapshot
+       ),
+       do: TaskWorkflow.answer_presented(state, session, target, action)
 
-  defp choose_source(state, {:task, row, {_session, _target, offer}}, {:task, action}),
+  defp choose_source(state, {:task, row, {_session, _target, offer}}, {:task, action}, _snapshot),
     do: TasksDrawerWorkflow.click(state, row, action, {offer, false})
 
-  defp choose_source(state, {:task, row, nil}, {:task, action}),
+  defp choose_source(state, {:task, row, nil}, {:task, action}, _snapshot),
     do: TasksDrawerWorkflow.click(state, row, action)
 
-  defp choose_source(state, {:result_list, source}, {:result_list, action}),
+  defp choose_source(state, {:result_list, source}, {:result_list, action}, _snapshot),
     do: ResultListWorkflow.choose(state, source, action)
 
   defp choose_source(
@@ -625,13 +690,19 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
            workspace: %{windows: %{active: window}, editing: %{mode: mode, mode_state: input}}
          } = state,
          {:input, mode, input, window},
-         {:input, codepoint}
+         {:input, codepoint},
+         _snapshot
        ),
        do: Router.route_key(state, codepoint, 0)
 
-  defp choose_source(state, {:input, _, _, _}, {:input, _}), do: stale(state)
+  defp choose_source(state, {:input, _, _, _}, {:input, _}, _snapshot), do: stale(state)
 
-  defp choose_source(state, {:composer, _file, _owner, attachment} = source, {:composer, action}) do
+  defp choose_source(
+         state,
+         {:composer, _file, _owner, attachment, _sequence} = source,
+         {:composer, action},
+         _snapshot
+       ) do
     if composer_source(state) == source do
       case action do
         :newline ->
@@ -645,7 +716,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
-  defp choose_source(state, {:file_tree, target}, {:file_tree, action})
+  defp choose_source(state, {:file_tree, target}, {:file_tree, action}, _snapshot)
        when action in [:copy_path, :copy_relative, :reveal, :terminal] do
     case Target.resolve(state, target) do
       {:ok, {:file_tree, tree, %{path: path, dir?: dir?}}} ->
@@ -656,10 +727,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
-  defp choose_source(state, {:file_tree, target}, {:file_tree, action}),
+  defp choose_source(state, {:file_tree, target}, {:file_tree, action}, _snapshot),
     do: GuiActionHandler.dispatch(state, %{target | intent: action})
 
-  defp choose_source(state, {:inline_object, buffer, object_id}, {:inline_object, action}) do
+  defp choose_source(
+         state,
+         {:inline_object, buffer, object_id},
+         {:inline_object, action},
+         _snapshot
+       ) do
     case state.workspace.agent_ui do
       %{panel: %{prompt_buffer: ^buffer}} ->
         MingaEditor.Agent.InlineObjects.run(state, object_id, action)
@@ -669,10 +745,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
-  defp choose_source(state, {:fold, window, generation, line, buffer, version}, {:fold, :toggle}) do
+  defp choose_source(
+         state,
+         {:fold, window, generation, line, buffer, version},
+         {:fold, :toggle},
+         snapshot
+       ) do
     case Target.resolve(state, {:window, window, generation}) do
       {:ok, {:window, %Window{content: {:buffer, ^buffer}}}} ->
-        if Buffer.version(buffer) == version,
+        if file_revision_current?(buffer, version, snapshot),
           do: Folding.execute_at_line(state, window, line),
           else: stale(state)
 
@@ -681,8 +762,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
-  defp choose_source(state, source, action) do
-    if source_current?(state, source), do: perform(state, source, action), else: stale(state)
+  defp choose_source(state, source, action, snapshot) do
+    if source_current?(state, source, snapshot),
+      do: perform(state, source, action, snapshot),
+      else: stale(state)
   end
 
   @spec tree_path_action(
@@ -720,18 +803,21 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp available?(_state), do: false
 
-  @spec file_selection(State.t(), ActMenu.file_source()) ::
+  @spec file_selection(State.t(), ActMenu.file_source(), non_neg_integer()) ::
           {Minga.Buffer.Process.review_selection(), PendingKeep.continuation(), ActMenu.source()}
   defp file_selection(
          %State{workspace: %{editing: %{mode: :visual, mode_state: %VisualState{} = visual}}},
-         source
+         source,
+         sequence
        ) do
     {_, _, version, cursor} = source
-    selection = {:visual, visual.visual_type, visual.visual_anchor, cursor, version}
+
+    selection = {:visual, visual.visual_type, visual.visual_anchor, cursor, {version, sequence}}
     {selection, {:visual, visual, cursor}, {:selection, source, visual}}
   end
 
-  defp file_selection(_state, source), do: {{:cursor, 1}, :notice, {:file, source}}
+  defp file_selection(_state, source, _sequence),
+    do: {{:cursor, 1}, :notice, {:file, source}}
 
   @spec open_review(
           State.t(),
@@ -739,14 +825,16 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           ActMenu.file_source(),
           {:ok, Minga.Buffer.Process.review_target(), UndoHistory.review_scope(), pos_integer(),
            BufferProcess.review_extent()},
-          PendingKeep.continuation()
+          PendingKeep.continuation(),
+          TextSnapshot.identity() | nil
         ) :: State.t()
   defp open_review(
          state,
          anchor,
          {_, buffer, _, _} = file,
          {:ok, target, scope, count, {extent, selection_extent, reversal}},
-         continuation
+         continuation,
+         snapshot
        ) do
     # The target already owns the whole history decision. At a twist, its
     # several underlying units are one visible action and one receipt.
@@ -757,7 +845,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     section = if selection?, do: "This selection", else: "This change"
     title = review_title(subject, extent, selection_extent, count)
 
-    exact_shortcuts? = direct_review_target?(file, target, continuation)
+    exact_shortcuts? = direct_review_target?(file, target, continuation, snapshot)
 
     keep_hint =
       if exact_shortcuts?, do: InFileReview.source_key(state, :keep_minga_change), else: ""
@@ -774,25 +862,38 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
     source = {:review, file, target, count, continuation}
     rows = review_rows(state, file, scope, continuation, section)
-    replace(state, ActMenu.new(title, :minga, anchor, source, lead, rows))
+
+    menu =
+      ActMenu.new(title, :minga, anchor, source, lead, rows)
+      |> ActMenu.with_file_snapshot(snapshot)
+
+    replace(state, menu)
   end
 
   @spec direct_review_target?(
           ActMenu.file_source(),
           BufferProcess.review_target(),
-          PendingKeep.continuation()
+          PendingKeep.continuation(),
+          TextSnapshot.identity() | nil
         ) :: boolean()
-  defp direct_review_target?({_, buffer, version, cursor}, target, {:visual, visual, _}) do
+  defp direct_review_target?(
+         {_, buffer, version, cursor},
+         target,
+         {:visual, visual, _},
+         {_, version, sequence}
+       ) do
     case Buffer.prepare_review(
            buffer,
-           {:visual, visual.visual_type, visual.visual_anchor, cursor, version}
+           {:visual, visual.visual_type, visual.visual_anchor, cursor, {version, sequence}}
          ) do
       {:ok, direct, _, _} -> BufferProcess.same_review_target?(direct, target)
       _ -> false
     end
   end
 
-  defp direct_review_target?({_, buffer, _, cursor}, target, :notice) do
+  defp direct_review_target?(_file, _target, {:visual, _visual, _}, _snapshot), do: false
+
+  defp direct_review_target?({_, buffer, _, cursor}, target, :notice, _snapshot) do
     if Buffer.cursor(buffer) == cursor do
       case Buffer.prepare_review(buffer, {:cursor, 1}) do
         {:ok, direct, _, _} -> BufferProcess.same_review_target?(direct, target)
@@ -1047,6 +1148,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         lead,
         selection ++ links ++ editing ++ blame ++ more
       )
+      |> ActMenu.with_file_snapshot(CursorContext.identity(cursor))
     )
   end
 
@@ -1113,7 +1215,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         ],
         else: []
 
-    [ask] ++ mutable ++ List.insert_at(copy, -1, attach) ++ cut
+    [ask] ++ mutable ++ copy ++ [attach] ++ cut
   end
 
   @spec blame_rows(State.t(), pid(), String.t()) :: [ActMenu.choice()]
@@ -1154,41 +1256,64 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end)
   end
 
-  @spec source_current?(State.t(), ActMenu.source()) :: boolean()
-  defp source_current?(state, {:review, {_, buffer, version, _} = file, target, _count, :notice}),
-    do: file_current?(state, file) and Buffer.review_offer_current(buffer, version, target) == :ok
+  @spec source_current?(State.t(), ActMenu.source(), TextSnapshot.identity() | nil) ::
+          boolean()
+  defp source_current?(
+         state,
+         {:review, {_, buffer, version, _} = file, target, _count, :notice},
+         {_, version, sequence} = snapshot
+       ),
+       do:
+         file_current?(state, file, snapshot) and
+           Buffer.review_offer_current(buffer, {version, sequence}, target) == :ok
 
   defp source_current?(
          state,
-         {:review, {_, buffer, version, _} = file, target, _count, {:visual, visual, _cursor}}
+         {:review, {_, buffer, version, _} = file, target, _count, {:visual, visual, _cursor}},
+         {_, version, sequence} = snapshot
        ),
        do:
-         source_current?(state, {:selection, file, visual}) and
-           Buffer.review_offer_current(buffer, version, target) == :ok
+         source_current?(state, {:selection, file, visual}, snapshot) and
+           Buffer.review_offer_current(buffer, {version, sequence}, target) == :ok
 
-  defp source_current?(state, {:selection, {_, buffer, _, cursor} = file, visual}),
+  defp source_current?(state, {:selection, {_, buffer, _, cursor} = file, visual}, snapshot),
     do:
-      file_current?(state, file) and state.workspace.editing.mode == :visual and
+      file_current?(state, file, snapshot) and state.workspace.editing.mode == :visual and
         state.workspace.editing.mode_state == visual and Buffer.cursor(buffer) == cursor
 
-  defp source_current?(state, {:file, {_, buffer, _, cursor} = file}),
-    do: file_current?(state, file) and Buffer.cursor(buffer) == cursor
+  defp source_current?(state, {:file, {_, buffer, _, cursor} = file}, snapshot),
+    do: file_current?(state, file, snapshot) and Buffer.cursor(buffer) == cursor
 
-  @spec file_current?(State.t(), ActMenu.file_source()) :: boolean()
-  defp file_current?(state, {window, buffer, version, _cursor}) do
+  defp source_current?(_state, _source, _snapshot), do: false
+
+  @spec file_current?(State.t(), ActMenu.file_source(), TextSnapshot.identity() | nil) ::
+          boolean()
+  defp file_current?(state, {window, buffer, version, _cursor}, snapshot) do
     case SessionState.active_window_struct(state.workspace) do
-      %Window{id: ^window, content: {:buffer, ^buffer}} -> Buffer.version(buffer) == version
-      _retargeted -> false
+      %Window{id: ^window, content: {:buffer, ^buffer}} ->
+        file_revision_current?(buffer, version, snapshot)
+
+      _retargeted ->
+        false
     end
   end
 
+  @spec file_revision_current?(pid(), non_neg_integer(), TextSnapshot.identity() | nil) ::
+          boolean()
+  defp file_revision_current?(buffer, version, {_, version, _} = snapshot),
+    do: Buffer.file_sync_revision(buffer) == snapshot
+
+  defp file_revision_current?(_buffer, _version, _missing), do: false
+
   @doc "Applies a confirmed rejection only if the exact selection still exists."
-  @spec confirm_review_reject(State.t(), ActMenu.source()) :: State.t()
+  @spec confirm_review_reject(State.t(), ActMenu.source(), TextSnapshot.identity() | nil) ::
+          State.t()
   def confirm_review_reject(
         state,
-        {:review, {_, buffer, _, _}, target, count, continuation} = source
+        {:review, {_, buffer, _, _}, target, count, continuation} = source,
+        {_, _, _} = snapshot
       ) do
-    if source_current?(state, source) do
+    if source_current?(state, source, snapshot) do
       MingaEditor.Shell.Traditional.RejectWorkflow.reject_offer(
         state,
         buffer,
@@ -1203,31 +1328,37 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     :exit, _gone -> stale(state)
   end
 
-  @spec perform(State.t(), ActMenu.source(), ActMenu.action()) :: State.t()
+  def confirm_review_reject(state, _source, _missing_snapshot), do: stale(state)
+
+  @spec perform(State.t(), ActMenu.source(), ActMenu.action(), TextSnapshot.identity() | nil) ::
+          State.t()
   defp perform(
          state,
          {:review, _file, _target, count, {:visual, _, _}} = source,
-         {:review, :reject}
+         {:review, :reject},
+         snapshot
        )
        when count > 1 do
     PromptUI.open(state, RejectReviewSelection,
       kind: :confirm,
       label: "Reject #{count} Minga changes? Your edits stay.",
-      context: %{review: source}
+      context: %{review: source, snapshot: snapshot}
     )
   end
 
   defp perform(
          state,
          {:review, {_, buffer, _, _}, target, count, continuation},
-         {:review, :keep}
+         {:review, :keep},
+         _snapshot
        ),
        do: InFileReview.decide_offer(state, buffer, target, :keep, count, continuation)
 
   defp perform(
          state,
          {:review, {_, buffer, _, _}, target, count, continuation},
-         {:review, :reject}
+         {:review, :reject},
+         _snapshot
        ),
        do:
          MingaEditor.Shell.Traditional.RejectWorkflow.reject_offer(
@@ -1238,10 +1369,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
            continuation
          )
 
-  defp perform(state, {:review, file, target, _, _}, {:review, :preview}),
-    do: ActMenuReviewDiff.open(state, file, target)
+  defp perform(state, {:review, file, target, _, _}, {:review, :preview}, snapshot),
+    do: ActMenuReviewDiff.open(state, file, target, snapshot)
 
-  defp perform(state, {:review, {_, buffer, _, {line, column}}, _, _, _}, {:review, :copy_link}) do
+  defp perform(
+         state,
+         {:review, {_, buffer, _, {line, column}}, _, _, _},
+         {:review, :copy_link},
+         _snapshot
+       ) do
     case Buffer.file_path(buffer) do
       path when is_binary(path) ->
         Minga.Clipboard.write_async("#{path}:#{line + 1}:#{column + 1}")
@@ -1252,8 +1388,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
-  defp perform(state, {:review, file, _, _, continuation}, {:review, action}) do
-    case review_position(file, continuation) do
+  defp perform(state, {:review, file, _, _, continuation}, {:review, action}, snapshot) do
+    case review_position(file, continuation, snapshot) do
       :ok ->
         case action do
           :ask -> MingaEditor.dispatch_command(state, :inline_ask)
@@ -1265,57 +1401,124 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
-  defp perform(state, {:review, {_, buffer, _, _}, _, _, _}, :attach_file_diagnostics),
+  defp perform(state, {:review, {_, buffer, _, _}, _, _, _}, :attach_file_diagnostics, _snapshot),
     do: DiagnosticAttachmentSource.open_buffer(state, buffer)
 
-  defp perform(state, {:selection, {_, buffer, _, _}, _}, :attach_file_diagnostics),
+  defp perform(state, {:selection, {_, buffer, _, _}, _}, :attach_file_diagnostics, _snapshot),
     do: DiagnosticAttachmentSource.open_buffer(state, buffer)
 
-  defp perform(state, {:file, {_, buffer, _, _}}, :attach_file_diagnostics),
+  defp perform(state, {:file, {_, buffer, _, _}}, :attach_file_diagnostics, _snapshot),
     do: DiagnosticAttachmentSource.open_buffer(state, buffer)
 
-  defp perform(state, {:review, file, _, _, continuation}, {:command, :git_blame_line}) do
-    case review_position(file, continuation) do
+  defp perform(
+         state,
+         {:review, file, _, _, continuation},
+         {:command, :git_blame_line},
+         snapshot
+       ) do
+    case review_position(file, continuation, snapshot) do
       :ok -> MingaEditor.dispatch_command(state, :git_blame_line)
       :stale -> stale(state)
     end
   end
 
-  defp perform(state, _source, {:command, command})
+  defp perform(state, _source, {:command, command}, _snapshot)
        when command in [:comment_visual_selection, :reindent_visual_selection] do
-    state = MingaEditor.dispatch_command(state, command)
-    %{state | workspace: SessionState.transition_mode(state.workspace, :normal)}
+    visual = state.workspace.editing.mode_state
+    next = MingaEditor.dispatch_command(state, command)
+
+    # Reindent's parser replies must still see the Visual state that issued them.
+    if Ordered.waiting?(next) do
+      tab_id = active_tab_id(state)
+
+      Ordered.on_settle(next, fn state, _outcome ->
+        finish_selection_action(state, tab_id, visual)
+      end)
+    else
+      finish_selection_action(next, visual)
+    end
   end
 
-  defp perform(state, _source, {:command, command}),
+  defp perform(state, _source, {:command, command}, _snapshot),
     do: MingaEditor.dispatch_command(state, command)
 
-  defp perform(state, _source, {:clipboard, :cut}), do: Editing.execute(state, :cmd_cut)
-  defp perform(state, _source, {:clipboard, :copy}), do: Editing.execute(state, :cmd_copy)
+  defp perform(state, _source, {:clipboard, :cut}, _snapshot),
+    do: Editing.execute(state, :cmd_cut)
 
-  defp perform(state, _source, {:clipboard, :paste}) do
+  defp perform(state, _source, {:clipboard, :copy}, _snapshot),
+    do: Editing.execute(state, :cmd_copy)
+
+  defp perform(state, _source, {:clipboard, :paste}, _snapshot) do
     case Minga.Clipboard.read(state.interaction.clipboard_server) do
       text when is_binary(text) and text != "" -> Router.route_paste(state, text)
       _ -> NoticeWorkflow.publish(state, "The clipboard has no text")
     end
   end
 
-  @spec review_position(ActMenu.file_source(), PendingKeep.continuation()) :: :ok | :stale
-  defp review_position(_file, {:visual, _, _}), do: :ok
+  @spec finish_selection_action(State.t(), Tab.id() | nil, Minga.Mode.state()) :: State.t()
+  defp finish_selection_action(state, tab_id, visual) do
+    if active_tab_id(state) == tab_id,
+      do: finish_selection_action(state, visual),
+      else: finish_saved_selection(state, tab_id, visual)
+  end
 
-  defp review_position({_, buffer, version, position}, _continuation) do
-    case BufferProcess.move_to_if_version(buffer, version, position) do
+  @spec finish_selection_action(State.t(), Minga.Mode.state()) :: State.t()
+  defp finish_selection_action(
+         %{workspace: %{editing: %{mode: :visual, mode_state: visual}} = workspace} = state,
+         visual
+       ),
+       do: %{state | workspace: SessionState.transition_mode(workspace, :normal)}
+
+  defp finish_selection_action(state, _visual), do: state
+
+  @spec active_tab_id(State.t()) :: Tab.id() | nil
+  defp active_tab_id(state) do
+    case Runtime.active_tab(state.shell_runtime) do
+      %Tab{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  @spec finish_saved_selection(State.t(), Tab.id() | nil, Minga.Mode.state()) :: State.t()
+  defp finish_saved_selection(state, tab_id, visual) when is_integer(tab_id) do
+    with %ShellState{tab_bar: %TabBar{} = tab_bar} = shell <- Runtime.state(state.shell_runtime),
+         %Tab{
+           context:
+             %TabContext{editing: %VimState{mode: :visual, mode_state: ^visual} = vim} = context
+         } <-
+           TabBar.get(tab_bar, tab_id) do
+      context = TabContext.put_fields(context, editing: VimState.transition(vim, :normal))
+      shell = ShellState.install_tab_bar(shell, TabBar.update_context(tab_bar, tab_id, context))
+      %{state | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)}
+    else
+      _closed_or_changed -> state
+    end
+  end
+
+  defp finish_saved_selection(state, nil, _visual), do: state
+
+  @spec review_position(
+          ActMenu.file_source(),
+          PendingKeep.continuation(),
+          TextSnapshot.identity() | nil
+        ) :: :ok | :stale
+  defp review_position(_file, {:visual, _, _}, _snapshot), do: :ok
+
+  defp review_position({_, buffer, version, position}, _continuation, {_, version, _} = snapshot) do
+    case Buffer.move_to_if_snapshot(buffer, snapshot, position) do
       {:ok, _position} -> :ok
       {:error, _stale} -> :stale
     end
   end
+
+  defp review_position({_, _buffer, _version, _position}, _continuation, _missing), do: :stale
 
   @spec stale(State.t()) :: State.t()
   defp stale(state),
     do: NoticeWorkflow.publish(state, "The target changed. Open the act menu again.")
 
   @doc """
-  The act menu rows for an approval card, from the decisions its offer shows: approve once and deny lead, and the trust choices follow, each with the key the card shows and what it allows. `tag` wraps each decision for the menu that runs it.
+  The act menu rows for an approval card, from the decisions its offer shows: allow once and deny lead, and the trust choices follow, each with the key the card shows and what it allows. `tag` wraps each decision for the menu that runs it.
   """
   @spec approval_choices(MingaAgent.ToolApproval.Offer.t(), atom()) :: {[tuple()], [tuple()]}
   def approval_choices(%MingaAgent.ToolApproval.Offer{actions: actions}, tag) do

@@ -3,9 +3,13 @@ defmodule MingaAgent.SessionChildAgentsTest do
   use ExUnit.Case, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.AgentSessionStart
   alias Minga.Test.HandledObserver
+  alias Minga.Test.ReceiveTrace
+  alias Minga.Test.ScopedInputHelpers
   alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Credentials
+  alias MingaAgent.Event
   alias MingaAgent.OAuth
   alias MingaAgent.Providers.Native
   alias MingaAgent.Session
@@ -13,8 +17,14 @@ defmodule MingaAgent.SessionChildAgentsTest do
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.SessionManager
   alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tools
+  alias MingaEditor.Agent.SlashCommand
+  alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.State.AgentConnection
+  alias MingaEditor.State.Conversation
+  alias MingaEditor.State.Conversations
   alias ReqLLM.StreamChunk
   alias ReqLLM.StreamResponse.MetadataHandle
 
@@ -102,7 +112,11 @@ defmodule MingaAgent.SessionChildAgentsTest do
     File.mkdir_p!(root)
 
     owner = self()
-    child_client = fn model, messages, _opts -> child_turn(owner, model, messages) end
+
+    child_client = fn model, messages, opts ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts),
+           do: child_turn(owner, model, messages)
+    end
 
     manager =
       start_supervised!(
@@ -115,7 +129,9 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
     %{
       root: root,
+      store_dir: Path.join(dir, "sessions"),
       options: options,
+      tools: tools,
       manager: manager,
       runners: runners,
       artifact_runtime: artifact_runtime,
@@ -283,6 +299,350 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert notice_text(notice) =~ "result nobody waited for"
   end
 
+  test "a stale child settled report from an earlier run cannot settle a follow-up run", ctx do
+    parent = start_parent(ctx, spawn_call([{"two passes", nil}]))
+    assert :ok = Session.send_prompt(parent, "delegate")
+    %{"two passes" => turn1} = await_children(["two passes"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+
+    send(turn1, {:answer, "pass 1 done"})
+    assert_receive {:parent_request, _first_notice}
+    await_idle(parent)
+
+    assert :ok = Session.message_child(parent, "agent-1", "second pass")
+    assert_receive {:child_request, turn2, "second pass"}
+    {:ok, %Record{runner: runner, run_seq: run2_seq}} = Session.child(parent, "agent-1")
+    assert run2_seq > 1
+
+    # Deliver a stale settled event carrying run 1's sequence while run 2 is active.
+    send(parent, {:child_agent_event, "agent-1", runner, {:settled, :completed, "stale", 1}})
+
+    assert {:ok, %Record{status: :running, output: "pass 1 done"}} =
+             Session.child(parent, "agent-1")
+
+    refute_receive {:agent_event, ^parent, {:child_agent_settled, _, _, "stale"}}, 50
+
+    send(turn2, {:answer, "pass 2 done"})
+    assert_receive {:parent_request, messages}
+    assert [_first, second] = Enum.filter(messages, &JobNotice.notice?/1)
+    assert notice_text(second) =~ "pass 2 done"
+
+    assert {:ok, %Record{status: {:ended, :completed}, output: "pass 2 done"}} =
+             Session.child(parent, "agent-1")
+  end
+
+  test "/clear opens a conversation with no children, and the original keeps its child and result",
+       ctx do
+    original = start_parent(ctx, spawn_call([{"original work", nil}]))
+    assert :ok = Session.send_prompt(original, "delegate")
+    %{"original work" => turn} = await_children(["original work"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(original)
+    child = await_started_child(original, "agent-1")
+
+    editor =
+      TestHelpers.base_state(rendering: :disabled)
+      |> Map.put(:agent_connection, %{
+        AgentConnection.new(Minga.Test.StubProvider)
+        | session_manager: ctx.manager
+      })
+      |> ScopedInputHelpers.mount_conversation(original, "original")
+
+    assert {:ok, cleared_editor} = SlashCommand.execute(editor, "/clear")
+    cleared_editor = AgentSessionStart.settle(cleared_editor)
+
+    cleared_id = Conversations.focused_id(cleared_editor)
+    refute cleared_id == "original"
+
+    assert {:ok, %Conversation{session: cleared}} =
+             Conversations.fetch(cleared_editor, cleared_id)
+
+    assert is_pid(cleared) and cleared != original
+
+    assert {:ok, %Conversation{session: ^original}} =
+             Conversations.fetch(cleared_editor, "original")
+
+    assert [] = Session.children(cleared)
+    assert [^child] = Session.children(original)
+    assert [_] = SessionManager.list_background_subagents(ctx.manager, original)
+    assert [] = SessionManager.list_background_subagents(ctx.manager, cleared)
+
+    send(turn, {:answer, "original result"})
+
+    assert_receive {:agent_event, ^original,
+                    {:child_agent_settled, _session_id, :completed, "original result"}}
+
+    assert_receive {:parent_request, messages}
+    assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
+    assert notice_text(notice) =~ "original result"
+    await_idle(original)
+
+    assert {:ok, %Record{status: {:ended, :completed}}} = Session.child(original, "agent-1")
+    assert [] = Session.children(cleared)
+    assert Session.status(cleared) == :idle
+    refute_received {:agent_event, ^cleared, {:child_agent_settled, _, _, _}}
+    refute_received {:parent_request, _messages}
+  end
+
+  test "MCP Clear stops the old child and answers its waiter, even when the next child reuses the id and run sequence",
+       ctx do
+    parent = start_parent(ctx, spawn_call([{"old work", nil}]), persist?: true)
+    session_id = Session.session_id(parent)
+    assert :ok = Session.send_prompt(parent, "old conversation")
+    await_children(["old work"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+
+    %Record{id: id, runner: old_runner, run_seq: seq} =
+      old = await_started_child(parent, "agent-1")
+
+    old_processes = monitor_child(ctx.manager, old)
+    waiter = Task.async(fn -> Session.await_children(parent, [id], 60_000) end)
+    %{key: old_wait_key, timer: old_wait_timer} = await_waiter(parent)
+
+    clear = Session.request_clear_mcp_session(parent, session_id)
+    assert {:reply, :ok} = :gen_server.wait_response(clear, wait_timeout())
+    assert Session.session_id(parent) == session_id
+    assert [] = Session.children(parent)
+
+    assert {:error, :conversation_replaced} = Task.await(waiter, wait_timeout())
+
+    refute Process.read_timer(old_wait_timer)
+    assert_child_stopped(old_processes)
+
+    assert {:ok, [%Record{id: ^id, run_seq: ^seq, runner: new_runner}]} =
+             Session.spawn_children(parent, "shared background", [
+               %{agent: :task, task: "new work"}
+             ])
+
+    refute new_runner == old_runner
+    %{"new work" => turn} = await_children(["new work"])
+    %Record{session_id: new_id} = await_started_child(parent, id)
+
+    request = :gen_server.send_request(parent, {:await_children, [id], 60_000})
+    await_waiter(parent)
+    transcript = Session.messages(parent)
+
+    send(parent, {:child_wait_timeout, old_wait_key})
+    send(parent, {:child_agent_event, id, old_runner, {:started, "old-session", "old-model"}})
+    send(parent, {:child_agent_event, id, old_runner, {:settled, :completed, "old result", seq}})
+
+    assert {:ok, %Record{status: :running, output: nil, session_id: ^new_id}} =
+             Session.child(parent, id)
+
+    assert :timeout = :gen_server.wait_response(request, 0)
+    assert Session.status(parent) == :idle
+    assert Session.messages(parent) == transcript
+    refute_received {:agent_event, ^parent, {:child_agent_settled, _, _, "old result"}}
+    refute_received {:parent_request, _messages}
+
+    send(turn, {:answer, "new result"})
+
+    assert {:reply, {:ok, %{records: [%Record{output: "new result"}], timed_out?: false}}} =
+             :gen_server.wait_response(request, wait_timeout())
+
+    assert_receive {:agent_event, ^parent,
+                    {:child_agent_settled, ^new_id, :completed, "new result"}}
+
+    assert_receive {:parent_request, messages}
+    assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
+    assert notice_text(notice) =~ "new result"
+    await_idle(parent)
+
+    send(parent, {:child_agent_event, id, old_runner, {:steer_missed, "old follow-up"}})
+    send(parent, {:child_agent_event, id, new_runner, {:settled, :completed, "duplicate", seq}})
+
+    assert {:ok, %Record{status: {:ended, :completed}, output: "new result"}} =
+             Session.child(parent, id)
+
+    refute_received {:agent_event, ^parent, {:child_agent_settled, _, _, "duplicate"}}
+    refute_received {:child_request, _turn, "old follow-up"}
+  end
+
+  test "a model's blocked task_wait is retired with its old conversation on an internal reset",
+       ctx do
+    parent = start_parent(ctx, {"task_wait", %{"ids" => ["agent-1"], "timeout_seconds" => 60}})
+
+    assert {:ok, [%Record{id: "agent-1"}]} =
+             GenServer.call(parent, spawn_request("blocked child"))
+
+    await_children(["blocked child"])
+
+    assert :ok = Session.send_prompt(parent, "wait for the child")
+    %{from: {worker, _}, timer: timer} = await_waiter(parent)
+    ref = Process.monitor(worker)
+
+    assert :ok = Session.new_session(parent)
+
+    assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+    refute Process.read_timer(timer)
+    assert [] = Session.children(parent)
+    assert Session.status(parent) == :idle
+    refute_received {:parent_request, _messages}
+  end
+
+  test "an internal reset makes the late provider response to an old child notice inert", ctx do
+    parent = start_parent(ctx, spawn_call([{"wake the parent", nil}]), hold_notices?: true)
+    assert :ok = Session.send_prompt(parent, "delegate")
+    %{"wake the parent" => turn} = await_children(["wake the parent"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+
+    send(turn, {:answer, "start a notice turn"})
+    assert_receive {:held_parent_notice, messages}
+    assert Enum.any?(messages, &JobNotice.notice?/1)
+    %{stop_target: {_session_id, request_id}} = Session.editor_snapshot(parent)
+
+    assert :ok = Session.new_session(parent)
+    transcript = Session.messages(parent)
+
+    send(
+      parent,
+      {:agent_provider_event, request_id, %Event.TextDelta{delta: "late notice reply"}}
+    )
+
+    assert Session.messages(parent) == transcript
+    assert Session.status(parent) == :idle
+    refute_received {:agent_event, ^parent, {:text_delta, "late notice reply"}}
+  end
+
+  test "loading a saved conversation stops both working children and finished children kept for follow-ups",
+       ctx do
+    saved = start_parent(ctx, nil, persist?: true)
+    saved_id = Session.session_id(saved)
+    assert :ok = Session.send_prompt(saved, "saved conversation")
+    assert_receive {:parent_request, _saved_request}
+    await_idle(saved)
+
+    parent = start_parent(ctx, spawn_call([{"finished", nil}, {"working", nil}]))
+    assert :ok = Session.send_prompt(parent, "old conversation")
+    turns = await_children(["finished", "working"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+    send(turns["finished"], {:answer, "ready for a follow-up"})
+    assert_receive {:parent_request, _finished_notice}
+    await_idle(parent)
+
+    assert [%Record{status: {:ended, :completed}} = finished, %Record{status: :running} = working] =
+             Session.children(parent)
+
+    processes = Enum.map([finished, working], &monitor_child(ctx.manager, &1))
+
+    # The target is still open. A rejected load must not retire the source's children.
+    assert {:error, :session_id_in_use} = Session.load_session(parent, saved_id)
+    assert [^finished, ^working] = Session.children(parent)
+    assert :ok = SessionManager.stop_session(ctx.manager, saved_id)
+
+    assert :ok = Session.load_session(parent, saved_id)
+    assert {:user, "saved conversation"} in Session.messages(parent)
+    refute {:user, "old conversation"} in Session.messages(parent)
+    assert [] = Session.children(parent)
+    Enum.each(processes, &assert_child_stopped/1)
+
+    transcript = Session.messages(parent)
+    late = {:settled, :completed, "late load result", working.run_seq}
+    send(parent, {:child_agent_event, working.id, working.runner, late})
+    assert Session.status(parent) == :idle
+    assert Session.messages(parent) == transcript
+    refute_received {:agent_event, ^parent, {:child_agent_settled, _, _, "late load result"}}
+    refute_received {:parent_request, _messages}
+  end
+
+  test "MCP Clear keeps children on a failed write and stops them once history clears", ctx do
+    fail_write = :atomics.new(1, [])
+
+    injector = fn
+      :before_session_snapshot_rename ->
+        if :atomics.get(fail_write, 1) == 1, do: {:error, :reject_clear}, else: :ok
+
+      _point ->
+        :ok
+    end
+
+    parent =
+      start_parent(ctx, spawn_call([{"working", nil}]),
+        persist?: true,
+        session_store_fault_injector: injector
+      )
+
+    id = Session.session_id(parent)
+    assert :ok = Session.send_prompt(parent, "keep until clear commits")
+    %{"working" => turn} = await_children(["working"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+    child = await_started_child(parent, "agent-1")
+    processes = monitor_child(ctx.manager, child)
+
+    :atomics.put(fail_write, 1, 1)
+    request = Session.request_clear_mcp_session(parent, id)
+
+    assert {:reply, {:error, {:conversation_persistence_failed, _reason}}} =
+             :gen_server.wait_response(request, wait_timeout())
+
+    assert [^child] = Session.children(parent)
+    assert {:user, "keep until clear commits"} in Session.messages(parent)
+
+    :atomics.put(fail_write, 1, 0)
+
+    # The child is still attached to the original conversation, so its result still arrives there.
+    send(turn, {:answer, "kept result"})
+    assert_receive {:agent_event, ^parent, {:child_agent_settled, _, :completed, "kept result"}}
+    assert_receive {:parent_request, messages}
+    assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
+    assert notice_text(notice) =~ "kept result"
+    await_idle(parent)
+
+    request = Session.request_clear_mcp_session(parent, id)
+    assert {:reply, :ok} = :gen_server.wait_response(request, wait_timeout())
+
+    assert Session.session_id(parent) == id
+    assert [] = Session.children(parent)
+    refute {:user, "keep until clear commits"} in Session.messages(parent)
+    assert_child_stopped(processes)
+  end
+
+  test "an admitted task tool queued behind an internal reset cannot launch in the replacement",
+       ctx do
+    hold_task_tool(ctx.tools)
+    parent = start_parent(ctx, spawn_call([{"held work", nil}]))
+    assert :ok = Session.send_prompt(parent, "delegate old work")
+    assert_receive {:task_worker_held, worker}
+
+    request =
+      with_suspended(parent, fn ->
+        request = :gen_server.send_request(parent, :new_session)
+        send(worker, :launch_child)
+
+        ReceiveTrace.await_queued(parent, fn
+          {:"$gen_call", {^worker, _}, {:child_tool, %Invocation{name: "task"}, {:spawn, _, _}}} ->
+            true
+
+          _other ->
+            false
+        end)
+
+        request
+      end)
+
+    assert {:reply, :ok} = :gen_server.wait_response(request, wait_timeout())
+    assert [] = Session.children(parent)
+    assert [] = SessionManager.list_background_subagents(ctx.manager, parent)
+    refute_received {:child_request, _, _}
+  end
+
+  test "ending a Session still stops its managed children", ctx do
+    parent = start_parent(ctx, spawn_call([{"working", nil}]))
+    assert :ok = Session.send_prompt(parent, "delegate")
+    await_children(["working"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+    processes = monitor_child(ctx.manager, await_started_child(parent, "agent-1"))
+
+    assert :ok = SessionManager.stop_session_by_pid(ctx.manager, parent)
+    assert_child_stopped(processes)
+  end
+
   # ── Helpers ────────────────────────────────────────────────────────────────
 
   defp spawn_call(tasks) do
@@ -295,42 +655,117 @@ defmodule MingaAgent.SessionChildAgentsTest do
     %{"context" => "shared background", "tasks" => items}
   end
 
-  defp start_parent(ctx, args) do
+  defp start_parent(ctx, args, opts \\ []) do
     owner = self()
+    {hold_notices?, opts} = Keyword.pop(opts, :hold_notices?, false)
 
     # The first prompt spawns the children; every later call is the parent working on or reading a notice.
-    parent_client = fn model, messages, _opts ->
-      if Enum.any?(messages, &(&1.role == :tool or JobNotice.notice?(&1))) do
-        send(owner, {:parent_request, messages})
-        stream(model, [StreamChunk.text("parent keeps working")], :stop)
-      else
-        stream(model, [StreamChunk.tool_call("task", args, %{id: "spawn"})], :tool_use)
+    parent_client = fn model, messages, opts ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+        hold_notice(hold_notices?, owner, messages)
+        parent_turn(owner, model, messages, args)
       end
     end
 
+    defaults = [
+      provider: Native,
+      model_name: @model,
+      persist?: false,
+      session_store_dir: ctx.store_dir,
+      artifact_runtime: ctx.artifact_runtime,
+      options_server: ctx.options,
+      hooks_enabled?: false,
+      child_runner_supervisor: ctx.runners,
+      provider_opts:
+        Keyword.merge(ctx.provider_opts, project_root: ctx.root, llm_client: parent_client)
+    ]
+
     assert {:ok, _id, parent} =
-             SessionManager.start_session(ctx.manager,
-               provider: Native,
-               model_name: @model,
-               persist?: false,
-               artifact_runtime: ctx.artifact_runtime,
-               options_server: ctx.options,
-               hooks_enabled?: false,
-               child_runner_supervisor: ctx.runners,
-               provider_opts:
-                 Keyword.merge(ctx.provider_opts,
-                   project_root: ctx.root,
-                   llm_client: parent_client
-                 )
-             )
+             SessionManager.start_session(ctx.manager, Keyword.merge(defaults, opts))
 
     assert :ok = Session.subscribe(parent)
     assert is_pid(Session.get_provider(parent))
     parent
   end
 
+  defp hold_notice(hold_notices?, owner, messages) do
+    if hold_notices? and Enum.any?(messages, &JobNotice.notice?/1) do
+      send(owner, {:held_parent_notice, messages})
+
+      receive do
+        :release_notice -> :ok
+      after
+        wait_timeout() -> raise "test did not replace the conversation"
+      end
+    end
+  end
+
   defp await_waiter(parent) do
-    HandledObserver.await(parent, &(&1.children.waiters != []))
+    HandledObserver.await(parent, &List.first(&1.children.waiters))
+  end
+
+  defp await_started_child(parent, id) do
+    HandledObserver.await(parent, fn state ->
+      case MingaAgent.Session.Children.fetch(state.children, id) do
+        {:ok, %Record{session_id: session_id} = record} when is_binary(session_id) -> record
+        _starting -> nil
+      end
+    end)
+  end
+
+  defp monitor_child(manager, %Record{runner: runner, session_id: session_id}) do
+    assert {:ok, child} = SessionManager.get_session(manager, session_id)
+    Enum.map([runner, child], &Process.monitor/1)
+  end
+
+  defp assert_child_stopped(refs) do
+    for ref <- refs do
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}
+    end
+  end
+
+  defp hold_task_tool(registry) do
+    owner = self()
+    {:ok, spec} = ToolRegistry.lookup(registry, "task")
+
+    build = fn context ->
+      execute = spec.build.(context)
+
+      fn args ->
+        send(owner, {:task_worker_held, self()})
+
+        receive do
+          :launch_child -> execute.(args)
+        after
+          wait_timeout() -> raise "test did not release task tool"
+        end
+      end
+    end
+
+    assert :ok = ToolRegistry.register(registry, %{spec | build: build})
+  end
+
+  defp spawn_request(task),
+    do: {:spawn_children, "shared background", [%{agent: :task, task: task}]}
+
+  defp with_suspended(pid, fun) do
+    assert :ok = :sys.suspend(pid)
+
+    try do
+      fun.()
+    after
+      :sys.resume(pid)
+    end
+  end
+
+  defp parent_turn(owner, model, messages, args) do
+    if is_nil(args) or Enum.any?(messages, &(&1.role == :tool or JobNotice.notice?(&1))) do
+      send(owner, {:parent_request, messages})
+      stream(model, [StreamChunk.text("parent keeps working")], :stop)
+    else
+      {tool, arguments} = if is_tuple(args), do: args, else: {"task", args}
+      stream(model, [StreamChunk.tool_call(tool, arguments, %{id: "child-tool"})], :tool_use)
+    end
   end
 
   defp child_turn(owner, model, messages) do

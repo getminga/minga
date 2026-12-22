@@ -43,8 +43,17 @@ defmodule MingaAgent.RemoteAPITest do
     assert {:error, :unauthorized} =
              RemoteAPI.transcript_history_before(target, "invalid-token", target, :tail, 1)
 
-    assert {:ok, _cursor, [%Entry{message: {:system, "retained\noriginal 界", :info}}], true} =
+    assert {:ok, _cursor,
+            [%Entry{id: entry_id, message: {:system, "retained\noriginal 界", :info}}], true} =
              RemoteAPI.transcript_history_before(target, token, target, :tail, 1)
+
+    assert {:ok, %{transcript: {nil, {:replace, :changed, snapshot, _counts}}}} =
+             RemoteAPI.attach(id, token, self())
+
+    assert Enum.any?(snapshot.entries, fn
+             %Entry{id: ^entry_id, message: {:system, "retained\noriginal 界", :info}} -> true
+             _other -> false
+           end)
   end
 
   test "only the current driver of the original Session can restore or replace its draft", %{

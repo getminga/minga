@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 102;
+pub const PROTOCOL_VERSION: u16 = 122;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -77,6 +77,8 @@ pub const PRESENTATION_OPERATION: u8 = 0x1C;
 pub const AGENT_DESKTOP_NOTIFICATION: u8 = 0x61;
 /// `protocol_error`, beam_to_frontend.
 pub const PROTOCOL_ERROR: u8 = 0x18;
+/// `reset_probe`, beam_to_frontend.
+pub const RESET_PROBE: u8 = 0x63;
 /// `set_font`, beam_to_frontend.
 pub const SET_FONT: u8 = 0x50;
 /// `set_font_fallback`, beam_to_frontend.
@@ -125,6 +127,8 @@ pub const REQUEST_DOCUMENT_SYMBOLS: u8 = 0x43;
 pub const SET_BUDGET: u8 = 0x44;
 /// `prepare_language`, beam_to_parser.
 pub const PREPARE_LANGUAGE: u8 = 0x46;
+/// `request_ancestor_chain`, beam_to_parser.
+pub const REQUEST_ANCESTOR_CHAIN: u8 = 0x47;
 /// `highlight_names`, parser_to_beam.
 pub const HIGHLIGHT_NAMES: u8 = 0x31;
 /// `grammar_loaded`, parser_to_beam.
@@ -159,6 +163,8 @@ pub const PARSE_COMPLETE: u8 = 0x3F;
 pub const HIGHLIGHT_LINE_SPANS: u8 = 0x41;
 /// `budget_exceeded`, parser_to_beam.
 pub const BUDGET_EXCEEDED: u8 = 0x45;
+/// `ancestor_chain_result`, parser_to_beam.
+pub const ANCESTOR_CHAIN_RESULT: u8 = 0x48;
 /// `gui_which_key`, beam_to_frontend.
 pub const GUI_WHICH_KEY: u8 = 0x72;
 /// `gui_completion`, beam_to_frontend.
@@ -275,6 +281,12 @@ pub const GUI_QUICKFIX_DRAWER: u8 = 0xB5;
 pub const GUI_TASK_REVIEW: u8 = 0xB6;
 /// `gui_drop_result`, beam_to_frontend.
 pub const GUI_DROP_RESULT: u8 = 0xB7;
+/// `gui_which_key_panel`, beam_to_frontend.
+pub const GUI_WHICH_KEY_PANEL: u8 = 0xB8;
+/// `gui_agent_transcript_details`, beam_to_frontend.
+pub const GUI_AGENT_TRANSCRIPT_DETAILS: u8 = 0xB9;
+/// `gui_install_output_drawer`, beam_to_frontend.
+pub const GUI_INSTALL_OUTPUT_DRAWER: u8 = 0xBA;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -452,9 +464,15 @@ pub const GUI_ACTION_INLINE_OBJECT_ACTION: u8 = 0x85;
 pub const GUI_ACTION_TASK_REVIEW_ACTION: u8 = 0x80;
 /// The `agent_open_transcript_source` GUI action.
 pub const GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE: u8 = 0x81;
+/// The `pane_row_fit` GUI action.
+pub const GUI_ACTION_PANE_ROW_FIT: u8 = 0x86;
+/// The `install_output_drawer_action` GUI action.
+pub const GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION: u8 = 0x87;
+/// The `chat_visible_anchor` GUI action.
+pub const GUI_ACTION_CHAT_VISIBLE_ANCHOR: u8 = 0x88;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 73] = [
+pub const BEAM_TO_FRONTEND: [u8; 77] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -470,6 +488,7 @@ pub const BEAM_TO_FRONTEND: [u8; 73] = [
     SET_FONT_FALLBACK,
     REGISTER_FONT,
     AGENT_DESKTOP_NOTIFICATION,
+    RESET_PROBE,
     GUI_WHICH_KEY,
     GUI_COMPLETION,
     GUI_THEME,
@@ -528,10 +547,13 @@ pub const BEAM_TO_FRONTEND: [u8; 73] = [
     GUI_QUICKFIX_DRAWER,
     GUI_TASK_REVIEW,
     GUI_DROP_RESULT,
+    GUI_WHICH_KEY_PANEL,
+    GUI_AGENT_TRANSCRIPT_DETAILS,
+    GUI_INSTALL_OUTPUT_DRAWER,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
-pub const HAND_WRITTEN: [u8; 47] = [
+pub const HAND_WRITTEN: [u8; 54] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -547,11 +569,16 @@ pub const HAND_WRITTEN: [u8; 47] = [
     SET_FONT_FALLBACK,
     REGISTER_FONT,
     AGENT_DESKTOP_NOTIFICATION,
+    GUI_WHICH_KEY,
     GUI_THEME,
     GUI_STATUS_BAR,
     GUI_AGENT_CHAT,
     GUI_PICKER_PREVIEW,
+    GUI_MINIBUFFER,
     GUI_WINDOW_CONTENT,
+    GUI_HOVER_POPUP,
+    GUI_SIGNATURE_HELP,
+    GUI_FLOAT_POPUP,
     GUI_SPLIT_SEPARATORS,
     GUI_AGENT_TRANSCRIPT,
     GUI_REQUEST,
@@ -564,6 +591,8 @@ pub const HAND_WRITTEN: [u8; 47] = [
     GUI_HOVER_ACTION,
     GUI_CONFIG_STATE,
     GUI_OBSERVATORY,
+    GUI_EDIT_TIMELINE,
+    GUI_EXTENSION_PANEL,
     GUI_SIDEBARS,
     GUI_WINDOW_OVERLAY_DELTA,
     GUI_WINDOW_VIEWPORT_DELTA,
@@ -599,6 +628,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         SET_FONT_FALLBACK => Some("set_font_fallback"),
         REGISTER_FONT => Some("register_font"),
         AGENT_DESKTOP_NOTIFICATION => Some("agent_desktop_notification"),
+        RESET_PROBE => Some("reset_probe"),
         GUI_WHICH_KEY => Some("gui_which_key"),
         GUI_COMPLETION => Some("gui_completion"),
         GUI_THEME => Some("gui_theme"),
@@ -657,6 +687,9 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_QUICKFIX_DRAWER => Some("gui_quickfix_drawer"),
         GUI_TASK_REVIEW => Some("gui_task_review"),
         GUI_DROP_RESULT => Some("gui_drop_result"),
+        GUI_WHICH_KEY_PANEL => Some("gui_which_key_panel"),
+        GUI_AGENT_TRANSCRIPT_DETAILS => Some("gui_agent_transcript_details"),
+        GUI_INSTALL_OUTPUT_DRAWER => Some("gui_install_output_drawer"),
         _ => None,
     }
 }
@@ -679,6 +712,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         SET_FONT_FALLBACK => Some(Framing::Custom),
         REGISTER_FONT => Some(Framing::Custom),
         AGENT_DESKTOP_NOTIFICATION => Some(Framing::Fixed(18)),
+        RESET_PROBE => Some(Framing::Fixed(5)),
         GUI_WHICH_KEY => Some(Framing::Custom),
         GUI_COMPLETION => Some(Framing::Custom),
         GUI_THEME => Some(Framing::Custom),
@@ -737,6 +771,9 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_QUICKFIX_DRAWER => Some(Framing::Len32),
         GUI_TASK_REVIEW => Some(Framing::Len32),
         GUI_DROP_RESULT => Some(Framing::Len32),
+        GUI_WHICH_KEY_PANEL => Some(Framing::Len32),
+        GUI_AGENT_TRANSCRIPT_DETAILS => Some(Framing::Len32),
+        GUI_INSTALL_OUTPUT_DRAWER => Some(Framing::Len32),
         _ => None,
     }
 }

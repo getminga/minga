@@ -201,7 +201,7 @@ defmodule Minga.Mode.NormalTest do
       assert finished_state.leader_keys == []
     end
 
-    test "repeated space restarts leader when space is not bound at the current node" do
+    test "space miss inside leader cancels leader and discards count" do
       {:execute, {:leader_start, _node}, leader_state, :preserve_count} = handle({32, 0})
 
       {:execute, {:leader_progress, p_node}, p_state, :preserve_count} =
@@ -209,11 +209,54 @@ defmodule Minga.Mode.NormalTest do
 
       assert p_state.leader_node == p_node
 
-      {:execute, result, restarted, :discard_count} = handle({32, 0}, p_state)
-      assert is_list(result)
-      assert :leader_cancel in result
-      assert restarted.leader_keys == ["SPC"]
-      assert restarted.leader_node == leader_state.leader_node
+      {:execute, :leader_cancel, cancelled, :discard_count} = handle({32, 0}, p_state)
+      assert cancelled.leader_node == nil
+      assert cancelled.leader_keys == []
+      assert cancelled.count == nil
+    end
+
+    test "SPC after g prefix cancels prefix without entering leader and resolves prefix trie if bound" do
+      {:continue, g_state} = handle({?g, 0})
+      assert g_state.prefix_node != nil
+
+      assert {:continue, cancelled} = handle({32, 0}, g_state)
+      assert cancelled.leader_node == nil
+      assert cancelled.prefix_node == nil
+
+      custom_prefix =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{32, 0}], :custom_g_space, "Custom g SPC")
+
+      {:execute, :custom_g_space, finished, _count_policy} =
+        handle({32, 0}, %{fresh_state() | prefix_node: custom_prefix, prefix_keys: ["g"]})
+
+      assert finished.leader_node == nil
+      assert finished.prefix_node == nil
+    end
+
+    test "mark, register, and macro pending states discard count on completion and invalid key" do
+      counted = %{fresh_state() | count: 3}
+
+      for {pending_key, char} <- [{?m, ?a}, {?', ?a}, {?`, ?a}, {?@, ?a}] do
+        {:continue, pending_state} = handle({pending_key, 0}, counted)
+        assert {:execute, _cmd, done} = handle({char, 0}, pending_state)
+        assert done.count == nil
+        assert done.pending == nil
+
+        {:continue, pending_state2} = handle({pending_key, 0}, counted)
+        assert {:continue, cancelled} = handle({?!, 0}, pending_state2)
+        assert cancelled.count == nil
+        assert cancelled.pending == nil
+      end
+
+      macro_pending = %{counted | pending: :macro_register}
+      assert {:execute, {:start_macro_recording, "a"}, done} = handle({?a, 0}, macro_pending)
+      assert done.count == nil
+      assert done.pending == nil
+
+      assert {:continue, cancelled} = handle({?!, 0}, macro_pending)
+      assert cancelled.count == nil
+      assert cancelled.pending == nil
     end
 
     test "backspace goes up one leader level, and closes which-key at SPC" do
@@ -240,6 +283,90 @@ defmodule Minga.Mode.NormalTest do
       {:execute, :leader_cancel, closed, :discard_count} = handle({127, 0}, back_to_root)
       assert closed.leader_node == nil
       assert closed.leader_keys == []
+    end
+
+    test "2q discards count, SPC prefix descent preserves count, and depth-1 SPC BS cancels even when BS is bound" do
+      alias Minga.Keymap.Bindings
+      alias Minga.Mode
+
+      # 2q runs :toggle_macro_recording once and discards count.
+      counted = handle_count(2)
+
+      assert {:normal, [:toggle_macro_recording], %Mode.State{count: nil, pending: nil}} =
+               Mode.process(:normal, {?q, 0}, counted)
+
+      # SPC prefix descent preserves count and depth-1 BS cancels leader even with a BS binding.
+      leader =
+        Bindings.new()
+        |> Bindings.bind([{32, 0}, {?k, 0}], :custom_spc_k, "Custom SPC k")
+        |> Bindings.bind([{127, 0}], :bound_bs, "Bound BS")
+
+      leader_state = %{fresh_state() | leader_trie: leader, count: 3}
+
+      {:normal, [{:leader_start, ^leader}], at_root} =
+        Mode.process(:normal, {32, 0}, leader_state)
+
+      {:normal, [{:leader_progress, sub_node}], at_spc_spc} =
+        Mode.process(:normal, {32, 0}, at_root)
+
+      assert is_map(sub_node)
+      assert at_spc_spc.count == 3
+      assert [_] = at_spc_spc.leader_stack
+
+      # Depth-1 Backspace from root exits leader and clears count even with {127, 0} bound.
+      assert {:normal, [:leader_cancel], after_bs} = Mode.process(:normal, {127, 0}, at_root)
+      assert after_bs.leader_node == nil
+      assert after_bs.leader_stack == []
+      assert after_bs.count == nil
+    end
+
+    test "space during a pending find or replace completes it instead of starting leader" do
+      for dir <- [:f, :F, :t, :T] do
+        {:continue, finding} =
+          handle({dir |> Atom.to_string() |> String.to_charlist() |> hd(), 0})
+
+        assert {:execute, {:find_char, ^dir, " ", 1}, after_find} = handle({32, 0}, finding)
+        assert after_find.pending == nil
+        assert after_find.leader_node == nil
+      end
+
+      counted = handle_count(2)
+      {:continue, counted_find} = handle({?f, 0}, counted)
+
+      assert {:execute, {:find_char, :f, " ", 2}, after_counted_find} =
+               handle({32, 0}, counted_find)
+
+      assert after_counted_find.pending == nil
+      assert after_counted_find.count == nil
+      assert after_counted_find.leader_node == nil
+
+      {:continue, replacing} = handle({?r, 0})
+      assert {:execute, {:replace_char, " ", 1}, after_replace} = handle({32, 0}, replacing)
+      assert after_replace.pending == nil
+      assert after_replace.leader_node == nil
+    end
+
+    test "space during a pending register, mark, or macro wait cancels it instead of starting leader" do
+      for trigger <- [?", ?m, ?', ?`, ?@] do
+        {:continue, waiting} = handle({trigger, 0})
+        assert waiting.pending != nil
+
+        assert {:continue, cancelled} = handle({32, 0}, waiting)
+        assert cancelled.pending == nil
+        assert cancelled.leader_node == nil
+      end
+
+      waiting_macro = %{fresh_state() | pending: :macro_register}
+      assert {:continue, cancelled} = handle({32, 0}, waiting_macro)
+      assert cancelled.pending == nil
+      assert cancelled.leader_node == nil
+    end
+
+    test "cancelling pending macro register or replay clears count" do
+      for pending <- [:macro_register, :macro_replay], key <- [{27, 0}, {32, 0}, {?!, 0}] do
+        state = %{fresh_state() | pending: pending, count: 4}
+        assert {:continue, %Minga.Mode.State{pending: nil, count: nil}} = handle(key, state)
+      end
     end
   end
 

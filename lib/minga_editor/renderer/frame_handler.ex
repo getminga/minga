@@ -16,6 +16,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
   @type result :: {:noreply, State.t()}
 
   @max_stale_retries 3
+  @frame_byte_limit_message "Render frame exceeds the frontend's advertised byte limit"
 
   @spec enqueue(State.t(), Intent.t(), non_neg_integer(), integer()) :: result()
   def enqueue(%State{} = state, %Intent{} = intent, seq, pushed_at) do
@@ -68,19 +69,29 @@ defmodule MingaEditor.Renderer.FrameHandler do
   @spec render_sync(State.t(), Intent.t(), non_neg_integer(), integer()) ::
           {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
   def render_sync(%State{} = state, %Intent{} = intent, seq, pushed_at),
-    do: do_render_sync(state, intent, seq, pushed_at, 0)
+    do: render_sync_attempt(state, FrameAttempt.new(intent, seq, pushed_at))
 
-  @spec do_render_sync(State.t(), Intent.t(), non_neg_integer(), integer(), non_neg_integer()) ::
+  @doc "Runs one synchronous frame attempt while retaining attempt variant and origin identity."
+  @spec render_sync_attempt(State.t(), FrameAttempt.t()) ::
           {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
-  defp do_render_sync(state, intent, seq, pushed_at, retry_count) do
+  def render_sync_attempt(%State{} = state, %FrameAttempt{} = attempt),
+    do: do_render_sync(state, attempt, 0)
+
+  @spec do_render_sync(State.t(), FrameAttempt.t(), non_neg_integer()) ::
+          {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
+  defp do_render_sync(
+         state,
+         %FrameAttempt{intent: intent, seq: seq, pushed_at: pushed_at} = attempt,
+         retry_count
+       ) do
     {prepared, input} = BufferChanges.prepare(state, intent)
 
     case execute_pipeline(prepared.pipeline, input, seq, pushed_at) do
       {:ok, output} ->
-        finish_sync(prepared, output, FrameAttempt.new(intent, seq, pushed_at))
+        finish_sync(prepared, output, attempt)
 
       {:stale, _error} when retry_count < @max_stale_retries ->
-        do_render_sync(prepared, intent, seq, pushed_at, retry_count + 1)
+        do_render_sync(prepared, attempt, retry_count + 1)
 
       {failure, error} when failure in [:stale, :stale_search, :error] ->
         {:reply, {:error, error}, prepared}
@@ -88,7 +99,11 @@ defmodule MingaEditor.Renderer.FrameHandler do
   end
 
   @spec finish_sync(State.t(), Input.t(), FrameAttempt.t()) ::
-          {:reply, {:ok, RenderReceipt.t()}, State.t()}
+          {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
+  defp finish_sync(state, %Input{frame_admission: {:refused, :frame_byte_limit}}, _attempt) do
+    {:reply, {:error, RuntimeError.exception(@frame_byte_limit_message)}, state}
+  end
+
   defp finish_sync(%State{require_ack?: true} = state, output, attempt) do
     scheduled = State.schedule_frame(state, attempt, make_ref())
     {:noreply, awaiting} = await_or_commit(scheduled, output, attempt)
@@ -114,16 +129,20 @@ defmodule MingaEditor.Renderer.FrameHandler do
 
   @doc "Advances to the latest coalesced intent or returns the renderer to idle."
   @spec advance(State.t()) :: result()
-  def advance(%State{} = state) do
-    case State.advance_credit(state) do
-      {:idle, idle} ->
-        {:noreply, idle}
+  def advance(%State{} = state), do: schedule_successor(State.advance_credit(state))
 
-      {:schedule, advanced, %FrameAttempt{} = attempt} ->
-        token = schedule_render()
-        {:noreply, State.schedule_frame(advanced, attempt, token)}
-    end
+  @doc "Cancels the terminally rejected lease and schedules any eligible queued successor."
+  @spec terminal_failure(State.t(), non_neg_integer(), atom()) :: result()
+  def terminal_failure(%State{} = state, last_good, reason) do
+    state |> State.awaiting_lease() |> AckLease.cancel_timer()
+    schedule_successor(State.terminal_failure(state, last_good, reason))
   end
+
+  @spec schedule_successor(State.credit_advance()) :: result()
+  defp schedule_successor({:idle, state}), do: {:noreply, state}
+
+  defp schedule_successor({:schedule, state, %FrameAttempt{} = attempt}),
+    do: {:noreply, State.schedule_frame(state, attempt, schedule_render())}
 
   @doc "Commits a locally completed or frontend-acknowledged frame."
   @spec commit_output(State.t(), Input.t()) :: State.t()
@@ -132,6 +151,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
       state
       |> State.commit_local_scroll_geometry(output)
       |> BufferChanges.commit(output, output.intent)
+      |> State.clear_rejection()
 
     %{
       state
@@ -179,8 +199,14 @@ defmodule MingaEditor.Renderer.FrameHandler do
         input |> Input.with_frame_seq(seq) |> pipeline.()
       end)
 
-    emit_frame_telemetry(output, seq, pushed_at)
-    {:ok, output}
+    case output do
+      %Input{frame_admission: {:refused, {:encoding_error, error}}} ->
+        {:error, error}
+
+      %Input{} ->
+        emit_frame_telemetry(output, seq, pushed_at)
+        {:ok, output}
+    end
   rescue
     error in [StaleBufferError] -> {:stale, error}
     error in [StaleSearchError] -> {:stale_search, error}
@@ -188,6 +214,13 @@ defmodule MingaEditor.Renderer.FrameHandler do
   end
 
   @spec await_or_commit(State.t(), Input.t(), FrameAttempt.t()) :: result()
+  defp await_or_commit(state, %Input{frame_admission: {:refused, :frame_byte_limit}}, attempt) do
+    # Nothing was sent, so keep the last acknowledged base and release credit
+    # without a lease or recovery. A coalesced successor can still make progress.
+    Minga.Log.warning(:render, "#{@frame_byte_limit_message}; discarded frame #{attempt.seq}")
+    advance(state)
+  end
+
   defp await_or_commit(
          %State{require_ack?: true} = state,
          %Input{frame_admission: {:refused, :not_ready}},
@@ -195,14 +228,18 @@ defmodule MingaEditor.Renderer.FrameHandler do
        ) do
     # The frontend never received this frame, so no acknowledgement can follow.
     # Discard its output as a rejection would: the acknowledged bases and pending
-    # font registrations stay in state. The frontend's ready handshake resets
-    # the connection and renders a keyframe of the current state.
+    # font registrations stay in state until the ready handshake resets the
+    # frame base. Rendering then resumes with an eligible keyframe.
     Minga.Log.debug(:render, "Frontend not ready; discarded frame #{attempt.seq}")
     advance(state)
   end
 
   defp await_or_commit(%State{require_ack?: true} = state, output, %FrameAttempt{} = attempt) do
-    lease = AckLease.start(attempt, output, state.ack_timeout_ms)
+    lease =
+      case output.frame_admission do
+        :unwritable -> AckLease.start_unadmitted(attempt, output)
+        :accepted -> AckLease.start(attempt, output, state.ack_timeout_ms)
+      end
 
     # The lease owns speculative window caches. Keep the acknowledged bases
     # and consumed edits in state so a rejection can recompose from them.

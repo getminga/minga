@@ -96,7 +96,7 @@ struct AgentPromptPresentationTests {
             viewport: GUIViewportSummary(top: viewportTop, left: 0, rows: UInt16(texts.count), cols: 24, totalLines: bufferLines.map { ($0.max() ?? viewportTop) + 1 } ?? (viewportTop + 1), visualRowOffset: visualRowOffset, totalVisualRows: 19),
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: windowID, fullRefresh: true, contentEpoch: 7, cursorVisible: windowID == 65534,
             cursorRow: cursorRow, cursorCol: 0, cursorShape: .beam,
             rows: texts.enumerated().map { index, text in
@@ -113,27 +113,25 @@ struct AgentPromptPresentationTests {
         )
     }
 
-    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil) throws -> CommittedEditorSnapshot {
-        dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
-        if frame == 1 {
-            dispatcher.dispatch(.guiTheme(slots: PreviewFixtures.themeSlots))
-        }
-        dispatcher.dispatch(.guiLineSpacing(spacing: 1.25))
+    /// Commits the prompt window through the shared Rust core, which owns the agent chat and the surface layout: the chat with its read-only prompt and as many visible rows as the window has, and the conversation's placement when `conversationRect` names one.
+    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil, through harness: CoreFrameHarness) throws -> CommittedEditorSnapshot {
+        var commands: [FrameCommand] = [.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1)]
+        // The first frame carries the preview theme as bytes the core commits.
+        let theme = frame == 1 ? CoreFrameHarness.theme(PreviewFixtures.themeSlots) : nil
+        commands.append(.guiLineSpacing(spacing: 1.25))
         if let source {
-            dispatcher.dispatch(.guiWindowContent(data: source))
-            dispatcher.dispatch(.guiTextPresentation(windowID: source.windowId, presentationID: 39))
+            commands.append(.guiWindowContent(data: source))
+            commands.append(.guiTextPresentation(windowID: source.windowId, presentationID: 39))
         }
-        if let gutter { dispatcher.dispatch(.guiGutter(data: gutter)) }
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiTextPresentation(windowID: 65534, presentationID: generation + UInt64(frame - 1)))
-        dispatcher.dispatch(.guiAgentChat(
-            visible: true, status: .idle, model: "test", thinkingLevel: "medium", prompt: "read-only metadata",
-            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0, promptMode: .insert,
-            promptVisibleRows: UInt8(content.paneGeometry?.viewport.rows ?? 1), promptCompletion: nil,
-            pendingToolName: nil, pendingToolSummary: ""
-        ))
-        if let conversationRect { dispatcher.dispatch(.guiConversationRect(conversationRect)) }
-        dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+        if let gutter { commands.append(.guiGutter(data: gutter)) }
+        commands.append(.guiWindowContent(data: content))
+        commands.append(.guiTextPresentation(windowID: 65534, presentationID: generation + UInt64(frame - 1)))
+        commands.append(.commitFrame(frameSeq: frame, seq: 0))
+        let chat = CoreFrameHarness.agentChat(
+            model: "test", thinkingLevel: "medium", prompt: "read-only metadata", promptMode: .insert,
+            promptVisibleRows: UInt8(content.paneGeometry?.viewport.rows ?? 1)
+        )
+        harness.send(commands, to: dispatcher, coreOnly: chat + (conversationRect.map { CoreFrameHarness.surfaceLayout(conversation: $0) } ?? Data()), theme: theme)
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         try #require(snapshot.frameSeq == frame, "The fixture must publish the requested frame, not retain an older accepted snapshot")
         return snapshot
@@ -175,13 +173,14 @@ struct AgentPromptPresentationTests {
         let texts = Array(["ordinary soft wrap", "verylongwordcontinuation", "é界👩‍💻é", "", "explicit newline", "[paste 2 lines]", "expanded paste", ""].prefix(count))
         let bufferLines: [UInt32] = Array([0, 0, 0, 1, 2, 2, 3, 4].prefix(count))
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         dispatcher.fontManager = font
-        let snapshot = try commit(content(texts, cursorRow: UInt16(count - 1), bufferLines: bufferLines), dispatcher: dispatcher)
+        let snapshot = try commit(content(texts, cursorRow: UInt16(count - 1), bufferLines: bufferLines), dispatcher: dispatcher, through: harness)
         let surface = try #require(snapshot.surface(for: 65534))
-        #expect(surface.content.rows.map(\.text) == texts)
-        #expect(surface.content.rowStore.mode == .windowed)
+        #expect(surface.content.renderRows.map(\.text) == texts)
+        #expect(surface.content.rowStoreMode == .windowed)
         #expect(surface.content.scrollLeft == 0)
         #expect(snapshot.metadata.textPresentations[65534] == generation)
         #expect(gui.agentChatState.promptVisibleRows == UInt8(count))
@@ -197,15 +196,16 @@ struct AgentPromptPresentationTests {
     @Test("windowed continuation anchors and reverse caret motion retain the committed row origin")
     func windowedOverflowAndReverseMotion() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
-        let scrolled = try commit(content(["continued", "tail"], selection: true, cursorRow: 1, viewportTop: 7, visualRowOffset: 4), dispatcher: dispatcher)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
+        let scrolled = try commit(content(["continued", "tail"], selection: true, cursorRow: 1, viewportTop: 7, visualRowOffset: 4), dispatcher: dispatcher, through: harness)
         let surface = try #require(scrolled.surface(for: 65534))
         #expect(surface.visibleRanks == 0..<2)
         #expect(surface.paneGeometry.viewport.top == 7)
         #expect(surface.paneGeometry.viewport.visualRowOffset == 4)
         let projection = EditorAccessibilityProjection.build(surface: surface, connectionID: 1, isActivePane: true, localTransform: nil, cellWidth: 10, cellHeight: 25)
         #expect(projection.selectedText == "continuedtail")
-        let reversed = try commit(content(["previous", "continued"], cursorRow: 0, viewportTop: 7, visualRowOffset: 3), dispatcher: dispatcher, frame: 2)
+        let reversed = try commit(content(["previous", "continued"], cursorRow: 0, viewportTop: 7, visualRowOffset: 3), dispatcher: dispatcher, frame: 2, through: harness)
         let reversedSurface = try #require(reversed.surface(for: 65534))
         #expect(reversedSurface.visibleRanks == 0..<2)
         #expect(reversed.metadata.textPresentations[65534] == generation + 1)
@@ -218,10 +218,11 @@ struct AgentPromptPresentationTests {
     @Test("resize clips presented rows and captured drags, without wrapping or moving their caret")
     func resizeAndExactWidthCaret() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
-        let snapshot = try commit(content([String(repeating: "x", count: 24), ""], cursorRow: 1), dispatcher: dispatcher)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
+        let snapshot = try commit(content([String(repeating: "x", count: 24), ""], cursorRow: 1), dispatcher: dispatcher, through: harness)
         let surface = try #require(snapshot.surface(for: 65534))
-        let sourceRows = surface.content.rows.enumerated().map { index, row in
+        let sourceRows = surface.content.renderRows.enumerated().map { index, row in
             PresentedTextLayout.Row(
                 rowIndex: UInt32(index), rowID: row.rowId, presentationRow: index,
                 composedUTF16Start: 0, composedUTF16End: row.text.utf16.count,
@@ -246,29 +247,27 @@ struct AgentPromptPresentationTests {
         #expect(narrow.cursor(windowID: 65534, row: 1, utf16: 0) == nil)
         let edge = try #require(narrow.hit(at: CGPoint(x: 600, y: 400), capturedWindowID: 65534))
         #expect(edge.target.rowID == 1 && edge.scrollY == 1)
-        #expect(surface.content.rows[0].text.count == 24)
-        #expect(surface.content.rows[1].text.isEmpty)
+        #expect(surface.content.renderRows[0].text.count == 24)
+        #expect(surface.content.renderRows[1].text.isEmpty)
     }
 
     @Test("rejected prompt geometry cannot publish new composer height")
     func rejectedFrameRetainsChrome() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         dispatcher.fontManager = font
-        _ = try commit(content(["first", "second"]), dispatcher: dispatcher)
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiLineSpacing(spacing: 2.5))
-        dispatcher.dispatch(.guiAgentChat(
-            visible: true, status: .idle, model: "test", thinkingLevel: "medium", prompt: "rejected metadata",
-            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0, promptMode: .insert,
-            promptVisibleRows: 8, promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
+        _ = try commit(content(["first", "second"]), dispatcher: dispatcher, through: harness)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [
+            .guiLineSpacing(spacing: 2.5),
+            .guiGutter(data: Wire.WindowGutter(
+                windowId: 42, contentRow: 0, contentCol: 0, contentHeight: 8, isActive: false,
+                contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0, entries: []
+            )),
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
+            model: "test", thinkingLevel: "medium", prompt: "rejected metadata", promptMode: .insert, promptVisibleRows: 8
         ))
-        dispatcher.dispatch(.guiGutter(data: Wire.WindowGutter(
-            windowId: 42, contentRow: 0, contentCol: 0, contentHeight: 8, isActive: false,
-            contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0, entries: []
-        )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
         #expect(gui.agentChatState.promptVisibleRows == 2)
         #expect(gui.agentChatState.prompt == "read-only metadata")
@@ -280,7 +279,8 @@ struct AgentPromptPresentationTests {
     func caretVisibleBesideGutteredPane() async throws {
         _ = NSApplication.shared
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: GUIState())
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: GUIState())
         let source = try content(["source"], sourceRow: 0, windowID: 2)
         let gutterEntries: [Wire.GutterEntry] = [Wire.GutterEntry(bufLine: 0, displayType: .normal, signType: .none)]
         let gutter = Wire.WindowGutter(
@@ -289,7 +289,7 @@ struct AgentPromptPresentationTests {
             // One entry is enough for the editor to add gutter spacing, and the widths still match the fixture pane.
             entries: gutterEntries
         )
-        let snapshot: CommittedEditorSnapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter)
+        let snapshot: CommittedEditorSnapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter, through: harness)
         let waiter = PresentationWaiter()
         var factories: NativeRenderFactories = offscreenNativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -333,9 +333,10 @@ struct AgentPromptPresentationTests {
         _ = NSApplication.shared
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
         let source = try content(["preserved source text"], sourceRow: 0, windowID: 2)
-        let snapshot = try commit(content(["é界👩‍💻", "continuation", ""], selection: true, cursorRow: 2, sourceRow: sourceRow), dispatcher: dispatcher, alongside: source)
+        let snapshot = try commit(content(["é界👩‍💻", "continuation", ""], selection: true, cursorRow: 2, sourceRow: sourceRow), dispatcher: dispatcher, alongside: source, through: harness)
         let waiter = PresentationWaiter()
         var factories = offscreenNativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -473,7 +474,8 @@ struct AgentPromptPresentationTests {
         _ = NSApplication.shared
         let gui = GUIState()
         weak var editorReference: EditorNSView?
-        let dispatcher = CommandDispatcher(
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(
             cols: 102, rows: 27, guiState: gui,
             applicationEffectSink: { effect in
                 switch effect {
@@ -510,16 +512,15 @@ struct AgentPromptPresentationTests {
         // The later row-fit report makes the unchanged pane the bottom-most one.
         let rect = GUICellRect(row: 7, col: 31, width: 71, height: 15)
         _ = try commit(content(["canonical ", "continuation"]), dispatcher: dispatcher,
-                       alongside: content(["source"], sourceRow: 0, windowID: 1), conversationRect: rect)
+                       alongside: content(["source"], sourceRow: 0, windowID: 1), conversationRect: rect,
+                       through: harness)
         let vertical = Wire.VerticalSeparator(col: rect.col - 1, startRow: rect.row, endRow: rect.row + rect.height - 1)
         let horizontal = Wire.HorizontalSeparator(row: rect.row - 1, col: 0, width: 102)
-        func separators(verticals: [Wire.VerticalSeparator]) -> RenderCommand {
+        func separators(verticals: [Wire.VerticalSeparator]) -> FrameCommand {
             .guiSplitSeparators(borderColor: 0x808080, verticals: verticals, horizontals: [horizontal])
         }
-        func publish(_ frame: UInt32, _ command: RenderCommand) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
-            dispatcher.dispatch(command)
-            dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+        func publish(_ frame: UInt32, _ commands: FrameCommand...) throws -> CommittedEditorSnapshot {
+            harness.send(CoreFrameHarness.delta(frameSeq: frame, base: frame - 1, commands), to: dispatcher)
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             try #require(snapshot.frameSeq == frame)
             dispatcher.promoteVisibleEditorSnapshot(snapshot)
@@ -543,7 +544,8 @@ struct AgentPromptPresentationTests {
         .environment(\.agentPromptSurface, AgentPromptSurface(editor: editor))
         .environment(\.displayScale, 2)
         let host = NSHostingView(rootView: AnyView(root))
-        host.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        // Tall enough that the editor above the 32 pt modeline first fits the dispatcher's 27 rows.
+        host.frame = CGRect(x: 0, y: 0, width: 800, height: 608)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         defer {
@@ -557,7 +559,7 @@ struct AgentPromptPresentationTests {
         }
         func check(pitch: CGFloat, reachesBottom: Bool, hasLeftDivider: Bool) async throws {
             let left = hasLeftDivider ? CGFloat(vertical.col) * editor.cellWidth + 0.5 : CGFloat(rect.col) * editor.cellWidth
-            let top = CGFloat(rect.row) * pitch
+            let top = (CGFloat(rect.row) - 0.5) * pitch
             let bottom = reachesBottom ? editor.bounds.height : CGFloat(rect.row + rect.height) * pitch
             // Wait for the observed SwiftUI geometry and native aperture to reach the accepted frame.
             for _ in 0..<100 {
@@ -568,7 +570,7 @@ struct AgentPromptPresentationTests {
                    abs(pane.minY - viewport.minY - top) < 1,
                    abs(pane.maxY - viewport.minY - bottom) < 1,
                    abs(aperture.height - pitch * 2) < 0.001,
-                   abs(aperture.minX - left - 2 * Spacing.lg) < 1 {
+                   abs(aperture.minX - left - ConversationMetrics.outerInset - ConversationMetrics.composerTextPaddingH) < 1 {
                     break
                 }
                 try await Task.sleep(for: .milliseconds(10))
@@ -581,7 +583,7 @@ struct AgentPromptPresentationTests {
             let divider = try #require(editor.dividerFramesForDriver.first { !$0.vertical })
             #expect(abs(pane.minX - viewport.minX - left) < 1)
             #expect(abs(pane.minY - viewport.minY - top) < 1)
-            #expect(abs(pane.minY - viewport.minY - divider.frame.midY - pitch / 2) < 1)
+            #expect(abs(pane.minY - viewport.minY - divider.frame.midY) < 1)
             if hasLeftDivider {
                 let verticalDivider = try #require(editor.dividerFramesForDriver.first { $0.vertical })
                 #expect(abs(pane.minX - viewport.minX - verticalDivider.frame.midX - 0.5) < 1)
@@ -589,9 +591,9 @@ struct AgentPromptPresentationTests {
             #expect(abs(pane.maxY - viewport.minY - bottom) < 1)
             #expect(abs(pane.maxX - viewport.maxX) < 1)
             #expect(abs(composer.maxY - pane.maxY) < 1)
-            #expect(abs(aperture.minX - left - 2 * Spacing.lg) < 1)
-            #expect(abs(aperture.maxX + viewport.minX - (capsule.maxX - Spacing.lg)) < 1)
-            #expect(abs(aperture.maxY + viewport.minY - (capsule.maxY - Spacing.sm)) < 1)
+            #expect(abs(aperture.minX - left - ConversationMetrics.outerInset - ConversationMetrics.composerTextPaddingH) < 1)
+            #expect(abs(aperture.maxX + viewport.minX - (capsule.maxX - ConversationMetrics.composerTextPaddingH)) < 1)
+            #expect(aperture.maxY + viewport.minY < capsule.maxY - Spacing.sm)
             #expect(abs(aperture.height - pitch * 2) < 0.001)
         }
 
@@ -631,9 +633,9 @@ struct AgentPromptPresentationTests {
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == 6)
         try await check(pitch: CGFloat(font.cellHeight) * 1.5, reachesBottom: true, hasLeftDivider: true)
 
-        // The staged set_font effect applies after the editor snapshot freezes.
+        // The core's set_font effect applies after the frame's editor snapshot publishes.
         // Returning to the previous font still fits the same grid.
-        _ = try publish(7, .setFont(family: "Menlo", size: 13, ligatures: true, weight: 2))
+        _ = try publish(7, .setFont(family: "Menlo", size: 13, ligatures: true, weight: 2), separators(verticals: [vertical]))
         try #require(editor.reportedGrid == grid)
         #expect(spy.resizeCalls.count == resizeCount)
         #expect(gui.agentChatState.conversationPaneGeometry?.cellWidth == font.cellWidth)
@@ -655,7 +657,8 @@ struct AgentPromptPresentationTests {
         _ = NSApplication.shared
         let gui = GUIState()
         weak var editorReference: EditorNSView?
-        let dispatcher = CommandDispatcher(
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(
             cols: 102, rows: 27, guiState: gui,
             applicationEffectSink: { effect in
                 if case .agentChatVisibilityChanged(let visible) = effect {
@@ -671,7 +674,7 @@ struct AgentPromptPresentationTests {
         editorReference = editor
         editor.editorInput = gui.editorInput
         editor.statusBarState = gui.statusBarState
-        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 72, height: 27))
+        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 72, height: 27), through: harness)
         gui.agentChatState.promptMode = .insert
 
         let apertureValues = AsyncStream.makeStream(of: CGRect.self, bufferingPolicy: .bufferingNewest(32))
@@ -752,12 +755,13 @@ struct AgentPromptPresentationTests {
         window.setContentSize(CGSize(width: 640, height: 480))
         // The real BEAM learns the resized grid from the native editor before committing the new pane.
         hostingView.layoutSubtreeIfNeeded()
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         let resizedGrid = dispatcher.frameState
-        dispatcher.dispatch(.guiConversationRect(.init(row: 0, col: 25, width: resizedGrid.cols - 25, height: resizedGrid.rows)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.surfaceLayout(conversation: .init(row: 0, col: 25, width: resizedGrid.cols - 25, height: resizedGrid.rows))
+        )
         hostingView.layoutSubtreeIfNeeded()
-        let expectedWidth = editor.bounds.width - 25 * editor.cellWidth - 4 * Spacing.lg
+        let expectedWidth = editor.bounds.width - 25 * editor.cellWidth - 2 * (ConversationMetrics.outerInset + ConversationMetrics.composerTextPaddingH)
         var resizedPreference: CGRect?
         while let value = await preferences.next() {
             if !value.isEmpty, abs(value.width - expectedWidth) < 1 {
@@ -789,11 +793,12 @@ struct AgentPromptPresentationTests {
         try #require(editor.hasMarkedText())
         let retainedMarkedRange = editor.markedRange()
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiAgentHelp(visible: true, groups: [
-            .init(title: "Long Help", bindings: (0..<100).map { ("Key \($0)", "Binding \($0)") })
-        ]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+            coreOnly: CoreFrameHarness.agentHelp(visible: true, groups: [
+                .init(title: "Long Help", bindings: (0..<100).map { ("Key \($0)", "Binding \($0)") })
+            ])
+        )
         try #require(await helpChanges.next() == true)
         hostingView.layoutSubtreeIfNeeded()
         let attachment = gui.agentHelpState.scrollAttachment
@@ -848,10 +853,10 @@ struct AgentPromptPresentationTests {
                 name: "\(index)", relPath: "\(index)", editingType: 0xFF, editingText: ""
             )
         }
-        dispatcher.applyForTesting(.guiFileTree(
-            version: 2, treeFlags: 0x23, treeState: 3, selectedId: "/project/0",
-            treeWidth: 30, rootPath: "/project", errorReason: "", entries: treeEntries
-        ))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher,
+            coreOnly: CoreFrameHarness.fileTree(treeFlags: 0x23, treeState: 3, selectedId: "/project/0", rootPath: "/project", entries: treeEntries)
+        )
         let down = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 3,
             windowNumber: window.windowNumber, context: nil, characters: "",
@@ -883,9 +888,7 @@ struct AgentPromptPresentationTests {
         #expect(attachment.scrollView(in: window) === scroll)
         #expect(attachment.scrollView(in: nil) == nil)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
-        dispatcher.dispatch(.guiAgentHelp(visible: false, groups: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false))
         try #require(await helpChanges.next() == false)
         hostingView.layoutSubtreeIfNeeded()
         #expect(editor.window === window)
@@ -903,9 +906,7 @@ struct AgentPromptPresentationTests {
         let removalProbe = PromptApertureRemovalProbeNSView(removed: removal.continuation)
         aperture.addSubview(removalProbe)
         try #require(removalProbe.window === window)
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: 1))
-        dispatcher.dispatch(.guiConversationRect(nil))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher, coreOnly: CoreFrameHarness.surfaceLayout(conversation: nil))
         hostingView.layoutSubtreeIfNeeded()
         let removed = await removals.next()
         try #require(removed != nil, "The actual native aperture must leave its mounted window")
@@ -927,6 +928,7 @@ struct AgentPromptPresentationTests {
             .frame(width: 400)
             .background(theme.agentPanelBg)
             .environment(\.themeColors, theme)
+            .environment(\.agentPromptSurface, AgentPromptSurface { _ in AnyView(Color.clear) })
         let renderer = ImageRenderer(content: view)
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
@@ -942,9 +944,9 @@ struct AgentPromptPresentationTests {
             return true
         }
         try #require(drawn)
-        // The capsule starts Spacing.md from the top; the padding just under its border is clear of the mode label at mid-width.
+        // The capsule starts Spacing.xs from the top; mid-way through its top writing-zone padding is clear of both border and text aperture.
         let x = width / 2
-        let y = Int(Spacing.md) + 3
+        let y = Int(Spacing.xs) + Int(ConversationMetrics.composerTextPaddingTop) / 2
         let offset = (y * width + x) * 4
         let sample = (r: Double(pixels[offset]) / 255, g: Double(pixels[offset + 1]) / 255, b: Double(pixels[offset + 2]) / 255)
         #expect(abs(sample.r - editorBg.r) < 0.02 && abs(sample.g - editorBg.g) < 0.02 && abs(sample.b - editorBg.b) < 0.02,

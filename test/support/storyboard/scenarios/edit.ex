@@ -38,7 +38,41 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
   @spec entries() :: [Entry.t()]
   def entries do
     [
+      Entry.built("edit.modeline.extensions_installing",
+        start: [
+          extensions: [minga_org: :hex, minga_tools: :hex, minga_knowledge_graph: :hex],
+          extension_installs: [pending: [:minga_org, :minga_tools, :minga_knowledge_graph]]
+        ],
+        reach: "1",
+        recognize: &(home?(&1) and installing_segment(&1) != nil and no_cards?(&1)),
+        click_reach: [{:gui_action, {:empty_state_activate, "recent-1"}}],
+        checks: [
+          Check.new("you edit while extensions install: the editor has the keyboard", fn model ->
+            model |> assert_focus(:editor) |> assert_mode(:normal)
+          end),
+          Check.new(
+            "the right cluster leads with Installing 3 extensions, which opens the list",
+            fn model ->
+              assert %{
+                       text: "Installing 3 extensions",
+                       compact: "Installing 3",
+                       icon: :package,
+                       target: :extension_list,
+                       key: "SPC h e l",
+                       label: "minga_org, minga_tools, minga_knowledge_graph"
+                     } = installing_segment(model)
+
+              assert [%{id: :installing} | _rest] =
+                       model.ui.status_bar.data.modeline_segments.right
+
+              model
+            end
+          )
+        ]
+      ),
       Entry.built("edit.plain",
+        # Your config's extensions are all installed, so SPC h e l lists them (settings.extensions).
+        start: [extensions: Minga.Test.Storyboard.ExtensionFixtures.installed()],
         reach: "1",
         recognize: &plain?/1,
         click_reach: [{:gui_action, {:empty_state_activate, "recent-1"}}],
@@ -88,7 +122,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           end),
           Check.new(
             "entries read in the designed sections",
-            &assert_sections(&1, ["Groups", "Often", "More"])
+            &assert_sections(&1, ["Core", "Workspace", "Often", "Pinned & App"])
           )
         ]
       ),
@@ -126,7 +160,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
             &assert_visual(&1, "VISUAL", :chars, 5, {293, 25})
           ),
           Check.new(
-            "modeline segments in design order, position as line:col",
+            "modeline segments in design order, position as Ln and Col",
             &(&1
               |> assert_modeline_order([:mode, :file, :filetype, :position])
               |> assert_position_line_col())
@@ -241,18 +275,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
 
               assert %{target: :agent_tasks, compact: "1"} = facts.needs_you
 
-              assert %{text: "change 1/2", target: {:next_minga_change, _, _, _, _, _}} =
+              assert %{
+                       text: "Minga's edit 1 of 2",
+                       target: {:next_minga_change, _, _, _, _, _, _}
+                     } =
                        facts.change
 
               assert %{
-                       text: "Minga here 2/3",
+                       text: "1 working",
                        state: :working,
-                       target: {:toggle_agent_conversation, "limits"},
+                       target: {:open_agent_conversation, "limits"},
                        label: label
                      } = facts.minga
 
-              assert label =~ "Agent: Update the usage limit"
-              assert label =~ "step 2 of 3"
+              assert label =~ "Update the usage limit"
 
               model
             end
@@ -340,9 +376,51 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
             assert_rich(model, "expert failed", false)
           end)
         ]
+      ),
+      Entry.built("edit.modeline.lsp_starting",
+        start: [lsp_phase: :starting],
+        reach: "1",
+        recognize: &(home?(&1) and match?(%{text: "LSP starting"}, lsp_segment(&1))),
+        checks: [
+          Check.new("startup has an accessible link to LSP info", fn model ->
+            assert %{label: "Language server starting", target: :lsp_info} = lsp_segment(model)
+            model
+          end)
+        ]
+      ),
+      Entry.built("edit.modeline.lsp_running",
+        start: [lsp_phase: :ready],
+        reach: "1",
+        recognize: &(home?(&1) and match?(%{text: "LSP running"}, lsp_segment(&1))),
+        checks: [
+          Check.new("the running server has an accessible link to LSP info", fn model ->
+            assert %{label: "Language server running", target: :lsp_info} = lsp_segment(model)
+            model
+          end)
+        ]
+      ),
+      Entry.built("edit.modeline.lsp_stopped",
+        start: [lsp_phase: :ready],
+        reach: "1 SPC c l s",
+        recognize: fn model ->
+          home?(model) and
+            match?(
+              %{data: %{language: %{lsp_status: :none}, message: "Stopping expert"}},
+              model.ui.status_bar
+            )
+        end,
+        checks: [
+          Check.new("stopping the last server removes its modeline segment", fn model ->
+            refute lsp_segment(model)
+            model
+          end)
+        ]
       )
     ]
   end
+
+  @spec lsp_segment(Model.t()) :: Minga.RenderModel.UI.StatusBar.Segment.t() | nil
+  defp lsp_segment(model), do: Enum.find(Model.modeline_segments(model), &(&1.id == :lsp))
 
   @spec rich_start(:config | :lsp, String.t()) :: keyword()
   defp rich_start(problem, file \\ @rich_file) do
@@ -401,13 +479,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     assert %{drop: 0, target: :which_key_open} = facts.mode
     assert %{drop: 0, compact: "1", target: :agent_tasks} = facts.needs_you
     assert %{drop: 0, target: :buffer_list, compact: "project…icy.ex  search ●"} = facts.filename
-    assert facts.filename.label =~ "project_search_retry_timeout_policy.ex  search"
+    assert facts.filename.label =~ "lib/ledger/search/project_search_retry_timeout_policy.ex"
 
-    assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _}, text: "change 1/1"} =
+    # The name first, then its folder as dimmer detail; the folder tells the two policy files apart.
+    assert %{
+             text: "project_search_retry_timeout_policy.ex ●",
+             detail: "lib/ledger/search",
+             icon: :file
+           } =
+             facts.filename
+
+    assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _, _}, text: "Minga's edit 1 of 1"} =
              facts.change
 
-    assert %{drop: 4, text: "main +" <> _} = facts.git
-    assert %{drop: 5, state: :working, compact: "2/3"} = facts.minga
+    assert %{drop: 4, text: "main", icon: :branch} = facts.git
+    assert %{drop: 5, state: :working, compact: "1"} = facts.minga
     assert %{drop: 0, text: ^problem} = facts.problem
     assert %{drop: 2} = facts.filetype
     assert %{drop: 3} = facts.position
@@ -454,6 +540,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     model |> assert_mode(:visual) |> assert_focus(:editor)
   end
 
+  @spec no_cards?(Model.t()) :: boolean()
+  defp no_cards?(%Model{ui: %{notifications: %{items: [_ | _]}}}), do: false
+  defp no_cards?(%Model{}), do: true
+
+  @spec installing_segment(Model.t()) :: Minga.RenderModel.UI.StatusBar.Segment.t() | nil
+  defp installing_segment(model),
+    do: Enum.find(Model.modeline_segments(model), &(&1.id == :installing))
+
   @doc "True for plain editing: the resting home view without Minga working in the file or a pending change."
   @spec plain?(Model.t()) :: boolean()
   def plain?(%Model{} = model) do
@@ -488,12 +582,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
       nil ->
         true
 
-      %{text: "change 1/2"} ->
-        Enum.any?(segments, fn segment ->
-          match?(
-            %{id: :minga, compact: "2/3", target: {:toggle_agent_conversation, "limits"}},
-            segment
-          )
+      %{text: "Minga's edit 1 of 2"} ->
+        Enum.any?(segments, fn
+          %{id: :minga, state: :working, label: label} when is_binary(label) ->
+            String.contains?(label, "Update the usage limit")
+
+          _other ->
+            false
         end)
 
       _other ->

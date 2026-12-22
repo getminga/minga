@@ -58,7 +58,7 @@ defmodule Minga.Test.Storyboard.Journeys do
       ),
       journey("recover from a rate limit", "minga.tasks.list", [
         {"r", "minga.tasks.working"},
-        {"q", "edit.plain"}
+        {"q (while Minga edits this file)", "edit.working", press: "q"}
       ]),
       journey("a failing test, then Minga fixes it, then review", "edit.working", [
         {"SPC o t", "terminal.drawer"},

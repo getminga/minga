@@ -250,11 +250,11 @@ private struct ActMenuPanel: View {
                     } else {
                         HStack(spacing: Spacing.sm) {
                             Text(row.section)
-                                .font(Typography.font(.caption, weight: .semibold))
+                                .font(Typography.font(.small, weight: .semibold))
                                 .foregroundStyle(theme.popupFg)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .accessibilityAddTraits(.isHeader)
-                                .anatomyPart("actMenu.section", text: row.section, font: .caption)
+                                .anatomyPart("actMenu.section", text: row.section, font: .small)
                             rule
                         }
                         .padding(.horizontal, Spacing.lg)
@@ -264,7 +264,7 @@ private struct ActMenuPanel: View {
                 }
                 action(row) {
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                        key(row.key).frame(width: Spacing.panel, alignment: .leading)
+                        key(row.key).frame(minWidth: Spacing.panel, alignment: .leading)
                         wording(row)
                         if !row.hint.isEmpty {
                             shortcut(row.hint)
@@ -285,7 +285,7 @@ private struct ActMenuPanel: View {
         action(row, decision: true) {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                    key(row.key).frame(width: Spacing.xl, alignment: .leading)
+                    key(row.key).frame(minWidth: TaskReviewMetrics.keycapMinWidth, alignment: .leading)
                     Text(row.label)
                         .font(Typography.font(.emphasis, weight: .semibold))
                         .foregroundStyle(theme.popupFg)
@@ -294,17 +294,16 @@ private struct ActMenuPanel: View {
                 }
                 if !row.detail.isEmpty {
                     Text(row.detail)
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.popupFg)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
-                        .anatomyPart("actMenu.detail", text: row.detail, font: .small)
-                        .padding(.leading, Spacing.xl + Spacing.sm)
+                        .anatomyPart("actMenu.detail", text: row.detail, font: .body)
+                        .padding(.leading, TaskReviewMetrics.keycapMinWidth + Spacing.sm)
                 }
                 if showsShortcut {
                     Spacer(minLength: 0)
-                    shortcut(row.hint)
-                        .lineLimit(1, reservesSpace: true)
+                    shortcutSlot(row.hint)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
@@ -313,43 +312,69 @@ private struct ActMenuPanel: View {
     }
 
     private func shortcut(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-            .foregroundStyle(theme.popupFg)
-            .lineLimit(1)
-            .anatomyPart("actMenu.shortcut", text: text, font: .small, monospaced: true, enabled: !text.isEmpty)
+        keycap(text, part: "actMenu.shortcut")
+    }
+
+    @ViewBuilder
+    private func shortcutSlot(_ text: String) -> some View {
+        if text.isEmpty {
+            Color.clear.frame(height: TaskReviewMetrics.keycapHeight)
+        } else {
+            shortcut(text)
+        }
     }
 
     private func wording(_ row: Wire.ActMenu.Row) -> some View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             Text(row.label)
-                .font(Typography.font(.body, weight: .medium))
+                .font(Typography.font(.emphasis, weight: .medium))
                 .foregroundStyle(theme.popupFg)
                 .lineLimit(2)
-                .anatomyPart("actMenu.label", text: row.label, font: .body)
+                .anatomyPart("actMenu.label", text: row.label, font: .emphasis)
             if !row.detail.isEmpty {
                 Text(row.detail)
-                    .font(Typography.font(.small))
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.popupFg)
                     .lineLimit(3)
-                    .anatomyPart("actMenu.detail", text: row.detail, font: .small)
+                    .anatomyPart("actMenu.detail", text: row.detail, font: .body)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder
     private func key(_ text: String) -> some View {
+        if text.isEmpty {
+            Color.clear.frame(width: TaskReviewMetrics.keycapMinWidth, height: TaskReviewMetrics.keycapHeight)
+        } else {
+            keycap(text, part: "actMenu.key")
+        }
+    }
+
+    private func keycap(_ text: String, part: String) -> some View {
         Text(text)
-            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-            .foregroundStyle(theme.popupFg)
+            .font(Typography.font(.caption, weight: .semibold, design: .monospaced))
+            .foregroundStyle(theme.roleColor(.textMuted))
             .lineLimit(1)
-            .anatomyPart("actMenu.key", text: text, font: .small, monospaced: true, enabled: !text.isEmpty)
+            .anatomyPart(part, text: text, font: .caption, monospaced: true, enabled: !text.isEmpty)
+            .padding(.horizontal, TaskReviewMetrics.keycapPaddingH)
+            .frame(minWidth: TaskReviewMetrics.keycapMinWidth)
+            .frame(height: TaskReviewMetrics.keycapHeight)
+            .background(
+                theme.roleColor(.surfaceBar),
+                in: RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius)
+                    .strokeBorder(theme.roleColor(.border).opacity(0.45), lineWidth: Spacing.pixel)
+            }
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private func action<Label: View>(_ row: Wire.ActMenu.Row, decision: Bool = false, @ViewBuilder label: () -> Label) -> some View {
         let selected: Bool = menu.selectedID != 0 && row.id == menu.selectedID
         let targetVisible: Bool? = menu.boundKeys ? requestPresentation.visibleOffer == menu.offerID : nil
-        let vPad: CGFloat = decision ? Spacing.sm : Spacing.xs
+        let vPad: CGFloat = decision ? Spacing.md : Spacing.sm
         let accessibilityVal: String = [row.key, row.hint].filter { !$0.isEmpty }.joined(separator: ", ")
         let selectedTraits: AccessibilityTraits = selected ? .isSelected : []
         let partName: String = decision ? "actMenu.decision" : "actMenu.row"
@@ -360,7 +385,7 @@ private struct ActMenuPanel: View {
             label()
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, vPad)
-                .frame(minHeight: decision ? 44 : 24)
+                .frame(minHeight: decision ? 48 : 28)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background { actionBackground(decision: decision, selected: selected) }
                 .contentShape(Rectangle())

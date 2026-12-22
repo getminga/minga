@@ -36,13 +36,16 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
 
     quota =
       start_supervised!(
-        Supervisor.child_spec({ArtifactQuota, root: root}, id: make_ref(), restart: :temporary)
+        Supervisor.child_spec({ArtifactQuota, root: root, synchronous: :off},
+          id: make_ref(),
+          restart: :temporary
+        )
       )
 
     store =
       start_supervised!(
         Supervisor.child_spec(
-          {ArtifactStore, root: root, quota: quota, session_id: "job-path"},
+          {ArtifactStore, root: root, quota: quota, session_id: "job-path", synchronous: :off},
           id: make_ref(),
           restart: :temporary
         )

@@ -192,10 +192,17 @@ defmodule Minga.Test.MockLSPServer.Script do
   end
 
   defp handle_message(%{
-         "method" => "mock/document_text",
+         "method" => method,
          "id" => id,
          "params" => %{"textDocument" => %{"uri" => uri}}
-       }) do
+       })
+       when method in [
+              "mock/document_text",
+              "textDocument/definition",
+              "textDocument/typeDefinition",
+              "textDocument/implementation",
+              "textDocument/references"
+            ] do
     document = Process.get(:documents) |> Map.fetch!(uri)
     send_response(id, document["text"])
   end
@@ -315,7 +322,9 @@ defmodule Minga.Test.MockLSPServer.Script do
     if report_cancellations?() do
       record_transcript("$/cancelRequest", %{"id" => id})
       send_test_diagnostic("file:///tmp/cancel-request-test.ex", "CANCEL", inspect(id))
-      send_response(id, "late response after cancellation")
+
+      unless "--controlled-completion" in args(),
+        do: send_response(id, "late response after cancellation")
     end
 
     :ok
@@ -353,8 +362,27 @@ defmodule Minga.Test.MockLSPServer.Script do
     send_response(id, nil)
   end
 
-  defp handle_message(%{"method" => "textDocument/completion", "id" => id}) do
-    send_response(id, %{"isIncomplete" => false, "items" => []})
+  defp handle_message(%{"method" => "textDocument/completion", "id" => id, "params" => params}) do
+    if "--controlled-completion" in args() do
+      uri = get_in(params, ["textDocument", "uri"])
+      document = Process.get(:documents, %{}) |> Map.get(uri, %{})
+
+      record_transcript("textDocument/completion", %{
+        "id" => id,
+        "uri" => uri,
+        "position" => params["position"],
+        "triggerKind" => get_in(params, ["context", "triggerKind"]),
+        "documentVersion" => document["version"],
+        "documentText" => document["text"]
+      })
+    else
+      send_response(id, %{"isIncomplete" => false, "items" => []})
+    end
+  end
+
+  defp handle_message(%{"method" => "mock/replyCompletion", "id" => id, "params" => params}) do
+    send_response(params["id"], params["result"])
+    send_response(id, nil)
   end
 
   defp handle_message(_msg) do
@@ -377,6 +405,13 @@ defmodule Minga.Test.MockLSPServer.Script do
         }
       }
     }
+
+    result =
+      if "--controlled-completion" in args() do
+        put_in(result, ["capabilities", "completionProvider"], %{"triggerCharacters" => ["."]})
+      else
+        result
+      end
 
     send_response(id, with_semantic_tokens(result))
   end

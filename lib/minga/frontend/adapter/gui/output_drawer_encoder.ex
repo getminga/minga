@@ -9,7 +9,8 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoder do
   @typep filter_key :: {non_neg_integer(), non_neg_integer(), byte(), byte(), String.t()}
   @typep presentation ::
            {boolean(), String.t(), non_neg_integer(), boolean(), byte(), non_neg_integer(),
-            non_neg_integer(), non_neg_integer(), non_neg_integer()}
+            non_neg_integer(), non_neg_integer(), non_neg_integer(), String.t(), String.t(),
+            boolean()}
   @type cursor :: {filter_key(), presentation(), non_neg_integer()}
 
   @doc "Emits only changes since the adapter last delivered this stream and filter."
@@ -19,7 +20,8 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoder do
 
     presentation =
       {view.focused, view.title, view.selected_id, view.follow, view.height_percent,
-       view.first_retained_id, view.anchor_id, view.resume_generation, view.scroll_sequence}
+       view.first_retained_id, view.anchor_id, view.resume_generation, view.scroll_sequence,
+       view.level_label, view.subsystem_label, view.filters_changed}
 
     last = OutputDrawer.last_id(view)
     cursor = {filter, presentation, last}
@@ -58,6 +60,9 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoder do
       anchor_id: view.anchor_id,
       resume_generation: view.resume_generation,
       scroll_sequence: view.scroll_sequence,
+      level_label: view.level_label,
+      subsystem_label: view.subsystem_label,
+      filters_changed: bit(view.filters_changed),
       rows: Enum.map(rows, fn row -> %{row | has_source: bit(row.has_source)} end)
     }
 

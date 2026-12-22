@@ -134,6 +134,39 @@ defmodule MingaEditor.State do
   def put_keep_requests(%__MODULE__{} = state, requests),
     do: %{state | interaction: Interaction.put_keep_requests(state.interaction, requests)}
 
+  @doc "Installs the exact confirmed Save As owner and the physical input it holds."
+  @spec put_confirmed_save(
+          t(),
+          pid(),
+          MingaEditor.Shell.Traditional.InFileReview.save_state() | nil
+        ) :: t()
+  def put_confirmed_save(%__MODULE__{} = state, buffer, entry),
+    do: %{state | interaction: Interaction.put_confirmed_save(state.interaction, buffer, entry)}
+
+  @doc "Reserves Buffers under the exact request that owns each review receipt."
+  @spec reserve_review_writer(t(), reference() | pid(), %{pid() => Path.t()}) :: t()
+  def reserve_review_writer(%__MODULE__{} = state, owner, files),
+    do: %{state | interaction: Interaction.reserve_review_writer(state.interaction, owner, files)}
+
+  @doc "Releases a settled writer and returns its queued disk notifications."
+  @spec settle_review_writer(t(), reference() | pid()) :: {list(), t()}
+  def settle_review_writer(%__MODULE__{} = state, owner) do
+    {events, interaction} = Interaction.settle_review_writer(state.interaction, owner)
+    {events, %{state | interaction: interaction}}
+  end
+
+  @doc "Coalesces an exact accepted operation until the review write settles."
+  @spec hold_review_operation(t(), term(), (t() -> t())) :: t()
+  def hold_review_operation(%__MODULE__{} = state, key, resume),
+    do: %{state | interaction: Interaction.hold_review_operation(state.interaction, key, resume)}
+
+  @doc "Takes pending review operations in admission order."
+  @spec take_review_operations(t()) :: {[{term(), (t() -> t())}], t()}
+  def take_review_operations(%__MODULE__{} = state) do
+    {operations, interaction} = Interaction.take_review_operations(state.interaction)
+    {operations, %{state | interaction: interaction}}
+  end
+
   @doc "Installs the shared quickfix list in this editor."
   @spec put_quickfix(t(), MingaEditor.Quickfix.t()) :: t()
   def put_quickfix(%__MODULE__{} = state, list),
@@ -173,6 +206,36 @@ defmodule MingaEditor.State do
       ),
       do: %{state | session: session}
 
+  @doc "Transfers the session's pending updates to the active extension confirmation."
+  @spec enter_extension_confirmation(t()) :: t()
+  def enter_extension_confirmation(%__MODULE__{} = state) do
+    {updates, session} = EditorSessionState.take_extension_updates(state.session)
+    mode_state = %Minga.Mode.ExtensionConfirmState{updates: updates}
+    workspace = SessionState.transition_mode(state.workspace, :extension_confirm, mode_state)
+    %{state | session: session, workspace: workspace}
+  end
+
+  @doc "Records a buffer conflict while another buffer owns the conflict modal."
+  @spec defer_conflict(t(), pid(), String.t(), BufferLifecycle.conflict_reason()) :: t()
+  def defer_conflict(%__MODULE__{} = state, buffer, path, reason) do
+    lifecycle = BufferLifecycle.defer_conflict(state.buffer_lifecycle, buffer, path, reason)
+    %{state | buffer_lifecycle: lifecycle}
+  end
+
+  @doc "Takes the oldest deferred conflict for rechecking."
+  @spec take_deferred_conflict(t()) :: {BufferLifecycle.deferred_conflict() | nil, t()}
+  def take_deferred_conflict(%__MODULE__{} = state) do
+    {conflict, lifecycle} = BufferLifecycle.take_deferred_conflict(state.buffer_lifecycle)
+    {conflict, %{state | buffer_lifecycle: lifecycle}}
+  end
+
+  @doc "Clears any deferred conflict entry for a buffer."
+  @spec clear_deferred_conflict(t(), pid()) :: t()
+  def clear_deferred_conflict(%__MODULE__{} = state, buffer) when is_pid(buffer) do
+    lifecycle = BufferLifecycle.clear_deferred_conflict(state.buffer_lifecycle, buffer)
+    %{state | buffer_lifecycle: lifecycle}
+  end
+
   @doc "Accepts the next state of a correlated native file-dialog transition."
   @spec accept_file_dialog_transition(t(), FrontendState.t()) :: t()
   def accept_file_dialog_transition(%__MODULE__{} = state, %FrontendState{} = frontend),
@@ -182,6 +245,12 @@ defmodule MingaEditor.State do
   @spec accept_mcp_server(t(), pid(), reference(), EditorSessionState.mcp_mode()) :: t()
   def accept_mcp_server(%__MODULE__{} = state, pid, monitor, mode) do
     %{state | session: EditorSessionState.accept_mcp_server(state.session, pid, monitor, mode)}
+  end
+
+  @doc "Records the client count the active generation-owned MCP server `pid` reports."
+  @spec accept_mcp_client_count(t(), pid(), non_neg_integer()) :: t()
+  def accept_mcp_client_count(%__MODULE__{} = state, pid, count) do
+    %{state | session: EditorSessionState.accept_mcp_client_count(state.session, pid, count)}
   end
 
   @doc "Clears the active generation-owned MCP server handle."
@@ -465,8 +534,11 @@ defmodule MingaEditor.State do
   end
 
   @doc "Atomically integrates a fresh asynchronous receipt or returns its stale reason."
-  @spec integrate_renderer_receipt(t(), RenderReceipt.t(), WindowObservation.revision_reads()) ::
-          {t(), render_receipt_result()}
+  @spec integrate_renderer_receipt(
+          t(),
+          RenderReceipt.t(),
+          WindowObservation.revision_reads() | (-> WindowObservation.revision_reads())
+        ) :: {t(), render_receipt_result()}
   def integrate_renderer_receipt(%__MODULE__{} = state, %RenderReceipt{} = receipt, revisions) do
     case RenderCorrelation.classify_receipt(
            state.render.render_correlation,
@@ -507,25 +579,37 @@ defmodule MingaEditor.State do
   @spec accept_frontend_ready(
           t(),
           MingaEditor.Viewport.t(),
-          MingaEditor.Frontend.Capabilities.t()
+          MingaEditor.Frontend.Capabilities.t(),
+          non_neg_integer(),
+          MingaEditor.Frontend.Adapter.ready_origin()
         ) :: t()
   def accept_frontend_ready(
         %__MODULE__{} = state,
         %MingaEditor.Viewport{} = viewport,
-        %MingaEditor.Frontend.Capabilities{} = capabilities
+        %MingaEditor.Frontend.Capabilities{} = capabilities,
+        text_inset,
+        origin
       ) do
     frontend =
       state.frontend
-      |> FrontendState.resize_terminal(viewport)
+      |> FrontendState.resize_terminal(viewport, text_inset)
       |> FrontendState.accept_capabilities(capabilities)
       |> FrontendState.clear_native_presentation()
       |> FrontendState.clear_connection_reports()
       |> FrontendState.clear_picker_rows()
       |> FrontendState.clear_file_dialog()
 
+    # The acknowledged layout still describes the visible presentation after
+    # an in-place reset. Discarding it would change an otherwise identical intent.
+    invalidate_layout? =
+      origin == :new_connection or viewport != state.frontend.terminal_viewport or
+        text_inset != state.frontend.text_inset or capabilities != state.frontend.capabilities
+
     state = reset_frontend_render_state(%{state | frontend: frontend})
-    render = RenderState.invalidate_layout(state.render)
-    %{state | render: render}
+
+    if invalidate_layout?,
+      do: %{state | render: RenderState.invalidate_layout(state.render)},
+      else: state
   end
 
   @doc """
@@ -559,9 +643,9 @@ defmodule MingaEditor.State do
     do: FrontendState.picker_page_rows(frontend)
 
   @doc "Accepts frontend dimensions and invalidates layout observations."
-  @spec resize_frontend(t(), MingaEditor.Viewport.t()) :: t()
-  def resize_frontend(%__MODULE__{} = state, %MingaEditor.Viewport{} = viewport) do
-    frontend = FrontendState.resize_terminal(state.frontend, viewport)
+  @spec resize_frontend(t(), MingaEditor.Viewport.t(), non_neg_integer()) :: t()
+  def resize_frontend(%__MODULE__{} = state, %MingaEditor.Viewport{} = viewport, text_inset \\ 0) do
+    frontend = FrontendState.resize_terminal(state.frontend, viewport, text_inset)
     render = RenderState.invalidate_layout(state.render)
     %{state | frontend: frontend, render: render}
   end
@@ -691,9 +775,24 @@ defmodule MingaEditor.State do
     %{state | buffer_lifecycle: lifecycle}
   end
 
+  @doc "Removes a retired buffer across every root owner and returns its retired LSP operations."
+  @spec retire_buffer(t(), pid()) :: {t(), [LSPState.retired_operation()], [pid()]}
+  def retire_buffer(%__MODULE__{} = state, pid) when is_pid(pid) do
+    {lsp, retired_operations, leftover_workers} =
+      LSPState.retire_buffer_operations(state.lsp, pid)
+
+    feedback = settle_retired_lsp_feedback(state.feedback, retired_operations)
+    state = do_remove_buffer(state, pid, lsp, feedback)
+    {state, retired_operations, leftover_workers}
+  end
+
   @doc "Removes a retired buffer across every root owner that retains its identity."
   @spec remove_buffer(t(), pid()) :: t()
-  def remove_buffer(%__MODULE__{} = state, pid) when is_pid(pid) do
+  def remove_buffer(%__MODULE__{} = state, pid) when is_pid(pid),
+    do: elem(retire_buffer(state, pid), 0)
+
+  @spec do_remove_buffer(t(), pid(), LSPState.t(), Feedback.t()) :: t()
+  defp do_remove_buffer(state, pid, lsp, feedback) do
     parser = ParserState.retire_buffer(state.parser, pid)
     lifecycle = BufferLifecycle.retire_monitor(state.buffer_lifecycle, pid)
 
@@ -706,7 +805,6 @@ defmodule MingaEditor.State do
     runtime = ShellRuntime.retire_buffer(state.shell_runtime, pid)
     git = GitState.retire_buffer(state.git, pid)
     remote = Remote.retire_buffer(state.remote, pid)
-    lsp = LSPState.retire_buffer(state.lsp, pid)
 
     %{
       state
@@ -716,9 +814,40 @@ defmodule MingaEditor.State do
         shell_runtime: runtime,
         git: git,
         lsp: lsp,
+        feedback: feedback,
         remote: remote
     }
     |> Conversations.retire_prompt_buffer(pid)
+  end
+
+  @spec settle_retired_lsp_feedback(Feedback.t(), [LSPState.retired_operation()]) :: Feedback.t()
+  defp settle_retired_lsp_feedback(feedback, retired_operations) do
+    Enum.reduce(retired_operations, feedback, fn
+      {_ref, {:workspace_operation, :rename, operation_id, _tab_id, _context}, _worker}, acc ->
+        finish_retired_operation_feedback(acc, operation_id, "Rename cancelled: buffer closed")
+
+      {_ref, {:navigation, {:references, operation_id}, _context, _tab_id, _cursor, _focus},
+       _worker},
+      acc ->
+        finish_retired_operation_feedback(
+          acc,
+          operation_id,
+          "References cancelled: buffer closed"
+        )
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  @spec finish_retired_operation_feedback(Feedback.t(), Operation.id(), String.t()) ::
+          Feedback.t()
+  defp finish_retired_operation_feedback(feedback, operation_id, message) do
+    if OperationFeedback.active?(feedback.operation_feedback, operation_id) do
+      Feedback.finish_operation(feedback, operation_id, :stale, message)
+    else
+      feedback
+    end
   end
 
   @doc "Enters the zero-buffer launchpad and retires every departing file tab operation."
@@ -840,7 +969,7 @@ defmodule MingaEditor.State do
   @spec tab_operation_identity(LSPState.operation_request(), Tab.id()) ::
           {:references | :rename, Operation.id()}
   defp tab_operation_identity(
-         {:response, {:references, operation_id, _encoding}, _, _, _, tab_id, _cursor},
+         {:navigation, {:references, operation_id}, _context, tab_id, _cursor, _focus},
          tab_id
        ),
        do: {:references, operation_id}
@@ -854,11 +983,13 @@ defmodule MingaEditor.State do
   @spec integrate_fresh_renderer_receipt(
           t(),
           RenderReceipt.t(),
-          WindowObservation.revision_reads()
+          WindowObservation.revision_reads() | (-> WindowObservation.revision_reads())
         ) ::
           {t(), render_receipt_result()}
   defp integrate_fresh_renderer_receipt(state, receipt, revisions) do
     if renderer_receipt_shell_current?(state, receipt) do
+      revisions = if is_function(revisions, 0), do: revisions.(), else: revisions
+
       correlation =
         RenderCorrelation.accept_receipt(
           state.render.render_correlation,

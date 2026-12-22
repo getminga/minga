@@ -179,7 +179,17 @@ defmodule Minga.Language.TreeSitterTest do
   defp copy_json_grammar(tmp_dir) do
     # Copy the vendored JSON grammar's src/ directory as a test fixture.
     # It's small, has no scanner, and is known to compile.
-    json_src = Path.join([File.cwd!(), "zig", "vendor", "grammars", "json", "src"])
+    json_src =
+      Path.join([
+        File.cwd!(),
+        "rust",
+        "minga-treesitter-sys",
+        "vendor",
+        "grammars",
+        "json",
+        "src"
+      ])
+
     dest = Path.join(tmp_dir, "src")
     File.cp_r!(json_src, dest)
     dest

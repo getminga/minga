@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline CLI fixtures: the publisher's gh subprocess only sees a local server model."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -23,8 +24,8 @@ RELEASE_ID = 47
 TUI = f"minga_{VERSION}_macos_aarch64.tar.gz"
 DMG = f"Minga_{VERSION}.dmg"
 LINUX = (f"minga_{VERSION}_linux_x86_64.tar.gz", f"minga_{VERSION}_linux_aarch64.tar.gz",
-         f"minga_{VERSION}_amd64.deb", f"minga_{VERSION}_arm64.deb",
-         f"minga-{VERSION}.x86_64.rpm", f"minga-{VERSION}.aarch64.rpm")
+         f"minga-headless_{VERSION}_amd64.deb", f"minga-headless_{VERSION}_arm64.deb",
+         f"minga-headless-{VERSION}.x86_64.rpm", f"minga-headless-{VERSION}.aarch64.rpm")
 PAYLOADS = {TUI: b"test TUI archive", DMG: b"test signed disk image",
             **{name: f"test Linux package {name}".encode() for name in LINUX}}
 ALL = list(PAYLOADS)
@@ -49,6 +50,13 @@ def asset(name, data=None, **fields):
 
 def fixture_gh(args):
     state_path = Path(os.environ["MINGA_RELEASE_FIXTURE_STATE"])
+    lock_path = state_path.with_suffix(".lock")
+    with lock_path.open("w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        _fixture_gh_locked(args, state_path)
+
+
+def _fixture_gh_locked(args, state_path):
     state = json.loads(state_path.read_text())
     current = state["release"]
     assets = state["assets"]
@@ -75,7 +83,8 @@ def fixture_gh(args):
         assert args[2] == TAG
         assert args[args.index("--repo") + 1] == f"github.com/{REPO}"
         assert args[args.index("--target") + 1] == SHA
-        assert {"--draft", "--prerelease", "--latest=false"}.issubset(args)
+        assert {"--draft", "--prerelease", "--latest=false", "--generate-notes"}.issubset(args)
+        assert "--notes" not in args
         assert not current
         state["release"] = release()
         reply(201, state["release"])
@@ -151,6 +160,7 @@ class PublishHomebrewReleaseTest(unittest.TestCase):
             "GH_HOST": "example.invalid",
             "GITHUB_REPOSITORY": REPO,
             "MINGA_RELEASE_FIXTURE_STATE": str(self.state_path),
+            "MINGA_RELEASE_UPLOAD_WORKERS": "1",
         }
         self.seed()
 
@@ -193,16 +203,26 @@ class PublishHomebrewReleaseTest(unittest.TestCase):
         self.assertEqual(repeated.returncode, 0, repeated.stderr)
         self.assertEqual(self.mutations(), ["create-draft", *UPLOADS, "publish"])
 
+    def test_parallel_upload_uploads_every_asset_and_publishes(self):
+        result = self.run_publisher(MINGA_RELEASE_UPLOAD_WORKERS="4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"https://github.com/{REPO}/releases/tag/{TAG}", result.stdout)
+        mutations = self.mutations()
+        self.assertEqual(mutations[0], "create-draft")
+        self.assertEqual(mutations[-1], "publish")
+        self.assertCountEqual(mutations[1:-1], UPLOADS)
+        self.assertCountEqual(self.state()["assets"], [asset(name) for name in ALL])
+
     def test_gtk_release_requires_both_architectures_before_contacting_github(self):
-        (self.bundle / f"minga-gtk_{VERSION}_amd64.deb").write_bytes(b"qualified gtk package")
-        self.assert_failure(self.run_publisher(extra=("--with-gtk",)), f"minga-gtk_{VERSION}_arm64.deb")
+        (self.bundle / f"minga_{VERSION}_amd64.deb").write_bytes(b"qualified gtk package")
+        self.assert_failure(self.run_publisher(extra=("--with-gtk",)), f"minga_{VERSION}_arm64.deb")
         self.assertEqual(self.state()["events"], [])
 
     def test_gtk_release_refuses_a_missing_fedora_companion(self):
-        for name in (f"minga-gtk_{VERSION}_amd64.deb", f"minga-gtk_{VERSION}_arm64.deb",
-                     f"minga-gtk-{VERSION}.x86_64.rpm"):
+        for name in (f"minga_{VERSION}_amd64.deb", f"minga_{VERSION}_arm64.deb",
+                     f"minga-{VERSION}.x86_64.rpm"):
             (self.bundle / name).write_bytes(b"qualified gtk package")
-        self.assert_failure(self.run_publisher(extra=("--with-gtk",)), f"minga-gtk-{VERSION}.aarch64.rpm")
+        self.assert_failure(self.run_publisher(extra=("--with-gtk",)), f"minga-{VERSION}.aarch64.rpm")
         self.assertEqual(self.state()["events"], [])
 
     def test_resumes_pinned_draft_and_uploads_only_the_missing_asset(self):

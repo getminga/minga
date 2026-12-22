@@ -71,6 +71,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           save_waits: [save_wait()],
           jobs: [MingaAgent.Session.JobLedger.Record.t()],
           stop_target: stop_target() | nil,
+          continue_target: stop_target() | nil,
           turns: non_neg_integer(),
           worked?: boolean(),
           outputs: [output()],
@@ -105,6 +106,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     save_waits: [],
     jobs: [],
     stop_target: nil,
+    continue_target: nil,
     turns: 0,
     worked?: false,
     outputs: [],
@@ -210,6 +212,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       | status: :error,
         failure: reason,
         stop_target: nil,
+        continue_target: nil,
         approval: nil,
         question: nil,
         waiting: nil
@@ -227,6 +230,10 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       when is_nil(target) or tuple_size(target) == 2,
       do: %{entry | stop_target: target}
 
+  def observe(%__MODULE__{} = entry, {:continue_target_changed, target}, _now)
+      when is_nil(target) or tuple_size(target) == 2,
+      do: %{entry | continue_target: target}
+
   def observe(
         %__MODULE__{pid: pid, task_id: previous} = entry,
         {:connection_changed,
@@ -237,6 +244,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       do: %{
         entry
         | task_id: task_id,
+          continue_target: nil,
           task_calls: %{},
           output_commands: %{},
           outputs: [],
@@ -266,7 +274,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
        )
        when is_binary(id) do
     {_revision, todos} = Checklist.snapshot(checklist)
-    entry = change_status(entry, status)
+    entry = change_status(%{entry | continue_target: Map.get(snapshot, :continue_target)}, status)
 
     # A capture replaces live offers, rather than replaying them as new requests.
     entry =
@@ -292,14 +300,24 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     do: change_status(entry, status)
 
   defp apply_event(entry, {:tool_started, %MingaAgent.Event.ToolStart{} = event}, _now) do
-    %{
+    entry = %{
       entry
-      | activity: Activity.start_tool(entry.activity, event.tool_call_id, event.name, event.args),
-        waiting: nil,
+      | waiting: nil,
         output_commands: remember_command(entry.output_commands, event),
         task_calls: record_task_call(entry.task_calls, event)
     }
+
+    case event do
+      %MingaAgent.Event.ToolStart{execution: :running} ->
+        start_running_tool(entry, event.tool_call_id, event.name, event.args)
+
+      %MingaAgent.Event.ToolStart{execution: :waiting} ->
+        entry
+    end
   end
+
+  defp apply_event(entry, {:tool_executing, id, name, args}, _now),
+    do: start_running_tool(entry, id, name, args)
 
   defp apply_event(entry, {:tool_waiting_for_save, tool_call_id, path}, _now)
        when is_binary(tool_call_id) and is_binary(path) do
@@ -374,6 +392,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     do: %{entry | waiting: nil}
 
   defp apply_event(entry, _event, _now), do: entry
+
+  @spec start_running_tool(t(), String.t(), String.t(), map()) :: t()
+  defp start_running_tool(entry, id, name, args) do
+    %{entry | activity: Activity.start_tool(entry.activity, id, name, args), waiting: nil}
+  end
 
   # A tool's start and end both carry its call id, so a command is found again when the call ends.
   @spec output_key(MingaAgent.Event.ToolStart.t() | MingaAgent.Event.ToolEnd.t()) :: term()
@@ -464,6 +487,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         waiting: nil,
         save_waits: [],
         stop_target: nil,
+        continue_target: nil,
         jobs: [],
         activity: Activity.finish_turn(entry.activity),
         output_commands: %{},
@@ -509,6 +533,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     %{
       entry
       | status: :idle,
+        continue_target: nil,
         turns: entry.turns + 1,
         activity: Activity.finish_turn(entry.activity),
         waiting: nil,
@@ -524,6 +549,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     %{
       entry
       | status: status,
+        continue_target: nil,
         worked?: true,
         failure: nil,
         waiting: nil,
@@ -540,17 +566,19 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     }
   end
 
-  defp change_status(entry, :error), do: %{entry | status: :error, waiting: nil}
+  defp change_status(entry, :error),
+    do: %{entry | status: :error, continue_target: nil, waiting: nil}
 
   # Stopped means a working turn was stopped. A session at rest that reports :stopped (a restored conversation
   # that never ran a turn, for example) stays at rest.
-  defp change_status(%__MODULE__{status: old} = entry, :stopped) when old in @working,
-    do: %{entry | status: :stopped, save_waits: []}
+  defp change_status(%__MODULE__{status: old, continue_target: target} = entry, :stopped)
+       when old in @working or is_tuple(target),
+       do: %{entry | status: :stopped, save_waits: []}
 
   defp change_status(entry, :stopped), do: entry
 
   defp change_status(entry, status) when status in [:idle, :plan],
-    do: %{entry | status: status}
+    do: %{entry | status: status, continue_target: nil}
 
   defp change_status(entry, _status), do: entry
 
@@ -586,6 +614,34 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def state(%__MODULE__{status: status}) when status in @working, do: :working
   def state(%__MODULE__{turns: turns}) when turns > 0, do: :done
   def state(%__MODULE__{}), do: nil
+
+  @type retry_action :: :retry_start | {:retry_waiting | :continue, stop_target()}
+
+  @doc "The local task's recovery action, if there is one. A failed admitted turn is not a failed start."
+  @spec retry_action(t(), MapSet.t({pid(), String.t()})) :: retry_action() | nil
+  def retry_action(%__MODULE__{pid: pid} = entry, retryable_starts) when node(pid) == node() do
+    case state(entry) do
+      :waiting ->
+        case entry.stop_target do
+          {_, _} = target -> {:retry_waiting, target}
+          nil -> nil
+        end
+
+      :stopped ->
+        case entry.continue_target do
+          {_, _} = target -> {:continue, target}
+          nil -> nil
+        end
+
+      :failed ->
+        if MapSet.member?(retryable_starts, {pid, entry.task_id}), do: :retry_start
+
+      _other ->
+        nil
+    end
+  end
+
+  def retry_action(%__MODULE__{}, _retryable_starts), do: nil
 
   @doc "The task's title, or the words a task without a goal shows."
   @spec title(t()) :: String.t()

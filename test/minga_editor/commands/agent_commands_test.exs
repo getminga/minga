@@ -358,11 +358,9 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
                "/modle"
 
-      assert new_state.shell_runtime.state.notice.message ==
-               "Unknown command: /modle. Did you mean /model?"
+      assert new_state.shell_runtime.state.notice.message == "Unknown command: /modle"
 
-      assert_receive {:stub_system_message, "Unknown command: /modle. Did you mean /model?",
-                      :error}
+      assert_receive {:stub_system_message, "Unknown command: /modle", :error}
     end
 
     test "blocks submit and preserves draft when no model is configured" do
@@ -372,7 +370,11 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
           MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
             state,
             (fn ui ->
-               ui = MingaEditor.Agent.PromptBuffer.ensure(ui)
+               ui =
+                 ui
+                 |> MingaEditor.Agent.PromptBuffer.ensure()
+                 |> UIState.transition_chat(:unavailable)
+
                BufferProcess.replace_content(ui.panel.prompt_buffer, "hello agent")
                ui
              end).(state.workspace.agent_ui)
@@ -393,34 +395,57 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
                "hello agent"
     end
 
-    test "sets error status when model is configured but no session exists" do
-      state = base_state(session: nil)
+    test "a draft sent before the session exists is kept and told why, never to reopen the panel" do
+      # A failure this tab cannot remedy, such as a remote session that stopped, leaves Enter to send.
+      remote_stop = %MingaEditor.Agent.StartFailure{
+        headline: "Agent session stopped",
+        message: "The remote Agent session stopped unexpectedly.",
+        remedy: nil
+      }
 
-      state =
-        state
-        |> then(fn state ->
-          MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
-            state,
-            (fn ui ->
-               ui = MingaEditor.Agent.PromptBuffer.ensure(ui)
-               BufferProcess.replace_content(ui.panel.prompt_buffer, "hello agent")
-               ui
-             end).(state.workspace.agent_ui)
-          )
-        end)
-        |> replace_panel(fn panel ->
-          panel
-          |> Panel.set_credentials_configured(true)
-          |> Panel.set_model_name("openai:gpt-5")
-          |> Panel.set_provider_name("openai")
-        end)
+      unconfigured = AgentConfig.unconfigured_model()
 
-      new_state = state |> AgentCommands.submit_prompt() |> Minga.Test.TurnRequestDriver.settle()
+      for {lifecycle, model, expected} <- [
+            {:starting, "openai:gpt-5", "The Agent is still starting. Your prompt was preserved"},
+            # A tab with no configured model still starts and learns its model from the Session (#3641).
+            {:starting, unconfigured, "The Agent is still starting. Your prompt was preserved"},
+            {:unavailable, "openai:gpt-5",
+             "Agent session unavailable. Your prompt was preserved."},
+            {{:failed, remote_stop}, "openai:gpt-5",
+             "The remote Agent session stopped unexpectedly. Your prompt was preserved."}
+          ],
+          send <- [
+            &AgentCommands.submit_prompt/1,
+            &AgentCommands.scope_send_or_queue/1,
+            &AgentCommands.scope_queue_follow_up/1
+          ] do
+        state =
+          base_state(session: nil)
+          |> then(fn state ->
+            ui =
+              state.workspace.agent_ui
+              |> MingaEditor.Agent.PromptBuffer.ensure()
+              |> UIState.restore_chat(lifecycle)
 
-      assert new_state.shell_runtime.state.notice.message =~ "No agent session"
+            BufferProcess.replace_content(ui.panel.prompt_buffer, "hello agent")
+            MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
+          end)
+          |> replace_panel(fn panel ->
+            panel
+            |> Panel.set_credentials_configured(true)
+            |> Panel.set_model_name(model)
+            |> Panel.set_provider_name("openai")
+          end)
 
-      assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
-               "hello agent"
+        new_state = state |> send.() |> Minga.Test.TurnRequestDriver.settle()
+        message = new_state.shell_runtime.state.notice.message
+
+        assert message =~ expected
+        refute message =~ "reopening the panel"
+
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
+                 "hello agent"
+      end
     end
 
     test "uses the active Session projection for blocked prompts and keeps their draft" do
@@ -1029,6 +1054,14 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert stopped.shell_runtime.state.notice.message =~ "That Agent turn is no longer active."
     end
 
+    test "an Agent stop that cannot reconcile tool effects asks for reload" do
+      {_session, state} = stoppable({:error, :effect_reconciliation_failed})
+      stopped = state |> AgentCommands.abort_agent() |> Minga.Test.TurnRequestDriver.settle()
+
+      assert stopped.shell_runtime.state.notice.message =~
+               "Reload the conversation to continue safely."
+    end
+
     test "a Session that exits before it answers a stop says the stop was not confirmed" do
       {session, state} = stoppable(:ok)
       :ok = :sys.suspend(session)
@@ -1039,6 +1072,47 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       assert stopped.shell_runtime.state.notice.message =~
                "Could not confirm the Agent stop request."
+    end
+  end
+
+  describe "the composer's Enter while the Session offers Continue" do
+    # The Session announces the Continue offer before the stopped status, so the Editor can hold the offer
+    # beside the working status of the turn it stopped. Enter acts on the offer.
+    for draft <- ["", "not yet"] do
+      test "continues the stopped turn before the stopped status arrives, with draft #{inspect(draft)}" do
+        state = base_state()
+        session = Conversations.session(state)
+        target = {"record", "stopped-request"}
+        :ok = :sys.suspend(session)
+        on_exit(fn -> if Process.alive?(session), do: :sys.resume(session) end)
+
+        agent =
+          state.shell_runtime.state
+          |> MingaEditor.Shell.Traditional.State.agent()
+          |> AgentState.apply_session_snapshot(session, :thinking, nil, nil, nil)
+          |> AgentState.project_continue_target(session, target)
+
+        state =
+          state
+          |> Workflow.install_agent_state(agent)
+          |> then(fn state ->
+            Workflow.install_agent_ui(
+              state,
+              MingaEditor.Agent.PromptBuffer.set_prompt_text(
+                state.workspace.agent_ui,
+                unquote(draft)
+              )
+            )
+          end)
+
+        asked = AgentCommands.scope_send_or_queue(state)
+
+        assert [%TurnRequest{session: ^session, work: {:continue, ^target}}] =
+                 Map.values(asked.agent_connection.turn_requests)
+
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(asked.workspace.agent_ui.panel) ==
+                 unquote(draft)
+      end
     end
   end
 
@@ -1070,6 +1144,43 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       assert new_state.workspace.agent_ui.panel.prompt_history == []
       assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) == ""
+    end
+
+    test "bare /model while agent is thinking opens /model completion instead of the modal picker" do
+      session = start_supervised!({MingaAgent.Test.ModelPickerSession, []})
+      state = base_state(session: session, input_focused: true)
+
+      state =
+        state
+        |> then(fn state ->
+          Workflow.install_agent_state(
+            state,
+            AgentState.set_status(
+              MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state),
+              :thinking
+            )
+          )
+        end)
+        |> then(fn state ->
+          Workflow.install_agent_ui(
+            state,
+            state.workspace.agent_ui
+            |> MingaEditor.Agent.PromptBuffer.set_prompt_text("/model")
+          )
+        end)
+
+      state = %{state | workspace: WorkspaceState.transition_mode(state.workspace, :normal)}
+      state = Minga.Test.ScopedInputHelpers.mount_conversation(state, session)
+
+      new_state = AgentCommands.scope_queue_follow_up(state)
+
+      refute match?({:picker, _}, new_state.shell_runtime.state.modal)
+      assert new_state.workspace.editing.mode == :insert
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
+               "/model "
+
+      assert %{prefix: "model "} = new_state.workspace.agent_ui.panel.mention_completion
     end
   end
 
@@ -1735,7 +1846,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       history_target = ConnectionTarget.new(session_a, a, nil, make_ref())
 
-      {active_a, revision} =
+      {:ok, active_a, revision} =
         PickerUI.open_loading(active_a, AgentHistorySource, %{
           origin: {a, history_target},
           source: history_target,

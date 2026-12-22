@@ -35,9 +35,10 @@ struct AgentWorkspaceNarrowLayoutTests {
         let gui = agentWorkspaceGUI()
         let chat = gui.agentChatState
 
-        #expect(minimumWidth(AgentChatHeaderView(state: chat, sendAction: nil)) <= narrowWindowWidth)
+        #expect(minimumWidth(AgentChatControls(state: chat, sendAction: nil)) <= narrowWindowWidth)
         chat.model = "Claude (subscription):claude-haiku-4-5"
-        #expect(minimumWidth(AgentChatHeaderView(state: chat, sendAction: nil)) <= pane)
+        #expect(minimumWidth(AgentChatControls(state: chat, sendAction: nil)) <= pane)
+        #expect(minimumWidth(SplitPaneHeaderView(kind: .agent(status: chat.status, title: chat.title), focused: chat.paneLabel == .focused)) <= pane)
         #expect(minimumWidth(AgentPromptView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(AgentChatView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(EditTimelineView(state: gui.editTimelineState, sendAction: nil)) <= pane)
@@ -91,6 +92,8 @@ struct AgentWorkspaceNarrowLayoutTests {
         let cols = UInt16((editorWidth - cellWidth) / cellWidth)
         let rows = UInt16((height - 70) / pitch)
         let col = split ? cols / 2 + 1 : 0
+        // On native GUI, the pane rect starts at row 0 and SplitPaneHeaderView sits in the top 32 pt rail when split.
+        gui.agentChatState.setPaneLabel(split ? .focused : .none)
         gui.agentChatState.placeConversation(.init(row: 0, col: col, width: cols - col, height: rows))
         gui.agentChatState.publishConversationPaneGeometry(.init(
             cellWidth: cellWidth, rowPitch: pitch, columns: cols, rows: rows,
@@ -127,29 +130,38 @@ struct AgentWorkspaceNarrowLayoutTests {
         }
         let viewport = try part("test.editor")
         let pane = try part("conversation.pane")
-        let header = try part("conversation.header")
         let transcript = try part("conversation.transcript")
         let composer = try part("conversation.composer")
         let capsule = try part("conversation.capsule")
         let left = split ? viewport.minX + CGFloat(col - 1) * cellWidth + 0.5 : viewport.minX
         #expect(abs(pane.minX - left) < 1)
         #expect(abs(pane.maxX - viewport.maxX) < 1)
-        #expect(abs(pane.minY - viewport.minY) < 1)
+        #expect(abs(pane.minY - viewport.minY - (split ? PaneHeaderMetrics.height : 0)) < 1)
         #expect(abs(pane.maxY - viewport.maxY) < 1)
-        #expect(abs(header.maxY - transcript.minY) < 1)
+        #expect(abs(pane.minY - transcript.minY) < 1, "the conversation has no header of its own")
+        if split {
+            // The split header sits in the shared 32 pt rail above the conversation body.
+            let header = try part("conversation.header")
+            #expect(abs(header.minY - viewport.minY) < 1)
+            #expect(abs(header.height - PaneHeaderMetrics.height) < 1)
+            #expect(abs(header.maxY - pane.minY) < 1)
+            #expect(abs(header.minX - pane.minX) < 1)
+        } else {
+            #expect(!recorder.frames.contains { $0.name == "conversation.header" })
+        }
         if split {
             let queue = try part("conversation.queue")
             #expect(queue.height > 0)
             #expect(abs(transcript.maxY - queue.minY) < 1)
             #expect(abs(queue.maxY - composer.minY) < 1)
-            #expect(abs(queue.minX - capsule.minX) < 1)
-            #expect(abs(queue.maxX - capsule.maxX) < 1)
+            #expect(abs(queue.minX - pane.minX - Spacing.xl) < 1)
+            #expect(abs(pane.maxX - queue.maxX - Spacing.xl) < 1)
         } else {
             #expect(abs(transcript.maxY - composer.minY) < 1)
         }
         #expect(abs(composer.maxY - pane.maxY) < 1)
-        #expect(abs(capsule.minX - pane.minX - Spacing.lg) < 1)
-        #expect(abs(pane.maxX - capsule.maxX - Spacing.lg) < 1)
+        #expect(abs(capsule.minX - pane.minX - Spacing.xl) < 1)
+        #expect(abs(pane.maxX - capsule.maxX - Spacing.xl) < 1)
     }
 
     @Test("The editor regains the search toolbar's height when search closes")
@@ -352,25 +364,18 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(SidebarSizing.draggedWidth(start: start, preference: preference, translation: translation, for: nil) == expected)
     }
 
-    @Test("The narrow header dispatches its menu commands and its direct Close button",
-          arguments: AgentChatHeaderView.HeaderCommand.allCases)
-    func compactHeaderDispatchesCommands(command: AgentChatHeaderView.HeaderCommand) throws {
-        let recorder = LocalActionRecorder<AgentChatHeaderView.Action>()
+    @Test("The composer's controls offer every conversation command, Close included, from one menu",
+          arguments: AgentChatControls.HeaderCommand.allCases)
+    func composerControlsDispatchCommands(command: AgentChatControls.HeaderCommand) throws {
+        let recorder = LocalActionRecorder<AgentChatControls.Action>()
         let state = AgentChatState(status: .idle, model: "claude-sonnet-4")
-        let header = AgentChatHeaderView(state: state, sendAction: recorder.handler)
+        let controls = AgentChatControls(state: state, sendAction: recorder.handler)
             .environment(\.themeColors, ThemeColors())
-        let menu = try header.inspect().find(ViewType.Menu.self) { menu in
+        let menu = try controls.inspect().find(ViewType.Menu.self) { menu in
             (try? menu.accessibilityLabel().string()) == "More Agent actions"
         }
-        let matchesCommand: (InspectableView<ViewType.Button>) -> Bool = { button in
+        let button = try menu.find(ViewType.Button.self) { button in
             (try? button.accessibilityLabel().string()) == command.accessibilityLabel
-        }
-        let button: InspectableView<ViewType.Button>
-        if command == .close {
-            #expect((try? menu.find(ViewType.Button.self, where: matchesCommand)) == nil)
-            button = try menu.parent().find(ViewType.Button.self, where: matchesCommand)
-        } else {
-            button = try menu.find(ViewType.Button.self, where: matchesCommand)
         }
 
         try button.tap()

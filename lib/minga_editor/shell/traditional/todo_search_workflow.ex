@@ -12,8 +12,13 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflow do
   @doc "Opens the TODO picker and admits its repository scan to the effect scheduler."
   @spec open(MingaEditor.State.t()) :: MingaEditor.State.t()
   def open(state) do
-    {state, revision} = PickerUI.open_loading(state, TodoSearchSource)
-    schedule(state, active_workspace_snapshot(), revision)
+    snapshot = active_workspace_snapshot()
+    context = %{todo_root: snapshot && snapshot.root}
+
+    case PickerUI.open_loading(state, TodoSearchSource, context) do
+      {:ok, opened, revision} -> schedule(opened, snapshot, revision)
+      {:error, :modal_busy} -> state
+    end
   end
 
   @spec schedule(MingaEditor.State.t(), WorkspaceSnapshot.t() | nil, reference()) ::

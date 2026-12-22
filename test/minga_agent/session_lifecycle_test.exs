@@ -44,7 +44,8 @@ defmodule MingaAgent.SessionLifecycleTest do
       session = start_subscribed_session()
       assert Session.status(session) == :idle
       assert [{:system, text, :info}] = Session.messages(session)
-      assert String.starts_with?(text, "Session started")
+      # The start time is a local clock time; tests pin the local zone to UTC.
+      assert text =~ ~r/\ASession started · \d\d:\d\d:\d\d\z/
 
       usage = Session.usage(session)
       assert usage.input == 0
@@ -53,24 +54,32 @@ defmodule MingaAgent.SessionLifecycleTest do
     end
 
     test "stale provider starts cannot reactivate an idle session" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
 
       send_provider_event(session, %Event.AgentStart{})
       assert Session.status(session) == :idle
+      assert {:error, :turn_not_stopped} = Session.continue(session)
 
-      assert :ok = Session.continue(session)
+      assert :ok = Session.send_prompt(session, "start turn")
       send_provider_event(session, %Event.AgentStart{})
       assert Session.status(session) == :thinking
     end
 
-    test "failed continuation restores the prior terminal state" do
+    test "failed continuation restores the prior terminal state and continue requires stopped" do
       session = start_test_session(provider: Minga.Test.StubProvider, provider_opts: [])
 
       send_provider_event(session, %Event.Error{message: "failed turn"})
       assert Session.status(session) == :error
+      assert {:error, :turn_not_stopped} = Session.continue(session)
+      assert Session.status(session) == :error
+
+      assert :ok = Session.send_prompt(session, "stopped prompt")
+      target = Session.editor_snapshot(session).stop_target
+      assert :ok = Session.stop_turn(session, target)
+      assert Session.status(session) == :stopped
 
       assert {:error, "Provider does not support continue"} = Session.continue(session)
-      assert Session.status(session) == :error
+      assert Session.status(session) == :stopped
     end
 
     test "failed prompt submission replaces the old error with the current refusal" do
@@ -441,7 +450,7 @@ defmodule MingaAgent.SessionLifecycleTest do
     test "plan mode survives provider events and abort" do
       session = start_subscribed_session()
       assert :ok = Session.enter_plan(session)
-      assert :ok = Session.continue(session)
+      assert :ok = Session.send_prompt(session, "plan work")
 
       events = [
         %Event.AgentStart{},
@@ -541,27 +550,39 @@ defmodule MingaAgent.SessionLifecycleTest do
   end
 
   describe "abort/1" do
-    test "preserves partial response and adds system message" do
-      session = start_subscribed_session()
-      :ok = Session.send_prompt(session, "Test")
+    test "is a clean no-op when idle or stopped and preserves partial response when active" do
+      idle_session = start_subscribed_session()
+      :ok = Session.send_prompt(idle_session, "Test")
       await_turn_complete()
+      before_idle = Session.messages(idle_session)
+      assert :ok = Session.abort(idle_session)
+      assert Session.messages(idle_session) == before_idle
+      assert Session.status(idle_session) == :idle
 
-      # Verify we have an assistant message
-      messages = Session.messages(session)
-      assert Enum.any?(messages, &match?({:assistant, _}, &1))
+      active_session = start_slow_turn("Test")
+      target = Session.editor_snapshot(active_session).stop_target
+      assert :ok = Session.stop_turn(active_session, target)
+      assert Session.status(active_session) == :stopped
+      before_stopped = Session.messages(active_session)
+      assert :ok = Session.abort(active_session)
+      assert Session.messages(active_session) == before_stopped
+      assert Session.status(active_session) == :stopped
 
-      :ok = Session.abort(session)
+      abort_session = start_slow_turn("Active test")
+      assert :ok = Session.abort(abort_session)
 
-      messages = Session.messages(session)
+      messages = Session.messages(abort_session)
       assert Enum.any?(messages, &match?({:assistant, _}, &1))
       assert Enum.any?(messages, &match?({:system, "Aborted", :info}, &1))
-      assert Session.status(session) == :idle
+      assert Session.status(abort_session) == :idle
     end
 
     test "marks running tool calls as aborted" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run bash")
       # Admit a turn before injecting its provider event.
+      send_provider_event(session, %Event.AgentStart{})
+
       send_provider_event(
         session,
         %Event.ToolStart{tool_call_id: "tc1", name: "bash", args: %{}}
@@ -658,17 +679,37 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.stop_turn(session, target)
     end
 
+    test "a subscriber that arrives during a turn learns what the turn is doing" do
+      session =
+        start_test_session(provider: Minga.Test.SessionSlowMockProvider, provider_opts: [])
+
+      :ok = Session.send_prompt(session, "Work on this")
+
+      # The turn leaves :idle once the session handles AgentStart, which comes after send_prompt returns.
+      assert HandledObserver.await_any([session], fn -> Session.status(session) != :idle end,
+               message: "the turn never left :idle"
+             )
+
+      :ok = Session.subscribe(session, self())
+
+      # The session sends it while subscribing, so it is already here when subscribe returns.
+      assert_received {:agent_event, ^session, {:status_changed, status}}
+      assert status != :idle
+    end
+
     test "a subscriber that arrives at an idle session is told of no turn to stop" do
       session = start_subscribed_session()
       assert_receive {:agent_event, ^session, {:connection_changed, _snapshot}}
       refute_received {:agent_event, ^session, {:stop_target_changed, _target}}
+      refute_received {:agent_event, ^session, {:status_changed, _status}}
     end
   end
 
   describe "editor_snapshot/1" do
     test "includes active tool name while a tool is running" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "read file")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -696,8 +737,9 @@ defmodule MingaAgent.SessionLifecycleTest do
     end
 
     test "keeps the next tool name active until every tool ends" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tools")
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,

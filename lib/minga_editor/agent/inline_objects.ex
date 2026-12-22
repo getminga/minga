@@ -13,6 +13,7 @@ defmodule MingaEditor.Agent.InlineObjects do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.TextSnapshot
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftImages.Image
   alias MingaEditor.Agent.DraftSave
@@ -27,8 +28,8 @@ defmodule MingaEditor.Agent.InlineObjects do
   @type action ::
           :open | :remove | :menu | {:move, MingaEditor.Frontend.Protocol.GUI.text_position()}
 
-  @typedoc "Where a marker sits: the text and buffer version it was found in, and its position."
-  @type found :: {String.t(), non_neg_integer(), Buffer.position()}
+  @typedoc "Where a marker sits: the text and buffer snapshot it was found in, and its position."
+  @type found :: {String.t(), TextSnapshot.identity(), Buffer.position()}
 
   @doc "Runs an action on the composer object `object_id`. A stale or unknown object id does nothing."
   @spec run(State.t(), pos_integer(), action()) :: State.t()
@@ -46,8 +47,8 @@ defmodule MingaEditor.Agent.InlineObjects do
   end
 
   @spec perform(State.t(), pid(), pos_integer(), Image.t(), found(), action()) :: State.t()
-  defp perform(state, buffer, object_id, _image, {_content, version, position}, :remove) do
-    _ = replace(buffer, version, position, byte_size(DraftImages.marker(object_id)), "")
+  defp perform(state, buffer, object_id, _image, {_content, snapshot, position}, :remove) do
+    _ = replace(buffer, snapshot, position, byte_size(DraftImages.marker(object_id)), "")
     state
   end
 
@@ -73,7 +74,7 @@ defmodule MingaEditor.Agent.InlineObjects do
   # rewritten in one replacement, so the move is one undo step. A landing at either edge of the
   # marker is inside the object itself and changes nothing.
   @spec move(pid(), pos_integer(), found(), Buffer.position()) :: :ok
-  defp move(buffer, object_id, {content, version, from}, {to_line, to_col} = to) do
+  defp move(buffer, object_id, {content, snapshot, from}, {to_line, to_col} = to) do
     marker = DraftImages.marker(object_id)
     from_offset = offset(content, from)
     marker_end = from_offset + byte_size(marker)
@@ -86,22 +87,27 @@ defmodule MingaEditor.Agent.InlineObjects do
       to_offset < from_offset ->
         between = binary_part(content, to_offset, from_offset - to_offset)
         # The cursor goes after the moved marker, as it does for a move to the right.
-        if replace(buffer, version, to, marker_end - to_offset, marker <> between) == :ok,
+        if replace(buffer, snapshot, to, marker_end - to_offset, marker <> between) == :ok,
           do: Buffer.move_to(buffer, {to_line, to_col + byte_size(marker)})
 
       true ->
         between = binary_part(content, marker_end, to_offset - marker_end)
-        replace(buffer, version, from, to_offset - from_offset, between <> marker)
+        replace(buffer, snapshot, from, to_offset - from_offset, between <> marker)
     end
 
     :ok
   end
 
-  @spec replace(pid(), non_neg_integer(), Buffer.position(), non_neg_integer(), String.t()) ::
-          :ok | :error
-  defp replace(buffer, version, position, length, text) do
-    case Buffer.replace_byte_range_if_version(buffer, version, position, length, text) do
-      {:ok, _version} -> :ok
+  @spec replace(
+          pid(),
+          TextSnapshot.identity(),
+          Buffer.position(),
+          non_neg_integer(),
+          String.t()
+        ) :: :ok | :error
+  defp replace(buffer, snapshot, position, length, text) do
+    case Buffer.replace_byte_range_if_snapshot(buffer, snapshot, position, length, text) do
+      {:ok, _identity} -> :ok
       {:error, _reason} -> :error
     end
   end
@@ -109,11 +115,14 @@ defmodule MingaEditor.Agent.InlineObjects do
   # Finds the marker in the current text. The marker character is unique to its object.
   @spec locate(pid(), pos_integer()) :: {:ok, found()} | :error
   defp locate(buffer, object_id) do
-    {content, version} = Buffer.content_with_version(buffer)
+    %TextSnapshot{content: content} = snapshot = Buffer.text_snapshot(buffer)
 
     case :binary.match(content, DraftImages.marker(object_id)) do
-      {offset, _length} -> {:ok, {content, version, position_at(content, offset)}}
-      :nomatch -> :error
+      {offset, _length} ->
+        {:ok, {content, TextSnapshot.identity(snapshot), position_at(content, offset)}}
+
+      :nomatch ->
+        :error
     end
   end
 

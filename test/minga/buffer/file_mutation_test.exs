@@ -107,7 +107,7 @@ defmodule Minga.Buffer.FileMutationTest do
                0,
                @identity,
                revision,
-               {:edit, List.insert_at(edits, -1, {"three\nfour", "x"})}
+               {:edit, edits ++ [{"three\nfour", "x"}]}
              )
   end
 

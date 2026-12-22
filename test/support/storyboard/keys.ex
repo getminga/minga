@@ -27,7 +27,11 @@ defmodule Minga.Test.Storyboard.Keys do
     "⇥" => 9,
     "backspace" => 127,
     "BS" => 127,
-    "⌫" => 127
+    "⌫" => 127,
+    "←" => 57_350,
+    "→" => 57_351,
+    "↑" => 57_352,
+    "↓" => 57_353
   }
 
   @modifiers %{"⌃" => @ctrl, "⌥" => @alt, "⌘" => @cmd, "⇧" => @shift}
@@ -126,5 +130,9 @@ defmodule Minga.Test.Storyboard.Keys do
   defp key_name(13), do: "↩"
   defp key_name(9), do: "TAB"
   defp key_name(127), do: "backspace"
+  defp key_name(57_350), do: "←"
+  defp key_name(57_351), do: "→"
+  defp key_name(57_352), do: "↑"
+  defp key_name(57_353), do: "↓"
   defp key_name(codepoint), do: <<codepoint::utf8>>
 end

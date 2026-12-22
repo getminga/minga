@@ -65,9 +65,10 @@ public struct FileTreeView: View {
         self.usesPreviewEagerLayout = usesPreviewEagerLayout
     }
 
-    private let rowHeight: CGFloat = 22
+    static let rowHeight: CGFloat = 26
+    private var rowHeight: CGFloat { Self.rowHeight }
     private let indentWidth: CGFloat = Spacing.lg + Spacing.hairline
-    private let chevronWidth: CGFloat = 12
+    private let chevronWidth: CGFloat = 14
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.fileTreeEvaluationProbe) private var evaluationProbe
@@ -143,7 +144,7 @@ public struct FileTreeView: View {
                     }
                     .padding(.top, Spacing.hairline)
                 }
-                .onScrollGeometryChange(for: Int.self) { [topPadding = Spacing.hairline, rowHeight] geometry in
+                .onScrollGeometryChange(for: Int.self) { [topPadding = Spacing.hairline, rowHeight = Self.rowHeight] geometry in
                     Self.topRow(contentOffsetY: geometry.contentOffset.y, contentInsetTop: geometry.contentInsets.top, topPadding: topPadding, rowHeight: rowHeight)
                 } action: { _, newTopRow in
                     topRow = newTopRow
@@ -235,10 +236,10 @@ public struct FileTreeView: View {
     private func stateText(title: String, subtitle: String) -> some View {
         VStack(spacing: Spacing.xs) {
             Text(title)
-                .font(Typography.font(.body, weight: .semibold))
+                .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.treeDirFg)
             Text(subtitle)
-                .font(Typography.font(.small))
+                .font(Typography.font(.body))
                 .foregroundStyle(theme.treeFg.opacity(0.65))
                 .multilineTextAlignment(.center)
         }
@@ -260,14 +261,14 @@ public struct FileTreeView: View {
                         disclosureChevron(parent)
 
                         Text(parent.icon)
-                            .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.body.rawValue))
+                            .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.emphasis.rawValue))
                             .foregroundStyle(theme.treeDirFg)
-                            .frame(width: 16, alignment: .center)
+                            .frame(width: 18, alignment: .center)
 
-                        Spacer().frame(width: 4)
+                        Spacer().frame(width: Spacing.sm)
 
                         Text(parent.name)
-                            .font(Typography.font(.body, weight: .medium))
+                            .font(Typography.font(.emphasis, weight: .medium))
                             .foregroundStyle(theme.treeDirFg)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -275,7 +276,7 @@ public struct FileTreeView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.leading, leadingPadding(parent))
-                    .padding(.trailing, Spacing.md)
+                    .padding(.trailing, Spacing.lg)
                     .frame(height: rowHeight)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(theme.treeBg)
@@ -366,17 +367,17 @@ public struct FileTreeView: View {
                 .accessibilityAction(named: Text("Show Actions")) {
                     sendAction?(.openActMenu(generation: generation, itemID: entry.id))
                 }
-                .draggable(URL(fileURLWithPath: fileTreeState.fullPath(for: entry))) {
+                .modifier(FileTreeRowDrag(url: fileTreeState.localFileURL(for: entry)) {
                     HStack(spacing: Spacing.xs) {
                         Text(entry.icon)
-                            .font(Typography.font(.body))
+                            .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.emphasis.rawValue))
                         Text(entry.name)
-                            .font(Typography.font(.body))
+                            .font(Typography.font(.emphasis))
                     }
                     .padding(.horizontal, Spacing.sm)
                     .padding(.vertical, Spacing.hairline)
                     .background(theme.popupBg, in: RoundedRectangle(cornerRadius: Radius.sm))
-                }
+                })
                 .dropDestination(for: URL.self) { urls, _ in
                     handleDrop(urls: urls, onto: entry, generation: generation)
                 } isTargeted: { isTargeted in
@@ -396,7 +397,7 @@ public struct FileTreeView: View {
             animDuration: animDuration,
             onActivate: onActivate,
             onEditCommit: { text in
-                sendAction?(.editConfirm(token: entry.editingToken, text: text))
+                sendAction?(.editConfirm(token: entry.editingToken, text: entry.inlineEditCommit(text)))
             },
             onEditCancel: {
                 sendAction?(.editCancel)
@@ -455,7 +456,7 @@ public struct FileTreeView: View {
     private func disclosureChevron(_ entry: FileTreeEntry) -> some View {
         if entry.isDir {
             Image(systemName: "chevron.right")
-                .font(Typography.font(.micro, weight: .medium))
+                .font(Typography.font(.caption, weight: .semibold))
                 .foregroundStyle(theme.treeFg.opacity(0.5))
                 .rotationEffect(.degrees(entry.isExpanded ? 90 : 0))
                 .animation(.easeInOut(duration: animDuration), value: entry.isExpanded)
@@ -468,7 +469,7 @@ public struct FileTreeView: View {
     // MARK: - Layout helpers
 
     private func leadingPadding(_ entry: FileTreeEntry) -> CGFloat {
-        Spacing.md + depthOffset(for: entry.depth)
+        Spacing.lg + depthOffset(for: entry.depth)
     }
 
     private func depthOffset(for depth: Int) -> CGFloat {
@@ -596,4 +597,19 @@ private func fileTreePreviewState() -> FileTreeState {
         .frame(width: 280, height: 600)
         .background(theme.treeBg)
         .environment(\.themeColors, theme)
+}
+
+/// Makes a file tree row draggable as its local file URL, and leaves it undraggable when the shell cannot name the file (`FileTreeState.localFileURL(for:)`).
+private struct FileTreeRowDrag<Preview: View>: ViewModifier {
+    let url: URL?
+    @ViewBuilder let preview: () -> Preview
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let url {
+            content.draggable(url, preview: preview)
+        } else {
+            content
+        }
+    }
 }

@@ -20,7 +20,7 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
 
     editor = %EditorState{workspace: workspace}
     buffer = start_buffer(String.duplicate("\n", 10) <> "αx x\nunchanged\nxx!")
-    {:ok, snapshot} = Buffer.render_lines(buffer, Buffer.version(buffer), 10, 3)
+    {:ok, snapshot} = Buffer.render_lines(buffer, Buffer.sync_revision(buffer), 10, 3)
 
     assert {["αé é", "unchanged", "éé!"],
             [
@@ -35,7 +35,7 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
   test "current-line and explicit range previews leave other lines unchanged" do
     buffer = start_buffer("x\nx\nx\nx")
     :ok = Buffer.move_to(buffer, {1, 0})
-    {:ok, snapshot} = Buffer.render_lines(buffer, Buffer.version(buffer), 0, 4)
+    {:ok, snapshot} = Buffer.render_lines(buffer, Buffer.sync_revision(buffer), 0, 4)
 
     for {command, expected, matches} <- [
           {"s/x/é/g", ["x", "é", "x", "x"], [Match.new(1, 0, 2)]},
@@ -88,7 +88,7 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
     assert background(after_decorations, 0) == colors.highlight_bg
     assert background(after_decorations, 1) == colors.current_bg
 
-    editor = %{editor | workspace: SessionState.transition_mode(workspace, :normal, next)}
+    editor = %{editor | workspace: SessionState.transition_mode(workspace, :normal)}
     assert SearchHighlight.current_confirm_match(editor) == nil
   end
 

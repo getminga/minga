@@ -102,7 +102,7 @@ defmodule MingaEditor.RenderPipeline.ContentHelpersTest do
         |> Highlight.put_names(["keyword"])
         |> HighlightFixture.with_spans([Span.new(0, 3, 0)], "x = 12345")
 
-      themed_highlight = Highlight.retheme(highlight, Theme.get!(:one_light))
+      themed_highlight = Highlight.retheme(highlight, Theme.get!(:catppuccin_latte))
 
       ctx = %Context{
         viewport: Viewport.new(20, 80),

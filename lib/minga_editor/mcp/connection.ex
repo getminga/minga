@@ -16,6 +16,7 @@ defmodule MingaEditor.MCP.Connection do
           required(:identity) => Identity.t(),
           required(:editor) => pid(),
           required(:revoked_flag) => :atomics.atomics_ref(),
+          optional(:server) => pid(),
           optional(:diagnostics_server) => GenServer.server(),
           optional(:messages_buffer) => pid() | nil
         }
@@ -56,6 +57,7 @@ defmodule MingaEditor.MCP.Connection do
       {:ok, instance_id, token} ->
         if authenticate?(ctx.identity, instance_id, token) do
           send_hello_ok(socket, ctx.identity)
+          announce_client(ctx)
           request_loop(socket, ctx)
         else
           send_error(socket, nil, :authentication_failed)
@@ -65,6 +67,15 @@ defmodule MingaEditor.MCP.Connection do
         send_error(socket, nil, code)
     end
   end
+
+  # The server counts authenticated connections for the modeline ("MCP on · 1 client") until this process ends.
+  @spec announce_client(conn_ctx()) :: :ok
+  defp announce_client(%{server: server}) when is_pid(server) do
+    send(server, {:mcp_client_connected, self()})
+    :ok
+  end
+
+  defp announce_client(_ctx), do: :ok
 
   @spec request_loop(port(), conn_ctx()) :: :ok
   defp request_loop(socket, ctx) do
@@ -173,7 +184,7 @@ defmodule MingaEditor.MCP.Connection do
        )
        when is_binary(tool) do
     case extract_optional_id(frame, ["version", "type", "id", "tool", "arguments"]) do
-      {:ok, id} -> execute_and_reply(socket, id, tool, arguments, ctx)
+      {:ok, id} -> execute_and_reply(socket, id, tool, arguments, tool_ctx(ctx))
       {:error, code} -> send_error(socket, nil, code)
     end
   end
@@ -182,6 +193,11 @@ defmodule MingaEditor.MCP.Connection do
     id = safe_id(Map.get(frame, "id"))
     send_error(socket, id, :invalid_request)
   end
+
+  # Tools see only what a tool needs; the server pid and revocation flag stay with the connection.
+  @spec tool_ctx(conn_ctx()) :: Tools.tool_ctx()
+  defp tool_ctx(ctx),
+    do: Map.take(ctx, [:identity, :editor, :diagnostics_server, :messages_buffer])
 
   @spec execute_and_reply(
           port(),

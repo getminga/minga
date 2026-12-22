@@ -34,11 +34,14 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effect.Outcome
+  alias MingaEditor.Effect.Policy
+  alias MingaEditor.Effect.Request
   alias MingaEditor.FindFileWorkflow
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Handlers.SessionRestore
   alias MingaEditor.Input.Router
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.{AgentChatBuilder, AgentChatResident}
@@ -79,6 +82,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
   @op_gui_action Opcodes.gui_action()
   @gui_action_picker_query_changed Opcodes.gui_action_picker_query_changed()
   @gui_action_picker_item_activate Opcodes.gui_action_picker_item_activate()
+
+  setup %{tmp_dir: root} do
+    on_exit(fn -> terminate_tmp_dir_buffers(root) end)
+    :ok
+  end
 
   test "project finder switches to an absolute directory and restores the captured project source",
        %{
@@ -1074,7 +1082,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       event = %{EventRecord.new(record, :message_changed, %{}) | id: 42}
 
       receipt = %{
-        messages: Session.messages(session),
+        transcript: Session.editor_transcript(session, :snapshot),
         snapshot: Session.editor_snapshot(session),
         events: [event],
         latest_event_id: 42
@@ -1275,6 +1283,174 @@ defmodule MingaEditor.FilesystemFindFileTest do
       refute Windows.find_conversation(refused.workspace.windows, a)
       assert Buffer.content(draft_b) == "Draft for B"
       assert Buffer.content(draft_a) == "Draft for A"
+    end
+
+    test "ConversationRestore and SessionRestore open installed conversations with durability warnings on post-rename uncertainty",
+         %{tmp_dir: dir} do
+      home = project_home(dir)
+      manager = start_conversation_manager()
+      store_dir = Path.join(dir, "uncertain-restore-store-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(store_dir) end)
+      uncertain_id = "uncertain-editor-restore"
+      pre_rename_id = "pre-rename-editor-restore"
+
+      for record_id <- [uncertain_id, pre_rename_id] do
+        {:ok, req, cont} =
+          Continuation.begin_request(Continuation.new(), "req-#{record_id}", 1, [
+            ReqLLM.Context.user("saved message #{record_id}")
+          ])
+
+        args = %{"path" => "#{record_id}.txt"}
+
+        assistant =
+          ReqLLM.Context.assistant("",
+            tool_calls: [
+              ReqLLM.ToolCall.new("call-#{record_id}", "write_file", JSON.encode!(args))
+            ]
+          )
+
+        {:ok, _cp_id, checkpointed} =
+          Continuation.checkpoint_tool_group(
+            SessionCase.admit_continuation_dispatch(cont, req.request_id),
+            req.request_id,
+            Enum.concat(req.messages, [assistant]),
+            [%{tool_call_id: "call-#{record_id}", name: "write_file", arguments: args}]
+          )
+
+        assert :ok =
+                 SessionStore.save(
+                   %{
+                     id: record_id,
+                     timestamp: DateTime.to_iso8601(DateTime.utc_now()),
+                     model_name: "test-model",
+                     provider_name: "stub",
+                     messages: [{:user, "saved message #{record_id}"}],
+                     continuation: checkpointed,
+                     usage: MingaAgent.TurnUsage.new()
+                   },
+                   store_dir
+                 )
+      end
+
+      uncertain_calls = :atomics.new(1, [])
+
+      uncertain_injector = fn
+        :after_session_snapshot_rename ->
+          if :atomics.add_get(uncertain_calls, 1, 1) == 1,
+            do: {:error, :post_rename_sync_fault},
+            else: :ok
+
+        _other ->
+          :ok
+      end
+
+      base_context = ConversationRestore.context(home)
+
+      uncertain_context = %{
+        base_context
+        | manager: manager,
+          opts: [
+            provider: Minga.Test.SessionMockProvider,
+            provider_opts: [],
+            session_store_dir: store_dir,
+            session_store_fault_injector: uncertain_injector,
+            hooks_enabled?: false,
+            persist?: true
+          ]
+      }
+
+      assert {:ok,
+              {%Conversation{id: ^uncertain_id, session: session}, {:local, _title, warning}} =
+                attachment} =
+               ConversationRestore.acquire(uncertain_context, {uncertain_id, nil})
+
+      assert warning =~ "disk durability after checkpoint reconciliation could not be confirmed"
+      assert {:ok, ^session} = SessionManager.get_session(manager, uncertain_id)
+      assert Session.session_id(session) == uncertain_id
+
+      active = active_window(home)
+      origin = {active.id, active.content}
+
+      effect = %ConversationRestore{
+        context: uncertain_context,
+        key: {uncertain_id, nil},
+        origin: origin
+      }
+
+      request = Request.new(effect, :open_conversation, Policy.latest_wins())
+      {opened, _outcome} = ConversationRestore.apply(home, Outcome.completed(request, attachment))
+
+      assert Conversations.focused_id(opened) == uncertain_id
+      assert Conversations.session(opened) == session
+      assert NoticeWorkflow.message(opened) == warning
+
+      Call.state(session)
+      messages = Session.messages(session)
+      assert {:user, "saved message #{uncertain_id}"} in messages
+
+      assert {:system, ^warning, :error} =
+               Enum.find(messages, &match?({:system, ^warning, :error}, &1))
+
+      # Startup session recovery also opens the conversation and surfaces the durability warning.
+      pane = %Minga.Session.Pane{
+        session_id: uncertain_id,
+        server_name: nil
+      }
+
+      snapshot = %Minga.Session.Snapshot{
+        version: 1,
+        buffers: [],
+        layout: {:pane, pane},
+        active_pane: 0
+      }
+
+      resumed =
+        SessionRestore.resume(home, %{
+          snapshot: snapshot,
+          recovered: [],
+          held_back: [],
+          waiting_elsewhere: 0,
+          waiting_projects: [],
+          lost_review_marks: 0,
+          conversations: %{{uncertain_id, nil} => attachment}
+        })
+
+      assert {:ok, %Conversation{session: ^session}} = Conversations.fetch(resumed, uncertain_id)
+      assert NoticeWorkflow.message(resumed) == warning
+
+      # Pre-rename refusals still fail acquire cleanly without opening the conversation.
+      pre_context = %{
+        base_context
+        | manager: manager,
+          opts: [
+            provider: Minga.Test.SessionMockProvider,
+            provider_opts: [],
+            session_store_dir: store_dir,
+            session_store_fault_injector: %{before_session_snapshot_rename: {:error, :disk_full}},
+            hooks_enabled?: false,
+            persist?: true
+          ]
+      }
+
+      assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
+               ConversationRestore.acquire(pre_context, {pre_rename_id, nil})
+
+      pre_effect = %ConversationRestore{
+        context: pre_context,
+        key: {pre_rename_id, nil},
+        origin: origin
+      }
+
+      pre_request = Request.new(pre_effect, :open_conversation, Policy.latest_wins())
+
+      {refused, _outcome} =
+        ConversationRestore.apply(
+          home,
+          Outcome.failed(pre_request, {:checkpoint_reconciliation_failed, :disk_full})
+        )
+
+      assert NoticeWorkflow.message(refused) == "That conversation is unavailable"
+      assert Conversations.focused_id(refused) == nil
     end
 
     test "a picker preview from a conversation stays in the conversation", %{tmp_dir: dir} do
@@ -2367,7 +2543,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
           {MingaEditor.State.t(), MingaEditor.Effect.Request.t()}
   defp loading_directory_state(state, query) do
     context = FilesystemContext.new(query)
-    {loading, revision} = PickerUI.open_loading(state, DirectorySource, context)
+    {:ok, loading, revision} = PickerUI.open_loading(state, DirectorySource, context)
     picker_state = picker_state(loading)
 
     request =
@@ -2386,7 +2562,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   defp loading_project_state(session) do
     context = FindFileSession.project_context(session)
 
-    {loading, revision} =
+    {:ok, loading, revision} =
       PickerUI.open_loading(TestHelpers.base_state(content: "initial"), FileSource, context)
 
     current = picker_state(loading)
@@ -2517,4 +2693,29 @@ defmodule MingaEditor.FilesystemFindFileTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp terminate_tmp_dir_buffers(root) do
+    prefixes =
+      [Path.expand(root), canonical_or_expanded(root)]
+      |> Enum.uniq()
+      |> Enum.map(&(&1 <> "/"))
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if Enum.any?(
+           prefixes,
+           &(path == String.trim_trailing(&1, "/") or String.starts_with?(path, &1))
+         ) do
+        _ = DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
+  end
+
+  defp canonical_or_expanded(root) do
+    case Minga.Project.Root.canonical_path(root) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(root)
+    end
+  end
 end

@@ -46,6 +46,248 @@ pub mod radius {
 /// The least height of a clickable row: `EmptyStateMetrics.actionPitch`, "every clickable row is at least 24pt tall".
 pub const ROW_PITCH: u32 = 24;
 
+/// Shared measurements and background fills for bottom list drawers (`macos/Sources/Views/EditorChrome/ListDrawerChrome.swift`).
+pub mod list_drawer {
+    use super::{TypeStep, spacing};
+
+    /// `ListDrawerMetrics.headerHeight`: 42 px header band for a 24 px pill with 9 px above and below.
+    pub const HEADER_HEIGHT_PX: u32 = 42;
+    /// `ListDrawerMetrics.headerGap`: 10 px between header items.
+    pub const HEADER_GAP_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `ListDrawerMetrics.sideInset`: 16 px shared horizontal rail for drawer headers and rows.
+    pub const SIDE_INSET_PX: u32 = spacing::XL;
+    /// `ListDrawerMetrics.pillHeight`: 24 px header and action pills.
+    pub const PILL_HEIGHT_PX: u32 = 24;
+    /// `ListDrawerMetrics.pillSide`: 11 px horizontal inner padding inside a pill.
+    pub const PILL_SIDE_PX: u32 = spacing::LG - spacing::PIXEL;
+    /// `ListDrawerMetrics.rowHeight`: 32 px minimum list row height.
+    pub const ROW_HEIGHT_PX: u32 = 32;
+    /// `ListDrawerMetrics.rowGap`: 2 px hairline gap between adjacent rows.
+    pub const ROW_GAP_PX: u32 = spacing::HAIRLINE;
+    /// `ListDrawerMetrics.selectionEdgeWidth`: 3 px flush leading edge stripe.
+    pub const SELECTION_EDGE_WIDTH_PX: u32 = 3;
+    /// `ListDrawerMetrics.iconWidth`: 14 px leading icon column width.
+    pub const ICON_WIDTH_PX: u32 = TypeStep::Title.px();
+    /// `ListDrawerMetrics.chipSide`: 7 px horizontal padding for metadata chips.
+    pub const CHIP_SIDE_PX: u32 = spacing::MD - spacing::PIXEL;
+    /// `ListDrawerMetrics.monoLineHeight`: 18 px line pitch for 12 px monospaced output and diff lines.
+    pub const MONO_LINE_HEIGHT_PX: u32 = 18;
+    /// `ListDrawerMetrics.dividerHitHeight`: 5 px resize hit target over the 1 px top divider.
+    pub const DIVIDER_HIT_HEIGHT_PX: u32 = 5;
+    /// `ListDrawerMetrics.minimumHeight`: 96 px minimum height of a bottom list drawer.
+    pub const MINIMUM_HEIGHT_PX: u32 = 96;
+    /// `ListDrawerMetrics.defaultShare`: 40% default height share of the editor column.
+    pub const DEFAULT_SHARE: f64 = 0.4;
+    /// `ListDrawerMetrics.minimumShare`: 15% minimum resize share.
+    pub const MINIMUM_SHARE: f64 = 0.15;
+    /// `ListDrawerMetrics.maximumShare`: 70% maximum resize share.
+    pub const MAXIMUM_SHARE: f64 = 0.7;
+
+    /// `ListDrawerFill.row`: faint full-width row fill over the drawer surface.
+    pub const FILL_ROW: f64 = 0.035;
+    /// `ListDrawerFill.header`: tinted header band fill over the drawer surface.
+    pub const FILL_HEADER: f64 = 0.045;
+    /// `ListDrawerFill.chip`: rounded header pill and row action pill fill.
+    pub const FILL_CHIP: f64 = 0.08;
+    /// `ListDrawerFill.tint`: attention row tint (`NeedsYou`, `Failed`).
+    pub const FILL_TINT: f64 = 0.12;
+    /// `ListDrawerFill.selected`: selected row highlight opacity.
+    pub const FILL_SELECTED: f64 = 0.45;
+}
+
+/// Shared measurements for the 32 px split pane header rail (`PaneHeaderMetrics` in `ChromeTokens.swift`).
+pub mod pane_header {
+    use super::{TypeStep, spacing};
+
+    /// `PaneHeaderMetrics.height`: 32 px flat Xcode-style Jump Bar height.
+    pub const HEIGHT_PX: u32 = spacing::SECTION;
+    /// `PaneHeaderMetrics.railPaddingH`: 16 px horizontal rail inset.
+    pub const RAIL_PADDING_H_PX: u32 = spacing::XL;
+    /// `PaneHeaderMetrics.iconSize`: 14 px header icon size.
+    pub const ICON_SIZE_PX: u32 = TypeStep::Title.px();
+    /// `PaneHeaderMetrics.breadcrumbIconSize`: 12 px folder breadcrumb icon size.
+    pub const BREADCRUMB_ICON_SIZE_PX: u32 = TypeStep::Body.px();
+    /// `PaneHeaderMetrics.breadcrumbChevronSize`: 10 px breadcrumb chevron size.
+    pub const BREADCRUMB_CHEVRON_SIZE_PX: u32 = TypeStep::Caption.px();
+    /// `PaneHeaderMetrics.breadcrumbGap`: 4 px spacing between breadcrumb segments and chevrons.
+    pub const BREADCRUMB_GAP_PX: u32 = spacing::XS;
+    /// `PaneHeaderMetrics.iconToTitleGap`: 8 px gap between icon and title.
+    pub const ICON_TO_TITLE_GAP_PX: u32 = spacing::MD;
+    /// `PaneHeaderMetrics.secondaryToMetaGap`: 8 px gap between file identity and review badge.
+    pub const SECONDARY_TO_META_GAP_PX: u32 = spacing::MD;
+    /// `PaneHeaderMetrics.modifiedDotSize`: 5 px dot diameter.
+    pub const MODIFIED_DOT_SIZE_PX: u32 = 5;
+    /// `PaneHeaderMetrics.hairlineHeight`: 1 px hairline divider height.
+    pub const HAIRLINE_HEIGHT_PX: u32 = spacing::PIXEL;
+    /// `PaneHeaderMetrics.focusUnderlineHeight`: 2 px bottom focus underline height.
+    pub const FOCUS_UNDERLINE_HEIGHT_PX: u32 = spacing::HAIRLINE;
+    /// `PaneHeaderMetrics.focusedSurfaceBarTintOpacity`: 60% surface bar tint over surface when focused.
+    pub const FOCUSED_SURFACE_BAR_TINT_OPACITY: f64 = 0.60;
+    /// `PaneHeaderMetrics.unfocusedReviewOpacity`: 75% title text opacity when unfocused.
+    pub const UNFOCUSED_REVIEW_OPACITY: f64 = 0.75;
+    /// `PaneHeaderMetrics.unfocusedHairlineOpacity`: 35% border opacity for bottom hairlines.
+    pub const UNFOCUSED_HAIRLINE_OPACITY: f64 = 0.35;
+    /// `PaneHeaderMetrics.breadcrumbChevronOpacity`: 55% chevron opacity between segments.
+    pub const BREADCRUMB_CHEVRON_OPACITY: f64 = 0.55;
+}
+
+/// Direction A Review sidebar measurements (`TaskReviewMetrics` in `ChromeTokens.swift` and `TaskReviewFit.rowPitch` in `TaskReviewPaneState.swift`).
+pub mod task_review {
+    use super::{pane_header, radius, spacing};
+
+    /// `TaskReviewFit.rowPitch`: 28 px native list row pitch.
+    pub const ROW_PITCH_PX: u32 = 28;
+    /// `TaskReviewMetrics.headerPaddingH`: 16 px horizontal inset for the 32 px Review header rail.
+    pub const HEADER_PADDING_H_PX: u32 = pane_header::RAIL_PADDING_H_PX;
+    /// `TaskReviewMetrics.cardOuterMarginH`: 12 px horizontal outer inset around the Task Summary card and Decision Pill Bar.
+    pub const CARD_OUTER_MARGIN_H_PX: u32 = spacing::LG;
+    /// `TaskReviewMetrics.cardOuterMarginTop`: 10 px top inset above the Task Summary card.
+    pub const CARD_OUTER_MARGIN_TOP_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `TaskReviewMetrics.cardPaddingH`: 12 px inner horizontal padding inside the Task Summary card.
+    pub const CARD_PADDING_H_PX: u32 = spacing::LG;
+    /// `TaskReviewMetrics.cardPaddingV`: 10 px inner vertical padding inside the Task Summary card.
+    pub const CARD_PADDING_V_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `TaskReviewMetrics.cardRadius`: 8 px corner radius of the recessed Task Summary card.
+    pub const CARD_RADIUS_PX: u32 = radius::LG;
+    /// `TaskReviewMetrics.progressBarHeight`: 3 px slim segmented progress bar height.
+    pub const PROGRESS_BAR_HEIGHT_PX: u32 = 3;
+    /// `TaskReviewMetrics.pillHeight`: 25 px height of clickable decision pills in the pinned action bar.
+    pub const PILL_HEIGHT_PX: u32 = 25;
+    /// `TaskReviewMetrics.pillPaddingH`: 8 px horizontal inner padding of decision pills.
+    pub const PILL_PADDING_H_PX: u32 = spacing::MD;
+    /// `TaskReviewMetrics.pillGap`: 6 px gap between decision pills.
+    pub const PILL_GAP_PX: u32 = spacing::SM;
+    /// `TaskReviewMetrics.overflowButtonSize`: 22 px hit size for the overflow menu button and Close pill in the header rail.
+    pub const OVERFLOW_BUTTON_SIZE_PX: u32 = 22;
+    /// `TaskReviewMetrics.keycapMinWidth`: 17 px minimum width of a recessed monospaced shortcut keycap.
+    pub const KEYCAP_MIN_WIDTH_PX: u32 = 17;
+    /// `TaskReviewMetrics.keycapHeight`: 16 px height of a recessed monospaced shortcut keycap.
+    pub const KEYCAP_HEIGHT_PX: u32 = 16;
+    /// `TaskReviewMetrics.keycapPaddingH`: 4 px horizontal padding inside a recessed keycap.
+    pub const KEYCAP_PADDING_H_PX: u32 = spacing::XS;
+    /// `TaskReviewMetrics.keycapRadius`: 4 px corner radius of a recessed keycap.
+    pub const KEYCAP_RADIUS_PX: u32 = radius::SM;
+    /// `TaskReviewMetrics.pendingDotSize`: 5 px pending dot diameter on unreviewed hunk rows.
+    pub const PENDING_DOT_SIZE_PX: u32 = pane_header::MODIFIED_DOT_SIZE_PX;
+    /// `TaskReviewMetrics.hunkLeading`: 32 px leading indent for hunk rows beneath a file row.
+    pub const HUNK_LEADING_PX: u32 = spacing::SECTION;
+    /// `TaskReviewMetrics.diffContainerRadius`: 6 px corner radius of the recessed inline diff container and pills.
+    pub const DIFF_CONTAINER_RADIUS_PX: u32 = radius::MD;
+    /// `TaskReviewMetrics.diffLineHeight`: 20 px height of one diff line inside the grouped horizontal scroll box.
+    pub const DIFF_LINE_HEIGHT_PX: u32 = 20;
+    /// `TaskReviewMetrics.pillBarMarginBottom`: 10 px outer margin below the Decision Pill Bar before the pinned bottom hairline.
+    pub const PILL_BAR_MARGIN_BOTTOM_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `TaskReviewMetrics.estimatedPinnedHeight`: 172 px conservative pinned-top height fallback before the first geometry measurement pass.
+    pub const ESTIMATED_PINNED_HEIGHT_PX: u32 = 172;
+}
+
+/// Conversation rail, sticky prompt bar, and milestone metrics (`ConversationMetrics` in `ChromeTokens.swift`).
+pub mod conversation {
+    use super::spacing;
+
+    /// `ConversationMetrics.readingMaxWidth`: 760 px centered reading column max width.
+    pub const READING_MAX_WIDTH_PX: u32 = 760;
+    /// `ConversationMetrics.cardRadius`: 10 px corner radius for popup panels, cards, and modals.
+    pub const CARD_RADIUS_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `ConversationMetrics.proseFontSize`: 13.5 px answer prose and user prompt size.
+    pub const PROSE_FONT_SIZE_PX: &str = "13.5px";
+    /// `ConversationMetrics.proseLineHeight`: 21.5 px line height for 13.5 px prose.
+    pub const PROSE_LINE_HEIGHT_PX: &str = "21.5px";
+    /// `ConversationMetrics.proseOpacity`: 0.85 regular prose opacity so bold and headings stay at 100%.
+    pub const PROSE_OPACITY: f64 = 0.85;
+    /// `ConversationMetrics.proseLineSpacing`: 5 px gap between separate prose lines inside a paragraph.
+    pub const PROSE_LINE_GAP_PX: u32 = spacing::XS + spacing::PIXEL;
+    /// `ConversationMetrics.paragraphGap`: 10 px vertical gap between adjacent prose paragraphs.
+    pub const PARAGRAPH_GAP_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `ConversationMetrics.listItemGap`: 4 px vertical gap between adjacent list items.
+    pub const LIST_ITEM_GAP_PX: u32 = spacing::XS;
+    /// `ConversationMetrics.listBeforeGap`: 8 px vertical gap before a list.
+    pub const LIST_BEFORE_GAP_PX: u32 = spacing::MD;
+    /// `ConversationMetrics.listAfterGap`: 12 px vertical gap after a list.
+    pub const LIST_AFTER_GAP_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.headingBeforeGap`: 12 px vertical gap before a heading.
+    pub const HEADING_BEFORE_GAP_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.headingAfterGap`: 6 px vertical gap after a heading.
+    pub const HEADING_AFTER_GAP_PX: u32 = spacing::SM;
+    /// `ConversationMetrics.listIndentStep`: 16 px hanging-indent marker column and nested indent step.
+    pub const LIST_INDENT_STEP_PX: u32 = spacing::XL;
+    /// `ConversationMetrics.listMarkerOpacity`: 0.35 muted bullet and ordinal marker opacity.
+    pub const LIST_MARKER_OPACITY: f64 = 0.35;
+    /// `ConversationMetrics.userCardFillOpacity`: 0.65 neutral `surface_raised` fill opacity for user prompts.
+    pub const USER_CARD_FILL_OPACITY: f64 = 0.65;
+    /// `ConversationMetrics.userCardFillOpacityLight`: 0.28 softer `surface_raised` fill opacity for user prompts on light themes.
+    pub const USER_CARD_FILL_OPACITY_LIGHT: f64 = 0.28;
+    /// `ConversationMetrics.userCardBorderOpacity`: 0.45 hairline neutral border opacity for user prompts.
+    pub const USER_CARD_BORDER_OPACITY: f64 = 0.45;
+    /// `ConversationMetrics.userCardBorderOpacityLight`: 0.35 softer hairline neutral border opacity for user prompts on light themes.
+    pub const USER_CARD_BORDER_OPACITY_LIGHT: f64 = 0.35;
+    /// `ConversationMetrics.approvalEdgeWidth`: 2.5 px leading `needs_you` bar on focused approval cards.
+    pub const APPROVAL_EDGE_WIDTH_PX: &str = "2.5px";
+    /// `ConversationMetrics.approvalFocusedTintOpacity`: 0.05 subtle `needs_you` wash on focused approval cards.
+    pub const APPROVAL_FOCUSED_TINT_OPACITY: f64 = 0.05;
+    /// `ConversationMetrics.approvalUnfocusedBorderOpacity`: 0.45 muted border opacity on unfocused approval cards.
+    pub const APPROVAL_UNFOCUSED_BORDER_OPACITY: f64 = 0.45;
+    /// `ConversationMetrics.questionOptionFontSize`: 12.5 px option label size in the question card.
+    pub const QUESTION_OPTION_FONT_SIZE_PX: &str = "12.5px";
+
+    /// `ConversationMetrics.railMaxHeight`: 240 px maximum scroll height for the expanded activity rail body.
+    pub const RAIL_MAX_HEIGHT_PX: u32 = 240;
+    /// `ConversationMetrics.railRuleWidth`: 1.5 px subtle left rule width for expanded activity rails.
+    pub const RAIL_RULE_WIDTH_PX: &str = "1.5px";
+    /// `ConversationMetrics.railHeaderPaddingV`: 4 px vertical padding inside the quiet borderless disclosure line.
+    pub const RAIL_HEADER_PADDING_V_PX: u32 = spacing::XS;
+    /// `ConversationMetrics.railBodyPaddingTop`: 4 px top padding inside the expanded activity rail body.
+    pub const RAIL_BODY_PADDING_TOP_PX: u32 = spacing::XS;
+    /// `ConversationMetrics.railBodyPaddingBottom`: 4 px bottom padding inside the expanded activity rail body.
+    pub const RAIL_BODY_PADDING_BOTTOM_PX: u32 = spacing::XS;
+    /// `ConversationMetrics.railRowMinHeight`: 24 px minimum row height for compact steps inside an activity rail.
+    pub const RAIL_ROW_MIN_HEIGHT_PX: u32 = 24;
+    /// `ConversationMetrics.stickyBarPaddingV`: 6 px vertical padding inside the sticky prompt anchor bar.
+    pub const STICKY_BAR_PADDING_V_PX: u32 = spacing::SM;
+    /// `ConversationMetrics.stickyBarPaddingH`: 12 px horizontal padding inside the sticky prompt anchor bar.
+    pub const STICKY_BAR_PADDING_H_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.milestoneMaxLength`: 72 chars maximum stripped length for short single-line system milestones.
+    pub const MILESTONE_MAX_LENGTH: usize = 72;
+    /// `ConversationMetrics.timeGapThresholdMs`: 900,000 ms (15 min) gap threshold before a relative-time divider appears.
+    pub const TIME_GAP_THRESHOLD_MS: u64 = 15 * 60 * 1_000;
+    /// `ConversationMetrics.dividerRuleOpacity`: 0.11 subtle hairline opacity for centered milestone and relative-time dividers.
+    pub const DIVIDER_RULE_OPACITY: f64 = 0.11;
+    /// `ConversationMetrics.hoverMetaPillOpacity`: 0.92 backing opacity for the hover-only timestamp and usage pill.
+    pub const HOVER_META_PILL_OPACITY: f64 = 0.92;
+    /// `ConversationMetrics.hoverMetaBorderOpacity`: 0.35 hairline border opacity for the hover-only timestamp and usage pill.
+    pub const HOVER_META_BORDER_OPACITY: f64 = 0.35;
+}
+
+/// Act menu overlay measurements (`macos/Sources/Views/Overlays/ActMenuOverlay.swift`).
+pub mod act_menu {
+    use super::{spacing, task_review};
+
+    /// Minimum panel width (`docs/design/anatomy.md`, Popover and menu).
+    pub const MIN_WIDTH_PX: u32 = 280;
+    /// Maximum panel width (`ActMenuOverlay.swift:21`, `min(420, size.width - 2 * Spacing.md)`).
+    pub const MAX_WIDTH_PX: u32 = 420;
+    /// Window edge clamp inset (`ActMenuOverlay.swift:21, 33`, `Spacing.md`).
+    pub const WINDOW_INSET_PX: u32 = spacing::MD;
+    /// Vertical gap between anchor rect and panel (`ActMenuOverlay.swift:33`, `Spacing.xs`).
+    pub const ANCHOR_GAP_PX: u32 = spacing::XS;
+    /// Leading role accent edge width (`ActMenuOverlay.swift:158`, `Spacing.hairline + Spacing.pixel`).
+    pub const EDGE_WIDTH_PX: u32 = spacing::HAIRLINE + spacing::PIXEL;
+    /// Minimum height of a decision bar card (`ActMenuOverlay.swift:363`).
+    pub const DECISION_MIN_HEIGHT_PX: u32 = 48;
+    /// Minimum height of a list action row (`ActMenuOverlay.swift:363`).
+    pub const ROW_MIN_HEIGHT_PX: u32 = 28;
+    /// Leading key column minimum width in decision cards (`ActMenuOverlay.swift:288`, `TaskReviewMetrics.keycapMinWidth`).
+    pub const DECISION_KEY_WIDTH_PX: u32 = task_review::KEYCAP_MIN_WIDTH_PX;
+    /// Leading key column minimum width in list rows (`ActMenuOverlay.swift:267`, `Spacing.panel`).
+    pub const ROW_KEY_WIDTH_PX: u32 = spacing::PANEL;
+    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `TaskReviewMetrics.keycapMinWidth + Spacing.sm`).
+    pub const DECISION_DETAIL_INDENT_PX: u32 = task_review::KEYCAP_MIN_WIDTH_PX + spacing::SM;
+    /// Selected list row accent stripe width (`ActMenuOverlay.swift:389`, `Spacing.hairline`).
+    pub const ROW_STRIPE_WIDTH_PX: u32 = spacing::HAIRLINE;
+    /// Selected list row accent stripe leading inset (`ActMenuOverlay.swift:390`, `Spacing.xs`).
+    pub const ROW_STRIPE_INSET_PX: u32 = spacing::XS;
+}
+
 /// A named chrome text size, from `Typography.Step`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStep {
@@ -191,5 +433,287 @@ mod tests {
         let empty = block(swift, "public enum EmptyStateMetrics", "");
         let line = format!("static let actionPitch: CGFloat = {ROW_PITCH}\n");
         assert!(empty.contains(&line), "EmptyStateMetrics has no `{line}`");
+    }
+
+    #[test]
+    fn values_match_list_drawer_chrome_swift() {
+        let swift =
+            include_str!("../../../../macos/Sources/Views/EditorChrome/ListDrawerChrome.swift");
+
+        let fill = block(swift, "enum ListDrawerFill", "");
+        for (name, val) in [
+            ("row", list_drawer::FILL_ROW),
+            ("header", list_drawer::FILL_HEADER),
+            ("chip", list_drawer::FILL_CHIP),
+            ("tint", list_drawer::FILL_TINT),
+            ("selected", list_drawer::FILL_SELECTED),
+        ] {
+            let line = format!("static let {name} = {val}\n");
+            assert!(fill.contains(&line), "ListDrawerFill has no `{line}`");
+        }
+
+        let metrics = block(swift, "enum ListDrawerMetrics", "");
+        for line in [
+            format!(
+                "static let headerHeight: CGFloat = {}\n",
+                list_drawer::HEADER_HEIGHT_PX
+            ),
+            format!(
+                "static let rowHeight: CGFloat = {}\n",
+                list_drawer::ROW_HEIGHT_PX
+            ),
+            format!(
+                "static let selectionEdgeWidth: CGFloat = {}\n",
+                list_drawer::SELECTION_EDGE_WIDTH_PX
+            ),
+            format!(
+                "static let monoLineHeight: CGFloat = {}\n",
+                list_drawer::MONO_LINE_HEIGHT_PX
+            ),
+            format!(
+                "static let dividerHitHeight: CGFloat = {}\n",
+                list_drawer::DIVIDER_HIT_HEIGHT_PX
+            ),
+            format!(
+                "static let minimumHeight: CGFloat = {}\n",
+                list_drawer::MINIMUM_HEIGHT_PX
+            ),
+            format!(
+                "static let defaultShare: CGFloat = {}\n",
+                list_drawer::DEFAULT_SHARE
+            ),
+            format!(
+                "static let minimumShare: CGFloat = {}\n",
+                list_drawer::MINIMUM_SHARE
+            ),
+            format!(
+                "static let maximumShare: CGFloat = {}\n",
+                list_drawer::MAXIMUM_SHARE
+            ),
+        ] {
+            assert!(metrics.contains(&line), "ListDrawerMetrics has no `{line}`");
+        }
+    }
+
+    #[test]
+    fn values_match_task_review_tokens_swift() {
+        let swift = include_str!("../../../../macos/Sources/Views/Shared/ChromeTokens.swift");
+        let pane_state =
+            include_str!("../../../../macos/Sources/Views/EditorChrome/TaskReviewPaneState.swift");
+
+        let pane_header_block = block(swift, "public enum PaneHeaderMetrics", "");
+        for line in [
+            "static let height: CGFloat = Spacing.section\n".to_string(),
+            "static let railPaddingH: CGFloat = Spacing.xl\n".to_string(),
+            "static let iconSize: CGFloat = Typography.Step.title.rawValue\n".to_string(),
+            "static let breadcrumbIconSize: CGFloat = Typography.Step.body.rawValue\n".to_string(),
+            "static let breadcrumbChevronSize: CGFloat = Typography.Step.caption.rawValue\n"
+                .to_string(),
+            "static let breadcrumbGap: CGFloat = Spacing.xs\n".to_string(),
+            "static let iconToTitleGap: CGFloat = Spacing.md\n".to_string(),
+            "static let secondaryToMetaGap: CGFloat = Spacing.md\n".to_string(),
+            format!(
+                "static let modifiedDotSize: CGFloat = {}\n",
+                pane_header::MODIFIED_DOT_SIZE_PX
+            ),
+            "static let hairlineHeight: CGFloat = Spacing.pixel\n".to_string(),
+            "static let focusUnderlineHeight: CGFloat = Spacing.hairline\n".to_string(),
+            format!(
+                "static let focusedSurfaceBarTintOpacity = {:.2}\n",
+                pane_header::FOCUSED_SURFACE_BAR_TINT_OPACITY
+            ),
+            format!(
+                "static let unfocusedReviewOpacity = {:.2}\n",
+                pane_header::UNFOCUSED_REVIEW_OPACITY
+            ),
+            format!(
+                "static let unfocusedHairlineOpacity = {:.2}\n",
+                pane_header::UNFOCUSED_HAIRLINE_OPACITY
+            ),
+            format!(
+                "static let breadcrumbChevronOpacity = {:.2}\n",
+                pane_header::BREADCRUMB_CHEVRON_OPACITY
+            ),
+        ] {
+            assert!(
+                pane_header_block.contains(&line),
+                "PaneHeaderMetrics has no `{line}`"
+            );
+        }
+
+        let tr_block = block(swift, "public enum TaskReviewMetrics", "");
+        for line in [
+            format!(
+                "static let progressBarHeight: CGFloat = {}\n",
+                task_review::PROGRESS_BAR_HEIGHT_PX
+            ),
+            format!(
+                "static let pillHeight: CGFloat = {}\n",
+                task_review::PILL_HEIGHT_PX
+            ),
+            format!(
+                "static let overflowButtonSize: CGFloat = {}\n",
+                task_review::OVERFLOW_BUTTON_SIZE_PX
+            ),
+            format!(
+                "static let keycapMinWidth: CGFloat = {}\n",
+                task_review::KEYCAP_MIN_WIDTH_PX
+            ),
+            format!(
+                "static let keycapHeight: CGFloat = {}\n",
+                task_review::KEYCAP_HEIGHT_PX
+            ),
+            format!(
+                "static let diffLineHeight: CGFloat = {}\n",
+                task_review::DIFF_LINE_HEIGHT_PX
+            ),
+            format!(
+                "static let estimatedPinnedHeight: CGFloat = {}\n",
+                task_review::ESTIMATED_PINNED_HEIGHT_PX
+            ),
+        ] {
+            assert!(
+                tr_block.contains(&line),
+                "TaskReviewMetrics has no `{line}`"
+            );
+        }
+
+        let fit_block = block(pane_state, "public struct TaskReviewFit", "");
+        let row_pitch_line = format!(
+            "static let rowPitch: CGFloat = {}\n",
+            task_review::ROW_PITCH_PX
+        );
+        assert!(
+            fit_block.contains(&row_pitch_line),
+            "TaskReviewFit has no `{row_pitch_line}`"
+        );
+    }
+
+    #[test]
+    fn values_match_conversation_rail_tokens_swift() {
+        let swift = include_str!("../../../../macos/Sources/Views/Shared/ChromeTokens.swift");
+        let conv_block = block(swift, "public enum ConversationMetrics", "");
+        for line in [
+            format!(
+                "static let readingMaxWidth: CGFloat = {}\n",
+                conversation::READING_MAX_WIDTH_PX
+            ),
+            format!(
+                "static let proseFontSize: CGFloat = {}\n",
+                conversation::PROSE_FONT_SIZE_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let proseLineHeight: CGFloat = {}\n",
+                conversation::PROSE_LINE_HEIGHT_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let proseOpacity: Double = {}\n",
+                conversation::PROSE_OPACITY
+            ),
+            "static let paragraphGap: CGFloat = Spacing.md + Spacing.hairline\n".to_string(),
+            "static let listItemGap: CGFloat = Spacing.xs\n".to_string(),
+            "static let listBeforeGap: CGFloat = Spacing.md\n".to_string(),
+            "static let listAfterGap: CGFloat = Spacing.lg\n".to_string(),
+            "static let headingBeforeGap: CGFloat = Spacing.lg\n".to_string(),
+            "static let headingAfterGap: CGFloat = Spacing.sm\n".to_string(),
+            format!(
+                "static let listMarkerOpacity: Double = {}\n",
+                conversation::LIST_MARKER_OPACITY
+            ),
+            format!(
+                "static let userCardFillOpacity: Double = {}\n",
+                conversation::USER_CARD_FILL_OPACITY
+            ),
+            format!(
+                "static let userCardFillOpacityLight: Double = {}\n",
+                conversation::USER_CARD_FILL_OPACITY_LIGHT
+            ),
+            format!(
+                "static let userCardBorderOpacity: Double = {}\n",
+                conversation::USER_CARD_BORDER_OPACITY
+            ),
+            format!(
+                "static let userCardBorderOpacityLight: Double = {}\n",
+                conversation::USER_CARD_BORDER_OPACITY_LIGHT
+            ),
+            format!(
+                "static let approvalEdgeWidth: CGFloat = {}\n",
+                conversation::APPROVAL_EDGE_WIDTH_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let approvalFocusedTintOpacity: Double = {}\n",
+                conversation::APPROVAL_FOCUSED_TINT_OPACITY
+            ),
+            format!(
+                "static let approvalUnfocusedBorderOpacity: Double = {}\n",
+                conversation::APPROVAL_UNFOCUSED_BORDER_OPACITY
+            ),
+            format!(
+                "static let questionOptionFontSize: CGFloat = {}\n",
+                conversation::QUESTION_OPTION_FONT_SIZE_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let railMaxHeight: CGFloat = {}\n",
+                conversation::RAIL_MAX_HEIGHT_PX
+            ),
+            format!(
+                "static let railRuleWidth: CGFloat = {}\n",
+                conversation::RAIL_RULE_WIDTH_PX.trim_end_matches("px")
+            ),
+            format!(
+                "static let railRowMinHeight: CGFloat = {}\n",
+                conversation::RAIL_ROW_MIN_HEIGHT_PX
+            ),
+            format!(
+                "static let milestoneMaxLength: Int = {}\n",
+                conversation::MILESTONE_MAX_LENGTH
+            ),
+        ] {
+            assert!(
+                conv_block.contains(&line),
+                "ConversationMetrics has no `{line}`"
+            );
+        }
+        assert_eq!(
+            conversation::PROSE_LINE_GAP_PX,
+            spacing::XS + spacing::PIXEL
+        );
+        assert_eq!(
+            conversation::PARAGRAPH_GAP_PX,
+            spacing::MD + spacing::HAIRLINE
+        );
+        assert_eq!(conversation::LIST_ITEM_GAP_PX, spacing::XS);
+        assert_eq!(conversation::LIST_BEFORE_GAP_PX, spacing::MD);
+        assert_eq!(conversation::LIST_AFTER_GAP_PX, spacing::LG);
+        assert_eq!(conversation::HEADING_BEFORE_GAP_PX, spacing::LG);
+        assert_eq!(conversation::HEADING_AFTER_GAP_PX, spacing::SM);
+    }
+
+    #[test]
+    fn values_match_act_menu_overlay_swift() {
+        let swift = include_str!("../../../../macos/Sources/Views/Overlays/ActMenuOverlay.swift");
+        for needle in [
+            format!(
+                "min({}, size.width - 2 * Spacing.md)",
+                act_menu::MAX_WIDTH_PX
+            ),
+            "inset: Spacing.md, gap: Spacing.xs".to_string(),
+            "width: Spacing.hairline + Spacing.pixel".to_string(),
+            format!(
+                "minHeight: decision ? {} : {}",
+                act_menu::DECISION_MIN_HEIGHT_PX,
+                act_menu::ROW_MIN_HEIGHT_PX
+            ),
+            "key(row.key).frame(minWidth: TaskReviewMetrics.keycapMinWidth".to_string(),
+            "key(row.key).frame(minWidth: Spacing.panel".to_string(),
+            ".padding(.leading, TaskReviewMetrics.keycapMinWidth + Spacing.sm)".to_string(),
+            "width: Spacing.hairline".to_string(),
+            ".padding(.leading, Spacing.xs)".to_string(),
+        ] {
+            assert!(
+                swift.contains(&needle),
+                "ActMenuOverlay.swift has no `{needle}`"
+            );
+        }
     }
 }

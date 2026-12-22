@@ -70,7 +70,8 @@ defmodule Minga.Buffer.OperationTest do
               trailing_newline? <- boolean(),
               first <- integer(0..(length(lines) + 1)),
               span <- integer(0..(length(lines) + 1)),
-              shift <- member_of([{:indent, "  "}, {:indent, "\t"}, {:dedent, 2}, {:dedent, 4}])
+              shift <-
+                member_of([{:indent, "  "}, {:indent, "\t"}, {:dedent, 2, 1}, {:dedent, 4, 1}])
             ) do
         text = Enum.join(lines, "\n") <> if(trailing_newline?, do: "\n", else: "")
         doc = Document.new(text)
@@ -96,6 +97,7 @@ defmodule Minga.Buffer.OperationTest do
       assert Operation.dedent_bytes(" \tx", 4) == 1
       assert Operation.dedent_bytes("x", 4) == 0
       assert Operation.dedent_bytes("", 4) == 0
+      assert Operation.dedent_bytes(" \t   x", 4, 2) == 2
     end
   end
 
@@ -571,8 +573,8 @@ defmodule Minga.Buffer.OperationTest do
 
   defp reference_line(line, {:indent, unit}), do: unit <> line
 
-  defp reference_line(line, {:dedent, width}) do
-    removed = Operation.dedent_bytes(line, width)
+  defp reference_line(line, {:dedent, width, count}) do
+    removed = Operation.dedent_bytes(line, width, count)
     binary_part(line, removed, byte_size(line) - removed)
   end
 

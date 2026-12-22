@@ -18,13 +18,16 @@ defmodule MingaEditor.Renderer.RenderWindow do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.ChangeLog
   alias MingaEditor.FoldMap
   alias Minga.Editing.Fold.Range, as: FoldRange
   alias MingaEditor.Viewport
+  alias MingaEditor.Window, as: EditorWindow
   alias MingaEditor.Window.Content
   alias MingaEditor.RenderPipeline.WindowIntent
   alias MingaEditor.Renderer.WindowCache, as: RenderCache
   alias MingaEditor.Window.ScrollVelocity
+  alias Minga.RenderModel.Window.ScrollAuthority
   alias MingaEditor.UI.Popup.Active, as: PopupActive
 
   @typedoc "Unique identifier for a window."
@@ -45,6 +48,8 @@ defmodule MingaEditor.Renderer.RenderWindow do
     :scroll_detach_cursor,
     :scroll_echo_anchor,
     :authoritative_scroll_seq,
+    :scroll_ack,
+    :fold_generation,
     :horizontal_pan_ack
   ]
 
@@ -55,6 +60,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
           content: Content.t(),
           viewport: Viewport.t(),
           content_fit: {pos_integer(), pos_integer()} | nil,
+          row_fit: {pos_integer(), pos_integer(), boolean(), pos_integer()} | nil,
           cursor: Buffer.position(),
           fold_map: FoldMap.t(),
           fold_ranges: [FoldRange.t()],
@@ -65,11 +71,34 @@ defmodule MingaEditor.Renderer.RenderWindow do
           scroll_detach_cursor: Buffer.position() | nil,
           scroll_echo_anchor: Viewport.scroll_anchor() | nil,
           authoritative_scroll_seq: non_neg_integer(),
-          horizontal_pan_ack: non_neg_integer()
+          scroll_ack: non_neg_integer(),
+          fold_generation: non_neg_integer(),
+          horizontal_pan_ack: non_neg_integer(),
+          editor_content_epoch: non_neg_integer(),
+          anchor_sequence: ChangeLog.sequence() | nil,
+          cursor_sequence: ChangeLog.sequence() | nil,
+          wheel_gen: non_neg_integer(),
+          last_wheel_auth_seq: non_neg_integer(),
+          geometry_gen: non_neg_integer(),
+          reattached?: boolean(),
+          stale_pre_reanchor?: boolean()
         }
 
   @enforce_keys @fields
-  defstruct @fields ++ [content_fit: nil, source_authorship: nil]
+  defstruct @fields ++
+              [
+                content_fit: nil,
+                row_fit: nil,
+                source_authorship: nil,
+                editor_content_epoch: 0,
+                anchor_sequence: nil,
+                cursor_sequence: nil,
+                wheel_gen: 0,
+                last_wheel_auth_seq: 0,
+                geometry_gen: 0,
+                reattached?: false,
+                stale_pre_reanchor?: false
+              ]
 
   @spec materialize(
           MingaEditor.Window.id(),
@@ -85,6 +114,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
       fills_editor: carrier.fills_editor,
       viewport: carrier.viewport,
       content_fit: carrier.content_fit,
+      row_fit: carrier.row_fit,
       cursor: carrier.cursor,
       fold_map: carrier.fold_map,
       fold_ranges: carrier.fold_ranges,
@@ -95,7 +125,15 @@ defmodule MingaEditor.Renderer.RenderWindow do
       scroll_detach_cursor: carrier.scroll_detach_cursor,
       scroll_echo_anchor: carrier.scroll_echo_anchor,
       authoritative_scroll_seq: carrier.authoritative_scroll_seq,
-      horizontal_pan_ack: carrier.horizontal_pan_ack
+      scroll_ack: carrier.scroll_ack,
+      fold_generation: carrier.fold_generation,
+      horizontal_pan_ack: carrier.horizontal_pan_ack,
+      editor_content_epoch: carrier.editor_content_epoch,
+      anchor_sequence: carrier.anchor_sequence,
+      cursor_sequence: carrier.cursor_sequence,
+      wheel_gen: carrier.wheel_gen,
+      last_wheel_auth_seq: carrier.last_wheel_auth_seq,
+      geometry_gen: carrier.geometry_gen
     }
   end
 
@@ -146,39 +184,190 @@ defmodule MingaEditor.Renderer.RenderWindow do
   @spec scroll_seq(t()) :: non_neg_integer()
   def scroll_seq(%__MODULE__{render_cache: cache}), do: RenderCache.scroll_seq(cache)
 
-  @doc """
-  Settles the per-frame `scroll_seq` decision against the render cache baseline.
+  @doc "Returns the window's authoritative scroll token (`Minga.RenderModel.Window.ScrollAuthority`)."
+  @spec authoritative_scroll_seq(t()) :: non_neg_integer()
+  def authoritative_scroll_seq(%__MODULE__{authoritative_scroll_seq: seq}), do: seq
 
-  Delegates to `MingaEditor.Renderer.WindowCache.settle_scroll_seq/4` with the
-  committed pane position, the input path's `scroll_echo_anchor`, and the
-  `authoritative_scroll_seq` request counter set by command
-  handlers. `scroll_seq` advances when EITHER an authoritative jump was marked
-  since the last settle OR the top moved to a value that is neither the previous
-  committed top nor a frontend-reported free-scroll top (a genuine BEAM-initiated
-  anchor move). Wheel/trackpad free-scroll frames share the reported top, so they are
-  echoes and do not advance the sequence. A jump that also moves the top bumps
-  once, not twice (a single OR decision per settle). The counter, its baseline,
-  and the authoritative-request baseline all live in the render cache, so the
-  sequence is monotonic across the serially threaded, written-back render cache.
+  @doc "Returns the latest acknowledged client vertical scroll sequence."
+  @spec scroll_ack(t()) :: non_neg_integer()
+  def scroll_ack(%__MODULE__{scroll_ack: ack}), do: ack
+
+  @doc "Returns the monotonic fold generation counter for this window."
+  @spec fold_generation(t()) :: non_neg_integer()
+  def fold_generation(%__MODULE__{fold_generation: gen}), do: gen
+
+  @doc "Clears any stale per-frame cursor-follow reanchor or reattach marker at the start of scroll prefetch."
+  @spec clear_reanchor_observation(t()) :: t()
+  def clear_reanchor_observation(%__MODULE__{render_cache: cache} = window) do
+    %{
+      window
+      | render_cache: RenderCache.put_reanchor_auth_seq(cache, nil),
+        reattached?: false,
+        stale_pre_reanchor?: false
+    }
+  end
+
+  @doc """
+  Records a cursor-follow re-anchor on the render window and propagates it via observation.
+
+  The renderer issues its own token (`ScrollAuthority.next_renderer/2`, `NextRendAuth` in the scroll model) above both the editor's token and the last token this cache settled, so it never repeats a token the editor issued or will issue.
   """
-  @spec settle_scroll_seq(t()) :: t()
+  @spec record_cursor_follow_reanchor(t()) :: t()
+  def record_cursor_follow_reanchor(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
+      ) do
+    next_auth = ScrollAuthority.next_renderer(auth_seq, RenderCache.last_authoritative_seq(cache))
+
+    %{
+      window
+      | authoritative_scroll_seq: next_auth,
+        scroll_echo_anchor: nil,
+        scroll_detach_cursor: nil,
+        render_cache: RenderCache.put_reanchor_auth_seq(cache, next_auth)
+    }
+  end
+
+  @doc """
+  Records that a buffer edit forced this render window to a new top line while the renderer stepped it through edits the editor had not yet applied.
+
+  It drops the wheel detachment like an editor jump, but the renderer issues the token (`ScrollAuthority.next_renderer/2`), as `StepRecEdit` does for the renderer in the scroll model, so it cannot repeat a token the editor issues.
+  """
+  @spec record_edit_reanchor(t()) :: t()
+  def record_edit_reanchor(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
+      ) do
+    %{
+      window
+      | authoritative_scroll_seq:
+          ScrollAuthority.next_renderer(auth_seq, RenderCache.last_authoritative_seq(cache)),
+        scroll_detach_cursor: nil,
+        scroll_echo_anchor: nil,
+        scroll_velocity: ScrollVelocity.new()
+    }
+  end
+
+  @doc """
+  Raises the frame's token to the last token this cache settled when the editor has not caught up with it yet.
+
+  A frame never carries a token below one the renderer already sent for this window, even when the receipt that would have taught the editor that token was superseded (`AuthMax(s.auth, r.lastAuth)` in the scroll model). Otherwise the frontend would stamp its next wheel report with the older token and the renderer would treat that report as sent before its own re-anchor.
+
+  When the editor's token is older than that one (`pre_last_auth?`), the wheel echo is dropped as well, as the model's `echoEff` does: the top this frame keeps was set by a wheel sent before the renderer's last move, so the frontend must be told about it as a renderer move and not have it pass as its own echo.
+  """
+  @spec adopt_settled_authority(t(), boolean()) :: t()
+  def adopt_settled_authority(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window,
+        pre_last_auth?
+      )
+      when is_boolean(pre_last_auth?) do
+    window = %{
+      window
+      | authoritative_scroll_seq: max(auth_seq, RenderCache.last_authoritative_seq(cache))
+    }
+
+    if pre_last_auth?, do: %{window | scroll_echo_anchor: nil}, else: window
+  end
+
+  @doc """
+  Issues a renderer token for a frame that moves the view away from the last anchor this cache settled, while the editor has not caught up with the last token.
+
+  This is `anchorSuperseded` in the scroll model's `RenderStep`. The frame is not the stale one (the pane's facts changed, for example a resize), so it keeps its own top, and that top differs from where the frontend last drew this window. The move needs a token of its own, because a wheel the frontend sent while it showed the earlier frame carries the last token and the editor only rejects strictly older ones. The wheel echo is dropped for the same reason `adopt_settled_authority/2` drops it.
+  """
+  @spec supersede_settled_anchor(t()) :: t()
+  def supersede_settled_anchor(
+        %__MODULE__{authoritative_scroll_seq: auth_seq, render_cache: cache} = window
+      ) do
+    %{
+      window
+      | authoritative_scroll_seq:
+          ScrollAuthority.next_renderer(auth_seq, RenderCache.last_authoritative_seq(cache)),
+        scroll_echo_anchor: nil
+    }
+  end
+
+  @doc "Marks whether the active cursor moved away from the wheel detach marker this frame."
+  @spec put_reattached(t(), boolean()) :: t()
+  def put_reattached(%__MODULE__{} = window, reattached?) when is_boolean(reattached?),
+    do: %{window | reattached?: reattached?}
+
+  @doc "Records a stale pre-reanchor frame whose observation carries rebased lastAnchor forward."
+  @spec mark_stale_pre_reanchor(t(), non_neg_integer()) :: t()
+  def mark_stale_pre_reanchor(%__MODULE__{} = window, cache_auth_seq)
+      when is_integer(cache_auth_seq) do
+    %{
+      window
+      | authoritative_scroll_seq: max(window.authoritative_scroll_seq, cache_auth_seq),
+        scroll_detach_cursor: nil,
+        scroll_echo_anchor: nil,
+        stale_pre_reanchor?: true
+    }
+  end
+
+  @doc "Steps unseen buffer edits onto this render window before fitting or cursor-following."
+  @spec step_changes(
+          t(),
+          [ChangeLog.bounded_delta()] | :reset_required,
+          boolean(),
+          ChangeLog.sequence() | nil,
+          non_neg_integer() | nil,
+          boolean()
+        ) :: t()
+  def step_changes(
+        %__MODULE__{} = window,
+        changes,
+        active?,
+        final_sequence,
+        fallback_last_line,
+        follow_inactive_cursor?
+      ) do
+    EditorWindow.step_changes(
+      window,
+      changes,
+      active?,
+      final_sequence,
+      fallback_last_line,
+      follow_inactive_cursor?
+    )
+  end
+
+  @spec settle_scroll_seq(t(), keyword()) :: t()
   def settle_scroll_seq(
         %__MODULE__{
           render_cache: cache,
           viewport: %Viewport{} = viewport,
           scroll_echo_anchor: echo_anchor,
-          authoritative_scroll_seq: auth_seq
-        } = window
+          authoritative_scroll_seq: auth_seq,
+          fold_map: fold_map
+        } = window,
+        opts \\ []
       ) do
     anchor = Viewport.scroll_anchor(viewport)
-    %{window | render_cache: RenderCache.settle_scroll_seq(cache, anchor, echo_anchor, auth_seq)}
+
+    opts =
+      opts
+      |> Keyword.put_new(:fold_map, fold_map)
+      |> Keyword.put_new(:pane, scroll_pane(window))
+
+    %{
+      window
+      | render_cache: RenderCache.settle_scroll_seq(cache, anchor, echo_anchor, auth_seq, opts)
+    }
   end
+
+  @spec scroll_pane(t()) :: RenderCache.scroll_pane()
+  defp scroll_pane(%__MODULE__{} = window),
+    do: {window.editor_content_epoch, window.geometry_gen, window.fold_generation, window.cursor}
 
   @doc "Tests whether this frame should follow the cursor without changing the editor's gesture."
   @spec scroll_follow_cursor?(t(), Buffer.position(), integer()) :: boolean()
-  def scroll_follow_cursor?(%__MODULE__{} = window, cursor_pos, now_ms) do
-    ScrollVelocity.tier(window.scroll_velocity, now_ms) == :idle and
-      (is_nil(window.scroll_detach_cursor) or window.scroll_detach_cursor !== cursor_pos)
+  def scroll_follow_cursor?(%__MODULE__{scroll_detach_cursor: nil}, _cursor_pos, _now_ms),
+    do: true
+
+  def scroll_follow_cursor?(
+        %__MODULE__{scroll_detach_cursor: detach_cursor},
+        cursor_pos,
+        _now_ms
+      ) do
+    detach_cursor !== cursor_pos
   end
 
   # ── Full invalidation ─────────────────────────────────────────────────────
@@ -251,10 +440,10 @@ defmodule MingaEditor.Renderer.RenderWindow do
     %{window | render_cache: RenderCache.put_lineage(cache, buffer, identity, sequence)}
   end
 
-  @doc "Returns the renderer-consumed version pinned for bounded line fetches."
-  @spec expected_buffer_version(t()) :: non_neg_integer() | nil
-  def expected_buffer_version(%__MODULE__{render_cache: cache}),
-    do: RenderCache.fetch_version(cache)
+  @doc "Returns the renderer-consumed `{version, sequence}` pinned for bounded line fetches."
+  @spec expected_buffer_revision(t()) :: {non_neg_integer(), non_neg_integer()} | nil
+  def expected_buffer_revision(%__MODULE__{render_cache: cache}),
+    do: RenderCache.fetch_revision(cache)
 
   @doc "Returns the producer-owned stable row-slot allocator."
   @spec row_slot_allocator(t()) :: Minga.RenderModel.Window.RowSlotAllocator.t()
@@ -458,11 +647,18 @@ defmodule MingaEditor.Renderer.RenderWindow do
     %{window | render_cache: RenderCache.mark_reset_pending(cache)}
   end
 
-  @doc "Prepares the retained GUI content epoch for the current frame."
-  @spec prepare_render_epoch(t(), term()) :: {t(), non_neg_integer(), boolean()}
-  def prepare_render_epoch(%__MODULE__{render_cache: cache} = window, reset_fingerprint) do
-    {cache, epoch, full_refresh?} = RenderCache.prepare_epoch(cache, reset_fingerprint)
-    {%{window | render_cache: cache}, epoch, full_refresh?}
+  @doc "Prepares the retained GUI content epoch and scroll reset flag for the current frame."
+  @spec prepare_render_epoch(t(), term(), term()) ::
+          {t(), non_neg_integer(), boolean(), boolean()}
+  def prepare_render_epoch(
+        %__MODULE__{render_cache: cache} = window,
+        reset_fingerprint,
+        scroll_reset_fingerprint \\ nil
+      ) do
+    {cache, epoch, full_refresh?, scroll_reset_required?} =
+      RenderCache.prepare_scroll_epoch(cache, reset_fingerprint, scroll_reset_fingerprint)
+
+    {%{window | render_cache: cache}, epoch, full_refresh?, scroll_reset_required?}
   end
 
   @doc "Returns a cached wrapped visual row total when the key matches."

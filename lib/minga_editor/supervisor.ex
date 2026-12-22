@@ -97,7 +97,7 @@ defmodule MingaEditor.Supervisor do
   end
 
   defp init_for_mode(:interactive, opts) do
-    backend = Keyword.get(opts, :backend, :tui)
+    backend = Keyword.get(opts, :backend, Resolve.default_backend())
     # Copies of composer images opened for viewing belong to drafts that ended with the last run.
     :ok = MingaEditor.Agent.ImageOpen.clear()
     frontend_opts = frontend_options(backend, Resolve.renderer_path(backend))
@@ -146,7 +146,7 @@ defmodule MingaEditor.Supervisor do
   @spec frontend_options(Manager.backend(), String.t()) :: [Manager.start_opt()]
   defp frontend_options(:gtk, path) do
     if not File.regular?(path) do
-      raise "GTK4 renderer not found at #{path}. Install minga-gtk or run `make native.gtk`."
+      raise "GTK4 renderer not found at #{path}. Install minga or run `make native.gtk`."
     end
 
     [backend: :gtk, renderer_path: path, port_mode: :spawn, renderer_env: fn -> [] end]

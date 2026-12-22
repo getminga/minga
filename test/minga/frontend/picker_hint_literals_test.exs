@@ -10,7 +10,6 @@ defmodule Minga.Frontend.PickerHintLiteralsTest do
   @root Path.expand("../../..", __DIR__)
 
   @picker_sources [
-    "go/tui/internal/ui/render_chrome.go",
     "macos/Sources/Views/Overlays/PickerOverlay.swift"
   ]
 

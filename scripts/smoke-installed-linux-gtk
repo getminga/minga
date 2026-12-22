@@ -18,20 +18,22 @@ install -d -m 700 "$XDG_RUNTIME_DIR" "$TMPDIR"
 cd "$home"
 
 renderer="/usr/lib/minga/lib/minga-$version/priv/minga-renderer-gtk"
-desktop=/usr/share/applications/minga-gtk.desktop
+desktop=/usr/share/applications/dev.mingacode.Minga.desktop
 [[ -x $renderer ]] || { echo "Missing installed GTK renderer: $renderer" >&2; exit 1; }
 [[ $(minga --version) == "minga $version" ]]
 desktop-file-validate "$desktop"
-grep -Fx 'Exec=minga +gui %f' "$desktop"
+grep -Fx 'Exec=minga %f' "$desktop"
+grep -Fx 'Icon=dev.mingacode.Minga' "$desktop"
 grep -Fx 'Terminal=false' "$desktop"
+[[ -f /usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg ]]
 
-if env -u DISPLAY -u WAYLAND_DISPLAY minga +gui > no-environment.log 2>&1; then
-  echo 'Explicit GUI launch accepted a missing display' >&2
+if env -u DISPLAY -u WAYLAND_DISPLAY minga > no-environment.log 2>&1; then
+  echo 'Graphical launch accepted a missing display' >&2
   exit 1
 fi
 grep -F 'requires a Wayland or X11 display' no-environment.log
 status=0
-timeout 15 env -u WAYLAND_DISPLAY DISPLAY=:12345 GDK_BACKEND=x11 minga +gui --minimal --safe > no-display.log 2>&1 || status=$?
+timeout 15 env -u WAYLAND_DISPLAY DISPLAY=:12345 GDK_BACKEND=x11 minga --minimal --safe > no-display.log 2>&1 || status=$?
 if [[ $status != 1 ]]; then
   echo "Expected the installed GUI to exit 1 on an unreachable X11 display; got $status" >&2
   cat no-display.log >&2

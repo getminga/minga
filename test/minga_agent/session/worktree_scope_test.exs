@@ -167,19 +167,140 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
              "main"
   end
 
+  test "approval shows and executes a relative edit in the selected checkout", ctx do
+    assert {:ok, _} = Options.set(ctx.options_name, :agent_tool_approval, :destructive)
+
+    assert {:ok, _} =
+             Options.set(ctx.options_name, :agent_tool_permissions, %{"edit_file" => "ask"})
+
+    path = "source.txt"
+
+    args = %{
+      "path" => path,
+      "expected_revision" => read_revision(ctx.sibling, path),
+      "edits" => [%{"old_text" => "feature", "new_text" => "updated"}]
+    }
+
+    cleanup_review_index(ctx.sibling)
+
+    session =
+      start_session(ctx,
+        tool_calls: [
+          {"set_worktree", %{"path" => "../feature"}, "select"},
+          {"edit_file", args, "edit"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Update the selected checkout's source")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending, %Public{name: "set_worktree", target: select}}}
+
+    assert :ok = Session.respond_to_approval(session, select, :approve)
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{name: "edit_file", target: edit, preview: preview}}}
+
+    assert preview.lines == ["file: source.txt", "-feature", "+updated"]
+    assert preview.numbers == [0, 1, 1]
+    assert {preview.added, preview.removed} == {1, 1}
+
+    assert :ok = Session.respond_to_approval(session, edit, :approve)
+    await_done(session, "edit_file")
+
+    assert File.read!(Path.join(ctx.sibling, path)) == "updated"
+    assert File.read!(Path.join(ctx.project, path)) == "main"
+  end
+
+  test "an approved write cannot follow a retargeted symlink to a file with identical bytes",
+       ctx do
+    assert {:ok, _} =
+             Options.set(ctx.options_name, :agent_tool_permissions, %{"write_file" => "ask"})
+
+    first = Path.join(ctx.project, "source.txt")
+    second = Path.join(ctx.project, "other.txt")
+    link = Path.join(ctx.project, "alias.txt")
+    File.write!(second, File.read!(first))
+    File.ln_s!(first, link)
+
+    args = %{
+      "path" => "alias.txt",
+      "mode" => "replace",
+      "content" => "updated",
+      "expected_revision" => read_revision(ctx.project, link)
+    }
+
+    session = start_session(ctx, tool_calls: [{"write_file", args, "write-alias"}])
+    assert :ok = Session.send_prompt(session, "Update the file named by alias.txt")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{name: "write_file", target: target, preview: preview}}}
+
+    assert preview.kind == :diff
+    assert preview.lines == ["file: alias.txt", "-main", "+updated"]
+
+    File.rm!(link)
+    File.ln_s!(second, link)
+    assert :ok = Session.respond_to_approval(session, target, :approve)
+    await_done(session, "write_file")
+
+    result = saved_tool_result(ctx, session, "write-alias")
+    assert result.metadata.is_error
+    assert Enum.map_join(result.content, "", & &1.text) =~ "write target"
+    assert File.read!(first) == "main"
+    assert File.read!(second) == "main"
+  end
+
+  test "a stale edit publishes only a target and reason and cannot execute on approval", ctx do
+    assert {:ok, _} =
+             Options.set(ctx.options_name, :agent_tool_permissions, %{"edit_file" => "ask"})
+
+    path = "source.txt"
+    absolute = Path.join(ctx.project, path)
+    revision = read_revision(ctx.project, path)
+    File.write!(absolute, "changed since the read")
+
+    args = %{
+      "path" => path,
+      "expected_revision" => revision,
+      "edits" => [%{"old_text" => "main", "new_text" => "updated"}]
+    }
+
+    session = start_session(ctx, tool_calls: [{"edit_file", args, "stale-edit"}])
+    assert :ok = Session.send_prompt(session, "Update source.txt")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{
+                       name: "edit_file",
+                       target: target,
+                       args: public_args,
+                       preview: preview
+                     }}}
+
+    assert public_args == %{"path" => path}
+    assert preview.kind == :target
+
+    assert preview.lines == [
+             "file: source.txt",
+             "No diff is available: stale revision; read the file again"
+           ]
+
+    assert :ok = Session.respond_to_approval(session, target, :approve)
+    await_done(session, "edit_file")
+
+    result = saved_tool_result(ctx, session, "stale-edit")
+    assert result.metadata.is_error
+    assert Enum.map_join(result.content, "", & &1.text) =~ "stale revision"
+    assert File.read!(absolute) == "changed since the read"
+  end
+
   test "a sibling edit that waits for a save names the requested checkout path", ctx do
     path = Path.join(ctx.sibling, "source.txt")
     buffer = start_supervised!({Buffer.Process, file_path: path})
-
-    on_exit(fn ->
-      case Registry.lookup(Minga.Session.ReviewIndex.Registry, ctx.sibling) do
-        [{pid, _table}] ->
-          DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, pid)
-
-        [] ->
-          :ok
-      end
-    end)
+    cleanup_review_index(ctx.sibling)
 
     assert {:ok, _version} =
              Buffer.Process.replace_byte_range_if_version(
@@ -239,34 +360,36 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
     test "the working root is restored after #{@restart}", context do
       calls = :atomics.new(1, [])
 
-      client = fn model, _messages, _options ->
-        chunks =
-          case :atomics.add_get(calls, 1, 1) do
-            1 ->
-              response_chunks(true, 1,
-                tool_calls: [{"set_worktree", %{"path" => "../feature"}, "select"}]
-              )
+      client = fn model, messages, options ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+          chunks =
+            case :atomics.add_get(calls, 1, 1) do
+              1 ->
+                response_chunks(true, 1,
+                  tool_calls: [{"set_worktree", %{"path" => "../feature"}, "select"}]
+                )
 
-            3 ->
-              response_chunks(true, 3,
-                tool_calls: [{"read_file", %{"path" => "source.txt"}, "restored-read"}]
-              )
+              3 ->
+                response_chunks(true, 3,
+                  tool_calls: [{"read_file", %{"path" => "source.txt"}, "restored-read"}]
+                )
 
-            5 ->
-              response_chunks(true, 5,
-                tool_calls: [{"set_worktree", %{"path" => context.project}, "reselect"}]
-              )
+              5 ->
+                response_chunks(true, 5,
+                  tool_calls: [{"set_worktree", %{"path" => context.project}, "reselect"}]
+                )
 
-            6 ->
-              response_chunks(true, 6,
-                tool_calls: [{"read_file", %{"path" => "source.txt"}, "reselected-read"}]
-              )
+              6 ->
+                response_chunks(true, 6,
+                  tool_calls: [{"read_file", %{"path" => "source.txt"}, "reselected-read"}]
+                )
 
-            n ->
-              response_chunks(false, n, [])
-          end
+              n ->
+                response_chunks(false, n, [])
+            end
 
-        stream_response(model, chunks)
+          stream_response(model, chunks)
+        end
       end
 
       opts = [
@@ -335,6 +458,34 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
     restored = start_session(context, opts)
     assert :ok = Session.load_session(restored, record)
     restored
+  end
+
+  defp read_revision(root, path) do
+    {:ok, view} = ProjectView.direct(root)
+    retained = RetainedContextFixture.new(root, "preview-read")
+
+    context =
+      Context.new(
+        project_root: root,
+        project_view: view,
+        artifact_store: retained.artifact_store,
+        capture_key: retained.capture_key
+      )
+
+    assert {:ok, %Output{revision: revision}} = Context.capture_file(context, path)
+    Revision.token(revision)
+  end
+
+  defp cleanup_review_index(root) do
+    on_exit(fn ->
+      case Registry.lookup(Minga.Session.ReviewIndex.Registry, root) do
+        [{pid, _table}] ->
+          DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, pid)
+
+        [] ->
+          :ok
+      end
+    end)
   end
 
   defp git!(root, args) do

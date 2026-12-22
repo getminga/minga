@@ -15,6 +15,8 @@ defmodule MingaEditor.State.Mouse do
   resets on motion, timeout, or a click at a different position.
   """
 
+  alias Minga.Buffer.TextSnapshot
+  alias Minga.Mode.VisualState
   alias MingaEditor.WindowTree
   alias MingaEditor.Mouse.TextEvent
 
@@ -33,7 +35,10 @@ defmodule MingaEditor.State.Mouse do
              %{
                anchor: {non_neg_integer(), non_neg_integer()},
                origin_window: MingaEditor.Window.id(),
-               source: {:buffer, pid()} | {:text, pid(), non_neg_integer()},
+               source:
+                 {:buffer, pid()}
+                 | {:text, pid(), non_neg_integer(), non_neg_integer()},
+               anchor_snapshot: TextSnapshot.identity(),
                click_count: pos_integer()
              }}
   @type resize :: :idle | {:active, WindowTree.separator()}
@@ -44,7 +49,7 @@ defmodule MingaEditor.State.Mouse do
   @type click_position ::
           {integer(), integer()}
           | {:text, MingaEditor.Window.id(), pid(), non_neg_integer(), non_neg_integer(),
-             non_neg_integer()}
+             non_neg_integer(), non_neg_integer()}
           | {:fold_capsule, MingaEditor.Window.id(), pid(), non_neg_integer()}
           | {:buffer_control, MingaEditor.Window.id(), pid(), term()}
   @typedoc "Whether a press starts a click series or continues one."
@@ -68,9 +73,14 @@ defmodule MingaEditor.State.Mouse do
         }
 
   @doc "Begins a content drag bound to its originating window and buffer."
-  @spec start_drag(t(), {non_neg_integer(), non_neg_integer()}, MingaEditor.Window.id(), pid()) ::
-          t()
-  def start_drag(%__MODULE__{} = mouse, anchor, origin_window, buffer) when is_pid(buffer) do
+  @spec start_drag(
+          t(),
+          Minga.Buffer.position(),
+          MingaEditor.Window.id(),
+          VisualState.anchor_source()
+        ) :: t()
+  def start_drag(%__MODULE__{} = mouse, anchor, origin_window, {buffer, snapshot})
+      when is_pid(buffer) do
     %{
       mouse
       | drag:
@@ -79,21 +89,29 @@ defmodule MingaEditor.State.Mouse do
              anchor: anchor,
              origin_window: origin_window,
              source: {:buffer, buffer},
+             anchor_snapshot: snapshot,
              click_count: max(click_count(mouse), 1)
            }}
     }
   end
 
-  @doc "Begins a source-version-bound drag from an immutable text presentation."
+  @doc "Begins a source-revision-bound drag from an immutable text presentation."
   @spec start_text_drag(
           t(),
           {non_neg_integer(), non_neg_integer()},
           MingaEditor.Window.id(),
-          pid(),
-          non_neg_integer()
+          VisualState.anchor_source(),
+          {non_neg_integer(), non_neg_integer()}
         ) :: t()
-  def start_text_drag(%__MODULE__{} = mouse, anchor, origin_window, buffer, source_version)
-      when is_pid(buffer) and is_integer(source_version) and source_version >= 0 do
+  def start_text_drag(
+        %__MODULE__{} = mouse,
+        anchor,
+        origin_window,
+        {buffer, snapshot},
+        {source_version, source_sequence}
+      )
+      when is_pid(buffer) and is_integer(source_version) and source_version >= 0 and
+             is_integer(source_sequence) and source_sequence >= 0 do
     %{
       mouse
       | drag:
@@ -101,11 +119,19 @@ defmodule MingaEditor.State.Mouse do
            %{
              anchor: anchor,
              origin_window: origin_window,
-             source: {:text, buffer, source_version},
+             source: {:text, buffer, source_version, source_sequence},
+             anchor_snapshot: snapshot,
              click_count: max(click_count(mouse), 1)
            }}
     }
   end
+
+  @doc "Returns the buffer revision that produced the active drag's anchor."
+  @spec drag_anchor_source(t()) :: VisualState.anchor_source()
+  def drag_anchor_source(%__MODULE__{
+        drag: {:active, %{source: source, anchor_snapshot: snapshot}}
+      }),
+      do: {elem(source, 1), snapshot}
 
   @spec stop_drag(t()) :: t()
   def stop_drag(%__MODULE__{} = mouse), do: %{mouse | drag: :idle}
@@ -143,7 +169,7 @@ defmodule MingaEditor.State.Mouse do
 
   @spec active_text_drag(t()) ::
           {:active, {non_neg_integer(), non_neg_integer()}, MingaEditor.Window.id(), pid(),
-           non_neg_integer(), pos_integer()}
+           non_neg_integer(), non_neg_integer(), pos_integer()}
           | :idle
   def active_text_drag(%__MODULE__{
         drag:
@@ -151,11 +177,11 @@ defmodule MingaEditor.State.Mouse do
            %{
              anchor: anchor,
              origin_window: origin_window,
-             source: {:text, buffer, source_version},
+             source: {:text, buffer, source_version, source_sequence},
              click_count: click_count
            }}
       }) do
-    {:active, anchor, origin_window, buffer, source_version, click_count}
+    {:active, anchor, origin_window, buffer, source_version, source_sequence, click_count}
   end
 
   def active_text_drag(%__MODULE__{}), do: :idle
@@ -204,7 +230,7 @@ defmodule MingaEditor.State.Mouse do
           t(),
           MingaEditor.Window.id(),
           pid(),
-          non_neg_integer(),
+          {non_neg_integer(), non_neg_integer()},
           non_neg_integer(),
           non_neg_integer(),
           pos_integer(),
@@ -214,18 +240,19 @@ defmodule MingaEditor.State.Mouse do
         %__MODULE__{} = mouse,
         window_id,
         buffer,
-        source_version,
+        {source_version, source_sequence},
         row_id,
         utf16_offset,
         native_click_count,
         now
       )
       when is_integer(window_id) and window_id > 0 and is_pid(buffer) and
-             is_integer(source_version) and source_version >= 0 and is_integer(row_id) and
-             row_id >= 0 and is_integer(utf16_offset) and utf16_offset >= 0 and is_integer(now) do
+             is_integer(source_version) and source_version >= 0 and is_integer(source_sequence) and
+             source_sequence >= 0 and is_integer(row_id) and row_id >= 0 and
+             is_integer(utf16_offset) and utf16_offset >= 0 and is_integer(now) do
     record_press_identity(
       mouse,
-      {:text, window_id, buffer, source_version, row_id, utf16_offset},
+      {:text, window_id, buffer, source_version, source_sequence, row_id, utf16_offset},
       native_click_count,
       now
     )
@@ -365,8 +392,8 @@ defmodule MingaEditor.State.Mouse do
   end
 
   defp nearby_click_position?(
-         {:text, window_id, buffer, source_version, row_id, previous_offset},
-         {:text, window_id, buffer, source_version, row_id, offset}
+         {:text, window_id, buffer, source_version, source_sequence, row_id, previous_offset},
+         {:text, window_id, buffer, source_version, source_sequence, row_id, offset}
        ),
        do: abs(offset - previous_offset) <= @click_distance
 

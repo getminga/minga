@@ -8,7 +8,9 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
   @type root_ref :: reference()
   @type current_root :: {pid(), root_ref() | nil}
   @type gutter_leases :: %{
-          optional(pos_integer()) => {pos_integer(), Minga.Buffer.RendererConsume.review_lease()}
+          optional(pos_integer()) =>
+            {pos_integer(), Minga.Buffer.RendererConsume.review_lease(),
+             {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
         }
   @type t :: %__MODULE__{
           table: :ets.table(),
@@ -92,7 +94,10 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
     key = {:lease, presentation.window_id, presentation.presentation_id}
 
     case :ets.take(table, key) do
-      [{^key, {_buffer, _source_version, rows, _scroll_request, _settled_scroll_seq}}] ->
+      [
+        {^key,
+         {_buffer, _source_version, _source_sequence, rows, _scroll_request, _settled_scroll_seq}}
+      ] ->
         delete_active_if_exact(table, presentation.window_id, presentation.presentation_id)
         discard_prompt_owner(table, presentation)
         release_rows(table, rows)
@@ -181,12 +186,14 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
          %TextPresentation{identity: {:wrapped_resident, _, request, _}} = presentation,
          rows
        ) do
-    {presentation.buffer, presentation.source_version, rows, request,
-     presentation.settled_scroll_seq}
+    {presentation.buffer, presentation.source_version, presentation.source_sequence, rows,
+     request, presentation.settled_scroll_seq}
   end
 
-  defp lease(%TextPresentation{} = presentation, rows),
-    do: {presentation.buffer, presentation.source_version, rows, nil, nil}
+  defp lease(%TextPresentation{} = presentation, rows) do
+    {presentation.buffer, presentation.source_version, presentation.source_sequence, rows, nil,
+     nil}
+  end
 
   @spec publish_prompt_owner(:ets.tid(), TextPresentation.t()) :: :ok
   defp publish_prompt_owner(
@@ -225,8 +232,8 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
     :ets.insert(
       table,
       {{:scroll_root, presentation.window_id},
-       {presentation.buffer, presentation.source_version, basis, root,
-        presentation.settled_scroll_seq}}
+       {presentation.buffer, presentation.source_version, presentation.source_sequence, basis,
+        root, presentation.settled_scroll_seq}}
     )
 
     {:current, root}
@@ -240,7 +247,9 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
       {basis, counts} ->
         :ets.insert(
           table,
-          {key, {presentation.buffer, presentation.source_version, basis, counts}}
+          {key,
+           {presentation.buffer, presentation.source_version, presentation.source_sequence, basis,
+            counts}}
         )
 
         {:current, nil}

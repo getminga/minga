@@ -30,7 +30,7 @@ struct ConformancePixelRunnerTests {
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
             result: .applied(generation: 7, frameSeq: 12)) == nil)
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
-            result: .rejected(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, reason: .missingTheme)) == nil)
+            result: .rejected(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, reason: GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue, disposition: 1)) == nil)
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
             result: .windowRefMiss(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, windowId: 1)) == nil)
     }
@@ -38,7 +38,7 @@ struct ConformancePixelRunnerTests {
     @Test("a production shell-only commit cannot resample the previous editor frame")
     func shellOnlyCommitDoesNotQualifyRetainedEditorSnapshot() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 2, rows: 2, guiState: gui)
+        let dispatcher = CoreFrameHarness().makeDispatcher(cols: 2, rows: 2, guiState: gui)
         var result: FrameTransactionResult?
         dispatcher.onTransactionResult = { result = $0 }
         let rect = GUICellRect(row: 0, col: 0, width: 2, height: 2)
@@ -48,22 +48,21 @@ struct ConformancePixelRunnerTests {
             viewport: GUIViewportSummary(top: 0, left: 0, rows: 2, cols: 2,
                 totalLines: 2, visualRowOffset: 0, totalVisualRows: 2),
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, 32, 32, 32) }))
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, 32, 32, 32) })
+        dispatcher.deliver(.guiWindowContent(data: content))
+        dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
         let first = try #require(dispatcher.committedEditorSnapshot)
         #expect(result == .applied(generation: 1, frameSeq: 1))
         #expect(ConformancePixelRunner.snapshotForPixels(first, result: result) != nil)
 
         result = nil
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness([]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.deliver(.commitFrame(frameSeq: 2, seq: 0))
         #expect(result == .applied(generation: 1, frameSeq: 2))
         let retained = try #require(dispatcher.committedEditorSnapshot)
         #expect(retained.generation == first.generation && retained.frameSeq == first.frameSeq)

@@ -1,11 +1,11 @@
-/// Data types decoded from the BEAM's binary protocol.
+/// Values the BEAM's chrome commands carry, as the shared Rust core commits them and the app reads them from its snapshots.
 ///
 /// All types live inside the `Wire` namespace to distinguish them from
 /// SwiftUI view model types that share the same domain names. Protocol
-/// types represent the raw wire format; view model types in `*State.swift`
+/// types hold what the wire carries; view model types in `*State.swift`
 /// files add `Identifiable`, computed properties, and Swift-native types.
 ///
-/// Example: `Wire.ObservatoryNode` is decoded from the binary protocol.
+/// Example: `Wire.ObservatoryNode` is a node the core committed from the Observatory command.
 /// `WorkspacePresentationEntry` is the SwiftUI view model.
 ///
 /// These value types live in the MingaProtocol framework (Metal-free,
@@ -105,6 +105,38 @@ public struct AgentThinkingOption: Sendable, Equatable, Hashable {
     }
 }
 
+/// The conversation pane's one-row window label (gui_agent_chat section 0x16, ADR-0009): beside another window the
+/// BEAM reserves a label row above the conversation rect, and the conversation is either the focused window or not.
+/// `none` while the conversation fills the window, which then has no header.
+public enum AgentPaneLabel: String, Sendable, Equatable {
+    case none
+    case unfocused
+    case focused
+}
+
+/// Target window identity `{window_id, accessibility_generation}` carried by gui_agent_chat section 0x18
+/// so clicking a split conversation header focuses its pane.
+public struct AgentPaneTarget: Sendable, Equatable {
+    public let windowID: UInt16
+    public let generation: UInt64
+
+    public init(windowID: UInt16, generation: UInt64) {
+        self.windowID = windowID
+        self.generation = generation
+    }
+}
+
+/// Session clock anchor and active Review shortcut (gui_agent_chat section 0x19).
+public struct AgentChatReplyChrome: Sendable, Equatable {
+    public let sessionStartedAtUnixMs: UInt64?
+    public let reviewKey: String?
+
+    public init(sessionStartedAtUnixMs: UInt64?, reviewKey: String?) {
+        self.sessionStartedAtUnixMs = sessionStartedAtUnixMs
+        self.reviewKey = reviewKey
+    }
+}
+
 /// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
 /// the short label the header shows and the detail that separates reported tokens from estimated ones.
 public struct AgentContextUsage: Sendable, Equatable {
@@ -121,10 +153,12 @@ public struct AgentContextUsage: Sendable, Equatable {
 public struct AgentStopTarget: Sendable, Equatable {
     public let sessionID: String
     public let requestID: String
+    public let keyHint: String?
 
-    public init(sessionID: String, requestID: String) {
+    public init(sessionID: String, requestID: String, keyHint: String? = nil) {
         self.sessionID = sessionID
         self.requestID = requestID
+        self.keyHint = keyHint
     }
 }
 
@@ -193,7 +227,7 @@ public enum AgentApprovalDecision: Equatable, Sendable {
     case approveRuleProject
 }
 
-/// Namespace for all binary protocol data types decoded from the BEAM.
+/// Namespace for the values the BEAM's protocol carries, read from the shared Rust core's committed snapshots.
 public enum Wire {
 
     /// The displayed parent's activations and its optional, exact child pane.
@@ -261,8 +295,10 @@ public enum Wire {
             public let cursorColumn: UInt32
             public let flags: UInt8
             public let notice: String
+            /// Whether `prompt` shows U+FFFD for bytes the BEAM sent that are not UTF-8, so a byte offset measured in it does not name a byte of the BEAM's draft.
+            public let promptIsLossy: Bool
 
-            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String) {
+            public init(windowID: UInt16, parentRect: Rect, peekRect: Rect, token: String, parent: String, title: String, state: UInt8, elapsed: String, index: UInt16, siblings: [Sibling], brief: String, result: String, prompt: String, cursorRow: UInt32, cursorColumn: UInt32, flags: UInt8, notice: String, promptIsLossy: Bool = false) {
                 self.windowID = windowID
                 self.parentRect = parentRect
                 self.peekRect = peekRect
@@ -280,6 +316,7 @@ public enum Wire {
                 self.cursorColumn = cursorColumn
                 self.flags = flags
                 self.notice = notice
+                self.promptIsLossy = promptIsLossy
             }
 
             public var focused: Bool { flags & 1 != 0 }
@@ -305,6 +342,8 @@ public enum Wire {
     public struct AgentQueue: Sendable, Equatable {
         public enum Action: UInt8, Sendable {
             case select = 0, remove = 1, pasteAfter = 2, pasteBefore = 3, edit = 4, close = 5, composer = 6
+            /// Sends a waiting message now, so Minga reads it after its current step.
+            case sendNow = 7
         }
 
         public struct Origin: Sendable, Equatable, Hashable {
@@ -349,16 +388,26 @@ public enum Wire {
             public let identity: RowIdentity
             public let kind: Kind
             public let label: String
+            /// The message's first lines as typed, line breaks kept.
             public let preview: String
             public let attachmentCount: UInt16
+            /// How many lines the preview leaves out; the row says "N more lines".
+            public let moreLines: UInt16
+            /// Whether the row offers send now: a message waiting for the turn to end while Minga works.
+            public let sendNow: Bool
+            /// What goes with the message, each by its label.
+            public let attachments: [String]
             public var id: UInt64 { identity.id }
 
-            public init(identity: RowIdentity, kind: Kind, label: String, preview: String, attachmentCount: UInt16) {
+            public init(identity: RowIdentity, kind: Kind, label: String, preview: String, attachmentCount: UInt16, moreLines: UInt16 = 0, sendNow: Bool = false, attachments: [String] = []) {
                 self.identity = identity
                 self.kind = kind
                 self.label = label
                 self.preview = preview
                 self.attachmentCount = attachmentCount
+                self.moreLines = moreLines
+                self.sendNow = sendNow
+                self.attachments = attachments
             }
         }
 
@@ -415,7 +464,7 @@ public enum Wire {
         }
     }
 
-    /// One committed Diagnostics update. Metadata-only updates retain rows from the same offer.
+    /// The committed Diagnostics drawer with the rows of its offer, as the shared Rust core holds it.
     public struct DiagnosticsDrawer: Equatable, Sendable {
         public let offer: UInt64
         public let focused: Bool
@@ -423,13 +472,11 @@ public enum Wire {
         public let title: String
         public let hints: [TasksDrawer.Hint]
         public let empty: EmptyList?
-        public let replaceRows: Bool
-        public var rows: [DiagnosticDrawerRow]
+        public let rows: [DiagnosticDrawerRow]
 
-        /// Builds the decoded update without applying it to a frontend's resident rows.
         public init(
             offer: UInt64, focused: Bool, selectedID: UInt64, title: String,
-            hints: [TasksDrawer.Hint], empty: EmptyList?, replaceRows: Bool, rows: [DiagnosticDrawerRow]
+            hints: [TasksDrawer.Hint], empty: EmptyList?, rows: [DiagnosticDrawerRow]
         ) {
             self.offer = offer
             self.focused = focused
@@ -437,14 +484,12 @@ public enum Wire {
             self.title = title
             self.hints = hints
             self.empty = empty
-            self.replaceRows = replaceRows
             self.rows = rows
         }
 
         /// A cleared Diagnostics drawer that retains no rows.
         public static let hidden = DiagnosticsDrawer(
-            offer: 0, focused: false, selectedID: 0, title: "", hints: [], empty: nil,
-            replaceRows: true, rows: []
+            offer: 0, focused: false, selectedID: 0, title: "", hints: [], empty: nil, rows: []
         )
     }
 
@@ -461,7 +506,7 @@ public enum Wire {
         }
     }
 
-    /// One committed quickfix drawer update. Metadata-only updates retain rows from the same offer.
+    /// The committed quickfix drawer with the rows of its offer, as the shared Rust core holds it.
     public struct QuickfixDrawer: Equatable, Sendable {
         public let offer: UInt64
         public let focused: Bool
@@ -469,13 +514,11 @@ public enum Wire {
         public let currentID: UInt32
         public let title: String
         public let hints: [TasksDrawer.Hint]
-        public let replaceRows: Bool
-        public var rows: [QuickfixDrawerRow]
+        public let rows: [QuickfixDrawerRow]
 
-        /// Builds the decoded update without applying it to a frontend's resident rows.
         public init(
             offer: UInt64, focused: Bool, selectedID: UInt32, currentID: UInt32, title: String,
-            hints: [TasksDrawer.Hint], replaceRows: Bool, rows: [QuickfixDrawerRow]
+            hints: [TasksDrawer.Hint], rows: [QuickfixDrawerRow]
         ) {
             self.offer = offer
             self.focused = focused
@@ -483,14 +526,12 @@ public enum Wire {
             self.currentID = currentID
             self.title = title
             self.hints = hints
-            self.replaceRows = replaceRows
             self.rows = rows
         }
 
         /// A hidden quickfix drawer that retains no rows.
         public static let hidden = QuickfixDrawer(
-            offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [],
-            replaceRows: true, rows: []
+            offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [], rows: []
         )
     }
 
@@ -510,50 +551,6 @@ public enum Wire {
             self.tsSecs = tsSecs
             self.hasSource = hasSource
             self.text = text
-        }
-    }
-
-    /// One committed output update. Rows are a replacement or append, never a local filter.
-    public struct OutputDrawer: Equatable, Sendable {
-        public let offer: UInt64
-        public let streamInstance: UInt32
-        public let focused: Bool
-        public let title: String
-        public let levelMask: UInt8
-        public let subsystemMask: UInt8
-        public let query: String
-        public let selectedID: UInt32
-        public let follow: Bool
-        public let heightPercent: UInt8
-        public let replaceRows: Bool
-        public let firstRetainedID: UInt32
-        public let rows: [OutputDrawerRow]
-        public let anchorID: UInt32
-        public let resumeGeneration: UInt32
-        public let scrollSequence: UInt32
-
-        public init(
-            offer: UInt64, streamInstance: UInt32, focused: Bool, title: String, levelMask: UInt8,
-            subsystemMask: UInt8, query: String, selectedID: UInt32, follow: Bool, heightPercent: UInt8,
-            replaceRows: Bool, firstRetainedID: UInt32, rows: [OutputDrawerRow],
-            anchorID: UInt32, resumeGeneration: UInt32, scrollSequence: UInt32
-        ) {
-            self.offer = offer
-            self.streamInstance = streamInstance
-            self.focused = focused
-            self.title = title
-            self.levelMask = levelMask
-            self.subsystemMask = subsystemMask
-            self.query = query
-            self.selectedID = selectedID
-            self.follow = follow
-            self.heightPercent = heightPercent
-            self.replaceRows = replaceRows
-            self.firstRetainedID = firstRetainedID
-            self.rows = rows
-            self.anchorID = anchorID
-            self.resumeGeneration = resumeGeneration
-            self.scrollSequence = scrollSequence
         }
     }
 
@@ -713,7 +710,7 @@ public enum Wire {
             public let fields: [Field]
             public var expandable: Bool { flags & 1 != 0 }
             public var newFile: Bool { flags & 2 != 0 }
-            public var pinned: Bool { kind == .header || kind == .actions }
+            public var pinned: Bool { line >= 0xFFFFFFF0 }
             public init(id: String, parentID: String, kind: Kind, line: UInt32, flags: UInt8, fields: [Field]) {
                 self.id = id; self.parentID = parentID; self.kind = kind
                 self.line = line; self.flags = flags; self.fields = fields
@@ -752,52 +749,38 @@ public enum Wire {
         public let pinned: [TaskReview.Node]
         public let sectionIDs: Set<String>
         public let selectedFileID: String?
-        private let nodeWeight: FrameResourceWeight
 
-        public var resourceWeight: FrameResourceWeight {
-            var weight = nodeWeight
-            weight.arrayEntries += closedGroups.count
-            return weight
-        }
-
+        /// The document `update` makes, on `previous`'s nodes for a metadata update. Nil for a close, a metadata update `previous` cannot take, or nodes sharing a line or an id. A fold or selection that names no node is left out rather than refusing the review.
         public init?(update: TaskReview, previous: Self?) {
             guard update.generation != 0 else { return nil }
             if update.replaceNodes {
                 var nodes: [UInt32: TaskReview.Node] = [:]
                 var identities: Set<String> = []
-                var tally = FrameOwnedPayloadTally()
-                do {
-                    try tally.addEntries(update.nodes.count)
-                    for node in update.nodes {
-                        guard nodes.updateValue(node, forKey: node.line) == nil,
-                              identities.insert(node.id).inserted else { return nil }
-                        try tally.add(node.id)
-                        try tally.add(node.parentID)
-                        try tally.addEntries(node.fields.count)
-                        for field in node.fields { try tally.add(field.text) }
-                    }
-                } catch { return nil }
+                for node in update.nodes {
+                    guard nodes.updateValue(node, forKey: node.line) == nil,
+                          identities.insert(node.id).inserted else { return nil }
+                }
                 self.nodes = nodes
                 pinned = update.nodes.filter(\.pinned).sorted { $0.line < $1.line }
                 sectionIDs = Set(update.nodes.lazy.filter { $0.kind == .section }.map(\.id))
-                nodeWeight = tally.weight
             } else {
                 guard let previous, previous.generation == update.generation,
                       previous.windowID == update.windowID, update.nodes.isEmpty else { return nil }
                 nodes = previous.nodes
                 pinned = previous.pinned
                 sectionIDs = previous.sectionIDs
-                nodeWeight = previous.nodeWeight
             }
             windowID = update.windowID; generation = update.generation; offer = update.offer
-            selectedLine = update.selectedLine; closedGroups = update.closedGroups
-            if let line = selectedLine, let node = nodes[line] {
+            // The core accepts a fold or selection that names no node (the BEAM's own golden folds lines no node starts), so the document shows the review without it: such a fold collapses nothing and such a selection selects nothing.
+            let index = nodes
+            let node = update.selectedLine.flatMap { index[$0] }
+            selectedLine = node == nil ? nil : update.selectedLine
+            closedGroups = update.closedGroups.filter { index[$0]?.expandable == true }
+            if let node {
                 selectedFileID = node.kind == .file ? node.id : node.parentID
             } else {
                 selectedFileID = nil
             }
-            guard closedGroups.allSatisfy({ nodes[$0]?.expandable == true }),
-                  selectedLine.map({ nodes[$0] != nil }) ?? true else { return nil }
         }
     }
 
@@ -876,6 +859,8 @@ public enum Wire {
         public let repeatCount: UInt16
 
         public var dismissable: Bool { flags & 0x01 != 0 }
+        /// Flag bit 1: the actions are button chips with short `SPC !` keys, and the card carries no Messages action (docs/GUI_PROTOCOL.md, 0x99).
+        public var chipActions: Bool { flags & 0x02 != 0 }
 
         public init(id: String, level: NotificationLevel, flags: UInt8, createdAt: UInt64, updatedAt: UInt64, autoDismissMs: UInt32?, title: String, body: String, source: String, actions: [NotificationAction], repeatCount: UInt16 = 1) {
             self.id = id
@@ -1089,12 +1074,16 @@ public enum Wire {
         public let editingType: UInt8
         /// Pre-filled text for the editing field.
         public let editingText: String
+        /// Whether `editingText` was not valid UTF-8, so it shows U+FFFD where the BEAM's bytes were and does not stand for them.
+        public let editingTextIsLossy: Bool
+        /// Whether `path` or `relPath` was not valid UTF-8, so it reads as "" and no local URL can be built from it.
+        public let pathIsLossy: Bool
         /// BEAM-owned token for the admitted inline edit, or zero when no edit is active.
         public let editingToken: UInt32
         /// Extension-contributed familiarity/heat bucket 0...4, or 255 for none.
         public let heatLevel: UInt8
 
-        public init(pathHash: UInt32, id: String, path: String, isDir: Bool, isExpanded: Bool, isSelected: Bool, isFocused: Bool, isActive: Bool, isDirty: Bool, isEditing: Bool, isLastChild: Bool, depth: UInt8, gitStatus: UInt8, diagnosticErrorCount: UInt16, diagnosticWarningCount: UInt16, diagnosticInfoCount: UInt16, diagnosticHintCount: UInt16, guides: [Bool], icon: String, iconColorR: UInt8, iconColorG: UInt8, iconColorB: UInt8, name: String, relPath: String, editingType: UInt8, editingText: String, editingToken: UInt32 = 0, heatLevel: UInt8 = 255) {
+        public init(pathHash: UInt32, id: String, path: String, isDir: Bool, isExpanded: Bool, isSelected: Bool, isFocused: Bool, isActive: Bool, isDirty: Bool, isEditing: Bool, isLastChild: Bool, depth: UInt8, gitStatus: UInt8, diagnosticErrorCount: UInt16, diagnosticWarningCount: UInt16, diagnosticInfoCount: UInt16, diagnosticHintCount: UInt16, guides: [Bool], icon: String, iconColorR: UInt8, iconColorG: UInt8, iconColorB: UInt8, name: String, relPath: String, editingType: UInt8, editingText: String, editingTextIsLossy: Bool = false, pathIsLossy: Bool = false, editingToken: UInt32 = 0, heatLevel: UInt8 = 255) {
             self.pathHash = pathHash
             self.id = id
             self.path = path
@@ -1121,6 +1110,8 @@ public enum Wire {
             self.relPath = relPath
             self.editingType = editingType
             self.editingText = editingText
+            self.editingTextIsLossy = editingTextIsLossy
+            self.pathIsLossy = pathIsLossy
             self.editingToken = editingToken
             self.heatLevel = heatLevel
         }
@@ -1173,8 +1164,8 @@ public enum Wire {
     }
 
     /// One which-key row from gui_which_key (docs/GUI_PROTOCOL.md). `key` is the formatted key and
-    /// `codepoint` with `modifiers` the raw key a click presses; `count` and `platformKey` are final
-    /// display text, empty when there is none. `countTone` names the count's colour role.
+    /// `codepoint` with `modifiers` the raw key a click presses; `count`, `platformKey`, and `icon`
+    /// are final display or semantic values, empty when there is none. `countTone` names the count's colour role.
     public struct WhichKeyEntry: Sendable, Equatable {
         public let kind: UInt8  // 0 = command, 1 = group
         public let key: String
@@ -1185,11 +1176,13 @@ public enum Wire {
         public let count: String
         public let countTone: WhichKeyCountTone
         public let platformKey: String
+        public let icon: String
 
         public var isGroup: Bool { kind == 1 }
 
         public init(kind: UInt8, key: String, codepoint: UInt32 = 0, modifiers: UInt8 = 0, label: String,
-                    section: String = "", count: String = "", countTone: WhichKeyCountTone = .muted, platformKey: String = "") {
+                    section: String = "", count: String = "", countTone: WhichKeyCountTone = .muted,
+                    platformKey: String = "", icon: String = "") {
             self.kind = kind
             self.key = key
             self.codepoint = codepoint
@@ -1199,6 +1192,7 @@ public enum Wire {
             self.count = count
             self.countTone = countTone
             self.platformKey = platformKey
+            self.icon = icon
         }
     }
 
@@ -1292,8 +1286,12 @@ public enum Wire {
         public let state: SpineState?
         public let key: String
         public let label: String
+        /// The BEAM's name for what the item is ("file", "branch", "mcp"); the view picks the picture. Empty for none.
+        public let icon: String
+        /// Secondary text drawn after `text`, dimmer and smaller, such as the file's folder. Empty for none.
+        public let detail: String
 
-        public init(id: Int, kind: String = "custom", text: String, fgColor: UInt32, bgColor: UInt32, attrs: UInt8, command: String, drop: UInt8 = 0, compact: String? = nil, state: SpineState? = nil, key: String = "", label: String = "") {
+        public init(id: Int, kind: String = "custom", text: String, fgColor: UInt32, bgColor: UInt32, attrs: UInt8, command: String, drop: UInt8 = 0, compact: String? = nil, state: SpineState? = nil, key: String = "", label: String = "", icon: String = "", detail: String = "") {
             self.id = id
             self.kind = kind
             self.text = text
@@ -1306,6 +1304,8 @@ public enum Wire {
             self.state = state
             self.key = key
             self.label = label
+            self.icon = icon
+            self.detail = detail
         }
 
         public var isBold: Bool { attrs & 0x01 != 0 }
@@ -1601,7 +1601,7 @@ public enum Wire {
     }
 
     /// A horizontal split separator line.
-    public struct HorizontalSeparator: Sendable {
+    public struct HorizontalSeparator: Equatable, Sendable {
         public let row: UInt16
         public let col: UInt16
         public let width: UInt16
@@ -1807,165 +1807,6 @@ public enum Wire {
         }
     }
 
-    public enum AuthoredGutterRole: UInt8, Sendable {
-        case pending, deletion, kept, you, shared
-    }
-
-    public struct AuthoredGutterRegion: Hashable, Sendable {
-        public let role: AuthoredGutterRole
-        public let unit: UInt64
-        public let firstLine: UInt32
-        public let firstColumn: UInt32
-        public let lastLine: UInt32
-
-        public init(role: AuthoredGutterRole, unit: UInt64, firstLine: UInt32, firstColumn: UInt32, lastLine: UInt32) {
-            self.role = role
-            self.unit = unit
-            self.firstLine = firstLine
-            self.firstColumn = firstColumn
-            self.lastLine = lastLine
-        }
-
-        fileprivate static func precedes(_ first: Self, _ second: Self) -> Bool {
-            (first.firstLine, first.firstColumn, first.role.rawValue, first.unit, first.lastLine) <
-                (second.firstLine, second.firstColumn, second.role.rawValue, second.unit, second.lastLine)
-        }
-    }
-
-    public struct GutterAuthorship: Sendable {
-        fileprivate struct IndexedRegion: Sendable {
-            let region: AuthoredGutterRegion
-            let maxLast: UInt32
-        }
-
-        public let revision: UInt64
-        fileprivate let index: [IndexedRegion]
-        public let unitLabels: [UInt64: String]
-
-        public var isEmpty: Bool { index.isEmpty }
-
-        public func unitLabel(for unit: UInt64) -> String? {
-            guard unit != 0 else { return nil }
-            return unitLabels[unit]
-        }
-
-        /// Returns the committed strand on a source line, not the visual row index.
-        public func region(at line: UInt32, pin: Bool, continuation: Bool) -> (region: AuthoredGutterRegion, head: Bool, shared: Bool)? {
-            var low = 0
-            var high = index.count
-            while low < high {
-                let mid = low + (high - low) / 2
-                if index[mid].maxLast < line {
-                    low = mid + 1
-                } else {
-                    high = mid
-                }
-            }
-            var best: AuthoredGutterRegion?
-            var priority = 0
-            var you = false
-            for entry in index[low...] {
-                let region = entry.region
-                if region.firstLine > line { break }
-                if region.lastLine < line || (continuation && region.role == .deletion) { continue }
-                let rank: Int
-                switch region.role {
-                case .you:
-                    you = true
-                    rank = 1
-                case .kept:
-                    rank = 2
-                case .shared:
-                    you = true
-                    rank = 3
-                case .pending, .deletion:
-                    if region.firstLine == line && !continuation { rank = 6 }
-                    else { rank = pin ? 5 : 4 }
-                }
-                if rank > priority {
-                    best = region
-                    priority = rank
-                }
-            }
-            guard let best else { return nil }
-            return (best, priority >= 5, you && priority >= 3)
-        }
-    }
-
-    public enum GutterAuthorshipUpdate: Sendable {
-        public enum LabelsUpdate: Sendable, Equatable {
-            case retain
-            case replace([UInt64: String])
-        }
-
-        case snapshot(revision: UInt64, regions: [AuthoredGutterRegion], unitLabels: [UInt64: String] = [:])
-        case retain(revision: UInt64)
-        case patch(base: UInt64, revision: UInt64, added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion], labelsUpdate: LabelsUpdate = .retain)
-
-        func resolved(reusing previous: GutterAuthorship?, sourceLineCount: UInt32?) -> GutterAuthorship? {
-            switch self {
-            case .snapshot(let revision, let added, let unitLabels):
-                return replacing(revision: revision, previous: [], added: added, removed: [], unitLabels: unitLabels, sourceLineCount: sourceLineCount)
-            case .retain(let revision):
-                guard let previous, previous.revision == revision,
-                      Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
-                return previous
-            case .patch(let base, let revision, let added, let removed, let labelsUpdate):
-                guard let previous, previous.revision == base else { return nil }
-                let nextLabels: [UInt64: String]
-                switch labelsUpdate {
-                case .retain:
-                    nextLabels = previous.unitLabels
-                case .replace(let labels):
-                    nextLabels = labels
-                }
-                if added.isEmpty && removed.isEmpty {
-                    guard Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
-                    return GutterAuthorship(revision: revision, index: previous.index, unitLabels: nextLabels)
-                }
-                return replacing(revision: revision, previous: previous.index, added: added,
-                                 removed: removed, unitLabels: nextLabels, sourceLineCount: sourceLineCount)
-            }
-        }
-
-        private static func fits(_ lastLine: UInt32?, _ sourceLineCount: UInt32?) -> Bool {
-            guard let lastLine, let sourceLineCount else { return true }
-            return lastLine < sourceLineCount
-        }
-
-        private func replacing(
-            revision: UInt64, previous: [GutterAuthorship.IndexedRegion],
-            added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion],
-            unitLabels: [UInt64: String], sourceLineCount: UInt32?
-        ) -> GutterAuthorship? {
-            guard removed.count <= previous.count else { return nil }
-            var removals = Set(removed)
-            guard removals.count == removed.count else { return nil }
-            let additions = added.sorted(by: AuthoredGutterRegion.precedes)
-            var index: [GutterAuthorship.IndexedRegion] = []
-            index.reserveCapacity(previous.count - removed.count + added.count)
-            var next = 0
-            func append(_ region: AuthoredGutterRegion) -> Bool {
-                guard Self.fits(region.lastLine, sourceLineCount), index.last?.region != region else { return false }
-                let maxLast = max(region.lastLine, index.last?.maxLast ?? 0)
-                index.append(.init(region: region, maxLast: maxLast))
-                return true
-            }
-            for entry in previous where removals.remove(entry.region) == nil {
-                while next < additions.count && AuthoredGutterRegion.precedes(additions[next], entry.region) {
-                    guard append(additions[next]) else { return nil }
-                    next += 1
-                }
-                guard append(entry.region) else { return nil }
-            }
-            guard removals.isEmpty else { return nil }
-            for region in additions[next...] {
-                guard append(region) else { return nil }
-            }
-            return GutterAuthorship(revision: revision, index: index, unitLabels: unitLabels)
-        }
-    }
-
     /// One scrollbar overview mark: a source line where a diagnostic starts and the most severe severity there.
     public struct DiagnosticOverviewMark: Sendable, Equatable {
         public let line: UInt32
@@ -1989,12 +1830,6 @@ public enum Wire {
             self.revision = revision
             self.marks = marks
         }
-    }
-
-    /// How one gutter command carries the overview: the whole overview, or the committed one of the same revision.
-    public enum DiagnosticOverviewUpdate: Sendable, Equatable {
-        case replace(DiagnosticOverview)
-        case retain(revision: UInt64)
     }
 
     /// A signed review row's number-column mark, keyed by exact visual row ID.
@@ -2025,7 +1860,6 @@ public enum Wire {
         public let lineNumberWidth: UInt8
         public let signColWidth: UInt8
         public let entries: GutterEntries
-        public let authorship: GutterAuthorship?
         /// The document's diagnostics for the scrollbar overview, or nil when it has none.
         public let diagnosticOverview: DiagnosticOverview?
         public let reviewMarks: [UInt64: GutterReviewMark]
@@ -2042,7 +1876,7 @@ public enum Wire {
         }
 
         /// Creates resolved gutter state from an immutable entry collection.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entries: GutterEntries, authorship: GutterAuthorship? = nil, cursorDiagnostic: String? = nil, diagnosticOverview: DiagnosticOverview? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
+        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entries: GutterEntries, cursorDiagnostic: String? = nil, diagnosticOverview: DiagnosticOverview? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
             self.windowId = windowId
             self.contentRow = contentRow
             self.contentCol = contentCol
@@ -2055,129 +1889,8 @@ public enum Wire {
             self.lineNumberWidth = lineNumberWidth
             self.signColWidth = signColWidth
             self.entries = entries
-            self.authorship = authorship
             self.diagnosticOverview = diagnosticOverview
             self.reviewMarks = reviewMarks
-        }
-    }
-
-    /// Entry-state transition carried by one decoded gutter command.
-    public enum GutterEntryUpdate: Sendable {
-        case replace(GutterEntries)
-        case retainResident(ResidentGutterIdentity)
-    }
-
-    /// Decoded gutter metadata plus an unresolved replacement or retain transition.
-    ///
-    /// A retain transition is never committed directly. The frame transaction must resolve it
-    /// against a resident gutter with the same window, content epoch, and line count.
-    public struct WindowGutterUpdate: Sendable {
-        public let windowId: UInt16
-        public let contentRow: UInt16
-        public let contentCol: UInt16
-        public let contentHeight: UInt16
-        public let isActive: Bool
-        public let contentWidth: UInt16
-        public let cursorLine: UInt32
-        public let cursorDiagnostic: String?
-        public let lineNumberStyle: LineNumberStyle
-        public let lineNumberWidth: UInt8
-        public let signColWidth: UInt8
-        public let entryUpdate: GutterEntryUpdate
-        public let authorshipUpdate: GutterAuthorshipUpdate?
-        public let diagnosticOverviewUpdate: DiagnosticOverviewUpdate?
-        /// Complete visual-mark replacement, independent of resident entry retention.
-        public let reviewMarks: [UInt64: GutterReviewMark]
-
-        /// Creates one unresolved gutter transition from decoded wire fields.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entryUpdate: GutterEntryUpdate, authorshipUpdate: GutterAuthorshipUpdate? = nil, cursorDiagnostic: String? = nil, diagnosticOverviewUpdate: DiagnosticOverviewUpdate? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
-            self.windowId = windowId
-            self.contentRow = contentRow
-            self.contentCol = contentCol
-            self.contentHeight = contentHeight
-            self.isActive = isActive
-            self.contentWidth = contentWidth
-            self.cursorLine = cursorLine
-            self.cursorDiagnostic = cursorDiagnostic
-            self.lineNumberStyle = lineNumberStyle
-            self.lineNumberWidth = lineNumberWidth
-            self.signColWidth = signColWidth
-            self.entryUpdate = entryUpdate
-            self.authorshipUpdate = authorshipUpdate
-            self.diagnosticOverviewUpdate = diagnosticOverviewUpdate
-            self.reviewMarks = reviewMarks
-        }
-
-        /// Creates a replacement transition from resolved gutter state.
-        public init(replacing gutter: WindowGutter) {
-            self.init(
-                windowId: gutter.windowId, contentRow: gutter.contentRow,
-                contentCol: gutter.contentCol, contentHeight: gutter.contentHeight,
-                isActive: gutter.isActive, contentWidth: gutter.contentWidth,
-                cursorLine: gutter.cursorLine, lineNumberStyle: gutter.lineNumberStyle,
-                lineNumberWidth: gutter.lineNumberWidth, signColWidth: gutter.signColWidth,
-                entryUpdate: .replace(gutter.entries),
-                authorshipUpdate: gutter.authorship.map { .snapshot(revision: $0.revision, regions: $0.index.map(\.region), unitLabels: $0.unitLabels) },
-                cursorDiagnostic: gutter.cursorDiagnostic,
-                diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) },
-                reviewMarks: gutter.reviewMarks
-            )
-        }
-
-        /// Returns replacement entries for decoder and compatibility tests.
-        public var replacementEntries: GutterEntries? {
-            guard case .replace(let entries) = entryUpdate else { return nil }
-            return entries
-        }
-
-        /// Resolves this wire transition into immutable presentation state.
-        public func resolved(reusing previous: WindowGutter?) -> WindowGutter? {
-            let entries: GutterEntries
-            switch entryUpdate {
-            case .replace(let replacement):
-                entries = replacement
-            case .retainResident(let identity):
-                guard previous?.windowId == windowId,
-                      previous?.entries.residentIdentity == identity,
-                      let previousEntries = previous?.entries else { return nil }
-                entries = previousEntries
-            }
-
-            let authorship: GutterAuthorship?
-            if let authorshipUpdate {
-                let identity = entries.residentIdentity
-                let sameSource = identity != nil && previous?.windowId == windowId &&
-                    identity?.contentEpoch == previous?.entries.residentIdentity?.contentEpoch
-                guard let resolved = authorshipUpdate.resolved(
-                    reusing: sameSource ? previous?.authorship : nil,
-                    sourceLineCount: identity?.lineCount
-                ) else { return nil }
-                authorship = resolved
-            } else {
-                authorship = nil
-            }
-
-            // A retained overview names the revision this window already committed; anything else rejects the frame.
-            let diagnosticOverview: DiagnosticOverview?
-            switch diagnosticOverviewUpdate {
-            case nil:
-                diagnosticOverview = nil
-            case .replace(let overview):
-                diagnosticOverview = overview
-            case .retain(let revision):
-                guard previous?.windowId == windowId, let committed = previous?.diagnosticOverview,
-                      committed.revision == revision else { return nil }
-                diagnosticOverview = committed
-            }
-
-            return WindowGutter(
-                windowId: windowId, contentRow: contentRow, contentCol: contentCol,
-                contentHeight: contentHeight, isActive: isActive, contentWidth: contentWidth,
-                cursorLine: cursorLine, lineNumberStyle: lineNumberStyle,
-                lineNumberWidth: lineNumberWidth, signColWidth: signColWidth,
-                entries: entries, authorship: authorship, cursorDiagnostic: cursorDiagnostic,
-                diagnosticOverview: diagnosticOverview, reviewMarks: reviewMarks
-            )
         }
     }
 
@@ -2186,18 +1899,24 @@ public enum Wire {
     /// Inline completion popup for the agent prompt (mention or slash command).
     /// The BEAM sends at most 8 rows around the selection, then an optional quiet note ("+N more" or "Type to search files").
     public struct PromptCompletion: Sendable {
-        /// One row: `name` leads, `detail` follows in the secondary colour (a file's directory or a command's description), `tag` sits on the right ("open", "edited" or "M"), and `id` is what a click sends back.
+        /// One row: `name` leads, `detail` follows in the secondary colour (a file's directory or a command's description), `tag` sits on the right ("open", "edited" or "M" on a file, "current" on the thinking level in use), and `id` is what a click sends back.
         public struct Candidate: Sendable, Equatable {
             public let name: String
             public let detail: String
             public let id: String
             public let tag: String
+            /// The heading this row sits under, such as "Conversation"; empty for none. Rows of one group arrive together.
+            public let group: String
+            /// Grapheme indices of `name` the typed letters matched, ascending, for highlighting.
+            public let matches: [UInt16]
 
-            public init(name: String, detail: String = "", id: String, tag: String = "") {
+            public init(name: String, detail: String = "", id: String, tag: String = "", group: String = "", matches: [UInt16] = []) {
                 self.name = name
                 self.detail = detail
                 self.id = id
                 self.tag = tag
+                self.group = group
+                self.matches = matches
             }
         }
 
@@ -2347,16 +2066,33 @@ public enum Wire {
         }
     }
 
+    /// The BEAM's line counts for a committed edit or proposed edit.
+    public struct LineDiffCounts: Equatable, Sendable {
+        public let added: UInt32
+        public let removed: UInt32
+
+        public init(added: UInt32, removed: UInt32) {
+            self.added = added
+            self.removed = removed
+        }
+    }
+
     /// A tool call's sentence, shared state byte and optional recovery action; frontends render them as sent.
     public struct ToolStep: Equatable, Sendable {
         public let text: String
         public let state: UInt8
         public let folderRecovery: FolderRecoveryOffer?
+        public let diffCounts: LineDiffCounts?
+        public let startedAtUnixMs: UInt64?
+        public let stopKey: String?
 
-        public init(text: String = "", state: UInt8 = 0, folderRecovery: FolderRecoveryOffer? = nil) {
+        public init(text: String = "", state: UInt8 = 0, folderRecovery: FolderRecoveryOffer? = nil, diffCounts: LineDiffCounts? = nil, startedAtUnixMs: UInt64? = nil, stopKey: String? = nil) {
             self.text = text
             self.state = state
             self.folderRecovery = folderRecovery
+            self.diffCounts = diffCounts
+            self.startedAtUnixMs = startedAtUnixMs
+            self.stopKey = stopKey
         }
     }
 
@@ -2381,46 +2117,36 @@ public enum Wire {
         public let ruleText: String
         public let actions: [ApprovalAction]
         public let keyHint: AgentComposerHint?
+        public let filename: String?
+        public let diffCounts: LineDiffCounts?
 
-        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction], keyHint: AgentComposerHint? = nil) {
+        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction], keyHint: AgentComposerHint? = nil, filename: String? = nil, diffCounts: LineDiffCounts? = nil) {
             self.accessLines = accessLines
             self.ruleText = ruleText
             self.actions = actions
             self.keyHint = keyHint
+            self.filename = filename
+            self.diffCounts = diffCounts
         }
     }
 
-    /// A chat message from gui_agent_transcript, with a stable BEAM-assigned ID.
-    public struct ChatMessage: Sendable {
-        /// Stable uint32 ID assigned by the BEAM. Persists across streaming updates.
-        public let beamId: UInt32
-        public let content: ChatMessageContent
-        public let retainedOutputOffer: RetainedOutputOffer?
-        public let sourceOffer: TranscriptSourceOffer?
-
-        public init(beamId: UInt32, content: ChatMessageContent, retainedOutputOffer: RetainedOutputOffer? = nil, sourceOffer: TranscriptSourceOffer? = nil) {
-            self.beamId = beamId
-            self.content = content
-            self.retainedOutputOffer = retainedOutputOffer
-            self.sourceOffer = sourceOffer
-        }
+    /// The footer projected on the last visible row of a reply.
+    public enum AgentReplyFooter: Sendable, Equatable {
+        case waiting(label: String)
+        case changed(label: String, duration: String)
     }
 
-    /// The payload of a chat message (type-specific data).
-    public enum ChatMessageContent: Sendable {
-        case user(text: String)
-        case assistant(text: String)
-        /// Assistant message with pre-styled text runs from tree-sitter.
-        case styledAssistant(lines: [[StyledTextRun]])
-        /// Assistant message with BEAM-authored semantic markdown blocks.
-        case assistantMarkdown(blocks: [AgentMarkdownBlock])
-        case thinking(text: String, collapsed: Bool)
-        case toolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        /// Tool call with pre-styled result runs from tree-sitter.
-        case styledToolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[StyledTextRun]], previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        case approvalToolCall(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: ApprovalOffer)
-        case system(text: String, isError: Bool)
-        case usage(input: UInt32, output: UInt32, cacheRead: UInt32, cacheWrite: UInt32, costMicros: UInt32)
+    /// A transcript message's local time, wall-clock timestamp, and reply footer, from the details companion (0xB9) the core attached to it.
+    public struct AgentTurnPresentation: Sendable, Equatable {
+        public let timestamp: String?
+        public let occurredAtUnixMs: UInt64
+        public let footer: AgentReplyFooter?
+
+        public init(timestamp: String?, footer: AgentReplyFooter?, occurredAtUnixMs: UInt64 = 0) {
+            self.timestamp = timestamp
+            self.occurredAtUnixMs = occurredAtUnixMs
+            self.footer = footer
+        }
     }
 
     // MARK: - Edit timeline
@@ -2461,7 +2187,7 @@ public enum Wire {
 
     // MARK: - Extension overlays
 
-    /// An overlay entry from an extension, decoded from gui_extension_overlay (0x9C).
+    /// An overlay entry from an extension (gui_extension_overlay, 0x9C), as the shell draws it from the shared Rust core's chrome snapshot.
     public struct ExtensionOverlayEntry: Sendable, Identifiable, Equatable {
         public let extensionName: String
         public let overlayID: String

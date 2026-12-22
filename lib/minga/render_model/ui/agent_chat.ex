@@ -26,10 +26,11 @@ defmodule Minga.RenderModel.UI.AgentChat do
   core message forms produced by the editor builder:
 
     * `{:user, text}` / `{:user, text, attachments}`
+    * `{:user, text, attachments, :sent_now}`: a message Minga read after a step of the running turn, drawn inside that reply
     * `{:assistant, text}`
     * `{:styled_assistant, styled_lines}`
     * `{:assistant_markdown, markdown_blocks}`
-    * `{:thinking, text, collapsed?}`
+    * `{:thinking, text, collapsed?, duration_ms}`
     * `{:tool_call, %AgentChat.ToolCallView{}}`
     * `{:styled_tool_call, %AgentChat.ToolCallView{}, styled_lines}`
     * `{:approval_tool_call, %AgentChat.ApprovalView{}}`
@@ -42,6 +43,10 @@ defmodule Minga.RenderModel.UI.AgentChat do
   ## Composer hints
 
   `composer_hints` are the keys the focused composer answers to, in the order the composer's border shows them. The editor builder takes them from `Minga.Keymap.Scope.Agent.composer_key_hints/2`, so they always name a bound key; frontends render them exactly as sent and show them only while the composer has focus.
+
+  ## Model pill
+
+  `model_pill` is the label of the prompt box's one model control, authored by the editor builder: the model's short name and the thinking level it runs at, as "Sonnet 5 · Low". Frontends draw it exactly as sent; its tooltip names the provider and the full model from `model_name`, and the context from `context_usage`.
 
   ## Lifecycle notice
 
@@ -78,10 +83,11 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type message_body ::
           {:user, String.t()}
           | {:user, String.t(), term()}
+          | {:user, String.t(), term(), :sent_now}
           | {:assistant, String.t()}
           | {:styled_assistant, [styled_line()]}
           | {:assistant_markdown, [MarkdownBlock.t()]}
-          | {:thinking, String.t(), boolean()}
+          | {:thinking, String.t(), boolean(), non_neg_integer() | nil}
           | {:tool_call, ToolCallView.t()}
           | {:styled_tool_call, ToolCallView.t(), [styled_line()]}
           | {:approval_tool_call, ApprovalView.t()}
@@ -94,8 +100,21 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @typedoc "A thinking level the model in use offers, as `{level, label}`: the level's id and the name the menu shows."
   @type thinking_option :: {level :: String.t(), label :: String.t()}
 
-  @typedoc "A message with its stable GUI identity, or a bare body that encodes with ID 0."
-  @type message :: {pos_integer(), message_body()} | message_body()
+  @typedoc "A reply's one footer, from the active approval or completed turn."
+  @type reply_footer :: {:waiting, String.t()} | {:changed, String.t(), String.t()}
+
+  @typedoc "Native presentation facts for a single transcript entry."
+  @type turn_presentation :: %{
+          timestamp: String.t() | nil,
+          occurred_at_unix_ms: non_neg_integer() | nil,
+          footer: reply_footer() | nil
+        }
+
+  @typedoc "A message with its stable identity and optional presentation facts, or a bare body."
+  @type message ::
+          {pos_integer(), message_body()}
+          | {pos_integer(), message_body(), turn_presentation()}
+          | message_body()
 
   @typedoc """
   How full the conversation's context is, as `{label, detail}`, both authored by the BEAM.
@@ -105,6 +124,16 @@ defmodule Minga.RenderModel.UI.AgentChat do
   estimated ones. Nil before the conversation has any context.
   """
   @type context_usage :: {String.t(), String.t()}
+
+  @typedoc """
+  The conversation pane's one-row window label (ADR-0009).
+
+  Beside another window the conversation's pane carries the same label row a file pane does, and the label is `:focused` while the conversation is the focused window. `nil` when the conversation fills the window, which then has no header.
+  """
+  @type pane_label :: :focused | :unfocused | nil
+
+  @typedoc "Target window identity `{window_id, accessibility_generation}` for focusing a split conversation pane."
+  @type pane_target :: {pos_integer(), non_neg_integer()} | nil
 
   @typedoc """
   Availability of the Agent pane, independent of turn execution.
@@ -117,9 +146,30 @@ defmodule Minga.RenderModel.UI.AgentChat do
           | {:failed, String.t(), StartRemedy.t() | nil}
           | :unavailable
 
+  @typedoc "One-shot transcript scroll command carried in `transcript_focus`."
+  @type scroll_cmd :: :none | :page_down | :page_up | :bottom | :top
+
+  @typedoc """
+  BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle and scroll signals.
+
+  `focused_entry_id == 0` means no transcript item holds focus; `focused_block_index == -1` selects the whole entry or rail, and `>= 0` selects that 0-based fenced code block inside an assistant reply.
+  """
+  @type transcript_focus :: %{
+          focused_entry_id: non_neg_integer(),
+          focused_block_index: integer(),
+          rail_toggle_entry_id: non_neg_integer(),
+          rail_toggle_gen: non_neg_integer(),
+          scroll_cmd: scroll_cmd(),
+          scroll_gen: non_neg_integer()
+        }
+
   @type t :: %__MODULE__{
           visible?: boolean(),
           title: String.t() | nil,
+          pane_label: pane_label(),
+          pane_target: pane_target(),
+          session_started_at_unix_ms: non_neg_integer() | nil,
+          reply_review_key: String.t() | nil,
           context_usage: context_usage() | nil,
           lifecycle: lifecycle(),
           lifecycle_headline: String.t(),
@@ -130,6 +180,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           # fallbacks for directly-constructed structs (tests do this), so the types
           # reflect what the encoder actually tolerates rather than builder guarantees.
           model_name: String.t() | nil,
+          model_pill: String.t(),
           thinking_level: String.t() | nil,
           thinking_options: [thinking_option()],
           pending_model_change: String.t() | nil,
@@ -144,6 +195,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
           draft_attachment_offer: pos_integer() | nil,
           pending_question: Minga.RenderModel.UI.QuestionCard.t() | nil,
           stop_target: {String.t(), String.t()} | nil,
+          stop_key_hint: String.t() | nil,
+          transcript_focus: transcript_focus() | nil,
           continue_target: {String.t(), String.t()} | nil,
           queue_target: {String.t(), String.t(), pos_integer()} | nil,
           prompt_completion: PromptCompletion.t() | nil,
@@ -156,12 +209,17 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
   defstruct visible?: false,
             title: nil,
+            pane_label: nil,
+            pane_target: nil,
+            session_started_at_unix_ms: nil,
+            reply_review_key: nil,
             context_usage: nil,
             lifecycle: :conversation,
             lifecycle_headline: "",
             draft_note: "",
             status: :idle,
             model_name: "",
+            model_pill: "",
             thinking_level: "",
             thinking_options: [],
             pending_model_change: nil,
@@ -171,6 +229,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
             queue_target: nil,
             pending_question: nil,
             stop_target: nil,
+            stop_key_hint: nil,
+            transcript_focus: nil,
             continue_target: nil,
             prompt_line_count: 1,
             prompt_cursor_line: 0,
@@ -271,19 +331,23 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
     defmodule Candidate do
       @moduledoc """
-      One completion row: `id` is what accepting the row inserts and what a click sends back, `name` leads the row, and `detail` follows it in the secondary colour. `tag` is a quiet word on the right that says why the row ranked (`open`, `edited` or `M`), empty for none.
+      One completion row: `id` is what accepting the row inserts and what a click sends back, `name` leads the row, and `detail` follows it in the secondary colour. `tag` is a quiet word on the right: why a file ranked (`open`, `edited` or `M`), or `current` on the thinking level in use; empty for none.
 
-      A file mention's `name` is the file name and its `detail` the project-relative directory (empty at the project root); a folder's `name` ends in `/`. A slash command's `detail` is its description.
+      A file mention's `name` is the file name and its `detail` the project-relative directory (empty at the project root); a folder's `name` ends in `/`. A slash command's `name` has no slash and its `detail` is its one-line description.
+
+      `group` is the heading the row sits under, such as "Conversation" for a command or "Thinking · Claude Sonnet 5" for a thinking level, empty for none. Rows of one group are sent next to each other. `matches` are the grapheme indices of `name` that the typed letters matched, ascending, for highlighting.
       """
 
       @enforce_keys [:id, :name]
-      defstruct id: "", name: "", detail: "", tag: ""
+      defstruct id: "", name: "", detail: "", tag: "", group: "", matches: []
 
       @type t :: %__MODULE__{
               id: String.t(),
               name: String.t(),
               detail: String.t(),
-              tag: String.t()
+              tag: String.t(),
+              group: String.t(),
+              matches: [non_neg_integer()]
             }
     end
 
@@ -317,15 +381,14 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
     The editor builder converts the agent's tool-call struct into this core view
     so the GUI encoder never touches the agent struct: `summary` is already the
-    resolved one-line summary string, `status` is a core atom
-    (`:running | :complete | :error | :denied | :cancelled | :approval_expired`), and `auto_approved_scope` is a core atom
-    (`:session | :turn | nil`).
+    resolved one-line summary string, `status` is the `ToolStep` lifecycle status,
+    and `auto_approved_scope` is a core atom (`:session | :turn | nil`).
 
     `step` is the one sentence the conversation shows for the call and `state` the shared state it is drawn in, both from `Minga.RenderModel.UI.AgentChat.ToolStep`, so no frontend maps a status to words.
     """
 
-    @typedoc "Resolved tool-call outcome, including an explicitly expired approval."
-    @type status :: :running | :complete | :error | :denied | :cancelled | :approval_expired
+    @typedoc "Resolved tool-call state, including waiting to start and an explicitly expired approval."
+    @type status :: Minga.RenderModel.UI.AgentChat.ToolStep.status()
 
     @typedoc "Resolved scope that auto-approved this tool call."
     @type auto_approved_scope :: :session | :turn | nil
@@ -341,6 +404,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
             is_error: boolean(),
             collapsed: boolean(),
             duration_ms: non_neg_integer() | nil,
+            started_at_unix_ms: non_neg_integer() | nil,
+            stop_key: String.t() | nil,
+            diff_counts: {non_neg_integer(), non_neg_integer()} | nil,
             auto_approved_scope: auto_approved_scope(),
             preview_kind: preview_kind(),
             preview_lines: [String.t()],
@@ -360,6 +426,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
               is_error: false,
               collapsed: true,
               duration_ms: nil,
+              started_at_unix_ms: nil,
+              stop_key: nil,
+              diff_counts: nil,
               auto_approved_scope: nil,
               preview_kind: :args,
               preview_lines: [],
@@ -405,6 +474,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
             session_id: String.t(),
             request_id: String.t(),
             summary: String.t(),
+            filename: String.t() | nil,
+            diff_counts: {non_neg_integer(), non_neg_integer()} | nil,
             preview_kind: preview_kind(),
             preview_lines: [String.t()],
             access_lines: [String.t()],
@@ -419,6 +490,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
               session_id: nil,
               request_id: nil,
               summary: "",
+              filename: nil,
+              diff_counts: nil,
               preview_kind: :args,
               preview_lines: [],
               access_lines: [],

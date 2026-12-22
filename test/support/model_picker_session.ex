@@ -37,6 +37,14 @@ defmodule MingaAgent.Test.ModelPickerSession do
       else: {:reply, {:error, :missing_model}, candidates}
   end
 
+  def handle_call(
+        {:set_model_for_target, %{session: session}, _selection, _level},
+        _from,
+        candidates
+      )
+      when session == self(),
+      do: {:reply, :ok, candidates}
+
   # Accepts any provider switch for its own target; the test reads the requested change from the effect.
   def handle_call({:set_provider_for_target, %{session: session}, _id, _opts}, _from, candidates)
       when session == self(),

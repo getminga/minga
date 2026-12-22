@@ -2,6 +2,7 @@
 """Publish the verified rolling macOS and Linux assets as a prerelease."""
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -91,8 +92,8 @@ def release_assets(version):
     return (
         f"minga_{version}_macos_aarch64.tar.gz", f"Minga_{version}.dmg",
         f"minga_{version}_linux_x86_64.tar.gz", f"minga_{version}_linux_aarch64.tar.gz",
-        f"minga_{version}_amd64.deb", f"minga_{version}_arm64.deb",
-        f"minga-{version}.x86_64.rpm", f"minga-{version}.aarch64.rpm",
+        f"minga-headless_{version}_amd64.deb", f"minga-headless_{version}_arm64.deb",
+        f"minga-headless-{version}.x86_64.rpm", f"minga-headless-{version}.aarch64.rpm",
     )
 
 
@@ -100,8 +101,8 @@ def local_assets(bundle, version, with_gtk=False):
     assets = {}
     names = release_assets(version)
     if with_gtk:
-        names += tuple(f"minga-gtk_{version}_{arch}.deb" for arch in ("amd64", "arm64"))
-        names += tuple(f"minga-gtk-{version}.{arch}.rpm" for arch in ("x86_64", "aarch64"))
+        names += tuple(f"minga_{version}_{arch}.deb" for arch in ("amd64", "arm64"))
+        names += tuple(f"minga-{version}.{arch}.rpm" for arch in ("x86_64", "aarch64"))
     for name in names:
         path = bundle / name
         require(path.is_file(), f"missing bundle asset: {path}")
@@ -142,6 +143,26 @@ def missing_assets(release_id, expected, *, draft_tag=None, sha=None):
     return [name for name in expected if name not in seen]
 
 
+def previous_release_tag(version):
+    match = ROLLING_VERSION.fullmatch(version)
+    if not match:
+        return None
+    incoming = tuple(map(int, match.groups()))
+    result = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname:strip=2)", "refs/tags/v*-dev.*"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return None
+    earlier = []
+    for raw_tag in result.stdout.splitlines():
+        if m := ROLLING_VERSION.fullmatch(raw_tag[1:]):
+            parsed = tuple(map(int, m.groups()))
+            if parsed < incoming:
+                earlier.append((parsed, raw_tag))
+    return max(earlier)[1] if earlier else None
+
+
 def publish(bundle, version, sha, with_gtk=False):
     tag = f"v{version}"
     expected = local_assets(bundle, version, with_gtk)
@@ -153,9 +174,12 @@ def publish(bundle, version, sha, with_gtk=False):
 
     if release is None:
         check_tag(tag, sha, missing_ok=True)
+        notes_args = ["--generate-notes"]
+        if prev_tag := previous_release_tag(version):
+            notes_args.extend(["--notes-start-tag", prev_tag])
         gh(
             "release", "create", tag, "--repo", f"github.com/{REPO}", "--target", sha,
-            "--title", f"Minga {version}", "--notes", f"Rolling build from `{sha}`.",
+            "--title", f"Minga {version}", *notes_args,
             "--draft", "--prerelease", "--latest=false",
         )
         release = draft_release(tag)
@@ -165,13 +189,22 @@ def publish(bundle, version, sha, with_gtk=False):
     check_tag(tag, sha, missing_ok=release["draft"])
     missing = missing_assets(release_id, expected, draft_tag=tag if release["draft"] else None, sha=sha)
     if release["draft"]:
-        for name in missing:
+        workers = max(1, int(os.environ.get("MINGA_RELEASE_UPLOAD_WORKERS", "4")))
+        def upload_asset(name):
             # Upload by the checked numeric ID, without deleting or replacing any asset.
             gh(
                 "api", f"https://uploads.github.com/{RELEASES}/{release_id}/assets?name={name}",
                 "--hostname", "github.com", "--method", "POST", "--input", str(bundle / name),
                 "--header", "Content-Type: application/octet-stream", "--silent",
             )
+        if workers == 1 or len(missing) <= 1:
+            for name in missing:
+                upload_asset(name)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(missing))) as pool:
+                futures = [pool.submit(upload_asset, name) for name in missing]
+                for future in futures:
+                    future.result()
         if missing:
             current = api(f"{RELEASES}/{release_id}")
             require(check_release(current, tag, sha) == release_id and current["draft"],

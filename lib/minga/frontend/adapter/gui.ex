@@ -17,6 +17,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.EditTimelineEncoder
   alias Minga.Frontend.Adapter.GUI.DiagnosticsDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.QuickfixDrawerEncoder
+  alias Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.TaskReviewEncoder
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
@@ -41,6 +42,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Frontend.Adapter.GUI.ThemeEncoder
   alias Minga.Frontend.Adapter.GUI.WhichKeyEncoder
+  alias Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.RenderModel
   alias Minga.RenderModel.Window.RowDelta
@@ -50,6 +52,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   @component_encoders [
     {:theme, ThemeEncoder},
     {:which_key, WhichKeyEncoder},
+    {:which_key, WhichKeyPanelEncoder},
     {:focus_owner, FocusOwnerEncoder},
     {:notifications, NotificationsEncoder},
     {:search_state, SearchStateEncoder},
@@ -77,6 +80,7 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:tasks_drawer, TasksDrawerEncoder},
     {:diagnostics_drawer, DiagnosticsDrawerEncoder},
     {:quickfix_drawer, QuickfixDrawerEncoder},
+    {:install_output_drawer, InstallOutputDrawerEncoder},
     {:task_review, TaskReviewEncoder},
     {:extension_overlay, ExtensionOverlayEncoder},
     {:extension_panel, ExtensionPanelEncoder},
@@ -495,10 +499,15 @@ defmodule Minga.Frontend.Adapter.GUI do
       window.rect,
       window.content_epoch,
       window.full_refresh,
+      window.scroll_reset_required,
       window.scroll_left,
       window.scroll_seq,
       window.horizontal_pan_ack,
       window.horizontal_pan_limit,
+      window.scroll_ack,
+      window.authoritative_scroll_seq,
+      window.fold_generation,
+      window.buffer_sequence,
       row_content_key(window),
       # The rows a closed fold hides travel only in content frames (0x80, A1, A2), so a frame whose only change
       # is this list must fail the content gate and send a row-carrying frame, never an overlay delta.
@@ -517,9 +526,15 @@ defmodule Minga.Frontend.Adapter.GUI do
       window.rect,
       window.content_epoch,
       window.full_refresh,
+      window.scroll_reset_required,
       window.scroll_left,
+      window.scroll_seq,
       window.horizontal_pan_ack,
       window.horizontal_pan_limit,
+      window.scroll_ack,
+      window.authoritative_scroll_seq,
+      window.fold_generation,
+      window.buffer_sequence,
       # On the residence path the builder maintains an incremental digest of the
       # row set, so gate on it instead of re-hashing the (full-document) rows list
       # every frame. Off residence `content_digest` is nil and we hash `rows`
@@ -598,6 +613,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   defp encode_component(value, encoder, cmds, caches) do
     case encoder.encode(value, caches) do
       {nil, caches} -> {cmds, caches}
+      {new_cmds, caches} when is_list(new_cmds) -> {Enum.reverse(new_cmds, cmds), caches}
       {cmd, caches} -> {[cmd | cmds], caches}
     end
   end

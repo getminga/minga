@@ -261,7 +261,7 @@ defmodule Minga.Buffer.EditDelta do
       end)
 
     shifted = Enum.map(following, fn {first, last, net} -> {first + shift, last + shift, net} end)
-    merge_touching(List.insert_at(before, -1, merged) ++ shifted)
+    merge_touching(before ++ [merged | shifted])
   end
 
   @spec merge_touching([hunk()]) :: [hunk()]
@@ -298,7 +298,7 @@ defmodule Minga.Buffer.EditDelta do
     {head, [{first, _last, net}, {_next_first, next_last, next_net} | tail]} =
       Enum.split(hunks, index)
 
-    List.insert_at(head, -1, {first, next_last, net + next_net}) ++ tail
+    head ++ [{first, next_last, net + next_net} | tail]
   end
 
   @doc "Creates a delta for an insertion at a position (no text removed)."
@@ -394,6 +394,115 @@ defmodule Minga.Buffer.EditDelta do
 
   defp union_line_range({first, last}, {new_first, new_last}),
     do: {min(first, new_first), max(last, new_last)}
+
+  @doc "Shifts zero-based source `line` across a `{rank, removed, inserted}` splice."
+  @spec shift_line_splice(
+          non_neg_integer(),
+          {non_neg_integer(), non_neg_integer(), non_neg_integer()}
+        ) ::
+          non_neg_integer()
+  def shift_line_splice(line, {rank, removed, inserted}) when is_integer(line) and line >= 0 do
+    cond do
+      removed == inserted ->
+        line
+
+      line < rank ->
+        line
+
+      line >= rank + removed ->
+        max(line + inserted - removed, 0)
+
+      true ->
+        min(line, rank + max(inserted - 1, 0))
+    end
+  end
+
+  @doc """
+  Shifts zero-based source `line` across one edit delta, matching `LineIdentity` row identity.
+
+  Lines strictly before the edit's splice point keep their number, lines after shift by the
+  net line count change, and lines inside a deleted/replaced span collapse to the start of the
+  splice (`rank`, bounded within inserted lines if any).
+  """
+  @spec shift_line(non_neg_integer(), t()) :: non_neg_integer()
+  def shift_line(line, %__MODULE__{} = delta) when is_integer(line) and line >= 0,
+    do: shift_line_splice(line, shift_splice(delta))
+
+  @doc """
+  Shifts a vertical scroll anchor line across one edit delta, clamping EOF contraction.
+
+  Matches `Scroll.tla` `ShiftScrollLine`: an anchor on or before `old_last_text_line` never
+  slides past `new_last_text_line` when a trailing deletion contracts the file.
+  """
+  @spec shift_scroll_line(
+          non_neg_integer(),
+          t(),
+          non_neg_integer() | nil,
+          non_neg_integer() | nil
+        ) :: non_neg_integer()
+  def shift_scroll_line(line, %__MODULE__{} = delta, old_last_text_line, new_last_text_line)
+      when is_integer(line) and line >= 0 do
+    shift_scroll_line_splice(line, shift_splice(delta), old_last_text_line, new_last_text_line)
+  end
+
+  @doc "Shifts a vertical scroll anchor line across a compact `{rank, removed, inserted}` splice."
+  @spec shift_scroll_line_splice(
+          non_neg_integer(),
+          {non_neg_integer(), non_neg_integer(), non_neg_integer()},
+          non_neg_integer() | nil,
+          non_neg_integer() | nil
+        ) :: non_neg_integer()
+  def shift_scroll_line_splice(line, splice, old_last_text_line, new_last_text_line)
+      when is_integer(line) and line >= 0 do
+    shifted = shift_line_splice(line, splice)
+
+    if is_integer(old_last_text_line) and is_integer(new_last_text_line) and
+         line <= old_last_text_line and shifted > new_last_text_line do
+      new_last_text_line
+    else
+      shifted
+    end
+  end
+
+  @doc """
+  Returns true when `line` survived outside the edit's removed or replaced span.
+
+  Preserving `visual_row_offset` is only valid when the line still holds the same text.
+  """
+  @spec line_unchanged_by_edit?(non_neg_integer(), t()) :: boolean()
+  def line_unchanged_by_edit?(line, %__MODULE__{} = delta) when is_integer(line) and line >= 0 do
+    {rank, removed, _inserted} = shift_splice(delta)
+    line < rank or line >= rank + removed
+  end
+
+  @doc """
+  Returns `{rank, removed_count, inserted_count}` describing how `delta` splices lines.
+  """
+  @spec shift_splice(t()) :: {non_neg_integer(), non_neg_integer(), non_neg_integer()}
+  def shift_splice(%__MODULE__{line_splice: {first, removed, inserted}}),
+    do: {first, removed, inserted}
+
+  def shift_splice(%__MODULE__{
+        start_position: {start_line, 0},
+        old_end_position: {old_end_line, 0},
+        new_end_position: {new_end_line, 0}
+      }),
+      do: {start_line, max(old_end_line - start_line, 0), max(new_end_line - start_line, 0)}
+
+  def shift_splice(%__MODULE__{
+        whole_line_splice?: true,
+        old_end_position: {old_end_line, _},
+        new_end_position: {new_end_line, _}
+      })
+      when new_end_line >= old_end_line,
+      do: {old_end_line, 0, new_end_line - old_end_line}
+
+  def shift_splice(%__MODULE__{
+        start_position: {start_line, _},
+        old_end_position: {old_end_line, _},
+        new_end_position: {new_end_line, _}
+      }),
+      do: {start_line + 1, max(old_end_line - start_line, 0), max(new_end_line - start_line, 0)}
 
   @doc "Creates a delta for a replacement (text removed and text inserted)."
   @spec replacement(

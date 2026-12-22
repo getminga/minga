@@ -1,113 +1,125 @@
 defmodule MingaEditor.Input.ClipboardPaste do
-  @moduledoc """
-  An outstanding native editor paste and the durable frontend inputs behind it.
+  @moduledoc "Acquires native clipboard text without blocking the Editor or retargeting the paste."
 
-  Clipboard acquisition must not run on the editor. The continuation retains
-  the original focus identity, and later input is dispatched only after the
-  paste is resolved or cancelled.
-  """
-
+  alias Minga.Buffer
   alias Minga.Mode.VisualState
-  alias MingaEditor.FocusOwner
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
-  alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Input.Target
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State
   alias MingaEditor.State.Interaction
 
-  @enforce_keys [:request, :timer, :target, :events]
-  defstruct [:request, :timer, :target, :events]
+  @opaque t :: %__MODULE__{
+            ref: reference(),
+            request: :gen_server.request_id(),
+            target: tuple() | :unavailable
+          }
+  @enforce_keys [:ref, :request, :target]
+  defstruct [:ref, :request, :target]
 
-  @type t :: %__MODULE__{
-          request: :gen_server.request_id(),
-          timer: reference(),
-          target: term(),
-          events: :queue.queue(tuple())
-        }
-  @type result :: {:resolved, State.t(), :queue.queue(tuple())} | :unrelated
-
-  @doc "Begins a nonblocking read for the currently focused paste target."
+  @doc "Begins a nonblocking read for the currently focused paste destination."
   @spec begin(State.t()) :: State.t()
   def begin(state) do
-    target = target(state)
-    request = Minga.Clipboard.request_read(state.interaction.clipboard_server)
-    timer = Process.send_after(self(), {:clipboard_paste_timeout, request}, 6_000)
-    put(state, %__MODULE__{request: request, timer: timer, target: target, events: :queue.new()})
+    buffer = Target.paste_buffer(state)
+
+    target =
+      if InFileReview.document_write_pending?(state, buffer),
+        do: {:held, buffer, Target.paste(state)},
+        else: target(state)
+
+    read_clipboard(state, target)
   end
 
-  @doc "Retains a later frontend event in arrival order."
-  @spec defer(State.t(), tuple()) :: State.t()
-  def defer(%{interaction: %{clipboard_paste: paste}} = state, event),
-    do: put(state, %{paste | events: :queue.in(event, paste.events)})
+  @doc "Whether a held document paste is still acquiring the text it admitted."
+  @spec capturing?(State.t(), pid()) :: boolean()
+  def capturing?(
+        %{interaction: %{clipboard_paste: %__MODULE__{target: {:held, buffer, _}}}},
+        buffer
+      ),
+      do: true
 
-  @doc "Resolves only the current outstanding request."
-  @spec response(State.t(), term()) :: result()
-  def response(%{interaction: %{clipboard_paste: nil}}, _message), do: :unrelated
+  def capturing?(_state, _buffer), do: false
 
-  def response(%{interaction: %{clipboard_paste: paste}} = state, message) do
-    case :gen_server.check_response(message, paste.request) do
+  @doc "Applies the originally captured native clipboard text at the ordered caret."
+  @spec replay(State.t(), tuple(), String.t()) :: State.t()
+  def replay(state, source, text) do
+    if Target.paste(state) == source, do: Router.route_replay_paste(state, text), else: state
+  end
+
+  @spec read_clipboard(State.t(), tuple() | :unavailable) :: State.t()
+  defp read_clipboard(state, target) do
+    request = Minga.Clipboard.request_read(state.interaction.clipboard_server)
+    ref = make_ref()
+
+    state
+    |> put(%__MODULE__{ref: ref, request: request, target: target})
+    |> Ordered.await({:clipboard, ref}, 6_000, fn state, _reason ->
+      :gen_server.receive_response(request, 0)
+      put(state, nil)
+    end)
+  end
+
+  @doc "Resolves only the outstanding clipboard read."
+  @spec response(State.t(), term()) :: {:handled, State.t()} | :unrelated
+  def response(
+        %{interaction: %{clipboard_paste: %__MODULE__{request: request} = paste}} = state,
+        message
+      ) do
+    case :gen_server.check_response(message, request) do
       {:reply, text} -> resolve(state, paste, text)
       {:error, _reason} -> resolve(state, paste, nil)
       :no_reply -> :unrelated
     end
   end
 
-  @doc "Abandons a timed-out read and releases later input; a late reply is inert."
-  @spec timeout(State.t(), :gen_server.request_id()) :: result()
-  def timeout(
-        %{interaction: %{clipboard_paste: %__MODULE__{request: request} = paste}} = state,
-        request
-      ) do
-    case :gen_server.receive_response(request, 0) do
-      {:reply, text} -> resolve(state, paste, text)
-      _ -> resolve(state, paste, nil)
+  def response(_state, _message), do: :unrelated
+
+  @spec resolve(State.t(), t(), Minga.Clipboard.read_result()) ::
+          {:handled, State.t()} | :unrelated
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, text) do
+    Ordered.complete(state, {:clipboard, ref}, fn state ->
+      state = put(state, nil)
+
+      {:resume,
+       if(is_binary(text) and text != "", do: apply_text(state, source, text), else: state)}
+    end)
+  end
+
+  @spec apply_text(State.t(), tuple() | :unavailable, String.t()) :: State.t()
+  defp apply_text(state, {:held, buffer, source}, text) do
+    if Target.paste(state) == source do
+      case InFileReview.defer_reject_input(state, buffer, {:clipboard, buffer, source, text}) do
+        {:held, state} -> state
+        :independent -> Router.dispatch_paste(state, text)
+      end
+    else
+      state
     end
   end
 
-  def timeout(_state, _request), do: :unrelated
-
-  @spec resolve(State.t(), t(), Minga.Clipboard.read_result()) :: result()
-  defp resolve(state, paste, text) do
-    Process.cancel_timer(paste.timer)
-    state = put(state, nil)
-
-    state =
-      if is_binary(text) and text != "" and paste.target != :unavailable and
-           paste.target == target(state) do
-        Router.dispatch_paste(state, text)
-      else
-        state
-      end
-
-    {:resolved, state, paste.events}
+  defp apply_text(state, source, text) do
+    if source != :unavailable and source == target(state),
+      do: Router.dispatch_paste(state, text),
+      else: state
   end
 
   @spec put(State.t(), t() | nil) :: State.t()
   defp put(state, paste),
     do: %{state | interaction: Interaction.put_clipboard_paste(state.interaction, paste)}
 
-  @spec target(State.t()) :: term()
+  @spec target(State.t()) :: tuple() | :unavailable
   defp target(state) do
-    workspace = state.workspace
-    panel = workspace.agent_ui.panel
-    owner = FocusOwner.derive(state)
-    tab_bar = Runtime.traditional_tab_bar(state.shell_runtime)
-    window = SessionState.active_window_struct(workspace)
+    # During the read (unlike while queued), the cursor and selection are
+    # already established by all preceding input and must still match.
+    buffer = Target.paste_buffer(state)
 
-    buffer =
-      if panel.input_focused and owner.surface == :agent,
-        do: panel.prompt_buffer,
-        else: workspace.buffers.active
-
-    # A buffer can close or a background operation can move its text while
-    # clipboard acquisition is outstanding. Neither should retarget the paste.
-    buffer_position =
-      if is_pid(buffer), do: {Minga.Buffer.version(buffer), Minga.Buffer.cursor(buffer)}
-
-    {Runtime.identity(state.shell_runtime), tab_bar && tab_bar.active_id, owner,
-     window && window.content, buffer, buffer_position, paste_mode(workspace.editing),
-     panel.input_focused, state.last_conversation,
-     MingaEditor.Agent.QuestionResponse.focused(state)}
+    if InFileReview.rejecting_buffer?(state, buffer) do
+      :unavailable
+    else
+      cursor = if is_pid(buffer), do: Buffer.cursor_context(buffer)
+      {Target.paste(state), cursor, paste_mode(state.workspace.editing)}
+    end
   catch
     :exit, _reason -> :unavailable
   end

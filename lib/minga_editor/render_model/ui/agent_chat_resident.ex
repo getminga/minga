@@ -26,12 +26,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
           approval: {String.t(), term()} | nil,
           footer: [AgentChat.message()],
           max_bytes: pos_integer(),
-          derive: (Index.item(), term() | nil -> AgentChat.message()),
+          derive: (Index.display_item(), term() | nil -> AgentChat.message()),
           measure: (AgentChat.message() ->
                       {:ok, pos_integer()}
                       | {:fallback, AgentChat.message(), pos_integer(), atom()}),
-          tool_id: (Index.item() -> String.t() | nil),
-          decoratable?: (Index.item() -> boolean())
+          tool_id: (Index.display_item() -> String.t() | nil),
+          decoratable?: (Index.display_item() -> boolean())
         }
 
   @type key :: TranscriptProjection.display_key()
@@ -160,7 +160,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
           TranscriptUpdate.identity(),
           TranscriptUpdate.revision(),
           TranscriptUpdate.epoch(),
-          [{key(), Index.item()}],
+          [{key(), Index.display_item()}],
           context()
         ) :: t()
   defp seed(identity, revision, epoch, entries, context) do
@@ -288,11 +288,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
   defp decoration(_tools, %{approval: nil}, _item), do: nil
 
   defp decoration(tools, %{approval: {tool_call_id, approval}} = context, item) do
-    with [latest | _] <- Map.get(tools, tool_call_id, []),
-         {_id, _message, _style} = candidate <- item.(latest) do
-      if context.decoratable?.(candidate), do: {latest, approval}
-    else
-      _missing -> nil
+    case Map.get(tools, tool_call_id, []) do
+      [latest | _] ->
+        if context.decoratable?.(item.(latest)), do: {latest, approval}
+
+      [] ->
+        nil
     end
   end
 

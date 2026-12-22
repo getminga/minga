@@ -2,8 +2,7 @@ defmodule MingaEditor.UI.Theme.Catppuccin do
   @moduledoc """
   Shared palette and theme builder for the Catppuccin theme family.
 
-  Catppuccin is a community-driven pastel theme with four flavors:
-  Latte (light), Frappe, Macchiato, and Mocha (darkest).
+  Catppuccin is a community-driven pastel theme; Minga bundles Frappe (dark) and Latte (light).
   Palette values sourced from https://github.com/catppuccin/catppuccin.
 
   Catppuccin recommends overlay2 at 20% to 30% opacity for selection backgrounds. Minga theme colors are opaque RGB values, so this builder uses surface2 as the solid selection approximation.

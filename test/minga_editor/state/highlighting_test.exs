@@ -17,16 +17,19 @@ defmodule MingaEditor.State.HighlightingTest do
 
       state =
         %Highlighting{}
-        |> Highlighting.put_highlight(normal_pid, Highlight.from_theme(Theme.get!(:doom_one)))
+        |> Highlighting.put_highlight(
+          normal_pid,
+          Highlight.from_theme(Theme.get!(:catppuccin_frappe))
+        )
         |> Highlighting.put_highlight(override_pid, Highlight.new(override_syntax))
         |> Highlighting.set_syntax_overrides(%{override_pid => override_syntax})
 
-      one_light = Theme.get!(:one_light)
-      rethemed = Highlighting.retheme_all(state, one_light)
+      latte = Theme.get!(:catppuccin_latte)
+      rethemed = Highlighting.retheme_all(state, latte)
 
       # Normal buffer picks up the new theme's palette.
       normal_hl = rethemed.highlights[normal_pid]
-      assert normal_hl.theme == one_light.syntax
+      assert normal_hl.theme == latte.syntax
 
       # Override buffer keeps its custom, theme-independent palette.
       override_hl = rethemed.highlights[override_pid]
@@ -70,11 +73,11 @@ defmodule MingaEditor.State.HighlightingTest do
 
     source =
       %Highlighting{}
-      |> Highlighting.put_highlight(buffer, Highlight.from_theme(Theme.get!(:doom_one)))
+      |> Highlighting.put_highlight(buffer, Highlight.from_theme(Theme.get!(:catppuccin_frappe)))
       |> Highlighting.put_highlight(overridden, Highlight.new(%{"keyword" => [fg: 0x123456]}))
       |> Highlighting.set_syntax_overrides(%{overridden => %{}})
 
-    changed = Highlighting.retheme_all(source, Theme.get!(:one_light))
+    changed = Highlighting.retheme_all(source, Theme.get!(:catppuccin_latte))
     refute changed.revisions[buffer] == source.revisions[buffer]
     assert changed.revisions[overridden] == source.revisions[overridden]
     assert Map.keys(changed.revisions) == Map.keys(changed.highlights)

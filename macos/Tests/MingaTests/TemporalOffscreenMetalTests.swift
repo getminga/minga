@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import Metal
 import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import QuartzCore
 import Testing
@@ -81,7 +82,7 @@ struct TemporalOffscreenMetalTests {
                                   scrollLeft: UInt16 = 0,
                                   cursorline: GUICursorline? = nil,
                                   paneGeometry: GUIPaneGeometry? = nil) throws -> GUIWindowContent {
-        try GUIWindowContent(
+        GUIWindowContent(
             windowId: windowId, fullRefresh: true, cursorRow: 0, cursorCol: 0,
             cursorShape: .block, scrollLeft: scrollLeft, rows: rows, selection: nil,
             searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -133,7 +134,7 @@ struct TemporalOffscreenMetalTests {
         let height = Int(ceil(Float(rows) * cellH))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.neutral
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 2, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: blankRows(startingAt: 1, count: rows), selection: nil, searchMatches: [],
             diagnosticUnderlines: [
@@ -221,7 +222,7 @@ struct TemporalOffscreenMetalTests {
         let width = Int(ceil(Float(cols) * cellW))
         let height = Int(ceil(Float(rows) * cellH * frameState.lineSpacing))
         let row = GUIVisualRow(kind: .foldStart(sourceLines: 3), rowId: 1, bufLine: 0, contentHash: 1, text: "H", spans: [])
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: 1, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: [row], selection: nil, searchMatches: [],
             diagnosticUnderlines: [], documentHighlights: []
@@ -318,7 +319,7 @@ struct TemporalOffscreenMetalTests {
         frameState.gutterColors.fgRGB = Self.frappeMuted
         frameState.gutterColors.currentFgRGB = 0xBA_BB_F1
         frameState.gutterColors.foldFgRGB = Self.frappeMuted
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: cursorRow, cursorCol: 0, cursorShape: .beam,
             scrollLeft: 0, rows: rows, selection: selection, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], cursorline: GUICursorline(row: cursorRow, bg: Self.frappeCursorline)
@@ -354,7 +355,7 @@ struct TemporalOffscreenMetalTests {
         let image = try #require(await OffscreenReadback.read(texture: texture, queue: queue))
         try writeEvidence(image, name: name)
         let foldX = Int((Float(CoreTextMetalRenderer.gutterLeftMarginPt) * scale).rounded()
-            + Float(CoreTextMetalRenderer.foldColumnOffset(gutter)) * cellW)
+            + Float(CoreTextMetalRenderer.foldColumnOffset(try committedGutter(gutter))) * cellW)
         return FoldFixture(image: image, cellW: cellW, cellH: cellH, textH: cellH / lineSpacing, foldX: foldX,
                            foldSummaries: geometry?.foldSummaries ?? [])
     }
@@ -593,7 +594,12 @@ struct TemporalOffscreenMetalTests {
     /// One window of the fold strip in a resident store, with the fold over lines 2 to 7 closed or open. A closed header has its own identity and the capsule's tail, as the BEAM sends it.
     ///
     /// With `closer`, the fold also covers its `end` on line 8 and the closed header keeps that word after the capsule, as the BEAM sends a fold whose last line closes it: `def merge(edit_splices, changed_lines) do  ⋯  end`. A window fold draws no count.
-    private func foldStripContent(closed: Bool, closer: Bool = false, cols: UInt16 = 64) throws -> GUIWindowContent {
+    private func foldStripContent(closed: Bool, closer: Bool = false, cols: UInt16 = 64) throws -> StripState {
+        StripState(keyframe: try foldStripWindow(closed: closed, closer: closer, cols: cols))
+    }
+
+    /// The window `foldStripContent` keyframes.
+    private func foldStripWindow(closed: Bool, closer: Bool = false, cols: UInt16 = 64) throws -> GUIWindowContent {
         let rows = Self.foldStripLines.enumerated().map { index, text in
             let keyword = text.hasPrefix("def ") ? [span(0, 3, fg: 0xCA_9E_E6)] : text == "end" ? [span(0, 3, fg: 0xCA_9E_E6)] : []
             guard index == 1, closed else {
@@ -624,7 +630,7 @@ struct TemporalOffscreenMetalTests {
             visibleStartLine: 0, visibleEndLine: UInt32(lines), overscanStartLine: 0, overscanEndLine: UInt32(lines),
             contentEpoch: 3, layoutGeneration: 1
         )
-        return try GUIWindowContent(
+        return GUIWindowContent(
             windowId: 1, fullRefresh: false, contentEpoch: 3, cursorRow: 1, cursorCol: 0, cursorShape: .beam,
             rowStoreMode: .resident, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry,
@@ -645,25 +651,25 @@ struct TemporalOffscreenMetalTests {
     }
 
     /// The A2 row splice the BEAM sends when the fold opens or closes: the header row replaced, and the new hidden-row list.
-    private func foldStripSplice(from previous: GUIWindowContent, closing: Bool, closer: Bool = false, cols: UInt16 = 64) throws -> GUIWindowContent {
-        let header = try foldStripContent(closed: closing, closer: closer, cols: cols).rowStore.row(at: 1)
-        let count = UInt32(previous.rowStore.count)
+    private func foldStripSplice(from previous: StripState, closing: Bool, closer: Bool = false, cols: UInt16 = 64) throws -> StripState {
+        let header = try foldStripWindow(closed: closing, closer: closer, cols: cols).rows[1]
+        let count = UInt32(previous.keyframe.rows.count)
         let delta = GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 1, cursorCol: 0, cursorShape: .beam,
             scrollLeft: 0, baseRowCount: count, resultRowCount: count,
-            rowSplices: [GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: [.full(try #require(header))])],
+            rowSplices: [GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: [.full(header)])],
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
             paneGeometry: nil, cursorline: GUICursorline(row: 1, bg: Self.frappeCursorline),
-            scrollPresentation: previous.scrollPresentation,
+            scrollPresentation: previous.keyframe.scrollPresentation,
             hiddenRows: closing ? try #require(HiddenRowRanges(ranges: [(startRow: 2, rowCount: closer ? 7 : 6)])) : nil
         )
-        return try #require(previous.applyingRowsDelta(delta))
+        return previous.followed(by: [.guiWindowRowsDelta(data: delta)])
     }
 
     /// Resident semantics for the strip: the cursor and cursor line on `cursorRow` (`end`, store row 8, unless told otherwise), an indent guide on the body, and an error and an annotation on `end`.
-    private func foldStripSemantics(for content: GUIWindowContent, cursorRow: UInt32 = 8) throws -> ResidentSemanticStore {
-        let count = UInt32(content.rowStore.count)
-        let update = GUIResidentSemanticsUpdate(
+    private func foldStripSemantics(for content: StripState, cursorRow: UInt32 = 8) throws -> GUIResidentSemanticsUpdate {
+        let count = UInt32(content.keyframe.rows.count)
+        return GUIResidentSemanticsUpdate(
             version: 1, mode: 0, windowId: 1, contentEpoch: 3, baseRevision: 0, revision: 1, targetRowRevision: 1,
             rowCount: count, firstRowId: 1, lastRowId: UInt64(count),
             cursor: GUIResidentCursor(eligible: true, row: cursorRow, col: 1),
@@ -677,7 +683,48 @@ struct TemporalOffscreenMetalTests {
             diagnostics: .replace([GUIResidentDiagnostic(startRow: 8, startCol: 0, endRow: 8, endCol: 3, severity: .error)]),
             annotations: .replace([GUIResidentAnnotation(row: 8, kind: .inlineText, fg: Self.frappeMuted, bg: 0, text: "closes merge")])
         )
-        return try ResidentSemanticStore().applying(update, content: content)
+    }
+
+    /// A window as the frames the BEAM sent for it: a keyframe and the deltas after it.
+    private struct StripState {
+        let keyframe: GUIWindowContent
+        var deltas: [[FrameCommand]] = []
+
+        func followed(by delta: [FrameCommand]) -> StripState {
+            StripState(keyframe: keyframe, deltas: deltas + [delta])
+        }
+
+        /// The frames to commit, with `extra` (the gutter, the text presentation and the semantics a test draws with) in the last.
+        func frames(adding extra: [FrameCommand]) -> [[FrameCommand]] {
+            var frames = [[.guiWindowContent(data: keyframe)]] + deltas
+            frames[frames.count - 1] += extra
+            return frames
+        }
+    }
+
+    /// The commands a strip frame adds to its last frame: its gutter, its text presentation and its resident semantics.
+    private func stripExtras(gutter: Wire.WindowGutter?, semantics: GUIResidentSemanticsUpdate?) -> [FrameCommand] {
+        (gutter.map { [.guiGutter(data: $0)] } ?? []) + [.guiTextPresentation(windowID: 1, presentationID: 1)]
+            + (semantics.map { [.guiResidentSemantics(data: $0)] } ?? [])
+    }
+
+    /// `state` committed by a core of its own, with `gutter` and `semantics` in its last frame.
+    @MainActor
+    private func committedStrip(
+        _ state: StripState, gutter: Wire.WindowGutter? = nil, semantics: GUIResidentSemanticsUpdate? = nil,
+        frameState: FrameState = FrameState(cols: 80, rows: 24)
+    ) throws -> CommittedEditorSnapshot {
+        let core = CoreEditorFrames(frameState: frameState)
+        for (index, frame) in state.frames(adding: stripExtras(gutter: gutter, semantics: semantics)).enumerated() {
+            _ = try #require(index == 0 ? core.keyframe(frame) : core.delta(frame), "the core refused strip frame \(index)")
+        }
+        return try #require(core.snapshot)
+    }
+
+    /// The window `state` commits, with `semantics`.
+    @MainActor
+    private func window(_ state: StripState, semantics: GUIResidentSemanticsUpdate? = nil) throws -> CommittedWindow {
+        try #require(committedStrip(state, semantics: semantics).surface(for: 1)?.content)
     }
 
     /// One renderer that draws several fold strip frames in a row, as the view's renderer does, so state such as the cursor animation carries from one frame to the next.
@@ -710,8 +757,8 @@ struct TemporalOffscreenMetalTests {
     /// Each frame gets a new renderer unless `drawer` is given. The image is `cols` by `rows` cells.
     @MainActor
     private func renderFoldStripFrame(
-        name: String, content: GUIWindowContent, gutter: Wire.WindowGutter?, motion: FoldMotionFrame?,
-        semantics: ResidentSemanticStore? = nil, drawer: FoldStripDrawer? = nil, capsuleHover: CGPoint? = nil,
+        name: String, content: StripState, gutter: Wire.WindowGutter?, motion: FoldMotionFrame?,
+        semantics: GUIResidentSemanticsUpdate? = nil, drawer: FoldStripDrawer? = nil, capsuleHover: CGPoint? = nil,
         cols: UInt16 = 64, rows: UInt16 = UInt16(TemporalOffscreenMetalTests.foldStripLines.count)
     ) async throws -> (
         image: ReadbackImage, rowPitch: Float, layout: PresentedTextLayout?,
@@ -729,19 +776,7 @@ struct TemporalOffscreenMetalTests {
         frameState.gutterColors.currentFgRGB = 0xBA_BB_F1
         frameState.gutterColors.foldFgRGB = Self.frappeMuted
         frameState.gutterColors.errorFgRGB = 0xE7_82_84
-        var metadata = EditorSnapshotMetadata()
-        metadata.textPresentations = [1: 1]
-        let snapshot: CommittedEditorSnapshot
-        switch CommittedEditorSnapshot.make(
-            generation: 1, frameSeq: 1, frameState: frameState, themeColors: nil, windowContents: [1: content],
-            windowResidentSemantics: semantics.map { [1: $0] } ?? [:], windowGutters: gutter.map { [1: $0] } ?? [:],
-            windowIndentGuides: [:], metadata: metadata
-        ) {
-        case .success(let made): snapshot = made
-        case .failure(let rejection):
-            Issue.record("\(name) snapshot rejected: \(String(describing: rejection.logDescription))")
-            return nil
-        }
+        let snapshot = try committedStrip(content, gutter: gutter, semantics: semantics, frameState: frameState)
         let waiter = drawer.waiter
         let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
         let drawable = ReadbackDrawable(texture: texture)
@@ -783,7 +818,7 @@ struct TemporalOffscreenMetalTests {
     func foldMotionStrip(opening: Bool) async throws {
         let previous = try foldStripContent(closed: opening)
         let next = try foldStripSplice(from: previous, closing: !opening)
-        let transition = try #require(FoldTransition.begin(from: previous, to: next, at: 0, localMotion: false, reduceMotion: false))
+        let transition = try #require(FoldTransition.begin(from: try window(previous), to: try window(next), at: 0, localMotion: false, reduceMotion: false))
         #expect(transition.bodyRows == 6)
         let direction = opening ? "open" : "close"
         guard let before = try await renderFoldStripFrame(
@@ -830,6 +865,11 @@ struct TemporalOffscreenMetalTests {
 
         // With resident semantics, the cursor, cursor line, indent guides, error and annotation on `end` move with their row, so the ends still match.
         let semanticBefore = try foldStripSemantics(for: previous), semanticAfter = try foldStripSemantics(for: next)
+        // The moving frames draw the transition's own rows, so it is built from the windows that carry the semantics.
+        let marksTransition = try #require(FoldTransition.begin(
+            from: try window(previous, semantics: semanticBefore), to: try window(next, semantics: semanticAfter),
+            at: 0, localMotion: false, reduceMotion: false
+        ))
         guard let marksBefore = try await renderFoldStripFrame(
                   name: "macos-fold-\(direction)-marks-before", content: previous, gutter: try foldStripGutter(closed: opening),
                   motion: nil, semantics: semanticBefore),
@@ -841,7 +881,7 @@ struct TemporalOffscreenMetalTests {
         for progress in [0.0, 0.5, 1.0] {
             guard let frame = try await renderFoldStripFrame(
                 name: "macos-fold-\(direction)-marks-\(Int(progress * 100))", content: next,
-                gutter: try foldStripGutter(closed: !opening), motion: transition.frame(at: progress * FoldTransition.duration),
+                gutter: try foldStripGutter(closed: !opening), motion: marksTransition.frame(at: progress * FoldTransition.duration),
                 semantics: semanticAfter
             ) else { return }
             marked.append(frame.image)
@@ -915,7 +955,7 @@ struct TemporalOffscreenMetalTests {
         // The motion: frames at 0, 40, 80, 120 and 160 ms.
         let previous = opening ? closedContent : openContent
         let next = try foldStripSplice(from: previous, closing: !opening, closer: true, cols: cols)
-        let transition = try #require(FoldTransition.begin(from: previous, to: next, at: 0, localMotion: false, reduceMotion: false))
+        let transition = try #require(FoldTransition.begin(from: try window(previous), to: try window(next), at: 0, localMotion: false, reduceMotion: false))
         #expect(transition.bodyRows == 7)
         let direction = opening ? "open" : "close"
         let nextGutter = opening ? openGutter : closedGutter
@@ -963,7 +1003,7 @@ struct TemporalOffscreenMetalTests {
         func midFrame(cols: UInt16) async throws -> ReadbackImage? {
             let previous = try foldStripContent(closed: opening, closer: opening, cols: cols)
             let next = try foldStripSplice(from: previous, closing: !opening, closer: true, cols: cols)
-            let transition = try #require(FoldTransition.begin(from: previous, to: next, at: 0, localMotion: false, reduceMotion: false))
+            let transition = try #require(FoldTransition.begin(from: try window(previous), to: try window(next), at: 0, localMotion: false, reduceMotion: false))
             // The frame before the change is drawn first, as on screen, so the closed header's cached texture is the one it made.
             let drawer = try makeFoldStripDrawer()
             guard try await renderFoldStripFrame(
@@ -993,17 +1033,25 @@ struct TemporalOffscreenMetalTests {
     func revealedCursorClipsToTheGap() async throws {
         let previous = try foldStripContent(closed: true)
         let next = try foldStripSplice(from: previous, closing: false)
-        let transition = try #require(FoldTransition.begin(from: previous, to: next, at: 0, localMotion: false, reduceMotion: false))
+        let transition = try #require(FoldTransition.begin(from: try window(previous), to: try window(next), at: 0, localMotion: false, reduceMotion: false))
         let motion = transition.frame(at: 0.4 * FoldTransition.duration)
         // 0.4 into the opening the gap is 3.43 rows, so its edge cuts through row 5, the fold's fourth line.
         let gapEnd = Float(motion.headerRow + 1) + motion.gapRows
         #expect(gapEnd > 5 && gapEnd < 6)
+        // Each frame draws its transition's own rows, so each transition is built from the windows that carry its semantics.
+        func cursorMotion(cursorRow: UInt32) throws -> FoldMotionFrame {
+            let semantics = try foldStripSemantics(for: next, cursorRow: cursorRow)
+            return try #require(FoldTransition.begin(
+                from: try window(previous, semantics: semantics), to: try window(next, semantics: semantics),
+                at: 0, localMotion: false, reduceMotion: false
+            )).frame(at: 0.4 * FoldTransition.duration)
+        }
         guard let revealed = try await renderFoldStripFrame(
                   name: "macos-fold-open-cursor-revealed-40", content: next, gutter: try foldStripGutter(closed: false),
-                  motion: motion, semantics: try foldStripSemantics(for: next, cursorRow: 5)),
+                  motion: try cursorMotion(cursorRow: 5), semantics: try foldStripSemantics(for: next, cursorRow: 5)),
               let above = try await renderFoldStripFrame(
                   name: "macos-fold-open-cursor-above-40", content: next, gutter: try foldStripGutter(closed: false),
-                  motion: motion, semantics: try foldStripSemantics(for: next, cursorRow: 0))
+                  motion: try cursorMotion(cursorRow: 0), semantics: try foldStripSemantics(for: next, cursorRow: 0))
         else { return }
         let pitch = revealed.rowPitch
         // Inside the open part the cursor and its line show on row 5.
@@ -1027,7 +1075,10 @@ struct TemporalOffscreenMetalTests {
     func cursorRidesItsRowBelowAMovingFold(opening: Bool) async throws {
         let previous = try foldStripContent(closed: opening)
         let next = try foldStripSplice(from: previous, closing: !opening)
-        let transition = try #require(FoldTransition.begin(from: previous, to: next, at: 0, localMotion: false, reduceMotion: false))
+        let transition = try #require(FoldTransition.begin(
+            from: try window(previous, semantics: try foldStripSemantics(for: previous)),
+            to: try window(next, semantics: try foldStripSemantics(for: next)), at: 0, localMotion: false, reduceMotion: false
+        ))
         let direction = opening ? "open" : "close"
         // One renderer draws the frame before the change and then every step, as the view's does, so its cursor animation sees the cursor's committed place jump six rows.
         let drawer = try makeFoldStripDrawer()
@@ -1057,18 +1108,19 @@ struct TemporalOffscreenMetalTests {
     }
 
     /// The A2 row splice the BEAM sends when `zo` opens the fold whose header is store row `header`: the header row replaced by a plain row, and no hidden rows.
-    private func openingSplice(of previous: GUIWindowContent, header: Int) throws -> GUIWindowContent {
-        let row = try #require(previous.rowStore.row(at: header))
+    private func openingSplice(of previous: StripState, header: Int) throws -> StripState {
+        let content = previous.keyframe
+        let row = content.rows[header]
         let open = GUIVisualRow(kind: .normal, rowId: 900_000, bufLine: row.bufLine, contentHash: 9000, text: "line \(row.bufLine)", spans: [])
-        let count = UInt32(previous.rowStore.count)
+        let count = UInt32(content.rows.count)
         let delta = GUIWindowRowsDelta(
-            windowId: 1, contentEpoch: previous.contentEpoch, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            windowId: 1, contentEpoch: content.contentEpoch, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, baseRowCount: count, resultRowCount: count,
             rowSplices: [GUIWindowRowSplice(startIndex: UInt32(header), deleteCount: 1, insertEntries: [.full(open)])],
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
-            paneGeometry: nil, cursorline: nil, scrollPresentation: previous.scrollPresentation
+            paneGeometry: nil, cursorline: nil, scrollPresentation: content.scrollPresentation
         )
-        return try #require(previous.applyingRowsDelta(delta))
+        return previous.followed(by: [.guiWindowRowsDelta(data: delta)])
     }
 
     @Test("a press during a fold's slide hits the row drawn under the pointer, and a row the gap hides is not hittable")
@@ -1078,9 +1130,9 @@ struct TemporalOffscreenMetalTests {
         let fixture = FoldedResidentFixture(
             plan: Array(repeating: .line, count: 4) + [.fold(11)] + Array(repeating: .line, count: 15), viewportRows: 20
         )
-        let previous = try fixture.content(anchorTop: 0)
+        let previous = StripState(keyframe: try fixture.contentValue(anchorTop: 0))
         let next = try openingSplice(of: previous, header: 4)
-        let transition = try #require(FoldTransition.begin(from: previous, to: next, at: 0, localMotion: false, reduceMotion: false))
+        let transition = try #require(FoldTransition.begin(from: try window(previous), to: try window(next), at: 0, localMotion: false, reduceMotion: false))
         #expect(transition.bodyRows == 10)
         // 0.215 of the way through, ease-out has opened a third of the gap: it ends 3.3 rows below the header, at 8.3 rows.
         let motion = transition.frame(at: 0.215 * FoldTransition.duration)
@@ -1153,7 +1205,7 @@ struct TemporalOffscreenMetalTests {
         var pillXs: [Int] = []
         let states: [(left: UInt16, localColumns: Float)] = [(0, 0), (0, 2.5), (2, 0.5)]
         for (index, state) in states.enumerated() {
-            let content = try GUIWindowContent(
+            let content = GUIWindowContent(
                 windowId: 1, fullRefresh: true, cursorRow: 0, cursorCol: 8, cursorShape: .beam,
                 scrollLeft: state.left, rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
                 documentHighlights: [], lineAnnotations: [annotation],
@@ -1231,7 +1283,7 @@ struct TemporalOffscreenMetalTests {
                 visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
                 contentEpoch: 1, layoutGeneration: 1, canPanHorizontally: true
             )
-            let content = try GUIWindowContent(
+            let content = GUIWindowContent(
                 windowId: 1, fullRefresh: true, contentEpoch: 1, cursorVisible: state.committedVisible,
                 cursorRow: 0, cursorCol: state.committedVisible ? 8 : 0, cursorShape: .beam, scrollLeft: state.left,
                 rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
@@ -1277,13 +1329,13 @@ struct TemporalOffscreenMetalTests {
         let red = Self.expectedColor(Self.colorA)
         theme.selectionBgSIMD = SIMD3<Float>(Float(red.r), Float(red.g), Float(red.b))
         let row = bandRow(rowId: 1, text: String(repeating: " ", count: 32), bg: Self.neutral)
-        let content = try GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
+        let content = GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: left,
             rowStoreMode: .resident, rows: [row], selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: horizontalGeometry(cols: cols, rows: rowCount, left: left))
         let selection = GUIResidentSelection(type: .char, startRow: 0, startCol: direction > 0 ? 11 : 0,
             endRow: 0, endCol: direction > 0 ? 23 : 8)
-        let semantics = try ResidentSemanticStore().applying(GUIResidentSemanticsUpdate(
+        let semantics = GUIResidentSemanticsUpdate(
             version: 1, mode: 0, windowId: 1, contentEpoch: 1, baseRevision: 0, revision: 1,
             targetRowRevision: 1, rowCount: 1, firstRowId: 1, lastRowId: 1,
             cursor: GUIResidentCursor(eligible: false, row: 0, col: 0), cursorline: nil, selection: selection,
@@ -1292,10 +1344,11 @@ struct TemporalOffscreenMetalTests {
                 GUIResidentGuideRun(start: 0, end: 1, level: 0)
             ])],
             diagnostics: .replace([]), annotations: .replace([])
-        ), content: content)
-        let snapshot = try CommittedEditorSnapshot.make(generation: 1, frameSeq: 1, frameState: frameState,
-            themeColors: theme, windowContents: [1: content], windowResidentSemantics: [1: semantics],
-            windowGutters: [1: gutter(windowId: 1, cols: cols, rows: rowCount)], windowIndentGuides: [:]).get()
+        )
+        let snapshot = try #require(CoreEditorFrames(frameState: frameState, themeColors: theme).keyframe([
+            .guiWindowContent(data: content), .guiResidentSemantics(data: semantics),
+            .guiGutter(data: gutter(windowId: 1, cols: cols, rows: rowCount)),
+        ]))
 
         let waiter = PresentationWaiter()
         var factories = nativeTestFactories()
@@ -1320,6 +1373,202 @@ struct TemporalOffscreenMetalTests {
         #expect(image.pixel(x: unselectedX, y: height / 2).rgbDistanceSquared(to: red) > 0.02)
         #expect(image.pixel(x: textLeft - 2, y: height / 2).rgbDistanceSquared(to: red) > 0.02)
         #expect(image.pixel(x: paneRight + 2, y: height / 2).rgbDistanceSquared(to: red) > 0.02)
+    }
+
+    @Test("more visible inline labels than spare slots present alongside the gutter")
+    @MainActor
+    func saturatedInlineObjects() async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let cols: UInt16 = 64, visible: UInt16 = 12
+        let perRow = 4
+        let rows = (0..<80).map { index -> GUIVisualRow in
+            var text = ""
+            var objects: [GUIInlineObject] = []
+            for col in 0..<perRow {
+                let id = UInt32(index * perRow + col + 1)
+                let label = "X [Image \(id)]"
+                let start = UInt16(text.count)
+                text += label
+                objects.append(GUIInlineObject(startCol: start, endCol: UInt16(text.count), kind: .image,
+                                               objectId: id, label: label))
+                text += " "
+            }
+            let span = GUIHighlightSpan(startCol: 0, endCol: UInt16(text.count), fg: Self.colorA, bg: Self.neutral,
+                                        attrs: 0, fontWeight: 0, fontId: 0)
+            return GUIVisualRow(kind: .normal, rowId: UInt64(index + 1), bufLine: UInt32(index),
+                                contentHash: UInt32(index + 1), text: text, spans: [span], inlineObjects: objects)
+        }
+        let content = try windowWithGutter(windowId: 1, rows: rows)
+        var metadata = EditorSnapshotMetadata()
+        metadata.textPresentations[1] = 1
+        var fs = FrameState(cols: cols, rows: visible)
+        fs.totalLineCount = UInt32(rows.count)
+        fs.defaultBg = Self.neutral
+        let snapshot = rendererSnapshot(frameState: fs, windowContents: [1: content],
+            windowGutters: [1: gutter(windowId: 1, cols: cols, rows: visible)], metadata: metadata)
+        let waiter = PresentationWaiter()
+        var factories = nativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        let renderer = try #require(makeRenderer(factories: factories, fontManager: font))
+        let width = Int(ceil(CGFloat(cols) * font.cellWidth))
+        let height = Int(visible) * font.cellHeight
+        let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
+        let drawable = ReadbackDrawable(texture: texture)
+        let outcome = await waiter.awaitOutcome {
+            renderer.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+        }
+        guard case .presented = outcome else {
+            Issue.record("Visible image capsules exhausted the atlas: \(outcome)")
+            return
+        }
+        let atlas = try #require(renderer.atlas)
+        // Each visible row, its number, its four labels, and a shared photo.
+        #expect(atlas.allocator.occupiedCount == Int(visible) * (perRow + 2) + 1)
+        #expect(atlas.slotCount < rows.count * perRow)
+        let image = try #require(await OffscreenReadback.read(texture: texture, queue: queue))
+        #expect(image.matching(x0: width / 2, y0: height - font.cellHeight, x1: width, y1: height,
+                               reference: Self.expectedColor(Self.colorA), thresholdSquared: 0.05) > 0)
+    }
+
+    @Test("resident gutter scrolls by a row, reverses and jumps a page", arguments: [UInt16(40), 100])
+    @MainActor
+    func residentGutterScroll(visible: UInt16) async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let cols: UInt16 = 64
+        let total: UInt32 = 10_000
+        let rect = GUICellRect(row: 0, col: 0, width: cols, height: visible)
+        let geometry = GUIPaneGeometry(windowId: 1, totalRect: rect, contentRect: rect,
+            textRect: .init(row: 0, col: 8, width: cols - 8, height: visible),
+            gutterRect: .init(row: 0, col: 0, width: 8, height: visible), clipRect: rect,
+            viewport: .init(top: 100, left: 0, rows: visible, cols: cols - 8, totalLines: total,
+                            visualRowOffset: 0, totalVisualRows: total),
+            gutterMetrics: .init(lineNumberWidth: 5, signColWidth: 3), hitRegions: [])
+        let rows = (0..<total).map { line in
+            GUIVisualRow(kind: .normal, rowId: UInt64(line + 1), bufLine: line,
+                         contentHash: line + 1, text: "resident \(line)", spans: [])
+        }
+        let content = GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block, rowStoreMode: .resident,
+            rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            paneGeometry: geometry, scrollPresentation: .init(windowId: 1, resetRequired: false, anchorTop: 100,
+                anchorLeft: 0, anchorVisualRowOffset: 0, visibleStartLine: 100, visibleEndLine: 100 + UInt32(visible),
+                overscanStartLine: 0, overscanEndLine: total, contentEpoch: 1, layoutGeneration: 1))
+        let signs: [Wire.GutterEntry] = [
+            .init(bufLine: 105, displayType: .normal, signType: .gitRemoved),
+            .init(bufLine: 106, displayType: .normal, signType: .annotation, signFg: 0xFFAA00, signText: "X")
+        ]
+        func gutter(_ style: Wire.LineNumberStyle, cursor: UInt32, signs: [Wire.GutterEntry]) throws -> Wire.WindowGutter {
+            Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: visible,
+                isActive: true, contentWidth: cols, cursorLine: cursor, lineNumberStyle: style,
+                lineNumberWidth: 5, signColWidth: 3,
+                entries: try #require(Wire.GutterEntries.resident(contentEpoch: 1, lineCount: total, overrides: signs)))
+        }
+        var fs = FrameState(cols: cols, rows: visible)
+        fs.totalLineCount = total
+        fs.defaultBg = Self.neutral
+        fs.gutterColors.fgRGB = 0xBBBBBB
+        fs.gutterColors.currentFgRGB = 0x33FF99
+        let frames = CoreEditorFrames(frameState: fs)
+        let initial = try gutter(.absolute, cursor: 0, signs: signs)
+        var snapshot = try #require(frames.keyframe([.guiWindowContent(data: content), .guiGutter(data: initial)]))
+        let waiter = PresentationWaiter()
+        var factories = nativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        var metrics = FrameMetrics()
+        factories.observeFrameMetrics = { metrics = $0 }
+        let renderer = try #require(makeRenderer(factories: factories, fontManager: font))
+        let width = Int(ceil(CGFloat(cols) * font.cellWidth))
+        let height = Int(visible) * Int(font.cellHeight)
+        let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
+        let drawable = ReadbackDrawable(texture: texture)
+        func draw(_ offset: Int, using target: CoreTextMetalRenderer) async throws -> ReadbackImage {
+            let outcome = await waiter.awaitOutcome {
+                target.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                    drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                    scrollOffset: SIMD2<Float>(0, Float(offset) * Float(font.cellHeight)),
+                    presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+            }
+            let presented = if case .presented = outcome { true } else { false }
+            try #require(presented, "Gutter frame rejected: \(outcome)")
+            return try #require(await OffscreenReadback.read(texture: texture, queue: queue))
+        }
+        let page = Int(visible)
+        let generations = LineTextureAtlas.textureGenerationCount
+        let offsets = Array(repeating: 0, count: generations) + [0, 1, 0, page, 2 * page, 3 * page, 0]
+        var capacity: Int?
+        var evictions = 0
+        let cold = try #require(makeRenderer(factories: factories, fontManager: font))
+        let report = ProcessInfo.processInfo.environment["MINGA_GUTTER_METRICS"] != nil
+        for (index, offset) in offsets.enumerated() {
+            let image = try await draw(offset, using: renderer)
+            let atlas = try #require(renderer.atlas)
+            capacity = capacity ?? atlas.slotCount
+            if report {
+                print("GUTTER rows=\(visible) offset=\(offset) occupied=\(atlas.allocator.occupiedCount)/\(atlas.slotCount) \(metrics)")
+            }
+            #expect(atlas.slotCount == capacity)
+            evictions += metrics.atlasEvictions
+            if index < generations {
+                #expect(metrics.otherTexturesRasterized == page + 2)
+            } else if index == generations + 1 {
+                // The two signs moved with their rows. Just one number and
+                // one source row entered this physical atlas generation.
+                #expect(metrics.otherTexturesRasterized == 1)
+                #expect(metrics.otherTexturesReused == page + 1)
+                #expect(metrics.textureUploads == 2)
+            } else if index == generations || index == generations + 2 {
+                #expect(metrics.textureUploads == 0)
+            }
+            cold.setupRenderers(fontManager: font)
+            let reference = try await draw(offset, using: cold)
+            #expect(image.bytes == reference.bytes, "Moved gutter differs from cold rendering at \(offset)")
+        }
+        #expect(evictions > 0)
+
+        // A refused page draw has already filled a private generation. It
+        // cannot promote, or leave old keys pointing at its new pixels.
+        let goodGeneration = renderer.lastCompletedPresentationGeneration
+        let failure = await waiter.awaitOutcome {
+            renderer.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: false,
+                drawableProvider: { nil }, viewportSize: CGSize(width: width, height: height), contentScale: 1,
+                scrollOffset: SIMD2<Float>(0, Float(4 * page) * Float(font.cellHeight)),
+                presentationWindowId: 1, presentationInputSeq: 1, onPresented: { waiter.succeed($0) })
+        }
+        guard case .failed(let rejected) = failure else {
+            Issue.record("nil drawable unexpectedly presented")
+            return
+        }
+        #expect(rejected.phase == .drawable)
+        #expect(renderer.lastCompletedPresentationGeneration == goodGeneration)
+        let original = try await draw(0, using: cold)
+        for _ in 0..<generations {
+            let recovered = try await draw(0, using: renderer)
+            #expect(recovered.bytes == original.bytes)
+        }
+
+        let changed = [signs[0], Wire.GutterEntry(bufLine: 107, displayType: .normal, signType: .annotation,
+                                                  signFg: 0x00AAFF, signText: "X")]
+        for (index, style) in [Wire.LineNumberStyle.absolute, .relative, .hybrid].enumerated() {
+            let updated = try gutter(style, cursor: 105 + UInt32(index), signs: changed)
+            snapshot = try #require(frames.delta([.guiGutter(data: updated)]))
+            let image = try await draw(0, using: renderer)
+            if report {
+                print("GUTTER rows=\(visible) style=\(style) \(metrics)")
+            }
+            if style == .absolute {
+                // Only the emphasized number and the recolored icon changed.
+                #expect(metrics.otherTexturesRasterized == 2)
+                #expect(metrics.textureUploads == 2)
+            }
+            cold.setupRenderers(fontManager: font)
+            let reference = try await draw(0, using: cold)
+            #expect(image.bytes == reference.bytes, "Stale cursor, number or sign after switching to \(style)")
+            #expect(image.bytes != original.bytes)
+        }
     }
 
     @Test("resident scrolling fills text and line numbers before the echo", arguments: [22, -22])
@@ -1361,21 +1610,24 @@ struct TemporalOffscreenMetalTests {
             GUIVisualRow(kind: .normal, rowId: UInt64(line + 1), bufLine: line,
                 contentHash: line + 1, text: "Resident line \(line + 1): already loaded in memory", spans: [])
         }
-        let initial = try GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
+        let initialValue = GUIWindowContent(windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorVisible: false, cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,
             rows: allRows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry(100), scrollPresentation: scroll(100))
-        let echoed = try #require(initial.applyingRowsDelta(GUIWindowRowsDelta(
-            windowId: 1, contentEpoch: 1, cursorVisible: false, cursorRow: 0, cursorCol: 0,
-            cursorShape: .block, scrollLeft: 0, baseRowCount: totalRows, resultRowCount: totalRows,
-            rowSplices: [], selection: nil, searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: [], lineAnnotations: [], paneGeometry: geometry(UInt32(100 + offsetRows)),
-            cursorline: nil, scrollPresentation: scroll(UInt32(100 + offsetRows)))))
         let fullGutter = Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0,
             contentHeight: visibleRows, isActive: true, contentWidth: cols,
             cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 4, signColWidth: 1,
             entries: try #require(Wire.GutterEntries.resident(contentEpoch: 1, lineCount: totalRows, overrides: [])))
+        // The window as the core commits it, then the echo the BEAM sends once it has scrolled: a viewport move with no row change.
+        let frames = CoreEditorFrames(frameState: fs)
+        let initial = try #require(frames.keyframe([.guiWindowContent(data: initialValue), .guiGutter(data: fullGutter)]))
+        let echoed = try #require(frames.delta([.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: false, cursorRow: 0, cursorCol: 0,
+            cursorShape: .block, scrollLeft: 0, baseRowCount: totalRows, resultRowCount: totalRows,
+            rowSplices: [], selection: nil, searchMatches: [], diagnosticUnderlines: [],
+            documentHighlights: [], lineAnnotations: [], paneGeometry: geometry(UInt32(100 + offsetRows)),
+            cursorline: nil, scrollPresentation: scroll(UInt32(100 + offsetRows)))), .guiGutter(data: fullGutter)]))
         let waiter = PresentationWaiter()
         var factories = nativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -1384,17 +1636,17 @@ struct TemporalOffscreenMetalTests {
         renderer.scrollIndicatorAlpha = 1
         var firstPixels: [UInt8]?
         for (index, fixture) in [(initial, Float(offsetRows) * cellH), (echoed, Float(0))].enumerated() {
-            let (content, offset) = fixture
-            #expect(content.rowStore.count == Int(totalRows))
-            let preparation = ResidentRenderPreparation.prepare(content: content,
+            let (snapshot, offset) = fixture
+            let content = try #require(snapshot.surface(for: 1)?.content)
+            #expect(content.rowCount == Int(totalRows))
+            let preparation = RenderRowPreparation.prepare(window: content,
                 fallbackVisibleRows: Int(visibleRows), overscanRows: RendererSignposts.configuredOverscanRows,
                 localOffsetRows: Double(offset / cellH))
             #expect(preparation.commands.count == 44)
             let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
             let drawable = ReadbackDrawable(texture: texture, drawableID: index + 1)
             let outcome = await waiter.awaitOutcome {
-                renderer.render(frameState: fs, fontManager: fontManager, cursorBlinkVisible: false,
-                    windowContents: [1: content], windowGutters: [1: fullGutter],
+                renderer.render(snapshot: snapshot, fontManager: fontManager, cursorBlinkVisible: false,
                     drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height),
                     contentScale: 1, scrollOffset: SIMD2<Float>(0, offset),
                     presentationWindowId: 1, presentationInputSeq: UInt32(index + 1),
@@ -1526,6 +1778,86 @@ struct TemporalOffscreenMetalTests {
         ) == 0, "cursor-line color crossed into the adjacent pane")
     }
 
+    @Test("Vertical split separator runs unbroken from row 0 through the 32 pt header rail")
+    @MainActor
+    func splitVerticalSeparatorRunsUnbrokenThroughHeaderRail() async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let cellW = Float(fontManager.cellWidth)
+        let cellH = Float(fontManager.cellHeight)
+        let paneCols: UInt16 = 18
+        let rowCount: UInt16 = 6
+        let rightCol = paneCols + 1
+        let gridCols = rightCol + paneCols
+        let width = Int((Float(gridCols) * cellW).rounded(.up))
+        let height = Int((Float(rowCount) * cellH).rounded(.up))
+
+        var frameState = FrameState(cols: gridCols, rows: rowCount)
+        frameState.defaultBg = Self.neutral
+        frameState.totalLineCount = UInt32(rowCount)
+        let leftRect = GUICellRect(row: 0, col: 0, width: paneCols, height: rowCount)
+        let rightRect = GUICellRect(row: 0, col: rightCol, width: paneCols, height: rowCount)
+        func makePaneContent(windowId: UInt16, rect: GUICellRect, focused: Bool) throws -> GUIWindowContent {
+            let geom = GUIPaneGeometry(
+                windowId: windowId, totalRect: rect, contentRect: rect, textRect: rect,
+                gutterRect: GUICellRect(row: rect.row, col: rect.col, width: 0, height: rect.height),
+                clipRect: rect,
+                viewport: GUIViewportSummary(top: 0, left: 0, rows: rect.height, cols: rect.width, totalLines: UInt32(rect.height), visualRowOffset: 0, totalVisualRows: UInt32(rect.height)),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
+                hitRegions: []
+            )
+            return GUIWindowContent(
+                windowId: windowId, fullRefresh: true, cursorVisible: false,
+                cursorRow: 0, cursorCol: 0, cursorShape: .block,
+                rows: blankRows(startingAt: 1, count: rowCount),
+                selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: geom,
+                fileIdentity: GUIFileIdentity(basename: "file\(windowId).ex", directory: "lib", isFocused: focused, showsLabel: true)
+            )
+        }
+        let left = try makePaneContent(windowId: 1, rect: leftRect, focused: true)
+        let right = try makePaneContent(windowId: 2, rect: rightRect, focused: false)
+
+        let waiter = PresentationWaiter()
+        var factories = nativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        guard let renderer = makeRenderer(factories: factories, fontManager: fontManager),
+              let texture = OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height) else {
+            Issue.record("renderer or drawable texture unavailable")
+            return
+        }
+        let drawable = ReadbackDrawable(texture: texture)
+        var metadata = EditorSnapshotMetadata.empty
+        metadata.splitBorderColor = Self.colorB
+        metadata.verticalSeparators = [Wire.VerticalSeparator(col: paneCols, startRow: 0, endRow: rowCount - 1)]
+
+        let outcome = await waiter.awaitOutcome {
+            renderer.render(
+                frameState: frameState, fontManager: fontManager,
+                windowContents: [1: left, 2: right], windowGutters: [:],
+                metadata: metadata,
+                drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height),
+                contentScale: 1, presentationWindowId: 1, presentationInputSeq: 1,
+                onPresented: { waiter.succeed($0) }
+            )
+        }
+        guard case .presented = outcome,
+              let image = await OffscreenReadback.read(texture: texture, queue: queue) else {
+            Issue.record("split frame did not present: \(outcome)")
+            return
+        }
+
+        let sepX = Int((Float(paneCols) * cellW).rounded(.down))
+        let sepColor = Self.expectedColor(Self.colorB)
+        let headerBottom = min(height, Int(PaneHeaderMetrics.height))
+        // Every row in the top 32 pt Jump Bar zone carries the 1 px vertical divider pixel.
+        let headerSepPixels = image.matching(
+            x0: sepX, y0: 0, x1: min(width, sepX + 2), y1: headerBottom,
+            reference: sepColor, thresholdSquared: 0.02
+        )
+        #expect(headerSepPixels == headerBottom)
+    }
+
     @Test("pending, shared, human and kept strands use their own theme ink")
     @MainActor
     func authoredTwistDrawsInCodeFacingGap() async throws {
@@ -1538,21 +1870,17 @@ struct TemporalOffscreenMetalTests {
         let cellH = Float(fontManager.cellHeight) * scale
         let width = Int((Float(cols) * cellW).rounded(.up))
         let height = Int((Float(rows) * cellH).rounded(.up))
-        let original = gutter(windowId: 1, cols: cols, rows: rows)
-        let authored = Wire.WindowGutterUpdate(
-            windowId: 1, contentRow: 0, contentCol: 0, contentHeight: rows,
-            isActive: true, contentWidth: cols, cursorLine: 0, lineNumberStyle: .absolute,
-            lineNumberWidth: original.lineNumberWidth, signColWidth: original.signColWidth,
-            entryUpdate: .replace(original.entries),
-            authorshipUpdate: .snapshot(revision: 7, regions: [
-                Wire.AuthoredGutterRegion(role: .pending, unit: 12, firstLine: 0, firstColumn: 0, lastLine: 1),
-                Wire.AuthoredGutterRegion(role: .you, unit: 0, firstLine: 0, firstColumn: 2, lastLine: 0),
-                Wire.AuthoredGutterRegion(role: .you, unit: 0, firstLine: 2, firstColumn: 0, lastLine: 2),
-                Wire.AuthoredGutterRegion(role: .shared, unit: 0, firstLine: 3, firstColumn: 0, lastLine: 3),
-                Wire.AuthoredGutterRegion(role: .kept, unit: 0, firstLine: 4, firstColumn: 0, lastLine: 4)
-            ])
-        )
-        let resolved = try #require(authored.resolved(reusing: nil))
+        let resolved = gutter(windowId: 1, cols: cols, rows: rows)
+        // The strands come from the shared Rust core's chrome, as a committed frame's do.
+        let chrome = CoreFrameHarness.committedChrome(CoreFrameHarness.authoredWindow(
+            windowID: 1, epoch: 1, lineCount: 5, authorship: (kind: 0, base: 0, revision: 7), added: [
+                .init(role: 0, unit: 12, firstLine: 0, firstColumn: 0, lastLine: 1),
+                .init(role: 3, firstLine: 0, firstColumn: 2, lastLine: 0),
+                .init(role: 3, firstLine: 2, lastLine: 2),
+                .init(role: 4, firstLine: 3, lastLine: 3),
+                .init(role: 2, firstLine: 4, lastLine: 4),
+            ]
+        ))
         let content = try windowWithGutter(windowId: 1, rows: blankRows(startingAt: 1, count: rows))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.neutral
@@ -1563,7 +1891,7 @@ struct TemporalOffscreenMetalTests {
         let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
         let drawable = ReadbackDrawable(texture: texture)
         let theme = authorshipTheme()
-        let snapshot = rendererSnapshot(frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved])
+        let snapshot = rendererSnapshot(frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved], chrome: chrome)
         var hitGeometry: PresentedEditorGeometry?
         let outcome = await waiter.awaitOutcome {
             renderer.render(
@@ -1630,18 +1958,13 @@ struct TemporalOffscreenMetalTests {
         let cellH = Float(fontManager.cellHeight) * scale
         let width = Int((Float(cols) * cellW).rounded(.up))
         let height = Int((Float(rows) * cellH).rounded(.up))
-        let original = gutter(windowId: 1, cols: cols, rows: rows)
-        let authored = Wire.WindowGutterUpdate(
-            windowId: 1, contentRow: 0, contentCol: 0, contentHeight: rows,
-            isActive: true, contentWidth: cols, cursorLine: 0, lineNumberStyle: .absolute,
-            lineNumberWidth: original.lineNumberWidth, signColWidth: original.signColWidth,
-            entryUpdate: .replace(original.entries),
-            authorshipUpdate: .snapshot(revision: 7, regions: [
-                Wire.AuthoredGutterRegion(role: .pending, unit: 12, firstLine: 0, firstColumn: 3, lastLine: 2),
-                Wire.AuthoredGutterRegion(role: .deletion, unit: 14, firstLine: 4, firstColumn: 7, lastLine: 4)
-            ])
-        )
-        let resolved = try #require(authored.resolved(reusing: nil))
+        let resolved = gutter(windowId: 1, cols: cols, rows: rows)
+        let chrome = CoreFrameHarness.committedChrome(CoreFrameHarness.authoredWindow(
+            windowID: 1, epoch: 1, lineCount: 5, authorship: (kind: 0, base: 0, revision: 7), added: [
+                .init(role: 0, unit: 12, firstLine: 0, firstColumn: 3, lastLine: 2),
+                .init(role: 1, unit: 14, firstLine: 4, firstColumn: 7, lastLine: 4),
+            ]
+        ))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.neutral
         let waiter = PresentationWaiter()
@@ -1665,7 +1988,7 @@ struct TemporalOffscreenMetalTests {
             let content = try windowWithGutter(windowId: 1, rows: visible)
             let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
             let drawable = ReadbackDrawable(texture: texture, drawableID: Int(sequence))
-            let snapshot = rendererSnapshot(frameSeq: sequence, frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved])
+            let snapshot = rendererSnapshot(frameSeq: sequence, frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved], chrome: chrome)
             var hitGeometry: PresentedEditorGeometry?
             let outcome = await waiter.awaitOutcome {
                 renderer.render(
@@ -2300,7 +2623,7 @@ struct TemporalOffscreenMetalTests {
         )]
         let text = String(repeating: " ", count: Int(cols))
         let rows = (0..<Int(rowCount)).map { bandRow(rowId: UInt64($0), text: text, bg: Self.neutral) }
-        let content = try GUIWindowContent(
+        let content = GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorVisible: true, cursorRow: 2, cursorCol: 3,
             cursorShape: .block, rows: rows, selection: nil, searchMatches: [],
             diagnosticUnderlines: [], documentHighlights: []
@@ -2419,7 +2742,7 @@ struct TemporalOffscreenMetalTests {
 
         func renderFrame(selection: GUISelectionOverlay?, seq: UInt32) async throws -> ReadbackImage? {
             // Unsorted on purpose: the renderer must still find each row's range.
-            let content = try GUIWindowContent(
+            let content = GUIWindowContent(
                 windowId: 1, fullRefresh: true, cursorVisible: false, cursorRow: 0, cursorCol: 0,
                 cursorShape: .block, rows: rows, selection: selection, searchMatches: [],
                 diagnosticUnderlines: [], documentHighlights: [], paneGeometry: geometry,

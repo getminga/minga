@@ -85,7 +85,7 @@ defmodule Minga.Test.FakeTaskSession do
     ExUnit.Callbacks.start_supervised!(
       %{
         id: id,
-        start: {GenServer, :start_link, [__MODULE__, {editor, Keyword.get(opts, :observer)}]}
+        start: {GenServer, :start_link, [__MODULE__, {editor, opts}]}
       },
       []
     )
@@ -142,7 +142,12 @@ defmodule Minga.Test.FakeTaskSession do
 
   # Stopped by the user mid-turn: the session reports :stopped until the next turn starts.
   defp events(_pid, title, :stopped),
-    do: [{:title_changed, title}, {:status_changed, :thinking}, {:status_changed, :stopped}]
+    do: [
+      {:title_changed, title},
+      {:status_changed, :thinking},
+      {:status_changed, :stopped},
+      {:continue_target_changed, {"fake", "request-1"}}
+    ]
 
   defp events(pid, title, :needs_you),
     do: [
@@ -178,6 +183,7 @@ defmodule Minga.Test.FakeTaskSession do
     do: [
       {:title_changed, title},
       {:status_changed, :thinking},
+      {:stop_target_changed, {"fake", "request-1"}},
       {:retry_scheduled, 40_000, "HTTP 429"}
     ]
 
@@ -233,7 +239,14 @@ defmodule Minga.Test.FakeTaskSession do
   end
 
   @impl true
-  def init({editor, observer}), do: {:ok, %{editor: editor, observer: observer}}
+  def init({editor, opts}) do
+    {:ok,
+     %{
+       editor: editor,
+       observer: Keyword.get(opts, :observer),
+       stop_result: Keyword.get(opts, :stop_result, :ok)
+     }}
+  end
 
   @impl true
   def handle_call({:respond_to_approval, target, decision}, _from, state) do
@@ -253,11 +266,27 @@ defmodule Minga.Test.FakeTaskSession do
     {:reply, :ok, state}
   end
 
+  def handle_call({:continue_stopped, target}, _from, state) do
+    send(state.editor, {:agent_event, self(), {:continue_target_changed, nil}})
+    send(state.editor, {:agent_event, self(), {:status_changed, :thinking}})
+    if state.observer, do: send(state.observer, {:fake_task_continued, self(), target})
+    {:reply, :ok, state}
+  end
+
   def handle_call({:stop_turn, target}, _from, state) do
     send(state.editor, {:agent_event, self(), {:stop_target_changed, nil}})
-    send(state.editor, {:agent_event, self(), {:status_changed, :stopped}})
+
+    case state.stop_result do
+      :ok ->
+        send(state.editor, {:agent_event, self(), {:status_changed, :stopped}})
+        send(state.editor, {:agent_event, self(), {:continue_target_changed, target}})
+
+      {:error, :effect_reconciliation_failed} ->
+        send(state.editor, {:agent_event, self(), {:status_changed, :error}})
+    end
+
     if state.observer, do: send(state.observer, {:fake_task_stopped, self(), target})
-    {:reply, :ok, state}
+    {:reply, state.stop_result, state}
   end
 
   # The editor subscribes to an announced child before following it; the fake sends its events directly.

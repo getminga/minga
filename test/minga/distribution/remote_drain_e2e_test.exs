@@ -2,6 +2,7 @@ defmodule Minga.Distribution.RemoteDrainE2ETest do
   # Boots a real distributed peer node and monitors global node down events.
   use Minga.Test.DistributedCase, async: false
 
+  alias Minga.Distribution.ConnectionManager
   alias MingaAgent.RemoteAPI
   alias MingaAgent.Session
   alias MingaAgent.SessionManager
@@ -11,6 +12,23 @@ defmodule Minga.Distribution.RemoteDrainE2ETest do
   setup_all do
     System.cmd("epmd", ["-daemon"])
     :ok
+  end
+
+  test "the version check refuses a daemon that only speaks the old transcript format" do
+    name = :"minga_legacy_api_#{System.unique_integer([:positive])}@127.0.0.1"
+    {:ok, peer} = start_peer_node(name)
+    on_exit(fn -> if Process.alive?(peer.peer_pid), do: stop_peer_node(peer) end)
+
+    assert {:ok, _} = :erpc.call(peer.node, Application, :ensure_all_started, [:elixir])
+
+    :erpc.call(peer.node, Code, :compile_string, [
+      "defmodule MingaAgent.RemoteAPI do\n  def remote_api_version, do: 1\nend"
+    ])
+
+    assert {:upgrade_required, {:version_mismatch, 1, current}} =
+             ConnectionManager.check_remote_api_version(peer.node)
+
+    assert current == RemoteAPI.remote_api_version()
   end
 
   test "drain refuses new sessions while allowing an active turn to settle before exit" do

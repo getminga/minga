@@ -7,10 +7,12 @@ defmodule MingaEditor.Frontend.Emit do
 
   alias Minga.Frontend.Adapter.GUI.Caches, as: AdapterCaches
   alias MingaEditor.RenderModel.Builder, as: RenderModelBuilder
+  alias MingaEditor.RenderModel.UI.FileTreeBuilder
   alias MingaEditor.RenderPipeline.Chrome
   alias MingaEditor.RenderPipeline.ComposedFrame
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.Renderer.Caches
   alias MingaEditor.UI.FontRegistry
   alias Minga.Telemetry
@@ -18,19 +20,21 @@ defmodule MingaEditor.Frontend.Emit do
   @typedoc "Emit context containing only the data emit needs."
   @type ctx :: Context.t()
 
-  @typedoc "Frontend admission of one emitted frame batch."
-  @type frame_admission :: MingaEditor.Frontend.Adapter.frame_admission()
+  @typedoc "Local refusal or frontend admission of one frame batch."
+  @type frame_admission ::
+          MingaEditor.Frontend.Adapter.frame_admission()
+          | {:refused, :frame_byte_limit | {:encoding_error, Exception.t()}}
 
   @doc """
   Converts the frame to semantic protocol command binaries and sends them to the frontend port.
 
   Also sends title and window background color when they change
   (side-channel writes). Returns updated caches, the renderer-owned font
-  registry, and the frontend's admission of the frame batch. The admission is
-  `nil` when no frame was submitted because encoding failed.
+  registry, and the frame admission. An encoding error or a packet over the
+  advertised byte limit is refused locally without a write.
   """
   @spec emit(ComposedFrame.t(), ctx(), Chrome.t() | nil, Caches.t()) ::
-          {Caches.t(), FontRegistry.t(), frame_admission() | nil}
+          {Caches.t(), FontRegistry.t(), frame_admission()}
   def emit(frame, ctx, chrome \\ nil, caches \\ %Caches{}) do
     base =
       frame_base(caches, ctx.intent.frame.force_keyframe?, ctx.acknowledgement_required?, fn id ->
@@ -58,7 +62,7 @@ defmodule MingaEditor.Frontend.Emit do
 
   @doc "Emits a frame with the same base used to build its pane models."
   @spec emit(ComposedFrame.t(), ctx(), Chrome.t() | nil, Caches.t(), non_neg_integer()) ::
-          {Caches.t(), FontRegistry.t(), frame_admission() | nil}
+          {Caches.t(), FontRegistry.t(), frame_admission()}
   def emit(frame, ctx, chrome, caches, base_frame_seq) do
     render_model =
       Telemetry.span([:minga, :render, :ui_model_build], %{}, fn ->
@@ -68,47 +72,38 @@ defmodule MingaEditor.Frontend.Emit do
     frame_seq = frame_seq(ctx)
     keyframe? = base_frame_seq == 0
 
-    caches =
-      if keyframe? do
-        # A keyframe re-establishes the frontend from scratch, so drop every
-        # side-channel delta cache too: clearing last_title/last_window_bg forces
-        # the title and window background to re-send, restoring a frontend that lost
-        # them mid-session (mirrors Caches.reset_frontend_state/1) (#2219).
-        %{
-          caches
-          | adapter_gui_caches: AdapterCaches.new(),
-            last_title: nil,
-            last_window_bg: nil,
-            last_link_cursor: nil
-        }
-      else
-        caches
-      end
+    adapter_caches = if keyframe?, do: AdapterCaches.new(), else: caches.adapter_gui_caches
 
-    case encode_adapter_frame(render_model, caches) do
+    with {:ok, encoded_frame} <- encode_adapter_frame(render_model, adapter_caches),
+         {:ok, commands} <-
+           encode_frame_commands(
+             encoded_frame,
+             adapter_caches,
+             ctx,
+             frame_seq,
+             base_frame_seq,
+             caches.recovery_generation
+           ) do
+      emit_encoded_frame(
+        commands,
+        encoded_frame.caches,
+        render_model,
+        ctx,
+        caches,
+        frame_seq,
+        keyframe?
+      )
+    else
       {:error, error} ->
-        Minga.Log.warning(:render, "Discarded invalid GUI frame: #{Exception.message(error)}")
-
-        {Caches.reset_frontend_state(caches, caches.recovery_generation), ctx.font_registry, nil}
-
-      {:ok, encoded_frame} ->
-        emit_encoded_frame(
-          encoded_frame,
-          render_model,
-          ctx,
-          caches,
-          frame_seq,
-          base_frame_seq,
-          keyframe?
-        )
+        {caches, ctx.font_registry, {:refused, {:encoding_error, error}}}
     end
   end
 
-  @spec encode_adapter_frame(Minga.RenderModel.t(), Caches.t()) ::
+  @spec encode_adapter_frame(Minga.RenderModel.t(), AdapterCaches.t()) ::
           {:ok, Minga.Frontend.Adapter.GUI.EncodedFrame.t()} | {:error, Exception.t()}
-  defp encode_adapter_frame(render_model, caches) do
+  defp encode_adapter_frame(render_model, adapter_caches) do
     Telemetry.span_with_stop_metadata([:minga, :render, :adapter_encode], %{}, fn ->
-      case Minga.Frontend.Adapter.GUI.encode_checked(render_model, caches.adapter_gui_caches) do
+      case Minga.Frontend.Adapter.GUI.encode_checked(render_model, adapter_caches) do
         {:ok, encoded_frame} ->
           {{:ok, encoded_frame}, adapter_encode_metadata(encoded_frame.metrics)}
 
@@ -118,81 +113,121 @@ defmodule MingaEditor.Frontend.Emit do
     end)
   end
 
-  @spec emit_encoded_frame(
+  @spec encode_frame_commands(
           Minga.Frontend.Adapter.GUI.EncodedFrame.t(),
-          Minga.RenderModel.t(),
+          AdapterCaches.t(),
           ctx(),
-          Caches.t(),
           non_neg_integer(),
           non_neg_integer(),
-          boolean()
-        ) :: {Caches.t(), FontRegistry.t(), frame_admission() | nil}
-  defp emit_encoded_frame(
+          non_neg_integer()
+        ) :: {:ok, [binary()]} | {:error, Exception.t()}
+  defp encode_frame_commands(
          encoded_frame,
-         render_model,
+         adapter_caches,
          ctx,
-         caches,
          frame_seq,
          base_frame_seq,
-         keyframe?
+         generation
        ) do
-    {focus_commands, chrome_commands} = focus_owner_commands(encoded_frame, caches)
-    caches = %{caches | adapter_gui_caches: encoded_frame.caches}
-    input_seq = ctx.intent.frame.last_input_seq
+    {focus_commands, chrome_commands} = focus_owner_commands(encoded_frame, adapter_caches)
 
     surface_layout_command =
       Minga.Frontend.Adapter.GUI.SurfaceLayoutEncoder.encode_command(ctx.surface_placements)
 
-    {font_registration_commands, font_registry} =
-      flush_font_registration_commands(ctx.font_registry)
-
     commands =
-      [Protocol.encode_begin_frame(frame_seq, base_frame_seq, caches.recovery_generation)] ++
+      [Protocol.encode_begin_frame(frame_seq, base_frame_seq, generation)] ++
         presentation_target_commands(ctx) ++
-        font_registration_commands ++
+        font_registration_commands(ctx.font_registry) ++
         focus_commands ++
         encoded_frame.metal_commands ++
         chrome_commands ++
-        [surface_layout_command, Protocol.encode_commit_frame(frame_seq, input_seq)]
+        [
+          surface_layout_command,
+          Protocol.encode_commit_frame(frame_seq, ctx.intent.frame.last_input_seq)
+        ]
 
-    if keyframe? do
-      Minga.Log.debug(:render, "Emitting complete keyframe #{frame_seq}")
-    end
+    {:ok, commands}
+  rescue
+    error in [Minga.Protocol.EncodingError, Minga.Frontend.Adapter.GUI.EncodingError] ->
+      {:error, error}
+  end
 
-    caches = %{caches | last_emitted_frame_seq: frame_seq, last_frame_keyframe?: keyframe?}
-
-    caches =
-      if ctx.acknowledgement_required?,
-        do: caches,
-        else: Caches.acknowledge_frame(caches, frame_seq, caches.recovery_generation)
-
+  @spec emit_encoded_frame(
+          [binary()],
+          AdapterCaches.t(),
+          Minga.RenderModel.t(),
+          ctx(),
+          Caches.t(),
+          non_neg_integer(),
+          boolean()
+        ) :: {Caches.t(), FontRegistry.t(), frame_admission()}
+  defp emit_encoded_frame(
+         commands,
+         adapter_caches,
+         render_model,
+         ctx,
+         caches,
+         frame_seq,
+         keyframe?
+       ) do
     byte_count = IO.iodata_length(commands)
+    input_seq = ctx.intent.frame.last_input_seq
+    policy = ctx.intent.frame.capabilities.resource_policy
 
     Telemetry.span(
       [:minga, :render, :emit_prepare],
       %{byte_count: byte_count, input_seq: input_seq, frame_seq: frame_seq, keyframe?: keyframe?},
       fn ->
-        port_manager = ctx.intent.frame.port_manager
-        admission = MingaEditor.Frontend.send_render_commands(port_manager, commands)
-        caches = send_title(render_model, port_manager, caches)
-        caches = send_window_bg(render_model, port_manager, caches)
-        {send_link_cursor(ctx, port_manager, caches), font_registry, admission}
+        if ResourcePolicy.frame_bytes_exceeded?(policy, byte_count) do
+          {caches, ctx.font_registry, {:refused, :frame_byte_limit}}
+        else
+          port_manager = ctx.intent.frame.port_manager
+          admission = MingaEditor.Frontend.send_render_commands(port_manager, commands)
+          caches = record_emitted_frame(caches, adapter_caches, ctx, frame_seq, keyframe?)
+          badges = FileTreeBuilder.diagnostic_badges(render_model.ui.file_tree)
+          caches = Caches.record_file_tree_diagnostic_badges(caches, badges)
+          caches = send_title(render_model, port_manager, caches)
+          caches = send_window_bg(render_model, port_manager, caches)
+          font_registry = FontRegistry.mark_registered(ctx.font_registry)
+          {send_link_cursor(ctx, port_manager, caches), font_registry, admission}
+        end
       end
     )
-  rescue
-    error in [Minga.Protocol.EncodingError, Minga.Frontend.Adapter.GUI.EncodingError] ->
-      Minga.Log.warning(:render, "Discarded invalid GUI frame: #{Exception.message(error)}")
+  end
 
-      {Caches.reset_frontend_state(caches, caches.recovery_generation), ctx.font_registry, nil}
+  @spec record_emitted_frame(Caches.t(), AdapterCaches.t(), ctx(), non_neg_integer(), boolean()) ::
+          Caches.t()
+  defp record_emitted_frame(caches, adapter_caches, ctx, frame_seq, keyframe?) do
+    caches =
+      if keyframe? do
+        Minga.Log.debug(:render, "Emitting complete keyframe #{frame_seq}")
+
+        # A keyframe re-establishes the frontend from scratch, so resend
+        # the side channels as well (#2219).
+        %{caches | last_title: nil, last_window_bg: nil, last_link_cursor: nil}
+      else
+        caches
+      end
+
+    caches = %{
+      caches
+      | adapter_gui_caches: adapter_caches,
+        last_emitted_frame_seq: frame_seq,
+        last_frame_keyframe?: keyframe?
+    }
+
+    if ctx.acknowledgement_required?,
+      do: caches,
+      else: Caches.acknowledge_frame(caches, frame_seq, caches.recovery_generation)
   end
 
   # Ownership is chrome state, but must precede window content on the wire.
   # Unchanged frames avoid even walking the chrome list.
-  @spec focus_owner_commands(Minga.Frontend.Adapter.GUI.EncodedFrame.t(), Caches.t()) ::
+  @spec focus_owner_commands(Minga.Frontend.Adapter.GUI.EncodedFrame.t(), AdapterCaches.t()) ::
           {[binary()], [binary()]}
   defp focus_owner_commands(
          %{caches: %{last_focus_owner_fp: fp}, chrome_commands: commands},
-         %{adapter_gui_caches: %{last_focus_owner_fp: fp}}
+         %{last_focus_owner_fp: fp}
        ),
        do: {[], commands}
 
@@ -242,14 +277,11 @@ defmodule MingaEditor.Frontend.Emit do
 
   # ── Font registry context (shared) ───────────────────────────────────────
 
-  @spec flush_font_registration_commands(FontRegistry.t()) :: {[binary()], FontRegistry.t()}
-  defp flush_font_registration_commands(%FontRegistry{} = registry) do
-    commands =
-      registry
-      |> FontRegistry.pending_registrations()
-      |> Enum.map(fn {font_id, family} -> Protocol.encode_register_font(font_id, family) end)
-
-    {commands, FontRegistry.mark_registered(registry)}
+  @spec font_registration_commands(FontRegistry.t()) :: [binary()]
+  defp font_registration_commands(%FontRegistry{} = registry) do
+    registry
+    |> FontRegistry.pending_registrations()
+    |> Enum.map(fn {font_id, family} -> Protocol.encode_register_font(font_id, family) end)
   end
 
   # ── Side-channel writes (shared) ─────────────────────────────────────────

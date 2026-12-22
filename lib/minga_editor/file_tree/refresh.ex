@@ -190,6 +190,10 @@ defmodule MingaEditor.FileTree.Refresh do
       {:error, {:already_started, _pid}} ->
         :ok
 
+      # Minimal mode runs without the git services, so there is nothing to start and nothing to report.
+      {:error, :git_services_not_running} ->
+        :ok
+
       {:error, reason} ->
         Minga.Log.warning(
           :editor,

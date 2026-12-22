@@ -1,0 +1,19 @@
+[package]
+name = "minga-frontend-core"
+description = "Platform-neutral frontend state, chrome staging, authorship, columns, and quit handshake shared by Linux GTK4 and macOS frontends."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+imbl = "=7.0.2"
+minga-model = { path = "../minga-model" }
+minga-wire = { path = "../minga-wire" }
+unicode-segmentation = "=1.13.3"
+
+[dev-dependencies]
+minga-reference = { path = "../reference" }
+
+[lints]
+workspace = true

@@ -1,0 +1,143 @@
+//! Surfaces: each part of the window the BEAM describes, one module each.
+//!
+//! A surface implements [`Surface`]. The shell builds every surface once with an [`IntentSink`], places its widget, and calls [`Surface::present`] on the main loop after each published frame with the committed model by shared reference. A surface keeps nothing it read past the call except what it needs to draw, never writes the model, and sends what the user does through its sink. That is the whole contract; `rust/AGENTS.md` ("Surfaces") says how a surface ticket uses it.
+//!
+//! Most surfaces are not drawn yet. Each of those shows [`Fallback`]: the design's empty-state anatomy (`docs/design/surfaces.md`, "Empty states and notices with actions"; `docs/design/anatomy.md`, "Empty state") with a title that names the surface and one muted line, shown exactly while the BEAM says the surface is open. Keys keep going to the BEAM, so the surface still works by keyboard. The agent surfaces stay placeholders until the macOS redesign (#5430, #5432, #5433, #5434) settles them.
+
+pub mod act_menu;
+pub mod agent;
+pub mod agent_approval_card;
+pub mod agent_completion;
+pub mod agent_composer;
+pub mod agent_question_card;
+pub mod drawers;
+pub mod editor;
+pub mod fallback;
+pub mod file_tree;
+pub mod install_output_drawer;
+pub mod minibuffer;
+pub mod modeline;
+pub mod notification_layout;
+pub mod notifications;
+pub mod output_drawer;
+pub mod pane_header;
+pub mod panels;
+pub mod picker;
+pub mod popups;
+pub mod task_review;
+pub mod tasks_drawer;
+pub mod which_key;
+
+use gtk4 as gtk;
+use minga_model::Committed;
+
+pub use fallback::Fallback;
+pub use minga_frontend_core::surface::SurfaceKind;
+
+pub use crate::shell::chrome::Chrome;
+pub use crate::shell::intents::IntentSink;
+
+/// What a surface reads: the published model and the chrome published with it.
+#[derive(Clone, Copy)]
+pub struct Presented<'a> {
+    pub committed: &'a Committed,
+    pub chrome: &'a Chrome,
+}
+
+/// One surface of the window.
+pub trait Surface {
+    /// Which surface this is.
+    fn kind(&self) -> SurfaceKind;
+
+    /// The surface's root widget. The shell places it once, where [`SurfacePlacement::placement`] says, and never reparents it.
+    fn widget(&self) -> gtk::Widget;
+
+    /// Shows the published model. Called on the main loop after every published frame and theme change, never while another frame is being applied.
+    fn present(&self, model: Presented<'_>);
+}
+
+/// Where the shell puts a surface's widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// The editor panes, filling the area between the window's top and the modeline.
+    Editor,
+    /// A bottom drawer split between the editor panes and the modeline.
+    Drawer,
+    /// The bar along the bottom of the window.
+    Bottom,
+    /// Over the editor, anchored as given.
+    Over {
+        halign: gtk::Align,
+        valign: gtk::Align,
+    },
+    /// Over the entire window (above panes, drawers, and modeline).
+    Window,
+}
+
+/// GTK layout placement for a platform-neutral [`SurfaceKind`].
+pub trait SurfacePlacement {
+    fn placement(self) -> Placement;
+}
+
+impl SurfacePlacement for SurfaceKind {
+    /// Where the surface's widget goes.
+    fn placement(self) -> Placement {
+        use SurfaceKind as K;
+        use gtk::Align as A;
+        let over = |halign, valign| Placement::Over { halign, valign };
+        match self {
+            K::Editor => Placement::Editor,
+            K::Modeline => Placement::Bottom,
+            K::EmptyState | K::Settings | K::EditTimeline => over(A::Center, A::Center),
+            K::Picker | K::WhichKey => over(A::Fill, A::Fill),
+            K::FileTree | K::Sidebar => over(A::Start, A::Fill),
+            K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
+            K::AgentQueue | K::Extension => over(A::End, A::Fill),
+            K::DiagnosticsDrawer | K::QuickfixDrawer | K::Minibuffer => over(A::Fill, A::End),
+            K::TasksDrawer | K::OutputDrawer | K::InstallOutputDrawer => Placement::Drawer,
+            // Notifications supply a clamped rectangle to the overlay itself.
+            K::Notifications => over(A::Fill, A::Fill),
+            K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
+                over(A::Center, A::Start)
+            }
+            K::ActMenu => Placement::Window,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn which_key_fills_the_overlay() {
+        assert_eq!(
+            SurfaceKind::WhichKey.placement(),
+            Placement::Over {
+                halign: gtk::Align::Fill,
+                valign: gtk::Align::Fill,
+            }
+        );
+    }
+
+    #[test]
+    fn bottom_drawers_end_the_pane_the_notification_stack_sits_in() {
+        // The stack is an overlay on the editor pane, which a split drawer ends, so an error card stands above an open
+        // install output drawer and never covers its footer.
+        for kind in [
+            SurfaceKind::InstallOutputDrawer,
+            SurfaceKind::OutputDrawer,
+            SurfaceKind::TasksDrawer,
+        ] {
+            assert_eq!(kind.placement(), Placement::Drawer, "{}", kind.name());
+        }
+    }
+
+    #[test]
+    fn every_surface_has_a_place() {
+        for kind in SurfaceKind::ALL {
+            assert!(!kind.name().is_empty());
+            let _ = kind.placement();
+        }
+    }
+}

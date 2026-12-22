@@ -43,10 +43,10 @@ public struct GitStatusView: View {
         self.usesPreviewEagerLayout = usesPreviewEagerLayout
     }
 
-    private let rowHeight: CGFloat = 24
-    private let sectionHeaderHeight: CGFloat = 26
-    private let commitMessageEditorHeight: CGFloat = 64
-    private let directoryMaxWidth: CGFloat = 110
+    private let rowHeight: CGFloat = 26
+    private let sectionHeaderHeight: CGFloat = 28
+    private let commitMessageEditorHeight: CGFloat = 72
+    private let directoryMaxWidth: CGFloat = 120
     @Namespace private var fileMoveNamespace
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -119,7 +119,7 @@ public struct GitStatusView: View {
                 .font(Typography.font(.illustration))
                 .foregroundStyle(theme.treeFg.opacity(0.2))
             Text("Not a git repository")
-                .font(Typography.font(.body, weight: .medium))
+                .font(Typography.font(.emphasis, weight: .medium))
                 .foregroundStyle(theme.treeFg.opacity(0.4))
             Spacer()
         }
@@ -134,7 +134,7 @@ public struct GitStatusView: View {
                 .scaleEffect(0.6)
                 .tint(theme.treeFg.opacity(0.4))
             Text("Loading\u{2026}")
-                .font(Typography.font(.small))
+                .font(Typography.font(.body))
                 .foregroundStyle(theme.treeFg.opacity(0.4))
             Spacer()
         }
@@ -160,10 +160,10 @@ public struct GitStatusView: View {
                 .font(Typography.font(.illustration))
                 .foregroundStyle(theme.gitAddedFg.opacity(0.4))
             Text("Nothing to commit")
-                .font(Typography.font(.body, weight: .medium))
+                .font(Typography.font(.emphasis, weight: .medium))
                 .foregroundStyle(theme.treeFg.opacity(0.5))
             Text("Working tree clean")
-                .font(Typography.font(.small))
+                .font(Typography.font(.body))
                 .foregroundStyle(theme.treeFg.opacity(0.3))
             Spacer()
         }
@@ -228,7 +228,7 @@ public struct GitStatusView: View {
         let accessibilityHintText: String = isCollapsed ? "Activate to expand" : "Activate to collapse"
 
         sectionHeaderContent(section, count: count, isCollapsed: isCollapsed, isHovered: isHovered, performBulkAction: performBulkAction)
-            .padding(.horizontal, Spacing.md)
+            .padding(.horizontal, Spacing.lg)
             .frame(height: sectionHeaderHeight)
             .contentShape(Rectangle())
             .accessibilityAddTraits(.isButton)
@@ -259,21 +259,21 @@ public struct GitStatusView: View {
         let chevronAngle: Angle = .degrees(isCollapsed ? 0 : 90)
         HStack(spacing: Spacing.xs) {
             Image(systemName: "chevron.right")
-                .font(Typography.font(.micro, weight: .medium))
+                .font(Typography.font(.caption, weight: .semibold))
                 .foregroundStyle(theme.treeFg.opacity(0.5))
                 .rotationEffect(chevronAngle)
                 .animation(.easeInOut(duration: animDuration), value: isCollapsed)
-                .frame(width: 12)
+                .frame(width: 14)
 
             Text(section.label)
-                .font(Typography.font(.small, weight: .semibold))
+                .font(Typography.font(.body, weight: .semibold))
                 .foregroundStyle(theme.treeFg.opacity(0.7))
                 .textCase(.uppercase)
 
             Text("\(count)")
-                .font(Typography.font(.caption, weight: .medium).monospacedDigit())
+                .font(Typography.font(.body, weight: .medium).monospacedDigit())
                 .foregroundStyle(theme.treeFg.opacity(0.4))
-                .padding(.horizontal, Spacing.xs)
+                .padding(.horizontal, Spacing.sm)
                 .padding(.vertical, Spacing.pixel)
                 .background(
                     Capsule().fill(theme.treeFg.opacity(0.08))
@@ -309,6 +309,7 @@ public struct GitStatusView: View {
             systemName: systemName,
             barFg: theme.treeFg,
             tooltip: tooltip,
+            height: 24,
             action: action
         )
     }
@@ -326,7 +327,7 @@ public struct GitStatusView: View {
         let accessibilityVal: String = "\(entry.section.label), \(entry.path)"
 
         fileRowContent(entry, isHovered: isHovered, perform: perform)
-            .padding(.horizontal, Spacing.md)
+            .padding(.horizontal, Spacing.lg)
             .frame(height: rowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(rowBackground(isHovered: isHovered))
@@ -338,7 +339,7 @@ public struct GitStatusView: View {
             .onTapGesture {
                 perform(.open)
             }
-            .contextMenu { fileContextMenu(entry.section, perform: perform) }
+            .contextMenu { fileContextMenu(entry.section, offersReveal: state.snapshot.revealPath(for: entry) != nil, perform: perform) }
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("git-file-\(entry.id)")
             .accessibilityLabel(accessibilityLbl)
@@ -346,7 +347,7 @@ public struct GitStatusView: View {
             .accessibilityAction {
                 perform(.open)
             }
-            .modifier(GitEntryAccessibilityActions(section: entry.section, perform: perform))
+            .modifier(GitEntryAccessibilityActions(section: entry.section, offersReveal: state.snapshot.revealPath(for: entry) != nil, perform: perform))
     }
 
     @ViewBuilder
@@ -358,15 +359,15 @@ public struct GitStatusView: View {
         HStack(spacing: 0) {
             // Status letter (M, A, D, R, C, ?, !)
             Text(statusLetter(entry.status))
-                .font(Typography.font(.small, weight: .bold, design: .monospaced))
+                .font(Typography.font(.body, weight: .bold, design: .monospaced))
                 .foregroundStyle(statusColor(entry.status))
                 .frame(width: 18, alignment: .center)
 
-            Spacer().frame(width: 4)
+            Spacer().frame(width: Spacing.sm)
 
             // Filename
             Text(entry.filename)
-                .font(Typography.font(.body))
+                .font(Typography.font(.emphasis))
                 .foregroundStyle(theme.treeFg)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -374,8 +375,10 @@ public struct GitStatusView: View {
 
             // Parent directory (dimmed)
             if !entry.directory.isEmpty {
-                Text(" " + entry.directory)
-                    .font(Typography.font(.small))
+                Spacer().frame(width: Spacing.xs)
+
+                Text(entry.directory)
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.treeDisabledFg)
                     .lineLimit(1)
                     .truncationMode(.head)
@@ -383,7 +386,7 @@ public struct GitStatusView: View {
                     .layoutPriority(0)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: Spacing.xs)
 
             // Hover-revealed action buttons
             if isHovered {
@@ -421,7 +424,7 @@ public struct GitStatusView: View {
     }
 
     @ViewBuilder
-    private func fileContextMenu(_ section: GitStatusSection, perform: @escaping (GitEntryAccessibilityAction) -> Void) -> some View {
+    private func fileContextMenu(_ section: GitStatusSection, offersReveal: Bool, perform: @escaping (GitEntryAccessibilityAction) -> Void) -> some View {
         Button("Open File") {
             perform(.open)
         }
@@ -452,8 +455,10 @@ public struct GitStatusView: View {
         Button("Copy Path") {
             perform(.copyPath)
         }
-        Button("Reveal in Finder") {
-            perform(.revealInFinder)
+        if offersReveal {
+            Button("Reveal in Finder") {
+                perform(.revealInFinder)
+            }
         }
     }
 
@@ -501,13 +506,8 @@ public struct GitStatusView: View {
     }
 
     private func revealInFinder(_ entry: GitStatusEntry) {
-        let path = fullPath(for: entry)
+        guard let path = state.snapshot.revealPath(for: entry) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-    }
-
-    private func fullPath(for entry: GitStatusEntry) -> String {
-        guard !state.snapshot.entryBasePath.isEmpty else { return entry.path }
-        return URL(fileURLWithPath: state.snapshot.entryBasePath).appendingPathComponent(entry.path).path
     }
 
     @ViewBuilder
@@ -531,7 +531,7 @@ public struct GitStatusView: View {
                 .fill(theme.treeSeparatorFg.opacity(0.3))
                 .frame(height: 1)
 
-            VStack(spacing: Spacing.sm) {
+            VStack(spacing: Spacing.md) {
                 // Amend toggle
                 HStack {
                     Toggle(isOn: Binding(
@@ -539,7 +539,7 @@ public struct GitStatusView: View {
                         set: { state.setAmendMode($0, for: panelID) }
                     )) {
                         Text("Amend")
-                            .font(Typography.font(.small))
+                            .font(Typography.font(.body))
                             .foregroundStyle(theme.treeMutedFg)
                     }
                     .toggleStyle(.checkbox)
@@ -553,7 +553,7 @@ public struct GitStatusView: View {
                         Text("Commit message\u{2026}")
                             .font(Typography.font(.body))
                             .foregroundStyle(theme.treeDisabledFg)
-                            .padding(.horizontal, Spacing.sm)
+                            .padding(.horizontal, Spacing.md)
                             .padding(.vertical, Spacing.sm)
                     }
 
@@ -561,6 +561,7 @@ public struct GitStatusView: View {
                         get: { state.session.draft },
                         set: { state.updateDraft($0, for: panelID) }
                     ))
+                        .padding(.horizontal, Spacing.xs)
                         .padding(.vertical, Spacing.sm)
                         .font(Typography.font(.body))
                         .foregroundStyle(theme.treeFg)
@@ -581,7 +582,7 @@ public struct GitStatusView: View {
 
                 // The synchronized clean-tree offer is local. Keep explicit remote controls for dirty and unsynchronized repositories.
                 if !snapshot.isClean || snapshot.ahead > 0 || snapshot.behind > 0 || state.cleanTree == nil {
-                    HStack(spacing: Spacing.xs) {
+                    HStack(spacing: Spacing.sm) {
                         if snapshot.behind > 0 {
                             miniButton(systemName: "arrow.down.circle", label: "Pull \(snapshot.behind)") {
                                 sendAction?(.pull(panelID: panelID))
@@ -611,12 +612,12 @@ public struct GitStatusView: View {
                 } label: {
                     HStack(spacing: Spacing.xs) {
                         Image(systemName: state.session.amendMode ? "pencil" : "checkmark")
-                            .font(Typography.font(.caption, weight: .semibold))
+                            .font(Typography.font(.body, weight: .semibold))
                         Text(state.session.amendMode ? "Amend" : "Commit")
-                            .font(Typography.font(.body, weight: .medium))
+                            .font(Typography.font(.body, weight: .semibold))
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 26)
+                    .frame(height: 28)
                     .foregroundStyle(commitButtonEnabled ? readableAccentForeground : theme.treeDisabledFg)
                     .background(
                         RoundedRectangle(cornerRadius: Radius.sm)
@@ -627,8 +628,8 @@ public struct GitStatusView: View {
                 .disabled(!commitButtonEnabled)
                 .help(commitButtonHelp)
             }
-            .padding(.horizontal, Spacing.md)
-            .padding(.vertical, Spacing.md)
+            .padding(.horizontal, Spacing.lg)
+            .padding(.vertical, Spacing.lg)
         }
         .frame(maxWidth: .infinity)
     }
@@ -641,11 +642,12 @@ public struct GitStatusView: View {
 
         if !state.session.draft.isEmpty {
             Text("\(count)")
-                .font(Typography.font(.caption, weight: .medium).monospacedDigit())
+                .font(Typography.font(.body, weight: .medium).monospacedDigit())
                 .foregroundStyle(color)
-                .padding(.trailing, Spacing.md)
-                .padding(.top, Spacing.sm)
-                .frame(maxWidth: .infinity, alignment: .topTrailing)
+                .padding(.trailing, Spacing.sm)
+                .padding(.bottom, Spacing.xs)
+                .frame(maxWidth: .infinity, maxHeight: commitMessageEditorHeight, alignment: .bottomTrailing)
+                .allowsHitTesting(false)
         }
     }
 
@@ -700,12 +702,12 @@ public struct GitStatusView: View {
         Button(action: action) {
             HStack(spacing: Spacing.xs) {
                 Image(systemName: systemName)
-                    .font(Typography.font(.caption))
+                    .font(Typography.font(.body))
                 Text(label)
-                    .font(Typography.font(.small))
+                    .font(Typography.font(.body))
             }
             .foregroundStyle(theme.treeMutedFg)
-            .padding(.horizontal, Spacing.sm)
+            .padding(.horizontal, Spacing.md)
             .padding(.vertical, Spacing.xs)
             .background(
                 RoundedRectangle(cornerRadius: Radius.sm)
@@ -721,21 +723,21 @@ public struct GitStatusView: View {
     private func toastBanner(message: String, level: ToastLevel, action: ToastAction, id: UInt64) -> some View {
         HStack(spacing: Spacing.sm) {
             Image(systemName: level == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(Typography.font(.small))
+                .font(Typography.font(.body))
                 .foregroundStyle(level == .success ? theme.gitAddedFg : theme.gutterErrorFg)
 
             Text(message)
-                .font(Typography.font(.small))
+                .font(Typography.font(.body))
                 .foregroundStyle(theme.treeFg)
                 .lineLimit(2)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: Spacing.xs)
 
             if action == .pullAndRetry && id != 0 {
                 Button("Pull & Retry") {
                     sendAction?(.pullAndRetry(toastID: id))
                 }
-                .font(Typography.font(.caption, weight: .medium))
+                .font(Typography.font(.body, weight: .medium))
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.accent)
             }
@@ -806,6 +808,21 @@ private enum GitEntryAccessibilityAction {
     case revealInFinder
 }
 
+/// Reveal in Finder, offered only for an entry with a local path the shell can name.
+private struct RevealAccessibilityAction: ViewModifier {
+    let offered: Bool
+    let perform: (GitEntryAccessibilityAction) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if offered {
+            content.accessibilityAction(named: Text("Reveal in Finder")) { perform(.revealInFinder) }
+        } else {
+            content
+        }
+    }
+}
+
 private struct GitSectionAccessibilityActions: ViewModifier {
     let section: GitStatusSection
     let perform: () -> Void
@@ -825,6 +842,7 @@ private struct GitSectionAccessibilityActions: ViewModifier {
 
 private struct GitEntryAccessibilityActions: ViewModifier {
     let section: GitStatusSection
+    let offersReveal: Bool
     let perform: (GitEntryAccessibilityAction) -> Void
 
     @ViewBuilder
@@ -832,7 +850,7 @@ private struct GitEntryAccessibilityActions: ViewModifier {
         let commonActions = content
             .accessibilityAction(named: Text("Open Diff")) { perform(.openDiff) }
             .accessibilityAction(named: Text("Copy Path")) { perform(.copyPath) }
-            .accessibilityAction(named: Text("Reveal in Finder")) { perform(.revealInFinder) }
+            .modifier(RevealAccessibilityAction(offered: offersReveal, perform: perform))
 
         switch section {
         case .staged:

@@ -45,7 +45,6 @@ defmodule MingaEditor.Commands.Health do
 
   @spec subject(TerminalReport.t() | nil, FrontendState.backend()) :: TerminalHealth.subject()
   defp subject(%TerminalReport{} = report, _backend), do: report
-  defp subject(nil, :tui), do: :no_report
   defp subject(nil, _native_or_headless), do: :not_a_terminal
 
   @spec index_lines(String.t() | nil) :: [String.t()]

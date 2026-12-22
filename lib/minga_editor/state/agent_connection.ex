@@ -29,6 +29,9 @@ defmodule MingaEditor.State.AgentConnection do
   @typedoc "Editor-local wall time sampled with either the observed session event or `:current`."
   @type task_clock :: (term() -> integer())
 
+  @typedoc "Monotonic millisecond clock used by editor-local guards such as the question card arrival window."
+  @type monotonic_clock :: (-> integer())
+
   @type t :: %__MODULE__{
           agent_ingest: pid() | nil,
           agent_provider_module: module() | nil,
@@ -44,6 +47,7 @@ defmodule MingaEditor.State.AgentConnection do
           turn_requests: %{reference() => TurnRequest.t()},
           route_usage: RouteUsage.t(),
           task_clock: task_clock() | nil,
+          monotonic_clock: monotonic_clock() | nil,
           task_receipts: TaskReceipts.t(),
           mcp_sessions: MCPSessions.t(),
           tasks: Tasks.t()
@@ -63,6 +67,7 @@ defmodule MingaEditor.State.AgentConnection do
             turn_requests: %{},
             route_usage: %RouteUsage{},
             task_clock: nil,
+            monotonic_clock: nil,
             task_receipts: %TaskReceipts{},
             mcp_sessions: %MCPSessions{},
             tasks: %Tasks{}
@@ -80,24 +85,34 @@ defmodule MingaEditor.State.AgentConnection do
   @spec default_arrival_budget_ms() :: non_neg_integer()
   def default_arrival_budget_ms, do: @default_arrival_budget_ms
 
-  @doc "Creates agent connection state from startup provider, arrival, and task timing configuration."
-  @spec new(module() | nil, keyword(), non_neg_integer(), GenServer.server(), task_clock() | nil) ::
+  @doc "Creates agent connection state from startup provider, arrival, and timing configuration."
+  @spec new(
+          module() | nil,
+          keyword(),
+          non_neg_integer(),
+          GenServer.server(),
+          task_clock() | nil,
+          monotonic_clock() | nil
+        ) ::
           t()
   def new(
         provider_module \\ nil,
         provider_opts \\ [],
         arrival_budget_ms \\ @default_arrival_budget_ms,
         session_manager \\ MingaAgent.SessionManager,
-        task_clock \\ nil
+        task_clock \\ nil,
+        monotonic_clock \\ nil
       )
       when is_list(provider_opts) and is_integer(arrival_budget_ms) and arrival_budget_ms >= 0 and
-             (is_nil(task_clock) or is_function(task_clock, 1)) do
+             (is_nil(task_clock) or is_function(task_clock, 1)) and
+             (is_nil(monotonic_clock) or is_function(monotonic_clock, 0)) do
     %__MODULE__{
       agent_provider_module: provider_module,
       agent_provider_opts: provider_opts,
       arrival_budget_ms: arrival_budget_ms,
       session_manager: session_manager,
-      task_clock: task_clock
+      task_clock: task_clock,
+      monotonic_clock: monotonic_clock
     }
   end
 

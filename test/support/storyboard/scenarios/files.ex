@@ -15,6 +15,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
   @index_ready "Workspace index is ready."
   @snippets_reloaded "Snippet definitions reloaded."
   @git_warning "Could not refresh Git status. Try opening Git status again."
+  @lsp_failure """
+  elixir-ls failed to start
+  ** (ErlangError) Erlang error: :enoent
+      (elixir 1.20.5) lib/system.ex:1121: System.cmd/3
+      (minga 0.1.0) lib/minga/lsp/client.ex:212: Minga.LSP.Client.start_server/1\
+  """
   @index_ready_event %LogMessageEvent{
     level: :info,
     text: @index_ready,
@@ -166,6 +172,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
               level: :warning,
               text: @git_warning,
               occurred_at: ~U[2026-01-01 09:41:09Z]
+            },
+            %LogMessageEvent{
+              level: :error,
+              subsystem: :lsp,
+              text: @lsp_failure,
+              occurred_at: ~U[2026-01-01 09:41:12Z]
             }
           ]
         ],
@@ -183,10 +195,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
               assert [
                        %{text: @index_ready, level: 1, ts_secs: 34_862},
                        %{text: @snippets_reloaded, level: 1, ts_secs: 34_864},
-                       %{text: @git_warning, level: 2, ts_secs: 34_869, id: latest}
+                       %{text: @git_warning, level: 2, ts_secs: 34_869},
+                       %{text: @lsp_failure, level: 3, subsystem: 1, ts_secs: 34_872, id: latest}
                      ] = OutputDrawer.rows_since(drawer, 0)
 
               assert drawer.selected_id == latest
+            end
+          ),
+          Check.new(
+            "names its filters in words and offers no reset at the defaults",
+            fn model ->
+              assert %{
+                       level_label: "Info and up",
+                       subsystem_label: "All sources",
+                       filters_changed: false
+                     } = model.ui.output_drawer
             end
           )
         ]
@@ -203,6 +226,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
               assert_focus(model, :output)
               drawer = model.ui.output_drawer
               assert %{focused: true, level_mask: 12, query: "", selected_id: 0} = drawer
+              assert %{level_label: "Warnings and errors", filters_changed: false} = drawer
               assert OutputDrawer.rows_since(drawer, 0) == []
             end
           )

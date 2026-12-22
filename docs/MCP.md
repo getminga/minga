@@ -61,7 +61,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `completion_accept` | `index` (optional) | Accepts a row of the composer's completion list, the selected one by default, as Enter or a click does. |
 | `completion_dismiss` | | Closes the completion list, as Escape does. |
 | `agent_send` | | Sends the composer as Enter does: sends when Minga is idle and queues while it works. Like the next two, it needs the composer focused. |
-| `agent_steer` | | Sends the composer now: starts a turn when idle and steers the running turn while Minga works. |
+| `agent_steer` | | Sends the composer now: starts a turn when idle; while Minga works, Minga reads it after its current step. |
 | `agent_queue` | | Queues the composer as a follow-up after the current turn. |
 | `agent_stop` | | Stops the current turn. |
 | `agent_pick_model`, `agent_pick_thinking` | | Opens the model or thinking level picker; choose with `picker_accept`. |
@@ -73,6 +73,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `queue_open` | | Opens and focuses the conversation's queue. |
 | `queue_next`, `queue_previous` | | Moves the queue selection. |
 | `queue_edit` | | Takes the selected queued input back into the composer to edit. |
+| `queue_send_now` | | Interrupts the current turn and sends the selected queued input immediately. Does nothing when no turn is running. |
 | `queue_remove` | | Removes the selected queued input. |
 | `queue_put_back_after`, `queue_put_back_before` | | Puts the last removed input back after or before the selection. |
 | `queue_close` | | Closes the queue. |
@@ -81,7 +82,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 
 **Reading the screen.** Without `:mcp_commands`, `read_screen` returns chrome only: status line, popups and their entries, notification titles, the chat's status and model, and the queue's rows by kind. The composer's draft, transcript messages, notification bodies and queued text appear only while control is active. Even then a draft that is a credential command (`/login` or `/auth` with a key, including one indented with spaces) is masked, and `masked` is true.
 
-**A prompt follows your approval settings.** A prompt a tool sends is a prompt like one you type, the way Claude Code and Codex treat prompts from any source. The agent may use whatever tools your `:agent_tool_approval` settings already allow without asking; with the default `:destructive`, that includes reading files and anything else not listed in `:agent_destructive_tools`, and it still stops at an approval card for a shell command, a file write or a commit, which only you can answer. If your settings allow the agent to run shell commands without asking, a prompt from a connected tool can make it do so. Turn `:mcp_commands` on only for a tool you would let type into the composer yourself.
+**A prompt follows your approval settings.** A prompt a tool sends is a prompt like one you type, the way Claude Code and Codex treat prompts from any source. With approvals off by default, the agent's tools, including MCP tools, run without asking unless you opt in by setting `:agent_tool_approval` to `:destructive` or `:all`; changing the working root with `set_worktree` still asks. The approval system is a beta. If approvals are enabled, a prompt from a connected tool can make the agent run any tools your settings allow. Turn `:mcp_commands` on only for a tool you would let type into the composer yourself.
 
 A few more things follow from that:
 
@@ -237,7 +238,7 @@ The prefix is based on the configured server name. Minga sanitizes characters th
 
 Minga keeps the original MCP tool name internally. When the LLM calls `mcp_workspace__find_symbols`, Minga sends `tools/call` to the `workspace` MCP server with the original name, `find symbols`, and the arguments from the model.
 
-MCP tools are treated as destructive by default when `:agent_tool_approval` is `:destructive`, so Minga asks before running them unless you add per-tool permissions.
+MCP tools run without asking by default. The approval system is a beta you can opt into by setting `:agent_tool_approval` to `:destructive` or `:all`; in `:destructive` mode, MCP tools are destructive by default, so Minga asks before running them unless you add per-tool permissions.
 
 ### Worked example
 

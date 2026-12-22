@@ -18,7 +18,7 @@ SOURCE = "a" * 40
 ROOT = f"repos/{REPO}/actions"
 RUN = f"{ROOT}/runs/100/attempts/2"
 JOBS = f"{RUN}/jobs?per_page=100"
-LATEST = f"{ROOT}/workflows/ci.yml/runs?branch=main&event=push&head_sha={SOURCE}&per_page=100"
+LATEST = f"{ROOT}/workflows/ci.yml/runs?branch=main&head_sha={SOURCE}&per_page=100"
 
 
 class ReleaseCoverageTest(unittest.TestCase):
@@ -66,11 +66,68 @@ class ReleaseCoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not pass release coverage"):
             coverage.require_coverage(REPO, SOURCE, 100, 2)
 
+    def test_scheduled_and_manual_main_runs_qualify_for_release_coverage(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(self.run, {"event": event}):
+                coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
+
     def test_superseded_attempt_cannot_publish_but_retains_historical_provenance(self):
         self.responses[LATEST]["workflow_runs"] = [dict(self.run, run_attempt=3, status="in_progress")]
         with self.assertRaisesRegex(ValueError, "has been superseded"):
             coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
         coverage.require_coverage(REPO, SOURCE, 100, 2)
+
+    def test_noop_scheduled_run_does_not_supersede_or_hide_passing_coverage(self):
+        noop_run = dict(self.run, id=101, run_attempt=1, event="schedule", status="completed", conclusion="success")
+        noop_jobs = f"{ROOT}/runs/101/attempts/1/jobs?per_page=100"
+        self.responses[noop_jobs] = {
+            "total_count": 1,
+            "jobs": [{"name": "Release coverage", "head_sha": SOURCE, "run_id": 101, "run_attempt": 1, "status": "completed", "conclusion": "skipped"}],
+        }
+        self.responses[LATEST] = {"total_count": 2, "workflow_runs": [self.run, noop_run]}
+        coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
+        resolved = coverage.resolve_latest_coverage(REPO, SOURCE)
+        self.assertEqual(resolved["id"], 100)
+        self.assertEqual(resolved["run_attempt"], 2)
+
+    def test_substantive_scheduled_runs_still_supersede_older_passing_coverage(self):
+        cases = (
+            ("failed", {"status": "completed", "conclusion": "failure"}, "failure"),
+            ("in_progress", {"status": "in_progress", "conclusion": None}, "in_progress"),
+            ("passed", {"status": "completed", "conclusion": "success"}, "success"),
+        )
+        for label, run_patch, job_conclusion in cases:
+            with self.subTest(case=label):
+                newer_run = dict(self.run, id=101, run_attempt=1, event="schedule", **run_patch)
+                newer_jobs = f"{ROOT}/runs/101/attempts/1/jobs?per_page=100"
+                self.responses[newer_jobs] = {
+                    "total_count": 1,
+                    "jobs": [{"name": "Release coverage", "head_sha": SOURCE, "run_id": 101, "run_attempt": 1, "status": run_patch["status"], "conclusion": job_conclusion}],
+                }
+                self.responses[LATEST] = {"total_count": 2, "workflow_runs": [self.run, newer_run]}
+                with self.assertRaisesRegex(ValueError, "has been superseded"):
+                    coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
+
+    def test_list_source_runs_paginates_and_fails_closed_on_truncated_pages(self):
+        run2 = dict(self.run, id=101, run_attempt=1)
+        self.responses[LATEST] = {"total_count": 2, "workflow_runs": [self.run]}
+        self.responses[f"{LATEST}&page=2"] = {"total_count": 2, "workflow_runs": [run2]}
+        runs = coverage.list_source_runs(REPO, SOURCE)
+        self.assertEqual([item["id"] for item in runs], [100, 101])
+
+        self.responses[f"{LATEST}&page=2"] = {"total_count": 2, "workflow_runs": []}
+        with self.assertRaisesRegex(ValueError, "incomplete source CI run inventory"):
+            coverage.list_source_runs(REPO, SOURCE)
+
+    def test_cli_resolve_latest_mode(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with patch("sys.argv", ["release_ci_coverage.py", REPO, SOURCE, "--resolve-latest"]), redirect_stdout(buf):
+            coverage.main()
+        self.assertEqual(json.loads(buf.getvalue()), {"id": 100, "run_attempt": 2})
 
 
 class RollingGenerationTest(unittest.TestCase):

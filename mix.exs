@@ -10,10 +10,10 @@ defmodule Minga.MixProject do
   @rolling_version_pattern ~r/\A#{Regex.escape(@version)}-dev\.[1-9][0-9]*\z/
   # Compile the shared declarations, not the SDK-only stubs alongside them.
   @elixirc_paths ["generated/elixir", "lib", "sdk/lib/declarations"]
-  @native_release_artifacts ~w(minga-renderer-go minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
+  @native_release_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run minga-atomic-save)
   @release_priv_entries @native_release_artifacts ++
                           ~w(queries tree_sitter tutor.txt minga-apple-inference)
-  @tui_release_files ~w(mix/release_erts.ex mix/tasks/release.tui.ex)
+  @headless_release_files ~w(mix/release_erts.ex mix/tasks/release.headless.ex)
 
   def project do
     [
@@ -104,7 +104,6 @@ defmodule Minga.MixProject do
         "docs/KEYMAP-SCOPES.md",
         "docs/PROTOCOL.md",
         "docs/GUI_PROTOCOL.md",
-        "docs/CHARM_TUI.md",
         # Design System. ExDoc writes every extra to one flat directory, so each page gets a design- prefix.
         {"docs/design/README.md", filename: "design"},
         {"docs/design/principles.md", filename: "design-principles"},
@@ -115,7 +114,6 @@ defmodule Minga.MixProject do
         {"docs/design/anatomy.md", filename: "design-anatomy"},
         {"docs/design/terminal.md", filename: "design-terminal"},
         {"docs/design/runs.md", filename: "design-runs"},
-        {"docs/design/tui.md", filename: "design-tui"},
         {"docs/design/linux.md", filename: "design-linux"},
         {"docs/design/storyboard.md", filename: "design-storyboard"},
         {"docs/design/visual_rubric.md", filename: "design-visual-rubric"},
@@ -160,8 +158,7 @@ defmodule Minga.MixProject do
           "docs/SESSION-RECOVERY.md",
           "docs/KEYMAP-SCOPES.md",
           "docs/PROTOCOL.md",
-          "docs/GUI_PROTOCOL.md",
-          "docs/CHARM_TUI.md"
+          "docs/GUI_PROTOCOL.md"
         ],
         "Design System": [
           "docs/design/README.md",
@@ -173,7 +170,6 @@ defmodule Minga.MixProject do
           "docs/design/anatomy.md",
           "docs/design/terminal.md",
           "docs/design/runs.md",
-          "docs/design/tui.md",
           "docs/design/linux.md",
           "docs/design/storyboard.md",
           "docs/design/visual_rubric.md"
@@ -423,9 +419,9 @@ defmodule Minga.MixProject do
   defp releases do
     [
       minga: [
-        include_erts: &tui_release_erts_path!/0,
+        include_erts: &headless_release_erts_path!/0,
         steps: [
-          &Mix.Tasks.Release.Tui.verify_otp_apps!/1,
+          &Mix.Tasks.Release.Headless.verify_otp_apps!/1,
           &clean_release/1,
           :assemble,
           &prepare_release_artifacts/1,
@@ -445,17 +441,22 @@ defmodule Minga.MixProject do
     ]
   end
 
-  @spec tui_release_erts_path!() :: Path.t()
-  defp tui_release_erts_path! do
-    Enum.each(@tui_release_files, &Code.require_file(&1, __DIR__))
-    apply(Mix.Tasks.Release.Tui, :erts_path!, [])
+  @spec headless_release_erts_path!() :: Path.t()
+  defp headless_release_erts_path! do
+    Enum.each(@headless_release_files, &Code.require_file(&1, __DIR__))
+    apply(Mix.Tasks.Release.Headless, :erts_path!, [])
   end
 
   @spec install_standalone_launcher(Mix.Release.t()) :: Mix.Release.t()
   defp install_standalone_launcher(release) do
     destination = Path.join(release.path, "launchers")
     File.mkdir_p!(destination)
-    File.cp!(Path.join(__DIR__, "macos/Resources/bin/minga-tui"), Path.join(destination, "minga"))
+
+    File.cp!(
+      Path.join(__DIR__, "macos/Resources/bin/minga-headless"),
+      Path.join(destination, "minga")
+    )
+
     File.cp!(Path.join(__DIR__, "bin/lib/frontend.sh"), Path.join(destination, "frontend.sh"))
     File.chmod!(Path.join(destination, "minga"), 0o755)
     release
@@ -491,7 +492,7 @@ defmodule Minga.MixProject do
     if missing != [] do
       Mix.raise("""
       Missing native release artifacts: #{Enum.join(missing, ", ")}
-      Run `MIX_ENV=prod mix native.build.tui` before `mix release #{release.name}`.
+      Run `MIX_ENV=prod mix native.build.headless` before `mix release #{release.name}`.
       """)
     end
 
@@ -573,9 +574,9 @@ defmodule Minga.MixProject do
   defp build_aliases do
     protocol = ~w(mix/protocol_generator.ex)
     language = ~w(mix/language_alias_generator.ex)
-    zig = ~w(mix/compilers/minga_zig.ex)
-    go = ~w(mix/compilers/minga_go_tui.ex)
-    go_mcp = ~w(mix/compilers/minga_go_mcp.ex)
+    rust_parser = ~w(mix/compilers/minga_rust_parser.ex)
+    rust_helpers = ~w(mix/compilers/minga_rust_helpers.ex)
+    rust_mcp = ~w(mix/compilers/minga_rust_mcp.ex)
     native = ~w(mix/tasks/native_build/result.ex)
     apple = ~w(mix/tasks/native_build_apple.ex)
     dialyzer = ~w(mix/tasks/dialyzer.incremental.runner.ex mix/tasks/dialyzer.incremental.ex)
@@ -598,32 +599,28 @@ defmodule Minga.MixProject do
           Mix.Tasks.LanguageAliases.Gen,
           language ++ ~w(mix/tasks/language_aliases.gen.ex)
         ),
-      "compile.minga_zig": build_task(Mix.Tasks.Compile.MingaZig, zig),
-      "zig.lint": build_task(Mix.Tasks.Zig.Lint, zig ++ ~w(mix/tasks/zig.lint.ex)),
-      "compile.minga_go_tui": build_task(Mix.Tasks.Compile.MingaGoTui, go),
-      "compile.minga_go_mcp": build_task(Mix.Tasks.Compile.MingaGoMcp, go_mcp),
+      "compile.minga_rust_parser": build_task(Mix.Tasks.Compile.MingaRustParser, rust_parser),
+      "compile.minga_rust_helpers": build_task(Mix.Tasks.Compile.MingaRustHelpers, rust_helpers),
+      "compile.minga_mcp": build_task(Mix.Tasks.Compile.MingaRustMcp, rust_mcp),
       "native.build.apple": build_task(Mix.Tasks.Native.Build.Apple, apple),
       "native.build.support":
         build_task(
           Mix.Tasks.Native.Build.Support,
-          native ++ zig ++ apple ++ ~w(mix/tasks/native_build_support.ex)
+          native ++ rust_parser ++ rust_helpers ++ apple ++ ~w(mix/tasks/native_build_support.ex)
         ),
-      "native.build.go_tui":
+      "native.build.mcp":
         build_task(
-          Mix.Tasks.Native.Build.GoTui,
-          native ++ go ++ ~w(mix/tasks/native_build_go_tui.ex)
+          Mix.Tasks.Native.Build.Mcp,
+          native ++ rust_mcp ++ ~w(mix/tasks/native_build_mcp.ex)
         ),
-      "native.build.go_mcp":
+      "native.build.headless":
         build_task(
-          Mix.Tasks.Native.Build.GoMcp,
-          native ++ go_mcp ++ ~w(mix/tasks/native_build_go_mcp.ex)
+          Mix.Tasks.Native.Build.Headless,
+          native ++
+            rust_parser ++
+            rust_helpers ++ rust_mcp ++ apple ++ ~w(mix/tasks/native_build_headless.ex)
         ),
-      "native.build.tui":
-        build_task(
-          Mix.Tasks.Native.Build.Tui,
-          native ++ zig ++ go ++ go_mcp ++ apple ++ ~w(mix/tasks/native_build_tui.ex)
-        ),
-      "release.tui": build_task(Mix.Tasks.Release.Tui, @tui_release_files),
+      "release.headless": build_task(Mix.Tasks.Release.Headless, @headless_release_files),
       "dialyzer.incremental": [
         "deps.loadpaths",
         build_task(Mix.Tasks.Dialyzer.Incremental, dialyzer)

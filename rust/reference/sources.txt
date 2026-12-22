@@ -1,0 +1,4 @@
+# The code this reference model checks, one glob per line, relative to the repository root, in the format of specs/*/sources.txt. "*" also matches "/" (Python fnmatch). The required CI job "Spec and code stay apart" (scripts/check_spec_code_paths.py) fails a pull request that changes this directory together with one of these files.
+rust/minga-model/src/**/*.rs
+# "src/**/*.rs" needs a directory below src/, so this line is what covers src/lib.rs and its siblings.
+rust/minga-model/src/*.rs

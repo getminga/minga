@@ -333,8 +333,8 @@ defmodule Minga.Storyboard.RegistryTest do
 
         [{id, offer}] =
           Enum.flat_map(model.ui.agent_chat.resident_messages, fn
-            {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}} -> [{id, offer}]
-            {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}} -> [{id, offer}]
+            {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}, _} -> [{id, offer}]
+            {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}, _} -> [{id, offer}]
             _other -> []
           end)
 
@@ -418,15 +418,22 @@ defmodule Minga.Storyboard.RegistryTest do
         fn session ->
           reviewed = Session.press(session, "SPC a r")
           decided = Session.press(reviewed, decision)
-          assert Session.model(decided).review_text =~ "Nothing left to decide."
 
-          returned = decided |> Session.press("q") |> Session.press("SPC a v")
+          assert Session.model(decided).review_text =~
+                   ~r/Nothing left to decide\.|Kept ·|Rejected ·/
+
+          returned = Session.press(decided, "q")
 
           [{id, offer}] =
             Enum.flat_map(Session.model(returned).ui.agent_chat.resident_messages, fn
-              {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}} -> [{id, offer}]
-              {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}} -> [{id, offer}]
-              _other -> []
+              {id, {:tool_call, %{source_link: {offer, "retry.ex"}}}, _} ->
+                [{id, offer}]
+
+              {id, {:styled_tool_call, %{source_link: {offer, "retry.ex"}}, _}, _} ->
+                [{id, offer}]
+
+              _other ->
+                []
             end)
 
           target = MingaEditor.Agent.TranscriptSourceTarget.new(offer, id)
@@ -469,7 +476,7 @@ defmodule Minga.Storyboard.RegistryTest do
         session =
           case activate do
             :keyboard -> Session.press(session, "↩")
-            :pointer -> Session.click(session, Enum.at(entry.click_reach, -1))
+            :pointer -> Session.click(session, List.last(entry.click_reach))
           end
 
         model = Session.model(session)

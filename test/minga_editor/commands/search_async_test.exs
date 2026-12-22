@@ -133,7 +133,7 @@ defmodule MingaEditor.Commands.SearchAsyncTest do
       :ok = Minga.Test.ProjectSearchStub.set_results(dir, [], :visible, 4)
       state = base_state(content: "scratch") |> with_scheduler()
 
-      {state, first_revision} =
+      {:ok, state, first_revision} =
         PickerUI.open_loading(state, ProjectSearchSource, %{
           project_query: "old",
           project_root: root

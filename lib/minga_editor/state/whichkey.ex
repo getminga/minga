@@ -52,7 +52,8 @@ defmodule MingaEditor.State.WhichKey do
       prefix_keys: prefix_keys,
       labels: labels(whichkey.labels, label_node(node, label), prefix_keys),
       parents: parents(whichkey, length(prefix_keys)),
-      show: whichkey.show
+      show: whichkey.show,
+      owner: whichkey.owner
     }
   end
 

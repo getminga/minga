@@ -16,6 +16,7 @@ defmodule MingaEditor.Commands.Search do
 
   alias Minga.Buffer
   alias Minga.Buffer.Document
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Core.Plural
   alias Minga.Core.Unicode
   alias Minga.Editing.Search.Match
@@ -27,6 +28,7 @@ defmodule MingaEditor.Commands.Search do
   alias MingaEditor.Window
   alias Minga.Mode
   alias Minga.Mode.CommandState
+  alias Minga.Mode.SearchPromptState
   alias Minga.Mode.SearchState
   alias Minga.Mode.SubstituteConfirmState
 
@@ -35,10 +37,10 @@ defmodule MingaEditor.Commands.Search do
   @typedoc "An addressed line range with the revision it was resolved against, if known."
   @type line_target ::
           {:lines, :whole | :last | {non_neg_integer(), non_neg_integer()},
-           :current | non_neg_integer()}
+           :current | {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
 
   @typep substitution_source ::
-           {String.t(), non_neg_integer(), non_neg_integer(), [String.t()], [String.t()],
+           {String.t(), TextSnapshot.identity(), non_neg_integer(), [String.t()], [String.t()],
             [String.t()]}
 
   @command_specs [
@@ -86,27 +88,11 @@ defmodule MingaEditor.Commands.Search do
   end
 
   def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %SearchState{} = ms}}} =
-          state,
-        :confirm_search
-      ) do
-    position =
-      Minga.Editing.search_next(Buffer.content(buf), ms.input, ms.original_cursor, ms.direction)
-
-    # Incremental input may have moved to a prefix match. A failed final
-    # search must not leave subsequent editing commands at that preview.
-    if is_nil(position), do: Buffer.move_to(buf, ms.original_cursor)
-
-    apply_search_result(position, state, buf, ms.input, ms.direction)
-  end
-
-  def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %SearchState{} = ms}}} =
-          state,
-        :cancel_search
-      ) do
-    Buffer.move_to(buf, ms.original_cursor)
-    state
+        %{workspace: %{editing: %{mode_state: %SearchState{} = ms}}} = state,
+        command
+      )
+      when command in [:confirm_search, :cancel_search] do
+    execute(state, command, ms)
   end
 
   def execute(
@@ -197,6 +183,13 @@ defmodule MingaEditor.Commands.Search do
   end
 
   def execute(
+        %{workspace: %{editing: %{mode_state: %SearchPromptState{} = ms}}} = state,
+        :confirm_project_search
+      ) do
+    execute(state, :confirm_project_search, ms)
+  end
+
+  def execute(
         %{workspace: %{editing: %{mode_state: %{input: query}}}} = state,
         :confirm_project_search
       )
@@ -233,7 +226,15 @@ defmodule MingaEditor.Commands.Search do
 
   def execute(state, :substitute_confirm_advance), do: state
 
-  # Apply accepted substitutions from the leaving mode state, already in :normal.
+  # Apply accepted substitutions from an explicit finishing mode state or current mode state.
+  def execute(state, {:apply_substitute_confirm, %SubstituteConfirmState{} = ms}) do
+    if state.workspace.buffers.active == ms.buffer do
+      apply_confirmed_matches(state, ms)
+    else
+      reject_substitute_confirm(state, :inactive)
+    end
+  end
+
   def execute(
         %{
           workspace: %{
@@ -274,14 +275,51 @@ defmodule MingaEditor.Commands.Search do
     end
   end
 
+  @doc "Executes a leaving search or search-prompt command with its originating mode state."
+  @spec execute(state(), Mode.command(), SearchState.t() | SearchPromptState.t()) :: state()
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        :confirm_search,
+        %SearchState{} = ms
+      )
+      when is_pid(buf) do
+    position =
+      Minga.Editing.search_next(Buffer.content(buf), ms.input, ms.original_cursor, ms.direction)
+
+    # Incremental input may have moved to a prefix match. A failed final
+    # search must not leave subsequent editing commands at that preview.
+    if is_nil(position), do: Buffer.move_to(buf, ms.original_cursor)
+
+    apply_search_result(position, state, buf, ms.input, ms.direction)
+  end
+
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        :cancel_search,
+        %SearchState{} = ms
+      )
+      when is_pid(buf) do
+    Buffer.move_to(buf, ms.original_cursor)
+    state
+  end
+
+  def execute(state, :confirm_project_search, %SearchPromptState{input: query})
+      when is_binary(query) and query != "" do
+    MingaEditor.UI.Picker.ProjectSearchSource.search(state, query)
+  end
+
+  def execute(state, :confirm_project_search, %SearchPromptState{}) do
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Empty search query")
+  end
+
   @doc "Starts substitute confirm mode by finding all matches and transitioning."
   @spec start_substitute_confirm(state(), pid(), line_target(), String.t(), String.t(), boolean()) ::
           state()
   def start_substitute_confirm(state, buf, target, pattern, replacement, global?) do
     case substitution_source(buf, target) do
-      {:ok, {content, version, first, _before, lines, _after}} ->
+      {:ok, {content, snapshot, first, _before, lines, _after}} ->
         matches = Minga.Editing.substitution_matches(lines, first, pattern, global?)
-        offer_substitutions(state, buf, content, version, pattern, replacement, matches)
+        offer_substitutions(state, buf, content, snapshot, pattern, replacement, matches)
 
       {:error, reason} ->
         reject_substitute_confirm(state, reason)
@@ -292,12 +330,20 @@ defmodule MingaEditor.Commands.Search do
           state(),
           pid(),
           String.t(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           String.t(),
           String.t(),
           [Match.t()]
         ) :: state()
-  defp offer_substitutions(state, buf, content, version, pattern, replacement, matches) do
+  defp offer_substitutions(
+         state,
+         buf,
+         content,
+         {_, version, _} = snapshot,
+         pattern,
+         replacement,
+         matches
+       ) do
     case matches do
       [] ->
         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
@@ -306,7 +352,9 @@ defmodule MingaEditor.Commands.Search do
         )
 
       [_ | _] ->
-        ms = SubstituteConfirmState.new(matches, pattern, replacement, content, buf, version)
+        ms =
+          SubstituteConfirmState.new(matches, pattern, replacement, content, buf, version)
+          |> SubstituteConfirmState.with_snapshot(snapshot)
 
         case move_to_offer(ms) do
           :ok ->
@@ -332,17 +380,20 @@ defmodule MingaEditor.Commands.Search do
 
   @spec substitution_source(pid(), line_target()) ::
           {:ok, substitution_source()} | {:error, confirmation_error()}
-  defp substitution_source(buf, {:lines, range, expected_version}) do
-    {content, version} = Buffer.content_with_version(buf)
+  defp substitution_source(buf, {:lines, range, expected}) do
+    %TextSnapshot{content: content, version: version, sequence: sequence} =
+      snapshot = Buffer.text_snapshot(buf)
 
-    if expected_version == :current or expected_version == version do
+    identity = TextSnapshot.identity(snapshot)
+
+    if expected == :current or expected == {version, sequence} do
       lines = :binary.split(content, "\n", [:global])
       terminal_newline? = byte_size(content) > 0 and :binary.last(content) == ?\n
-      range = normalize_cursor_range(range, expected_version, lines, terminal_newline?)
+      range = normalize_cursor_range(range, expected, lines, terminal_newline?)
 
       case partition_lines(lines, range, terminal_newline?) do
         {:ok, {first, before, selected, after_lines}} ->
-          {:ok, {content, version, first, before, selected, after_lines}}
+          {:ok, {content, identity, first, before, selected, after_lines}}
 
         :error ->
           {:error, :invalid_range}
@@ -358,16 +409,16 @@ defmodule MingaEditor.Commands.Search do
   # caret position after the last text line. Numeric Ex addresses cannot.
   @spec normalize_cursor_range(
           :whole | :last | {non_neg_integer(), non_neg_integer()},
-          :current | non_neg_integer(),
+          :current | {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
           [String.t()],
           boolean()
         ) :: :whole | :last | {non_neg_integer(), non_neg_integer()}
-  defp normalize_cursor_range({first, last}, version, lines, true) when is_integer(version) do
+  defp normalize_cursor_range({first, last}, {_v, _s}, lines, true) do
     last_text_line = length(lines) - 2
     {min(first, last_text_line), min(last, last_text_line)}
   end
 
-  defp normalize_cursor_range(range, _version, _lines, _terminal_newline?), do: range
+  defp normalize_cursor_range(range, _expected, _lines, _terminal_newline?), do: range
 
   @spec partition_lines(
           [String.t()],
@@ -397,30 +448,54 @@ defmodule MingaEditor.Commands.Search do
 
   defp partition_lines(_lines, _range, _terminal_newline?), do: :error
 
+  @spec resolve_confirm_snapshot(SubstituteConfirmState.t()) ::
+          {:ok, TextSnapshot.identity()} | {:error, :stale}
+  defp resolve_confirm_snapshot(%SubstituteConfirmState{snapshot: {_, _, _} = snapshot}),
+    do: {:ok, snapshot}
+
+  defp resolve_confirm_snapshot(%SubstituteConfirmState{buffer: buffer, version: version}) do
+    case Buffer.file_sync_revision(buffer) do
+      {_, ^version, _} = snapshot -> {:ok, snapshot}
+      _stale -> {:error, :stale}
+    end
+  end
+
   @spec move_to_offer(SubstituteConfirmState.t()) :: :ok | {:error, confirmation_error()}
   defp move_to_offer(ms) do
     %Match{line: line, col: col} = SubstituteConfirmState.current_match(ms)
 
-    case Buffer.move_to_if_version(ms.buffer, ms.version, {line, col}) do
-      {:ok, _position} ->
-        :ok
+    with {:ok, snapshot} <- resolve_confirm_snapshot(ms) do
+      case Buffer.move_to_if_snapshot(ms.buffer, snapshot, {line, col}) do
+        {:ok, _position} ->
+          :ok
 
-      {:error, :position_out_of_range} ->
-        # Literal byte matches can start within a grapheme. Keep the original
-        # caret-clamping behavior without moving against a newer revision.
-        text = :binary.split(ms.original_content, "\n", [:global]) |> Enum.at(line)
-        clamped = Minga.Buffer.Cursor.caret_column(text, col)
+        {:error, :position_out_of_range} ->
+          retry_clamped_offer_move(ms, snapshot, line, col)
 
-        case Buffer.move_to_if_version(ms.buffer, ms.version, {line, clamped}) do
-          {:ok, _position} -> :ok
-          {:error, _reason} -> {:error, :stale}
-        end
-
-      {:error, :stale} ->
-        {:error, :stale}
+        {:error, :stale} ->
+          {:error, :stale}
+      end
     end
   catch
     :exit, _reason -> {:error, :not_alive}
+  end
+
+  @spec retry_clamped_offer_move(
+          SubstituteConfirmState.t(),
+          TextSnapshot.identity(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: :ok | {:error, :stale}
+  defp retry_clamped_offer_move(ms, snapshot, line, col) do
+    # Literal byte matches can start within a grapheme. Keep the original
+    # caret-clamping behavior without moving against a newer revision.
+    text = :binary.split(ms.original_content, "\n", [:global]) |> Enum.at(line)
+    clamped = Minga.Buffer.Cursor.caret_column(text, col)
+
+    case Buffer.move_to_if_snapshot(ms.buffer, snapshot, {line, clamped}) do
+      {:ok, _position} -> :ok
+      {:error, _reason} -> {:error, :stale}
+    end
   end
 
   @spec apply_confirmed_matches(state(), SubstituteConfirmState.t()) :: state()
@@ -431,8 +506,8 @@ defmodule MingaEditor.Commands.Search do
       :unchanged ->
         NoticeWorkflow.publish(state, "No substitutions made")
 
-      {:ok, version} ->
-        restore_substitution_cursor(ms, version)
+      {:ok, next_snapshot} ->
+        restore_substitution_cursor(ms, next_snapshot)
         {_ordinal, total} = SubstituteConfirmState.progress(ms)
 
         msg =
@@ -451,25 +526,31 @@ defmodule MingaEditor.Commands.Search do
   end
 
   @spec commit_substitute_confirm(SubstituteConfirmState.t(), [Match.t()]) ::
-          :unchanged | {:ok, non_neg_integer()} | {:error, confirmation_error()}
+          :unchanged | {:ok, TextSnapshot.identity()} | {:error, confirmation_error()}
   defp commit_substitute_confirm(ms, []) do
-    if Buffer.version(ms.buffer) == ms.version, do: :unchanged, else: {:error, :stale}
+    with {:ok, snapshot} <- resolve_confirm_snapshot(ms) do
+      if Buffer.file_sync_revision(ms.buffer) == snapshot, do: :unchanged, else: {:error, :stale}
+    end
   catch
     :exit, _reason -> {:error, :not_alive}
   end
 
   defp commit_substitute_confirm(ms, accepted) do
-    new_content = Minga.Editing.apply_substitutions(ms.original_content, accepted, ms.replacement)
-    Buffer.replace_content_if_version(ms.buffer, ms.version, new_content)
+    with {:ok, snapshot} <- resolve_confirm_snapshot(ms) do
+      new_content =
+        Minga.Editing.apply_substitutions(ms.original_content, accepted, ms.replacement)
+
+      Buffer.replace_content_if_snapshot(ms.buffer, snapshot, new_content, :user)
+    end
   catch
     :exit, _reason -> {:error, :not_alive}
   end
 
-  @spec restore_substitution_cursor(SubstituteConfirmState.t(), non_neg_integer()) :: :ok
-  defp restore_substitution_cursor(ms, version) do
-    Buffer.move_to_if_version(
+  @spec restore_substitution_cursor(SubstituteConfirmState.t(), TextSnapshot.identity()) :: :ok
+  defp restore_substitution_cursor(ms, snapshot) do
+    Buffer.move_to_if_snapshot(
       ms.buffer,
-      version,
+      snapshot,
       {SubstituteConfirmState.first_offered_line(ms), 0}
     )
 
@@ -522,7 +603,7 @@ defmodule MingaEditor.Commands.Search do
   defp apply_substitution(
          state,
          buf,
-         {_content, version, _first, before, lines, after_lines},
+         {_content, snapshot, _first, before, lines, after_lines},
          pattern,
          replacement,
          global?
@@ -535,9 +616,9 @@ defmodule MingaEditor.Commands.Search do
         new_content = Enum.join(before ++ replaced ++ after_lines, "\n")
         cursor = Buffer.cursor(buf)
 
-        case Buffer.replace_content_if_version(buf, version, new_content) do
-          {:ok, next_version} ->
-            restore_cursor(buf, next_version, cursor)
+        case Buffer.replace_content_if_snapshot(buf, snapshot, new_content, :user) do
+          {:ok, next_snapshot} ->
+            restore_cursor(buf, next_snapshot, cursor)
             msg = Plural.count(count, "substitution", "substitutions")
             state |> record_substitution(pattern) |> NoticeWorkflow.publish(msg)
 
@@ -547,8 +628,8 @@ defmodule MingaEditor.Commands.Search do
     end
   end
 
-  @spec restore_cursor(pid(), non_neg_integer(), Buffer.position()) :: :ok
-  defp restore_cursor(buf, version, {line, col}) do
+  @spec restore_cursor(pid(), TextSnapshot.identity(), Buffer.position()) :: :ok
+  defp restore_cursor(buf, snapshot, {line, col}) do
     total = Buffer.line_count(buf)
     safe_line = min(line, max(0, total - 1))
 
@@ -561,7 +642,7 @@ defmodule MingaEditor.Commands.Search do
           0
       end
 
-    Buffer.move_to_if_version(buf, version, {safe_line, safe_col})
+    Buffer.move_to_if_snapshot(buf, snapshot, {safe_line, safe_col})
     :ok
   end
 

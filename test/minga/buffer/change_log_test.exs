@@ -146,4 +146,32 @@ defmodule Minga.Buffer.ChangeLogTest do
       assert ChangeLog.retained_count(log) == 0
     end
   end
+
+  describe "scroll rebasing and bounded changes" do
+    test "retains single-line EOF contraction shifts across ChangeLog.record_change and bounded queries" do
+      # Simulates `"a\nb"` -> `"a\n"`: single-line replacement on line 1 where old_last=1 drops to new_last=0.
+      eof_shrink = EditDelta.replacement(2, 3, {1, 0}, {1, 1}, "", {1, 0})
+
+      log =
+        ChangeLog.new()
+        |> ChangeLog.record_change(eof_shrink, 1, 0, :formatter)
+
+      assert {:ok, 0} = ChangeLog.rebase_scroll_line(log, 1, 0)
+      assert {:ok, 1, [{^eof_shrink, 1, 0, :formatter}]} = ChangeLog.bounded_changes_since(log, 0)
+    end
+
+    test "returns :stale after ChangeLog.clear/1 and after scroll shift eviction (> 1000)" do
+      d = EditDelta.insertion(0, {0, 0}, "x\n", {1, 0})
+      log = ChangeLog.new() |> ChangeLog.record_change(d, 0, 1) |> ChangeLog.clear()
+      assert :stale = ChangeLog.rebase_scroll_line(log, 0, 1)
+
+      overflow =
+        Enum.reduce(1..1005, ChangeLog.new(), fn i, acc ->
+          ChangeLog.record_change(acc, d, i - 1, i)
+        end)
+
+      assert :stale = ChangeLog.rebase_scroll_line(overflow, 5, 0)
+      assert {:ok, _} = ChangeLog.rebase_scroll_line(overflow, 5, 100)
+    end
+  end
 end

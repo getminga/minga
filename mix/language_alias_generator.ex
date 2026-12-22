@@ -1,11 +1,10 @@
 defmodule Minga.Mix.LanguageAliasGenerator do
   @moduledoc """
-  Generates language-alias lookup tables for Elixir and Zig from `config/language_aliases.json`.
+  Generates language-alias lookup tables for Elixir from `config/language_aliases.json`.
   """
 
   @source_path "config/language_aliases.json"
   @elixir_path "generated/elixir/generated_aliases.ex"
-  @zig_path "zig/src/generated/language_aliases.zig"
   @language_sources_glob "lib/minga/language/*.ex"
   @label_pattern ~r/^[a-z0-9_+.#-]+$/
 
@@ -29,7 +28,7 @@ defmodule Minga.Mix.LanguageAliasGenerator do
   def source_path, do: @source_path
 
   @spec generated_paths() :: [String.t()]
-  def generated_paths, do: [@elixir_path, @zig_path]
+  def generated_paths, do: [@elixir_path]
 
   @spec repo_root() :: String.t()
   defp repo_root, do: File.cwd!()
@@ -178,8 +177,7 @@ defmodule Minga.Mix.LanguageAliasGenerator do
   @spec outputs([alias_entry()]) :: [output()]
   defp outputs(aliases) do
     [
-      {@elixir_path, elixir_output(aliases)},
-      {@zig_path, zig_output(aliases)}
+      {@elixir_path, elixir_output(aliases)}
     ]
   end
 
@@ -245,43 +243,5 @@ defmodule Minga.Mix.LanguageAliasGenerator do
       def grammar_aliases, do: @aliases
     end
     """
-  end
-
-  @spec zig_output([alias_entry()]) :: String.t()
-  defp zig_output(aliases) do
-    alias_entries =
-      aliases
-      |> Enum.map_join("\n", fn %{from: from, to: to} ->
-        "    .{ .from = #{zig_string(from)}, .to = #{zig_string(to)} },"
-      end)
-
-    targets =
-      aliases
-      |> Enum.map(& &1.to)
-      |> Enum.uniq()
-      |> Enum.map_join("\n", fn target -> "    #{zig_string(target)}," end)
-
-    """
-    //! Generated from `config/language_aliases.json` by `mix language_aliases.gen`. Do not edit by hand.
-
-    pub const Alias = struct { from: []const u8, to: []const u8 };
-
-    pub const aliases = [_]Alias{
-    #{alias_entries}
-    };
-
-    pub const targets = [_][]const u8{
-    #{targets}
-    };
-    """
-  end
-
-  @spec zig_string(String.t()) :: String.t()
-  defp zig_string(value) do
-    if String.contains?(value, ["\\", "\"", "\n", "\r", "\t"]) do
-      Mix.raise("Cannot generate Zig string for unsupported alias label #{inspect(value)}")
-    end
-
-    ~s("#{value}")
   end
 end

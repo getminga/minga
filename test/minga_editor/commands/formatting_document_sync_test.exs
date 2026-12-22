@@ -108,7 +108,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
       start_supervised!({Buffer, content: "other pane", events_registry: events}, id: :other)
 
     :ok = Buffer.insert_text(buffer, "new ")
-    continuation = {:save_after_format, buffer, Buffer.version(buffer), :save}
+    continuation = {:save_after_format, buffer, Buffer.file_sync_revision(buffer), :save}
 
     assert {:pending, state} =
              Formatting.format_for_save(editor_state(buffer, other), buffer, continuation)
@@ -126,7 +126,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
        %{buffer: buffer, client: client, path: path, original: original} do
     old_uri = SyncServer.path_to_uri(path)
     new_path = path <> ".renamed"
-    version = Buffer.version(buffer)
+    {^path, version, _sequence} = identity = Buffer.file_sync_revision(buffer)
     params = %{"textDocument" => %{"uri" => old_uri}, "options" => %{}}
 
     File.rename!(path, new_path)
@@ -143,7 +143,16 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
              SyncServer.request_document(
                buffer,
                client,
-               version,
+               identity,
+               "textDocument/formatting",
+               params
+             )
+
+    assert {:error, :stale_document} =
+             SyncServer.request_document(
+               buffer,
+               client,
+               Buffer.file_sync_revision(buffer),
                "textDocument/formatting",
                params
              )

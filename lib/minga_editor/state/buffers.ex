@@ -22,7 +22,7 @@ defmodule MingaEditor.State.Buffers do
   @spec add(t(), pid()) :: t()
   def add(%__MODULE__{} = bs, pid) do
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-    buffers = List.insert_at(bs.list, -1, pid)
+    buffers = bs.list ++ [pid]
     idx = Enum.count(buffers) - 1
     %{bs | list: buffers, active_index: idx, active: pid}
   end
@@ -31,7 +31,7 @@ defmodule MingaEditor.State.Buffers do
   @spec add_background(t(), pid()) :: t()
   def add_background(%__MODULE__{} = bs, pid) do
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-    %{bs | list: List.insert_at(bs.list, -1, pid)}
+    %{bs | list: bs.list ++ [pid]}
   end
 
   @doc "Switches to the buffer at `idx`, wrapping negative and positive indexes."

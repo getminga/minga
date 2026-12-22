@@ -448,6 +448,183 @@ defmodule MingaEditor.DisplayMap do
     {viewport, bottom?}
   end
 
+  @doc "Seeks an unwrapped DisplayMap pane directly toward `{target_line, target_offset}` using `ScrollTo`."
+  @spec unwrapped_seek(
+          {FoldMap.t(), Decorations.t()},
+          Viewport.t(),
+          {pos_integer(), pos_integer()},
+          {non_neg_integer(), non_neg_integer(), non_neg_integer()}
+        ) :: {Viewport.t(), boolean(), boolean()}
+  def unwrapped_seek(
+        {folds, decorations},
+        viewport,
+        {line_count, width},
+        {target_line, target_offset, last_text_line}
+      ) do
+    projection = unwrapped_projection(folds, decorations, line_count, width)
+    rows = Viewport.content_rows(viewport)
+    top = FoldMap.visible_to_buffer(folds, viewport.top)
+    target_source = visible_source(projection, target_line)
+    last_source = visible_source(projection, last_text_line)
+
+    seek_groups(
+      projection,
+      folds,
+      viewport,
+      nil,
+      {top, target_source, target_offset, last_source, rows}
+    )
+  end
+
+  @doc "Seeks a wrapped DisplayMap pane toward `{target_line, target_offset}` with measured wrap counts."
+  @spec visual_seek(
+          projection(),
+          FoldMap.t(),
+          Viewport.t(),
+          (non_neg_integer() -> pos_integer()),
+          {non_neg_integer(), non_neg_integer(), non_neg_integer()}
+        ) :: {Viewport.t(), boolean(), boolean()}
+  def visual_seek(
+        projection,
+        folds,
+        viewport,
+        wrap_count,
+        {target_line, target_offset, last_text_line}
+      ) do
+    rows = Viewport.content_rows(viewport)
+    top = FoldMap.visible_to_buffer(folds, viewport.top)
+    target_source = visible_source(projection, target_line)
+    last_source = visible_source(projection, last_text_line)
+
+    seek_groups(
+      projection,
+      folds,
+      viewport,
+      wrap_count,
+      {top, target_source, target_offset, last_source, rows}
+    )
+  end
+
+  @spec seek_groups(
+          projection(),
+          FoldMap.t(),
+          Viewport.t(),
+          (non_neg_integer() -> pos_integer()) | nil,
+          {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer(),
+           pos_integer()}
+        ) :: {Viewport.t(), boolean(), boolean()}
+  defp seek_groups(
+         projection,
+         folds,
+         viewport,
+         wrap_count,
+         {top, target_source, target_offset, last_source, rows}
+       ) do
+    distance = abs(target_source - top)
+
+    groups_source =
+      if distance <= 200 do
+        base = min(top, target_source)
+        span = max(top, max(target_source, last_source)) - base
+        source_window(projection, base, rows, span + rows)
+      else
+        base =
+          if target_source >= max(last_source - rows, 0),
+            do: min(target_source, last_source),
+            else: target_source
+
+        source_window(projection, base, rows, rows * 2)
+      end
+
+    groups = List.to_tuple(groups_source)
+
+    count = fn index ->
+      {line, kind, above, below} = elem(groups, index)
+      length(above) + source_count(kind, line, wrap_count) + length(below)
+    end
+
+    target_index = find_group_index(groups, target_source)
+    {t_line, _t_kind, _t_above, _} = elem(groups, target_index)
+
+    t_off =
+      if t_line == target_source,
+        do: min(target_offset, max(count.(target_index) - 1, 0)),
+        else: 0
+
+    raw_target = row_rank(target_index, count, 0) + t_off
+    last_top = last_group_top(groups, last_source, count)
+    last_rank = row_rank(elem(last_top, 0), count, 0) + elem(last_top, 1)
+
+    {cur_rank, cur_anchor} =
+      if distance <= 200 do
+        top_index = find_group_index(groups, top)
+        {c_line, c_kind, c_above, c_below} = elem(groups, top_index)
+
+        c_off =
+          if c_line == top,
+            do:
+              display_offset(
+                viewport,
+                length(c_above),
+                source_count(c_kind, c_line, wrap_count),
+                c_below
+              ),
+            else: 0
+
+        {row_rank(top_index, count, 0) + c_off, {top_index, c_off}}
+      else
+        {if(top > last_source, do: last_rank + 1, else: 0), {0, 0}}
+      end
+
+    beam_limit =
+      Viewport.last_scroll_top(last_rank, row_rank(tuple_size(groups), count, 0), rows)
+
+    final_rank = raw_target |> max(0) |> min(max(beam_limit, cur_rank))
+    {final_index, final_off} = locate_group_rank(groups, final_rank, count, 0, 0)
+
+    {line, kind, above, _below} = elem(groups, final_index)
+    vis_top = FoldMap.buffer_to_visible(folds, line)
+
+    next_vp =
+      store_anchor(
+        viewport,
+        vis_top,
+        final_off,
+        length(above),
+        source_count(kind, line, wrap_count)
+      )
+
+    total_rows_win = row_rank(tuple_size(groups), count, 0)
+    at_bottom? = final_rank >= max(total_rows_win - rows, 0)
+    scrolled_down? = {final_index, final_off} > cur_anchor or target_source > top
+    {next_vp, at_bottom?, scrolled_down?}
+  end
+
+  defp find_group_index(groups, target_line) do
+    last = tuple_size(groups) - 1
+
+    case Enum.find(0..last, fn i -> elem(elem(groups, i), 0) > target_line end) do
+      nil -> last
+      i -> max(i - 1, 0)
+    end
+  end
+
+  defp locate_group_rank(groups, rank, count, index, acc) do
+    last = tuple_size(groups) - 1
+
+    if index >= last do
+      {last, min(max(rank - acc, 0), max(count.(last) - 1, 0))}
+    else
+      size = count.(index)
+
+      if rank < acc + size do
+        {index, rank - acc}
+      else
+        locate_group_rank(groups, rank, count, index + 1, acc + size)
+      end
+    end
+  end
+
   defp unwrapped_projection(folds, decorations, line_count, width) do
     project(folds, Decorations.build_vt_line_cache(decorations), line_count, width)
   end

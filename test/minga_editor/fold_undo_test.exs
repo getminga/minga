@@ -3,7 +3,7 @@ defmodule MingaEditor.FoldUndoTest do
   A closed fold follows undo and redo, as it follows the edit they reverse (#4433).
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias MingaEditor.FoldMap
   alias MingaEditor.State.Windows

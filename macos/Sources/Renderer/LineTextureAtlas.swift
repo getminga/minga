@@ -83,7 +83,7 @@ package final class LineTextureAtlas {
     package private(set) var texture: MTLTexture?
 
     private let device: MTLDevice
-    private let policy: FrameResourcePolicy.NativeRendererLimits
+    private let policy: NativeRendererLimits
     private let makeTexture: (MTLDevice, MTLTextureDescriptor) -> MTLTexture?
     private let allocateStaging: (Int) -> UnsafeMutableRawPointer?
     private let deallocateStaging: (UnsafeMutableRawPointer) -> Void
@@ -124,7 +124,7 @@ package final class LineTextureAtlas {
     package private(set) var nativePresentationFailure: NativePresentationFailure?
 
     package convenience init(device: MTLDevice, slotHeight: Int,
-                     policy: FrameResourcePolicy.NativeRendererLimits = .default,
+                     policy: NativeRendererLimits = .default,
                      makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture? = {
                          $0.makeTexture(descriptor: $1)
                      },
@@ -141,7 +141,7 @@ package final class LineTextureAtlas {
     }
 
     private init(device: MTLDevice, slotHeight: Int,
-                 policy: FrameResourcePolicy.NativeRendererLimits,
+                 policy: NativeRendererLimits,
                  makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture?,
                  allocateStaging: @escaping (Int) -> UnsafeMutableRawPointer?,
                  deallocateStaging: @escaping (UnsafeMutableRawPointer) -> Void,
@@ -180,13 +180,22 @@ package final class LineTextureAtlas {
     /// Grow the atlas if needed. A replacement texture and allocator are built
     /// first; allocation refusal leaves the active texture/cache untouched.
     @discardableResult
-    package func ensureCapacity(maxSlots: Int, width: Int, frameSequence: UInt32 = 0) -> Result<Void, NativePresentationFailure> {
+    package func ensureCapacity(maxSlots: Int, width: Int, spareSlots: Int = 0, frameSequence: UInt32 = 0) -> Result<Void, NativePresentationFailure> {
         guard maxSlots > 0, width > 0 else { return .success(()) }
-        let requestedSlots = max(maxSlots, allocator.capacity)
+        guard maxSlots > allocator.capacity || width > atlasWidth else { return .success(()) }
         let requestedWidth = max(width, atlasWidth)
-        let needsRealloc = requestedSlots > allocator.capacity || requestedWidth > atlasWidth
-        guard needsRealloc else { return .success(()) }
+        var requestedSlots = max(maxSlots, allocator.capacity)
         do {
+            // Spend existing headroom before growing. Optional space must never reject a frame that fits.
+            if spareSlots > 0 {
+                let limit = try NativeRenderDemand.maximumAtlasSlots(
+                    textureWidth: requestedWidth, slotHeight: slotHeight, policy: policy,
+                    deviceTextureHeight: nativeDeviceTextureDimensionLimit(device), frameSequence: frameSequence
+                )
+                if limit > maxSlots {
+                    requestedSlots = max(requestedSlots, maxSlots + min(spareSlots, limit - maxSlots))
+                }
+            }
             _ = try NativeRenderDemand.checked(
                 textureWidth: requestedWidth, slotHeight: slotHeight, atlasSlots: requestedSlots,
                 lineInstances: 0, lineStride: MemoryLayout<LineGPU>.stride,
@@ -252,6 +261,13 @@ package final class LineTextureAtlas {
         frameTextureUploadBytes = 0
         nativePresentationFailure = nil
         allocator.beginFrame()
+    }
+
+    /// Save all touches, including hits after the last upload. The frame owns
+    /// this physical slot exclusively during preparation, even if submission
+    /// subsequently fails. Snapshotting after each upload would also force the
+    /// allocator's dictionary and slots to copy on every following miss.
+    package func finishFrame() {
         persistTextureGeneration()
     }
 
@@ -316,7 +332,6 @@ package final class LineTextureAtlas {
         frameTextureUploads += 1
         frameTextureUploadBytes += uploadBytes
         allocator.markUploaded(slotIndex: reservation.slotIndex, contentHash: reservation.contentHash, pixelWidth: pixelWidth)
-        persistTextureGeneration()
 
         return AtlasEntry(slotIndex: reservation.slotIndex, pixelWidth: pixelWidth, pixelHeight: slotHeight)
     }

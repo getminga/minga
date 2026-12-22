@@ -169,6 +169,9 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
   defp custom?(section), do: Map.get(section, "layout") == "custom"
   defp counted_section?(section), do: Map.get(section, "layout") == "counted_array"
 
+  defp repeatable?(section),
+    do: counted_section?(section) and Map.get(section, "repeatable", false) == true
+
   defp described_sections(model), do: Enum.reject(model.sections, &custom?/1)
   defp inline_sections(model), do: Enum.reject(described_sections(model), &counted_section?/1)
 
@@ -304,7 +307,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     pub mod decode;
     pub mod encode;
     pub mod enums;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "golden"))]
     pub mod golden;
     pub mod messages;
     pub mod opcodes;
@@ -455,6 +458,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
   defp decode_file(model) do
     {arrays, enums} = helpers_needed(model)
+    into_arrays = model |> repeatable_array_keys() |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
 
     [
       "//! Decoders for every schema structure, described section and described opcode body. Each reads from a `Cursor` and returns a `codec::ErrorKind`; `command::decode_command` adds the opcode and offset.\n\n",
@@ -465,6 +469,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "\n",
       Enum.map(enums, &enum_reader(Enum.find(model.enums, fn e -> e["name"] == &1 end))),
       Enum.map(arrays, &array_reader(&1, model.smap)),
+      Enum.map(into_arrays, &array_into_reader(&1, model.smap)),
       Enum.map(model.structures, &record_decoder("decode_#{&1["name"]}", pascal(&1["name"]), &1)),
       Enum.map(described_sections(model), fn s ->
         if counted_section?(s) do
@@ -532,29 +537,55 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     ]
   end
 
+  defp repeatable_array_keys(model) do
+    model
+    |> generated_sectioned()
+    |> Enum.flat_map(fn op ->
+      for s <- opcode_sections(model, op["name"]), repeatable?(s) do
+        {framing(op), {s["count_type"] || "u16", s["element"]}}
+      end
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp array_window_check(elem, smap) do
+    case min_size(elem, smap) do
+      0 ->
+        ""
+
+      1 ->
+        "    if count > cursor.remaining() {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
+
+      n ->
+        "    if count > cursor.remaining() / #{n} {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
+    end
+  end
+
   defp array_reader({count_type, element} = key, smap) do
     elem = element_field(element)
-    min = min_size(elem, smap)
-
-    check =
-      case min do
-        0 ->
-          ""
-
-        1 ->
-          "    if count > cursor.remaining() {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
-
-        n ->
-          "    if count > cursor.remaining() / #{n} {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
-      end
 
     [
       "fn read_#{array_fn(key)}(cursor: &mut Cursor<'_>) -> Result<Vec<#{rust_type(elem)}>, ErrorKind> {\n",
       "    let count = match cursor.read_#{count_type}() {\n        Ok(v) => v as usize,\n        Err(e) => return Err(e),\n    };\n",
-      check,
+      array_window_check(elem, smap),
       "    let mut items = Vec::new();\n    let mut index = 0;\n    while index < count {\n",
       "        match #{read_expr(elem)} {\n            Ok(v) => items.push(v),\n            Err(e) => return Err(e),\n        }\n",
       "        index += 1;\n    }\n    Ok(items)\n}\n\n"
+    ]
+  end
+
+  defp array_into_reader({count_type, element} = key, smap) do
+    elem = element_field(element)
+
+    [
+      "fn read_#{array_fn(key)}_into(cursor: &mut Cursor<'_>, items: &mut Vec<#{rust_type(elem)}>) -> Result<(), ErrorKind> {\n",
+      "    let count = match cursor.read_#{count_type}() {\n        Ok(v) => v as usize,\n        Err(e) => return Err(e),\n    };\n",
+      array_window_check(elem, smap),
+      "    if count > usize::MAX - items.len() {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n",
+      "    let mut index = 0;\n    while index < count {\n",
+      "        match #{read_expr(elem)} {\n            Ok(v) => items.push(v),\n            Err(e) => return Err(e),\n        }\n",
+      "        index += 1;\n    }\n    Ok(())\n}\n\n"
     ]
   end
 
@@ -655,12 +686,31 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "    let end = section.bytes.len();\n",
       "    match id {\n",
       Enum.map(opcode_sections(model, name), fn s ->
-        [
-          "        #{s["id"]} => match decode_#{name}_#{s["name"]}(&mut section) {\n",
-          "            Ok(v) => message.#{field_ident(s["name"])} = Some(v),\n",
-          "            Err(e) => {\n                cursor.pos = section.pos;\n                return Err(e);\n            }\n",
-          "        },\n"
-        ]
+        ident = field_ident(s["name"])
+
+        if repeatable?(s) do
+          key = {s["count_type"] || "u16", s["element"]}
+
+          [
+            "        #{s["id"]} => match &mut message.#{ident} {\n",
+            "            Some(existing) => match read_#{array_fn(key)}_into(&mut section, existing) {\n",
+            "                Ok(()) => {}\n",
+            "                Err(e) => {\n                    cursor.pos = section.pos;\n                    return Err(e);\n                }\n",
+            "            },\n",
+            "            None => match decode_#{name}_#{s["name"]}(&mut section) {\n",
+            "                Ok(v) => message.#{ident} = Some(v),\n",
+            "                Err(e) => {\n                    cursor.pos = section.pos;\n                    return Err(e);\n                }\n",
+            "            },\n",
+            "        },\n"
+          ]
+        else
+          [
+            "        #{s["id"]} => match decode_#{name}_#{s["name"]}(&mut section) {\n",
+            "            Ok(v) => message.#{ident} = Some(v),\n",
+            "            Err(e) => {\n                cursor.pos = section.pos;\n                return Err(e);\n            }\n",
+            "        },\n"
+          ]
+        end
       end),
       "        _ => section.pos = end,\n    }\n",
       "    if section.pos != end {\n        cursor.pos = section.pos;\n        return Err(ErrorKind::TrailingBytes);\n    }\n",
@@ -672,6 +722,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
   defp encode_file(model) do
     {arrays, _enums} = helpers_needed(model)
+    chunks = repeatable_array_keys(model)
 
     [
       "//! Encoders, the mirror of `decode`: each writes the bytes its decoder reads. Optional trailing fields are always written.\n\n",
@@ -679,6 +730,8 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "use super::messages::*;\n",
       "#[allow(unused_imports)]\nuse crate::codec::{\n    patch_len16, patch_len32, write_count_u16, write_count_u32, write_count_u8, write_string16, write_string32, write_string8, write_u16, write_u24, write_u32, write_u64, TooLarge,\n};\n\n",
       Enum.map(arrays, &array_writer/1),
+      size_helpers(chunks, model.smap),
+      Enum.map(chunks, &chunk_writer(&1, model.smap)),
       Enum.map(model.structures, &record_encoder("encode_#{&1["name"]}", pascal(&1["name"]), &1)),
       Enum.map(described_sections(model), fn s ->
         if counted_section?(s) do
@@ -709,6 +762,201 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "        index += 1;\n    }\n    Ok(())\n}\n\n"
     ]
   end
+
+  # Measure only variable-size elements. Fixed-size elements need neither a
+  # sizing pass nor an intermediate encoded buffer.
+  defp size_helpers(chunks, smap) do
+    chunks
+    |> Enum.flat_map(fn {_, {_, element}} -> size_dependencies(element_field(element), smap) end)
+    |> Enum.uniq()
+    |> Enum.map(&size_helper(&1, smap))
+  end
+
+  defp size_dependencies(field, smap) do
+    case {fixed_size(field, smap), field} do
+      {size, _} when is_integer(size) ->
+        []
+
+      {nil, %{"type" => "struct", "element" => element}} ->
+        [
+          {:record, element}
+          | Enum.flat_map(all_fields(smap[element]), &size_dependencies(&1, smap))
+        ]
+
+      {nil, %{"type" => "counted_array", "count_type" => ct, "element" => el}} ->
+        [{:array, {ct, el}} | size_dependencies(element_field(el), smap)]
+
+      {nil, %{"type" => type}} when is_map_key(@string_header_sizes, type) ->
+        [:bytes]
+    end
+  end
+
+  defp size_helper(:bytes, _smap) do
+    """
+    fn remaining_string(remaining: usize, header: usize, size: usize) -> Result<usize, TooLarge> {
+        if header > remaining || size > remaining - header {
+            return Err(TooLarge);
+        }
+        Ok(remaining - header - size)
+    }
+
+    """
+  end
+
+  defp size_helper({:record, element}, smap) do
+    record = smap[element]
+    tail = get_in(record, ["conditional_tail", "fields"]) || []
+
+    [
+      "fn remaining_#{element}(value: &#{pascal(element)}, remaining: usize) -> Result<usize, TooLarge> {\n",
+      size_fields(record["fields"], "    ", smap),
+      if tail == [] do
+        []
+      else
+        [
+          "    if #{guard(record, &"value.#{field_ident(&1)}")} {\n",
+          size_fields(tail, "        ", smap),
+          "        return Ok(remaining);\n    }\n"
+        ]
+      end,
+      "    Ok(remaining)\n}\n\n"
+    ]
+  end
+
+  defp size_helper({:array, {ct, el} = key}, smap) do
+    elem = element_field(el)
+
+    [
+      "fn remaining_#{array_fn(key)}(value: &[#{rust_type(elem)}], remaining: usize) -> Result<usize, TooLarge> {\n",
+      spend(@primitive_sizes[ct], "    "),
+      case fixed_size(elem, smap) do
+        0 ->
+          "    let _ = value;\n"
+
+        size when is_integer(size) ->
+          limit = if size == 1, do: "remaining", else: "remaining / #{size}"
+          bytes = if size == 1, do: "value.len()", else: "value.len() * #{size}"
+
+          "    if value.len() > #{limit} {\n        return Err(TooLarge);\n    }\n    let remaining = remaining - #{bytes};\n"
+
+        nil ->
+          [
+            "    let mut remaining = remaining;\n    let mut index = 0;\n    while index < value.len() {\n",
+            spend_var(elem, "value[index]", "        ", "remaining ="),
+            "        index += 1;\n    }\n"
+          ]
+      end,
+      "    Ok(remaining)\n}\n\n"
+    ]
+  end
+
+  defp size_fields(fields, indent, smap) do
+    fields
+    |> Enum.chunk_by(&is_integer(fixed_size(&1, smap)))
+    |> Enum.map(fn [first | _] = group ->
+      case fixed_size(first, smap) do
+        nil ->
+          Enum.map(
+            group,
+            &spend_var(&1, "value.#{field_ident(&1["name"])}", indent, "let remaining =")
+          )
+
+        _ ->
+          group |> Enum.map(&fixed_size(&1, smap)) |> Enum.sum() |> spend(indent)
+      end
+    end)
+  end
+
+  defp spend(0, _indent), do: []
+
+  defp spend(size, indent) do
+    "#{indent}if #{size} > remaining {\n#{indent}    return Err(TooLarge);\n#{indent}}\n#{indent}let remaining = remaining - #{size};\n"
+  end
+
+  defp spend_var(field, value, indent, bind) do
+    call = size_call(field, value, "&")
+
+    "#{indent}#{bind} match #{call} {\n#{indent}    Ok(n) => n,\n#{indent}    Err(e) => return Err(e),\n#{indent}};\n"
+  end
+
+  defp size_call(%{"type" => "struct", "element" => el}, value, borrow),
+    do: "remaining_#{el}(#{borrow}#{value}, remaining)"
+
+  defp size_call(
+         %{"type" => "counted_array", "count_type" => ct, "element" => el},
+         value,
+         borrow
+       ),
+       do: "remaining_#{array_fn({ct, el})}(#{borrow}#{value}, remaining)"
+
+  defp size_call(%{"type" => type}, value, _borrow) when is_map_key(@string_header_sizes, type),
+    do: "remaining_string(remaining, #{@string_header_sizes[type]}, #{value}.len())"
+
+  defp chunk_fn(framing, key), do: "#{array_fn(key)}_#{framing}"
+
+  defp chunk_writer({framing, {ct, el} = key}, smap) do
+    wide = framing == :sectioned32
+    {len_bytes, patch} = section_length(wide)
+    elem = element_field(el)
+    type = rust_type(elem)
+    name = chunk_fn(framing, key)
+    body_bytes = wire_max(len_bytes) - @primitive_sizes[ct]
+    count_max = wire_max(@primitive_sizes[ct])
+
+    [
+      "/// Writes a present array as consecutive sections, even when it is empty.\n",
+      "fn write_#{name}_chunks(items: &[#{type}], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {\n",
+      "    let mut start = 0;\n    let mut chunks = 0;\n",
+      "    while start < items.len() || chunks == 0 {\n",
+      "        match write_#{name}_chunk(items, out, id, start, chunks < available) {\n",
+      "            Ok(end) => start = end,\n            Err(e) => return Err(e),\n        }\n",
+      "        chunks += 1;\n    }\n    Ok(chunks)\n}\n\n",
+      "fn write_#{name}_chunk(items: &[#{type}], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {\n",
+      "    if !has_slot {\n        return Err(TooLarge);\n    }\n",
+      chunk_end(name, elem, smap, body_bytes, count_max),
+      "    out.push(id);\n    let at = out.len();\n",
+      section_placeholder(len_bytes, "    "),
+      "    match write_#{array_fn(key)}(out, &items[start..end]) {\n",
+      "        Ok(()) => {}\n        Err(e) => return Err(e),\n    }\n",
+      "    match #{patch}(out, at) {\n        Ok(()) => Ok(end),\n        Err(e) => Err(e),\n    }\n}\n\n",
+      chunk_measure(name, elem, smap, body_bytes, count_max)
+    ]
+  end
+
+  defp chunk_end(name, elem, smap, body_bytes, count_max) do
+    case fixed_size(elem, smap) do
+      nil ->
+        [
+          "    let end = measure_#{name}(items, start);\n",
+          "    if end == start && start < items.len() {\n        return Err(TooLarge);\n    }\n"
+        ]
+
+      size when size > body_bytes ->
+        "    if start < items.len() {\n        return Err(TooLarge);\n    }\n    let end = start;\n"
+
+      size ->
+        max_items = if size == 0, do: count_max, else: min(count_max, div(body_bytes, size))
+
+        "    let left = items.len() - start;\n    let end = if left > #{max_items} { start + #{max_items} } else { items.len() };\n"
+    end
+  end
+
+  defp chunk_measure(name, elem, smap, body_bytes, count_max) do
+    if is_nil(fixed_size(elem, smap)) do
+      [
+        "fn measure_#{name}(items: &[#{rust_type(elem)}], start: usize) -> usize {\n",
+        "    let mut end = start;\n    let mut remaining = #{body_bytes};\n",
+        "    while end < items.len() && end - start < #{count_max} {\n",
+        "        remaining = match #{size_call(elem, "items[end]", "&")} {\n",
+        "            Ok(n) => n,\n            Err(_) => return end,\n        };\n",
+        "        end += 1;\n    }\n    end\n}\n\n"
+      ]
+    else
+      []
+    end
+  end
+
+  defp wire_max(bytes), do: Integer.pow(256, bytes) - 1
 
   defp write_stmt(field, value, indent) do
     case write_call(field, value) do
@@ -774,24 +1022,53 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
   defp sectioned_encoder(model, op) do
     name = op["name"]
     sections = opcode_sections(model, name)
+    framed = framing(op)
+    chunked = Enum.any?(sections, &repeatable?/1)
 
     [
       "/// Encodes the body of one `#{name}` command, its sections in id order.\n",
       "pub fn encode_#{name}(value: &#{pascal(name)}, out: &mut Vec<u8>) -> Result<(), TooLarge> {\n",
       "    let count_at = out.len();\n    out.push(0);\n    let mut count: u8 = 0;\n",
-      Enum.map(sections, fn s ->
-        "    count += match encode_#{name}_#{s["name"]}_section(&value.#{field_ident(s["name"])}, out) {\n        Ok(n) => n,\n        Err(e) => return Err(e),\n    };\n"
-      end),
+      Enum.map(sections, &section_writer_call(name, &1, chunked)),
       "    out[count_at] = count;\n    Ok(())\n}\n\n",
-      Enum.map(sections, &section_writer(name, framing(op) == :sectioned32, &1))
+      Enum.map(sections, &section_writer(name, framed, &1))
     ]
   end
 
-  defp section_writer(name, wide, s) do
-    {placeholder, patch} =
-      if wide,
-        do: {"            out.extend_from_slice(&[0, 0, 0, 0]);\n", "patch_len32"},
-        else: {"            out.extend_from_slice(&[0, 0]);\n", "patch_len16"}
+  defp section_writer_call(name, s, chunked) do
+    writer = "encode_#{name}_#{s["name"]}_section"
+    args = "&value.#{field_ident(s["name"])}, out"
+
+    cond do
+      repeatable?(s) ->
+        "    count += match #{writer}(#{args}, u8::MAX - count) {\n        Ok(n) => n,\n        Err(e) => return Err(e),\n    };\n"
+
+      chunked ->
+        "    count += match #{writer}(#{args}) {\n        Ok(n) if n <= u8::MAX - count => n,\n        Ok(_) => return Err(TooLarge),\n        Err(e) => return Err(e),\n    };\n"
+
+      true ->
+        "    count += match #{writer}(#{args}) {\n        Ok(n) => n,\n        Err(e) => return Err(e),\n    };\n"
+    end
+  end
+
+  defp section_writer(name, framing, s) do
+    if repeatable?(s) do
+      key = {s["count_type"] || "u16", s["element"]}
+
+      [
+        "/// Writes the present `#{s["name"]}` array in bounded sections, within the remaining section count.\n",
+        "fn encode_#{name}_#{s["name"]}_section(value: &Option<#{section_type(s)}>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {\n",
+        "    match value {\n",
+        "        Some(items) => write_#{chunk_fn(framing, key)}_chunks(items, out, #{s["id"]}, available),\n",
+        "        None => Ok(0),\n    }\n}\n\n"
+      ]
+    else
+      single_section_writer(name, framing, s)
+    end
+  end
+
+  defp single_section_writer(name, framing, s) do
+    {len_bytes, patch} = section_length(framing == :sectioned32)
 
     [
       "/// Writes section #{s["id"]} (`#{s["name"]}`) of a `#{name}` command when it is present, and returns how many sections it wrote.\n",
@@ -799,14 +1076,94 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "    match value {\n",
       "        Some(section) => {\n",
       "            out.push(#{s["id"]});\n            let at = out.len();\n",
-      placeholder,
+      section_placeholder(len_bytes, "            "),
       "            match encode_#{name}_#{s["name"]}(section, out) {\n                Ok(()) => {}\n                Err(e) => return Err(e),\n            }\n",
       "            match #{patch}(out, at) {\n                Ok(()) => Ok(1),\n                Err(e) => Err(e),\n            }\n",
       "        }\n        None => Ok(0),\n    }\n}\n\n"
     ]
   end
 
+  defp section_length(false), do: {2, "patch_len16"}
+  defp section_length(true), do: {4, "patch_len32"}
+
+  defp section_placeholder(bytes, indent) do
+    zeroes = Enum.map_join(1..bytes, ", ", fn _ -> "0" end)
+    "#{indent}out.extend_from_slice(&[#{zeroes}]);\n"
+  end
+
   # ── Command ───────────────────────────────────────────────────────────────
+
+  # Generated commands count text from the schema. Hand-written commands keep their own accounting.
+  defp command_text_bytes(model, op) do
+    name = op["name"]
+
+    count =
+      case model.cf_by_opcode[name] do
+        nil ->
+          opcode_sections(model, name)
+          |> Enum.flat_map(&section_text_bytes(&1, model.smap))
+
+        record ->
+          record_text_bytes(all_fields(record), "value", model.smap)
+      end
+
+    case count do
+      [] ->
+        []
+
+      terms ->
+        "            $crate::Command::#{pascal(name)}(value) => #{sum_text_bytes(terms)},\n"
+    end
+  end
+
+  defp section_text_bytes(section, structures) do
+    terms =
+      if counted_section?(section),
+        do: text_bytes(counted_section_field(section), "section", structures),
+        else: record_text_bytes(all_fields(section), "section", structures)
+
+    case terms do
+      [] ->
+        []
+
+      terms ->
+        [
+          "value.#{field_ident(section["name"])}.as_ref().map_or(0, |section| #{sum_text_bytes(terms)})"
+        ]
+    end
+  end
+
+  defp counted_section_field(section),
+    do: %{"type" => "counted_array", "element" => section["element"]}
+
+  defp record_text_bytes(fields, value, structures) do
+    Enum.flat_map(fields, fn field ->
+      text_bytes(field, "#{value}.#{field_ident(field["name"])}", structures)
+    end)
+  end
+
+  defp text_bytes(%{"type" => t}, value, _structures) when is_map_key(@string_header_sizes, t),
+    do: ["#{value}.len()"]
+
+  defp text_bytes(%{"type" => "struct", "element" => element}, value, structures),
+    do: record_text_bytes(all_fields(Map.fetch!(structures, element)), value, structures)
+
+  defp text_bytes(%{"type" => "counted_array", "element" => element}, value, structures) do
+    case text_bytes(element_field(element), "entry", structures) do
+      [] ->
+        []
+
+      terms ->
+        [
+          "#{value}.iter().map(|entry| #{sum_text_bytes(terms)}).fold(0usize, usize::saturating_add)"
+        ]
+    end
+  end
+
+  defp text_bytes(_field, _value, _structures), do: []
+
+  defp sum_text_bytes([first | rest]),
+    do: Enum.reduce(rest, first, fn term, total -> "#{total}.saturating_add(#{term})" end)
 
   defp command_file(model) do
     custom_ops = Enum.filter(model.b2f, &(framing(&1) == :custom))
@@ -838,6 +1195,11 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
         &"            Command::#{pascal(&1["name"])}(_) => \"#{&1["name"]}\",\n"
       ),
       "        }\n    }\n}\n\n",
+      "// Expand in the model crate, outside the wire crate's proved decoder and encoder code.\n",
+      "/// Counts owned text in schema-decoded fields, including nested records and sections. Hand-decoded commands return zero and must be accounted for by their caller.\n",
+      "#[macro_export]\nmacro_rules! schema_text_bytes {\n    ($command:expr) => {\n        match $command {\n",
+      Enum.map(generated_ops(model), &command_text_bytes(model, &1)),
+      "            _ => 0,\n        }\n    };\n}\n\n",
       "fn fail(opcode: u8, offset: usize, kind: ErrorKind) -> DecodeError {\n    DecodeError {\n        opcode: Some(opcode),\n        offset,\n        kind,\n    }\n}\n\n",
       "fn finish(command: Command, opcode: u8, body: &Cursor<'_>) -> Result<(Command, usize), DecodeError> {\n",
       "    if body.pos == body.bytes.len() {\n        Ok((command, body.pos))\n    } else {\n        Err(fail(opcode, body.pos, ErrorKind::TrailingBytes))\n    }\n}\n\n",
@@ -983,6 +1345,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
         &golden_fn("#{&1["opcode"]}_#{&1["name"]}", section_struct(&1), all_fields(&1))
       ),
       Enum.map(model.command_fields, &golden_fn(cf_fn(&1), cf_type(&1), all_fields(&1))),
+      Enum.map(generated_sectioned(model), &golden_sectioned_fn(model, &1)),
       "/// Decodes `bytes` with the unit's decoder, or `None` when no generated decoder has that name.\n",
       "pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, usize), ErrorKind>> {\n",
       "    let mut cursor = Cursor::new(bytes);\n    let value = match unit {\n",
@@ -1043,6 +1406,34 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
         "        (\"#{go_field_name(f["name"])}\", #{golden_field(f, "value.#{field_ident(f["name"])}")}),\n"
       end),
       "    ])\n}\n\n"
+    ]
+  end
+
+  # A sectioned command's fixture is an object keyed by section name, holding only the sections the frame sent.
+  defp golden_sectioned_fn(model, op) do
+    name = op["name"]
+    sections = opcode_sections(model, name)
+    param = if sections == [], do: "_value", else: "value"
+
+    [
+      "/// The golden value of a whole `#{name}` command: its sections that were sent, keyed by section name.\n",
+      "pub fn golden_#{name}(#{param}: &#{pascal(name)}) -> GoldenValue {\n",
+      "    let mut fields = Vec::new();\n",
+      Enum.map(sections, fn s ->
+        ident = field_ident(s["name"])
+
+        golden =
+          if counted_section?(s),
+            do:
+              "GoldenValue::List(section.iter().map(#{golden_elem_fn(element_field(s["element"]))}).collect())",
+            else: "golden_#{s["opcode"]}_#{s["name"]}(section)"
+
+        [
+          "    if let Some(section) = &value.#{ident} {\n",
+          "        fields.push((\"#{go_field_name(s["name"])}\", #{golden}));\n    }\n"
+        ]
+      end),
+      "    GoldenValue::Map(fields)\n}\n\n"
     ]
   end
 

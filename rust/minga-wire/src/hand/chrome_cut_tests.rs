@@ -5,7 +5,7 @@
 use crate::codec::{Cursor, ErrorKind};
 use crate::generated::command::decode_command;
 use crate::hand;
-use crate::test_support::{Json, base64_decode, parse_json, repo_root};
+use crate::test_support::{Json, base64_decode};
 
 type Decode = fn(&mut Cursor<'_>) -> Result<(), ErrorKind>;
 
@@ -135,12 +135,10 @@ const CASES: &[Case] = &[
     },
 ];
 
+/// Every `beam_to_frontend.json` fixture, as (message, name, payload), except the ones listed as not decoded yet.
 fn fixtures() -> Vec<(String, String, Vec<u8>)> {
-    let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
-    let text = std::fs::read_to_string(&path).expect("read the inbound fixtures");
-    let json = parse_json(&text).expect("parse the inbound fixtures");
     let mut out = Vec::new();
-    for fixture in json.as_array().expect("a list of fixtures") {
+    for fixture in crate::golden_tests::decoded_inbound_fixtures() {
         let message = fixture.get("message").and_then(Json::as_str).unwrap_or("");
         let name = fixture.get("name").and_then(Json::as_str).unwrap_or("?");
         let payload = fixture

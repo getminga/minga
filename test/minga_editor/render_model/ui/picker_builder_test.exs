@@ -20,6 +20,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
   alias MingaEditor.UI.Highlight
   alias MingaEditor.UI.Picker.AgentDraftAttachmentSource
   alias MingaEditor.UI.Picker.AgentHistorySource
+  alias MingaEditor.UI.Picker.AgentModelSource
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Context, as: PickerContext
   alias MingaEditor.UI.Picker, as: PickerState
@@ -94,6 +95,45 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
 
     assert {:ok, _, %Item{id: ^path}} =
              offer.resolve_item(ui.activation_offer, model.activation_generation, id)
+  end
+
+  test "a large combined model picker searches every catalog and encodes a full highlight window" do
+    label = String.duplicate("x", 255)
+    group = String.duplicate("g", 56)
+    description = String.duplicate("d", 512)
+
+    ordinary = for id <- 1..65_535, do: %Item{id: id, label: "ordinary model"}
+
+    gateways =
+      for id <- 1..100 do
+        %Item{id: {:gateway, id}, label: label, group: group, description: description}
+      end
+
+    picker =
+      (ordinary ++ gateways)
+      |> PickerState.new(title: AgentModelSource.title())
+      |> PickerState.filter(label)
+
+    model =
+      picker
+      |> picker_modal(AgentModelSource, "", :ready)
+      |> build_context()
+      |> PickerBuilder.build()
+
+    assert model.title == "Models and connections (65635 entries)"
+    assert model.total_count == 0
+    assert model.filtered_count == 100
+    assert [%{label: ^label, match_positions: positions} | _] = model.items
+    assert positions == Enum.to_list(0..254)
+
+    opcode = Minga.Protocol.Opcodes.gui_picker()
+
+    assert <<^opcode, _sections, 1, header_bytes::32, _header::binary-size(header_bytes), 2,
+             query_bytes::32, _query::binary-size(query_bytes), 3, item_bytes::32, 100::16,
+             _rest::binary>> = PickerEncoder.encode_command(model)
+
+    assert item_bytes > 65_535
+    assert item_bytes < 150_000
   end
 
   test "Changes shows the distinguishing directory for files with the same name" do

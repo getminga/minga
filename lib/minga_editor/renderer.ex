@@ -16,12 +16,17 @@ defmodule MingaEditor.Renderer do
   * `Renderer.Regions`         — region definition commands
   """
 
+  alias Minga.LSP.SyncServer, as: LspSyncServer
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.Renderer.RenderReceipt
   alias MingaEditor.Renderer.Submission
   alias MingaEditor.Renderer.Server, as: RendererServer
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.Render, as: RenderState
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
@@ -49,14 +54,60 @@ defmodule MingaEditor.Renderer do
 
   Headless and other synchronous paths use a persistent unnamed `Renderer.Server`, so they preserve the same renderer-owned state boundary without copying caches into the Editor.
 
-  Every event that changes what is on screen ends in a frame, so this is also where the parser pool learns which buffers are shown (`MingaEditor.HighlightSync.sync_visible/1`), whether or not the frame is deferred.
+  Every event that changes what is on screen ends in a frame. Synchronize buffer visibility with the parser pool and language server coordinator before deciding whether to defer the frame.
   """
   @spec render_or_async(state()) :: state()
-  def render_or_async(%EditorState{frontend: %{rendering: :disabled}} = state), do: state
+  def render_or_async(
+        %EditorState{frontend: %{rendering: :disabled}, render: %{deferred_ready: nil}} = state
+      ),
+      do: state
 
   def render_or_async(state) do
-    state = MingaEditor.HighlightSync.sync_visible(state)
-    if Arrival.defer_frame?(state), do: state, else: submit_frame(state)
+    state = state |> MingaEditor.HighlightSync.sync_visible() |> sync_lsp_visibility()
+
+    cond do
+      InFileReview.rejecting_visible_file?(state) ->
+        state
+
+      state.render.deferred_ready != nil ->
+        {origin, render} = RenderState.take_deferred_ready(state.render)
+
+        %{state | render: render}
+        |> MingaEditor.refresh_gui_config_state()
+        |> submit_ready_frame(origin)
+        |> MingaEditor.finish_frontend_ready()
+
+      Arrival.defer_frame?(state) ->
+        state
+
+      true ->
+        submit_frame(state)
+    end
+  end
+
+  @doc "Replays the current visibility to a restarted language server coordinator."
+  @spec resync_lsp_visibility(state(), pid()) :: state()
+  def resync_lsp_visibility(%EditorState{frontend: %{backend: :headless}} = state, _coordinator),
+    do: state
+
+  def resync_lsp_visibility(state, coordinator) do
+    visible = SessionState.visible_source_buffers(state.workspace)
+    LspSyncServer.set_visible_buffers(visible, coordinator)
+    %{state | lsp: LSPState.record_visible_buffers(state.lsp, visible)}
+  end
+
+  @spec sync_lsp_visibility(state()) :: state()
+  defp sync_lsp_visibility(%EditorState{frontend: %{backend: :headless}} = state), do: state
+
+  defp sync_lsp_visibility(state) do
+    visible = SessionState.visible_source_buffers(state.workspace)
+
+    if visible == state.lsp.visible_buffers do
+      state
+    else
+      LspSyncServer.set_visible_buffers(visible)
+      %{state | lsp: LSPState.record_visible_buffers(state.lsp, visible)}
+    end
   end
 
   @spec submit_frame(state()) :: state()
@@ -86,14 +137,22 @@ defmodule MingaEditor.Renderer do
   defp submit_frame(state), do: render(state)
 
   @doc """
-  Renders the first frame for a newly ready frontend connection.
+  Resets frame bases when a frontend becomes ready.
 
-  The live renderer abandons credit owned by the replaced connection before preparing a base-zero keyframe in a fresh recovery generation. The editor does not wait for the renderer mailbox.
+  The live renderer retires the old frame credit and starts a fresh keyframe
+  generation. An in-place reset keeps the rejection of an unchanged intent.
+  The editor does not wait for the live renderer mailbox.
   """
-  @spec reset_connection(state()) :: state()
-  def reset_connection(%EditorState{frontend: %{rendering: :disabled}} = state), do: state
+  @spec frontend_ready(state(), MingaEditor.Frontend.Adapter.ready_origin()) :: state()
+  def frontend_ready(state, origin) do
+    render_or_async(%{state | render: RenderState.defer_ready(state.render, origin)})
+  end
 
-  def reset_connection(%EditorState{frontend: %{backend: :headless}} = state) do
+  @spec submit_ready_frame(state(), MingaEditor.Frontend.Adapter.ready_origin()) :: state()
+  defp submit_ready_frame(%EditorState{frontend: %{rendering: :disabled}} = state, _origin),
+    do: state
+
+  defp submit_ready_frame(%EditorState{frontend: %{backend: :headless}} = state, :new_connection) do
     {state, renderer} = ensure_synchronous_renderer(state)
     {state, revision} = EditorState.submit_render_intent(state)
     {_keyframe?, state} = EditorState.take_keyframe_request(state)
@@ -106,22 +165,23 @@ defmodule MingaEditor.Renderer do
     end
   end
 
-  def reset_connection(%EditorState{render: %{renderer: pid}} = state) when is_pid(pid) do
+  defp submit_ready_frame(%EditorState{render: %{renderer: pid}} = state, origin)
+       when is_pid(pid) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
-    if async_render?(state) do
+    if origin == :in_place_reset or async_render?(state) do
       {state, revision} = EditorState.submit_render_intent(state)
       {_keyframe?, state} = EditorState.take_keyframe_request(state)
       {state, submission} = prepare_submission(state, revision)
       seq = System.unique_integer([:positive, :monotonic])
-      RendererServer.cast_recovery(pid, :connection, submission, seq)
+      RendererServer.cast_recovery(pid, origin, submission, seq)
       state
     else
       render(state)
     end
   end
 
-  def reset_connection(state), do: render(state)
+  defp submit_ready_frame(state, _origin), do: render(state)
 
   @spec render_synchronously_or_reset(state(), pid()) :: state()
   defp render_synchronously_or_reset(state, renderer) do

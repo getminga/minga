@@ -1,0 +1,39 @@
+# #5919: clicking the retained-output button is a positive control for an open edit rail.
+# After scrolling, use point clicks and committed focus rather than traversing the rebuilt transcript's accessibility tree (#5923).
+{"action":"launch","copy":{"mix.exs":"test/drive/fixtures/mix.exs.fixture"},"files":{"a.md":"First draft A\n","b.md":"First draft B\n","c.md":"First draft C\n"},"open":"a.md","config":["set :lsp_auto_start, false"],"agent":[{"reply":"I will title the three notes.","edits":[{"edit":"a.md","old":"First draft A","new":"# Title A"},{"edit":"b.md","old":"First draft B","new":"# Title B"},{"edit":"c.md","old":"First draft C","new":"# Title C"}],"done":"Titled all three notes."},{"reply":"Long reply.\n\nParagraph 01.\n\nParagraph 02.\n\nParagraph 03.\n\nParagraph 04.\n\nParagraph 05.\n\nParagraph 06.\n\nParagraph 07.\n\nParagraph 08.\n\nParagraph 09.\n\nParagraph 10.\n\nParagraph 11.\n\nParagraph 12.\n\nParagraph 13.\n\nParagraph 14.\n\nParagraph 15.\n\nParagraph 16.\n\nParagraph 17.\n\nParagraph 18.\n\nParagraph 19.\n\nParagraph 20.\n\nParagraph 21.\n\nParagraph 22.\n\nParagraph 23.\n\nParagraph 24.\n\nParagraph 25.\n\nParagraph 26.\n\nParagraph 27.\n\nParagraph 28.\n\nParagraph 29.\n\nParagraph 30.\n\nParagraph 31.\n\nParagraph 32.\n\nParagraph 33.\n\nParagraph 34.\n\nParagraph 35.\n\nParagraph 36.\n\nParagraph 37.\n\nParagraph 38.\n\nParagraph 39.\n\nParagraph 40.\n\nParagraph 41.\n\nParagraph 42.\n\nParagraph 43.\n\nParagraph 44.\n\nParagraph 45.\n\nParagraph 46.\n\nParagraph 47.\n\nParagraph 48.\n\nParagraph 49.\n\nParagraph 50.\n\nParagraph 51.\n\nParagraph 52.\n\nParagraph 53.\n\nParagraph 54.\n\nParagraph 55.\n\nParagraph 56.\n\nParagraph 57.\n\nParagraph 58.\n\nParagraph 59.\n\nParagraph 60.\n\nParagraph 61.\n\nParagraph 62.\n\nParagraph 63.\n\nParagraph 64.\n\nParagraph 65.\n\nParagraph 66.\n\nParagraph 67.\n\nParagraph 68.\n\nParagraph 69.\n\nParagraph 70.\n\nEnd of the long reply."}],"width":1100,"height":760}
+{"action":"key","keys":"<Space>av"}
+{"action":"waitFrame","quietMs":1000,"timeoutMs":60000}
+{"action":"text","text":"Title the three notes"}
+{"action":"key","keys":"<Esc><CR>"}
+{"action":"waitFrame","quietMs":1500}
+{"action":"click","target":"window/button:This turn"}
+{"action":"waitFrame","quietMs":1000}
+{"action":"capture","name":"edit-rail-default-folded"}
+{"action":"click","target":"window/button:Read 3 files, edited 3 files"}
+{"action":"waitFrame","quietMs":300}
+{"action":"capture","name":"edit-rail-open"}
+{"action":"click","target":"window/button:Read retained output#1"}
+{"action":"waitFrame","quietMs":300}
+{"action":"assert","that":"focus.committedResponder","value":"pickerQuery","message":"the manually opened edit rail exposes retained output"}
+{"action":"key","keys":"<Esc>"}
+{"action":"waitFrame","quietMs":300}
+{"action":"click","target":"window/button:Read 3 files, edited 3 files"}
+{"action":"waitFrame","quietMs":300}
+{"action":"capture","name":"edit-rail-folded"}
+{"action":"key","keys":"i"}
+{"action":"text","text":"Give me the long reply"}
+{"action":"key","keys":"<Esc><CR>"}
+{"action":"waitFrame","quietMs":1000}
+{"action":"capture","name":"rail-out-of-view"}
+{"action":"scroll","x":850,"y":440,"lines":-230}
+{"action":"waitFrame","quietMs":500}
+{"action":"click","x":952,"y":314}
+{"action":"waitFrame","quietMs":300}
+{"action":"assert","that":"focus.committedResponder","value":"editorView","message":"the manually folded rail still hides its retained-output button after scrolling back"}
+# Reopen by point and click the same spot again, proving the rail was on screen and the point was not a miss.
+{"action":"click","x":685,"y":246}
+{"action":"waitFrame","quietMs":300}
+{"action":"click","x":952,"y":314}
+{"action":"waitFrame","quietMs":300}
+{"action":"assert","that":"focus.committedResponder","value":"pickerQuery","message":"the same point reaches retained output only after manually reopening the returned rail"}
+{"action":"quit"}

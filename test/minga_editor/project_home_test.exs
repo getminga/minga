@@ -26,6 +26,7 @@ defmodule MingaEditor.ProjectHomeTest do
           empty: true,
           project_root: ctx.root,
           home: [place: :project, recents: ["lib/a.ex"], git: nil],
+          agent_provider_module: Minga.Test.ScriptedProvider,
           rendering: :disabled
         ],
         opts
@@ -34,6 +35,49 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   defp showing_home?(editor), do: editor |> editor_state() |> HomeInput.showing_home?()
+
+  defp send_ex_command(editor, command) do
+    send_keys_async(editor, ":#{command}<CR>")
+    editor_state(editor)
+  end
+
+  for {keys, direction} <- [{"<Space>ws", :horizontal}, {"<Space>wv", :vertical}] do
+    test "#{keys} from Home splits into visible buffer panes without an opaque Home overlay",
+         ctx do
+      editor = open_home(ctx)
+      assert showing_home?(editor)
+
+      before_model =
+        editor
+        |> editor_state()
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      assert before_model.visible?
+
+      send_keys_sync(editor, unquote(keys))
+
+      state = editor_state(editor)
+      refute showing_home?(editor)
+      assert state.workspace.launchpad == nil
+      assert MingaEditor.State.Windows.split?(state.workspace.windows)
+
+      assert {:split, unquote(direction), {:leaf, first}, {:leaf, second}, _ratio} =
+               state.workspace.windows.tree
+
+      assert %{content: {:buffer, buf}} = state.workspace.windows.map[first]
+      assert %{content: {:buffer, ^buf}} = state.workspace.windows.map[second]
+      assert state.workspace.buffers.active == buf
+      assert Minga.Buffer.buffer_name(buf) == "Untitled-1"
+
+      after_model =
+        state
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      refute after_model.visible?
+    end
+  end
 
   test "a project opens on its home, and q does nothing there", ctx do
     editor = open_home(ctx)
@@ -84,7 +128,7 @@ defmodule MingaEditor.ProjectHomeTest do
     assert showing_home?(editor)
 
     # Opening the file again replaces the home with the same buffer.
-    send_keys_sync(editor, ":e #{Path.join(ctx.root, "lib/a.ex")}<CR>")
+    send_ex_command(editor, "e #{Path.join(ctx.root, "lib/a.ex")}")
     refute showing_home?(editor)
     assert editor_state(editor).workspace.buffers.active == buffer
   end
@@ -156,7 +200,7 @@ defmodule MingaEditor.ProjectHomeTest do
     editor = open_home(ctx)
     send_keys_sync(editor, "1")
 
-    send_keys_sync(editor, ":e #{path}<CR>")
+    send_ex_command(editor, "e #{path}")
     buffer = active_window_buffer(editor)
     assert Minga.Buffer.file_path(buffer) == path
     assert Minga.Buffer.content(buffer) == ""
@@ -172,25 +216,41 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(editor, "1")
     buffer = active_window_buffer(editor)
 
-    send_keys_sync(editor, ":e #{path}<CR>")
+    send_ex_command(editor, "e #{path}")
     assert active_window_buffer(editor) == buffer
     assert error_card(editor) =~ "Could not open #{path}"
   end
 
-  for command <-
-        ~w(%s/alpha/X/ w x wq sort g/alpha/d normal\ dd 1 e! set\ ft=ruby bn bp close) do
-    test "`:#{command}` on the home leaves the files behind it alone", ctx do
-      editor = open_home(ctx)
-      send_keys_sync(editor, "1")
-      buffer = editor_state(editor).workspace.buffers.active
-      Minga.Buffer.insert_text(buffer, "edited ")
-      send_keys_sync(editor, "<Space>ph")
+  test "buffer-mutating and navigation Ex commands on the home leave the files behind it alone",
+       ctx do
+    editor = open_home(ctx)
+    send_keys_sync(editor, "1")
+    buffer = editor_state(editor).workspace.buffers.active
+    Minga.Buffer.insert_text(buffer, "edited ")
+    send_keys_sync(editor, "<Space>ph")
 
-      send_keys_sync(editor, ":#{unquote(command)}<CR>")
+    for command <- [
+          "%s/alpha/X/",
+          "w",
+          "x",
+          "wq",
+          "sort",
+          "g/alpha/d",
+          "normal dd",
+          "1",
+          "e!",
+          "set ft=ruby",
+          "bn",
+          "bp",
+          "close"
+        ] do
+      send_ex_command(editor, command)
 
-      assert Minga.Buffer.content(buffer) == "edited alpha\nbeta\n"
-      assert Minga.Buffer.dirty?(buffer)
-      assert showing_home?(editor)
+      assert Minga.Buffer.content(buffer) == "edited alpha\nbeta\n",
+             ":#{command} modified the hidden buffer"
+
+      assert Minga.Buffer.dirty?(buffer), ":#{command} cleared dirty on the hidden buffer"
+      assert showing_home?(editor), ":#{command} dismissed the home"
     end
   end
 
@@ -246,7 +306,7 @@ defmodule MingaEditor.ProjectHomeTest do
     refute has_split?(editor)
     assert showing_home?(editor)
 
-    send_keys_sync(editor, ":e #{Path.join(ctx.root, "lib/a.ex")}<CR>")
+    send_ex_command(editor, "e #{Path.join(ctx.root, "lib/a.ex")}")
     assert has_split?(editor)
     refute showing_home?(editor)
   end
@@ -256,7 +316,7 @@ defmodule MingaEditor.ProjectHomeTest do
     editor = open_home(ctx)
     send_keys_sync(editor, "1")
     send_keys_sync(editor, ":vsplit<CR>")
-    send_keys_sync(editor, ":e #{Path.join(ctx.root, "lib/b.ex")}<CR>")
+    send_ex_command(editor, "e #{Path.join(ctx.root, "lib/b.ex")}")
 
     send_keys_sync(editor, "<Space>ph")
     assert showing_home?(editor)
@@ -473,7 +533,7 @@ defmodule MingaEditor.ProjectHomeTest do
       send_keys_sync(editor, "<Esc><Esc>q")
       path = Path.join(ctx.root, "front.ex")
       File.write!(path, "front\n")
-      send_keys_sync(editor, ":e #{path}<CR>")
+      send_ex_command(editor, "e #{path}")
       file_window = editor_state(editor).workspace.windows.active
 
       send_keys_sync(editor, "<Space>an")
@@ -492,7 +552,7 @@ defmodule MingaEditor.ProjectHomeTest do
       editor = open_home(ctx)
       path = Path.join(ctx.root, "beside.ex")
       File.write!(path, "beside\n")
-      send_keys_sync(editor, ":e #{path}<CR>")
+      send_ex_command(editor, "e #{path}")
       send_keys_sync(editor, "<Space>an")
       send_keys_sync(editor, "<Esc><Esc><Space>wh")
       assert map_size(MingaEditor.Layout.get(editor_state(editor)).window_layouts) == 2

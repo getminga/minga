@@ -1,0 +1,3176 @@
+//! Conversation transcript view: speaker turn boxes, incremental message updates,
+//! live/folded thinking blocks, `UserSentNow`, follow-output gating, and smooth scroll-to-bottom
+//! (`AgentChatView.swift`, `TranscriptFollow.swift`).
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{cairo, gdk, glib, graphene, gsk};
+use gtk4 as gtk;
+use minga_model::conversation::{Details, HeldTranscript};
+use minga_model::design_tokens::SpineState;
+use minga_wire::generated::messages::{GuiSubagentPeek, SubagentPeekStep};
+use minga_wire::hand::agent_conversation::{
+    ApprovalCard, MessageBody, SystemLevel, TranscriptMessage, Usage,
+};
+use minga_wire::outbound::{GuiAction, SubagentPeekAction};
+
+use super::activity_rail::{
+    RailAnalysis, RailScrollState, RailState, RailUiAction, render_activity_rail,
+};
+use super::inline_code;
+use super::markdown;
+use super::pane_label::{MARK_SIZE_PX, build_state_mark};
+use super::tool_card::{
+    extract_tool_parts, render_approval_fallback, render_tool_card, resolved_state,
+};
+use crate::editor::columns::checked_text;
+use crate::style::{self, RoleColors, metrics};
+use crate::surface::IntentSink;
+
+/// Distance from the bottom within which the transcript still counts as following (`TranscriptFollow.bottomSlack`).
+pub const BOTTOM_SLACK: f64 = 50.0;
+/// Minimum upward move that pauses auto-follow (`TranscriptFollow.scrollEpsilon`).
+pub const SCROLL_EPSILON: f64 = 1.0;
+/// Follow-output pill fade duration (`AgentChatView.swift:323`).
+pub const PILL_FADE_MS: u32 = 200;
+/// Scroll-to-bottom ease-out duration (`AgentChatView.swift:794`).
+pub const SCROLL_DURATION_US: i64 = 150_000;
+/// How many of its newest lines live thinking displays (`AgentChatView.liveThinkingLines`).
+pub const LIVE_THINKING_LINES: usize = 3;
+/// Gap threshold between exchanges before inserting a relative-time divider (`ConversationMetrics.timeGapThresholdMs`).
+pub const TIME_GAP_THRESHOLD_MS: u64 = metrics::conversation::TIME_GAP_THRESHOLD_MS;
+
+/// Formats a token count with ASCII thousands separators (for example `571,654`).
+#[must_use]
+pub fn format_token_count(value: u32) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Pure gap rule comparing two Unix-millisecond timestamps and their local `(year, month, day)`.
+#[must_use]
+pub fn should_insert_time_divider_with_days(
+    previous_unix_ms: u64,
+    current_unix_ms: u64,
+    previous_day: (i32, i32, i32),
+    current_day: (i32, i32, i32),
+) -> bool {
+    if previous_unix_ms == 0 || current_unix_ms == 0 || current_unix_ms <= previous_unix_ms {
+        return false;
+    }
+    if current_unix_ms - previous_unix_ms > TIME_GAP_THRESHOLD_MS {
+        return true;
+    }
+    previous_day != current_day
+}
+
+fn local_datetime(unix_ms: u64) -> Option<glib::DateTime> {
+    if unix_ms == 0 {
+        return None;
+    }
+    let secs = i64::try_from(unix_ms / 1_000).ok()?;
+    glib::DateTime::from_unix_utc(secs).ok()?.to_local().ok()
+}
+
+fn local_day_tuple(dt: &glib::DateTime) -> (i32, i32, i32) {
+    (dt.year(), dt.month(), dt.day_of_month())
+}
+
+/// Returns whether a relative-time divider belongs between two exchange timestamps in local time.
+#[must_use]
+pub fn should_insert_time_divider(previous_unix_ms: u64, current_unix_ms: u64) -> bool {
+    let (Some(prev), Some(curr)) = (
+        local_datetime(previous_unix_ms),
+        local_datetime(current_unix_ms),
+    ) else {
+        return false;
+    };
+    should_insert_time_divider_with_days(
+        previous_unix_ms,
+        current_unix_ms,
+        local_day_tuple(&prev),
+        local_day_tuple(&curr),
+    )
+}
+
+/// Pure relative-time formatter matching macOS `AgentConversationTime.relativeLabel`.
+#[must_use]
+pub fn format_relative_time_parts(
+    elapsed_secs: i64,
+    same_day: bool,
+    is_yesterday: bool,
+    exact_time: &str,
+    month_day: &str,
+) -> String {
+    if elapsed_secs < 60 {
+        return "Just now".to_string();
+    }
+    if same_day {
+        if elapsed_secs < 3_600 {
+            return format!("{}m ago", elapsed_secs / 60);
+        }
+        return format!("{}h ago", elapsed_secs / 3_600);
+    }
+    if is_yesterday {
+        return format!("Yesterday, {exact_time}");
+    }
+    month_day.to_string()
+}
+
+/// Formats a Unix-millisecond timestamp as a local clock string (for example `"4:12 PM"`).
+#[must_use]
+pub fn format_exact_local_time(unix_ms: u64) -> Option<String> {
+    let dt = local_datetime(unix_ms)?;
+    dt.format("%-I:%M %p").ok().map(|s| s.trim().to_string())
+}
+
+/// Formats a relative-time divider label for `occurred_at_unix_ms` relative to `now_unix_ms`.
+#[must_use]
+pub fn format_relative_time_label(occurred_at_unix_ms: u64, now_unix_ms: u64) -> Option<String> {
+    let dt = local_datetime(occurred_at_unix_ms)?;
+    let now = local_datetime(now_unix_ms)?;
+    let elapsed_secs = now.to_unix().saturating_sub(dt.to_unix());
+    let same_day = local_day_tuple(&dt) == local_day_tuple(&now);
+    let is_yesterday = now
+        .add_days(-1)
+        .is_ok_and(|y| local_day_tuple(&dt) == local_day_tuple(&y));
+    let exact_time = dt
+        .format("%-I:%M %p")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let month_day = dt
+        .format("%b %-d")
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    Some(format_relative_time_parts(
+        elapsed_secs,
+        same_day,
+        is_yesterday,
+        &exact_time,
+        &month_day,
+    ))
+}
+
+/// Formats the hover-only metadata line for a prompt or closing Minga reply.
+#[must_use]
+pub fn format_hover_metadata(occurred_at_unix_ms: u64, usage: Option<Usage>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(time) = format_exact_local_time(occurred_at_unix_ms) {
+        parts.push(time);
+    }
+    if let Some(u) = usage {
+        parts.push(format!(
+            "\u{2191} {} \u{2193} {}",
+            format_token_count(u.input),
+            format_token_count(u.output)
+        ));
+        if u.cost_micros > 0 {
+            parts.push(reported_cost(u.cost_micros));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" \u{00b7} "))
+    }
+}
+
+fn add_usage(lhs: Usage, rhs: Usage) -> Usage {
+    Usage {
+        input: lhs.input.saturating_add(rhs.input),
+        output: lhs.output.saturating_add(rhs.output),
+        cache_read: lhs.cache_read.saturating_add(rhs.cache_read),
+        cache_write: lhs.cache_write.saturating_add(rhs.cache_write),
+        cost_micros: lhs.cost_micros.saturating_add(rhs.cost_micros),
+    }
+}
+
+static STORYBOARD_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Disables live background timers (such as relative-time divider refreshes) during Storyboard captures.
+pub fn set_storyboard_mode(enabled: bool) {
+    STORYBOARD_MODE.store(enabled, Ordering::Relaxed);
+}
+
+/// Returns whether a time divider should schedule a 60-second live refresh timer.
+/// Text timestamp updates are not motion, so `reduce_motion` does not gate them;
+/// only Storyboard captures and injected test clocks suppress the timer.
+#[must_use]
+pub fn should_schedule_divider_refresh(
+    storyboard_mode: bool,
+    reference_now_unix_ms: Option<u64>,
+) -> bool {
+    !storyboard_mode && reference_now_unix_ms.is_none()
+}
+
+fn current_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Hook allowing Wave 4A-3 (`approval_card.rs`) to replace the fallback inline approval card
+/// without touching `transcript.rs`.
+pub type ApprovalCardHook = Rc<dyn Fn(u32, &ApprovalCard, bool, &IntentSink) -> gtk::Widget>;
+
+/// Measured scroll geometry of the transcript viewport (`TranscriptScrollGeometry`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollGeometry {
+    pub offset_y: f64,
+    pub visible_height: f64,
+    pub content_height: f64,
+    pub row_count: usize,
+}
+
+impl ScrollGeometry {
+    pub fn distance_from_bottom(self) -> f64 {
+        self.content_height - (self.offset_y + self.visible_height)
+    }
+}
+
+/// Outcome of one geometry change (`TranscriptFollow.Decision`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowDecision {
+    Following { catch_up: bool },
+    Holding,
+}
+
+/// Pure decision function matching `TranscriptFollow.decide`.
+pub fn decide_follow(
+    following: bool,
+    turn_active: bool,
+    old: ScrollGeometry,
+    new: ScrollGeometry,
+) -> FollowDecision {
+    if new.distance_from_bottom() <= BOTTOM_SLACK {
+        return FollowDecision::Following { catch_up: false };
+    }
+    if !following {
+        return FollowDecision::Holding;
+    }
+    if old.offset_y - new.offset_y >= SCROLL_EPSILON {
+        return FollowDecision::Holding;
+    }
+    if new.visible_height < old.visible_height {
+        return FollowDecision::Following { catch_up: true };
+    }
+    if new.content_height > old.content_height {
+        let output_arrived = turn_active || new.row_count > old.row_count;
+        return if output_arrived {
+            FollowDecision::Following { catch_up: true }
+        } else {
+            FollowDecision::Holding
+        };
+    }
+    FollowDecision::Following { catch_up: false }
+}
+
+/// Returns the last `count` non-empty lines of `text` (`AgentChatView.lastLines`).
+pub fn last_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    let start = lines.len().saturating_sub(count);
+    lines[start..].join("\n")
+}
+
+/// Formats reported cost in micro-dollars (`AgentChatView.reportedCost`).
+pub fn reported_cost(micros: u32) -> String {
+    let dollars = micros / 1_000_000;
+    let mut fraction = micros % 1_000_000;
+    let mut places = 6usize;
+    while places > 2 && fraction.is_multiple_of(10) {
+        fraction /= 10;
+        places -= 1;
+    }
+    format!("${dollars}.{fraction:0places$}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speaker {
+    You,
+    Minga,
+    System,
+}
+
+/// One display entry inside a speaker turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayItem {
+    Single {
+        msg: Arc<TranscriptMessage>,
+        is_last: bool,
+    },
+    ActivityRail {
+        id: u32,
+        entries: Vec<Arc<TranscriptMessage>>,
+        is_active_phase: bool,
+        followed_by_prose: bool,
+    },
+    MilestoneGroup {
+        first_id: u32,
+        labels: Vec<String>,
+    },
+    TimeDivider {
+        anchor_id: u32,
+        occurred_at_unix_ms: u64,
+    },
+    WorkingPlaceholder,
+}
+
+/// One visual speaker turn containing contiguous entries of the same speaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnGroup {
+    pub speaker: Speaker,
+    pub top_gap: i32,
+    pub occurred_at_unix_ms: u64,
+    pub usage: Option<Usage>,
+    pub items: Vec<DisplayItem>,
+}
+
+/// Segmented transcript output matching Swift `AgentTranscriptSegmentation.Result`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentationResult {
+    pub turns: Vec<TurnGroup>,
+    pub active_user_id: Option<u32>,
+    pub active_user_text: Option<String>,
+}
+
+/// Extracts a normalized short milestone label (`AgentChatView.swift:shortMilestoneLabel`),
+/// stripping wrapping `"──"` markers and rejecting errors, multi-line strings, or strings over
+/// `MILESTONE_MAX_LENGTH` characters.
+#[must_use]
+pub fn short_milestone_label(text: &str, is_error: bool) -> Option<String> {
+    if is_error || text.contains('\n') || text.contains('\r') {
+        return None;
+    }
+    let mut stripped = text.trim();
+    while let Some(rest) = stripped.strip_prefix("\u{2500}\u{2500}") {
+        stripped = rest.trim();
+    }
+    while let Some(rest) = stripped.strip_suffix("\u{2500}\u{2500}") {
+        stripped = rest.trim();
+    }
+    if stripped.is_empty() || stripped.chars().count() > metrics::conversation::MILESTONE_MAX_LENGTH
+    {
+        return None;
+    }
+    Some(stripped.to_string())
+}
+
+fn is_narrative_prose(msg: &TranscriptMessage) -> bool {
+    matches!(
+        msg.body,
+        MessageBody::Assistant { .. }
+            | MessageBody::StyledAssistant { .. }
+            | MessageBody::AssistantMarkdown { .. }
+    )
+}
+
+fn needs_immediate_working_placeholder(last_message: Option<&Arc<TranscriptMessage>>) -> bool {
+    let Some(last) = last_message else {
+        return true;
+    };
+    match &last.body {
+        MessageBody::Assistant { .. }
+        | MessageBody::StyledAssistant { .. }
+        | MessageBody::AssistantMarkdown { .. }
+        | MessageBody::ApprovalToolCall(_) => false,
+        MessageBody::Thinking { collapsed, .. } => *collapsed,
+        body => {
+            if let Some(parts) = extract_tool_parts(body) {
+                resolved_state(parts.header) != SpineState::Working
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// Segments resident messages into activity rails, grouped milestones, unboxed system notices,
+/// relative-time gap dividers, speaker turns with folded usage, and an immediate `Working…` placeholder.
+pub fn segment_transcript<'a>(
+    messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
+    peek_entry_ids: &HashSet<u32>,
+    show_working_tail: bool,
+) -> SegmentationResult {
+    segment_transcript_with_details(messages, &[], peek_entry_ids, show_working_tail)
+}
+
+/// Segments resident messages alongside their companion `0xB9` entry timestamps.
+pub fn segment_transcript_with_details<'a>(
+    messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
+    details: &[Option<Details>],
+    peek_entry_ids: &HashSet<u32>,
+    show_working_tail: bool,
+) -> SegmentationResult {
+    let entries: Vec<&Arc<TranscriptMessage>> = messages.into_iter().collect();
+    let total = entries.len();
+
+    struct RawTurnItem {
+        speaker: Speaker,
+        anchor_id: u32,
+        occurred_at_unix_ms: u64,
+        usage: Option<Usage>,
+        item: DisplayItem,
+    }
+
+    let mut raw: Vec<RawTurnItem> = Vec::new();
+    let mut active_user_id: Option<u32> = None;
+    let mut active_user_text: Option<String> = None;
+
+    let mut rail_entries: Vec<Arc<TranscriptMessage>> = Vec::new();
+    let mut rail_first_id: Option<u32> = None;
+    let mut rail_occurred_at_ms: u64 = 0;
+    let mut milestone_first_id: Option<u32> = None;
+    let mut milestone_labels: Vec<String> = Vec::new();
+    let mut last_message: Option<&Arc<TranscriptMessage>> = None;
+
+    let flush_rail = |raw: &mut Vec<RawTurnItem>,
+                      rail_entries: &mut Vec<Arc<TranscriptMessage>>,
+                      rail_first_id: &mut Option<u32>,
+                      rail_occurred_at_ms: &mut u64,
+                      followed_by_prose: bool,
+                      is_active_phase: bool| {
+        if let Some(id) = rail_first_id.take()
+            && !rail_entries.is_empty()
+        {
+            let occurred_at = std::mem::take(rail_occurred_at_ms);
+            raw.push(RawTurnItem {
+                speaker: Speaker::Minga,
+                anchor_id: id,
+                occurred_at_unix_ms: occurred_at,
+                usage: None,
+                item: DisplayItem::ActivityRail {
+                    id,
+                    entries: std::mem::take(rail_entries),
+                    is_active_phase,
+                    followed_by_prose,
+                },
+            });
+        } else {
+            rail_entries.clear();
+            *rail_first_id = None;
+            *rail_occurred_at_ms = 0;
+        }
+    };
+
+    let flush_milestones = |raw: &mut Vec<RawTurnItem>,
+                            milestone_first_id: &mut Option<u32>,
+                            milestone_labels: &mut Vec<String>| {
+        if let Some(first_id) = milestone_first_id.take()
+            && !milestone_labels.is_empty()
+        {
+            raw.push(RawTurnItem {
+                speaker: Speaker::System,
+                anchor_id: first_id,
+                occurred_at_unix_ms: 0,
+                usage: None,
+                item: DisplayItem::MilestoneGroup {
+                    first_id,
+                    labels: std::mem::take(milestone_labels),
+                },
+            });
+        } else {
+            milestone_labels.clear();
+            *milestone_first_id = None;
+        }
+    };
+
+    for (idx, msg) in entries.into_iter().enumerate() {
+        last_message = Some(msg);
+        let entry_occurred_at_ms = details
+            .get(idx)
+            .and_then(Option::as_ref)
+            .map_or(0, |d| d.occurred_at_unix_ms);
+
+        if let MessageBody::User { text } = &msg.body {
+            active_user_id = Some(msg.id);
+            active_user_text = Some(checked_text(text).into_owned());
+        }
+
+        if let MessageBody::Usage(usage) = &msg.body {
+            flush_rail(
+                &mut raw,
+                &mut rail_entries,
+                &mut rail_first_id,
+                &mut rail_occurred_at_ms,
+                false,
+                false,
+            );
+            for prev in raw.iter_mut().rev() {
+                if prev.speaker == Speaker::Minga {
+                    prev.usage = Some(prev.usage.map_or(*usage, |u| add_usage(u, *usage)));
+                    break;
+                }
+                if prev.speaker == Speaker::You {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        let is_rail_activity = !peek_entry_ids.contains(&msg.id)
+            && (matches!(msg.body, MessageBody::Thinking { .. })
+                || extract_tool_parts(&msg.body).is_some());
+
+        if is_rail_activity {
+            flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+            if rail_first_id.is_none() {
+                rail_first_id = Some(msg.id);
+                rail_occurred_at_ms = entry_occurred_at_ms;
+            } else if entry_occurred_at_ms > 0 {
+                rail_occurred_at_ms = entry_occurred_at_ms;
+            }
+            rail_entries.push(Arc::clone(msg));
+        } else {
+            let is_prose = is_narrative_prose(msg);
+            flush_rail(
+                &mut raw,
+                &mut rail_entries,
+                &mut rail_first_id,
+                &mut rail_occurred_at_ms,
+                is_prose,
+                false,
+            );
+
+            match &msg.body {
+                MessageBody::System { level, text } => {
+                    if let Some(label) =
+                        short_milestone_label(&checked_text(text), *level == SystemLevel::Error)
+                    {
+                        if milestone_first_id.is_none() {
+                            milestone_first_id = Some(msg.id);
+                        }
+                        milestone_labels.push(label);
+                    } else {
+                        flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                        raw.push(RawTurnItem {
+                            speaker: Speaker::System,
+                            anchor_id: msg.id,
+                            occurred_at_unix_ms: 0,
+                            usage: None,
+                            item: DisplayItem::Single {
+                                msg: Arc::clone(msg),
+                                is_last: idx + 1 == total,
+                            },
+                        });
+                    }
+                }
+                _ => {
+                    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                    let speaker = if matches!(msg.body, MessageBody::User { .. }) {
+                        Speaker::You
+                    } else {
+                        Speaker::Minga
+                    };
+                    raw.push(RawTurnItem {
+                        speaker,
+                        anchor_id: msg.id,
+                        occurred_at_unix_ms: entry_occurred_at_ms,
+                        usage: None,
+                        item: DisplayItem::Single {
+                            msg: Arc::clone(msg),
+                            is_last: idx + 1 == total,
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    let has_trailing_rail = rail_first_id.is_some();
+    flush_rail(
+        &mut raw,
+        &mut rail_entries,
+        &mut rail_first_id,
+        &mut rail_occurred_at_ms,
+        false,
+        show_working_tail,
+    );
+    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+
+    if show_working_tail && !has_trailing_rail && needs_immediate_working_placeholder(last_message)
+    {
+        raw.push(RawTurnItem {
+            speaker: Speaker::Minga,
+            anchor_id: 0,
+            occurred_at_unix_ms: 0,
+            usage: None,
+            item: DisplayItem::WorkingPlaceholder,
+        });
+    }
+
+    // Merge consecutive `Speaker::Minga` items into one visual Minga turn box.
+    struct MergedTurn {
+        speaker: Speaker,
+        anchor_id: u32,
+        occurred_at_unix_ms: u64,
+        usage: Option<Usage>,
+        items: Vec<DisplayItem>,
+    }
+
+    let mut raw_turns: Vec<MergedTurn> = Vec::with_capacity(raw.len());
+    for entry in raw {
+        if entry.speaker == Speaker::Minga
+            && let Some(last) = raw_turns.last_mut()
+            && last.speaker == Speaker::Minga
+        {
+            if entry.occurred_at_unix_ms > 0 {
+                last.occurred_at_unix_ms = entry.occurred_at_unix_ms;
+            }
+            if let Some(usage) = entry.usage {
+                last.usage = Some(last.usage.map_or(usage, |u| add_usage(u, usage)));
+            }
+            last.items.push(entry.item);
+        } else {
+            raw_turns.push(MergedTurn {
+                speaker: entry.speaker,
+                anchor_id: entry.anchor_id,
+                occurred_at_unix_ms: entry.occurred_at_unix_ms,
+                usage: entry.usage,
+                items: vec![entry.item],
+            });
+        }
+    }
+
+    let mut turns = Vec::with_capacity(raw_turns.len());
+    let mut has_spoken_minga_since_last_you = false;
+    let mut previous_exchange_unix_ms: u64 = 0;
+
+    for (idx, turn) in raw_turns.into_iter().enumerate() {
+        let prev_speaker = if idx > 0 {
+            turns.last().map(|t: &TurnGroup| t.speaker)
+        } else {
+            None
+        };
+        let is_exchange_boundary = (turn.speaker == Speaker::You && idx > 0)
+            || (turn.speaker == Speaker::Minga
+                && prev_speaker != Some(Speaker::Minga)
+                && prev_speaker != Some(Speaker::You)
+                && idx > 0);
+        let mut inserted_divider = false;
+        if is_exchange_boundary
+            && should_insert_time_divider(previous_exchange_unix_ms, turn.occurred_at_unix_ms)
+        {
+            turns.push(TurnGroup {
+                speaker: Speaker::System,
+                top_gap: metrics::spacing::SECTION as i32,
+                occurred_at_unix_ms: turn.occurred_at_unix_ms,
+                usage: None,
+                items: vec![DisplayItem::TimeDivider {
+                    anchor_id: turn.anchor_id,
+                    occurred_at_unix_ms: turn.occurred_at_unix_ms,
+                }],
+            });
+            inserted_divider = true;
+        }
+
+        let top_gap = if inserted_divider {
+            metrics::spacing::MD as i32
+        } else if idx == 0 {
+            0
+        } else {
+            match turn.speaker {
+                Speaker::System | Speaker::Minga => metrics::spacing::MD as i32,
+                Speaker::You => {
+                    if has_spoken_minga_since_last_you {
+                        metrics::spacing::SECTION as i32
+                    } else {
+                        metrics::spacing::MD as i32
+                    }
+                }
+            }
+        };
+        match turn.speaker {
+            Speaker::You => {
+                has_spoken_minga_since_last_you = false;
+                previous_exchange_unix_ms = turn.occurred_at_unix_ms;
+            }
+            Speaker::Minga => {
+                has_spoken_minga_since_last_you = true;
+                if turn.occurred_at_unix_ms > 0 {
+                    previous_exchange_unix_ms = turn.occurred_at_unix_ms;
+                }
+            }
+            Speaker::System => {}
+        }
+        turns.push(TurnGroup {
+            speaker: turn.speaker,
+            top_gap,
+            occurred_at_unix_ms: turn.occurred_at_unix_ms,
+            usage: turn.usage,
+            items: turn.items,
+        });
+    }
+
+    SegmentationResult {
+        turns,
+        active_user_id,
+        active_user_text,
+    }
+}
+
+/// Groups resident messages into speaker turns using default non-active segmentation.
+pub fn build_turns<'a>(
+    messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
+) -> Vec<TurnGroup> {
+    segment_transcript(messages, &HashSet::new(), false).turns
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ItemSnapshot {
+    item: DisplayItem,
+    rail_folded: bool,
+    unacknowledged_attention_id: Option<u32>,
+    actions_enabled: bool,
+    peek_step: Option<(u16, SubagentPeekStep)>,
+    theme_generation: u64,
+}
+
+impl ItemSnapshot {
+    fn same_content(&self, other: &ItemSnapshot) -> bool {
+        if self.rail_folded != other.rail_folded
+            || self.unacknowledged_attention_id != other.unacknowledged_attention_id
+            || self.actions_enabled != other.actions_enabled
+            || self.peek_step != other.peek_step
+            || self.theme_generation != other.theme_generation
+        {
+            return false;
+        }
+        match (&self.item, &other.item) {
+            (
+                DisplayItem::Single {
+                    msg: a,
+                    is_last: la,
+                },
+                DisplayItem::Single {
+                    msg: b,
+                    is_last: lb,
+                },
+            ) => la == lb && (Arc::ptr_eq(a, b) || a == b),
+            (
+                DisplayItem::ActivityRail {
+                    id: ia,
+                    entries: ea,
+                    is_active_phase: aa,
+                    followed_by_prose: pa,
+                },
+                DisplayItem::ActivityRail {
+                    id: ib,
+                    entries: eb,
+                    is_active_phase: ab,
+                    followed_by_prose: pb,
+                },
+            ) => {
+                ia == ib
+                    && aa == ab
+                    && pa == pb
+                    && ea.len() == eb.len()
+                    && ea
+                        .iter()
+                        .zip(eb.iter())
+                        .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+            }
+            (
+                DisplayItem::MilestoneGroup {
+                    first_id: ia,
+                    labels: la,
+                },
+                DisplayItem::MilestoneGroup {
+                    first_id: ib,
+                    labels: lb,
+                },
+            ) => ia == ib && la == lb,
+            (
+                DisplayItem::TimeDivider {
+                    anchor_id: ia,
+                    occurred_at_unix_ms: ta,
+                },
+                DisplayItem::TimeDivider {
+                    anchor_id: ib,
+                    occurred_at_unix_ms: tb,
+                },
+            ) => ia == ib && ta == tb,
+            (DisplayItem::WorkingPlaceholder, DisplayItem::WorkingPlaceholder) => true,
+            _ => false,
+        }
+    }
+}
+
+mod turn_box_imp {
+    use super::*;
+
+    pub struct TurnBox {
+        pub(super) radius: Cell<f32>,
+        pub(super) fill_alpha: Cell<f32>,
+        pub(super) edge_width: Cell<f32>,
+    }
+
+    impl Default for TurnBox {
+        fn default() -> Self {
+            Self {
+                radius: Cell::new(10.0),
+                fill_alpha: Cell::new(0.035),
+                edge_width: Cell::new(3.0),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TurnBox {
+        const NAME: &'static str = "MingaAgentTurnBox";
+        type Type = super::TurnBox;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("minga-turn-box");
+        }
+    }
+
+    impl ObjectImpl for TurnBox {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().set_layout_manager(Some(gtk::BinLayout::new()));
+            self.obj().set_hexpand(true);
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for TurnBox {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let w = obj.width() as f32;
+            let h = obj.height() as f32;
+            if w > 0.0 && h > 0.0 {
+                let r = self.radius.get().min(w / 2.0).min(h / 2.0);
+                let bounds = graphene::Rect::new(0.0, 0.0, w, h);
+                let rounded = gsk::RoundedRect::from_rect(bounds, r);
+                let accent = obj.color();
+                let is_backdrop = obj.state_flags().contains(gtk::StateFlags::BACKDROP);
+                let alpha = if is_backdrop {
+                    self.fill_alpha.get() * 0.5
+                } else {
+                    self.fill_alpha.get()
+                };
+                let fill = gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), alpha);
+
+                snapshot.push_rounded_clip(&rounded);
+                snapshot.append_color(&fill, &bounds);
+                snapshot.append_color(
+                    &accent,
+                    &graphene::Rect::new(0.0, 0.0, self.edge_width.get(), h),
+                );
+                snapshot.pop();
+            }
+            self.parent_snapshot(snapshot);
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct TurnBox(ObjectSubclass<turn_box_imp::TurnBox>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl TurnBox {
+    pub fn new(radius: f32, fill_alpha: f32, edge_width: f32, css_class: &str) -> TurnBox {
+        let obj: TurnBox = glib::Object::new();
+        let imp = obj.imp();
+        imp.radius.set(radius);
+        imp.fill_alpha.set(fill_alpha);
+        imp.edge_width.set(edge_width);
+        obj.add_css_class(css_class);
+        obj
+    }
+
+    pub fn set_child(&self, child: &impl IsA<gtk::Widget>) {
+        while let Some(prev) = self.first_child() {
+            prev.unparent();
+        }
+        child.set_parent(self);
+    }
+}
+
+mod reading_column_imp {
+    use super::*;
+
+    pub struct ReadingColumn {
+        pub(super) max_width: Cell<i32>,
+        pub(super) inset: Cell<i32>,
+        pub(super) clamped: Cell<bool>,
+    }
+
+    impl Default for ReadingColumn {
+        fn default() -> Self {
+            Self {
+                max_width: Cell::new(metrics::conversation::READING_MAX_WIDTH_PX as i32),
+                inset: Cell::new(metrics::spacing::XL as i32),
+                clamped: Cell::new(true),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for ReadingColumn {
+        const NAME: &'static str = "MingaAgentReadingColumn";
+        type Type = super::ReadingColumn;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("minga-reading-column");
+        }
+    }
+
+    impl ObjectImpl for ReadingColumn {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().set_hexpand(true);
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for ReadingColumn {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let Some(child) = self.obj().first_child() else {
+                return (0, 0, -1, -1);
+            };
+            if !child.should_layout() {
+                return (0, 0, -1, -1);
+            }
+            if !self.clamped.get() {
+                return child.measure(orientation, for_size);
+            }
+            let pad = self.inset.get().saturating_mul(2);
+            let max_w = self.max_width.get().max(1);
+            match orientation {
+                gtk::Orientation::Horizontal => {
+                    let (c_min, c_nat, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+                    let min_w = c_min.saturating_add(pad);
+                    let nat_w = c_nat.min(max_w).saturating_add(pad).max(min_w);
+                    (min_w, nat_w, -1, -1)
+                }
+                gtk::Orientation::Vertical => {
+                    let inner_w = if for_size < 0 {
+                        -1
+                    } else {
+                        (for_size - pad).clamp(0, max_w)
+                    };
+                    child.measure(gtk::Orientation::Vertical, inner_w)
+                }
+                _ => (0, 0, -1, -1),
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let Some(child) = self.obj().first_child() else {
+                return;
+            };
+            if !child.should_layout() {
+                return;
+            }
+            if !self.clamped.get() {
+                let _ = child.measure(gtk::Orientation::Vertical, width.max(0));
+                child.size_allocate(&gtk::Allocation::new(0, 0, width, height), baseline);
+                return;
+            }
+            let pad = self.inset.get().saturating_mul(2);
+            let max_w = self.max_width.get().max(1);
+            let (c_min, _, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+            let inner_w = (width - pad).clamp(0, max_w.max(c_min));
+            let x = (width - inner_w) / 2;
+            let _ = child.measure(gtk::Orientation::Vertical, inner_w);
+            child.size_allocate(&gtk::Allocation::new(x, 0, inner_w, height), baseline);
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Centers a conversation child inside the shared `760 px` reading column on wide panes
+    /// and expands to full width minus side insets in narrow splits.
+    pub struct ReadingColumn(ObjectSubclass<reading_column_imp::ReadingColumn>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl ReadingColumn {
+    pub fn new(max_width: i32, inset: i32) -> ReadingColumn {
+        let obj: ReadingColumn = glib::Object::new();
+        let imp = obj.imp();
+        imp.max_width.set(max_width.max(1));
+        imp.inset.set(inset.max(0));
+        obj
+    }
+
+    pub fn set_child(&self, child: &impl IsA<gtk::Widget>) {
+        while let Some(prev) = self.first_child() {
+            prev.unparent();
+        }
+        child.set_parent(self);
+    }
+
+    pub fn set_clamped(&self, clamped: bool) {
+        let imp = self.imp();
+        if imp.clamped.get() != clamped {
+            imp.clamped.set(clamped);
+            self.queue_resize();
+        }
+    }
+}
+
+struct RenderedItem {
+    snapshot: ItemSnapshot,
+    widget: gtk::Widget,
+}
+
+struct RenderedTurn {
+    speaker: Speaker,
+    top_gap: i32,
+    user_entry_id: Option<u32>,
+    occurred_at_unix_ms: u64,
+    usage: Option<Usage>,
+    wrapper: gtk::Widget,
+    container: gtk::Box,
+    hover_pill: Option<gtk::Label>,
+    hover_meta_text: Rc<RefCell<String>>,
+    hover_active: Rc<Cell<bool>>,
+    header_widget: Option<gtk::Widget>,
+    items: Vec<RenderedItem>,
+}
+
+struct FollowState {
+    following: bool,
+    last_geometry: Option<ScrollGeometry>,
+    turn_active: bool,
+    row_count: usize,
+    programmatic_scroll: bool,
+    scroll_anim_tick: Option<gtk::TickCallbackId>,
+}
+
+struct PeekStepsState {
+    window_id: u16,
+    steps: Vec<SubagentPeekStep>,
+    by_entry_id: HashMap<u32, SubagentPeekStep>,
+}
+
+/// Scrollable transcript surface with turn boxes, activity rails, sticky prompt bar, and Follow output pill.
+pub struct TranscriptView {
+    root: gtk::Overlay,
+    scroller: gtk::ScrolledWindow,
+    list_column: ReadingColumn,
+    list_box: gtk::Box,
+    earlier_btn: gtk::Button,
+    sticky_wrap: gtk::Box,
+    sticky_bar: gtk::Button,
+    sticky_preview: gtk::Label,
+    follow_pill: gtk::Button,
+    sink: IntentSink,
+    self_weak: OnceCell<Weak<TranscriptView>>,
+    roles: RefCell<RoleColors>,
+    last_roles: RefCell<Option<RoleColors>>,
+    theme_generation: Cell<u64>,
+    last_theme_generation: Cell<u64>,
+    last_transcript: RefCell<Option<HeldTranscript>>,
+    last_turn_active: Cell<bool>,
+    last_show_working_tail: Cell<bool>,
+    last_actions_enabled: Cell<bool>,
+    is_compact: Cell<bool>,
+    rendered_turns: RefCell<Vec<RenderedTurn>>,
+    rail_states: Rc<RefCell<HashMap<u32, RailState>>>,
+    rail_scroll_states: Rc<RefCell<HashMap<u32, RailScrollState>>>,
+    active_user: RefCell<Option<(u32, String)>>,
+    approval_hook: RefCell<Option<ApprovalCardHook>>,
+    peek_steps: RefCell<Option<PeekStepsState>>,
+    peek_steps_dirty: Cell<bool>,
+    follow: Rc<RefCell<FollowState>>,
+    pending_catch_up: Rc<Cell<bool>>,
+    pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    reference_now_unix_ms: Rc<Cell<Option<u64>>>,
+}
+
+impl TranscriptView {
+    pub fn new(sink: IntentSink) -> Rc<TranscriptView> {
+        let root = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+
+        let list_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .valign(gtk::Align::End)
+            .vexpand(true)
+            .css_classes(["minga-agent-transcript-list"])
+            .build();
+
+        let earlier_btn = gtk::Button::builder()
+            .label("Browse earlier messages")
+            .halign(gtk::Align::Center)
+            .focus_on_click(false)
+            .can_focus(false)
+            .visible(false)
+            .margin_bottom(metrics::spacing::MD as i32)
+            .css_classes(["minga-agent-earlier-btn"])
+            .build();
+        earlier_btn.set_cursor_from_name(Some("pointer"));
+        {
+            let sink_earlier = sink.clone();
+            earlier_btn.connect_clicked(move |_| {
+                sink_earlier.action(GuiAction::ExecuteCommand {
+                    name: b"agent_retained_history".to_vec(),
+                });
+            });
+        }
+        list_box.append(&earlier_btn);
+
+        let list_column = ReadingColumn::new(
+            metrics::conversation::READING_MAX_WIDTH_PX as i32,
+            metrics::spacing::XL as i32,
+        );
+        list_column.set_child(&list_box);
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .hexpand(true)
+            .vexpand(true)
+            .child(&list_column)
+            .build();
+        root.set_child(Some(&scroller));
+
+        // Sticky prompt anchor bar (pinned to top when active user prompt scrolls offscreen).
+        let sticky_preview = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["minga-text-body", "minga-agent-sticky-preview"])
+            .build();
+
+        let sticky_jump = gtk::Label::builder()
+            .label("Jump to prompt \u{2191}")
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-agent-sticky-jump"])
+            .build();
+
+        let sticky_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .hexpand(true)
+            .build();
+        sticky_row.append(&sticky_preview);
+        sticky_row.append(&sticky_jump);
+
+        let sticky_bar = gtk::Button::builder()
+            .child(&sticky_row)
+            .hexpand(true)
+            .focus_on_click(false)
+            .can_focus(false)
+            .css_classes(["minga-agent-sticky-bar"])
+            .build();
+        sticky_bar.set_cursor_from_name(Some("pointer"));
+        sticky_bar.update_property(&[gtk::accessible::Property::Label("Jump to prompt")]);
+
+        let sticky_column = ReadingColumn::new(
+            metrics::conversation::READING_MAX_WIDTH_PX as i32,
+            metrics::spacing::XL as i32,
+        );
+        sticky_column.set_child(&sticky_bar);
+
+        let sticky_border = gtk::Box::builder()
+            .hexpand(true)
+            .css_classes(["minga-agent-sticky-border"])
+            .build();
+
+        let sticky_wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Start)
+            .visible(false)
+            .css_classes(["minga-agent-sticky-wrap"])
+            .build();
+        sticky_wrap.append(&sticky_column);
+        sticky_wrap.append(&sticky_border);
+        root.add_overlay(&sticky_wrap);
+
+        let pill_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .build();
+        pill_content.append(&build_arrow_down_icon());
+        let pill_lbl = gtk::Label::builder().label("Follow output").build();
+        pill_content.append(&pill_lbl);
+
+        let follow_pill = gtk::Button::builder()
+            .child(&pill_content)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::End)
+            .margin_bottom(metrics::spacing::LG as i32)
+            .focus_on_click(false)
+            .can_focus(false)
+            .can_target(false)
+            .visible(false)
+            .css_classes(["minga-agent-follow-pill"])
+            .build();
+        follow_pill.set_cursor_from_name(Some("pointer"));
+        follow_pill.update_property(&[gtk::accessible::Property::Label("Follow output")]);
+        root.add_overlay(&follow_pill);
+
+        let view = Rc::new(TranscriptView {
+            root,
+            scroller,
+            list_column,
+            list_box,
+            earlier_btn,
+            sticky_wrap,
+            sticky_bar,
+            sticky_preview,
+            follow_pill,
+            sink,
+            self_weak: OnceCell::new(),
+            roles: RefCell::new(RoleColors::default()),
+            last_roles: RefCell::new(None),
+            theme_generation: Cell::new(0),
+            last_theme_generation: Cell::new(0),
+            last_transcript: RefCell::new(None),
+            last_turn_active: Cell::new(false),
+            last_show_working_tail: Cell::new(false),
+            last_actions_enabled: Cell::new(true),
+            is_compact: Cell::new(false),
+            rendered_turns: RefCell::new(Vec::new()),
+            rail_states: Rc::new(RefCell::new(HashMap::new())),
+            rail_scroll_states: Rc::new(RefCell::new(HashMap::new())),
+            active_user: RefCell::new(None),
+            approval_hook: RefCell::new(None),
+            peek_steps: RefCell::new(None),
+            peek_steps_dirty: Cell::new(false),
+            follow: Rc::new(RefCell::new(FollowState {
+                following: true,
+                last_geometry: None,
+                turn_active: false,
+                row_count: 0,
+                programmatic_scroll: false,
+                scroll_anim_tick: None,
+            })),
+            pending_catch_up: Rc::new(Cell::new(false)),
+            pill_hide_timer: Rc::new(RefCell::new(None)),
+            reference_now_unix_ms: Rc::new(Cell::new(None)),
+        });
+
+        let _ = view.self_weak.set(Rc::downgrade(&view));
+        view.connect_follow_signals();
+        view.connect_sticky_signals();
+        view
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.root.clone().upcast()
+    }
+
+    pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
+        *self.approval_hook.borrow_mut() = Some(hook);
+    }
+
+    /// Injects a fixed clock for relative-time dividers (for deterministic tests and snapshots),
+    /// disabling the 60-second live refresh timer while set.
+    pub fn set_reference_now_unix_ms(&self, now_ms: Option<u64>) {
+        self.reference_now_unix_ms.set(now_ms);
+    }
+
+    /// Updates role colors for inline code spans across transcript messages and the sticky bar.
+    pub fn set_theme(&self, roles: &RoleColors) {
+        if self.last_roles.borrow().as_ref() == Some(roles) {
+            return;
+        }
+        *self.last_roles.borrow_mut() = Some(roles.clone());
+        *self.roles.borrow_mut() = roles.clone();
+        self.theme_generation
+            .set(self.theme_generation.get().saturating_add(1));
+        self.refresh_sticky_preview_text();
+        if let Some(view) = self.self_weak.get().and_then(Weak::upgrade)
+            && let Some(transcript) = view.last_transcript.borrow().clone()
+        {
+            view.reconcile_turns(
+                &transcript,
+                view.last_turn_active.get(),
+                view.last_show_working_tail.get(),
+                view.last_actions_enabled.get(),
+            );
+            view.last_theme_generation.set(view.theme_generation.get());
+        }
+    }
+
+    /// Configures this transcript for embedding inside a compact pane such as Subagent Peek.
+    pub fn set_compact(&self, compact: bool) {
+        self.is_compact.set(compact);
+        if compact {
+            self.sticky_wrap.set_visible(false);
+            self.list_column.set_clamped(false);
+            self.list_box.set_valign(gtk::Align::Start);
+            self.list_box
+                .remove_css_class("minga-agent-transcript-list");
+            self.list_box
+                .add_css_class("minga-agent-transcript-embedded");
+        } else {
+            self.list_column.set_clamped(true);
+            self.list_box.set_valign(gtk::Align::End);
+            self.list_box
+                .remove_css_class("minga-agent-transcript-embedded");
+            self.list_box.add_css_class("minga-agent-transcript-list");
+            self.update_sticky_bar();
+        }
+    }
+
+    /// Updates `Started` step offers from the active `GuiSubagentPeek`.
+    pub fn set_peek_steps(&self, peek: Option<&GuiSubagentPeek>) {
+        let next = peek
+            .filter(|p| !p.steps.is_empty())
+            .map(|p| (p.parent_window_id, p.steps.as_slice()));
+        let unchanged = match (&*self.peek_steps.borrow(), next) {
+            (None, None) => true,
+            (Some(prev), Some((next_win, next_steps))) => {
+                prev.window_id == next_win && prev.steps.as_slice() == next_steps
+            }
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        *self.peek_steps.borrow_mut() = next.map(|(win, steps)| {
+            let mut by_entry_id = HashMap::with_capacity(steps.len());
+            for step in steps {
+                by_entry_id.insert(step.entry_id, step.clone());
+            }
+            PeekStepsState {
+                window_id: win,
+                steps: steps.to_vec(),
+                by_entry_id,
+            }
+        });
+        self.peek_steps_dirty.set(true);
+    }
+
+    pub fn is_following(&self) -> bool {
+        self.follow.borrow().following
+    }
+
+    pub fn follow_pill_visible(&self) -> bool {
+        self.follow_pill.is_visible() && !self.follow.borrow().following
+    }
+
+    pub fn sticky_bar_visible(&self) -> bool {
+        self.sticky_wrap.is_visible()
+    }
+
+    pub fn scroll_adjustment(&self) -> gtk::Adjustment {
+        self.scroller.vadjustment()
+    }
+
+    fn connect_sticky_signals(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.sticky_bar.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.jump_to_active_prompt();
+            }
+        });
+    }
+
+    fn jump_to_active_prompt(&self) {
+        let Some(active_id) = self.active_user.borrow().as_ref().map(|(id, _)| *id) else {
+            return;
+        };
+        let target_widget = self
+            .rendered_turns
+            .borrow()
+            .iter()
+            .find(|t| t.user_entry_id == Some(active_id))
+            .map(|t| t.wrapper.clone());
+        let Some(wrapper) = target_widget else {
+            return;
+        };
+        let origin = graphene::Point::new(0.0, 0.0);
+        if let Some(pt) = wrapper.compute_point(&self.list_box, &origin) {
+            let vadj = self.scroller.vadjustment();
+            let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+            vadj.set_value(f64::from(pt.y()).clamp(0.0, max_val));
+        }
+    }
+
+    fn refresh_sticky_preview_text(&self) {
+        let borrowed = self.active_user.borrow();
+        let Some((_, ref text)) = *borrowed else {
+            return;
+        };
+        let preview = sticky_prompt_preview(text);
+        self.sticky_preview.set_text(preview);
+        inline_code::apply_inline_code(&self.sticky_preview, preview, &self.roles.borrow());
+    }
+
+    fn update_sticky_bar(&self) {
+        if self.is_compact.get() {
+            self.sticky_wrap.set_visible(false);
+            return;
+        }
+        let active_id = match &*self.active_user.borrow() {
+            Some((id, _)) => *id,
+            None => {
+                self.sticky_wrap.set_visible(false);
+                return;
+            }
+        };
+        let vadj = self.scroller.vadjustment();
+        if vadj.upper() <= vadj.page_size() + 1.0 {
+            self.sticky_wrap.set_visible(false);
+            return;
+        }
+        let wrapper = self
+            .rendered_turns
+            .borrow()
+            .iter()
+            .find(|t| t.user_entry_id == Some(active_id))
+            .map(|t| t.wrapper.clone());
+        let Some(wrapper) = wrapper else {
+            self.sticky_wrap.set_visible(false);
+            return;
+        };
+        let height = wrapper.height();
+        if height <= 0 {
+            self.sticky_wrap.set_visible(false);
+            return;
+        }
+        let origin = graphene::Point::new(0.0, 0.0);
+        let past_top = wrapper
+            .compute_point(&self.list_box, &origin)
+            .is_some_and(|pt| f64::from(pt.y()) + f64::from(height) < vadj.value());
+        self.sticky_wrap.set_visible(past_top);
+    }
+
+    fn connect_follow_signals(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.follow_pill.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.resume_follow();
+            }
+        });
+
+        let vadj = self.scroller.vadjustment();
+        let weak = Rc::downgrade(self);
+        vadj.connect_value_changed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.on_scroll_geometry_changed();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        vadj.connect_changed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.on_scroll_geometry_changed();
+            }
+        });
+    }
+
+    /// Simulates a user scroll/geometry change in tests or responds to live `vadjustment` updates.
+    fn on_scroll_geometry_changed(self: &Rc<Self>) {
+        self.update_sticky_bar();
+        let vadj = self.scroller.vadjustment();
+        let visible_height = vadj.page_size().round();
+        if visible_height <= 0.0 {
+            return;
+        }
+        let new_geo = ScrollGeometry {
+            offset_y: vadj.value().round(),
+            visible_height,
+            content_height: vadj.upper().round(),
+            row_count: self.follow.borrow().row_count,
+        };
+
+        let (decision, was_following) = {
+            let mut state = self.follow.borrow_mut();
+            if state.programmatic_scroll {
+                state.last_geometry = Some(new_geo);
+                return;
+            }
+            let old = state.last_geometry.unwrap_or(new_geo);
+            state.last_geometry = Some(new_geo);
+            let was = state.following;
+            let dec = decide_follow(state.following, state.turn_active, old, new_geo);
+            (dec, was)
+        };
+
+        match decision {
+            FollowDecision::Following { catch_up } => {
+                if !was_following {
+                    self.set_following(true);
+                }
+                if catch_up {
+                    self.schedule_scroll_to_bottom();
+                }
+            }
+            FollowDecision::Holding => {
+                if was_following {
+                    self.set_following(false);
+                }
+            }
+        }
+    }
+
+    /// Public helper so tests can drive follow state transitions deterministically.
+    pub fn apply_geometry_for_test(self: &Rc<Self>, geo: ScrollGeometry) -> FollowDecision {
+        let (decision, was_following) = {
+            let mut state = self.follow.borrow_mut();
+            let old = state.last_geometry.unwrap_or(geo);
+            state.last_geometry = Some(geo);
+            let was = state.following;
+            let dec = decide_follow(state.following, state.turn_active, old, geo);
+            (dec, was)
+        };
+        match decision {
+            FollowDecision::Following { .. } => {
+                if !was_following {
+                    self.set_following(true);
+                }
+            }
+            FollowDecision::Holding => {
+                if was_following {
+                    self.set_following(false);
+                }
+            }
+        }
+        decision
+    }
+
+    pub fn resume_follow(self: &Rc<Self>) {
+        self.follow.borrow_mut().last_geometry = None;
+        self.set_following(true);
+        self.schedule_scroll_to_bottom();
+    }
+
+    fn set_following(&self, following: bool) {
+        let changed = {
+            let mut state = self.follow.borrow_mut();
+            if state.following == following {
+                return;
+            }
+            state.following = following;
+            if !following && let Some(tick) = state.scroll_anim_tick.take() {
+                tick.remove();
+            }
+            true
+        };
+        if !changed {
+            return;
+        }
+        self.update_follow_pill(!following);
+        if following {
+            self.sink.action(GuiAction::ChatReturnedToBottom);
+        } else {
+            self.sink.action(GuiAction::ChatScrolledAwayFromBottom);
+        }
+    }
+
+    fn update_follow_pill(&self, show: bool) {
+        if let Some(timer) = self.pill_hide_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        let reduce = style::motion::reduce_motion();
+        if reduce {
+            self.follow_pill.add_css_class("minga-agent-follow-instant");
+        } else {
+            self.follow_pill
+                .remove_css_class("minga-agent-follow-instant");
+        }
+        self.follow_pill.set_can_target(show);
+        if show {
+            self.follow_pill.set_visible(true);
+            if reduce {
+                self.follow_pill.add_css_class("minga-agent-follow-visible");
+            } else {
+                let pill = self.follow_pill.clone();
+                let follow = Rc::clone(&self.follow);
+                glib::idle_add_local_once(move || {
+                    if !follow.borrow().following {
+                        pill.add_css_class("minga-agent-follow-visible");
+                    }
+                });
+            }
+        } else {
+            self.follow_pill
+                .remove_css_class("minga-agent-follow-visible");
+            if !self.follow_pill.is_visible() {
+                return;
+            }
+            if reduce {
+                self.follow_pill.set_visible(false);
+            } else {
+                let pill = self.follow_pill.clone();
+                let follow = Rc::clone(&self.follow);
+                let timer_slot = Rc::clone(&self.pill_hide_timer);
+                let id = glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(u64::from(PILL_FADE_MS)),
+                    move || {
+                        *timer_slot.borrow_mut() = None;
+                        if follow.borrow().following {
+                            pill.set_visible(false);
+                        }
+                    },
+                );
+                *self.pill_hide_timer.borrow_mut() = Some(id);
+            }
+        }
+    }
+
+    fn schedule_scroll_to_bottom(self: &Rc<Self>) {
+        if self.pending_catch_up.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(view) = weak.upgrade() {
+                view.pending_catch_up.set(false);
+                if view.is_following() {
+                    view.scroll_to_bottom_now();
+                }
+            }
+        });
+    }
+
+    fn scroll_to_bottom_now(self: &Rc<Self>) {
+        let vadj = self.scroller.vadjustment();
+        let target = (vadj.upper() - vadj.page_size()).max(0.0);
+        let current = vadj.value();
+        if (target - current).abs() < 0.5 {
+            return;
+        }
+
+        if let Some(tick) = self.follow.borrow_mut().scroll_anim_tick.take() {
+            tick.remove();
+        }
+
+        if style::motion::reduce_motion() || !self.scroller.is_mapped() {
+            let mut state = self.follow.borrow_mut();
+            state.programmatic_scroll = true;
+            drop(state);
+            vadj.set_value(target);
+            self.follow.borrow_mut().programmatic_scroll = false;
+            return;
+        }
+
+        let start_val = current;
+        let start_us: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
+        let follow = Rc::clone(&self.follow);
+        let tick = self.scroller.add_tick_callback(move |scroller, clock| {
+            let vadj = scroller.vadjustment();
+            let now_target = (vadj.upper() - vadj.page_size()).max(0.0);
+            let now_us = clock.frame_time();
+            let t0 = match start_us.get() {
+                Some(t) => t,
+                None => {
+                    start_us.set(Some(now_us));
+                    now_us
+                }
+            };
+            let elapsed = now_us - t0;
+            let progress = if style::motion::reduce_motion() || elapsed >= SCROLL_DURATION_US {
+                1.0
+            } else {
+                (elapsed as f64 / SCROLL_DURATION_US as f64).clamp(0.0, 1.0)
+            };
+            // Cubic ease-out matching SwiftUI `.easeOut(duration: 0.15)`.
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            let next_val = start_val + (now_target - start_val) * eased;
+
+            {
+                let mut state = follow.borrow_mut();
+                if !state.following {
+                    state.scroll_anim_tick = None;
+                    return glib::ControlFlow::Break;
+                }
+                state.programmatic_scroll = true;
+            }
+            vadj.set_value(next_val);
+            {
+                let mut state = follow.borrow_mut();
+                state.programmatic_scroll = false;
+                if progress >= 1.0 {
+                    state.scroll_anim_tick = None;
+                    return glib::ControlFlow::Break;
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+        self.follow.borrow_mut().scroll_anim_tick = Some(tick);
+    }
+
+    /// Updates the transcript widgets incrementally from `transcript`.
+    pub fn update(
+        self: &Rc<Self>,
+        transcript: &HeldTranscript,
+        turn_active: bool,
+        show_working_tail: bool,
+        actions_enabled: bool,
+    ) {
+        let epoch_changed = self
+            .last_transcript
+            .borrow()
+            .as_ref()
+            .is_some_and(|prev| prev.epoch() != transcript.epoch());
+
+        if epoch_changed {
+            self.rail_states.borrow_mut().clear();
+            self.rail_scroll_states.borrow_mut().clear();
+            {
+                let mut state = self.follow.borrow_mut();
+                state.following = true;
+                state.last_geometry = None;
+                if let Some(tick) = state.scroll_anim_tick.take() {
+                    tick.remove();
+                }
+            }
+            self.update_follow_pill(false);
+        }
+
+        let current_theme_gen = self.theme_generation.get();
+        let same = !epoch_changed
+            && !self.peek_steps_dirty.get()
+            && self.last_theme_generation.get() == current_theme_gen
+            && self.last_turn_active.get() == turn_active
+            && self.last_show_working_tail.get() == show_working_tail
+            && self.last_actions_enabled.get() == actions_enabled
+            && self
+                .last_transcript
+                .borrow()
+                .as_ref()
+                .is_some_and(|prev| prev == transcript);
+        if same {
+            return;
+        }
+        self.peek_steps_dirty.set(false);
+        self.last_theme_generation.set(current_theme_gen);
+
+        let prev_count = self
+            .last_transcript
+            .borrow()
+            .as_ref()
+            .map_or(0, |t| t.messages().len());
+        let new_count = transcript.messages().len();
+        *self.last_transcript.borrow_mut() = Some(transcript.clone());
+        self.last_turn_active.set(turn_active);
+        self.last_show_working_tail.set(show_working_tail);
+        self.last_actions_enabled.set(actions_enabled);
+
+        {
+            let mut state = self.follow.borrow_mut();
+            state.turn_active = turn_active;
+            state.row_count = new_count;
+        }
+
+        self.earlier_btn
+            .set_visible(transcript.truncated() && actions_enabled);
+
+        self.reconcile_turns(transcript, turn_active, show_working_tail, actions_enabled);
+
+        if self.is_following() && (new_count > prev_count || turn_active || epoch_changed) {
+            self.schedule_scroll_to_bottom();
+        }
+    }
+
+    fn reconcile_turns(
+        self: &Rc<Self>,
+        transcript: &HeldTranscript,
+        _turn_active: bool,
+        show_working_tail: bool,
+        actions_enabled: bool,
+    ) {
+        let peek_steps = self.peek_steps.borrow();
+        let peek_ids: HashSet<u32> = peek_steps
+            .as_ref()
+            .map(|state| state.by_entry_id.keys().copied().collect())
+            .unwrap_or_default();
+        let details_slice: Vec<Option<Details>> = transcript.details().iter().cloned().collect();
+        let seg = segment_transcript_with_details(
+            transcript.messages(),
+            &details_slice,
+            &peek_ids,
+            show_working_tail,
+        );
+        let turns = seg.turns;
+        let next_active_user = seg.active_user_id.zip(seg.active_user_text);
+        if *self.active_user.borrow() != next_active_user {
+            *self.active_user.borrow_mut() = next_active_user;
+            self.refresh_sticky_preview_text();
+        }
+
+        let theme_generation = self.theme_generation.get();
+        let mut rail_states = self.rail_states.borrow_mut();
+        let mut rendered = self.rendered_turns.borrow_mut();
+
+        let mut make_snapshot = |item: DisplayItem| -> ItemSnapshot {
+            let (rail_folded, unacknowledged_attention_id) = match &item {
+                DisplayItem::ActivityRail {
+                    id,
+                    entries,
+                    is_active_phase,
+                    followed_by_prose,
+                } => {
+                    let analysis =
+                        RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
+                    let st = rail_states.entry(*id).or_insert_with(|| RailState {
+                        user_fold_override: None,
+                        acknowledged_attention_ids: std::collections::BTreeSet::new(),
+                        was_working: analysis.is_working,
+                    });
+                    if st.was_working
+                        && !analysis.is_working
+                        && !analysis.keeps_open_when_finished()
+                    {
+                        // Turn/phase finished cleanly: clear manual overrides before resolving fold state.
+                        st.user_fold_override = None;
+                    }
+                    let (folded, attn_id) = analysis.resolve_folded(st, !entries.is_empty());
+                    if attn_id.is_some() {
+                        st.user_fold_override = None;
+                    }
+                    st.was_working = analysis.is_working;
+                    (folded, attn_id)
+                }
+                DisplayItem::WorkingPlaceholder => (true, None),
+                DisplayItem::Single { .. }
+                | DisplayItem::MilestoneGroup { .. }
+                | DisplayItem::TimeDivider { .. } => (false, None),
+            };
+            let peek_step = match (&item, peek_steps.as_ref()) {
+                (DisplayItem::Single { msg, .. }, Some(state)) => state
+                    .by_entry_id
+                    .get(&msg.id)
+                    .map(|step| (state.window_id, step.clone())),
+                _ => None,
+            };
+            ItemSnapshot {
+                item,
+                rail_folded,
+                unacknowledged_attention_id,
+                actions_enabled,
+                peek_step,
+                theme_generation,
+            }
+        };
+
+        struct TurnSnapshot {
+            speaker: Speaker,
+            top_gap: i32,
+            user_entry_id: Option<u32>,
+            occurred_at_unix_ms: u64,
+            usage: Option<Usage>,
+            items: Vec<ItemSnapshot>,
+        }
+
+        let new_snapshots: Vec<TurnSnapshot> = turns
+            .into_iter()
+            .map(|t| {
+                let user_entry_id = if t.speaker == Speaker::You {
+                    t.items.first().and_then(|item| match item {
+                        DisplayItem::Single { msg, .. } => Some(msg.id),
+                        _ => None,
+                    })
+                } else {
+                    None
+                };
+                let snaps = t.items.into_iter().map(&mut make_snapshot).collect();
+                TurnSnapshot {
+                    speaker: t.speaker,
+                    top_gap: t.top_gap,
+                    user_entry_id,
+                    occurred_at_unix_ms: t.occurred_at_unix_ms,
+                    usage: t.usage,
+                    items: snaps,
+                }
+            })
+            .collect();
+        drop(rail_states);
+
+        // Find longest unchanged prefix of turns.
+        let mut prefix_turns = 0usize;
+        while prefix_turns < rendered.len() && prefix_turns < new_snapshots.len() {
+            let old_turn = &rendered[prefix_turns];
+            let new_turn = &new_snapshots[prefix_turns];
+            let matches = old_turn.speaker == new_turn.speaker
+                && old_turn.top_gap == new_turn.top_gap
+                && old_turn.user_entry_id == new_turn.user_entry_id
+                && old_turn.occurred_at_unix_ms == new_turn.occurred_at_unix_ms
+                && old_turn.usage == new_turn.usage
+                && old_turn.items.len() == new_turn.items.len()
+                && old_turn
+                    .items
+                    .iter()
+                    .zip(new_turn.items.iter())
+                    .all(|(old_i, new_i)| old_i.snapshot.same_content(new_i));
+            if !matches {
+                break;
+            }
+            prefix_turns += 1;
+        }
+
+        // Drop turns past `new_snapshots.len()`.
+        while rendered.len() > new_snapshots.len() {
+            if let Some(removed) = rendered.pop() {
+                self.list_box.remove(&removed.wrapper);
+            }
+        }
+
+        // Update or replace turns from `prefix_turns` onwards.
+        // Keep structural reuse keyed on speaker, gap, and user entry identity so
+        // timestamp/usage updates mutate the hover pill and accessible description in place
+        // without rebuilding live child widgets.
+        for (turn_idx, new_turn) in new_snapshots.into_iter().enumerate().skip(prefix_turns) {
+            if turn_idx < rendered.len()
+                && rendered[turn_idx].speaker == new_turn.speaker
+                && rendered[turn_idx].top_gap == new_turn.top_gap
+                && rendered[turn_idx].user_entry_id == new_turn.user_entry_id
+            {
+                let turn = &mut rendered[turn_idx];
+                if turn.occurred_at_unix_ms != new_turn.occurred_at_unix_ms
+                    || turn.usage != new_turn.usage
+                {
+                    turn.occurred_at_unix_ms = new_turn.occurred_at_unix_ms;
+                    turn.usage = new_turn.usage;
+                    if turn.speaker != Speaker::System {
+                        let hover_usage = if turn.speaker == Speaker::Minga {
+                            turn.usage
+                        } else {
+                            None
+                        };
+                        let next_text =
+                            format_hover_metadata(turn.occurred_at_unix_ms, hover_usage)
+                                .unwrap_or_default();
+                        *turn.hover_meta_text.borrow_mut() = next_text.clone();
+                        if let Some(ref pill) = turn.hover_pill {
+                            pill.set_label(&next_text);
+                            pill.set_visible(turn.hover_active.get() && !next_text.is_empty());
+                        }
+                        turn.container
+                            .update_property(&[gtk::accessible::Property::Description(&next_text)]);
+                    }
+                }
+                self.reconcile_turn_items(turn, new_turn.items);
+            } else {
+                // Remove old turn from `turn_idx` onwards if speaker/gap/user identity changed.
+                while rendered.len() > turn_idx {
+                    if let Some(removed) = rendered.pop() {
+                        self.list_box.remove(&removed.wrapper);
+                    }
+                }
+                let turn = self.build_turn_widget(
+                    new_turn.speaker,
+                    new_turn.top_gap,
+                    new_turn.user_entry_id,
+                    new_turn.occurred_at_unix_ms,
+                    new_turn.usage,
+                    new_turn.items,
+                );
+                self.list_box.append(&turn.wrapper);
+                rendered.push(turn);
+            }
+        }
+        drop(rendered);
+        self.update_sticky_bar();
+    }
+
+    fn reconcile_turn_items(
+        self: &Rc<Self>,
+        turn: &mut RenderedTurn,
+        new_items: Vec<ItemSnapshot>,
+    ) {
+        let mut prefix = 0usize;
+        while prefix < turn.items.len() && prefix < new_items.len() {
+            if !turn.items[prefix].snapshot.same_content(&new_items[prefix]) {
+                break;
+            }
+            prefix += 1;
+        }
+
+        while turn.items.len() > new_items.len() {
+            if let Some(removed) = turn.items.pop() {
+                turn.container.remove(&removed.widget);
+            }
+        }
+
+        for (idx, snap) in new_items.into_iter().enumerate().skip(prefix) {
+            let restore_rail_focus = idx < turn.items.len()
+                && matches!(snap.item, DisplayItem::ActivityRail { .. })
+                && find_rail_toggle_button(&turn.items[idx].widget)
+                    .is_some_and(|btn| btn.has_focus() || btn.is_focus());
+            let new_widget = self.build_item_widget(&snap);
+            if idx < turn.items.len() {
+                if idx == 0 {
+                    if let Some(ref header) = turn.header_widget {
+                        new_widget.insert_after(&turn.container, Some(header));
+                    } else {
+                        turn.container.prepend(&new_widget);
+                    }
+                } else {
+                    new_widget.insert_after(&turn.container, Some(&turn.items[idx - 1].widget));
+                }
+                turn.container.remove(&turn.items[idx].widget);
+                if restore_rail_focus && let Some(new_btn) = find_rail_toggle_button(&new_widget) {
+                    new_btn.grab_focus();
+                }
+                turn.items[idx] = RenderedItem {
+                    snapshot: snap,
+                    widget: new_widget,
+                };
+            } else {
+                turn.container.append(&new_widget);
+                turn.items.push(RenderedItem {
+                    snapshot: snap,
+                    widget: new_widget,
+                });
+            }
+        }
+    }
+
+    fn build_turn_widget(
+        self: &Rc<Self>,
+        speaker: Speaker,
+        top_gap: i32,
+        user_entry_id: Option<u32>,
+        occurred_at_unix_ms: u64,
+        usage: Option<Usage>,
+        items: Vec<ItemSnapshot>,
+    ) -> RenderedTurn {
+        if speaker == Speaker::System {
+            let container = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(metrics::spacing::XS as i32)
+                .hexpand(true)
+                .margin_top(top_gap)
+                .css_classes(["minga-agent-turn-system"])
+                .build();
+            let mut rendered_items = Vec::with_capacity(items.len());
+            for snap in items {
+                let widget = self.build_item_widget(&snap);
+                container.append(&widget);
+                rendered_items.push(RenderedItem {
+                    snapshot: snap,
+                    widget,
+                });
+            }
+            return RenderedTurn {
+                speaker,
+                top_gap,
+                user_entry_id: None,
+                occurred_at_unix_ms,
+                usage: None,
+                wrapper: container.clone().upcast(),
+                container,
+                hover_pill: None,
+                hover_meta_text: Rc::new(RefCell::new(String::new())),
+                hover_active: Rc::new(Cell::new(false)),
+                header_widget: None,
+                items: rendered_items,
+            };
+        }
+
+        let (turn_class, a11y_label) = match speaker {
+            Speaker::You => ("minga-agent-turn-you", "You"),
+            Speaker::Minga | Speaker::System => ("minga-agent-turn-minga", "Minga"),
+        };
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing((metrics::spacing::XS + metrics::spacing::PIXEL) as i32)
+            .hexpand(true)
+            .css_classes([turn_class])
+            .build();
+        container.set_accessible_role(gtk::AccessibleRole::Group);
+
+        let mut rendered_items = Vec::with_capacity(items.len());
+        for snap in items {
+            let widget = self.build_item_widget(&snap);
+            container.append(&widget);
+            rendered_items.push(RenderedItem {
+                snapshot: snap,
+                widget,
+            });
+        }
+
+        let hover_usage = if speaker == Speaker::Minga {
+            usage
+        } else {
+            None
+        };
+        let meta_text = format_hover_metadata(occurred_at_unix_ms, hover_usage).unwrap_or_default();
+        container.update_property(&[
+            gtk::accessible::Property::Label(a11y_label),
+            gtk::accessible::Property::Description(&meta_text),
+        ]);
+
+        let overlay = gtk::Overlay::builder()
+            .hexpand(true)
+            .margin_top(top_gap)
+            .build();
+        overlay.set_child(Some(&container));
+
+        let pill = gtk::Label::builder()
+            .label(&meta_text)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-agent-hover-meta"])
+            .build();
+        overlay.add_overlay(&pill);
+
+        let hover_meta_text = Rc::new(RefCell::new(meta_text));
+        let hover_active = Rc::new(Cell::new(false));
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let pill_enter = pill.clone();
+            let meta_enter = Rc::clone(&hover_meta_text);
+            let active_enter = Rc::clone(&hover_active);
+            motion.connect_enter(move |_, _, _| {
+                active_enter.set(true);
+                pill_enter.set_visible(!meta_enter.borrow().is_empty());
+            });
+        }
+        {
+            let pill_leave = pill.clone();
+            let active_leave = Rc::clone(&hover_active);
+            motion.connect_leave(move |_| {
+                active_leave.set(false);
+                pill_leave.set_visible(false);
+            });
+        }
+        overlay.add_controller(motion);
+
+        RenderedTurn {
+            speaker,
+            top_gap,
+            user_entry_id,
+            occurred_at_unix_ms,
+            usage,
+            wrapper: overlay.upcast(),
+            container,
+            hover_pill: Some(pill),
+            hover_meta_text,
+            hover_active,
+            header_widget: None,
+            items: rendered_items,
+        }
+    }
+
+    fn build_item_widget(self: &Rc<Self>, snap: &ItemSnapshot) -> gtk::Widget {
+        match &snap.item {
+            DisplayItem::ActivityRail {
+                id,
+                entries,
+                is_active_phase,
+                followed_by_prose,
+            } => {
+                let weak = Rc::downgrade(self);
+                let on_ui_action: Rc<dyn Fn(u32, RailUiAction)> =
+                    Rc::new(move |rail_id, action| {
+                        if let Some(view) = weak.upgrade() {
+                            view.handle_rail_action(rail_id, action);
+                        }
+                    });
+                render_activity_rail(
+                    *id,
+                    entries,
+                    *is_active_phase,
+                    *followed_by_prose,
+                    snap.rail_folded,
+                    snap.unacknowledged_attention_id,
+                    snap.actions_enabled,
+                    &self.sink,
+                    &self.rail_scroll_states,
+                    on_ui_action,
+                )
+                .upcast()
+            }
+            DisplayItem::WorkingPlaceholder => {
+                let noop: Rc<dyn Fn(u32, RailUiAction)> = Rc::new(|_, _| {});
+                render_activity_rail(
+                    0,
+                    &[],
+                    true,
+                    false,
+                    true,
+                    None,
+                    snap.actions_enabled,
+                    &self.sink,
+                    &self.rail_scroll_states,
+                    noop,
+                )
+                .upcast()
+            }
+            DisplayItem::MilestoneGroup { labels, .. } => build_milestone_group(labels).upcast(),
+            DisplayItem::TimeDivider {
+                occurred_at_unix_ms,
+                ..
+            } => {
+                build_time_divider(*occurred_at_unix_ms, self.reference_now_unix_ms.get()).upcast()
+            }
+            DisplayItem::Single { msg, .. } => {
+                if let Some((window_id, step)) = &snap.peek_step {
+                    build_started_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
+                } else {
+                    self.build_message_widget(msg, snap.actions_enabled)
+                }
+            }
+        }
+    }
+
+    fn handle_rail_action(self: &Rc<Self>, rail_id: u32, action: RailUiAction) {
+        {
+            let mut states = self.rail_states.borrow_mut();
+            let entry = states.entry(rail_id).or_default();
+            let RailUiAction::ToggleFold {
+                folded,
+                acknowledged_attention_ids,
+            } = action;
+            entry.user_fold_override = Some(folded);
+            entry
+                .acknowledged_attention_ids
+                .extend(acknowledged_attention_ids);
+        }
+        if let Some(transcript) = self.last_transcript.borrow().clone() {
+            self.reconcile_turns(
+                &transcript,
+                self.last_turn_active.get(),
+                self.last_show_working_tail.get(),
+                self.last_actions_enabled.get(),
+            );
+        }
+    }
+
+    fn build_message_widget(&self, msg: &TranscriptMessage, actions_enabled: bool) -> gtk::Widget {
+        match &msg.body {
+            MessageBody::User { text } => {
+                let s = checked_text(text);
+                let lbl = gtk::Label::builder()
+                    .label(s.as_ref())
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .css_classes(["minga-agent-user-text"])
+                    .build();
+                inline_code::apply_inline_code(&lbl, s.as_ref(), &self.roles.borrow());
+                lbl.update_property(&[gtk::accessible::Property::Label(&format!("You: {s}"))]);
+                lbl.upcast()
+            }
+            MessageBody::UserSentNow { text } => {
+                build_sent_now_box(&checked_text(text), &self.roles.borrow()).upcast()
+            }
+            MessageBody::Assistant { text } => {
+                let s = checked_text(text);
+                let lbl = gtk::Label::builder()
+                    .label(s.as_ref())
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .css_classes(["minga-agent-prose"])
+                    .build();
+                lbl.upcast()
+            }
+            MessageBody::StyledAssistant { lines } => markdown::render_styled_lines_with_softening(
+                lines,
+                metrics::TypeStep::Title,
+                false,
+                true,
+                true,
+                Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                ),
+            )
+            .upcast(),
+            MessageBody::AssistantMarkdown { blocks } => markdown::render_markdown_blocks(
+                blocks,
+                Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                ),
+            )
+            .upcast(),
+            MessageBody::ApprovalToolCall(card) => {
+                if let Some(hook) = self.approval_hook.borrow().as_ref() {
+                    hook(msg.id, card, actions_enabled, &self.sink)
+                } else {
+                    render_approval_fallback(msg.id, card, actions_enabled, &self.sink).upcast()
+                }
+            }
+            MessageBody::System { level, text } => {
+                build_system_message(*level, &checked_text(text)).upcast()
+            }
+            MessageBody::Usage(_) => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
+            other => {
+                if let Some(parts) = extract_tool_parts(other) {
+                    render_tool_card(msg.id, &parts, actions_enabled, &self.sink).upcast()
+                } else {
+                    gtk::Box::new(gtk::Orientation::Vertical, 0).upcast()
+                }
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        *self.last_transcript.borrow_mut() = None;
+        self.rail_states.borrow_mut().clear();
+        self.rail_scroll_states.borrow_mut().clear();
+        *self.active_user.borrow_mut() = None;
+        self.sticky_wrap.set_visible(false);
+        let mut rendered = self.rendered_turns.borrow_mut();
+        for turn in rendered.drain(..) {
+            self.list_box.remove(&turn.wrapper);
+        }
+        self.earlier_btn.set_visible(false);
+        let mut state = self.follow.borrow_mut();
+        state.following = true;
+        state.last_geometry = None;
+        state.row_count = 0;
+        if let Some(tick) = state.scroll_anim_tick.take() {
+            tick.remove();
+        }
+        drop(state);
+        self.update_follow_pill(false);
+    }
+
+    pub fn turn_count(&self) -> usize {
+        self.rendered_turns.borrow().len()
+    }
+
+    pub fn list_box(&self) -> &gtk::Box {
+        &self.list_box
+    }
+}
+
+fn find_rail_toggle_button(root: &gtk::Widget) -> Option<gtk::Button> {
+    if let Ok(btn) = root.clone().downcast::<gtk::Button>()
+        && btn.has_css_class("minga-agent-rail-toggle-btn")
+    {
+        return Some(btn);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_rail_toggle_button(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn sticky_prompt_preview(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(text)
+}
+
+fn build_milestone_group(labels: &[String]) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::MD as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-row"])
+        .build();
+
+    let left_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&left_rule);
+
+    let text = labels.join(" \u{00b7} ");
+    let lbl = gtk::Label::builder()
+        .label(&text)
+        .justify(gtk::Justification::Center)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["minga-text-small", "minga-muted"])
+        .build();
+    row.append(&lbl);
+
+    let right_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&right_rule);
+
+    row
+}
+
+fn build_time_divider(occurred_at_unix_ms: u64, reference_now_unix_ms: Option<u64>) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::MD as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-time-divider"])
+        .build();
+
+    let left_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&left_rule);
+
+    let now_ms = reference_now_unix_ms.unwrap_or_else(current_unix_ms);
+    let text = format_relative_time_label(occurred_at_unix_ms, now_ms).unwrap_or_default();
+    let lbl = gtk::Label::builder()
+        .label(&text)
+        .single_line_mode(true)
+        .css_classes(["minga-agent-time-divider-label"])
+        .build();
+    row.append(&lbl);
+
+    let right_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&right_rule);
+
+    if should_schedule_divider_refresh(
+        STORYBOARD_MODE.load(Ordering::Relaxed),
+        reference_now_unix_ms,
+    ) {
+        let weak_lbl = lbl.downgrade();
+        glib::timeout_add_seconds_local(60, move || {
+            let Some(lbl) = weak_lbl.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if let Some(updated) =
+                format_relative_time_label(occurred_at_unix_ms, current_unix_ms())
+            {
+                lbl.set_label(&updated);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    row
+}
+
+fn build_sent_now_box(text: &str, roles: &RoleColors) -> gtk::Box {
+    let box_root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(metrics::spacing::XS as i32)
+        .hexpand(true)
+        .margin_top(metrics::spacing::XS as i32)
+        .margin_bottom(metrics::spacing::XS as i32)
+        .css_classes(["minga-agent-sent-now"])
+        .build();
+
+    let header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .build();
+    let you_lbl = gtk::Label::builder()
+        .label("You")
+        .css_classes(["minga-agent-sent-now-you"])
+        .build();
+    let spacer = gtk::Box::builder().hexpand(true).build();
+    let badge_lbl = gtk::Label::builder()
+        .label("\u{2191} sent now")
+        .css_classes(["minga-agent-sent-now-badge"])
+        .build();
+    header.append(&you_lbl);
+    header.append(&spacer);
+    header.append(&badge_lbl);
+    box_root.append(&header);
+
+    let body = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["minga-agent-user-text"])
+        .build();
+    inline_code::apply_inline_code(&body, text, roles);
+    box_root.append(&body);
+
+    box_root.update_property(&[gtk::accessible::Property::Label(&format!(
+        "You, sent now: {text}"
+    ))]);
+    box_root
+}
+
+pub(super) fn build_brain_icon() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(MARK_SIZE_PX)
+        .content_height(MARK_SIZE_PX)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    area.set_draw_func(|widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        cr.set_line_width(1.4);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        // Minimal two-hemisphere brain silhouette inside 12x12 mark box.
+        cr.arc(
+            5.5,
+            6.2,
+            3.0,
+            std::f64::consts::FRAC_PI_2,
+            1.5 * std::f64::consts::PI,
+        );
+        cr.arc(
+            6.0,
+            10.0,
+            2.2,
+            std::f64::consts::PI * 0.85,
+            std::f64::consts::FRAC_PI_2,
+        );
+        let _ = cr.stroke();
+        cr.arc_negative(
+            10.5,
+            6.2,
+            3.0,
+            std::f64::consts::FRAC_PI_2,
+            1.5 * std::f64::consts::PI,
+        );
+        cr.arc_negative(
+            10.0,
+            10.0,
+            2.2,
+            std::f64::consts::PI * 0.15,
+            std::f64::consts::FRAC_PI_2,
+        );
+        let _ = cr.stroke();
+        cr.move_to(8.0, 3.2);
+        cr.line_to(8.0, 12.2);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn build_system_message(level: SystemLevel, text: &str) -> gtk::Box {
+    let is_error = level == SystemLevel::Error;
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .hexpand(true)
+        .css_classes([if is_error {
+            "minga-agent-system-error"
+        } else {
+            "minga-agent-system"
+        }])
+        .build();
+
+    let icon = build_system_icon(is_error);
+    icon.set_valign(gtk::Align::Start);
+    icon.set_margin_top(2);
+    row.append(&icon);
+
+    let lbl = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .hexpand(true)
+        .build();
+    row.append(&lbl);
+    row
+}
+
+fn build_system_icon(is_error: bool) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(12)
+        .content_height(12)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    area.set_draw_func(move |widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        if is_error {
+            cr.translate(8.0, 8.0);
+            cr.rotate(std::f64::consts::FRAC_PI_4);
+            cr.rectangle(-4.5, -4.5, 9.0, 9.0);
+            let _ = cr.fill();
+        } else {
+            cr.arc(8.0, 8.0, 6.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            cr.move_to(8.0, 7.2);
+            cr.line_to(8.0, 11.4);
+            let _ = cr.stroke();
+            cr.arc(8.0, 4.8, 0.75, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn build_arrow_down_icon() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(12)
+        .content_height(12)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    area.set_draw_func(|widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        cr.set_line_width(1.6);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.move_to(8.0, 2.5);
+        cr.line_to(8.0, 13.0);
+        cr.move_to(3.5, 8.8);
+        cr.line_to(8.0, 13.2);
+        cr.line_to(12.5, 8.8);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn build_started_step_row(
+    window_id: u16,
+    step: &SubagentPeekStep,
+    msg: &TranscriptMessage,
+    actions_enabled: bool,
+    sink: &IntentSink,
+) -> gtk::Widget {
+    let wire_state = extract_tool_parts(&msg.body).map_or(0, |parts| parts.header.state);
+    let spine = SpineState::from_wire(wire_state).unwrap_or(SpineState::Working);
+    let label_text = checked_text(&step.label);
+    let report_text = checked_text(&step.report);
+
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .hexpand(true)
+        .css_classes(["minga-agent-started-row"])
+        .build();
+
+    let btn_content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .valign(gtk::Align::Center)
+        .build();
+    btn_content.append(&build_state_mark(spine, MARK_SIZE_PX));
+    let lbl = gtk::Label::builder()
+        .label(label_text.as_ref())
+        .xalign(0.0)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .css_classes(["minga-text-body"])
+        .build();
+    btn_content.append(&lbl);
+
+    let btn = gtk::Button::builder()
+        .child(&btn_content)
+        .focus_on_click(false)
+        .can_focus(false)
+        .sensitive(actions_enabled)
+        .css_classes(["minga-agent-started-btn"])
+        .build();
+    btn.set_cursor_from_name(Some("pointer"));
+    if !label_text.is_empty() {
+        btn.set_tooltip_text(Some(label_text.as_ref()));
+    }
+    let accessible = if report_text.is_empty() {
+        format!("{}: {label_text}", spine.token().word)
+    } else {
+        format!("{}: {label_text}, {report_text}", spine.token().word)
+    };
+    btn.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+    let target = step.token.clone();
+    let sink_click = sink.clone();
+    btn.connect_clicked(move |_| {
+        sink_click.action(GuiAction::SubagentPeekAction(SubagentPeekAction::Started {
+            window_id,
+            target: target.clone(),
+        }));
+    });
+    row.append(&btn);
+
+    let spacer = gtk::Box::builder().hexpand(true).build();
+    row.append(&spacer);
+
+    if !report_text.is_empty() {
+        let report_lbl = gtk::Label::builder()
+            .label(report_text.as_ref())
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-text-small", "minga-muted"])
+            .build();
+        row.append(&report_lbl);
+    }
+
+    row.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use minga_model::{Frame, FrameEnd, Model};
+    use minga_reference::build::theme;
+    use minga_reference::frame::Frame as ReferenceFrame;
+    use minga_wire::Command;
+    use minga_wire::hand::agent_conversation::{
+        AutoApproval, PreviewKind, ToolCall, ToolCallFooter, ToolCallHeader, ToolStatus,
+        Transcript, TranscriptUpdate,
+    };
+
+    use super::*;
+
+    fn geo(
+        offset_y: f64,
+        visible_height: f64,
+        content_height: f64,
+        row_count: usize,
+    ) -> ScrollGeometry {
+        ScrollGeometry {
+            offset_y,
+            visible_height,
+            content_height,
+            row_count,
+        }
+    }
+
+    #[test]
+    fn follow_decision_holds_on_upward_scroll_and_resumes_at_bottom() {
+        // Streaming growth keeps following.
+        let a = geo(100.0, 400.0, 500.0, 2);
+        let b = geo(100.0, 400.0, 620.0, 2);
+        assert_eq!(
+            decide_follow(true, true, a, b),
+            FollowDecision::Following { catch_up: true }
+        );
+
+        // Upward scroll by >= 1 px outside BOTTOM_SLACK pauses follow.
+        let c = geo(340.0, 400.0, 800.0, 3);
+        let d = geo(339.0, 400.0, 800.0, 3);
+        assert_eq!(decide_follow(true, true, c, d), FollowDecision::Holding);
+
+        // Expanding a tool while idle holds position.
+        let e = geo(100.0, 400.0, 600.0, 3);
+        let f = geo(100.0, 400.0, 720.0, 3);
+        assert_eq!(decide_follow(true, false, e, f), FollowDecision::Holding);
+
+        // Scrolling back within BOTTOM_SLACK resumes follow.
+        let g = geo(360.0, 400.0, 800.0, 3);
+        assert_eq!(
+            decide_follow(false, true, d, g),
+            FollowDecision::Following { catch_up: false }
+        );
+    }
+
+    fn make_tool(id: u32, name: &[u8], status: ToolStatus) -> TranscriptMessage {
+        TranscriptMessage {
+            id,
+            body: MessageBody::ToolCall(ToolCall {
+                header: ToolCallHeader {
+                    status,
+                    error: status == ToolStatus::Error,
+                    collapsed: true,
+                    duration_ms: 120,
+                    name: name.to_vec(),
+                    summary: Vec::new(),
+                    state: 6,
+                    step: format!("Step {id}").into_bytes(),
+                },
+                result: Vec::new(),
+                footer: ToolCallFooter {
+                    auto_approved: AutoApproval::No,
+                    preview_kind: PreviewKind::Args,
+                    preview_lines: Vec::new(),
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn segment_transcript_builds_activity_rails_milestones_and_working_tail() {
+        let mut model = Model::new();
+        let messages = vec![
+            TranscriptMessage {
+                id: 1,
+                body: MessageBody::User {
+                    text: b"first".to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 2,
+                body: MessageBody::Assistant {
+                    text: b"answer".to_vec(),
+                },
+            },
+            make_tool(3, b"read_file", ToolStatus::Complete),
+            make_tool(4, b"grep", ToolStatus::Complete),
+            make_tool(5, b"bash", ToolStatus::Complete),
+            TranscriptMessage {
+                id: 6,
+                body: MessageBody::System {
+                    level: SystemLevel::Info,
+                    text: "\u{2500}\u{2500} Switched to claude-sonnet-4-6 \u{2500}\u{2500}"
+                        .as_bytes()
+                        .to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 7,
+                body: MessageBody::System {
+                    level: SystemLevel::Info,
+                    text: b"Model changed cleanly".to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 8,
+                body: MessageBody::User {
+                    text: b"second".to_vec(),
+                },
+            },
+        ];
+        let rf = ReferenceFrame::committed(
+            1,
+            1,
+            0,
+            vec![
+                theme(1),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 1,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages,
+                }),
+            ],
+        );
+        let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+            unreachable!()
+        };
+        model.apply(&Frame {
+            begin: rf.begin(),
+            commands: rf.commands(),
+            end: FrameEnd::Commit(commit),
+        });
+
+        let seg = segment_transcript(
+            model.committed().conversation().transcript().messages(),
+            &HashSet::new(),
+            true,
+        );
+        assert_eq!(seg.active_user_id, Some(8));
+        assert_eq!(seg.active_user_text.as_deref(), Some("second"));
+        assert_eq!(seg.turns.len(), 5);
+        assert_eq!(seg.turns[0].speaker, Speaker::You);
+        assert_eq!(seg.turns[0].top_gap, 0);
+        assert_eq!(seg.turns[1].speaker, Speaker::Minga);
+        assert_eq!(seg.turns[1].top_gap, metrics::spacing::MD as i32);
+        assert_eq!(seg.turns[1].items.len(), 2); // assistant, ActivityRail(read+grep+bash)
+        assert!(matches!(
+            &seg.turns[1].items[1],
+            DisplayItem::ActivityRail { id: 3, entries, is_active_phase: false, followed_by_prose: false }
+                if entries.len() == 3
+        ));
+        assert_eq!(seg.turns[2].speaker, Speaker::System);
+        assert!(matches!(
+            &seg.turns[2].items[0],
+            DisplayItem::MilestoneGroup { first_id: 6, labels }
+                if labels == &["Switched to claude-sonnet-4-6".to_string(), "Model changed cleanly".to_string()]
+        ));
+        assert_eq!(seg.turns[3].speaker, Speaker::You);
+        assert_eq!(seg.turns[3].top_gap, metrics::spacing::SECTION as i32);
+        assert_eq!(seg.turns[4].speaker, Speaker::Minga);
+        assert!(matches!(
+            seg.turns[4].items.as_slice(),
+            [DisplayItem::WorkingPlaceholder]
+        ));
+    }
+
+    #[test]
+    fn segment_transcript_excludes_peek_steps_and_keeps_long_or_error_system_unboxed() {
+        let mut long_text = "x".repeat(metrics::conversation::MILESTONE_MAX_LENGTH + 5);
+        long_text.push('!');
+        let msgs: Vec<Arc<TranscriptMessage>> = vec![
+            Arc::new(make_tool(42, b"subagent", ToolStatus::Running)),
+            Arc::new(TranscriptMessage {
+                id: 43,
+                body: MessageBody::System {
+                    level: SystemLevel::Info,
+                    text: long_text.into_bytes(),
+                },
+            }),
+            Arc::new(TranscriptMessage {
+                id: 44,
+                body: MessageBody::System {
+                    level: SystemLevel::Error,
+                    text: b"Boom".to_vec(),
+                },
+            }),
+        ];
+        let peek_ids = HashSet::from([42]);
+        let seg = segment_transcript(msgs.iter(), &peek_ids, false);
+        assert_eq!(seg.turns.len(), 3);
+        assert!(matches!(
+            seg.turns[0].items.as_slice(),
+            [DisplayItem::Single { msg, .. }] if msg.id == 42
+        ));
+        assert_eq!(seg.turns[1].speaker, Speaker::System);
+        assert!(matches!(
+            seg.turns[1].items.as_slice(),
+            [DisplayItem::Single { msg, .. }] if msg.id == 43
+        ));
+        assert_eq!(seg.turns[2].speaker, Speaker::System);
+        assert!(matches!(
+            seg.turns[2].items.as_slice(),
+            [DisplayItem::Single { msg, .. }] if msg.id == 44
+        ));
+    }
+
+    #[test]
+    fn short_milestone_label_strips_dashes_and_rejects_errors_and_multiline() {
+        assert_eq!(
+            short_milestone_label("  ── Done editing ──  ", false).as_deref(),
+            Some("Done editing")
+        );
+        assert_eq!(short_milestone_label("Oops", true), None);
+        assert_eq!(short_milestone_label("line1\nline2", false), None);
+        assert_eq!(short_milestone_label("──  ──", false), None);
+    }
+
+    #[test]
+    fn segment_transcript_keeps_consecutive_ungrouped_reads_in_order_without_regrouping() {
+        let msgs: Vec<Arc<TranscriptMessage>> = vec![
+            Arc::new(make_tool(10, b"read_file", ToolStatus::Complete)),
+            Arc::new(make_tool(11, b"read_file", ToolStatus::Complete)),
+            Arc::new(make_tool(12, b"read_file", ToolStatus::Complete)),
+        ];
+        let seg = segment_transcript(msgs.iter(), &HashSet::new(), false);
+        assert_eq!(seg.turns.len(), 1);
+        assert_eq!(seg.turns[0].items.len(), 1);
+        let DisplayItem::ActivityRail { entries, .. } = &seg.turns[0].items[0] else {
+            panic!("expected ActivityRail");
+        };
+        let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn last_lines_and_reported_cost_match_macos() {
+        assert_eq!(last_lines("a\n\nb\nc\nd\n", 3), "b\nc\nd");
+        assert_eq!(reported_cost(45000), "$0.045");
+        assert_eq!(reported_cost(1_200_000), "$1.20");
+    }
+
+    #[test]
+    fn time_gap_rules_and_formatting_match_macos() {
+        let base: u64 = 1_766_260_800_000;
+        let fifteen_min = 15 * 60 * 1_000;
+
+        assert!(!should_insert_time_divider_with_days(
+            base,
+            base + fifteen_min,
+            (2026, 12, 20),
+            (2026, 12, 20),
+        ));
+        assert!(should_insert_time_divider_with_days(
+            base,
+            base + fifteen_min + 1,
+            (2026, 12, 20),
+            (2026, 12, 20),
+        ));
+        assert!(should_insert_time_divider_with_days(
+            base,
+            base + 60_000,
+            (2026, 12, 20),
+            (2026, 12, 21),
+        ));
+        assert!(!should_insert_time_divider_with_days(
+            0,
+            base,
+            (1970, 1, 1),
+            (2026, 12, 20),
+        ));
+        assert!(!should_insert_time_divider_with_days(
+            base,
+            0,
+            (2026, 12, 20),
+            (1970, 1, 1),
+        ));
+        assert!(!should_insert_time_divider_with_days(
+            base + 60_000,
+            base,
+            (2026, 12, 21),
+            (2026, 12, 20),
+        ));
+
+        assert_eq!(
+            format_relative_time_parts(30, true, false, "4:12 PM", "Dec 18"),
+            "Just now"
+        );
+        assert_eq!(
+            format_relative_time_parts(18 * 60, true, false, "4:12 PM", "Dec 18"),
+            "18m ago"
+        );
+        assert_eq!(
+            format_relative_time_parts(2 * 3_600, true, false, "4:12 PM", "Dec 18"),
+            "2h ago"
+        );
+        assert_eq!(
+            format_relative_time_parts(10 * 3_600, false, true, "4:12 PM", "Dec 18"),
+            "Yesterday, 4:12 PM"
+        );
+        assert_eq!(
+            format_relative_time_parts(72 * 3_600, false, false, "4:12 PM", "Dec 18"),
+            "Dec 18"
+        );
+
+        assert_eq!(format_token_count(571_654), "571,654");
+        assert_eq!(format_token_count(2_458), "2,458");
+        assert_eq!(format_hover_metadata(0, None), None);
+        let usage = Usage {
+            input: 571_654,
+            output: 2_458,
+            cache_read: 0,
+            cache_write: 0,
+            cost_micros: 45_000,
+        };
+        let meta = format_hover_metadata(0, Some(usage)).expect("usage metadata");
+        assert_eq!(meta, "\u{2191} 571,654 \u{2193} 2,458 \u{00b7} $0.045");
+    }
+
+    #[test]
+    fn segment_transcript_folds_usage_into_closing_minga_turn_and_adds_gap_dividers() {
+        let base: u64 = 1_766_260_800_000;
+        let msg_u1 = Arc::new(TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"hi".to_vec(),
+            },
+        });
+        let msg_a1 = Arc::new(TranscriptMessage {
+            id: 2,
+            body: MessageBody::Assistant {
+                text: b"hello".to_vec(),
+            },
+        });
+        let usage = Usage {
+            input: 100,
+            output: 25,
+            cache_read: 0,
+            cache_write: 0,
+            cost_micros: 12_000,
+        };
+        let msg_usage = Arc::new(TranscriptMessage {
+            id: 3,
+            body: MessageBody::Usage(usage),
+        });
+        let msg_u2 = Arc::new(TranscriptMessage {
+            id: 4,
+            body: MessageBody::User {
+                text: b"back later".to_vec(),
+            },
+        });
+        let detail_with_ts = |ms: u64| {
+            Some(Arc::new(
+                minga_wire::generated::messages::AgentTranscriptEntryDetails {
+                    occurred_at_unix_ms: ms,
+                    ..minga_wire::generated::messages::AgentTranscriptEntryDetails::default()
+                },
+            ))
+        };
+        let msgs = [msg_u1, msg_a1, msg_usage, msg_u2];
+        let details = vec![
+            detail_with_ts(base),
+            detail_with_ts(base + 5_000),
+            None,
+            detail_with_ts(base + 18 * 60 * 1_000),
+        ];
+        let seg = segment_transcript_with_details(msgs.iter(), &details, &HashSet::new(), false);
+        assert_eq!(seg.turns.len(), 4);
+        assert_eq!(seg.turns[0].speaker, Speaker::You);
+        assert_eq!(seg.turns[1].speaker, Speaker::Minga);
+        assert_eq!(seg.turns[1].usage, Some(usage));
+        assert_eq!(seg.turns[1].items.len(), 1);
+        assert_eq!(seg.turns[2].speaker, Speaker::System);
+        assert!(matches!(
+            seg.turns[2].items.as_slice(),
+            [DisplayItem::TimeDivider { anchor_id: 4, occurred_at_unix_ms }]
+                if *occurred_at_unix_ms == base + 18 * 60 * 1_000
+        ));
+        assert_eq!(seg.turns[3].speaker, Speaker::You);
+    }
+
+    #[test]
+    fn divider_refresh_ignores_reduce_motion_and_respects_storyboard_or_clock() {
+        assert!(should_schedule_divider_refresh(false, None));
+        assert!(!should_schedule_divider_refresh(true, None));
+        assert!(!should_schedule_divider_refresh(false, Some(1_000)));
+        assert!(!should_schedule_divider_refresh(true, Some(1_000)));
+    }
+}

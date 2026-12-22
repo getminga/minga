@@ -6,6 +6,7 @@ defmodule MingaEditor.WindowTest do
   alias MingaEditor.Viewport
   alias MingaEditor.Window
   alias MingaEditor.Window.RenderCache
+  alias Minga.RenderModel.Window.ScrollAuthority
 
   defp make_window do
     Window.new(1, spawn(fn -> :ok end), 24, 80)
@@ -70,16 +71,43 @@ defmodule MingaEditor.WindowTest do
 
     test "a pane's reported body fit survives layout resizing and is dropped on buffer reuse" do
       window = make_window() |> Window.scroll_viewport(40, 100)
-      fitted = Window.report_content_fit(window, 50, 12)
+      %{content: {:buffer, original}} = fitted = Window.report_content_fit(window, 50, 12)
       assert %Viewport{top: 40, cols: 50, rows: 12, reserved: 0} = fitted.viewport
 
       assert %Viewport{top: 40, cols: 50, rows: 12, reserved: 0} =
                fitted |> Window.resize(36, 120) |> Window.fit_content(120, 36)
 
+      assert Window.show_buffer(fitted, original) === fitted
+
       source = Window.show_buffer(fitted, self())
 
-      assert %Viewport{top: 40, cols: 120, rows: 36, reserved: 0} =
+      assert %Viewport{top: 0, cols: 120, rows: 36, reserved: 0} =
                Window.fit_content(source, 120, 36)
+    end
+
+    test "a pane's reported row fit keys on allocated dimensions and header visibility" do
+      window = make_window() |> Window.scroll_viewport(10, 100)
+      fitted = Window.report_row_fit(window, 60, 24, true, 22)
+      assert fitted.row_fit == {60, 24, true, 22}
+      assert %Viewport{top: 10, cols: 60, rows: 22, reserved: 0} = fitted.viewport
+
+      # Matching layout and header visibility preserves the measured row capacity.
+      assert %Viewport{top: 10, cols: 60, rows: 22, reserved: 0} =
+               fitted |> Window.resize(24, 60, true) |> Window.fit_content(60, 24, true)
+
+      # Header visibility flip (e.g., split opened or closed) invalidates stale row_fit.
+      reverted = Window.resize(fitted, 24, 60, false)
+      assert reverted.row_fit == nil
+      assert %Viewport{top: 10, cols: 60, rows: 24} = reverted.viewport
+
+      # Allocated size change invalidates stale row_fit.
+      shorter = Window.resize(fitted, 20, 60, true)
+      assert shorter.row_fit == nil
+      assert %Viewport{top: 10, cols: 60, rows: 20} = shorter.viewport
+
+      # Buffer replacement and empty state drop row_fit.
+      assert Window.show_buffer(fitted, self()).row_fit == nil
+      assert Window.show_empty_state(fitted).row_fit == nil
     end
 
     test "scrolling and authoritative scroll markers remain editor-owned" do
@@ -88,7 +116,7 @@ defmodule MingaEditor.WindowTest do
 
       assert window.viewport.top == 5
       assert window.scroll_echo_anchor == {5, 0, 0}
-      assert Window.authoritative_scroll_seq(marked) == 1
+      assert Window.authoritative_scroll_seq(marked) == ScrollAuthority.pack(1, 0)
       assert %RenderCache{} = marked.render_cache
     end
 
@@ -185,11 +213,16 @@ defmodule MingaEditor.WindowTest do
       assert spans(window.extension_fold_ranges) == [{2, 4}]
     end
 
-    test "a window with no folds is returned as it is" do
+    test "a window with no folds shifts viewport and scroll anchors across edits while leaving anchors above an edit alone" do
       window = make_window()
 
-      assert Window.apply_edit(window, EditDelta.insertion(0, {0, 0}, "", {1, 0}), :reveal) ===
-               window
+      # Insertion above line 0 shifts top and anchors down by 1.
+      shifted = Window.apply_edit(window, EditDelta.insertion(0, {0, 0}, "", {1, 0}), :reveal)
+      assert shifted.viewport.top == 1
+
+      # Insertion strictly below viewport top and anchors returns the window unchanged.
+      below = Window.apply_edit(window, EditDelta.insertion(0, {2, 0}, "", {3, 0}), :reveal)
+      assert below === window
     end
   end
 
@@ -369,7 +402,8 @@ defmodule MingaEditor.WindowTest do
           cache,
           Viewport.scroll_anchor(settled.viewport),
           settled.scroll_echo_anchor,
-          Window.authoritative_scroll_seq(settled)
+          Window.authoritative_scroll_seq(settled),
+          fold_map: settled.fold_map
         )
       end
 

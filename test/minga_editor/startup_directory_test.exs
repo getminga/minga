@@ -59,16 +59,10 @@ defmodule MingaEditor.StartupDirectoryTest do
 
     on_exit(fn ->
       if previous_data_home,
-        # The editor reads XDG_DATA_HOME at startup with no injected path; the test sets it and restores it on exit.
-        # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         do: System.put_env("XDG_DATA_HOME", previous_data_home),
-        # The editor reads XDG_DATA_HOME at startup with no injected path; the test sets it and restores it on exit.
-        # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         else: System.delete_env("XDG_DATA_HOME")
     end)
 
-    # The editor reads XDG_DATA_HOME at startup with no injected path; the test sets it and restores it on exit.
-    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     System.put_env("XDG_DATA_HOME", dir)
     store = Path.join(dir, "minga/staged_drafts")
     relative = "review.txt"
@@ -95,7 +89,7 @@ defmodule MingaEditor.StartupDirectoryTest do
     File.write!(draft, saved_bytes)
 
     ctx = start_editor("original\n", file_path: file, project_root: root, rendering: :disabled)
-    send(ctx.editor, {:minga_input, {:ready, ctx.width, ctx.height}})
+    send(ctx.editor, {:minga_input, {:ready, ctx.width, ctx.height, 0, :new_connection}})
 
     messages = editor_state(ctx).render.message_store.rows |> :gb_trees.values()
 

@@ -224,6 +224,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       accessibility_cursor: {0, 7},
       accessibility_selection_ranges: [{0, 1, 9}, {1, 0, 0xFFFF_FFFF}],
       file_identity: identity(),
+      file_icon: {"\uE62D", 0x9B59B6},
       review_source: %{ordinal: 2, total: 5, path: "/src/apps/api/config/config.exs"},
       review_frame: %{
         title: "Review",
@@ -233,6 +234,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       },
       minga_cursors: [minga_cursor(1), minga_cursor(5), minga_cursor(6)],
       scroll_seq: 7,
+      scroll_ack: 5,
+      authoritative_scroll_seq: 0x0000_0001_0000_0002,
+      fold_generation: 2,
+      buffer_sequence: 19,
       horizontal_pan_ack: 3,
       horizontal_pan_limit: 0xFFFF
     )
@@ -333,12 +338,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
 
     sections(
       32,
-      [header, rows | overlay_sections(w, @content)] ++ tail_sections(w, @content, :if_present)
+      [header, rows | overlay_sections(w)] ++ tail_sections(w, @content, :if_present)
     )
   end
 
   # The sections after the rows that 0x80, A1 and A2 share, in the encoder's order.
-  defp overlay_sections(%RenderWindow{} = w, opcode) do
+  defp overlay_sections(%RenderWindow{} = w) do
     s = &Schema.section_entry(@content, &1, &2)
 
     windowed_overlays =
@@ -383,7 +388,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
     scroll = if w.geometry, do: [s.("scroll_presentation", scroll_value(w))], else: []
 
     {cursor, ranges} =
-      if resident?(w) and opcode == @content,
+      if resident?(w),
         do: {nil, []},
         else: {w.accessibility_cursor, w.accessibility_selection_ranges}
 
@@ -450,6 +455,18 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
           ]
       end
 
+    file_icon =
+      case w.file_icon do
+        nil when replace ->
+          [s.("file_icon", %{icon: %{icon: "", color: 0}})]
+
+        nil ->
+          []
+
+        {icon, color} ->
+          [s.("file_icon", %{icon: %{icon: icon, color: color}})]
+      end
+
     review_source =
       case w.review_source do
         nil when replace -> [s.("review_source", %{source: %{ordinal: 0, total: 0, path: ""}})]
@@ -501,7 +518,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
 
     if identity_update == :retain,
       do: hidden,
-      else: hidden ++ file ++ review_source ++ review_frame ++ minga
+      else: hidden ++ file ++ file_icon ++ review_source ++ review_frame ++ minga
   end
 
   defp row_value(%Row{} = r) do
@@ -733,7 +750,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       body =
         sections(
           32,
-          [delta_header(opcode, w), rows | overlay_sections(w, opcode)] ++
+          [delta_header(opcode, w), rows | overlay_sections(w)] ++
             tail_sections(w, opcode, identity)
         )
 
@@ -784,7 +801,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       body =
         sections(
           32,
-          [delta_header(opcode, w), {0x0B, "row_splices", splices} | overlay_sections(w, opcode)] ++
+          [delta_header(opcode, w), {0x0B, "row_splices", splices} | overlay_sections(w)] ++
             tail_sections(w, opcode, :if_present)
         )
 

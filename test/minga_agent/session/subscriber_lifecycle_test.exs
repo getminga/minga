@@ -3,6 +3,7 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
 
   alias MingaAgent.Session.SubscriberAttachment
   alias MingaAgent.Session.SubscriberLifecycle
+  alias MingaAgent.Session.TurnExecution
 
   test "canonical attachments derive subscriber membership and one driver" do
     driver = self()
@@ -171,18 +172,20 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
   test "reclaim scheduling installs and cancels exact OTP timer identity" do
     lifecycle = SubscriberLifecycle.new()
     timer_ref = make_ref()
+    reclaimable = TurnExecution.new()
+    {:ok, active} = TurnExecution.begin_turn(reclaimable)
 
     assert {:start_timer, preparation} =
-             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, true)
+             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, reclaimable)
 
     assert {:ok, scheduled} =
              SubscriberLifecycle.complete_reclaim_schedule(lifecycle, preparation, timer_ref)
 
     assert SubscriberLifecycle.reclaim_timer(scheduled) == timer_ref
-    assert :unchanged = SubscriberLifecycle.reconcile_reclaim(scheduled, true, true)
+    assert :unchanged = SubscriberLifecycle.reconcile_reclaim(scheduled, true, reclaimable)
 
     assert {:cancel_timer, ^timer_ref, cancelled} =
-             SubscriberLifecycle.reconcile_reclaim(scheduled, true, false)
+             SubscriberLifecycle.reconcile_reclaim(scheduled, true, active)
 
     assert SubscriberLifecycle.reclaim_timer(cancelled) == nil
   end
@@ -190,9 +193,10 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
   test "timer completion rejects stale, occupied, and already scheduled lifecycle states" do
     lifecycle = SubscriberLifecycle.new()
     subscriber = self()
+    reclaimable = TurnExecution.new()
 
     assert {:start_timer, preparation} =
-             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, true)
+             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, reclaimable)
 
     attached = attach(lifecycle, subscriber, :driver, make_ref())
 
@@ -220,21 +224,28 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
              SubscriberLifecycle.complete_subscribe(scheduled, preparation, make_ref())
 
     assert SubscriberLifecycle.reclaim_timer(attached) == nil
-    assert {:error, :stale_timer} = SubscriberLifecycle.reclaim_timeout(attached, timer_ref, true)
+
+    assert {:error, :stale_timer} =
+             SubscriberLifecycle.reclaim_timeout(attached, timer_ref, TurnExecution.new())
   end
 
   test "timeout accepts only the installed timer and rechecks turn activity" do
     timer_ref = make_ref()
+    reclaimable = TurnExecution.new()
+    {:ok, active} = TurnExecution.begin_turn(reclaimable)
     scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
 
     assert {:error, :stale_timer} =
-             SubscriberLifecycle.reclaim_timeout(scheduled, make_ref(), true)
+             SubscriberLifecycle.reclaim_timeout(scheduled, make_ref(), reclaimable)
 
-    assert {:keep, kept} = SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, false)
+    assert {:keep, kept} = SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, active)
     assert SubscriberLifecycle.reclaim_timer(kept) == nil
 
     scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
-    assert {:reclaim, reclaimed} = SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, true)
+
+    assert {:reclaim, reclaimed} =
+             SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, reclaimable)
+
     assert SubscriberLifecycle.reclaim_timer(reclaimed) == nil
   end
 
@@ -258,6 +269,126 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
     assert SubscriberLifecycle.reclaim_timer(stopped) == nil
   end
 
+  test "prepare_subscribe and complete_subscribe reject a PID with an active editor reservation until taken" do
+    endpoint = self()
+    reservation = make_ref()
+    reserve_monitor = make_ref()
+
+    assert {:ok, reserved} =
+             SubscriberLifecycle.reserve_editor(
+               SubscriberLifecycle.new(),
+               endpoint,
+               reservation,
+               reserve_monitor
+             )
+
+    assert {:error, :already_reserved} =
+             SubscriberLifecycle.prepare_subscribe(reserved, endpoint, :driver)
+
+    assert {:error, :already_reserved} =
+             SubscriberLifecycle.prepare_subscribe(reserved, endpoint, :viewer)
+
+    assert {:error, :already_reserved} =
+             SubscriberLifecycle.complete_subscribe(
+               reserved,
+               {reserved, endpoint, :driver},
+               make_ref()
+             )
+
+    assert {:ok, consumed, ^reserve_monitor} =
+             SubscriberLifecycle.take_editor_reservation(reserved, endpoint, reservation)
+
+    assert {:monitor, preparation} =
+             SubscriberLifecycle.prepare_subscribe(consumed, endpoint, :driver)
+
+    assert {:ok, attached, :driver_initialized, nil} =
+             SubscriberLifecycle.complete_subscribe(consumed, preparation, make_ref())
+
+    assert SubscriberLifecycle.driver(attached) == endpoint
+  end
+
+  test "reconcile_reclaim and complete_reclaim_schedule respect active editor reservations" do
+    endpoint = self()
+    reservation = make_ref()
+    reserve_monitor = make_ref()
+
+    assert {:ok, reserved} =
+             SubscriberLifecycle.reserve_editor(
+               SubscriberLifecycle.new(),
+               endpoint,
+               reservation,
+               reserve_monitor
+             )
+
+    assert :unchanged =
+             SubscriberLifecycle.reconcile_reclaim(reserved, true, TurnExecution.new())
+
+    assert {:error, :subscriber_attached} =
+             SubscriberLifecycle.complete_reclaim_schedule(reserved, reserved, make_ref())
+
+    timer_ref = make_ref()
+    scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
+
+    assert {:ok, scheduled_with_reservation} =
+             SubscriberLifecycle.reserve_editor(scheduled, endpoint, reservation, reserve_monitor)
+
+    assert {:cancel_timer, ^timer_ref, cancelled} =
+             SubscriberLifecycle.reconcile_reclaim(
+               scheduled_with_reservation,
+               true,
+               TurnExecution.new()
+             )
+
+    assert SubscriberLifecycle.reclaim_timer(cancelled) == nil
+  end
+
+  test "reclaim_timeout keeps the session when an editor reservation is active" do
+    endpoint = self()
+    reservation = make_ref()
+    reserve_monitor = make_ref()
+    timer_ref = make_ref()
+
+    scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
+
+    assert {:ok, scheduled_with_reservation} =
+             SubscriberLifecycle.reserve_editor(scheduled, endpoint, reservation, reserve_monitor)
+
+    assert {:keep, kept} =
+             SubscriberLifecycle.reclaim_timeout(
+               scheduled_with_reservation,
+               timer_ref,
+               TurnExecution.new()
+             )
+
+    assert SubscriberLifecycle.reclaim_timer(kept) == nil
+  end
+
+  test "question access is restricted to driver and cleared on demotion to viewer" do
+    driver = self()
+    viewer = Process.whereis(:init)
+
+    lifecycle =
+      SubscriberLifecycle.new()
+      |> attach(driver, :driver, make_ref())
+      |> SubscriberLifecycle.support_questions(driver)
+      |> attach(viewer, :viewer, make_ref())
+      |> SubscriberLifecycle.support_questions(viewer)
+
+    assert SubscriberLifecycle.question_driver?(lifecycle, driver)
+    refute SubscriberLifecycle.question_driver?(lifecycle, viewer)
+
+    assert %SubscriberAttachment{question_access: :none} =
+             Map.fetch!(lifecycle.attachments, viewer)
+
+    demoted =
+      SubscriberAttachment.new(driver, :driver, make_ref())
+      |> SubscriberAttachment.support_questions()
+      |> SubscriberAttachment.assign_role(:viewer)
+
+    assert demoted.role == :viewer
+    assert demoted.question_access == :none
+  end
+
   defp attach(lifecycle, pid, role, monitor_ref) do
     assert {:monitor, preparation} = SubscriberLifecycle.prepare_subscribe(lifecycle, pid, role)
 
@@ -269,7 +400,7 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
 
   defp install_timer(lifecycle, timer_ref) do
     assert {:start_timer, preparation} =
-             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, true)
+             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, TurnExecution.new())
 
     assert {:ok, next} =
              SubscriberLifecycle.complete_reclaim_schedule(lifecycle, preparation, timer_ref)

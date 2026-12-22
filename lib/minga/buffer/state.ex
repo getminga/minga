@@ -13,6 +13,7 @@ defmodule Minga.Buffer.State do
   alias Minga.Buffer.KeptReview.{Ledger, Observation}
   alias Minga.Buffer.LineTraversal
   alias Minga.Buffer.LocalMarks
+  alias Minga.Buffer.FileMutation
   alias Minga.Buffer.SaveState
   alias Minga.Buffer.Syntax
   alias Minga.Buffer.State.Leases
@@ -46,6 +47,7 @@ defmodule Minga.Buffer.State do
   @enforce_keys [:document]
   defstruct document: nil,
             file_path: nil,
+            backing: nil,
             filetype: :text,
             options_server: Minga.Config.Options.default_server(),
             storage: :local,
@@ -84,6 +86,7 @@ defmodule Minga.Buffer.State do
             leases: %Leases{},
             auto_save_timer: nil,
             auto_save_token: nil,
+            save_conflict_blocked?: false,
             compaction_scheduled: false,
             events_registry: Minga.Events.default_registry()
 
@@ -104,6 +107,7 @@ defmodule Minga.Buffer.State do
   @type t :: %__MODULE__{
           document: Document.t(),
           file_path: String.t() | nil,
+          backing: FileMutation.backing_evidence() | nil,
           filetype: atom(),
           options_server: options_server(),
           storage: storage(),
@@ -143,6 +147,7 @@ defmodule Minga.Buffer.State do
           leases: Leases.t(),
           auto_save_timer: reference() | nil,
           auto_save_token: reference() | nil,
+          save_conflict_blocked?: boolean(),
           compaction_scheduled: boolean(),
           events_registry: Minga.Events.registry()
         }
@@ -174,7 +179,7 @@ defmodule Minga.Buffer.State do
   @doc "Retargets the buffer to a new file path without changing content or dirty state."
   @spec retarget_path(t(), String.t()) :: t()
   def retarget_path(%__MODULE__{} = state, file_path) when is_binary(file_path) do
-    %{state | file_path: file_path}
+    %{state | file_path: file_path, save_conflict_blocked?: false}
   end
 
   @doc """
@@ -187,7 +192,13 @@ defmodule Minga.Buffer.State do
   @spec adopt_saved_path(t(), String.t(), atom()) :: t()
   def adopt_saved_path(%__MODULE__{} = state, file_path, filetype)
       when is_binary(file_path) and is_atom(filetype) do
-    %{state | file_path: file_path, name: nil, filetype: filetype}
+    %{
+      state
+      | file_path: file_path,
+        name: nil,
+        filetype: filetype,
+        save_conflict_blocked?: false
+    }
   end
 
   @doc "Returns save state for content loaded from storage."
@@ -203,6 +214,7 @@ defmodule Minga.Buffer.State do
     %{
       state
       | file_path: path,
+        save_conflict_blocked?: false,
         save_state: SaveState.accept_saved_content(state.save_state, metadata, content)
     }
   end
@@ -210,7 +222,11 @@ defmodule Minga.Buffer.State do
   @doc "Acknowledges disk metadata without changing dirty, version, or the saved content fingerprint."
   @spec acknowledge_disk_metadata(t(), SaveState.metadata()) :: t()
   def acknowledge_disk_metadata(%__MODULE__{} = state, metadata) do
-    %{state | save_state: SaveState.acknowledge_disk_metadata(state.save_state, metadata)}
+    %{
+      state
+      | save_conflict_blocked?: false,
+        save_state: SaveState.acknowledge_disk_metadata(state.save_state, metadata)
+    }
   end
 
   @doc "Returns true when the backing file differs from the saved baseline."
@@ -227,20 +243,40 @@ defmodule Minga.Buffer.State do
   @doc "Records the current version as the save point for dirty tracking."
   @spec mark_saved(t(), SaveState.metadata(), String.t()) :: t()
   def mark_saved(%__MODULE__{} = state, metadata, content) do
-    %{state | save_state: SaveState.mark_saved(state.save_state, metadata, content)}
+    %{
+      state
+      | save_conflict_blocked?: false,
+        save_state: SaveState.mark_saved(state.save_state, metadata, content)
+    }
   end
 
   @doc "Records the current version as the save point of a file that was deleted."
   @spec mark_deleted(t()) :: t()
   def mark_deleted(%__MODULE__{} = state) do
-    %{state | save_state: SaveState.mark_deleted(state.save_state)}
+    %{state | save_conflict_blocked?: false, save_state: SaveState.mark_deleted(state.save_state)}
   end
 
   @doc "Accepts replacement content as a new saved baseline and advances the mutation version once."
   @spec accept_saved_content(t(), SaveState.metadata(), String.t()) :: t()
   def accept_saved_content(%__MODULE__{} = state, metadata, content) do
-    %{state | save_state: SaveState.accept_saved_content(state.save_state, metadata, content)}
+    %{
+      state
+      | save_conflict_blocked?: false,
+        save_state: SaveState.accept_saved_content(state.save_state, metadata, content)
+    }
   end
+
+  @doc "Marks the buffer as blocked on an unresolved auto-save disk conflict."
+  @spec block_save_conflict(t()) :: t()
+  def block_save_conflict(%__MODULE__{} = state), do: %{state | save_conflict_blocked?: true}
+
+  @doc "Clears the auto-save conflict block once the conflict has been resolved."
+  @spec clear_save_conflict(t()) :: t()
+  def clear_save_conflict(%__MODULE__{} = state), do: %{state | save_conflict_blocked?: false}
+
+  @doc "Returns true when auto-save is paused waiting for the user to resolve a disk conflict."
+  @spec save_conflict_blocked?(t()) :: boolean()
+  def save_conflict_blocked?(%__MODULE__{save_conflict_blocked?: blocked?}), do: blocked?
 
   @doc "Returns whether the buffer differs from its saved version."
   @spec dirty?(t()) :: boolean()

@@ -3,17 +3,18 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   alias Minga.Config.Options
   alias Minga.RenderModel.UI.OutputDrawer
-  alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.EffectScheduler
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.RenderModel.UI.DiagnosticsDrawerBuilder
+  alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
   alias MingaEditor.RenderModel.UI.QuickfixDrawerBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.StatusBar.Data, as: StatusBarData
+  alias MingaEditor.UI.Highlight.SemanticLayer
 
   @fields [
     :port_manager,
@@ -49,25 +50,37 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     :presentation_target
   ]
 
-  @enforce_keys @fields
   # Drawer and project home models are derived from editor-owned state at capture time.
   # The quit prompt rides beside them so the minibuffer can show it.
-  defstruct @fields ++
-              [
-                home_tasks: [],
-                conversation_title: nil,
-                minga_tasks: %{},
-                task_titles: %{},
-                transcript_source_scope: nil,
-                tasks_drawer: nil,
-                diagnostics_drawer: nil,
-                quickfix_drawer: nil,
-                output_drawer: nil,
-                quit_prompt: nil,
-                git_clean_tree: nil,
-                chat_enter_sends: true,
-                ctrl_enter: false
-              ]
+  @defaults [
+    home_tasks: [],
+    conversation_title: nil,
+    minga_tasks: %{},
+    task_titles: %{},
+    transcript_source_scope: nil,
+    agent_stop_key_hint: nil,
+    tasks_drawer: nil,
+    diagnostics_drawer: nil,
+    quickfix_drawer: nil,
+    install_output_drawer: nil,
+    output_drawer: nil,
+    quit_prompt: nil,
+    git_clean_tree: nil,
+    chat_enter_sends: true,
+    ctrl_enter: false,
+    text_inset: 0
+  ]
+
+  @enforce_keys @fields
+  defstruct @fields ++ @defaults
+
+  @material_fields (@fields --
+                      [
+                        :last_input_seq,
+                        :force_keyframe?,
+                        :semantic_token_revisions,
+                        :semantic_tokens
+                      ]) ++ Keyword.keys(@defaults)
 
   @type t :: %__MODULE__{
           port_manager: GenServer.server() | nil,
@@ -96,6 +109,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           semantic_tokens: %{pid() => MingaEditor.State.LSP.semantic_layer()},
           semantic_token_revisions: %{pid() => reference()},
           terminal_viewport: term(),
+          text_inset: non_neg_integer(),
           last_input_seq: non_neg_integer(),
           force_keyframe?: boolean(),
           line_spacing: number() | nil,
@@ -104,6 +118,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           presentation_target: MingaEditor.PresentationTarget.t() | nil,
           home_tasks: [MingaEditor.State.Launchpad.task()],
           chat_enter_sends: boolean(),
+          agent_stop_key_hint: String.t() | nil,
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
           minga_tasks: %{String.t() => String.t()},
@@ -112,9 +127,30 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           diagnostics_drawer: Minga.RenderModel.UI.DiagnosticsDrawer.t() | nil,
           quickfix_drawer: Minga.RenderModel.UI.QuickfixDrawer.t() | nil,
+          install_output_drawer: Minga.RenderModel.UI.InstallOutputDrawer.t() | nil,
           output_drawer: OutputDrawer.t() | nil,
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil
         }
+
+  @doc "Compares render inputs exactly, ignoring input echo, base selection and token refresh bookkeeping."
+  @spec same_material?(t(), t()) :: boolean()
+  def same_material?(%__MODULE__{} = left, %__MODULE__{} = right) do
+    left === right or
+      (Enum.all?(@material_fields, &(Map.fetch!(left, &1) === Map.fetch!(right, &1))) and
+         same_semantic_tokens?(left.semantic_tokens, right.semantic_tokens))
+  end
+
+  @spec same_semantic_tokens?(map(), map()) :: boolean()
+  defp same_semantic_tokens?(left, right) do
+    left === right or
+      (map_size(left) == map_size(right) and
+         Enum.all?(left, fn {buffer, layer} ->
+           case right do
+             %{^buffer => other} -> SemanticLayer.same_display?(layer, other)
+             %{} -> false
+           end
+         end))
+  end
 
   @spec from_editor_state(EditorState.t()) :: t()
   @spec from_editor_state(EditorState.t(), WorkspaceIntent.file_identities() | nil) :: t()
@@ -140,6 +176,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       layout: state.render.layout,
       focus_tree: state.render.focus_tree,
       focus_owner: focus_owner,
+      agent_stop_key_hint: MingaEditor.Input.Scoped.agent_stop_key_hint(state, focus_owner),
       act_menu: act_menu(Runtime.state(state.shell_runtime)),
       diff_views: state.git.diff_views,
       git_syncing: EffectScheduler.active_activity?(state.effect_scheduler, :git_syncing),
@@ -149,6 +186,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       semantic_tokens: state.lsp.semantic_tokens,
       semantic_token_revisions: state.lsp.semantic_token_revisions,
       terminal_viewport: state.frontend.terminal_viewport,
+      text_inset: state.frontend.text_inset,
       last_input_seq: state.frontend.last_input_seq,
       force_keyframe?: false,
       line_spacing: Options.get(state.interaction.options_server, :line_spacing) || 1.0,
@@ -163,6 +201,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       tasks_drawer: tasks_drawer,
       diagnostics_drawer: diagnostics_drawer(state, focus_owner.surface == :diagnostics),
       quickfix_drawer: quickfix_drawer(state, focus_owner.surface == :quickfix),
+      install_output_drawer: install_output_drawer(state, focus_owner.surface == :install_output),
       output_drawer: output_drawer(state),
       quit_prompt: state.session.pending_quit,
       chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,
@@ -232,22 +271,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   defp home_tasks(%EditorState{}), do: []
 
   @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
-  defp tasks_drawer(
-         %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
-         focused?
-       ) do
-    MingaEditor.RenderModel.UI.TasksDrawerBuilder.build(
-      MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state),
-      ShellState.drawers(shell),
-      TaskWorkflow.task_time(state),
-      focused?,
-      ShellState.tasks_cover_title(shell),
-      state.conversations,
-      MingaEditor.Agent.TaskOutput.width(state.frontend)
-    )
-  end
-
-  defp tasks_drawer(%EditorState{}, _focused?), do: Minga.RenderModel.UI.TasksDrawer.hidden()
+  defp tasks_drawer(state, focused?),
+    do: MingaEditor.RenderModel.UI.TasksDrawerBuilder.build_for_editor(state, focused?)
 
   @spec diagnostics_drawer(EditorState.t(), boolean()) ::
           Minga.RenderModel.UI.DiagnosticsDrawer.t()
@@ -276,6 +301,20 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   defp quickfix_drawer(%EditorState{}, _focused?), do: %Minga.RenderModel.UI.QuickfixDrawer{}
 
+  @spec install_output_drawer(EditorState.t(), boolean()) ::
+          Minga.RenderModel.UI.InstallOutputDrawer.t()
+  defp install_output_drawer(
+         %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
+         focused?
+       ) do
+    drawer = ShellState.install_output_drawer(shell)
+    job = drawer && MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
+    InstallOutputDrawerBuilder.build(drawer, job, focused?)
+  end
+
+  defp install_output_drawer(%EditorState{}, _focused?),
+    do: Minga.RenderModel.UI.InstallOutputDrawer.hidden()
+
   @spec output_drawer(EditorState.t()) :: OutputDrawer.t() | nil
   defp output_drawer(%EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state),
     do: ShellState.output_drawer(shell, state.render.message_store)
@@ -295,6 +334,15 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   @spec force_keyframe(t()) :: t()
   def force_keyframe(%__MODULE__{} = frame), do: %{frame | force_keyframe?: true}
+
+  @doc "Normalizes transport-only recovery flags when comparing semantic frame identity."
+  @spec semantic_identity(t()) :: t()
+  def semantic_identity(%__MODULE__{} = frame), do: %{frame | force_keyframe?: false}
+
+  @doc "Copies input-echo bookkeeping from a materially identical intent."
+  @spec refresh_bookkeeping(t(), t()) :: t()
+  def refresh_bookkeeping(%__MODULE__{} = target, %__MODULE__{} = incoming),
+    do: %{target | last_input_seq: incoming.last_input_seq}
 
   @doc "Projects an editor intent onto an independently owned frontend connection."
   @spec for_frontend(t(), GenServer.server(), keyword()) :: t()

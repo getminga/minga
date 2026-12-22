@@ -189,6 +189,20 @@ public final class ThemeColors {
         roleRGB[role] ?? editorFgRGB
     }
 
+    /// The role's colour once the theme has sent it, or nil; for fills, where a text fallback would be wrong.
+    public func sentRoleColorRGB(_ role: ColorRole) -> UInt32? {
+        roleRGB[role]
+    }
+
+    /// Whether the theme's committed `surface` role is light, using the same luminance formula as `WhichKeyOverlay`.
+    public var isLightSurface: Bool {
+        let rgb = sentRoleColorRGB(.surface) ?? 0
+        let r = Int((rgb >> 16) & 0xFF)
+        let g = Int((rgb >> 8) & 0xFF)
+        let b = Int(rgb & 0xFF)
+        return (r * 299 + g * 587 + b * 114) > 128_000
+    }
+
     /// The theme's colour for a state, through the state's colour role.
     public func stateColor(_ state: SpineState) -> Color {
         roleColor(state.role)
@@ -337,6 +351,13 @@ public final class ThemeColors {
 
 private struct MotionPausedKey: EnvironmentKey {
     static let defaultValue = false
+}
+
+extension ThemeColors {
+    /// Converts a 24-bit RGB integer sent over the protocol into a SwiftUI `Color`.
+    public func rgbColor(_ rgb: UInt32) -> Color {
+        color(rgb)
+    }
 }
 
 public extension EnvironmentValues {

@@ -267,6 +267,14 @@ pub enum QuickfixDrawerCommand {
     Visit { row: u32 },
 }
 
+/// What the Show output drawer was asked to do. `line` is the 1-based line id on the wire.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallOutputDrawerCommand {
+    Close,
+    Retry,
+    Select { line: u32 },
+}
+
 /// What the output drawer was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutputDrawerCommand {
@@ -542,6 +550,11 @@ pub enum AgentQueueAction {
         workspace_id: u32,
         record_id: Vec<u8>,
     },
+    SendNow {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        row: QueueRow,
+    },
 }
 
 fn write_queue_action(
@@ -629,6 +642,11 @@ impl AgentQueueAction {
                 workspace_id,
                 record_id,
             } => write_queue_action(out, 6, *workspace_id, record_id, None, None),
+            AgentQueueAction::SendNow {
+                workspace_id,
+                record_id,
+                row,
+            } => write_queue_action(out, 7, *workspace_id, record_id, Some(row), None),
         }
     }
 }
@@ -911,6 +929,11 @@ pub enum GuiAction {
         window_id: u16,
         generation: u64,
     },
+    PaneRowFit {
+        window_id: u16,
+        generation: u64,
+        rows: u16,
+    },
     SemanticItemActivate {
         activation: SemanticActivation,
         generation: u32,
@@ -1020,6 +1043,10 @@ pub enum GuiAction {
         offer: u64,
         command: QuickfixDrawerCommand,
     },
+    InstallOutputDrawerAction {
+        offer: u64,
+        command: InstallOutputDrawerCommand,
+    },
     HoverFocus {
         offer_id: u64,
     },
@@ -1114,6 +1141,7 @@ impl GuiAction {
             GuiAction::SearchFocus { .. } => op::GUI_ACTION_SEARCH_FOCUS,
             GuiAction::FileDialogResult { .. } => op::GUI_ACTION_FILE_DIALOG_RESULT,
             GuiAction::FocusWindow { .. } => op::GUI_ACTION_FOCUS_WINDOW,
+            GuiAction::PaneRowFit { .. } => op::GUI_ACTION_PANE_ROW_FIT,
             GuiAction::SemanticItemActivate { .. } => op::GUI_ACTION_SEMANTIC_ITEM_ACTIVATE,
             GuiAction::AgentPromptFit { .. } => op::GUI_ACTION_AGENT_PROMPT_FIT,
             GuiAction::AgentPromptScroll { .. } => op::GUI_ACTION_AGENT_PROMPT_SCROLL,
@@ -1139,6 +1167,9 @@ impl GuiAction {
             GuiAction::DiagnosticsDrawerAction { .. } => op::GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION,
             GuiAction::OutputDrawerAction { .. } => op::GUI_ACTION_OUTPUT_DRAWER_ACTION,
             GuiAction::QuickfixDrawerAction { .. } => op::GUI_ACTION_QUICKFIX_DRAWER_ACTION,
+            GuiAction::InstallOutputDrawerAction { .. } => {
+                op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION
+            }
             GuiAction::HoverFocus { .. } => op::GUI_ACTION_HOVER_FOCUS,
             GuiAction::AgentFolderRecovery { .. } => op::GUI_ACTION_AGENT_FOLDER_RECOVERY,
             GuiAction::TaskReviewAction { .. } => op::GUI_ACTION_TASK_REVIEW_ACTION,
@@ -1349,6 +1380,15 @@ impl GuiAction {
             } => {
                 write_u16(out, *window_id);
                 write_u64(out, *generation);
+            }
+            GuiAction::PaneRowFit {
+                window_id,
+                generation,
+                rows,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+                write_u16(out, *rows);
             }
             GuiAction::SemanticItemActivate {
                 activation,
@@ -1645,6 +1685,16 @@ impl GuiAction {
                         write_u32(out, *row);
                     }
                 }
+            }
+            GuiAction::InstallOutputDrawerAction { offer, command } => {
+                write_u64(out, *offer);
+                let (kind, line) = match command {
+                    InstallOutputDrawerCommand::Close => (0, 0),
+                    InstallOutputDrawerCommand::Retry => (1, 0),
+                    InstallOutputDrawerCommand::Select { line } => (2, *line),
+                };
+                out.push(kind);
+                write_u32(out, line);
             }
             GuiAction::HoverFocus { offer_id } => write_u64(out, *offer_id),
             GuiAction::TaskReviewAction {

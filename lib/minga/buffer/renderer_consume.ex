@@ -4,7 +4,7 @@ defmodule Minga.Buffer.RendererConsume do
 
   The buffer creates this value in the same GenServer call that advances the
   `:renderer` consumer. `snapshot` is an optional bounded line payload for the
-  affected range; it never contains a document.
+  affected range; it never contains a document. `changes` is the plain delta projection for row and review updates. `bounded_deltas` keeps the same edits with their bounds and sources for viewport and fold replay.
 
   The review payload is sparse and qualified by the same lease and change sequence as text.
   """
@@ -40,18 +40,20 @@ defmodule Minga.Buffer.RendererConsume do
     :line_count,
     :change_sequence,
     :changes,
+    :bounded_deltas,
     :snapshot,
     :review_lease,
     :review_damage,
     :review_observation
   ]
-  defstruct List.insert_at(@enforce_keys, -1, {:review_unit_tasks, :retain})
+  defstruct [{:review_unit_tasks, :retain} | @enforce_keys]
 
   @type t :: %__MODULE__{
           version: non_neg_integer(),
           line_count: pos_integer(),
           change_sequence: ChangeLog.sequence(),
           changes: {:ok, [EditDelta.t()]} | :reset_required,
+          bounded_deltas: [ChangeLog.bounded_delta()],
           snapshot: RenderSnapshot.t() | nil,
           review_lease: review_lease() | nil,
           review_damage: review_damage(),

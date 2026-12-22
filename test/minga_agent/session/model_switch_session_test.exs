@@ -57,6 +57,64 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert second =~ "other-model"
   end
 
+  for compact? <- [false, true] do
+    @tag compact_before_resume: compact?
+    test "finished reads stay live across a model switch (compaction: #{compact?})", context do
+      compact? = context.compact_before_resume
+
+      if compact? do
+        assert {:ok, _} =
+                 Options.set(context.options_name, :agent_compaction_reserve_tokens, 49_950)
+
+        assert {:ok, _} =
+                 Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
+      end
+
+      paths = ["a.ex", "b.ex"]
+      Enum.each(paths, &File.write!(Path.join(context.project, &1), "# fixture\n"))
+      calls = Enum.map(paths, &{"read_file", %{"path" => &1}, &1})
+      context = if compact?, do: with_small_model(context), else: context
+      next_model = if compact?, do: "small-model", else: "other-model"
+
+      session =
+        start_session(context,
+          provider_opts: [llm_client: client(hold: [1, 2, 3], tool_calls: calls)]
+        )
+
+      assert :ok = Session.send_prompt(session, "read both files")
+      assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
+      {start, {:replace, _, _, _}} = Session.editor_transcript(session, :snapshot)
+      assert is_integer(start)
+
+      assert :ok = Session.set_model(session, "openai:#{next_model}", Call.timeout())
+      release_request(1)
+
+      assert_receive {:transport_request, 2, ^next_model, messages}
+      {^start, {:replace, _, snapshot, _}} = Session.editor_transcript(session, :snapshot)
+
+      assert for(
+               %{
+                 ordinal: ordinal,
+                 message: {:tool_call, %{name: "read_file", id: id, status: :complete}}
+               } <- snapshot.entries,
+               ordinal >= start,
+               do: id
+             ) == paths
+
+      release_request(2)
+
+      if compact? do
+        assert hd(hd(messages).content).text =~ "context summarization assistant"
+        assert_receive {:transport_request, 3, ^next_model, _messages}
+        {^start, {:replace, _, _, _}} = Session.editor_transcript(session, :snapshot)
+        release_request(3)
+      end
+
+      await_finished(session)
+      assert {nil, {:replace, _, _, _}} = Session.editor_transcript(session, :snapshot)
+    end
+  end
+
   test "a switch while the final response streams applies when that response finishes", context do
     session =
       start_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
@@ -214,14 +272,16 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     item = %{"type" => "compaction", "encrypted_content" => "opaque"}
 
     client = fn model, messages, options ->
-      if server_compaction_request?(messages) do
-        send(owner, {:server_compaction_request, messages})
-        part = ReqLLM.Message.ContentPart.provider_block(:openai, item)
-        stream_response(model, [ReqLLM.StreamChunk.content_part(part)])
-      else
-        count = :atomics.add_get(attempts, 1, 1)
-        send(owner, {:transport_request, count, messages, options})
-        stream_response(model, response_chunks(false, count, []))
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        if server_compaction_request?(messages) do
+          send(owner, {:server_compaction_request, messages})
+          part = ReqLLM.Message.ContentPart.provider_block(:openai, item)
+          stream_response(model, [ReqLLM.StreamChunk.content_part(part)])
+        else
+          count = :atomics.add_get(attempts, 1, 1)
+          send(owner, {:transport_request, count, messages, options})
+          stream_response(model, response_chunks(false, count, []))
+        end
       end
     end
 
@@ -265,10 +325,12 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     attempts = :atomics.new(1, [])
 
     client = fn model, messages, options ->
-      count = :atomics.add_get(attempts, 1, 1)
-      send(owner, {:transport_request, count, messages, options})
-      call? = count == 1
-      stream_response(model, response_chunks(call?, count, opaque?: true))
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(attempts, 1, 1)
+        send(owner, {:transport_request, count, messages, options})
+        call? = count == 1
+        stream_response(model, response_chunks(call?, count, opaque?: true))
+      end
     end
 
     session = start_session(context, provider_opts: [llm_client: client])
@@ -324,6 +386,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     await_finished(session)
   end
 
+  @tag :with_event_log
   test "resuming restores the switched model, records the change, and leaves the default for new sessions alone",
        context do
     session = start_session(context, tool_call?: false)
@@ -367,6 +430,146 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.model_selection(session).policy.reasoning.effort == "low"
   end
 
+  test "choosing a model and a level sets both, and the next switch to that model starts at the level",
+       context do
+    writer =
+      start_supervised!(
+        {Minga.Config.Writer, name: nil, path: Path.join(context.dir, "gui_settings.exs")}
+      )
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [model_defaults: {context.options_name, writer}]
+      )
+
+    target = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_and_level_for_target(
+               session,
+               target,
+               "openai:other-model",
+               "low",
+               Call.timeout()
+             )
+
+    assert Session.model_selection(session).route.model_id == "other-model"
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+
+    assert %{"openai/other-model" => "low"} =
+             Options.get(context.options_name, :agent_thinking_level_model_overrides)
+
+    # Away and back again: the remembered level wins over the default.
+    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "high")
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+  end
+
+  test "switching from an external provider to a native model applies and remembers the chosen or remembered thinking level",
+       context do
+    events = Module.concat(__MODULE__, "SwitchRegistryEvents#{context.suffix}")
+    registry = Module.concat(__MODULE__, "SwitchRegistry#{context.suffix}")
+
+    start_supervised!({Registry, keys: :duplicate, name: events},
+      id: {:ext_events, context.suffix}
+    )
+
+    start_supervised!({MingaAgent.ProviderRegistry, name: registry, events: events})
+    :ok = MingaAgent.ProviderPacks.Native.register(registry)
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(registry,
+        id: "levels_ext",
+        source: :config,
+        module: MingaAgent.Test.LevelProvider,
+        display_name: "Levels"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(registry, reporter, {:ready, "signed in"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(registry, reporter, [
+        %{
+          id: "carbon",
+          name: "Gemini 4 Carbon",
+          thinking_levels: ["low", "medium", "high"],
+          default_thinking_level: "medium"
+        }
+      ])
+
+    writer =
+      start_supervised!(
+        {Minga.Config.Writer, name: nil, path: Path.join(context.dir, "gui_settings.exs")}
+      )
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [
+          provider_registry: registry,
+          events_registry: events,
+          model_defaults: {context.options_name, writer}
+        ]
+      )
+
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    target = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_and_level_for_target(
+               session,
+               target,
+               "openai:other-model",
+               "low",
+               Call.timeout()
+             )
+
+    assert Call.state(session).provider.id == "native"
+    assert Session.model_selection(session).route.model_id == "other-model"
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+
+    assert %{"openai/other-model" => "low"} =
+             Options.get(context.options_name, :agent_thinking_level_model_overrides)
+
+    assert Options.get(context.options_name, :agent_thinking_level) == "low"
+
+    # Switching from the extension provider without an explicit level also respects remembered overrides.
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    assert :ok = Session.set_thinking_level(session, "high")
+    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "medium")
+
+    ext_target = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_for_target(
+               session,
+               ext_target,
+               "openai:other-model",
+               Call.timeout()
+             )
+
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+
+    # When no override or default is set, switching to a native model carries the extension's level in use.
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    assert :ok = Session.set_thinking_level(session, "high")
+    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, nil)
+    ext_target2 = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_for_target(
+               session,
+               ext_target2,
+               "openai:gpt-6.1-sol",
+               Call.timeout()
+             )
+
+    assert Session.model_selection(session).policy.reasoning.effort == "high"
+  end
+
+  @tag :private_oauth
   test "a model without usable credentials is refused and the current model stays", context do
     session = start_session(context, tool_call?: false)
     before = Session.model_selection(session)
@@ -391,6 +594,11 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     send(task.pid, :release_transport)
   end
 
+  defp release_request(count) do
+    assert_receive {:held_request, ^count, pid}
+    send(pid, :release_transport)
+  end
+
   # Reports each model request with the model it went to. The request numbered `hold` waits
   # for `send_release/1`; the first response calls the write tool unless `tool_call?: false`.
   defp client(opts) do
@@ -409,7 +617,9 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     send(owner, {:transport_request, count, model.id, messages})
     send(owner, {:transport_options, count, options})
 
-    if Keyword.get(opts, :hold) == count do
+    if count in List.wrap(Keyword.get(opts, :hold)) do
+      send(owner, {:held_request, count, self()})
+
       receive do
         :release_transport -> :ok
       after
@@ -417,8 +627,10 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       end
     end
 
-    call? = Keyword.get(opts, :tool_call?, true) and count == 1
-    stream_response(model, response_chunks(call?, count, []))
+    with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+      call? = Keyword.get(opts, :tool_call?, true) and count == 1
+      stream_response(model, response_chunks(call?, count, Keyword.take(opts, [:tool_calls])))
+    end
   end
 
   # Adds "openai:small-model", which has a 50,000-token window.

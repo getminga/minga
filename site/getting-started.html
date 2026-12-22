@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Get Started: Minga</title>
-  <meta name="description" content="Install Minga, open a project, connect a model, then approve and review your first live agent edit.">
+  <meta name="description" content="Install Minga, open a project, connect a model, then make and review your first live agent edit.">
   <link rel="canonical" href="https://mingacode.dev/getting-started">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#303446" media="(prefers-color-scheme: dark)">
@@ -13,17 +13,17 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://mingacode.dev/getting-started">
   <meta property="og:title" content="Get Started: Minga">
-  <meta property="og:description" content="Install Minga, open a project, connect a model, then approve and review your first live agent edit.">
+  <meta property="og:description" content="Install Minga, open a project, connect a model, then make and review your first live agent edit.">
   <meta property="og:image" content="https://mingacode.dev/assets/og-minga.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Minga: Elixir code in a Minga window in Catppuccin Frappé, with marks in the margin that show which lines Minga changed">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Get Started: Minga">
-  <meta name="twitter:description" content="Install Minga, open a project, connect a model, then approve and review your first live agent edit.">
+  <meta name="twitter:description" content="Install Minga, open a project, connect a model, then make and review your first live agent edit.">
   <meta name="twitter:image" content="https://mingacode.dev/assets/og-minga.png">
   <meta name="twitter:image:alt" content="Minga: Elixir code in a Minga window in Catppuccin Frappé, with marks in the margin that show which lines Minga changed">
-  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","headline":"Get Started: Minga","description":"Install Minga, open a project, connect a model, then approve and review your first live agent edit.","url":"https://mingacode.dev/getting-started","image":"https://mingacode.dev/assets/og-minga.png","author":{"@type":"Person","name":"Justin Smestad","url":"https://evalcode.com"},"publisher":{"@type":"Organization","name":"Minga","url":"https://mingacode.dev/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://mingacode.dev/"},{"@type":"ListItem","position":2,"name":"Get Started","item":"https://mingacode.dev/getting-started"}]}]}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","headline":"Get Started: Minga","description":"Install Minga, open a project, connect a model, then make and review your first live agent edit.","url":"https://mingacode.dev/getting-started","image":"https://mingacode.dev/assets/og-minga.png","author":{"@type":"Person","name":"Justin Smestad","url":"https://evalcode.com"},"publisher":{"@type":"Organization","name":"Minga","url":"https://mingacode.dev/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://mingacode.dev/"},{"@type":"ListItem","position":2,"name":"Get Started","item":"https://mingacode.dev/getting-started"}]}]}</script>
   <link rel="icon" type="image/svg+xml" href="/assets/minga_dark-transparent.svg">
   <link rel="preload" href="/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
@@ -69,7 +69,7 @@
       <div class="container">
         <p class="learn-breadcrumb">Start here</p>
         <h1>Install Minga and review your first agent edit</h1>
-        <p class="essay-subtitle">Install Minga, open a project, connect a model, then approve one small change and review it in the file.</p>
+        <p class="essay-subtitle">Install Minga, open a project, connect a model, then make one small change and review it in the file.</p>
         <p class="start-prereqs"><strong>You need</strong> an Apple Silicon Mac with Homebrew, or Arch, Omarchy, Ubuntu 24.04+, Debian 13+ or Fedora. You also need an API key from a model provider and a project folder to try it on.</p>
       </div>
     </header>
@@ -98,11 +98,7 @@
               <div class="code-tab-noscript">Apple Silicon macOS · Homebrew</div>
               <pre><code id="gs-brew"># Desktop app (Minga.app)
 brew install --cask getminga/minga/minga-mac
-open -a Minga
-
-# Terminal client (or install both)
-brew install getminga/minga/minga
-minga path/to/project</code></pre>
+open -a Minga</code></pre>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-arch" aria-labelledby="tab-gs-arch" data-copy-id="gs-arch">
@@ -112,7 +108,7 @@ curl -fsSL https://packages.mingacode.dev/minga.asc | sudo pacman-key --add -
 sudo pacman-key --lsign-key 2C5D2396B82C1278D4596A0965711C0C3853857B
 curl -fsSL https://packages.mingacode.dev/arch/minga.conf | sudo tee -a /etc/pacman.conf &gt; /dev/null
 sudo pacman -Syu minga</code></pre>
-              <p>For a desktop window, install <code>sudo pacman -Syu minga-gtk</code>. Use <code>minga --tui</code> to stay in the terminal.</p>
+              <p>Open Minga from your app menu or run <code>minga</code> on Wayland or X11. For headless servers or <code>distrobox</code> containers without GTK4 dependencies, install <code>sudo pacman -Syu minga-headless</code>.</p>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-deb" aria-labelledby="tab-gs-deb" data-copy-id="gs-deb">
@@ -121,14 +117,14 @@ sudo pacman -Syu minga</code></pre>
 curl -fsSL https://packages.mingacode.dev/minga.asc | sudo tee /etc/apt/keyrings/minga.asc &gt; /dev/null
 curl -fsSL https://packages.mingacode.dev/apt/minga.sources | sudo tee /etc/apt/sources.list.d/minga.sources &gt; /dev/null
 sudo apt update &amp;&amp; sudo apt install minga</code></pre>
-              <p>For a desktop window on Ubuntu or Debian, install <code>sudo apt install minga-gtk</code>. Open Minga from your app menu or run <code>minga</code> on Wayland or X11. Use <code>minga --tui</code> to stay in the terminal.</p>
+              <p>Open Minga from your app menu or run <code>minga</code> on Wayland or X11. For headless servers or <code>distrobox</code> containers without GTK4 dependencies, install <code>sudo apt install minga-headless</code>.</p>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-rpm" aria-labelledby="tab-gs-rpm" data-copy-id="gs-rpm">
               <div class="code-tab-noscript">Fedora · dnf</div>
               <pre><code id="gs-rpm">sudo curl -fsSLo /etc/yum.repos.d/minga.repo https://packages.mingacode.dev/rpm/minga.repo
 sudo dnf install minga</code></pre>
-              <p>For a desktop window, install <code>sudo dnf install minga-gtk</code>. Use <code>minga --tui</code> to stay in the terminal.</p>
+              <p>Open Minga from your app menu or run <code>minga</code> on Wayland or X11. For headless servers or <code>distrobox</code> containers without GTK4 dependencies, install <code>sudo dnf install minga-headless</code>.</p>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-source" aria-labelledby="tab-gs-source" data-copy-id="gs-source">
@@ -138,25 +134,27 @@ cd minga
 mise install          # or: asdf install
 mix deps.get
 mix compile &amp;&amp; make native.support
-bin/minga --tui        # builds and starts the terminal client</code></pre>
+bin/minga             # builds and starts the native GUI</code></pre>
+              <p>On Linux, build the GTK4 renderer first with <code>make native.gtk</code> before running <code>bin/minga</code> in your graphical session. On macOS, Xcode is required to build the native GUI.</p>
             </div>
           </div>
 
           <div class="callout">
             <span class="callout-title">What you should see</span>
             <ul>
-              <li><strong>macOS app:</strong> <code>open -a Minga</code> opens a window with Minga's start screen, a short list of actions (open file, file tree, command palette) with the key for each.</li>
-              <li><strong>Terminal client:</strong> <code>minga --version</code> prints <code>minga</code> and a version number, such as <code>minga 0.1.0-dev.412</code>.</li>
+              <li><strong>Desktop window:</strong> <code>open -a Minga</code> on macOS, or launching Minga from your app menu or running <code>minga</code> on Linux, opens a window with Minga's start screen, a short list of actions (open file, file tree, command palette) with the key for each.</li>
+              <li><strong>Command line:</strong> On Linux (or with <code>minga-headless</code>), <code>minga --version</code> prints <code>minga</code> and a version number, such as <code>minga 0.1.0-dev.412</code>.</li>
             </ul>
           </div>
 
-          <p class="start-note">The core package includes its own runtime and updates through your package manager. Linux packages are signed with the key <code>2C5D 2396 B82C 1278 D459 6A09 6571 1C0C 3853 857B</code>. On Fedora, <code>dnf</code> asks you to confirm that key on first install: check that it shows this fingerprint before you accept.</p>
+          <p>If something fails in the desktop app, look for a card at the lower right. The card says what happened and offers the next steps. Click ✕ to dismiss it, or press <kbd>Esc</kbd> in Normal mode. The error stays in <code>*Messages*</code>.</p>
+          <p class="start-note">Each package includes its own runtime and updates through your package manager. Linux packages are signed with the key <code>2C5D 2396 B82C 1278 D459 6A09 6571 1C0C 3853 857B</code>. On Fedora, <code>dnf</code> asks you to confirm that key on first install: check that it shows this fingerprint before you accept.</p>
 
           <details class="essay-details">
             <summary>Direct downloads, upgrades and building from source</summary>
             <div class="essay-details-body">
               <p><strong>Without adding a repository.</strong> Download a standalone <code>.deb</code> or <code>.rpm</code> from <a href="https://github.com/getminga/minga/releases">GitHub Releases</a> and install it with <code>sudo apt install ./minga_*.deb</code> or <code>sudo dnf install ./minga-*.rpm</code>. Linux packages need x86_64 or ARM64 and glibc 2.39 or newer.</p>
-              <p><strong>Upgrades.</strong> Upgrade Homebrew installs with <code>brew upgrade minga</code> or <code>brew upgrade --cask minga-mac</code>. Linux repository installs update with your normal system upgrades.</p>
+              <p><strong>Upgrades.</strong> Upgrade Homebrew installs with <code>brew upgrade --cask minga-mac</code>. Linux repository installs update with your normal system upgrades.</p>
               <p><strong>From source.</strong> Source builds use the toolchains pinned in <code>.tool-versions</code> (Erlang, Elixir, Go, Zig; prefer <code>mise</code>). On Linux, build the GUI with <code>make native.gtk</code> after installing GTK 4.14+ and GObject Introspection development packages. Then run <code>bin/minga</code> in your graphical session. On macOS, the source GUI build needs Xcode.</p>
             </div>
           </details>
@@ -166,8 +164,11 @@ bin/minga --tui        # builds and starts the terminal client</code></pre>
           <h2>2. Open a project</h2>
           <p>Use a project you know, so you can judge the change you ask for later.</p>
 
-          <h3>Terminal client</h3>
-          <p>Start Minga in the project folder:</p>
+          <h3>From the desktop app</h3>
+          <p>On macOS, choose <strong>File → Open…</strong> and pick any file in the project. Minga finds the project from that file: it walks up to the nearest folder that holds a marker such as <code>.git</code>, and scopes file finding and search to that folder. Press <kbd>SPC a v</kbd> to open the conversation and its composer beside your code.</p>
+
+          <h3>From a shell (Linux)</h3>
+          <p>Start the Minga window in the project folder:</p>
           <div class="code-card">
             <div class="code-header">
               <span>Terminal</span>
@@ -176,10 +177,7 @@ bin/minga --tui        # builds and starts the terminal client</code></pre>
             <pre><code id="gs-open">cd path/to/project
 minga .</code></pre>
           </div>
-          <p>Replace <code>path/to/project</code> with your folder. Minga opens in the editor at that folder: the files you had open last time, or the project home. Press <kbd>SPC a v</kbd> to open the conversation and its composer beside your code.</p>
-
-          <h3>macOS app</h3>
-          <p>Choose <strong>File → Open…</strong> and pick any file in the project. Minga finds the project from that file: it walks up to the nearest folder that holds a marker such as <code>.git</code>, and scopes file finding and search to that folder.</p>
+          <p>Replace <code>path/to/project</code> with your folder. Minga opens a window at that folder: the files you had open last time, or the project home. Press <kbd>SPC a v</kbd> to open the conversation and its composer beside your code.</p>
 
           <h3>Two things to know about keys</h3>
           <p>Minga uses Vim keys by default, so a file is always in one of two modes. In <strong>Normal mode</strong> keys are commands. In <strong>Insert mode</strong> keys type text. Press <kbd>i</kbd> to enter Insert mode and <kbd>esc</kbd> to return to Normal mode.</p>
@@ -188,7 +186,7 @@ minga .</code></pre>
 
         <section class="essay-section" id="connect-model">
           <h2>3. Connect a model</h2>
-          <p>The agent needs a model to run on. The shortest path is an API key in an environment variable, set in the terminal that starts Minga:</p>
+          <p>The agent needs a model to run on. When launching Minga from a shell (or running <code>minga-headless</code>), the shortest path is an API key in an environment variable:</p>
           <div class="code-card">
             <div class="code-header">
               <span>Terminal</span>
@@ -200,8 +198,8 @@ minga .</code></pre>
           <p>Replace <code>your-key</code> with a key from your provider's dashboard. Minga gets the variable when it starts. If Minga is already running, quit it first: press <kbd>esc</kbd> twice to leave the composer, then <kbd>SPC q q</kbd>.</p>
           <p>The other providers work the same way: <code>OPENAI_API_KEY</code>, <code>GOOGLE_API_KEY</code>, <code>OPENROUTER_API_KEY</code>, <code>GROQ_API_KEY</code>, <code>MISTRAL_API_KEY</code>, <code>DEEPSEEK_API_KEY</code>.</p>
 
-          <h3>If you have no key set, or you use the macOS app</h3>
-          <p>An app started from Finder or the Dock does not get variables you exported in a terminal. Save the key in Minga instead, from your conversation with the agent: press <kbd>SPC a v</kbd> in Normal mode to open it. The cursor starts in the composer, so type this and press <kbd>↩</kbd>:</p>
+          <h3>Save the key in Minga</h3>
+          <p>An app started from Finder, the Dock, or your Linux desktop menu does not get variables you exported in a shell. Save the key in Minga instead, from your conversation with the agent: press <kbd>SPC a v</kbd> in Normal mode to open it. The cursor starts in the composer, so type this and press <kbd>↩</kbd>:</p>
           <div class="code-card">
             <div class="code-header">
               <span>Composer</span>
@@ -213,14 +211,13 @@ minga .</code></pre>
 
           <h3>Choose the model</h3>
           <p>Run <code>/model</code> in the composer (press <kbd>i</kbd> first if the cursor is not in it). It lists the models your key can reach. Choose one, and the conversation uses it from then on.</p>
-          <p>The agent header keeps the model and its controls together. The modeline tells you when Minga is working or needs your answer. Open Agents to see which agent needs you and what it is asking.</p>
-          <p>Terminal alerts are off by default. Set <code>:agent_notify_terminal</code> to <code>:desktop</code> for a generic background notification on a directly connected foot terminal, <code>:bell</code> for the terminal bell, or <code>:bell_and_desktop</code> for both. Run <code>:checkhealth terminal</code> to see if desktop attention is supported. Other terminals keep in-app attention and any bell you enabled; without focus reporting, no background alert is sent.</p>
+          <p>The composer keeps the model, its thinking level and the conversation's other controls together at its foot. The modeline tells you when Minga is working or needs your answer. Open Agents to see which agent needs you and what it is asking.</p>
           <p>To sign in with a ChatGPT subscription instead of an API key, run <code>/login</code>. <a href="/docs/agent-model-selection.html">Choosing a model</a> covers a default model for new conversations and every provider.</p>
         </section>
 
         <section class="essay-section" id="first-edit">
           <h2>4. Ask for a small change</h2>
-          <p>Ask for something you can check at a glance. Minga asks you before writing the file.</p>
+          <p>Ask for something you can check at a glance. Agent approvals are off by default, so Minga makes the edit without stopping to ask. To opt into the beta approval system, set <code>:agent_tool_approval</code> to <code>:destructive</code> in your config.</p>
 
           <ol class="step-list">
             <li class="step-item">
@@ -243,14 +240,14 @@ minga .</code></pre>
                   <pre><code id="gs-ask">Add a short Troubleshooting section to the end of README.md.</code></pre>
                 </div>
                 <p>If you stop this turn, choose <strong>Continue</strong> to resume it without sending any text you have drafted since then.</p>
-                <p>To show the model a screenshot, drag it onto the conversation in the macOS app, paste the image file's path into the composer, or drop the file on the terminal window. It becomes a marker such as <code>[Image 1]</code> where you pasted it, and the model sees the image at that point in your message. PNG, JPEG, GIF and WebP files up to 5 MB work, with a model that accepts images. Click a marker to open the image, or click its × in the macOS app to remove it.</p>
+                <p>To show the model a screenshot, drag it onto the conversation in the macOS app or paste the image file's path into the composer. It becomes a marker such as <code>[Image 1]</code> where you pasted it, and the model sees the image at that point in your message. PNG, JPEG, GIF and WebP files up to 5 MB work, with a model that accepts images. Click a marker to open the image, or click its × in the macOS app to remove it.</p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">03</span>
               <div>
-                <h3>Approve the edit</h3>
-                <p>Before the agent changes the file, Minga shows an approval card. Use the card's buttons. To use keys, press <kbd>esc</kbd> twice to leave the composer, as the card says while you type, then <kbd>y</kbd> to approve this one call or <kbd>n</kbd> to deny it. <kbd>a</kbd> trusts the tool for the rest of the session, and <kbd>t</kbd> for the rest of the turn. With the agent command sandbox on, shell commands that stay inside it run without a card; one that needs network or a write outside the project asks, names what it needs, and offers <kbd>l</kbd> to trust that kind of command for the session or <kbd>a</kbd> to trust it always in this project.</p>
+                <h3>Approvals are optional</h3>
+                <p>Agent approvals are off by default; the approval system is a beta you can opt into with <code>set :agent_tool_approval, :destructive</code> in your config. When enabled, Minga shows an approval card before the agent changes a file. Use the card's buttons. To use keys, press <kbd>esc</kbd> twice to leave the composer, as the card says while you type, then <kbd>y</kbd> to approve this one call or <kbd>n</kbd> to deny it. <kbd>a</kbd> trusts the tool for the rest of the session, and <kbd>t</kbd> for the rest of the turn. With the agent command sandbox on, shell commands that stay inside it run without a card; one that needs network or a write outside the project asks, names what it needs, and offers <kbd>l</kbd> to trust that kind of command for the session or <kbd>a</kbd> to trust it always in this project.</p>
               </div>
             </li>
           </ol>
@@ -260,8 +257,8 @@ minga .</code></pre>
 
         <section class="essay-section" id="review">
           <h2>5. Review it</h2>
-          <p>Open the edited file and look for Minga's mark in the margin. Press <kbd>]h</kbd> to go to the next change, or <kbd>SPC a r</kbd> to see the agent's changed files together.</p>
-          <p>At the changed line, press <kbd>SPC a y</kbd> to keep it or <kbd>SPC a d</kbd> to reject it. Keep leaves the bytes as they are. Reject removes Minga's change without removing your own edits. The <a href="/docs/agentic-keymap.html#in-the-agent-review">key reference</a> has the review commands.</p>
+          <p>Open the edited file and look for Minga's mark in the margin. Press <kbd>]h</kbd> to go to the next change, or <kbd>SPC a r</kbd> to see the agent's changed files together. On macOS, you can also click Review below a reply that changed files.</p>
+          <p>At the changed line, press <kbd>⌘↩</kbd> (<kbd>⌃↩</kbd> in terminals and on Linux, or <kbd>SPC a y</kbd>) to keep it or <kbd>⌘⌫</kbd> (<kbd>⌃⌫</kbd>, or <kbd>SPC a d</kbd>) to reject it. Keep leaves the bytes as they are. Reject removes Minga's change without removing your own edits. The <a href="/docs/agentic-keymap.html#in-the-agent-review">key reference</a> has the review commands.</p>
         </section>
         <section class="essay-section" id="defaults">
           <h2>Keys and commands for your next session</h2>
@@ -281,6 +278,10 @@ minga .</code></pre>
               <span class="spec-detail"><strong>Save, and quit.</strong> <code>:w</code> and <code>:q</code> work too.</span>
             </li>
             <li class="spec-row">
+              <span class="spec-key"><kbd>SPC b m</kbd> / <kbd>SPC b W</kbd></span>
+              <span class="spec-detail"><strong>Read Messages or Warnings below your file.</strong> Search with <kbd>/</kbd>, jump to the latest output with <kbd>G</kbd>, or press <kbd>q</kbd> to close the drawer.</span>
+            </li>
+            <li class="spec-row">
               <span class="spec-key"><kbd>SPC a v</kbd></span>
               <span class="spec-detail"><strong>Open the conversation,</strong> or go back to where you were. From a file you opened in a conversation, it returns to that conversation with your unsent draft.</span>
             </li>
@@ -290,11 +291,11 @@ minga .</code></pre>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a q q</kbd></span>
-              <span class="spec-detail"><strong>Focus the conversation queue.</strong> <kbd>dd</kbd> removes the selected message, <kbd>p</kbd> or <kbd>P</kbd> puts it back, and <kbd>↩</kbd> opens it for editing. Removed messages are not sent unless you put them back.</span>
+              <span class="spec-detail"><strong>Focus the conversation queue.</strong> <kbd>s</kbd> sends the selected message now, <kbd>dd</kbd> removes it, <kbd>p</kbd> or <kbd>P</kbd> puts it back, and <kbd>↩</kbd> opens it for editing. Removed messages are not sent unless you put them back.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a l</kbd></span>
-              <span class="spec-detail"><strong>Agents drawer.</strong> Every agent Minga is running, needs-you first, with the shell jobs and services each agent runs beneath it; <kbd>x</kbd> on one stops it. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd>, <kbd>l</kbd> or <kbd>n</kbd> as its card offers, start a background agent with <kbd>c</kbd>, close with <kbd>q</kbd>. On a failed agent, press <kbd>o</kbd> to read the retained output, <kbd>↩</kbd> to visit the offered source location, or <kbd>f</kbd> to ask Minga about that result in its unsent draft.</span>
+              <span class="spec-detail"><strong>Agents drawer.</strong> Every agent Minga is running, needs-you first, with the shell jobs and services each agent runs beneath it; <kbd>x</kbd> on one stops it. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd>, <kbd>l</kbd> or <kbd>n</kbd> as its card offers, start a background agent with <kbd>c</kbd>, close with <kbd>q</kbd>. If an agent's turn fails after it starts, press <kbd>o</kbd> to read the retained output. From there, press <kbd>↩</kbd> to visit the offered source location or <kbd>f</kbd> to ask Minga about that result in its unsent draft.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a r</kbd></span>
@@ -310,11 +311,15 @@ minga .</code></pre>
           <ul class="spec-ledger">
             <li class="spec-row">
               <span class="spec-key"><kbd>↩</kbd> / <kbd>⌥↩</kbd></span>
-              <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode, and while the agent works it queues your message for after the current step, as in Claude Code. <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
+              <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode, and while the agent works it queues your message for after its turn, as in Claude Code; a second <kbd>↩</kbd> on the empty composer sends the first queued message now. <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
             </li>
             <li class="spec-row">
-              <span class="spec-key"><kbd>⌃↩</kbd> / <kbd>⌃X ⌃S</kbd></span>
-              <span class="spec-detail"><strong>Send now.</strong> While the agent works, this steers the running turn instead of waiting. A terminal without the Kitty keyboard protocol sends <kbd>⌃↩</kbd> as <kbd>↩</kbd>, which queues; <kbd>⌃X ⌃S</kbd> works in every terminal.</span>
+              <span class="spec-key"><kbd>⌃↩</kbd></span>
+              <span class="spec-detail"><strong>Send now.</strong> While the agent works, it reads your message after its current step instead of waiting for the turn to end.</span>
+            </li>
+            <li class="spec-row">
+              <span class="spec-key"><kbd>/</kbd> / <kbd>@</kbd></span>
+              <span class="spec-detail"><strong>Find a command or a file.</strong> <kbd>/</kbd> at the start of a message lists the commands by purpose, and <kbd>@</kbd> lists files with the filename first. <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Tab</kbd> puts the highlighted one in your message, and <kbd>esc</kbd> closes the list.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><code>/model &lt;name&gt;</code></span>
@@ -341,7 +346,7 @@ minga .</code></pre>
           <details class="essay-details">
             <summary>Prefer desktop shortcuts to Vim keys?</summary>
             <div class="essay-details-body">
-              <p>Add one line to <code>~/.config/minga/config.exs</code>, then reload with <kbd>SPC h r</kbd>. In a review, desktop shortcuts use Alt+Down and Alt+Up to step through changes, Cmd+Enter (Ctrl+Enter in the terminal) to accept and Cmd+Backspace (Ctrl+Backspace in the terminal) to reject.</p>
+              <p>Add one line to <code>~/.config/minga/config.exs</code>, then reload with <kbd>SPC h r</kbd>. In a review, desktop shortcuts use Alt+Down and Alt+Up to step through changes, Cmd+Enter (Ctrl+Enter on Linux) to accept and Cmd+Backspace (Ctrl+Backspace on Linux) to reject.</p>
               <div class="code-card is-frappe" style="margin-bottom:0;">
                 <div class="code-header">
                   <span>~/.config/minga/config.exs</span>
@@ -357,7 +362,7 @@ set <span class="tok-atom">:editing_model</span>, <span class="tok-atom">:cua</s
           <details class="essay-details">
             <summary>Other ways to open a file</summary>
             <div class="essay-details-body">
-              <p>In a terminal, <code>minga path/to/file</code> opens that file, and <code>minga</code> on its own opens the start screen.</p>
+              <p>From a shell on Linux, <code>minga path/to/file</code> opens that file in a Minga window, and <code>minga</code> on its own opens the start screen. On macOS, use <code>open -a Minga path/to/file</code>.</p>
               <p>On macOS, Minga appears under <strong>Open With</strong> in Finder for any file, including dotfiles and scripts without an extension. To make it the default editor for a kind of file, select one in Finder, choose <strong>File → Get Info</strong>, pick Minga under <strong>Open with</strong>, and click <strong>Change All…</strong>.</p>
             </div>
           </details>

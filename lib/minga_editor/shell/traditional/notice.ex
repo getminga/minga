@@ -13,27 +13,30 @@ defmodule MingaEditor.Shell.Traditional.Notice do
   @type id :: non_neg_integer()
   @typedoc "The buffer revision, cursor and tab that a source-local recovery action was offered for."
   @type action_source ::
-          {pid(), non_neg_integer(), Minga.Buffer.position(), MingaEditor.State.Tab.id() | nil}
+          {pid(), {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, Minga.Buffer.position(),
+           MingaEditor.State.Tab.id() | nil}
   @typedoc "A notice's message, and the next steps it names (`docs/design/anatomy.md`, \"Notice\")."
   @type t :: %__MODULE__{
           id: id(),
           message: String.t() | nil,
           actions: [Action.t()],
           action_source: action_source() | nil,
+          owner: reference() | nil,
           timer: reference() | nil
         }
 
-  defstruct id: 0, message: nil, actions: [], action_source: nil, timer: nil
+  defstruct id: 0, message: nil, actions: [], action_source: nil, owner: nil, timer: nil
 
   @doc "Publishes a latest-wins notice, with the next steps it names, and advances its semantic identity."
-  @spec publish(t(), String.t(), [Action.t()], action_source() | nil) :: t()
-  def publish(%__MODULE__{} = notice, message, actions \\ [], action_source \\ nil)
+  @spec publish(t(), String.t(), [Action.t()], action_source() | nil, reference() | nil) :: t()
+  def publish(%__MODULE__{} = notice, message, actions \\ [], action_source \\ nil, owner \\ nil)
       when is_binary(message) and is_list(actions) do
     %__MODULE__{
       id: notice.id + 1,
       message: message,
       actions: actions,
-      action_source: action_source
+      action_source: action_source,
+      owner: owner
     }
   end
 
@@ -86,5 +89,5 @@ defmodule MingaEditor.Shell.Traditional.Notice do
   defp clear(%__MODULE__{message: nil, timer: nil, actions: []} = notice), do: notice
 
   defp clear(%__MODULE__{} = notice),
-    do: %{notice | message: nil, actions: [], action_source: nil, timer: nil}
+    do: %{notice | message: nil, actions: [], action_source: nil, owner: nil, timer: nil}
 end

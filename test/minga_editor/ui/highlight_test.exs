@@ -75,7 +75,7 @@ defmodule Minga.HighlightTest do
         HighlightFixture.with_spans(original, [Span.new(4, 7, 0)], "xxxxxxxx"),
         HighlightFixture.with_spans(original, [Span.new(0, 3, 0)], "xxxxxxxx"),
         Highlight.put_names(original, ["string"]),
-        Highlight.retheme(original, Theme.get!(:one_light)),
+        Highlight.retheme(original, Theme.get!(:catppuccin_latte)),
         Highlight.with_face_registry(
           original,
           Highlight.new(%{"keyword" => [fg: 0x123456]}).face_registry
@@ -663,7 +663,7 @@ defmodule Minga.HighlightTest do
 
   describe "from_theme/1" do
     test "builds a face registry that resolves direct and dotted inherited styles" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       hl = Highlight.from_theme(theme)
       assert hl.face_registry != nil
       assert hl.theme == theme.syntax
@@ -717,21 +717,21 @@ defmodule Minga.HighlightTest do
       spans = [Span.new(0, 7, 0)]
 
       hl =
-        Highlight.from_theme(MingaEditor.UI.Theme.get!(:doom_one))
+        Highlight.from_theme(MingaEditor.UI.Theme.get!(:catppuccin_frappe))
         |> Highlight.put_names(["keyword"])
         |> HighlightFixture.with_spans(spans, "keyword")
 
       before_fg = MingaEditor.UI.Face.Registry.style_for(hl.face_registry, "keyword").fg
 
-      one_light = MingaEditor.UI.Theme.get!(:one_light)
-      rethemed = Highlight.retheme(hl, one_light)
+      latte = MingaEditor.UI.Theme.get!(:catppuccin_latte)
+      rethemed = Highlight.retheme(hl, latte)
 
       # Parse results are theme-independent and survive the swap.
       assert line_store(rethemed) == line_store(hl)
       assert Highlight.capture_names(rethemed) == {"keyword"}
 
       # Colors come from the new theme.
-      assert rethemed.theme == one_light.syntax
+      assert rethemed.theme == latte.syntax
       after_fg = MingaEditor.UI.Face.Registry.style_for(rethemed.face_registry, "keyword").fg
       assert after_fg != before_fg
     end

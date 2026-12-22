@@ -32,6 +32,27 @@ defmodule MingaEditor.State.RenderCorrelationTest do
     assert RenderCorrelation.scheduled_identity(cleared) == nil
   end
 
+  test "render timer admission rejects stale or ahead identities when no timer is active" do
+    correlation = RenderCorrelation.new()
+    first_identity = RenderCorrelation.next_timer_identity(correlation)
+    {:scheduled, scheduled} = RenderCorrelation.schedule(correlation, first_identity, make_ref())
+
+    active_timer = RenderCorrelation.timer_reference(scheduled)
+
+    assert {:coalesced, ^scheduled} =
+             RenderCorrelation.schedule(scheduled, first_identity, make_ref())
+
+    assert RenderCorrelation.timer_reference(scheduled) == active_timer
+
+    cleared = RenderCorrelation.clear_timer(scheduled)
+    refute RenderCorrelation.scheduled?(cleared)
+
+    ahead_identity = {:render_window, 3}
+    assert {:stale, ^cleared} = RenderCorrelation.schedule(cleared, first_identity, make_ref())
+    assert {:stale, ^cleared} = RenderCorrelation.schedule(cleared, ahead_identity, make_ref())
+    refute RenderCorrelation.scheduled?(cleared)
+  end
+
   test "timer replacement gives the new window a distinct identity and rejects stale delivery" do
     correlation = RenderCorrelation.new()
     old_identity = RenderCorrelation.next_timer_identity(correlation)
@@ -143,10 +164,15 @@ defmodule MingaEditor.State.RenderCorrelationTest do
     assert RenderCorrelation.classify_receipt(accepted, 3, 22) ==
              {:stale, :stale_receipt_revision}
 
-    assert RenderCorrelation.classify_receipt(accepted, 4, 21) ==
+    assert RenderCorrelation.classify_receipt(accepted, 4, 22) ==
+             {:stale, :ahead_of_intent}
+
+    {submitted, 4} = RenderCorrelation.submit(accepted)
+
+    assert RenderCorrelation.classify_receipt(submitted, 4, 21) ==
              {:stale, :stale_sequence}
 
-    assert RenderCorrelation.classify_receipt(accepted, 4, 22) == {:fresh, 4}
+    assert RenderCorrelation.classify_receipt(submitted, 4, 22) == {:fresh, 4}
   end
 
   test "legacy revision zero normalizes to frame sequence before any submitted intent" do

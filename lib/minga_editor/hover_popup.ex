@@ -30,7 +30,7 @@ defmodule MingaEditor.HoverPopup do
             selected_link: nil
 
   @type code_source :: %{
-          optional(:presentation) => non_neg_integer(),
+          optional(:native_hit) => MingaEditor.Mouse.TextEvent.t(),
           optional(:terminal_caret_row) => non_neg_integer() | nil,
           optional(:review_offer) => Minga.Buffer.Process.review_target() | nil,
           optional(:actions_key) => String.t(),
@@ -40,6 +40,7 @@ defmodule MingaEditor.HoverPopup do
           viewport: MingaEditor.Viewport.t(),
           buffer: pid(),
           version: non_neg_integer(),
+          sequence: non_neg_integer(),
           position: Minga.Buffer.Document.position(),
           anchor: {non_neg_integer(), non_neg_integer()},
           path: String.t() | nil
@@ -283,7 +284,7 @@ defmodule MingaEditor.HoverPopup do
       Enum.reduce(lines, {[], 0}, fn {segments, _kind}, {links, row} ->
         {links, _bytes} =
           Enum.reduce(segments, {links, 0}, fn
-            {label, {:link, url}}, {links, byte} ->
+            {label, {kind, url}}, {links, byte} when kind in [:link, :bold_link, :code_link] ->
               {[{row, byte, {:documentation_url, url}} | links], byte + byte_size(label)}
 
             {text, _style}, {links, byte} ->

@@ -21,7 +21,8 @@ config = case args do
     %Minga.LSP.ServerConfig{name: :fixture, command: python, args: [fixture, "--server", root, mode]}
 end
 {:ok, supervisor} = Supervisor.start_link(
-  [Minga.Events, Minga.Config.Options, Minga.Diagnostics, Minga.LSP.Supervisor], strategy: :one_for_one
+  [Minga.Events, Minga.Config.Options, Minga.Diagnostics, Minga.LSP.Client.Metadata, Minga.LSP.Supervisor],
+  strategy: :one_for_one
 )
 Process.unlink(supervisor)
 Minga.Events.subscribe(:lsp_status_changed)

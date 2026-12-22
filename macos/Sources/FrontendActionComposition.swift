@@ -37,6 +37,7 @@ nonisolated public enum FrontendActionComposition {
         case .question(let request):
             .agentQuestionAction(offer: request.offer, step: request.step, action: request.action, index: request.index)
         case .stopTurn(let target): .agentStopTurn(target)
+        case .reviewChanges(let target): .agentReviewOpen(target)
         case .continueTurn(let target): .agentContinueTurn(target)
         case .startRemedy(let kind): .agentStartRemedy(kind)
         case .chatScrolledAwayFromBottom: .chatScrolledAwayFromBottom
@@ -108,6 +109,14 @@ nonisolated public enum FrontendActionComposition {
             .diagnosticsDrawerAction(offer: offer, kind: 1, row: row)
         case .remedy(let offer, let action):
             .diagnosticsDrawerAction(offer: offer, kind: diagnosticsRemedyKind(action), row: 0)
+        }
+    }
+
+    public static func outbound(_ action: InstallOutputDrawerView.Action) -> OutboundAction {
+        switch action {
+        case .close(let offer): .installOutputDrawerAction(offer: offer, kind: 0, line: 0)
+        case .retry(let offer): .installOutputDrawerAction(offer: offer, kind: 1, line: 0)
+        case .select(let offer, let line): .installOutputDrawerAction(offer: offer, kind: 2, line: line)
         }
     }
 

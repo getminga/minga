@@ -19,10 +19,12 @@ defmodule MingaEditor.Renderer.EditHistory do
   defstruct @enforce_keys
 
   @typedoc "Every edit in `(from, to]`, newest first, each with its sequence."
+  @type entry :: {ChangeLog.sequence(), ChangeLog.bounded_delta()}
+
   @type t :: %__MODULE__{
           from: ChangeLog.sequence(),
           to: ChangeLog.sequence(),
-          edits: [{ChangeLog.sequence(), EditDelta.t()}]
+          edits: [entry()]
         }
 
   @doc "Returns a history that knows the edits after `sequence`, none yet."
@@ -32,16 +34,14 @@ defmodule MingaEditor.Renderer.EditHistory do
 
   @doc "Records one renderer observation of the buffer. With no history yet, starts one."
   @spec record(t() | nil, RendererConsume.t()) :: t()
-  def record(%__MODULE__{to: to} = history, %RendererConsume{changes: {:ok, deltas}} = consumed) do
+  def record(history, %RendererConsume{changes: {:ok, _}, bounded_deltas: deltas} = consumed) do
     first = consumed.change_sequence - length(deltas)
 
-    if first == to,
-      do: append(history, first, deltas),
-      else: append(new(first), first, deltas)
+    case history do
+      %__MODULE__{to: ^first} -> append(history, first, deltas)
+      _ -> append(new(first), first, deltas)
+    end
   end
-
-  def record(nil, %RendererConsume{changes: {:ok, deltas}} = consumed),
-    do: record(new(consumed.change_sequence - length(deltas)), consumed)
 
   def record(_history, %RendererConsume{} = consumed), do: new(consumed.change_sequence)
 
@@ -51,7 +51,7 @@ defmodule MingaEditor.Renderer.EditHistory do
   def between(%__MODULE__{} = history, from, to)
       when from >= history.from and to <= history.to and from <= to do
     edits =
-      Enum.reduce(history.edits, [], fn {sequence, delta}, acc ->
+      Enum.reduce(history.edits, [], fn {sequence, {delta, _, _, _}}, acc ->
         if sequence > from and sequence <= to, do: [delta | acc], else: acc
       end)
 
@@ -60,11 +60,26 @@ defmodule MingaEditor.Renderer.EditHistory do
 
   def between(_history, _from, _to), do: :unavailable
 
-  @spec append(t(), ChangeLog.sequence(), [EditDelta.t()]) :: t()
-  defp append(%__MODULE__{} = history, first, deltas) do
+  @doc "Returns edits with bounds and sources after `from` up to `to`, in edit order, or `:unavailable`."
+  @spec bounded_between(t() | nil, ChangeLog.sequence(), ChangeLog.sequence()) ::
+          {:ok, [ChangeLog.bounded_delta()]} | :unavailable
+  def bounded_between(%__MODULE__{} = history, from, to)
+      when from >= history.from and to <= history.to and from <= to do
+    edits =
+      Enum.reduce(history.edits, [], fn {sequence, edit}, acc ->
+        if sequence > from and sequence <= to, do: [edit | acc], else: acc
+      end)
+
+    {:ok, edits}
+  end
+
+  def bounded_between(_history, _from, _to), do: :unavailable
+
+  @spec append(t(), ChangeLog.sequence(), [ChangeLog.bounded_delta()]) :: t()
+  defp append(%__MODULE__{} = history, first, bounded_deltas) do
     {edits, to} =
-      Enum.reduce(deltas, {history.edits, first}, fn delta, {edits, sequence} ->
-        {[{sequence + 1, delta} | edits], sequence + 1}
+      Enum.reduce(bounded_deltas, {history.edits, first}, fn edit, {edits, sequence} ->
+        {[{sequence + 1, edit} | edits], sequence + 1}
       end)
 
     case Enum.split(edits, @max_edits) do

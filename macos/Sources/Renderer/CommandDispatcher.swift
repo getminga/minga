@@ -1,25 +1,34 @@
-/// Routes decoded protocol commands to FrameState and GUIState, triggering rendering.
+/// Publishes what the shared Rust core commits onto FrameState and GUIState, triggering rendering.
 ///
 /// Rendering is semantic-first: content flows through gui_window_content (0x80)
-/// and the dedicated gui_* opcodes. The cell-paradigm commands (draw_text,
-/// set_cursor, clear, region tracking) were retired in protocol_version 2.
+/// and the dedicated gui_* opcodes, which the core decodes and commits. Swift
+/// never decodes a packet.
 ///
 /// ## Frame transactions (#2747)
 ///
-/// Every BEAM frame is bracketed by `begin_frame` and `commit_frame`. Between
-/// the two, commands compile into typed domain updates in a value-semantic
-/// `PreparedFrameTransactionBuilder`; presented state remains untouched.
-/// Window deltas and resource references resolve while staging. Commit validates
-/// ordering and freezes the builder before entering one focused GUI publication
-/// boundary, so an invalid frame cannot partially publish.
+/// Every BEAM frame is bracketed by `begin_frame` and `commit_frame`. The reader
+/// thread frames each packet through the core's framer, and on the main thread
+/// the `FrameCommitAuthority` (the shared Rust core, `EditorCoreSession`) settles
+/// its deliveries in wire order: it alone decides whether each frame commits,
+/// checks its identity, content and resource weight, and answers the BEAM.
+/// A frame publishes in one focused GUI publication boundary only when the core
+/// applied it, so an invalid frame cannot partially publish. What it publishes is
+/// the core's: the committed editor, chrome and conversation, and what the frame
+/// changed (`MingaFrameFacts`).
 ///
-/// Rejection (truncation via double-begin, seq mismatch, base mismatch, or a
-/// decode failure surfaced while a transaction is open) discards the builder
-/// and requests a fresh keyframe via `onRequestKeyframe`. A subtle
-/// resync-pending hint (`GUIState.resyncState`) is raised until the next clean
-/// commit lands.
+/// A rejection from the core publishes nothing and, when the core asks
+/// for recovery, raises a subtle resync-pending hint (`GUIState.resyncState`)
+/// until a keyframe commits. Shell effects (title, window background,
+/// clipboard, fonts and registered fonts, protocol errors, quit responses,
+/// desktop notifications, the link cursor, presentation operations, the file
+/// dialog, file location actions and drop results) come only from the core's
+/// effect queue, drained once after each settlement.
+/// Extension runtime messages are effects of the frame that carried them too:
+/// each reaches `GUIState.frontendExtensions` once, in wire order, right after
+/// the frame publishes.
 
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 import Foundation
 import AppKit
@@ -30,18 +39,6 @@ private enum FileTreeNavigationCodepoints {
     static let upKey: UInt32 = 107
     static let downArrow: UInt32 = 57353
     static let upArrow: UInt32 = 57352
-}
-
-private struct TerminalRejectionSignature: Equatable {
-    let generation: UInt32
-    let frameSeq: UInt32
-    let lastGoodFrameSeq: UInt32
-    let reason: UInt8
-}
-
-private struct CorrelatedFailureIdentity: Equatable {
-    let generation: UInt32
-    let frameSeq: UInt32
 }
 
 private enum CompletionNavigationCodepoints {
@@ -65,6 +62,8 @@ package enum ApplicationCommitEffect: Equatable {
     case documentEditedChanged(Bool)
     case linkCursorChanged(Bool)
     case lineSpacingChanged(Float)
+    /// The committed frame started or stopped drawing gutter margins, which changes the text inset the editor reports.
+    case gutterMarginsChanged(Bool)
     case cursorAnimationChanged(Bool)
     case focusOwnerChanged(Wire.FocusOwner)
     case accessibilityModeChanged(String)
@@ -79,15 +78,10 @@ package enum ApplicationCommitEffect: Equatable {
 
 private enum CommitEffect {
     case application(ApplicationCommitEffect)
-    case clipboardWrite(target: UInt8, text: String)
-    case extensionRuntime(FrontendExtensionRuntimeMessage)
-    case applicationQuitResponse(ApplicationQuitResponse)
-    case debugLog(String)
     case warningLog(String)
-    case errorLog(String)
 }
 
-/// Dispatches render commands to FrameState (metadata) and GUIState (chrome).
+/// Publishes the core's committed frames to FrameState (metadata) and GUIState (chrome).
 @MainActor
 package final class CommandDispatcher {
     package typealias ApplicationEffectSink = @MainActor (ApplicationCommitEffect) -> Void
@@ -98,8 +92,7 @@ package final class CommandDispatcher {
     /// Font manager for per-span font family support.
     package var fontManager: FontManager?
 
-    /// Called after each `commit_frame` command promotes its staged transaction.
-    /// The renderer hooks into this to trigger a GPU frame.
+    /// Called after publication of a new committed editor snapshot, not a chrome-only frame.
     package var onFrameReady: (() -> Void)?
 
     /// Called after each `commit_frame` command so recovery logic knows the
@@ -107,12 +100,13 @@ package final class CommandDispatcher {
     /// frame-transaction model in #2219 child D).
     package var onFramePresented: (() -> Void)?
 
-    /// Called on any frame-transaction invalidation (#2219 child D). The
-    /// parameter is `last_good_frame_seq`: the most recent frame_seq this
-    /// dispatcher committed cleanly, or 0 if it has none. The app wires this to
-    /// `ProtocolEncoder.send(.requestKeyframe(...))` so the BEAM re-sends the next
-    /// frame as a full keyframe.
+    /// Called when the core rejects a frame for recovery and no keyframe is already awaited. The
+    /// parameter is `last_good_frame_seq`, the core's committed frame_seq (0 for none). A test seam:
+    /// production recovery is driven by the core's `frame_rejected` status.
     package var onRequestKeyframe: ((UInt32) -> Void)?
+
+    /// Delivers one out-of-band `reset_probe(epoch)` after resetting protocol state so the app sends an epoch-tagged `ready`.
+    package var onResetProbe: ((UInt32) -> Void)?
 
     /// Delivers the BEAM-owned result for one correlated AppKit quit request.
     package var onApplicationQuitResponse: ((ApplicationQuitResponse) -> Void)?
@@ -142,10 +136,9 @@ package final class CommandDispatcher {
     /// All GUI chrome sub-states. Injected at init from AppDelegate.
     /// Non-optional: forgetting to wire this is a compile-time error.
     package let guiState: GUIState
-    private let resourcePolicy: FrameResourcePolicy
     private let applicationEffectSink: ApplicationEffectSink
 
-    /// Local identity of the BEAM connection whose decoded work may mutate this dispatcher.
+    /// Local identity of the BEAM connection whose packets may mutate this dispatcher.
     package private(set) var connectionID: UInt64 = 0
 
     /// Records input-to-apply and input-to-presentation as separate milestones.
@@ -155,28 +148,122 @@ package final class CommandDispatcher {
     /// Correlates exact presentation postconditions without depending on telemetry.
     package let operationReadiness = OperationReadinessTracker()
 
-    /// Input sequence attached to the newest applied frame awaiting a draw.
+    /// Input sequence attached to the newest committed editor snapshot awaiting a draw.
     private var pendingPresentationInputSeq: UInt32 = 0
+    /// A chrome-only echo may precede an editor commit with the same input. It never owns a Metal draw.
+    private var chromeOnlyInputSeq: UInt32 = 0
 
     /// The newest complete committed editor snapshot available for Metal submission.
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
+    /// The presentation the last published frame left: the core chrome, conversation and editor panes it published, its task review document and transcripts. The next frame is prepared after it, on the reader thread or, on the ordinary path, here; a surface is applied when the next chrome holds a command this one does not share, which is when a frame sent it.
+    private var published = PresentationBase.initial()
+    /// Prepares each packet on the protocol reader thread, after the presentation this dispatcher last published (#5804).
+    package let preparer: FramePreparer
+    /// Packets prepared on the reader thread that this dispatcher could not install, because the core's state or the published presentation was not the one the packet was prepared on, and settled the ordinary way instead. Zero in normal operation.
+    package private(set) var preparedFallbackCount = 0
+    /// Packets whose steps were all installed as the reader thread prepared them.
+    package private(set) var preparedInstallCount = 0
+    /// Packets that reached `dispatch(_:)` unprepared and were prepared here, on the main thread. A recorded replay or a test frames packets without a reader thread, so this counts up there; in the app the reader prepares every packet (`readerPrepares`), so anything here is main-thread work the reader should have done.
+    package private(set) var preparedOnMainCount = 0
+    /// Whether a protocol reader prepares every packet before it reaches `dispatch(_:)` (`ProtocolReader`'s `prepare` closure, wired by the app). A debug build then stops on a packet that arrives unprepared, so an unwired reader cannot quietly move the preparation back onto the main thread.
+    package var readerPrepares = false
+    /// Publishes the main transcript of each committed conversation onto the agent chat, building entries only for the messages a frame added.
+    package let mainTranscript = CoreTranscriptPublisher(.main)
+    /// Publishes the open subagent peek's child transcript onto the peek's chat state.
+    package let peekTranscript = CoreTranscriptPublisher(.peek)
 
-    /// Whether the last committed editor reserves gutter padding, an input to the
-    /// frontend-owned grid fit (ADR-0001). Like `frameState.lineSpacing`, it survives
-    /// a BEAM reconnect, so `ready` reports the grid an unchanged normal resize reports
-    /// (#2816). The replacement BEAM's first committed frame replaces it.
-    private(set) var gridFitReservesGutter = false
+
+    /// Whether the last committed editor draws gutter margins beside every pane's text, an input to the
+    /// text inset the frontend reports (ADR-0001, #5436). Like `frameState.lineSpacing`, it survives a BEAM
+    /// reconnect, so `ready` reports what an unchanged resize reports. The replacement BEAM's first committed frame replaces it.
+    package private(set) var drawsGutterMargins = false
 
     /// The exact editor presentation associated with the last successful Metal presentation.
     package private(set) var visibleEditorPresentation: VisibleEditorPresentation?
     package let textPresentationLeases = TextPresentationLeases()
+
+    private struct ScrollEditRecord: Sendable {
+        let fromBufferSequence: UInt64
+        let toBufferSequence: UInt64
+        let shifts: [GUISourceLineShift]
+        let newLastTextLine: UInt32
+        let shiftsKnown: Bool
+    }
+
+    private var scrollEditHistory: [UInt16: [ScrollEditRecord]] = [:]
+    private static let maxScrollEditHistory = 128
+
+    /// Rebases a tracked scroll line from `fromBufferSequence` to `toBufferSequence` using recorded
+    /// contiguous `0xA2` splice shifts. If history is incomplete or a non-splice snapshot occurred,
+    /// clamps cleanly without synthesizing movement from committed anchor deltas (`NoDoubleCount`).
+    package func rebaseScrollLine(
+        _ line: UInt32,
+        windowId: UInt16,
+        fromBufferSequence: UInt64,
+        toBufferSequence: UInt64,
+        maxTextLine: UInt32
+    ) -> UInt32 {
+        guard fromBufferSequence != toBufferSequence else { return line }
+        guard let records = scrollEditHistory[windowId],
+              let startIndex = records.firstIndex(where: { $0.fromBufferSequence == fromBufferSequence }),
+              records.last?.toBufferSequence == toBufferSequence else {
+            return min(line, maxTextLine)
+        }
+        var currentLine = line
+        var expectedFrom = fromBufferSequence
+        for record in records[startIndex...] {
+            guard record.fromBufferSequence == expectedFrom, record.shiftsKnown else {
+                return min(line, maxTextLine)
+            }
+            for shift in record.shifts {
+                currentLine = shift.shiftedLine(
+                    currentLine,
+                    newLastTextLine: shift.newLastTextLine ?? record.newLastTextLine
+                )
+            }
+            expectedFrom = record.toBufferSequence
+        }
+        guard expectedFrom == toBufferSequence else {
+            return min(line, maxTextLine)
+        }
+        return currentLine
+    }
+
+    private func recordScrollTransition(windowId: UInt16, previous: CommittedWindow?, next: CommittedWindow, reset: Bool) {
+        if reset {
+            scrollEditHistory.removeValue(forKey: windowId)
+            return
+        }
+        guard let prevSeq = previous?.scrollPresentation?.bufferSequence,
+              let nextSeq = next.scrollPresentation?.bufferSequence,
+              nextSeq != prevSeq else { return }
+        if nextSeq < prevSeq {
+            scrollEditHistory.removeValue(forKey: windowId)
+            return
+        }
+        let record = ScrollEditRecord(
+            fromBufferSequence: prevSeq,
+            toBufferSequence: nextSeq,
+            shifts: next.sourceLineShifts,
+            newLastTextLine: next.lastTextSourceLine,
+            shiftsKnown: next.rowStoreMode.isResident && next.sourceLineShiftsKnown
+        )
+        var list = scrollEditHistory[windowId, default: []]
+        if let last = list.last, last.toBufferSequence != prevSeq {
+            list.removeAll(keepingCapacity: true)
+        }
+        list.append(record)
+        if list.count > Self.maxScrollEditHistory {
+            list.removeFirst(list.count - Self.maxScrollEditHistory)
+        }
+        scrollEditHistory[windowId] = list
+    }
 
     /// Backward-compatible view of the visible semantic snapshot.
     package var visibleEditorSnapshot: CommittedEditorSnapshot? { visibleEditorPresentation?.snapshot }
 
     /// The committed editor frame identity awaiting Metal presentation, owned by the editor lifecycle rather than telemetry.
     private var pendingEditorPresentationFrame: GUICommittedFrame?
-    private var openPresentationTarget: PresentationTarget?
 
     package var onOperationNativeResult: ((NativeOperationResult) -> Void)? {
         get { operationReadiness.onResult }
@@ -302,29 +389,17 @@ package final class CommandDispatcher {
         operationReadiness.discard(frame: frame, outcome: outcome)
     }
 
-    // MARK: - Frame transaction staging (#2219 child D)
+    // MARK: - Frame settlement (#2219 child D)
 
-    /// frame_seq of the currently open `begin_frame`, or nil when no transaction
-    /// is open. Set on `begin_frame`, cleared on `commit_frame` or invalidation.
-    package private(set) var openFrameSeq: UInt32?
-
-    /// base_frame_seq and BEAM-owned generation of the open transaction.
-    private var openBaseFrameSeq: UInt32 = 0
-    private var openGeneration: UInt32 = 0
-    private var openGenerationIsStale = false
-
-    /// Value-semantic builder for the open frame. Commands are classified and
-    /// window deltas are resolved during staging; commit only freezes and publishes.
-    private var transactionBuilder: PreparedFrameTransactionBuilder?
-
-    /// The open `FrameStage` signpost interval. One interval covers the builder seed and every staged command of a frame within one packet; it closes at commit, rejection, or the end of the packet, so it never includes time spent waiting for the next packet.
-    private var openStageInterval: OSSignpostIntervalState?
-
-    /// Font resources known to the publisher. Font id 0 is the primary font.
-    private var registeredFontIds: Set<UInt8> = [0]
-
-    /// Typed result boundary consumed by the frame acknowledgement work in #2739.
+    /// Reports how the core settled each frame, after Swift published or rejected it. The core has already queued the status; this only observes it.
     package var onTransactionResult: ((FrameTransactionResult) -> Void)?
+
+    /// Decides every frame's commit and status: the shared Rust core (`EditorCoreSession`), or in previews and tests a harness that passes every call to a core of its own. The initializer has no default, so a call site cannot bypass the core by forgetting to choose.
+    package let frameAuthority: FrameCommitAuthority
+
+    /// Changes whenever the connection is retired or replaced, so a delivery in progress can tell that what is left of it belongs to a connection that is gone.
+    private var deliveryEpoch: UInt64 = 0
+    private var connectionRetired = false
 
     /// Number of focused publication-boundary entries, exposed for instrumentation.
     package private(set) var publicationCount = 0
@@ -332,34 +407,23 @@ package final class CommandDispatcher {
     /// Cost of the most recently published frame in changed-domain operations.
     package private(set) var lastPublicationOperationCounts: PreparedFrameOperationCounts?
 
-    /// Transcript accounting work performed by the most recently published frame.
-    package private(set) var lastTranscriptAccountingCounters: AgentTranscriptAccountingCounters?
-
-    /// frame_seq of the last transaction this dispatcher committed cleanly.
-    /// Doubles as the delta base validator and the `last_good_frame_seq` carried
-    /// by `request_keyframe` on invalidation. 0 until the first clean commit.
-    package private(set) var lastCommittedFrameSeq: UInt32 = 0
-    package private(set) var lastCommittedGeneration: UInt32 = 0
-    /// The input correlation sequence the last cleanly committed frame echoed (0 for none). A frame that echoes an `input_barrier` sequence reflects every event sent before that barrier.
+    /// The frame_seq the core last committed (0 for none), read from the core, never tracked here.
+    package var lastCommittedFrameSeq: UInt32 { frameAuthority.committedFrame?.frameSeq ?? 0 }
+    /// The generation the core last committed (0 for none).
+    package var lastCommittedGeneration: UInt32 { frameAuthority.committedFrame?.generation ?? 0 }
+    /// The input correlation sequence the last published frame echoed (0 for none). A frame that echoes an `input_barrier` sequence reflects every event sent before that barrier.
     private(set) var lastCommittedInputSeq: UInt32 = 0
-    private var lastTerminalRejection: TerminalRejectionSignature?
-    private var lastCorrelatedFailure: CorrelatedFailureIdentity?
 
-    /// True once at least one frame has committed, so `lastCommittedFrameSeq == 0`
-    /// can still be told apart from "never committed" when validating a base.
-    private var hasCommitted = false
-
-    /// Resync is complete only when a requested base-0 keyframe commits cleanly.
-    /// A keyframe that fails while staged must trigger one fresh request, while stale
-    /// delta frames arriving before that keyframe remain debounced.
+    /// Resync is complete only when a keyframe commits after a recovery rejection.
+    /// A keyframe the core rejects triggers one fresh request, while delta frames
+    /// rejected before that keyframe stay debounced.
     private enum ResyncRecoveryState: Equatable {
         case clean
         case awaitingKeyframe
-        case keyframeInFlight
     }
     private var resyncRecoveryState: ResyncRecoveryState = .clean
 
-    /// gui_theme must carry the full slot set the frontends rely on. Missing slots are a protocol bug, not a theme fallback case.
+    /// The slot set a gui_theme must carry. The shared Rust core refuses a frame whose theme lacks one (`REQUIRED_THEME_SLOTS` in minga-model holds the same list); missing slots are a protocol bug, not a theme fallback case. Tests and previews build complete themes from it.
     package static let requiredThemeSlots: [UInt8] = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
         0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
@@ -375,18 +439,21 @@ package final class CommandDispatcher {
 
     package init(
         cols: UInt16, rows: UInt16, guiState: GUIState,
-        resourcePolicy: FrameResourcePolicy = .default,
+        frameAuthority: FrameCommitAuthority,
         applicationEffectSink: @escaping ApplicationEffectSink
     ) {
+        self.frameAuthority = frameAuthority
         self.frameState = FrameState(cols: cols, rows: rows)
         self.guiState = guiState
-        self.resourcePolicy = resourcePolicy
         self.applicationEffectSink = applicationEffectSink
+        preparer = FramePreparer(fork: frameAuthority.fork(), presentation: published)
     }
 
     /// Installs a replacement BEAM connection and clears every identity-bound protocol authority.
     package func replaceConnection(with connectionID: UInt64) {
         guard self.connectionID != connectionID else { return }
+        deliveryEpoch &+= 1
+        connectionRetired = false
 
         latency.replaceConnection()
         guiState.presentationMetrics.replaceConnection()
@@ -406,30 +473,23 @@ package final class CommandDispatcher {
         }
         lastDocumentEdited = false
         pendingPresentationInputSeq = 0
+        chromeOnlyInputSeq = 0
         textPresentationLeases.replaceConnection()
         committedEditorSnapshot = nil
+        published = .initial()
+        mainTranscript.replaceConnection()
+        peekTranscript.replaceConnection()
         visibleEditorPresentation = nil
         guiState.actMenuState.updatePresentedCaret(nil)
         guiState.actMenuState.keyboardPresentation.reset()
         guiState.actMenuState.requestPresentation.reset()
         pendingEditorPresentationFrame = nil
-        openPresentationTarget = nil
         operationReadiness.replaceConnection()
 
-        openFrameSeq = nil
-        openBaseFrameSeq = 0
-        openGeneration = 0
-        openGenerationIsStale = false
-        endStageInterval()
-        transactionBuilder = nil
-        registeredFontIds = [0]
         lastPublicationOperationCounts = nil
-        lastTranscriptAccountingCounters = nil
-        lastCommittedFrameSeq = 0
-        lastCommittedGeneration = 0
-        lastTerminalRejection = nil
-        lastCorrelatedFailure = nil
-        hasCommitted = false
+        lastCommittedInputSeq = 0
+        frameAuthority.replaceConnection()
+        preparer.resync(fork: frameAuthority.fork(), presentation: published)
         resyncRecoveryState = .clean
 
         fontManager?.resetProtocolRegistrations()
@@ -439,284 +499,198 @@ package final class CommandDispatcher {
         applicationEffectSink(.documentEditedChanged(false))
     }
 
+    /// The transport was retired with no replacement yet: the packet being dispatched, and any still queued, belong to a connection that is gone. Its rest must not run, and nothing it settles may be written.
+    package func retireConnection() {
+        deliveryEpoch &+= 1
+        connectionRetired = true
+    }
+
     /// Returns true when a queued delivery or asynchronous callback belongs to the live connection.
     func isCurrentConnection(_ connectionID: UInt64) -> Bool {
         self.connectionID == connectionID
     }
 
-    /// Entry point from the protocol reader. Routes a decoded command through the
-    /// frame-transaction state machine: frame markers open/close transactions,
-    /// transaction-scoped commands compile into the prepared builder, and explicitly
-    /// sanctioned out-of-band commands apply immediately (or stage if inside a
-    /// transaction). Everything else outside a transaction triggers active
-    /// recovery: invalidation and a keyframe request.
-    ///
-    /// This is the negative-guard pattern from Go's model.go (applyCommands,
-    /// lines 444-459): give known out-of-band commands explicit match arms so
-    /// any new BEAM out-of-band command without a match arm defaults to
-    /// active recovery rather than silent drop. Contrast the old positive-allowlist
-    /// design where a missing entry caused an unnecessary keyframe request with no
-    /// application of the command.
-    /// Stages every immutable command from one decoded packet through the same
-    /// prepared-transaction builder. Packet decoding itself remains off-main.
-    package func dispatch(_ frame: DecodedFrame) {
-        for decoded in frame.commands {
-            dispatch(
-                decoded.command, opcode: decoded.opcode,
-                resourceWeight: decoded.resourceWeight
-            )
+    /// Entry point from the protocol reader: one packet, as the core's deliveries, which the reader thread settled ahead of time and prepared (`InboundPacket.prepared`). This installs each frame and publishes it, writes the core's status and runs the effects the core queued, in wire order, all in this one call, before the reader may read the next packet. A packet framed without a reader thread (a recorded replay, a test) is prepared here the same way, and a packet with nothing to prepare on is settled the ordinary way.
+    package func dispatch(_ packet: InboundPacket) {
+        if let prepared = packet.prepared {
+            install(prepared)
+        } else if let prepared = preparer.prepare(packet.deliveries) {
+            preparedOnMainCount += 1
+            assert(!readerPrepares, "a packet reached the main thread unprepared while the protocol reader prepares packets")
+            install(prepared)
+        } else {
+            frameAuthority.receive(packet.deliveries)
+            settleDeliveries()
         }
-        endStageInterval()
     }
 
     /// Dispatches one queued packet only when its handoff belongs to the live connection.
-    package func dispatch(_ frame: DecodedFrame, connectionID: UInt64) {
-        guard isCurrentConnection(connectionID) else { return }
-        dispatch(frame)
+    package func dispatch(_ packet: InboundPacket, connectionID: UInt64) {
+        guard isCurrentConnection(connectionID), !connectionRetired else { return }
+        dispatch(packet)
     }
 
-    package func dispatch(_ command: RenderCommand, opcode: UInt8? = nil) {
-        let measured = (try? FrameResourceWeight.measuringOwnedPayload(command))
-            ?? FrameResourceWeight()
-        let resourceWeight = (try? measured.adding(FrameResourceWeight(commands: 1)))
-            ?? FrameResourceWeight(commands: 1)
-        dispatch(command, opcode: opcode, resourceWeight: resourceWeight)
-    }
-
-    private func dispatch(
-        _ command: RenderCommand, opcode: UInt8?,
-        resourceWeight: FrameResourceWeight
-    ) {
-        switch command {
-        case .beginFrame(let frameSeq, let baseFrameSeq, let generation):
-            beginTransaction(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation)
-
-        case .commitFrame(let frameSeq, let seq):
-            commitTransaction(frameSeq: frameSeq, inputSeq: seq)
-
-        // Sanctioned out-of-band commands: the BEAM legitimately emits these
-        // outside a begin/commit bracket. If one arrives inside an open
-        // transaction it compiles for atomic publication; outside one it applies
-        // immediately. Mirrors Go's explicit match arms at model.go:444-450.
-        //
-        // setTitle / setWindowBg / setLinkCursor / clipboardWrite: post-commit
-        //   side-channels.
-        // protocolError: handshake rejection, always pre-transaction.
-        // setFont / setFontFallback / registerFont: startup
-        //   config emitted before the first frame (equivalent to Go's CommandNoop
-        //   for font commands, but Swift actually applies them).
-        case .setTitle, .setWindowBg, .setLinkCursor, .protocolError,
-             .setFont, .setFontFallback, .registerFont, .clipboardWrite:
-            if openFrameSeq != nil {
-                stageInOpenTransaction(command, resourceWeight: resourceWeight)
-            } else {
-                applyLocal(command)
+    /// Installs a packet the reader thread prepared, one step at a time in wire order: the core takes the state the step left, then Swift publishes or rejects the frame, its effects run and its status is written, as `settleDeliveries` does for a step the core settles here. A step is installed only when the core's state is the one the reader settled it on and the published presentation is the one the reader prepared it after; from the first step that is not, the rest of the packet is settled the ordinary way and counted in `preparedFallbackCount`.
+    ///
+    /// This is the main thread's whole turn for a prepared packet: it checks, installs and assigns, and reads nothing from the core's snapshots.
+    private func install(_ packet: PreparedPacket) {
+        // An effect or callback can run a nested run loop (a modal alert) that retires or replaces the connection. Everything after that belongs to the old connection and must not run or be answered.
+        let connection = deliveryEpoch
+        for (index, step) in packet.core.steps.enumerated() {
+#if MINGA_VISIBLE_RESPONSE
+            let settleStarted = CACurrentMediaTime()
+#endif
+            let publication = packet.publications[index]
+            guard publication.map({ $0.baseID == published.id }) ?? true, frameAuthority.install(packet.core, step: index) else {
+                fallBack(packet, from: index)
+                return
             }
-
-        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction, .guiDropResult:
-            applyLocal(command)
-
-        case .guiRequest(let request):
-            onFileDialogRequest?(request)
-
-        case .presentationOperation(let operation):
-            let focusReady = requestPresentationFocus?() ?? false
-            operationReadiness.register(operation, currentFocusReady: focusReady)
-
-        case .presentationTarget(let target):
-            if openFrameSeq != nil {
-                openPresentationTarget = target
-                stageInOpenTransaction(command, resourceWeight: resourceWeight)
-            } else {
-                reject(
-                    .outOfTransactionCommand(opcode: opcode),
-                    frameSeq: nil,
-                    logReason: "presentation_target outside a transaction",
-                    sourceOpcode: opcode
-                )
-            }
-
-        default:
-            if openFrameSeq != nil {
-                // Inside a transaction: compile into typed domain updates.
-                stageInOpenTransaction(command, resourceWeight: resourceWeight)
-            } else {
-                // A command arrived with no open transaction and no sanctioned
-                // out-of-band match above. Either a new BEAM out-of-band command
-                // was added to the protocol without a corresponding explicit arm
-                // here, or the byte stream is desynced. Active recovery: discard
-                // staged state and request a keyframe. Mirrors Go model.go:454-456.
-                reject(
-                    .outOfTransactionCommand(opcode: opcode),
-                    frameSeq: nil,
-                    logReason: "out-of-transaction command",
-                    sourceOpcode: opcode
-                )
+            switch step.step {
+            case .exhausted:
+                continue
+            case .outOfBand:
+                for effect in step.effects {
+                    apply(effect)
+                    guard deliveryEpoch == connection else { return }
+                }
+            case .settled(let settlement):
+#if MINGA_VISIBLE_RESPONSE
+                VisibleTrace.record(.begin(generation: settlement.generation, frame: settlement.frameSeq), at: settleStarted)
+#endif
+                guard settle(settlement, publication: publication, effects: step.effects, connection: connection) else { return }
+                // The status leaves only now, after Swift published or rejected the frame and its effects ran, so the BEAM never advances its base past a frame Swift has not published.
+                frameAuthority.write(step.statuses)
             }
         }
+        preparedInstallCount += 1
     }
 
-    /// Compiles one command into the open transaction inside the frame's `FrameStage` interval.
-    private func stageInOpenTransaction(_ command: RenderCommand, resourceWeight: FrameResourceWeight) {
-        beginStageInterval(frameSeq: openFrameSeq ?? 0)
-        transactionBuilder?.stage(command, resourceWeight: resourceWeight)
+    /// Settles the rest of a prepared packet the ordinary way, from the first step that could not be installed, and has the next packet prepared on what that published.
+    private func fallBack(_ packet: PreparedPacket, from index: Int) {
+        preparedFallbackCount += 1
+        PortLogger.warn("A packet prepared on the reader thread did not match the published frame at step \(index); settling it on the main thread")
+        frameAuthority.receive(packet.core, from: index)
+        settleDeliveries()
+        preparer.resync(fork: frameAuthority.fork(), presentation: published)
     }
 
-    /// Opens the `FrameStage` interval unless this frame's staging interval is already open.
-    private func beginStageInterval(frameSeq: UInt32) {
-        guard openStageInterval == nil else { return }
-        openStageInterval = frameTransactionSignposter.beginInterval(
-            "FrameStage", id: .exclusive, "frame=\(frameSeq, privacy: .public)"
-        )
-    }
-
-    /// Closes the open `FrameStage` interval, if any.
-    private func endStageInterval() {
-        guard let interval = openStageInterval else { return }
-        frameTransactionSignposter.endInterval("FrameStage", interval)
-        openStageInterval = nil
-    }
-
-    /// Opens a frame transaction. A second `begin_frame` before its matching
-    /// `commit_frame` is truncation: the prior frame never closed, so its staged
-    /// commands are discarded and we resync before opening the new transaction.
-    private func beginTransaction(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) {
-        if let openFrameSeq {
-            // Double-begin = truncation of the previous frame.
-            reject(
-                .beginWhileOpen(openFrameSeq: openFrameSeq, incomingFrameSeq: frameSeq),
-                frameSeq: openFrameSeq,
-                logReason: "begin_frame while a transaction was open"
-            )
-        }
-        openFrameSeq = frameSeq
-        openBaseFrameSeq = baseFrameSeq
-        openGeneration = generation
-        openGenerationIsStale = hasCommitted && generation < lastCommittedGeneration
-        openPresentationTarget = nil
-        // Seed the builder from the prior committed editor snapshot — the single
-        // semantic authority — never from the resident-window backing or mutable
-        // FrameState mirrors (#2999 AC6). Base-0 keyframes start empty regardless.
-        beginStageInterval(frameSeq: frameSeq)
-        let priorSnapshot = committedEditorSnapshot
-        transactionBuilder = PreparedFrameTransactionBuilder(
-            frameSeq: frameSeq,
-            baseFrameSeq: baseFrameSeq,
-            generation: generation,
-            committedWindows: priorSnapshot?.windowContents ?? [:],
-            committedReviews: priorSnapshot?.windowReviews ?? [:],
-            committedResidentSemantics: priorSnapshot?.windowResidentSemantics ?? [:],
-            committedGutters: priorSnapshot?.windowGutters ?? [:],
-            committedIndentGuides: priorSnapshot?.windowIndentGuides ?? [:],
-            committedMetadata: priorSnapshot?.metadata ?? .empty,
-            registeredFontIds: registeredFontIds,
-            committedTranscript: guiState.agentChatState.transcriptSnapshot,
-            committedPeek: guiState.subagentPeekState.metadata,
-            committedPeekTranscript: guiState.subagentPeekState.transcript.transcriptSnapshot,
-            stagingLimit: resourcePolicy.staging.weight,
-            residentLimit: resourcePolicy.resident.weightPerWindow
-        )
-        if baseFrameSeq == 0 && resyncRecoveryState == .awaitingKeyframe {
-            resyncRecoveryState = .keyframeInFlight
+    /// Settles every delivery the core holds, in wire order, on the main thread: the ordinary path, for a packet nothing could be prepared for and for the rest of a prepared packet that could not be installed.
+    private func settleDeliveries() {
+        // An effect or callback can run a nested run loop (a modal alert) that retires or replaces the connection. Everything after that belongs to the old connection and must not run or be answered.
+        let connection = deliveryEpoch
+        while true {
+#if MINGA_VISIBLE_RESPONSE
+            // A frame's trace begins where the main thread starts settling it, as it began at its begin_frame when Swift staged frames.
+            let settleStarted = CACurrentMediaTime()
+#endif
+            switch frameAuthority.step() {
+            case .exhausted:
+                return
+            case .outOfBand:
+                // A background set before the frame in wire order sets `frameState.defaultBg`, which the frame's editor snapshot draws on when the core applies it.
+                for effect in frameAuthority.takeEffects() {
+                    apply(effect)
+                    guard deliveryEpoch == connection else { return }
+                }
+            case .settled(let settlement):
+#if MINGA_VISIBLE_RESPONSE
+                VisibleTrace.record(.begin(generation: settlement.generation, frame: settlement.frameSeq), at: settleStarted)
+#endif
+                // The frame's own effects, queued as the core committed it.
+                let effects = frameAuthority.takeEffects()
+                // The editor, chrome and conversation the core committed with the frame, read at the same settlement so they come from one frame.
+                let publication = settlement.status == .applied
+                    ? PreparedPublication.prepare(
+                        settlement: settlement, editor: frameAuthority.editorSnapshot(), chrome: frameAuthority.chromeSnapshot(),
+                        conversation: frameAuthority.conversationSnapshot(), after: published
+                    )
+                    : nil
+                guard settle(settlement, publication: publication, effects: effects, connection: connection) else { return }
+                // The status leaves the session only now, after Swift published or rejected the frame and its effects ran, so the BEAM never advances its base past a frame Swift has not published.
+                frameAuthority.acknowledge()
+            }
         }
     }
 
-    /// Closes, freezes, and publishes the open transaction. Validation completes
-    /// before `publish(_:)` is entered, so a rejected frame has no observable writes.
-    private func commitTransaction(frameSeq: UInt32, inputSeq: UInt32) {
-        endStageInterval()
-        if openGenerationIsStale {
-            openFrameSeq = nil
-            transactionBuilder = nil
-            openGenerationIsStale = false
-            return
+    /// Publishes the frame the core applied (`publication`), or carries out a settlement that published nothing, then runs the frame's effects. Returns false when an effect retired or replaced the connection, so nothing after it may run.
+    private func settle(
+        _ settlement: MingaFrameSettlement, publication: PreparedPublication?, effects: [MingaCoreEffect], connection: UInt64
+    ) -> Bool {
+        let published = settlement.status == .applied && publication != nil
+        if let publication, published {
+            publishApplied(publication, effects: effects)
+        } else {
+            settled(settlement)
         }
-        guard let open = openFrameSeq else {
-            reject(
-                .commitWithoutBegin(frameSeq: frameSeq),
-                frameSeq: frameSeq,
-                logReason: "commit_frame with no open transaction"
-            )
-            return
+        guard deliveryEpoch == connection else { return false }
+        for effect in effects where !(published && effect.isRegisteredFont) {
+            apply(effect)
+            guard deliveryEpoch == connection else { return false }
         }
-        guard frameSeq == open else {
-            reject(
-                .commitSequenceMismatch(openFrameSeq: open, commitFrameSeq: frameSeq),
-                frameSeq: open,
-                logReason: "commit_frame seq \(frameSeq) != open begin seq \(open)"
-            )
-            return
-        }
-        guard !hasCommitted || frameSeq > lastCommittedFrameSeq else {
-            reject(
-                .frameSequenceNotIncreasing(lastFrameSeq: lastCommittedFrameSeq, incomingFrameSeq: frameSeq),
-                frameSeq: frameSeq,
-                logReason: "frame_seq \(frameSeq) is not newer than \(lastCommittedFrameSeq)"
-            )
-            return
-        }
+        return true
+    }
 
-        let baseValid = openBaseFrameSeq == 0 ||
-            (hasCommitted && openBaseFrameSeq == lastCommittedFrameSeq)
-        guard baseValid else {
-            reject(
-                .baseSequenceMismatch(expectedFrameSeq: lastCommittedFrameSeq, actualBaseFrameSeq: openBaseFrameSeq),
-                frameSeq: frameSeq,
-                logReason: "base_frame_seq \(openBaseFrameSeq) != last committed \(lastCommittedFrameSeq)"
-            )
-            return
+    /// Publishes the frame the core applied, as prepared from what the core committed with it.
+    private func publishApplied(_ publication: PreparedPublication, effects: [MingaCoreEffect]) {
+        // A background committed with the frame is part of what the frame draws.
+        if let rgb = effects.lastWindowBackground {
+            frameState.defaultBg = rgb
         }
-        guard let transactionBuilder else {
-            reject(.decodeFailure(frameSeq: frameSeq), frameSeq: frameSeq, logReason: "missing frame builder")
-            return
+        // So are the fonts it registered, which its rows' spans name: they are registered before the frame publishes, and not again with its other effects.
+        for effect in effects where effect.isRegisteredFont {
+            apply(effect)
         }
-
-        let freezeInterval = frameTransactionSignposter.beginInterval("FrameFreeze", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-        let frozen = transactionBuilder.freeze(requiredThemeSlots: Self.requiredThemeSlots, frameState: frameState, themeColors: guiState.themeColors)
-        frameTransactionSignposter.endInterval("FrameFreeze", freezeInterval)
-        switch frozen {
-        case .failure(let rejection):
-            reject(rejection, frameSeq: frameSeq, logReason: rejection.logDescription)
-            return
-        case .success(let transaction):
-            let clearsResync = openBaseFrameSeq == 0 && resyncRecoveryState == .keyframeInFlight
-            if clearsResync { resyncRecoveryState = .clean }
-
-            // Install committed identity before semantic state. Any later callback
-            // must observe this same transaction.
-            lastCommittedFrameSeq = frameSeq
-            lastCommittedGeneration = openGeneration
-            lastCommittedInputSeq = inputSeq
-            hasCommitted = true
-            lastTerminalRejection = nil
-            openFrameSeq = nil
-            self.transactionBuilder = nil
-            let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-            publish(transaction, clearsResync: clearsResync)
-            guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
-            frameTransactionSignposter.endInterval("FramePublish", publishInterval)
-            openPresentationTarget = nil
-        }
+        let settlement = publication.settlement
+        let frameSeq = settlement.frameSeq
+        let inputSeq = settlement.inputSeq
+        let clearsResync = settlement.baseFrameSeq == 0 && resyncRecoveryState == .awaitingKeyframe
+        if clearsResync { resyncRecoveryState = .clean }
+        lastCommittedInputSeq = inputSeq
+        let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
+        publish(publication, clearsResync: clearsResync, deliversExtensionRuntime: effects.contains(where: \.isExtensionRuntime))
+        guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
+        frameTransactionSignposter.endInterval("FramePublish", publishInterval)
 
         os_signpost(.event, log: renderLog, name: "SemanticApply", "frame=%{public}u input=%{public}u", frameSeq, inputSeq)
-        if pendingPresentationInputSeq != 0, pendingPresentationInputSeq != inputSeq {
-            latency.discard(seq: pendingPresentationInputSeq, reason: .superseded)
-        }
-        latency.markApplied(seq: inputSeq)
-        pendingPresentationInputSeq = inputSeq
-        onTransactionResult?(.applied(generation: openGeneration, frameSeq: frameSeq))
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.record(.apply(generation: settlement.generation, frame: frameSeq, input: inputSeq,
+                                   mode: guiState.statusBarState.modeName, drawer: guiState.whichKeyState.visible))
+#endif
+        let publishesEditor = publication.panes != nil
+        trackPresentationInput(inputSeq, publishesEditor: publishesEditor)
+        onTransactionResult?(.applied(generation: settlement.generation, frameSeq: frameSeq))
         if let firstRender = onFirstRender {
             firstRender()
             onFirstRender = nil
         }
         onFramePresented?()
-        onFrameReady?()
+        if publishesEditor { onFrameReady?() }
     }
 
-    /// The sole committed-GUI publication boundary.
-    private func publish(_ transaction: PreparedFrameTransaction, clearsResync: Bool) {
+    private func trackPresentationInput(_ inputSeq: UInt32, publishesEditor: Bool) {
+        latency.markApplied(seq: inputSeq)
+        // The core echoes the latest processed input. A different nonzero echo closes the previous
+        // chrome-only candidate; zero merely means this commit carries no correlation.
+        if chromeOnlyInputSeq != 0, inputSeq != 0, inputSeq != chromeOnlyInputSeq {
+            latency.finishWithoutEditorPresentation(seq: chromeOnlyInputSeq)
+            chromeOnlyInputSeq = 0
+        }
+        if publishesEditor {
+            if pendingPresentationInputSeq != 0, pendingPresentationInputSeq != inputSeq {
+                latency.discard(seq: pendingPresentationInputSeq, reason: .superseded)
+            }
+            pendingPresentationInputSeq = inputSeq
+            if chromeOnlyInputSeq == inputSeq { chromeOnlyInputSeq = 0 }
+        } else if inputSeq != pendingPresentationInputSeq, inputSeq != 0 {
+            chromeOnlyInputSeq = inputSeq
+        }
+    }
+
+    /// The sole committed-GUI publication boundary: assigns what `publication` prepared. `deliversExtensionRuntime` says the frame's effects, which run right after it, hand messages to extension runtimes; the window overlay those runtimes draw in counts as changed by the frame.
+    private func publish(_ publication: PreparedPublication, clearsResync: Bool, deliversExtensionRuntime: Bool = false) {
+        let transaction = publication.transaction
         var finalImpact = transaction.impact
-        if clearsResync { finalImpact.formUnion(.windowOverlay) }
+        if clearsResync || deliversExtensionRuntime { finalImpact.formUnion(.windowOverlay) }
         let committed = GUICommittedFrame(
             connectionID: connectionID,
             generation: transaction.generation,
@@ -725,60 +699,102 @@ package final class CommandDispatcher {
         let priorSnapshot = committedEditorSnapshot
         var effects: [CommitEffect] = []
         if let theme = transaction.theme {
-            apply(.guiTheme(slots: theme.slots), effects: &effects)
+            guiState.replaceTheme(slots: theme.slots)
+            frameState.gutterColors = GutterThemeColors(theme: guiState.themeColors)
         }
-        if let resources = transaction.resources {
-            for command in resources.commands { apply(command, effects: &effects) }
-        }
-        // Install the committed editor snapshot — the sole editor authority — before
-        // any derived projection. Editor window content/gutter/geometry/cursor/
-        // split/active-window state is never mirrored back into FrameState; the
-        // snapshot's own frameState carries only chrome/theme render metadata.
-        if let snapshot = transaction.editorSnapshot {
+        if let unshown = publication.taskReviewWarning { PortLogger.warn(unshown) }
+        // Install the committed editor snapshot, the sole editor authority, before any derived projection: the panes the frame changed, joined to the frame state and theme. Editor window content, gutter, geometry, cursor, split and active-window state is never mirrored back into FrameState; the snapshot's own frameState carries only chrome and theme render metadata.
+        if let panes = publication.panes {
+            var state = frameState
+            if !publication.republished, let lineSpacing = transaction.facts?.lineSpacing { state.lineSpacing = lineSpacing }
+            // A frame that changed none of the panes but a core-owned surface drawn in the editor publishes the committed panes again with the current grid, so the task review's nodes appear with their window's content in this frame and a placement fits the grid it was sent for.
+            if publication.republished { finalImpact.formUnion(.editor) }
+            let snapshot = CommittedEditorSnapshot(panes: panes, frameState: state, themeColors: guiState.themeColors)
             frameState = snapshot.frameState
             committedEditorSnapshot = snapshot
             guiState.taskReviewPaneState.publish(snapshot.surfaces.compactMap { surface in
                 surface.review.map { TaskReviewPane(document: $0, content: surface.content,
                                                     residentCursor: surface.residentSemantics?.cursor) }
             })
+            guiState.splitPaneHeaderState.publish(snapshot.surfaces.compactMap { surface in
+                guard let identity = surface.content.fileIdentity, identity.showsLabel else { return nil }
+                return SplitPaneHeaderEntry(
+                    id: surface.windowId,
+                    generation: surface.content.accessibilityGeneration,
+                    totalRect: surface.paneGeometry.totalRect,
+                    fileIdentity: identity,
+                    fileIcon: surface.content.fileIcon,
+                    reviewSource: surface.content.reviewSource
+                )
+            })
             if guiState.presentFocusedFile(snapshot.focusedFileIdentity) {
                 finalImpact.formUnion(.shell)
             }
-            gridFitReservesGutter = snapshot.gutterCol > 0
+            if drawsGutterMargins != snapshot.drawsGutterMargins {
+                drawsGutterMargins = snapshot.drawsGutterMargins
+                effects.append(.application(.gutterMarginsChanged(drawsGutterMargins)))
+            }
             textPresentationLeases.commit(snapshot)
             operationReadiness.observeCommitted(snapshot)
             if finalImpact.contains(.editor) {
                 pendingEditorPresentationFrame = committed
             }
             // The resident-window backing is a read-only projection of the snapshot consumed by extension overlays (chrome-only GUI state); it is never the seed for the next transaction. Metadata-only snapshots do not rewrite an identical observable projection.
-            if let changedWindowIds = transaction.residentProjectionWindowIds {
+            if let facts = transaction.facts, transaction.editorSnapshot != nil, facts.windowsChanged {
+                // A keyframe projects every window; a delta only when it changed a window. Only a frame that sent a window's content or one of its deltas can move its scroll presentation; a gutter, text presentation or resident-semantics change leaves it, so it neither resets nor re-fires a retained reset.
                 projectResidentWindows(
                     from: snapshot,
                     priorSnapshot: priorSnapshot,
-                    changedWindowIds: changedWindowIds,
+                    scrollChangedWindowIds: facts.keyframe ? snapshot.windowIds : facts.stateChanged,
                     effects: &effects
                 )
             }
         }
-        if let metadata = transaction.metadata {
-            for command in metadata.commands { apply(command, effects: &effects) }
+        if let facts = transaction.facts {
+            applyEditorSettings(facts, effects: &effects)
         }
-        if let chrome = transaction.chrome {
-            if let transcript = chrome.transcript {
-                guiState.agentChatState.publishTranscript(transcript)
+        let chrome = publication.chrome
+        if let update = chrome?.statusBar {
+            apply(update, effects: &effects)
+            finalImpact.formUnion(.shell)
+        }
+        if let transcript = publication.mainTranscript {
+            mainTranscript.publish(transcript, to: guiState.agentChatState)
+            finalImpact.formUnion([.shell, .editor])
+        }
+        if let transcript = publication.peekTranscript {
+            peekTranscript.publish(transcript, to: guiState.subagentPeekState.transcript)
+            finalImpact.formUnion(.shell)
+        }
+        if let peek = chrome?.subagentPeek {
+            guiState.subagentPeekState.publish(metadata: peek)
+            finalImpact.formUnion(.shell)
+        }
+        // The chat applies after the transcript it may hide, as the staged chat command did.
+        if let chat = publication.agentChat { applyAgentChat(chat, impact: &finalImpact, effects: &effects) }
+        if let chrome {
+            applyKeyboardOverlays(chrome, impact: &finalImpact)
+            applyAgentSurfaces(chrome, impact: &finalImpact)
+            applyEditorPopups(chrome, impact: &finalImpact)
+            applySidebarSurfaces(chrome, impact: &finalImpact, effects: &effects)
+            applyListDrawers(chrome, impact: &finalImpact)
+            applyShellChrome(chrome, impact: &finalImpact)
+            applyExtensionChrome(chrome, impact: &finalImpact)
+            if let search = chrome.searchState {
+                guiState.searchState.update(
+                    active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
+                    flags: search.flags, query: search.queryText, sessionID: search.sessionID,
+                    acknowledgedEditSeq: search.acknowledgedEditSeq, status: search.status
+                )
+                finalImpact.formUnion(.shell)
             }
-            if let peek = chrome.peek {
-                guiState.subagentPeekState.publish(metadata: peek.metadata, transcript: peek.transcript)
+            if let owner = chrome.focusOwner {
+                // The policy owns the observable mirror as well as the native effect.
+                // Delivery occurs only after this frame has passed atomic validation.
+                effects.append(.application(.focusOwnerChanged(owner)))
             }
-            for command in chrome.commands { apply(command, effects: &effects) }
         }
-        if let overlays = transaction.overlays {
-            for command in overlays.commands { apply(command, effects: &effects) }
-            if let hoverPopup = overlays.hoverPopup { apply(hoverPopup) }
-        }
-        if let focus = transaction.focus {
-            for command in focus.commands { apply(command, effects: &effects) }
-        }
+        published = publication.result
         if clearsResync { guiState.resyncState.clear() }
         appendDocumentEditedEffect(effects: &effects)
         replay(effects)
@@ -786,7 +802,20 @@ package final class CommandDispatcher {
         guiState.presentationMetrics.beginCommitted(frame: committed, impact: finalImpact)
         publicationCount += 1
         lastPublicationOperationCounts = transaction.operationCounts
-        lastTranscriptAccountingCounters = transaction.transcriptAccountingCounters
+    }
+
+    /// Applies the line spacing and cursor animation the frame sent, as the core reports them: line spacing goes into the frame state and announces itself only when it changed, and cursor animation announces each value the frame sent.
+    private func applyEditorSettings(_ facts: MingaFrameFacts, effects: inout [CommitEffect]) {
+        if let spacing = facts.lineSpacing {
+            frameState.lineSpacing = spacing
+            if lastLineSpacing != spacing {
+                lastLineSpacing = spacing
+                effects.append(.application(.lineSpacingChanged(spacing)))
+            }
+        }
+        if let enabled = facts.cursorAnimationEnabled {
+            effects.append(.application(.cursorAnimationChanged(enabled)))
+        }
     }
 
     /// Project the accepted pane layout using the current native font metrics.
@@ -799,19 +828,9 @@ package final class CommandDispatcher {
             rowPitch: CGFloat(fontManager.cellHeight) * CGFloat(snapshot.frameState.lineSpacing),
             columns: snapshot.frameState.cols,
             rows: snapshot.frameState.rows,
-            verticalSeparators: snapshot.metadata.verticalSeparators
+            verticalSeparators: snapshot.metadata.verticalSeparators,
+            horizontalSeparators: snapshot.metadata.horizontalSeparators
         ))
-    }
-
-    private func applyLocal(_ command: RenderCommand) {
-        applyImmediately(command)
-    }
-
-    private func applyImmediately(_ command: RenderCommand) {
-        var effects: [CommitEffect] = []
-        apply(command, effects: &effects)
-        appendDocumentEditedEffect(effects: &effects)
-        replay(effects)
     }
 
     /// Emits the window's unsaved indicator once every command in the
@@ -826,23 +845,6 @@ package final class CommandDispatcher {
         effects.append(.application(.documentEditedChanged(edited)))
     }
 
-    /// Applies the one hover update prepared from all hover commands in a frame.
-    private func apply(_ update: PreparedHoverPopupUpdate) {
-        if let payload = update.payload {
-            guiState.hoverPopupState.update(
-                visible: payload.visible,
-                anchorRow: payload.anchorRow,
-                anchorCol: payload.anchorCol,
-                focused: payload.focused,
-                scrollOffset: payload.scrollOffset,
-                rawLines: payload.lines,
-                openAction: update.action
-            )
-        } else if let action = update.action {
-            guiState.hoverPopupState.updateOpenAction(action)
-        }
-    }
-
     /// Projects the committed snapshot's window content into the resident-window
     /// backing so extension overlays (chrome-only GUI state) observe it. This is
     /// a one-way projection from the authority; the next transaction seeds from
@@ -853,213 +855,151 @@ package final class CommandDispatcher {
     private func projectResidentWindows(
         from snapshot: CommittedEditorSnapshot,
         priorSnapshot: CommittedEditorSnapshot?,
-        changedWindowIds: Set<UInt16>,
+        scrollChangedWindowIds: Set<UInt16>,
         effects: inout [CommitEffect]
     ) {
-        for surface in snapshot.surfaces where changedWindowIds.contains(surface.windowId) {
+        for surface in snapshot.surfaces where scrollChangedWindowIds.contains(surface.windowId) {
             let previous = priorSnapshot?.content(for: surface.windowId)
-            if shouldResetScrollPresentation(previous: previous, next: surface.content) {
+            let reset = shouldResetScrollPresentation(previous: previous, next: surface.content)
+            recordScrollTransition(windowId: surface.windowId, previous: previous, next: surface.content, reset: reset)
+            if reset {
                 effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
             }
         }
         let contents = snapshot.windowContents
         if let priorSnapshot {
-            for surface in priorSnapshot.surfaces where surface.content.scrollPresentation?.canPanHorizontally == true
-                && contents[surface.windowId] == nil {
-                effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
+            for surface in priorSnapshot.surfaces where contents[surface.windowId] == nil {
+                scrollEditHistory.removeValue(forKey: surface.windowId)
+                if surface.content.scrollPresentation?.canPanHorizontally == true {
+                    effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
+                }
             }
         }
         guiState.windowContents = contents
     }
 
-    /// Rejects one frame, leaves the last-good publication untouched, and emits
-    /// exactly one typed result for the acknowledgement layer in #2739.
-    private func reject(
-        _ rejection: PreparedFrameRejection,
-        frameSeq: UInt32?,
-        logReason: String,
-        generation: UInt32? = nil,
-        sourceOpcode: UInt8? = nil
-    ) {
-        let opcodeContext = sourceOpcode.map { String(format: ", opcode=0x%02X", $0) } ?? ""
-        let rejectedGeneration = generation ?? openGeneration
-        let rejectedFrameSeq = frameSeq ?? 0
-        let rejectedPresentationTarget = openPresentationTarget
-        endStageInterval()
-        openFrameSeq = nil
-        openBaseFrameSeq = 0
-        transactionBuilder = nil
-        openGenerationIsStale = false
-        openPresentationTarget = nil
-        operationReadiness.reject(target: rejectedPresentationTarget)
-
-        if case .missingWindowReference(let windowId) = rejection {
-            // A row/window reference miss has a targeted BEAM recovery path. Keep
-            // unrelated committed surfaces live and do not enter global base-zero
-            // resync; the replacement window arrives on the acknowledged base.
-            PortLogger.warn("Frame transaction missed window \(windowId) (\(logReason)\(opcodeContext)); awaiting targeted replacement")
+    /// Carries out a settlement that published nothing: a rejection, a reference miss, or a frame the core dropped. The last-good publication stays; the core has already queued the status.
+    private func settled(_ settlement: MingaFrameSettlement) {
+        // An operation waiting on the presentation target of a frame that will not publish fails at once.
+        operationReadiness.reject(target: settlement.presentationTarget.map {
+            PresentationTarget(token: $0.token, windowID: $0.windowID, applicationRevision: $0.revision, focusRequired: $0.focusRequired)
+        })
+        let lastGood = settlement.lastAppliedFrameSeq
+        switch settlement.status {
+        case .applied:
+            // `settleDeliveries` publishes every applied frame.
+            break
+        case .dropped:
+            break
+        case .windowRefMiss(let windowID):
+            // A reference miss has a targeted BEAM recovery path: keep unrelated surfaces live and do not enter global resync.
+            PortLogger.warn("Frame \(settlement.frameSeq) missed window \(windowID); awaiting targeted replacement")
             onTransactionResult?(.windowRefMiss(
-                generation: openGeneration,
-                frameSeq: rejectedFrameSeq,
-                lastAppliedFrameSeq: lastCommittedFrameSeq,
-                windowId: windowId
+                generation: settlement.generation, frameSeq: settlement.frameSeq,
+                lastAppliedFrameSeq: lastGood, windowId: windowID
             ))
-            return
+        case .rejected(let reason, let disposition):
+            let description = GeneratedProtocol.FrameRejectionReason(rawValue: reason).map { "\($0)" }
+                ?? "reason \(reason)"
+            let result = FrameTransactionResult.rejected(
+                generation: settlement.generation, frameSeq: settlement.frameSeq,
+                lastAppliedFrameSeq: lastGood, reason: reason, disposition: disposition
+            )
+            if result.isTerminalRejection {
+                resyncRecoveryState = .clean
+                if guiState.resyncState.pending {
+                    guiState.resyncState.clear()
+                }
+                PortLogger.error("Frame \(settlement.frameSeq) terminally rejected (\(description)); preserving last-good frame \(lastGood)")
+            } else {
+                let shouldRequestKeyframe = resyncRecoveryState != .awaitingKeyframe || settlement.baseFrameSeq == 0
+                resyncRecoveryState = .awaitingKeyframe
+                PortLogger.warn("Frame \(settlement.frameSeq) rejected (\(description)); awaiting BEAM recovery from \(lastGood)")
+                guiState.resyncState.markPending(
+                    lastGoodFrameSeq: lastGood,
+                    generation: settlement.generation,
+                    rejection: description
+                )
+                if shouldRequestKeyframe {
+                    onRequestKeyframe?(lastGood)
+                }
+            }
+            onTransactionResult?(result)
         }
+    }
 
-        let terminal = rejection.disposition == .terminalFrontendFailure
-        let terminalSignature = TerminalRejectionSignature(
-            generation: rejectedGeneration,
-            frameSeq: rejectedFrameSeq,
-            lastGoodFrameSeq: lastCommittedFrameSeq,
-            reason: rejection.wireCode
-        )
-        guard !terminal || lastTerminalRejection != terminalSignature else { return }
-        if terminal { lastTerminalRejection = terminalSignature }
-
-        if terminal {
+    private func apply(_ effect: MingaCoreEffect) {
+        switch effect {
+        case .title(let title):
+            applicationEffectSink(.titleChanged(title))
+        case .windowBackground(let rgb):
+            frameState.defaultBg = rgb
+            let (r, g, b) = (UInt8(truncatingIfNeeded: rgb >> 16), UInt8(truncatingIfNeeded: rgb >> 8), UInt8(truncatingIfNeeded: rgb))
+            applicationEffectSink(.windowBackgroundChanged(red: r, green: g, blue: b))
+            PortLogger.debug("Window bg received: r=\(r) g=\(g) b=\(b)")
+        case .clipboard(let target, let text):
+            handleClipboardWrite(target: target, text: text)
+        case .font(let family, let size, let weight, let ligatures):
+            applicationEffectSink(.fontChanged(family: family, size: size, ligatures: ligatures, weight: weight))
+        case .fontFallback(let families):
+            fontManager?.setFallbackFonts(families)
+        case .protocolError(let message):
+            // The BEAM rejected this frontend's handshake protocol_version, so ready will never be reached.
+            guiState.protocolErrorState.present(message: message)
+            PortLogger.error("Protocol error from BEAM: \(message)")
+        case .quitResponse(let requestID, let outcome, let dirtyCount, let bufferName, let detail):
+            guard let outcome = ApplicationQuitResponse.Outcome(rawValue: outcome) else { return }
+            onApplicationQuitResponse?(ApplicationQuitResponse(
+                requestID: requestID, outcome: outcome, dirtyCount: dirtyCount,
+                bufferName: bufferName, detail: detail
+            ))
+        case .agentDesktopNotification(let kind, let identity):
+            guard identity.count == 16 else { return }
+            let id = identity.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+            switch kind {
+            case 1: applicationEffectSink(.agentDesktopNotification(.needsYou(id)))
+            case 2: applicationEffectSink(.agentDesktopNotification(.withdrawn(id)))
+            default: break // Terminal-only delivery, never a native notification.
+            }
+        case .shutdown:
+            // renderer_shutdown restores a terminal; a native window has nothing to restore.
+            PortLogger.debug("renderer_shutdown received")
+        case .extensionRuntime(let extensionID, let channel, let payload):
+            guiState.frontendExtensions.dispatch(FrontendExtensionRuntimeMessage(extensionID: extensionID, channel: channel, payload: payload))
+        case .needsYouCount:
+            // The Dock badge follows the status bar's needs-you section (0x14) as `publish` applies it from the chrome snapshot, which is what the modeline's needs-you segment counts; the core's count also falls back to that segment when the section is absent.
+            break
+        case .resetProbe(let epoch):
             resyncRecoveryState = .clean
             if guiState.resyncState.pending {
                 guiState.resyncState.clear()
             }
-            PortLogger.error("Frame transaction terminally rejected (\(logReason)\(opcodeContext)); preserving last-good frame \(lastCommittedFrameSeq)")
-        } else {
-            let shouldRequestKeyframe = resyncRecoveryState != .awaitingKeyframe
-            resyncRecoveryState = .awaitingKeyframe
-            PortLogger.warn("Frame transaction rejected (\(logReason)\(opcodeContext)); awaiting BEAM recovery from \(lastCommittedFrameSeq)")
-            guiState.resyncState.markPending(
-                lastGoodFrameSeq: lastCommittedFrameSeq,
-                generation: rejectedGeneration,
-                rejection: rejection.logDescription
+            onResetProbe?(epoch)
+        case .linkCursor(let active):
+            applicationEffectSink(.linkCursorChanged(active))
+        case .registerFont(let id, let family):
+            fontManager?.registerFont(id: id, name: family)
+        case .presentationOperation(let operationID, let targetToken, let windowID, let applicationRevision, _):
+            // The one postcondition the protocol has, which the core's decoder holds every operation to, is a visible, focused editor.
+            let operation = PresentationOperation(
+                operationID: operationID, targetToken: targetToken, windowID: windowID,
+                applicationRevision: applicationRevision, focusRequired: true
             )
-            if shouldRequestKeyframe {
-                // Compatibility/test seam only. Production recovery is driven by the
-                // typed onTransactionResult status wired in MingaApp.
-                onRequestKeyframe?(lastCommittedFrameSeq)
+            operationReadiness.register(operation, currentFocusReady: requestPresentationFocus?() ?? false)
+        case .fileDialog(let requestID, let kind, let suggestedPath, _):
+            // A suggestion that is not exactly the BEAM's path only prefills the dialog; the user chooses the path it returns.
+            guard let kind = NativeFileDialogRequest.Kind(rawValue: kind) else { return }
+            onFileDialogRequest?(NativeFileDialogRequest(requestID: requestID, kind: kind, suggestedPath: suggestedPath))
+        case .fileLocation(let kind, let path, let openable):
+            guard openable, let kind = NativeFileLocationAction.Kind(rawValue: kind) else {
+                PortLogger.warn("A file location action for a path the frontend cannot open exactly was ignored: \(path)")
+                return
             }
+            applicationEffectSink(.nativeFileLocationAction(NativeFileLocationAction(kind: kind, path: path)))
+        case .dropResult(let dropID, let outcome, let announcement):
+            guard let outcome = DropResult.Outcome(rawValue: outcome) else { return }
+            applicationEffectSink(.dropResult(DropResult(dropID: dropID, outcome: outcome, announcement: announcement)))
         }
-        onTransactionResult?(.rejected(
-            generation: rejectedGeneration,
-            frameSeq: rejectedFrameSeq,
-            lastAppliedFrameSeq: lastCommittedFrameSeq,
-            reason: rejection
-        ))
-    }
-
-    /// Classifies one packet failure. A trustworthy leading frame envelope is
-    /// sufficient to reject the decoded packet without partially dispatching its
-    /// begin-frame command or requiring a main-actor transaction to be open.
-    package func decodedFrameFailed(_ failure: DecodedFrameFailure) {
-        if failure.error.isResourceFailure {
-            if let envelope = failure.envelope {
-                resourcePolicyRejected(envelope: envelope)
-            } else if !resourcePolicyRejected() {
-                PortLogger.error("Protocol resource error outside a frame: \(failure.error)")
-            }
-            return
-        }
-        PortLogger.error("Protocol decode error: \(failure.error)")
-        if let envelope = failure.envelope {
-            decodeFailed(envelope: envelope)
-        } else {
-            decodeFailed()
-        }
-    }
-
-    /// Applies one queued decode failure only when it belongs to the live connection.
-    package func decodedFrameFailed(_ failure: DecodedFrameFailure, connectionID: UInt64) {
-        guard isCurrentConnection(connectionID) else { return }
-        decodedFrameFailed(failure)
-    }
-
-    /// Surfaced by the protocol reader when `decodeCommands` throws mid-stream.
-    /// Per the AC-1 consult, a sizing failure or unknown opcode INSIDE an open
-    /// transaction tightens the reader's usual warn-and-continue policy: the byte
-    /// boundaries are no longer trustworthy, so we invalidate and resync. Outside
-    /// a transaction there is nothing staged to discard, so the reader keeps its
-    /// existing log-and-continue behavior.
-    package func decodeFailed() {
-        guard let openFrameSeq else { return }
-        reject(
-            .decodeFailure(frameSeq: openFrameSeq),
-            frameSeq: openFrameSeq,
-            logReason: "decode failure inside an open transaction"
-        )
-    }
-
-    /// Publishes a correlated retryable result when whole-packet decoding fails
-    /// after a valid leading begin-frame command. The packet never mutates staged,
-    /// committed, or visible state.
-    private func decodeFailed(envelope: FrameEnvelope) {
-        guard admitCorrelatedFailure(envelope) else { return }
-        reject(
-            .decodeFailure(frameSeq: envelope.frameSeq),
-            frameSeq: envelope.frameSeq,
-            logReason: "correlated packet decode failure",
-            generation: envelope.generation
-        )
-    }
-
-    /// Rejects the open frame under the deterministic hard resource policy.
-    /// The last-good semantic publication remains active and no keyframe is requested.
-    @discardableResult
-    package func resourcePolicyRejected() -> Bool {
-        guard let openFrameSeq else { return false }
-        reject(
-            .resourcePolicy,
-            frameSeq: openFrameSeq,
-            logReason: "frontend resource policy exceeded"
-        )
-        return true
-    }
-
-    /// Publishes a correlated terminal result when decode failed before the
-    /// transaction crossed actor isolation. Last-good semantic state is untouched.
-    package func resourcePolicyRejected(envelope: FrameEnvelope) {
-        guard admitCorrelatedFailure(envelope) else { return }
-        reject(
-            .resourcePolicy,
-            frameSeq: envelope.frameSeq,
-            logReason: "frontend decode resource policy exceeded",
-            generation: envelope.generation
-        )
-    }
-
-    private func admitCorrelatedFailure(_ envelope: FrameEnvelope) -> Bool {
-        if hasCommitted {
-            if envelope.generation < lastCommittedGeneration { return false }
-            if envelope.generation == lastCommittedGeneration,
-               envelope.frameSeq <= lastCommittedFrameSeq { return false }
-        }
-        if let lastCorrelatedFailure {
-            if envelope.generation < lastCorrelatedFailure.generation { return false }
-            if envelope.generation == lastCorrelatedFailure.generation,
-               envelope.frameSeq <= lastCorrelatedFailure.frameSeq { return false }
-        }
-        lastCorrelatedFailure = CorrelatedFailureIdentity(
-            generation: envelope.generation,
-            frameSeq: envelope.frameSeq
-        )
-        return true
-    }
-
-    /// Test seam: apply a single command directly to the presented state,
-    /// bypassing the frame-transaction machinery. Production code never calls
-    /// this; it routes through `dispatch`. Routing/setup tests use it to assert a
-    /// command's mutation without bracketing every call in begin/commit.
-    package func applyForTesting(_ command: RenderCommand) {
-        if case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages) = command {
-            _ = guiState.agentChatState.applyTranscript(
-                mode: mode,
-                epoch: epoch,
-                truncated: truncated,
-                trimFront: Int(trimFront),
-                baseCount: Int(baseCount),
-                messages: messages
-            )
-            return
-        }
-        applyImmediately(command)
     }
 
     // MARK: - View-driven FrameState mutations
@@ -1134,399 +1074,6 @@ package final class CommandDispatcher {
         guiState.pickerState.previewNavigation(codepoint: codepoint, modifiers: modifiers, sequence: sequence)
     }
 
-    /// Install one domain command into the presented FrameState/GUIState and
-    /// append any externally observable work to `effects`. It must NOT handle
-    /// frame markers (begin/commit) — those drive the transaction state machine
-    /// in `dispatch`/`commitTransaction`, not the presented state.
-    private func apply(_ command: RenderCommand, effects: inout [CommitEffect]) {
-        switch command {
-        case .setCursorShape:
-            // The editor-global cursor shape is frozen into the committed
-            // snapshot's metadata during freeze; publication does not mirror it
-            // back into FrameState (#2999 AC6).
-            break
-
-        case .presentationTarget, .presentationOperation:
-            // Correlation commands are consumed by staging or the readiness owner.
-            break
-
-        case .beginFrame, .commitFrame:
-            // Frame markers drive the transaction state machine in `dispatch`,
-            // not the presented state. They are intercepted before `apply` is
-            // called and are never staged into a prepared transaction, so reaching
-            // here means a routing bug.
-            PortLogger.warn("Frame marker reached apply(_:); transaction routing bug")
-
-        case .setTitle(let title):
-            effects.append(.application(.titleChanged(title)))
-
-        case .setWindowBg(let r, let g, let b):
-            let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
-            frameState.defaultBg = rgb
-            effects.append(.application(.windowBackgroundChanged(red: r, green: g, blue: b)))
-            effects.append(.debugLog("Window bg received: r=\(r) g=\(g) b=\(b)"))
-
-        case .setLinkCursor(let active):
-            effects.append(.application(.linkCursorChanged(active)))
-
-        case .protocolError(let message):
-            // The BEAM rejected this frontend's handshake protocol_version, so
-            // we will never reach ready. Latch the blocking overlay during state
-            // installation and defer the port log until the frame is complete.
-            guiState.protocolErrorState.present(message: message)
-            effects.append(.errorLog("Protocol error from BEAM: \(message)"))
-
-        case .applicationQuitResponse(let response):
-            effects.append(.applicationQuitResponse(response))
-
-        case .agentDesktopNotification(let notification):
-            effects.append(.application(.agentDesktopNotification(notification)))
-
-        case .guiFileLocationAction(let action):
-            effects.append(.application(.nativeFileLocationAction(action)))
-
-        case .guiDropResult(let result):
-            effects.append(.application(.dropResult(result)))
-
-        case .guiRequest:
-            break
-
-        case .setFont(let family, let size, let ligatures, let weight):
-            effects.append(.application(.fontChanged(
-                family: family, size: size, ligatures: ligatures, weight: weight
-            )))
-
-        case .setFontFallback(let families):
-            fontManager?.setFallbackFonts(families)
-
-        case .registerFont(let id, let family):
-            fontManager?.registerFont(id: id, name: family)
-            registeredFontIds.insert(id)
-
-        case .guiConfigState(let configState):
-            guiState.settingsState.apply(configState: configState)
-
-        case .guiMenuBar(let items):
-            guiState.menuBarState.update(items)
-
-        case .guiNotifications(let notifications):
-            guiState.notificationCenterState.update(rawNotifications: notifications)
-
-        case .guiEditTimeline(let visible, let viewingIndex, let entries, let files, let generation):
-            guiState.editTimelineState.update(visible: visible, viewingIndex: viewingIndex, wireEntries: entries, wireFiles: files, generation: generation)
-
-        case .guiTaskReview:
-            // Review nodes are installed with their window snapshot, never independently.
-            break
-
-        case .guiTasksDrawer(let drawer):
-            guiState.tasksDrawerState.update(drawer)
-
-        case .guiDiagnosticsDrawer(let drawer):
-            guiState.diagnosticsDrawerState.update(drawer)
-
-        case .guiOutputDrawer(let drawer):
-            guiState.outputDrawerState.update(drawer)
-
-        case .guiQuickfixDrawer(let drawer):
-            guiState.quickfixDrawerState.update(drawer)
-
-        case .guiTheme(let slots):
-            guiState.replaceTheme(slots: slots)
-            let tc = guiState.themeColors
-            frameState.gutterColors = GutterThemeColors(
-                fg: tc.gutterFgRGB,
-                currentFg: tc.gutterCurrentFgRGB,
-                errorFg: tc.gutterErrorFgRGB,
-                warningFg: tc.gutterWarningFgRGB,
-                infoFg: tc.gutterInfoFgRGB,
-                hintFg: tc.gutterHintFgRGB,
-                foldFg: tc.gutterFoldFgRGB,
-                gitAddedFg: tc.gitAddedFgRGB,
-                gitModifiedFg: tc.gitModifiedFgRGB,
-                gitDeletedFg: tc.gitDeletedFgRGB
-            )
-
-        case .guiEmptyState(let visible, let header, let focusedId, let sections):
-            if visible {
-                guiState.emptyStateState.update(header: header, focusedId: focusedId, sections: sections)
-            } else {
-                guiState.emptyStateState.hide()
-            }
-
-        case .guiIndentGuides:
-            // Indent guides are owned by the committed snapshot's surfaces; the
-            // freeze builds them from staged state and publication never mirrors
-            // them into FrameState (#2999 AC6).
-            break
-
-        case .guiLineSpacing(let spacing):
-            let newSpacing = max(spacing, 1.0)
-            frameState.lineSpacing = newSpacing
-            if lastLineSpacing != newSpacing {
-                lastLineSpacing = newSpacing
-                effects.append(.application(.lineSpacingChanged(newSpacing)))
-            }
-
-        case .guiCursorAnimation(let enabled):
-            effects.append(.application(.cursorAnimationChanged(enabled)))
-
-        case .guiFocusOwner(let owner):
-            // The policy owns the observable mirror as well as the native effect.
-            // Delivery occurs only after this frame has passed atomic validation.
-            effects.append(.application(.focusOwnerChanged(owner)))
-
-        case .clipboardWrite(let target, let text):
-            effects.append(.clipboardWrite(target: target, text: text))
-
-        case .guiObservatory(let visible, _, let nodes):
-            if visible {
-                guiState.observatoryState.update(visible: true, rawNodes: nodes)
-            } else {
-                guiState.observatoryState.hide()
-            }
-
-        case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty, let closeHint):
-            let visible = treeState != FileTreeVisibilityState.hidden.rawValue
-            let focused = treeFlags & 0x02 != 0
-            if visible {
-                guiState.fileTreeState.update(version: version, generation: generation, treeFlags: treeFlags, selectedId: selectedId, focused: focused, treeWidth: treeWidth, rootPath: rootPath, rawEntries: entries, treeState: treeState, errorReason: errorReason, empty: empty, closeHint: closeHint)
-            } else {
-                guiState.fileTreeState.hide(rootPath: rootPath)
-            }
-
-        case .guiFileTreeSelection(let generation, let selectedId, let focused):
-            guiState.fileTreeState.updateSelection(generation: generation, selectedId: selectedId, focused: focused)
-
-        case .guiCompletion(let visible, let anchorRow, let anchorCol, let selectedIndex, let selectedItemID, let items, let documentation, let totalCount, let matchedCount, let incomplete, let generation):
-            guiState.completionState.update(visible: visible, anchorRow: anchorRow, anchorCol: anchorCol, selectedIndex: selectedIndex, selectedItemID: selectedItemID, rawItems: items, documentation: documentation, totalCount: totalCount, matchedCount: matchedCount, incomplete: incomplete, generation: generation)
-
-        case .guiCompletionSelection(let generation, let selectedItemID, let documentation):
-            guiState.completionState.updateSelection(generation: generation, selectedItemID: selectedItemID, documentation: documentation)
-
-        case .guiWhichKey(let model):
-            if model.visible {
-                guiState.whichKeyState.update(model)
-            } else {
-                guiState.whichKeyState.hide()
-            }
-
-        case .guiStatusBar(let update):
-            guiState.statusBarState.update(from: update)
-            guiState.feedbackState.update(message: update.message)
-            frameState.totalLineCount = update.lineCount
-            if update.mode != lastMode {
-                lastMode = update.mode
-                effects.append(.application(.accessibilityModeChanged(guiState.statusBarState.modeName)))
-            }
-            if update.needsYouCount != lastNeedsYouCount {
-                lastNeedsYouCount = update.needsYouCount
-                effects.append(.application(.needsYouCountChanged(update.needsYouCount)))
-            }
-
-        case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let query, let hasPreview, let items, let modePrefix, let loadStatus, let queryGeneration, let acknowledgedQueryEditSeq, let activationGeneration, let listRevision, let empty, let listKeys, let keys, let enterSelects, let hints, let presentation):
-            if visible {
-                guiState.pickerState.update(visible: true, selectedIndex: selectedIndex, filteredCount: filteredCount, totalCount: totalCount, title: title, query: query, hasPreview: hasPreview, rawItems: items, modePrefix: modePrefix, loadStatus: loadStatus, queryGeneration: queryGeneration, acknowledgedQueryEditSeq: acknowledgedQueryEditSeq, activationGeneration: activationGeneration, listRevision: listRevision, empty: empty, listKeys: listKeys, keys: keys, enterSelects: enterSelects, hints: hints, presentation: presentation)
-            } else {
-                guiState.pickerState.hide()
-            }
-
-        case .guiPickerSelection(let generation, let selectedItemID):
-            guiState.pickerState.updateSelection(generation: generation, selectedItemID: selectedItemID)
-
-        case .guiActMenu(let menu):
-            if menu != nil { guiState.pickerState.discardNavigationPreview() }
-            guiState.actMenuState.update(menu)
-
-        case .guiPickerPreview(let visible, let lines):
-            if visible {
-                guiState.pickerState.updatePreview(lines: lines)
-            } else {
-                guiState.pickerState.clearPreview()
-            }
-
-        case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions):
-            let wasVisible = guiState.agentChatState.visible
-            if visible {
-                guiState.agentChatState.update(visible: true, status: status, model: model, thinkingLevel: thinkingLevel, prompt: prompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: promptMode, promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused)
-                guiState.agentChatState.setTitle(title)
-                guiState.agentChatState.setContextUsage(contextUsage)
-                guiState.agentChatState.setPendingModelChange(pendingModelChange)
-                guiState.agentChatState.setThinkingOptions(thinkingOptions)
-            } else {
-                guiState.agentChatState.hide()
-            }
-            if guiState.agentChatState.visible != wasVisible {
-                effects.append(.application(.agentChatVisibilityChanged(guiState.agentChatState.visible)))
-            }
-
-        case .guiAgentQueue(let snapshot):
-            guiState.agentQueueState.update(snapshot)
-
-        case .guiAgentHelp(let visible, let groups):
-            guiState.agentHelpState.update(visible: visible, groups: groups)
-
-        case .guiConversationRect(let rect):
-            guiState.agentChatState.placeConversation(rect)
-
-        case .guiAgentTranscript, .guiSubagentPeek, .guiSubagentPeekTranscript:
-            // Prepared transactions publish the validated value snapshot directly.
-            // Reaching this path would bypass all-or-nothing transcript validation.
-            assertionFailure("resident Agent updates must be prepared before publication")
-
-        case .guiGutterSeparator(_, let r, let g, let b):
-            let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
-            // Use the gutter fg color for the scroll indicator. The active gutter
-            // column now lives on the committed snapshot's metadata (#2999 AC6).
-            frameState.scrollIndicatorColor = rgb
-            frameState.gutterSeparatorColor = rgb
-
-        case .guiCursorline(let row, let r, let g, let b):
-            let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
-            frameState.cursorlineRow = row
-            frameState.cursorlineBg = rgb
-
-        case .guiGutter, .guiTextPresentation, .guiResidentSemantics:
-            // Gutter geometry and the active window are owned by the committed
-            // snapshot's surfaces and metadata; publication never mirrors them
-            // back into FrameState (#2999 AC6).
-            break
-
-        case .guiWindowContent(let data):
-            let previous = guiState.windowContents[data.windowId]
-            guiState.windowContents[data.windowId] = data
-            if shouldResetScrollPresentation(previous: previous, next: data) {
-                effects.append(.application(.scrollPresentationReset(windowID: data.windowId)))
-            }
-
-        case .guiWindowOverlayDelta(let delta):
-            guard let current = guiState.windowContents[delta.windowId] else { break }
-            guard let updated = current.applyingOverlayDelta(delta) else { break }
-            guiState.windowContents[delta.windowId] = updated
-
-        case .guiWindowViewportDelta(let delta), .guiWindowRowsDelta(let delta):
-            guard let current = guiState.windowContents[delta.windowId] else { break }
-            guard current.contentEpoch == delta.contentEpoch else { break }
-            guard let updated = current.applyingRowsDelta(delta) else {
-                guiState.windowContents.removeValue(forKey: delta.windowId)
-                break
-            }
-            guiState.windowContents[delta.windowId] = updated
-            if shouldResetScrollPresentation(previous: current, next: updated) {
-                effects.append(.application(.scrollPresentationReset(windowID: delta.windowId)))
-            }
-
-        case .guiMinibuffer(let visible, let mode, let cursorPos, let prompt,
-                             let input, let context, let selectedIndex,
-                             let totalCandidates, let candidates, let generation):
-            if visible {
-                guiState.minibufferState.update(
-                    visible: true, mode: mode, cursorPos: cursorPos,
-                    prompt: prompt, input: input, context: context,
-                    selectedIndex: selectedIndex, totalCandidates: totalCandidates, generation: generation,
-                    rawCandidates: candidates
-                )
-            } else {
-                guiState.minibufferState.hide()
-            }
-
-        case .guiHoverPopup(let visible, let anchorRow, let anchorCol,
-                             let focused, let scrollOffset, let lines):
-            guiState.hoverPopupState.update(
-                visible: visible, anchorRow: anchorRow, anchorCol: anchorCol,
-                focused: focused, scrollOffset: scrollOffset, rawLines: lines
-            )
-
-        case .guiHoverAction(let offer):
-            guiState.hoverPopupState.updateOpenAction(offer)
-
-        case .guiSignatureHelp(let visible, let anchorRow, let anchorCol,
-                                let activeSignature, let activeParameter, let signatures):
-            guiState.signatureHelpState.update(
-                visible: visible, anchorRow: anchorRow, anchorCol: anchorCol,
-                activeSignature: activeSignature, activeParameter: activeParameter,
-                rawSignatures: signatures
-            )
-
-        case .guiSplitSeparators:
-            // Split separator geometry is frozen into the committed snapshot's
-            // metadata during freeze; publication does not mirror it back into
-            // FrameState (#2999 AC6).
-            break
-
-        case .guiFloatPopup(let visible, let width, let height, let title, let lines):
-            guiState.floatPopupState.update(
-                visible: visible, width: width, height: height,
-                title: title, lines: lines
-            )
-
-        case .guiGitStatus(let repoState, let syncing, let ahead, let behind, let branchName, let rawEntries, let rawToast, let entryBasePath, let lastCommitMessage, let stashCount, let toastID, let panelID, let commitTargetID, let empty):
-            let parsedRepoState = GitRepoState(rawValue: repoState) ?? .notARepo
-            let toast: (String, ToastLevel, ToastAction)? = rawToast.map { t in
-                let parsedLevel = ToastLevel(rawValue: t.level)
-                let parsedAction = ToastAction(rawValue: t.action)
-                if parsedLevel == nil || parsedAction == nil {
-                    effects.append(.warningLog(
-                        "Invalid git toast metadata: level=\(t.level) action=\(t.action)"
-                    ))
-                }
-                return (t.message, parsedLevel ?? .error, parsedAction ?? .none)
-            }
-
-            if panelID == 0 {
-                guiState.gitStatusState.hide(syncing: syncing, toast: toast, toastID: toastID)
-            } else {
-                let entries = rawEntries.compactMap { raw -> GitStatusEntry? in
-                    guard let section = GitStatusSection(rawValue: raw.section) else {
-                        effects.append(.warningLog("Invalid git status section: \(raw.section)"))
-                        return nil
-                    }
-                    let status = GitFileStatus(rawValue: raw.status) ?? .unknown
-                    if status == .unknown && raw.status != GitFileStatus.unknown.rawValue {
-                        effects.append(.warningLog("Invalid git file status: \(raw.status)"))
-                    }
-                    return GitStatusEntry(
-                        pathHash: raw.pathHash,
-                        section: section,
-                        status: status,
-                        path: raw.path
-                    )
-                }
-                guiState.gitStatusState.update(
-                    repoState: parsedRepoState,
-                    branchName: branchName,
-                    ahead: ahead,
-                    behind: behind,
-                    syncing: syncing,
-                    entries: entries,
-                    toast: toast,
-                    entryBasePath: entryBasePath,
-                    lastCommitMessage: lastCommitMessage,
-                    stashCount: stashCount,
-                    toastID: toastID,
-                    panelID: panelID,
-                    commitTargetID: commitTargetID,
-                    cleanTree: empty
-                )
-            }
-
-        case .guiExtensionOverlay(let entries):
-            guiState.extensionOverlayState.update(entries)
-
-        case .guiExtensionPanel(let panels):
-            guiState.extensionPanelState.update(panels)
-
-        case .guiExtensionRuntime(let message):
-            effects.append(.extensionRuntime(message))
-
-        case .guiSearchState(let active, let matchCount, let currentIndex, let flags, let query, let sessionID, let acknowledgedEditSeq, let status):
-            guiState.searchState.update(active: active, matchCount: matchCount, currentIndex: currentIndex, flags: flags, query: query, sessionID: sessionID, acknowledgedEditSeq: acknowledgedEditSeq, status: status)
-
-        case .guiSidebars(_, let activeId, let sidebars):
-            guiState.sidebarHostState.update(activeId: activeId, sidebars: sidebars)
-        }
-    }
-
     // MARK: - Local presentation
 
     enum TransformKind {
@@ -1534,32 +1081,17 @@ package final class CommandDispatcher {
         case identity
     }
 
-    private func shouldResetScrollPresentation(previous: GUIWindowContent?, next: GUIWindowContent) -> Bool {
+    private func shouldResetScrollPresentation(previous: CommittedWindow?, next: CommittedWindow) -> Bool {
         if next.scrollPresentation?.resetRequired == true { return true }
         guard let previous, previous !== next else { return false }
-        if previous.rowStore.mode != next.rowStore.mode,
-           previous.rowStore.mode == .residentWrapped || next.rowStore.mode == .residentWrapped {
-            return true
-        }
-        // An edit or hydration may change the absolute visual coordinate basis without
-        // changing the epoch. Do not reconcile that change as a wheel acknowledgment.
-        if next.rowStore.mode == .residentWrapped,
-           next.rowStoreOperationCounters.fullResets > 0 || next.rowStoreOperationCounters.splices > 0 {
-            return true
-        }
         guard let prev = previous.scrollPresentation else { return false }
-        guard let next = next.scrollPresentation else { return true }
-        if next.isWrapped != prev.isWrapped { return true }
-        if prev.canPanHorizontally, !next.canPanHorizontally { return true }
-        // #2661: a strictly newer scroll-authority sequence means the BEAM
-        // committed a fresh authoritative anchor (a jump racing a local
-        // scroll report), even in the rare case where the jump coincidentally
-        // lands on the same anchor key as the frontend's own in-flight offset.
-        if next.scrollSeq > prev.scrollSeq { return true }
-        // Overlapping frame lineages can regress the sequence; retain anchor-key invalidation for those frames.
-        if next.scrollSeq < prev.scrollSeq { return !next.isSameAnchorKey(as: prev) }
-        // Anchor movement with unchanged authority is an acknowledgment of local scrolling.
-        return next.contentEpoch != prev.contentEpoch || next.layoutGeneration != prev.layoutGeneration
+        guard let nextPres = next.scrollPresentation else { return true }
+        if nextPres.isWrapped != prev.isWrapped { return true }
+        if prev.canPanHorizontally, !nextPres.canPanHorizontally { return true }
+        if nextPres.scrollSeq > prev.scrollSeq { return true }
+        if nextPres.scrollSeq < prev.scrollSeq { return !nextPres.isSameAnchorKey(as: prev) }
+        if nextPres.authoritativeScrollSeq > prev.authoritativeScrollSeq { return true }
+        return false
     }
 
     func discardLocalPresentation(_ kind: TransformKind, windowId: UInt16 = 0) {
@@ -1576,18 +1108,8 @@ package final class CommandDispatcher {
             switch effect {
             case .application(let applicationEffect):
                 applicationEffectSink(applicationEffect)
-            case .clipboardWrite(let target, let text):
-                handleClipboardWrite(target: target, text: text)
-            case .extensionRuntime(let message):
-                guiState.frontendExtensions.dispatch(message)
-            case .applicationQuitResponse(let response):
-                onApplicationQuitResponse?(response)
-            case .debugLog(let message):
-                PortLogger.debug(message)
             case .warningLog(let message):
                 PortLogger.warn(message)
-            case .errorLog(let message):
-                PortLogger.error(message)
             }
         }
     }
@@ -1605,4 +1127,1596 @@ package final class CommandDispatcher {
         pasteboard.setString(text, forType: .string)
     }
 
+}
+
+private extension MingaCoreEffect {
+    var isExtensionRuntime: Bool {
+        if case .extensionRuntime = self { return true }
+        return false
+    }
+
+    var isRegisteredFont: Bool {
+        if case .registerFont = self { return true }
+        return false
+    }
+}
+
+private extension Array where Element == MingaCoreEffect {
+    /// The last window background among these effects.
+    var lastWindowBackground: UInt32? {
+        for effect in reversed() {
+            if case .windowBackground(let rgb) = effect { return rgb }
+        }
+        return nil
+    }
+}
+
+// MARK: - Status bar from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the status bar a published snapshot holds, and its consequences: the echo-line notice, the line count, the VoiceOver mode announcement and the Dock badge.
+    private func apply(_ update: StatusBarUpdate, effects: inout [CommitEffect]) {
+        guiState.statusBarState.update(from: update)
+        guiState.feedbackState.update(message: update.message)
+        frameState.totalLineCount = update.lineCount
+        if update.mode != lastMode {
+            lastMode = update.mode
+            effects.append(.application(.accessibilityModeChanged(guiState.statusBarState.modeName)))
+        }
+        if update.needsYouCount != lastNeedsYouCount {
+            lastNeedsYouCount = update.needsYouCount
+            effects.append(.application(.needsYouCountChanged(update.needsYouCount)))
+        }
+    }
+}
+
+private extension StatusBarUpdate {
+    /// The status bar the snapshot holds, as Swift's retired `gui_status_bar` decoder handed it over; with none (a keyframe that sent none), the status bar a fresh connection starts with.
+    init(_ bar: MingaStatusBar?) {
+        guard let bar else {
+            self.init(
+                contentKind: 0, mode: 0, cursorLine: 1, cursorCol: 1, lineCount: 1, flags: 0, lspStatus: 0,
+                gitBranch: "", message: "", filetype: "", errorCount: 0, warningCount: 0, modelName: "",
+                messageCount: 0, sessionStatus: 0, infoCount: 0, hintCount: 0, macroRecording: 0, parserStatus: 0,
+                agentStatus: 0, gitAdded: 0, gitModified: 0, gitDeleted: 0, icon: "", iconColorR: 0, iconColorG: 0,
+                iconColorB: 0, filename: "", backgroundSubagentCount: 0, backgroundSubagentLabel: ""
+            )
+            return
+        }
+        func segments(_ segments: [MingaModelineSegment]) -> [Wire.StatusBarSegment] {
+            segments.enumerated().map { index, segment in
+                Wire.StatusBarSegment(
+                    id: index, kind: segment.name, text: segment.text, fgColor: segment.fg, bgColor: segment.bg,
+                    attrs: segment.attrs, command: segment.target, drop: segment.drop,
+                    compact: segment.hasCompact ? segment.compact : nil, state: SpineState(wire: segment.state),
+                    key: segment.key, label: segment.label, icon: segment.icon, detail: segment.detail
+                )
+            }
+        }
+        var right = bar.modeline.map { segments($0.right) } ?? []
+        // The BEAM sends the overflow control's shortcut as a reserved last segment that is not a fact to draw.
+        var inspectionKey = ""
+        if let control = right.last, control.kind == "modeline_inspection", control.text.isEmpty, control.command == "inspect_modeline" {
+            inspectionKey = control.key
+            right.removeLast()
+        }
+        // The core refuses a freshness the protocol does not name, and a conflict without a review naming a generation and an item.
+        let review = bar.review.flatMap { review in
+            Review.Freshness(rawValue: review.freshness).map { freshness in
+                Review(
+                    path: review.path, freshness: freshness, generation: review.generation, itemID: review.itemID,
+                    conflictIndex: bar.reviewConflictIndex,
+                    keepMineKey: bar.reviewConflictIndex == nil ? "" : bar.reviewConflictKeys?.keepMine ?? "",
+                    useAgentKey: bar.reviewConflictIndex == nil ? "" : bar.reviewConflictKeys?.useAgent ?? ""
+                )
+            }
+        }
+        self.init(
+            contentKind: bar.contentKind, mode: bar.mode,
+            cursorLine: bar.cursorLine, cursorCol: bar.cursorCol, lineCount: bar.lineCount,
+            flags: bar.flags, lspStatus: bar.lspStatus, gitBranch: bar.gitBranch,
+            message: bar.message, filetype: bar.filetype,
+            errorCount: bar.errorCount, warningCount: bar.warningCount,
+            modelName: bar.agent?.session?.modelName ?? "", messageCount: bar.agent?.session?.messageCount ?? 0,
+            sessionStatus: bar.agent?.session?.sessionStatus ?? 0,
+            infoCount: bar.infoCount, hintCount: bar.hintCount, macroRecording: bar.macroRegister,
+            parserStatus: bar.parserStatus, agentStatus: bar.agent?.agentStatus ?? 0,
+            activeToolName: bar.agent?.activeToolName ?? "",
+            gitAdded: bar.gitAdded, gitModified: bar.gitModified, gitDeleted: bar.gitDeleted,
+            icon: bar.fileIcon,
+            iconColorR: UInt8(truncatingIfNeeded: bar.fileIconColor >> 16),
+            iconColorG: UInt8(truncatingIfNeeded: bar.fileIconColor >> 8),
+            iconColorB: UInt8(truncatingIfNeeded: bar.fileIconColor),
+            filename: bar.filename,
+            backgroundSubagentCount: bar.agent?.backgroundCount ?? 0,
+            backgroundSubagentLabel: bar.agent?.backgroundLabel ?? "",
+            indent: bar.indent.map { IndentInfo(kind: $0.type, size: $0.size) } ?? IndentInfo(kind: 0, size: 2),
+            modelineSegmentsPresent: bar.modeline != nil,
+            modelineLeftSegments: bar.modeline.map { segments($0.left) } ?? [],
+            modelineRightSegments: right,
+            modelineInspectionKey: inspectionKey,
+            selection: SelectionInfo(mode: bar.selectionMode, size: bar.selectionSize),
+            pendingKeys: bar.pendingKeys,
+            review: review,
+            messageActions: bar.messageActions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) },
+            needsYouCount: Int(bar.needsYouCount ?? 0)
+        )
+    }
+}
+
+// MARK: - Chrome surfaces prepared from the chrome snapshot
+
+/// The chrome surfaces one frame changed, each as the Sendable value its state takes, prepared from the core's chrome snapshot by nonisolated code (#5804). A surface is prepared only when the snapshot holds a command the previously published one does not share, which is exactly when a frame sent it, so a nil field leaves the surface alone. A doubly optional field holds nil inside when the frame left that surface out, which hides it.
+struct PreparedChrome: Sendable {
+    var statusBar: StatusBarUpdate?
+    var subagentPeek: Wire.SubagentPeek?
+    var whichKey: Wire.WhichKey??
+    var picker: PickerProjection??
+    var pickerPreview: [Wire.PickerPreviewLine]??
+    var pickerSelection: MingaPickerSelection?
+    var actMenu: Wire.ActMenu??
+    var minibuffer: MinibufferProjection??
+    var tasksDrawer: Wire.TasksDrawer?
+    var agentQueue: Wire.AgentQueue??
+    var agentHelp: [Wire.HelpGroup]??
+    var conversationPlacement: GUICellRect??
+    var completion: CompletionPopupProjection??
+    var completionSelection: CompletionSelectionProjection?
+    var hover: HoverPopupProjection??
+    var signatureHelp: SignatureHelpProjection??
+    var floatPopup: FloatPopupProjection??
+    var fileTree: FileTreeProjection?
+    var fileTreeSelection: FileTreeSelectionProjection?
+    var gitStatus: GitStatusProjection?
+    var sidebarHost: SidebarHostProjection?
+    var observatory: [Wire.ObservatoryNode]??
+    var diagnosticsDrawer: Wire.DiagnosticsDrawer??
+    var quickfixDrawer: Wire.QuickfixDrawer??
+    var outputDrawer: OutputDrawerProjection??
+    var installOutputDrawer: InstallOutputDrawerProjection??
+    var notifications: [Wire.EditorNotification]?
+    var editTimeline: EditTimelineProjection?
+    var emptyState: EmptyStateProjection??
+    var configState: Wire.ConfigState?
+    var menuBar: [Wire.MenuBarItem]?
+    var extensionOverlay: [Wire.ExtensionOverlayEntry]?
+    var extensionPanels: [Wire.ExtensionPanelEntry]?
+    var searchState: MingaSearchState?
+    var focusOwner: Wire.FocusOwner?
+
+    /// The surfaces `chrome` changed since the presentation `base` published.
+    nonisolated static func prepare(_ chrome: MingaChromeSnapshot, after base: PresentationBase) -> PreparedChrome {
+        let previous = base.chrome
+        var out = PreparedChrome()
+        if !chrome.hasSameStatusBar(as: previous) { out.statusBar = StatusBarUpdate(chrome.statusBar) }
+        if !chrome.hasSameSubagentPeek(as: previous) { out.subagentPeek = Wire.SubagentPeek.projected(from: chrome) }
+        // Keyboard overlays.
+        if !chrome.hasSameWhichKey(as: previous) { out.whichKey = .some(chrome.whichKey.map(Wire.WhichKey.init)) }
+        if !chrome.hasSamePicker(as: previous) { out.picker = .some(chrome.picker.map(PickerProjection.init)) }
+        if !chrome.hasSamePickerPreview(as: previous) {
+            out.pickerPreview = .some(chrome.pickerPreview.map { lines in
+                lines.map { line in line.map { Wire.PickerPreviewSegment(fgColor: $0.fg, bold: $0.bold, text: $0.text) } }
+            })
+        }
+        if !chrome.hasSamePickerSelection(as: previous) { out.pickerSelection = chrome.pickerSelection }
+        if !chrome.hasSameActMenu(as: previous) { out.actMenu = .some(chrome.actMenu.flatMap(Wire.ActMenu.init)) }
+        if !chrome.hasSameMinibuffer(as: previous) { out.minibuffer = .some(chrome.minibuffer.map(MinibufferProjection.init)) }
+        // Agent-workflow surfaces.
+        if !chrome.hasSameTasksDrawer(as: previous) { out.tasksDrawer = Wire.TasksDrawer.projected(from: chrome) }
+        if !chrome.hasSameAgentQueue(as: previous) { out.agentQueue = .some(Wire.AgentQueue.projected(from: chrome)) }
+        if !chrome.hasSameAgentHelp(as: previous) { out.agentHelp = .some(Wire.HelpGroup.projected(from: chrome)) }
+        if !chrome.hasSameSurfaceLayout(as: previous) { out.conversationPlacement = .some(GUICellRect.conversationPlacement(from: chrome)) }
+        // Editor popups.
+        if !chrome.hasSameCompletion(as: previous) { out.completion = .some(CompletionPopupProjection.projected(from: chrome)) }
+        if !chrome.hasSameCompletionSelection(as: previous) { out.completionSelection = CompletionSelectionProjection.projected(from: chrome) }
+        if !chrome.hasSameHover(as: previous) { out.hover = .some(HoverPopupProjection.projected(from: chrome)) }
+        if !chrome.hasSameSignatureHelp(as: previous) { out.signatureHelp = .some(SignatureHelpProjection.projected(from: chrome)) }
+        if !chrome.hasSameFloatPopup(as: previous) { out.floatPopup = .some(FloatPopupProjection.projected(from: chrome)) }
+        // Sidebar surfaces.
+        if !chrome.hasSameFileTree(as: previous) { out.fileTree = FileTreeProjection.projected(from: chrome) }
+        if !chrome.hasSameFileTreeSelection(as: previous) { out.fileTreeSelection = FileTreeSelectionProjection.projected(from: chrome) }
+        if !chrome.hasSameGitStatus(as: previous) { out.gitStatus = GitStatusProjection.projected(from: chrome) }
+        if !chrome.hasSameSidebars(as: previous) { out.sidebarHost = SidebarHostProjection.projected(from: chrome) }
+        if !chrome.hasSameObservatory(as: previous) { out.observatory = .some(Wire.ObservatoryNode.projected(from: chrome)) }
+        // List drawers: rows are read again only when a frame changed them.
+        if !chrome.hasSameDiagnosticsDrawer(as: previous) {
+            out.diagnosticsDrawer = .some(Wire.DiagnosticsDrawer.projected(from: chrome, previous: previous, heldRows: base.diagnosticsRows))
+        }
+        if !chrome.hasSameQuickfixDrawer(as: previous) {
+            out.quickfixDrawer = .some(Wire.QuickfixDrawer.projected(from: chrome, previous: previous, heldRows: base.quickfixRows))
+        }
+        if !chrome.hasSameOutputDrawer(as: previous) { out.outputDrawer = .some(OutputDrawerProjection.projected(from: chrome, previous: previous)) }
+        if !chrome.hasSameInstallOutputDrawer(as: previous) {
+            out.installOutputDrawer = .some(InstallOutputDrawerProjection.projected(from: chrome, previous: previous))
+        }
+        // Shell chrome.
+        if !chrome.hasSameNotifications(as: previous) { out.notifications = Wire.EditorNotification.projected(from: chrome) }
+        if !chrome.hasSameEditTimeline(as: previous) { out.editTimeline = EditTimelineProjection.projected(from: chrome) }
+        if !chrome.hasSameEmptyState(as: previous) { out.emptyState = .some(EmptyStateProjection.projected(from: chrome)) }
+        if !chrome.hasSameConfigState(as: previous) { out.configState = Wire.ConfigState.projected(from: chrome) }
+        if !chrome.hasSameMenuBar(as: previous) { out.menuBar = Wire.MenuBarItem.projected(from: chrome) }
+        // Extension chrome.
+        if !chrome.hasSameExtensionOverlay(as: previous) { out.extensionOverlay = Wire.ExtensionOverlayEntry.projected(from: chrome) }
+        if !chrome.hasSameExtensionPanels(as: previous) { out.extensionPanels = Wire.ExtensionPanelEntry.projected(from: chrome) }
+        if !chrome.hasSameSearchState(as: previous) { out.searchState = chrome.searchState }
+        if !chrome.hasSameFocusOwner(as: previous), let owner = chrome.focusOwner {
+            out.focusOwner = Wire.FocusOwner(responder: owner.responder, surface: owner.surface, windowID: owner.windowID, generation: owner.generation)
+        }
+        return out
+    }
+
+    /// Whether `chrome` holds a task review, agent help, agent queue, surface layout, project home or theme `previous` does not share: the core-owned surfaces drawn in the editor.
+    nonisolated static func changesCoreEditorSurface(_ chrome: MingaChromeSnapshot, after previous: MingaChromeSnapshot?) -> Bool {
+        !chrome.hasSameTaskReview(as: previous) || !chrome.hasSameAgentHelp(as: previous)
+            || !chrome.hasSameAgentQueue(as: previous) || !chrome.hasSameSurfaceLayout(as: previous)
+            || !chrome.hasSameEmptyState(as: previous) || !chrome.hasSameTheme(as: previous)
+    }
+}
+
+// MARK: - Keyboard overlays from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Applies which-key, the picker with its preview and selection, the act menu and the minibuffer the frame sent, as prepared from the snapshot it publishes; a surface the snapshot no longer holds is hidden.
+    private func applyKeyboardOverlays(_ chrome: PreparedChrome, impact: inout GUIFrameImpact) {
+        if let whichKey = chrome.whichKey {
+            if let whichKey {
+                guiState.whichKeyState.update(whichKey)
+            } else {
+                guiState.whichKeyState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+        if let picker = chrome.picker {
+            if let picker {
+                guiState.pickerState.update(picker)
+            } else {
+                guiState.pickerState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+        if let preview = chrome.pickerPreview {
+            if let preview {
+                guiState.pickerState.updatePreview(lines: preview)
+            } else {
+                guiState.pickerState.clearPreview()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+        if let selection = chrome.pickerSelection {
+            guiState.pickerState.updateSelection(generation: selection.generation, selectedItemID: selection.selectedItemID)
+            impact.formUnion(.windowOverlay)
+        }
+        if let menu = chrome.actMenu {
+            if menu != nil { guiState.pickerState.discardNavigationPreview() }
+            guiState.actMenuState.update(menu)
+            impact.formUnion(.windowOverlay)
+        }
+        if let minibuffer = chrome.minibuffer {
+            if let minibuffer {
+                guiState.minibufferState.update(
+                    visible: true, mode: minibuffer.mode, cursorPos: minibuffer.cursorPos,
+                    prompt: minibuffer.prompt, input: minibuffer.input, context: minibuffer.context,
+                    selectedIndex: minibuffer.selectedIndex, totalCandidates: minibuffer.totalCandidates,
+                    generation: minibuffer.generation, rawCandidates: minibuffer.candidates
+                )
+            } else {
+                guiState.minibufferState.hide()
+            }
+            impact.formUnion(.shell)
+        }
+    }
+}
+
+private extension Wire.WhichKey {
+    init(_ panel: MingaWhichKeyPanel) {
+        self.init(
+            visible: true, path: panel.path,
+            breadcrumb: panel.crumbs.map { Wire.WhichKeyCrumb(key: $0.key, label: $0.label, path: $0.path) },
+            count: panel.count, countTone: Wire.WhichKeyCountTone(byte: panel.countTone),
+            hints: panel.hints.map { Wire.WhichKeyHint(key: $0.key, label: $0.label) },
+            entries: panel.entries.map {
+                Wire.WhichKeyEntry(
+                    kind: $0.kind, key: $0.key, codepoint: $0.codepoint, modifiers: $0.modifiers, label: $0.label,
+                    section: $0.section, count: $0.count, countTone: Wire.WhichKeyCountTone(byte: $0.countTone),
+                    platformKey: $0.platformKey, icon: $0.icon
+                )
+            }
+        )
+    }
+}
+
+private extension Wire.ActMenu {
+    /// The core refuses an act menu whose role the protocol does not name, so this fails only for a role a newer core adds.
+    init?(_ menu: MingaActMenu) {
+        guard let role = Role(rawValue: menu.role) else { return nil }
+        func row(_ row: MingaActMenuRow) -> Row {
+            Row(id: row.id, key: row.key, label: row.label, hint: row.hint, detail: row.detail,
+                section: row.section, destructive: row.destructive)
+        }
+        self.init(
+            offerID: menu.offerID, role: role, anchorRow: menu.anchorRow, anchorColumn: menu.anchorColumn,
+            selectedID: menu.selected, title: menu.title, query: menu.query,
+            lead: menu.lead.map(row), rows: menu.rows.map(row), boundKeys: menu.boundKeys
+        )
+    }
+}
+
+/// The picker a chrome snapshot holds, as `PickerState` takes it, read on any thread.
+struct PickerProjection: Sendable {
+    let selectedIndex: UInt16
+    let filteredCount: UInt16
+    let totalCount: UInt16
+    let title: String
+    let query: String
+    let hasPreview: Bool
+    let items: [Wire.PickerItem]
+    let modePrefix: String
+    let loadStatus: Wire.PickerLoadStatus
+    let queryGeneration: UInt32
+    let acknowledgedQueryEditSeq: UInt32
+    let activationGeneration: UInt32
+    let listRevision: UInt32
+    let empty: Wire.EmptyList?
+    let listKeys: Bool
+    let keys: [Wire.PickerKey]
+    let enterSelects: Bool
+    let hints: [Wire.KeyHint]
+    let presentation: Wire.PickerPresentation
+
+    /// The picker as Swift's retired `gui_picker` decoder handed it over.
+    nonisolated init(_ picker: MingaPicker) {
+        loadStatus = switch picker.loadStatus {
+        case 1: .loading
+        case 2: .error(picker.loadMessage)
+        default: .ready
+        }
+        selectedIndex = picker.selectedIndex
+        filteredCount = picker.filteredCount
+        totalCount = picker.totalCount
+        title = picker.title
+        query = picker.query
+        hasPreview = picker.hasPreview
+        items = picker.items.map {
+            Wire.PickerItem(
+                iconColor: $0.iconColor, flags: $0.flags, label: $0.label, description: $0.description,
+                annotation: $0.annotation, matchPositions: $0.matchPositions, activationID: $0.activationID,
+                status: $0.status, statusTone: Wire.PickerStatusTone(rawValue: $0.statusTone) ?? .absent,
+                group: $0.group, subgroup: $0.subgroup
+            )
+        }
+        modePrefix = picker.modePrefix
+        queryGeneration = picker.queryGeneration
+        acknowledgedQueryEditSeq = picker.acknowledgedQueryEditSeq
+        activationGeneration = picker.activationGeneration
+        listRevision = picker.listRevision
+        empty = picker.empty.map { empty in
+            Wire.EmptyList(
+                glyph: empty.glyph, title: empty.title, why: empty.why, selected: empty.selected,
+                actions: empty.actions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
+            )
+        }
+        listKeys = picker.listKeys
+        keys = picker.keys.map { key in
+            // `picker_key_preview`: 1 moves to the next row, 2 to the previous one, 3 completes the query.
+            Wire.PickerKey(
+                codepoint: key.codepoint, modifiers: key.modifiers,
+                delta: key.preview == 1 ? 1 : key.preview == 2 ? -1 : 0, completesQuery: key.preview == 3
+            )
+        }
+        enterSelects = picker.enterSelects
+        hints = picker.hints.map { Wire.KeyHint(keys: $0.keys, word: $0.word) }
+        presentation = Wire.PickerPresentation(rawValue: picker.presentation) ?? .popup
+    }
+}
+
+private extension PickerState {
+    /// Shows a prepared picker.
+    func update(_ picker: PickerProjection) {
+        update(
+            visible: true, selectedIndex: picker.selectedIndex, filteredCount: picker.filteredCount,
+            totalCount: picker.totalCount, title: picker.title, query: picker.query, hasPreview: picker.hasPreview,
+            rawItems: picker.items, modePrefix: picker.modePrefix, loadStatus: picker.loadStatus,
+            queryGeneration: picker.queryGeneration, acknowledgedQueryEditSeq: picker.acknowledgedQueryEditSeq,
+            activationGeneration: picker.activationGeneration, listRevision: picker.listRevision, empty: picker.empty,
+            listKeys: picker.listKeys, keys: picker.keys, enterSelects: picker.enterSelects, hints: picker.hints,
+            presentation: picker.presentation
+        )
+    }
+}
+
+/// The minibuffer a chrome snapshot holds, as `MinibufferState` takes it, read on any thread.
+struct MinibufferProjection: Sendable {
+    let mode: MinibufferMode
+    let cursorPos: UInt16
+    let prompt: String
+    let input: String
+    let context: String
+    let selectedIndex: UInt16
+    let totalCandidates: UInt16
+    let generation: UInt32
+    let candidates: [Wire.MinibufferCandidate]
+
+    nonisolated init(_ minibuffer: MingaMinibuffer) {
+        mode = MinibufferMode(rawValue: minibuffer.mode)
+        cursorPos = minibuffer.cursorPos
+        prompt = minibuffer.prompt
+        input = minibuffer.input
+        context = minibuffer.context
+        selectedIndex = minibuffer.selectedIndex
+        totalCandidates = minibuffer.totalCandidates
+        generation = minibuffer.generation
+        candidates = minibuffer.candidates.map {
+            Wire.MinibufferCandidate(
+                id: $0.id, matchScore: $0.matchScore, label: $0.label, description: $0.description,
+                annotation: $0.annotation, matchPositions: $0.matchPositions
+            )
+        }
+    }
+}
+
+// MARK: - Agent-workflow surfaces from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the tasks drawer, the agent queue, agent help and the conversation placement the frame sent, and hides a surface the snapshot no longer holds. Each value was prepared from the snapshot, so this only assigns it.
+    private func applyAgentSurfaces(_ chrome: PreparedChrome, impact: inout GUIFrameImpact) {
+        if let drawer = chrome.tasksDrawer {
+            guiState.tasksDrawerState.update(drawer)
+            impact.formUnion(.shell)
+        }
+        if let queue = chrome.agentQueue {
+            guiState.agentQueueState.update(queue)
+            impact.formUnion(.editor)
+        }
+        if let groups = chrome.agentHelp {
+            guiState.agentHelpState.update(visible: groups != nil, groups: groups ?? [])
+            impact.formUnion(.editor)
+        }
+        if let placement = chrome.conversationPlacement {
+            guiState.agentChatState.placeConversation(placement)
+            impact.formUnion(.editor)
+        }
+    }
+
+    /// Shows the agent chat the frame sent, or hides it when that chat is hidden, with the pane target the same command carried. The chat was prepared from the snapshots, so this only assigns it.
+    private func applyAgentChat(_ chat: AgentChatProjection?, impact: inout GUIFrameImpact, effects: inout [CommitEffect]) {
+        let state = guiState.agentChatState
+        let wasVisible = state.visible
+        if let chat {
+            state.update(
+                visible: true, status: chat.status, model: chat.model,
+                thinkingLevel: chat.thinkingLevel, prompt: chat.prompt, promptLineCount: chat.promptLineCount,
+                promptCursorLine: chat.promptCursorLine, promptCursorCol: chat.promptCursorCol,
+                promptMode: chat.promptMode, promptVisibleRows: chat.promptVisibleRows,
+                promptCompletion: chat.promptCompletion,
+                draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
+                question: chat.question, stopTarget: chat.stopTarget,
+                promptPresentation: chat.promptPresentation, queueTarget: chat.queueTarget,
+                lifecycle: chat.lifecycle, composerHints: chat.composerHints,
+                continueTarget: chat.continueTarget, promptFocused: chat.promptFocused
+            )
+            state.setTitle(chat.title)
+            state.setContextUsage(chat.contextUsage)
+            state.setPendingModelChange(chat.pendingModelChange)
+            state.setThinkingOptions(chat.thinkingOptions)
+            state.setPaneLabel(chat.paneLabel)
+            state.setPaneTarget(chat.paneTarget)
+            state.setReplyChrome(chat.replyChrome)
+            state.setModelPill(chat.modelPill)
+        } else {
+            state.hide()
+        }
+        impact.formUnion([.shell, .editor])
+        if state.visible != wasVisible {
+            effects.append(.application(.agentChatVisibilityChanged(state.visible)))
+        }
+    }
+}
+
+/// The visible agent chat a conversation snapshot holds, as `AgentChatState` takes it, with the pane target the chrome holds.
+struct AgentChatProjection: Sendable {
+    let status: AgentStatus
+    let model: String
+    let thinkingLevel: String
+    let prompt: String
+    let promptLineCount: UInt8
+    let promptCursorLine: UInt16
+    let promptCursorCol: UInt16
+    let promptMode: EditorMode
+    let promptVisibleRows: UInt8
+    let promptCompletion: Wire.PromptCompletion?
+    let draftAttachmentCount: UInt8
+    let draftAttachmentOffer: UInt64
+    let question: AgentQuestionOffer?
+    let stopTarget: AgentStopTarget?
+    let promptPresentation: UInt64
+    let queueTarget: AgentQueueTarget?
+    let lifecycle: AgentChatLifecycle
+    let composerHints: [AgentComposerHint]
+    let continueTarget: AgentStopTarget?
+    let promptFocused: Bool
+    let title: String
+    let contextUsage: AgentContextUsage?
+    let pendingModelChange: String
+    let thinkingOptions: [AgentThinkingOption]
+    let paneLabel: AgentPaneLabel
+    let paneTarget: AgentPaneTarget?
+    let replyChrome: AgentChatReplyChrome
+    let modelPill: String
+
+    /// The chat `conversation` holds, or nil while it is hidden. The pane target is the one `chrome` holds for the same command; a window id of 0 names none.
+    nonisolated static func projected(from conversation: MingaConversationSnapshot, chrome: MingaChromeSnapshot?) -> AgentChatProjection? {
+        let chat = conversation.chat
+        guard chat.visible else { return nil }
+        return AgentChatProjection(
+            status: AgentStatus(rawValue: chat.status), model: chat.model,
+            thinkingLevel: chat.thinkingLevel, prompt: chat.prompt, promptLineCount: chat.promptLineCount,
+            promptCursorLine: chat.promptCursorLine, promptCursorCol: chat.promptCursorCol,
+            promptMode: EditorMode(rawValue: chat.promptVimMode), promptVisibleRows: chat.promptVisibleRows,
+            promptCompletion: chat.completion.map(Wire.PromptCompletion.init),
+            draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
+            question: chat.question.map(AgentQuestionOffer.init),
+            stopTarget: chat.stopTarget.map { AgentStopTarget($0, keyHint: chat.stopKeyHint.isEmpty ? nil : chat.stopKeyHint) },
+            promptPresentation: chat.promptPresentation,
+            queueTarget: chat.queueTarget.map { AgentQueueTarget(turn: AgentStopTarget($0), sequence: $0.sequence) },
+            lifecycle: AgentChatLifecycle(chat.lifecycle),
+            composerHints: chat.composerHints.map { AgentComposerHint(keys: $0.first, action: $0.second) },
+            continueTarget: chat.continueTarget.map { AgentStopTarget($0) }, promptFocused: chat.inputFocused,
+            title: chat.title,
+            contextUsage: chat.contextUsage.map { AgentContextUsage(label: $0.first, detail: $0.second) },
+            pendingModelChange: chat.pendingModelChange,
+            thinkingOptions: chat.thinkingOptions.map { AgentThinkingOption(level: $0.first, label: $0.second) },
+            paneLabel: AgentPaneLabel(wire: chat.paneLabel),
+            paneTarget: chrome?.agentPaneTarget.flatMap { target in
+                target.windowID > 0 ? AgentPaneTarget(windowID: target.windowID, generation: target.generation) : nil
+            },
+            replyChrome: AgentChatReplyChrome(
+                sessionStartedAtUnixMs: chat.sessionStartedAtUnixMs == 0 ? nil : chat.sessionStartedAtUnixMs,
+                reviewKey: chat.replyReviewKey.isEmpty ? nil : chat.replyReviewKey
+            ),
+            modelPill: chat.modelPill
+        )
+    }
+}
+
+// MARK: - Nonisolated projections of the chrome snapshot
+//
+// Each turns the core's snapshot into a Sendable Swift value without touching main-actor state, so it can run on any thread.
+
+extension Wire.TaskReviewDocument {
+    /// The document for `chrome`'s open review, or nil when it holds none. `previous` is the committed document when `chrome` keeps its nodes, so a metadata update reuses their index. `unshown` explains an open review the document cannot index; the core accepts none it can name, so this is a diagnostic.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, reusing previous: Wire.TaskReviewDocument?
+    ) -> (document: Wire.TaskReviewDocument?, unshown: String?) {
+        guard let review = chrome.taskReview else { return (nil, nil) }
+        func update(replacing: Bool) -> Wire.TaskReview {
+            Wire.TaskReview(
+                windowID: review.windowID, generation: review.generation, offer: review.offer,
+                selectedLine: review.selectedLine == .max ? nil : review.selectedLine,
+                closedGroups: Set(review.closedGroups), replaceNodes: replacing,
+                nodes: replacing ? chrome.taskReviewNodes.compactMap(Wire.TaskReview.Node.init) : []
+            )
+        }
+        if let document = previous.flatMap({ Wire.TaskReviewDocument(update: update(replacing: false), previous: $0) }) {
+            return (document, nil)
+        }
+        if let document = Wire.TaskReviewDocument(update: update(replacing: true), previous: nil) {
+            return (document, nil)
+        }
+        // The core refuses a close it cannot take, nodes sharing a line or an id, and a kind or role it does not name, and a metadata update the committed nodes cannot take is rebuilt from the core's nodes above, so only a size that overflows the document's tally remains.
+        return (nil, "task review \(review.generation) for window \(review.windowID) is not shown: its nodes overflow the document's size tally")
+    }
+}
+
+extension Wire.TasksDrawer {
+    /// The drawer `chrome` holds, or the hidden drawer.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.TasksDrawer {
+        chrome.tasksDrawer.map(Wire.TasksDrawer.init) ?? .hidden
+    }
+}
+
+extension Wire.AgentQueue {
+    /// The open queue `chrome` holds, or nil.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.AgentQueue? {
+        chrome.agentQueue.flatMap(Wire.AgentQueue.init)
+    }
+}
+
+extension Wire.HelpGroup {
+    /// The agent help groups `chrome` holds, or nil when help is closed.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.HelpGroup]? {
+        chrome.agentHelp?.map { group in
+            Wire.HelpGroup(title: group.title, bindings: group.bindings.map { (key: $0.key, description: $0.description) })
+        }
+    }
+}
+
+extension GUICellRect {
+    /// The surface registry's id for the conversation content.
+    private nonisolated static let conversationSurfaceID: UInt16 = 4
+
+    /// Where `chrome`'s surface layout places the conversation: the last placement for it wins, and nil when the layout places none.
+    nonisolated static func conversationPlacement(from chrome: MingaChromeSnapshot) -> GUICellRect? {
+        chrome.surfaceLayout?.last { $0.surfaceID == conversationSurfaceID }.map {
+            GUICellRect(row: $0.row, col: $0.col, width: $0.width, height: $0.height)
+        }
+    }
+}
+
+private extension Wire.TaskReview.Node {
+    /// The node as the core holds it; the core refuses a kind or role the protocol does not name.
+    init?(_ node: MingaTaskReviewNode) {
+        guard let kind = Wire.TaskReview.Kind(rawValue: node.kind) else { return nil }
+        let fields = node.fields.compactMap { field in
+            Wire.TaskReview.Role(rawValue: field.role).map {
+                Wire.TaskReview.Field(
+                    role: $0, state: field.state, action: field.action,
+                    firstByte: field.firstByte, lastByte: field.lastByte, text: field.text
+                )
+            }
+        }
+        guard fields.count == node.fields.count else { return nil }
+        self.init(id: node.id, parentID: node.parentID, kind: kind, line: node.line, flags: node.flags, fields: fields)
+    }
+}
+
+private extension Wire.TasksDrawer {
+    /// The open drawer as Swift's retired `gui_tasks_drawer` decoder handed it over: a count in a state the design tokens do not name is left out, as is a row's state.
+    init(_ drawer: MingaTasksDrawer) {
+        let hint = { (hint: MingaTasksDrawerHint) in Hint(key: hint.key, label: hint.label) }
+        self.init(
+            visible: true, focused: drawer.focused != 0,
+            name: drawer.name, title: drawer.title, note: drawer.note,
+            counts: drawer.counts.compactMap { count in
+                SpineState(wire: count.state).map { (state: $0, count: Int(count.count)) }
+            },
+            hints: drawer.hints.map(hint),
+            rows: drawer.rows.map { row in
+                Row(
+                    id: row.id, depth: row.depth, isLastChild: row.flags & 0x01 != 0,
+                    isSelected: row.flags & 0x02 != 0, state: SpineState(wire: row.state),
+                    title: row.title, words: row.words, age: row.age,
+                    detail: row.detail.map(\.text), actions: row.actions.map(hint),
+                    approvalOffer: row.approvalOffer
+                )
+            },
+            view: View(rawValue: drawer.view) ?? .list,
+            viewTitle: drawer.viewTitle, viewLines: drawer.viewLines.map(\.text),
+            viewLineNumbers: drawer.viewLines.map(\.number),
+            viewOffset: Int(drawer.viewOffset), prompt: drawer.prompt,
+            empty: drawer.empty.map { Wire.EmptyList($0) },
+            keyOffer: drawer.keyOffer
+        )
+    }
+}
+
+private extension Wire.EmptyList {
+    init(_ empty: MingaEmptyList) {
+        self.init(
+            glyph: empty.glyph, title: empty.title, why: empty.why, selected: empty.selected,
+            actions: empty.actions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
+        )
+    }
+}
+
+private extension Wire.AgentQueue {
+    /// The open queue as Swift's retired `gui_agent_queue` decoder handed it over: no selection for id 0, and no empty state when its title is empty. The core refuses every action, kind and identity this could not name.
+    init?(_ queue: MingaAgentQueue) {
+        func rows(_ rows: [MingaAgentQueueRow]) -> [Row]? {
+            let mapped = rows.compactMap { row -> Row? in
+                guard let kind = Row.Kind(rawValue: row.kind) else { return nil }
+                return Row(
+                    identity: RowIdentity(id: row.id, revision: row.revision), kind: kind, label: row.label,
+                    preview: row.preview, attachmentCount: row.attachmentCount, moreLines: row.moreLines,
+                    sendNow: row.sendNow == 1, attachments: row.attachments
+                )
+            }
+            return mapped.count == rows.count ? mapped : nil
+        }
+        let hints = queue.hints.compactMap { hint in Action(rawValue: hint.action).map { Hint(action: $0, key: hint.key, label: hint.label) } }
+        guard hints.count == queue.hints.count, let pending = rows(queue.pending), let removed = rows(queue.removed) else { return nil }
+        self.init(
+            focused: queue.focused == 1, origin: Origin(workspaceID: queue.workspaceID, recordID: queue.recordID),
+            title: queue.title, summary: queue.summary, removedNote: queue.removedNote,
+            selectedID: queue.selectedID == 0 ? nil : queue.selectedID, hints: hints, pending: pending,
+            removed: removed, empty: queue.empty.title.isEmpty ? nil : Wire.EmptyList(queue.empty)
+        )
+    }
+}
+
+// MARK: - Editor popups from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows completion, the hover popup with its offer, signature help and the float popup the frame sent, and hides a popup the snapshot no longer holds. A completion selection is reconciled once per selection command, whether or not it landed, so a stale one discards the local navigation preview as the Swift-decoded selection did. Each value was prepared from the snapshot, so this only assigns it.
+    private func applyEditorPopups(_ chrome: PreparedChrome, impact: inout GUIFrameImpact) {
+        if let completion = chrome.completion {
+            if let completion {
+                guiState.completionState.update(
+                    visible: true, anchorRow: completion.anchorRow, anchorCol: completion.anchorCol,
+                    selectedIndex: completion.selectedIndex, selectedItemID: completion.selectedItemID,
+                    rawItems: completion.items, documentation: completion.documentation,
+                    totalCount: completion.totalCount, matchedCount: completion.matchedCount,
+                    incomplete: completion.incomplete, generation: completion.generation
+                )
+            } else {
+                guiState.completionState.hide()
+            }
+            impact.formUnion(.editorOverlay)
+        }
+        if let selection = chrome.completionSelection {
+            guiState.completionState.updateSelection(
+                generation: selection.generation, selectedItemID: selection.selectedItemID,
+                documentation: selection.documentation
+            )
+            impact.formUnion(.editorOverlay)
+        }
+        if let hover = chrome.hover {
+            if let hover {
+                guiState.hoverPopupState.update(
+                    visible: true, anchorRow: hover.anchorRow, anchorCol: hover.anchorCol,
+                    focused: hover.focused, scrollOffset: hover.scrollOffset,
+                    rawLines: hover.lines, openAction: hover.offer
+                )
+            } else {
+                guiState.hoverPopupState.hide()
+            }
+            impact.formUnion(.editorOverlay)
+        }
+        if let help = chrome.signatureHelp {
+            if let help {
+                guiState.signatureHelpState.update(
+                    visible: true, anchorRow: help.anchorRow, anchorCol: help.anchorCol,
+                    activeSignature: help.activeSignature, activeParameter: help.activeParameter,
+                    rawSignatures: help.signatures
+                )
+            } else {
+                guiState.signatureHelpState.hide()
+            }
+            impact.formUnion(.editorOverlay)
+        }
+        if let popup = chrome.floatPopup {
+            if let popup {
+                guiState.floatPopupState.update(
+                    visible: true, width: popup.width, height: popup.height, title: popup.title, lines: popup.lines
+                )
+            } else {
+                guiState.floatPopupState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+    }
+}
+
+/// The open completion a chrome snapshot holds, with the selection merged into it, as `CompletionState` takes it.
+struct CompletionPopupProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let selectedIndex: UInt16
+    let selectedItemID: String
+    let items: [Wire.CompletionItem]
+    let documentation: [Wire.HoverLine]
+    let totalCount: UInt32
+    let matchedCount: UInt32
+    let incomplete: Bool
+    let generation: UInt32
+
+    /// The completion `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> CompletionPopupProjection? {
+        chrome.completion.map { completion in
+            CompletionPopupProjection(
+                anchorRow: completion.anchorRow, anchorCol: completion.anchorCol,
+                selectedIndex: completion.selectedOffset, selectedItemID: completion.selectedItemID,
+                items: completion.items.map(Wire.CompletionItem.init),
+                documentation: completion.documentation.map(Wire.HoverLine.init),
+                totalCount: completion.totalCount, matchedCount: completion.matchedCount,
+                incomplete: completion.incomplete, generation: completion.generation
+            )
+        }
+    }
+}
+
+/// The completion selection a chrome snapshot holds as it was sent, landed or not.
+struct CompletionSelectionProjection: Sendable {
+    let generation: UInt32
+    let selectedItemID: String
+    let documentation: [Wire.HoverLine]
+
+    /// The selection sent since `chrome`'s completion command, or nil when none was.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> CompletionSelectionProjection? {
+        chrome.completionSelection.map { selection in
+            CompletionSelectionProjection(
+                generation: selection.generation, selectedItemID: selection.selectedItemID,
+                documentation: selection.documentation.map(Wire.HoverLine.init)
+            )
+        }
+    }
+}
+
+/// The visible hover popup a chrome snapshot holds, with the offer the core paired with it.
+struct HoverPopupProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let focused: Bool
+    let scrollOffset: UInt16
+    let lines: [Wire.HoverLine]
+    /// The paired offer, or `.hidden` when the core paired none, so an absent offer clears the footer.
+    let offer: Wire.HoverOffer
+
+    /// The hover popup `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> HoverPopupProjection? {
+        chrome.hover.map { hover in
+            HoverPopupProjection(
+                anchorRow: hover.anchorRow, anchorCol: hover.anchorCol, focused: hover.focused,
+                scrollOffset: hover.scrollOffset, lines: hover.lines.map(Wire.HoverLine.init),
+                offer: hover.offer.map(Wire.HoverOffer.init) ?? .hidden
+            )
+        }
+    }
+}
+
+/// The visible signature help a chrome snapshot holds.
+struct SignatureHelpProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let activeSignature: UInt8
+    let activeParameter: UInt8
+    let signatures: [Wire.Signature]
+
+    /// The signature help `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> SignatureHelpProjection? {
+        chrome.signatureHelp.map { help in
+            SignatureHelpProjection(
+                anchorRow: help.anchorRow, anchorCol: help.anchorCol,
+                activeSignature: help.activeSignature, activeParameter: help.activeParameter,
+                signatures: help.signatures.map { signature in
+                    Wire.Signature(
+                        label: signature.label, documentation: signature.documentation,
+                        parameters: signature.parameters.map { Wire.SignatureParameter(label: $0.label, documentation: $0.documentation) }
+                    )
+                }
+            )
+        }
+    }
+}
+
+/// The visible float popup a chrome snapshot holds.
+struct FloatPopupProjection: Sendable {
+    let width: UInt16
+    let height: UInt16
+    let title: String
+    let lines: [String]
+
+    /// The float popup `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FloatPopupProjection? {
+        chrome.floatPopup.map { FloatPopupProjection(width: $0.width, height: $0.height, title: $0.title, lines: $0.lines) }
+    }
+}
+
+private extension Wire.CompletionItem {
+    init(_ item: MingaCompletionItem) {
+        self.init(
+            kind: item.kind, label: item.label, detail: item.detail, id: item.id, source: item.source,
+            matchRanges: item.matchRanges.map { Wire.CompletionMatchRange(start: $0.start, length: $0.length) }
+        )
+    }
+}
+
+private extension Wire.HoverLine {
+    /// The line as Swift's retired rich-line decoder handed it over: a line type or style a newer core adds reads as text or plain, a syntax run carries its colour and flags, a link its id.
+    init(_ line: MingaRichLine) {
+        self.init(
+            lineType: Wire.HoverLineType(rawValue: line.lineType) ?? .text,
+            segments: line.segments.map { segment in
+                let style = Wire.HoverStyle(rawValue: segment.style) ?? .plain
+                let syntax = style == .syntaxHighlighted
+                let link = style == .link || style == .selectedLink
+                return Wire.HoverSegment(
+                    style: style, fgColor: syntax ? segment.rgb : nil, flags: syntax ? segment.flags : 0,
+                    text: segment.text, linkID: link ? segment.linkID : nil
+                )
+            }
+        )
+    }
+}
+
+private extension Wire.HoverOffer {
+    init(_ offer: MingaHoverOffer) {
+        self.init(
+            id: offer.id, showsActions: offer.flags & 0x01 != 0, canFocusDocument: offer.flags & 0x02 != 0,
+            canCopyDocument: offer.flags & 0x04 != 0, canCloseDocument: offer.flags & 0x08 != 0,
+            hasDocumentLinks: offer.flags & 0x10 != 0,
+            openLabel: offer.openLabel, openKey: offer.openKey, actionsKey: offer.actionsKey
+        )
+    }
+}
+
+// MARK: - Sidebar surfaces from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the file tree, git status, the sidebar host and the Observatory the frame sent, and hides a surface the snapshot no longer holds. A file tree selection is reconciled once per selection command, whether or not it landed, so a stale one discards the local navigation preview as the Swift-decoded selection did. Each value was prepared from the snapshot, so this only assigns it.
+    private func applySidebarSurfaces(_ chrome: PreparedChrome, impact: inout GUIFrameImpact, effects: inout [CommitEffect]) {
+        if let tree = chrome.fileTree {
+            switch tree {
+            case .shown(let tree):
+                guiState.fileTreeState.update(
+                    version: 4, generation: tree.generation, treeFlags: tree.treeFlags, selectedId: tree.selectedID, focused: tree.focused,
+                    treeWidth: tree.treeWidth, rootPath: tree.rootPath, rootPathIsLossy: tree.rootPathIsLossy, rawEntries: tree.entries,
+                    treeState: tree.treeState, errorReason: tree.errorReason, empty: tree.empty, closeHint: tree.closeHint
+                )
+            case .hidden(let rootPath, let rootPathIsLossy):
+                guiState.fileTreeState.hide(rootPath: rootPath, rootPathIsLossy: rootPathIsLossy)
+            }
+            impact.formUnion(.shell)
+        }
+        if let selection = chrome.fileTreeSelection {
+            guiState.fileTreeState.updateSelection(generation: selection.generation, selectedId: selection.selectedID, focused: selection.focused)
+            impact.formUnion(.shell)
+        }
+        if let status = chrome.gitStatus {
+            for warning in status.warnings { effects.append(.warningLog(warning)) }
+            switch status.panel {
+            case .shown(let panel):
+                guiState.gitStatusState.update(
+                    repoState: panel.repoState, branchName: panel.branchName, ahead: panel.ahead, behind: panel.behind,
+                    syncing: panel.syncing, entries: panel.entries, toast: panel.toast,
+                    entryBasePath: panel.entryBasePath, entryBasePathIsLossy: panel.entryBasePathIsLossy,
+                    lastCommitMessage: panel.lastCommitMessage, lastCommitMessageIsLossy: panel.lastCommitMessageIsLossy,
+                    stashCount: panel.stashCount, toastID: panel.toastID,
+                    panelID: panel.panelID, commitTargetID: panel.commitTargetID, cleanTree: panel.cleanTree
+                )
+            case .hidden(let syncing, let toast, let toastID):
+                guiState.gitStatusState.hide(syncing: syncing, toast: toast, toastID: toastID)
+            }
+            impact.formUnion(.shell)
+        }
+        if let host = chrome.sidebarHost {
+            guiState.sidebarHostState.update(activeId: host.activeID, sidebars: host.sidebars)
+            impact.formUnion(.shell)
+        }
+        if let nodes = chrome.observatory {
+            if let nodes {
+                guiState.observatoryState.update(visible: true, rawNodes: nodes)
+            } else {
+                guiState.observatoryState.hide()
+            }
+            impact.formUnion(.shell)
+        }
+    }
+}
+
+/// The file tree a chrome snapshot holds, as `FileTreeState` takes it: shown, or hidden with the project root a hidden tree keeps.
+enum FileTreeProjection: Sendable {
+    case shown(Shown)
+    case hidden(rootPath: String, rootPathIsLossy: Bool)
+
+    struct Shown: Sendable {
+        let generation: UInt32
+        let treeFlags: UInt8
+        let selectedID: String
+        let focused: Bool
+        let treeWidth: UInt16
+        let rootPath: String
+        let rootPathIsLossy: Bool
+        let entries: [Wire.FileTreeEntry]
+        let treeState: UInt8
+        let errorReason: String
+        let empty: Wire.EmptyList?
+        let closeHint: Wire.EmptyListAction?
+    }
+
+    /// The tree `chrome` holds; a tree no frame sent, or one in the hidden state, is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FileTreeProjection {
+        guard let tree = chrome.fileTree, tree.treeState != FileTreeVisibilityState.hidden.rawValue else {
+            return .hidden(rootPath: chrome.fileTree?.root ?? "", rootPathIsLossy: chrome.fileTree?.rootIsLossy ?? false)
+        }
+        return .shown(Shown(
+            generation: tree.generation, treeFlags: tree.treeFlags, selectedID: tree.selectedID, focused: tree.focused,
+            treeWidth: tree.treeWidth, rootPath: tree.root, rootPathIsLossy: tree.rootIsLossy, entries: tree.rows.map(Wire.FileTreeEntry.init),
+            treeState: tree.treeState, errorReason: tree.errorReason, empty: tree.empty.map(Wire.EmptyList.init),
+            closeHint: tree.closeHint.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
+        ))
+    }
+}
+
+/// The file tree selection a chrome snapshot holds as it was sent, landed or not.
+struct FileTreeSelectionProjection: Sendable {
+    let generation: UInt32
+    let selectedID: String
+    let focused: Bool
+
+    /// The selection sent since `chrome`'s file tree command, or nil when none was.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FileTreeSelectionProjection? {
+        chrome.fileTreeSelection.map { FileTreeSelectionProjection(generation: $0.generation, selectedID: $0.selectedID, focused: $0.focused) }
+    }
+}
+
+/// Git status as `GitStatusState` takes it, with the warnings the core reported for the log.
+///
+/// The panel shows when the command names one, and otherwise keeps only its syncing state and toast, as the Swift-decoded command did. The core refuses a repo state, status, toast level or action the schema does not name, and has already dropped each entry of an unknown section, reporting it in `warnings`. The UI enums are written by hand, so the mapping is a version-skew guard, not validation: a value a newer schema adds that they lack fails an assertion in debug builds and tests, and in release falls back to the default the Swift decoder used (an error toast, no action, an unknown status, not a repo) or skips the entry of an unmapped section.
+struct GitStatusProjection: Sendable {
+    typealias Toast = (String, ToastLevel, ToastAction)
+
+    enum Panel: Sendable {
+        case shown(Shown)
+        case hidden(syncing: Bool, toast: Toast?, toastID: UInt64)
+    }
+
+    struct Shown: Sendable {
+        let repoState: GitRepoState
+        let branchName: String
+        let ahead: UInt16
+        let behind: UInt16
+        let syncing: Bool
+        let entries: [GitStatusEntry]
+        let toast: Toast?
+        let entryBasePath: String
+        let entryBasePathIsLossy: Bool
+        let lastCommitMessage: String
+        let lastCommitMessageIsLossy: Bool
+        let stashCount: UInt16
+        let toastID: UInt64
+        let panelID: UInt64
+        let commitTargetID: UInt64
+        let cleanTree: Wire.EmptyList?
+    }
+
+    let panel: Panel
+    let warnings: [String]
+
+    /// The git status `chrome` holds; one no frame sent hides the panel with no toast.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> GitStatusProjection {
+        guard let status = chrome.gitStatus else {
+            return GitStatusProjection(panel: .hidden(syncing: false, toast: nil, toastID: 0), warnings: [])
+        }
+        let toast: Toast? = status.toast.map { t in
+            (t.message, mapped(t.level, as: ToastLevel.self, else: .error), mapped(t.action, as: ToastAction.self, else: .none))
+        }
+        let toastID = status.toast?.id ?? 0
+        guard status.panelID != 0 else {
+            return GitStatusProjection(panel: .hidden(syncing: status.syncing, toast: toast, toastID: toastID), warnings: status.warnings)
+        }
+        let entries = status.entries.compactMap { raw -> GitStatusEntry? in
+            guard let section = GitStatusSection(rawValue: raw.section) else {
+                assertionFailure("GitStatusSection has no case for \(raw.section)")
+                return nil
+            }
+            return GitStatusEntry(
+                pathHash: raw.pathHash, section: section, status: mapped(raw.status, as: GitFileStatus.self, else: .unknown), path: raw.path,
+                pathIsLossy: raw.pathIsLossy
+            )
+        }
+        let shown = Shown(
+            repoState: mapped(status.repoState, as: GitRepoState.self, else: .notARepo), branchName: status.branch,
+            ahead: status.ahead, behind: status.behind, syncing: status.syncing, entries: entries, toast: toast,
+            entryBasePath: status.entryBasePath, entryBasePathIsLossy: status.entryBasePathIsLossy,
+            lastCommitMessage: status.lastCommitMessage, lastCommitMessageIsLossy: status.lastCommitMessageIsLossy, stashCount: status.stashCount,
+            toastID: toastID, panelID: status.panelID, commitTargetID: status.commitTargetID,
+            cleanTree: status.empty.title.isEmpty ? nil : Wire.EmptyList(status.empty)
+        )
+        return GitStatusProjection(panel: .shown(shown), warnings: status.warnings)
+    }
+
+    /// The hand-written UI case for a raw value the core accepted; a value the case list lacks is version skew, so it asserts and falls back to `fallback`.
+    private nonisolated static func mapped<Value: RawRepresentable>(_ raw: UInt8, as _: Value.Type, else fallback: Value) -> Value where Value.RawValue == UInt8 {
+        guard let value = Value(rawValue: raw) else {
+            assertionFailure("\(Value.self) has no case for \(raw)")
+            return fallback
+        }
+        return value
+    }
+}
+
+/// The sidebar host a chrome snapshot holds, as `SidebarHostState` takes it.
+struct SidebarHostProjection: Sendable {
+    let activeID: String
+    let sidebars: [Wire.SidebarMetadata]
+
+    /// The host `chrome` holds, or an empty host when no frame sent one.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> SidebarHostProjection {
+        let host = chrome.sidebars
+        return SidebarHostProjection(activeID: host?.activeID ?? "", sidebars: (host?.sidebars ?? []).map(Wire.SidebarMetadata.init))
+    }
+}
+
+extension Wire.ObservatoryNode {
+    /// The processes of the visible Observatory `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ObservatoryNode]? {
+        chrome.observatory?.map(Wire.ObservatoryNode.init)
+    }
+}
+
+private extension Wire.FileTreeEntry {
+    /// The row as Swift's retired `gui_file_tree` decoder handed it over: its flag bits split out, any non-zero guide drawn, and its icon colour split into channels.
+    init(_ row: MingaFileTreeRow) {
+        self.init(
+            pathHash: row.pathHash, id: row.id, path: row.path,
+            isDir: row.rowFlags & 0x0001 != 0, isExpanded: row.rowFlags & 0x0002 != 0, isSelected: row.rowFlags & 0x0004 != 0,
+            isFocused: row.rowFlags & 0x0008 != 0, isActive: row.rowFlags & 0x0010 != 0, isDirty: row.rowFlags & 0x0020 != 0,
+            isEditing: row.rowFlags & 0x0040 != 0, isLastChild: row.rowFlags & 0x0080 != 0,
+            depth: row.depth, gitStatus: row.gitStatus,
+            diagnosticErrorCount: row.diagnosticErrorCount, diagnosticWarningCount: row.diagnosticWarningCount,
+            diagnosticInfoCount: row.diagnosticInfoCount, diagnosticHintCount: row.diagnosticHintCount,
+            guides: row.guides.map { $0 != 0 }, icon: row.icon,
+            iconColorR: UInt8((row.iconColor >> 16) & 0xFF), iconColorG: UInt8((row.iconColor >> 8) & 0xFF), iconColorB: UInt8(row.iconColor & 0xFF),
+            name: row.name, relPath: row.relPath, editingType: row.editingType, editingText: row.editingText,
+            editingTextIsLossy: row.editingTextIsLossy, pathIsLossy: row.pathIsLossy,
+            editingToken: row.editingToken, heatLevel: row.heatLevel
+        )
+    }
+}
+
+private extension Wire.SidebarMetadata {
+    /// The sidebar as Swift's retired `gui_sidebars` decoder handed it over: flag bit 0 is visible, bit 1 focused, and badge 0xFFFF means no badge.
+    init(_ sidebar: MingaSidebar) {
+        self.init(
+            id: sidebar.id, displayName: sidebar.displayName, semanticKind: sidebar.semanticKind, icon: sidebar.icon, order: sidebar.order,
+            visible: sidebar.flags & 0x01 != 0, focused: sidebar.flags & 0x02 != 0, preferredWidth: sidebar.preferredWidth,
+            badgeCount: sidebar.badgeCount == .max ? nil : sidebar.badgeCount
+        )
+    }
+}
+
+private extension Wire.ObservatoryNode {
+    /// The node as Swift's retired `gui_observatory` decoder handed it over, with its sparkline samples scaled to 0...1.
+    init(_ node: MingaObservatoryNode) {
+        self.init(
+            pid: node.pid, parentPid: node.parentPID, name: node.name, processClass: node.processClass, depth: node.depth,
+            memory: node.memory, messageQueueLen: node.messageQueueLength, reductions: node.reductions,
+            sparkline: node.samples.map { Float($0) / 65535.0 }
+        )
+    }
+}
+
+// MARK: - List drawers from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the extension overlays and panels the frame sent, and clears them when the snapshot no longer holds them. Each value was prepared from the snapshot, so this only assigns it.
+    private func applyExtensionChrome(_ chrome: PreparedChrome, impact: inout GUIFrameImpact) {
+        if let overlay = chrome.extensionOverlay {
+            guiState.extensionOverlayState.update(overlay)
+            impact.formUnion(.editorOverlay)
+        }
+        if let panels = chrome.extensionPanels {
+            guiState.extensionPanelState.update(panels)
+            impact.formUnion([.shell, .windowOverlay])
+        }
+    }
+
+    /// Applies the shell chrome the frame sent: notifications, the edit timeline, the project home, settings and the menu bar. Notifications, the timeline and the home clear when a keyframe leaves them out; settings and the menu bar keep their last value. Each value was prepared from the snapshot, so this only assigns it.
+    private func applyShellChrome(_ chrome: PreparedChrome, impact: inout GUIFrameImpact) {
+        if let notifications = chrome.notifications {
+            guiState.notificationCenterState.update(rawNotifications: notifications)
+            impact.formUnion(.windowOverlay)
+        }
+        if let timeline = chrome.editTimeline {
+            guiState.editTimelineState.update(
+                visible: timeline.visible, viewingIndex: timeline.viewingIndex,
+                wireEntries: timeline.entries, wireFiles: timeline.files, generation: timeline.generation
+            )
+            impact.formUnion(.shell)
+        }
+        if let home = chrome.emptyState {
+            if let home {
+                guiState.emptyStateState.update(header: home.header, focusedId: home.focusedID, sections: home.sections)
+            } else {
+                guiState.emptyStateState.hide()
+            }
+            impact.formUnion([.shell, .editor])
+        }
+        if let config = chrome.configState {
+            guiState.settingsState.apply(configState: config)
+        }
+        if let items = chrome.menuBar {
+            guiState.menuBarState.update(items)
+        }
+    }
+
+    /// Shows the diagnostics, quickfix, output and install output drawers the frame sent, and hides a drawer the snapshot no longer holds. The core already kept or merged each drawer's rows; they were read again only when a frame changed them. Each value was prepared from the snapshot, so this only assigns it.
+    private func applyListDrawers(_ chrome: PreparedChrome, impact: inout GUIFrameImpact) {
+        if let drawer = chrome.diagnosticsDrawer {
+            let state = guiState.diagnosticsDrawerState
+            if let drawer { state.update(drawer) } else { state.hide() }
+            impact.formUnion(.shell)
+        }
+        if let drawer = chrome.quickfixDrawer {
+            let state = guiState.quickfixDrawerState
+            if let drawer { state.update(drawer) } else { state.hide() }
+            impact.formUnion(.shell)
+        }
+        if let drawer = chrome.outputDrawer {
+            let state = guiState.outputDrawerState
+            if let drawer { state.update(drawer.presentation, rows: drawer.rows) } else { state.hide() }
+            impact.formUnion([.shell, .windowOverlay])
+        }
+        if let drawer = chrome.installOutputDrawer {
+            let state = guiState.installOutputDrawerState
+            if let drawer { state.update(drawer.presentation, lines: drawer.lines) } else { state.hide() }
+            impact.formUnion(.shell)
+        }
+    }
+}
+
+extension Wire.DiagnosticsDrawer {
+    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.DiagnosticDrawerRow]
+    ) -> Wire.DiagnosticsDrawer? {
+        guard let drawer = chrome.diagnosticsDrawer else { return nil }
+        let rows = chrome.hasSameDiagnosticsDrawerRows(as: previous)
+            ? heldRows
+            : chrome.diagnosticsDrawerRows.map {
+                Wire.DiagnosticDrawerRow(id: $0.id, severity: $0.severity, message: $0.message, location: $0.location, producer: $0.producer)
+            }
+        return Wire.DiagnosticsDrawer(
+            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, title: drawer.title,
+            hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
+            empty: drawer.empty.title.isEmpty ? nil : Wire.EmptyList(drawer.empty), rows: rows
+        )
+    }
+}
+
+extension Wire.QuickfixDrawer {
+    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.QuickfixDrawerRow]
+    ) -> Wire.QuickfixDrawer? {
+        guard let drawer = chrome.quickfixDrawer else { return nil }
+        // A quickfix row's id is its index plus one.
+        let rows = chrome.hasSameQuickfixDrawerRows(as: previous)
+            ? heldRows
+            : chrome.quickfixDrawerRows.enumerated().map {
+                Wire.QuickfixDrawerRow(id: UInt32($0.offset + 1), location: $0.element.location, text: $0.element.text)
+            }
+        return Wire.QuickfixDrawer(
+            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, currentID: drawer.currentID,
+            title: drawer.title, hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) }, rows: rows
+        )
+    }
+}
+
+/// The visible output drawer a chrome snapshot holds, as `OutputDrawerState` takes it.
+struct OutputDrawerProjection: Sendable {
+    let presentation: OutputDrawerState.Presentation
+    /// The rows read from the snapshot, or nil when it holds the very rows `previous` does, so the state keeps its own.
+    let rows: OutputDrawerState.Rows?
+
+    /// The drawer `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?) -> OutputDrawerProjection? {
+        chrome.outputDrawer.map { drawer in
+            OutputDrawerProjection(
+                presentation: OutputDrawerState.Presentation(drawer),
+                rows: chrome.hasSameOutputDrawerRows(as: previous) ? nil : OutputDrawerState.Rows(chrome.outputDrawerRows)
+            )
+        }
+    }
+}
+
+/// The visible install output drawer a chrome snapshot holds, as `InstallOutputDrawerState` takes it.
+struct InstallOutputDrawerProjection: Sendable {
+    let presentation: InstallOutputDrawerState.Presentation
+    /// The lines read from the snapshot, or nil when it holds the very lines `previous` does, so the state keeps its own.
+    let lines: InstallOutputDrawerState.Lines?
+
+    /// The drawer `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?) -> InstallOutputDrawerProjection? {
+        chrome.installOutputDrawer.map { drawer in
+            InstallOutputDrawerProjection(
+                presentation: InstallOutputDrawerState.Presentation(drawer),
+                lines: chrome.hasSameInstallOutputDrawerLines(as: previous) ? nil : InstallOutputDrawerState.Lines(chrome.installOutputDrawerLines)
+            )
+        }
+    }
+}
+
+private extension InstallOutputDrawerState.Lines {
+    /// The core's lines, read from the snapshot that holds them as the view asks for each.
+    init(_ lines: MingaInstallOutputLines) {
+        self.init(count: lines.count, line: { index in
+            let line = lines[index]
+            return InstallOutputDrawerState.Line(id: line.id, text: line.text)
+        }, id: lines.id(at:))
+    }
+}
+
+private extension InstallOutputDrawerState.Presentation {
+    init(_ drawer: MingaInstallOutputDrawer) {
+        // The wire decoder refuses an unknown stage or hint action, so the fallbacks are never taken.
+        self.init(
+            offer: drawer.offer, focused: drawer.focused, name: drawer.name, stage: Stage(rawValue: drawer.stage) ?? .waiting,
+            stageLabel: drawer.stageLabel, caption: drawer.caption,
+            hints: drawer.hints.compactMap { hint in Hint.Action(rawValue: hint.action).map { Hint(action: $0, key: hint.key, label: hint.label) } },
+            follow: drawer.follow, selectedID: drawer.selectedID, markedID: drawer.markedID
+        )
+    }
+}
+
+private extension OutputDrawerState.Rows {
+    /// The core's rows, read from the snapshot that holds them as the view asks for each.
+    init(_ rows: MingaOutputDrawerRows) {
+        self.init(count: rows.count, row: { index in
+            let row = rows[index]
+            return Wire.OutputDrawerRow(
+                id: row.id, level: MessageLevel(rawValue: row.level), subsystem: MessageSubsystem(rawValue: row.subsystem),
+                tsSecs: row.tsSecs, hasSource: row.hasSource, text: row.text
+            )
+        }, id: rows.id(at:))
+    }
+}
+
+private extension OutputDrawerState.Presentation {
+    init(_ drawer: MingaOutputDrawer) {
+        self.init(
+            offer: drawer.offer, streamInstance: drawer.streamInstance, focused: drawer.focused, title: drawer.title,
+            levelMask: drawer.levelMask, subsystemMask: drawer.subsystemMask, query: drawer.query, selectedID: drawer.selectedID,
+            follow: drawer.follow, heightPercent: drawer.heightPercent, anchorID: drawer.anchorID,
+            resumeGeneration: drawer.resumeGeneration, scrollSequence: drawer.scrollSequence,
+            levelLabel: drawer.levelLabel, subsystemLabel: drawer.subsystemLabel, filtersChanged: drawer.filtersChanged
+        )
+    }
+}
+
+extension Wire.EditorNotification {
+    /// The notification cards `chrome` holds, or none when a keyframe left them out.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.EditorNotification] {
+        (chrome.notifications ?? []).map(Wire.EditorNotification.init)
+    }
+}
+
+/// The edit timeline a chrome snapshot holds, as `EditTimelineState` takes it.
+struct EditTimelineProjection: Sendable {
+    let visible: Bool
+    let viewingIndex: UInt16
+    let entries: [Wire.TimelineEntry]
+    let files: [Wire.TimelineFile]
+    let generation: UInt32
+
+    /// The timeline `chrome` holds, or the hidden timeline when a keyframe left it out.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EditTimelineProjection {
+        guard let timeline = chrome.editTimeline else {
+            return EditTimelineProjection(visible: false, viewingIndex: 0xFFFF, entries: [], files: [], generation: 0)
+        }
+        return EditTimelineProjection(
+            visible: timeline.visible, viewingIndex: timeline.viewingIndex,
+            entries: timeline.entries.map {
+                Wire.TimelineEntry(entryID: $0.entryID, index: $0.index, toolName: $0.toolName, timestampDelta: $0.timestampDelta)
+            },
+            files: timeline.files.map {
+                Wire.TimelineFile(path: $0.path, entryCount: $0.entryCount, linesAdded: $0.linesAdded, linesRemoved: $0.linesRemoved, reviewStatus: $0.reviewStatus)
+            },
+            generation: timeline.generation
+        )
+    }
+}
+
+/// The visible project home a chrome snapshot holds, as `EmptyStateState` takes it.
+struct EmptyStateProjection: Sendable {
+    let header: Wire.EmptyStateHeader
+    let focusedID: String
+    let sections: [Wire.EmptyStateSection]
+
+    /// The home `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EmptyStateProjection? {
+        chrome.emptyState.map { home in
+            EmptyStateProjection(
+                header: Wire.EmptyStateHeader(title: home.title, path: home.path, status: home.status, note: home.note),
+                focusedID: home.focusedID, sections: home.sections.map(Wire.EmptyStateSection.init)
+            )
+        }
+    }
+}
+
+extension Wire.ConfigState {
+    /// The settings `chrome` holds, or nil when no frame has sent them.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.ConfigState? {
+        chrome.configState.map(Wire.ConfigState.init)
+    }
+}
+
+extension Wire.MenuBarItem {
+    /// The menu bar `chrome` holds, or nil when no frame has sent it.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.MenuBarItem]? {
+        chrome.menuBar?.map {
+            Wire.MenuBarItem(path: $0.path, label: $0.label, section: $0.section, kind: $0.kind, command: $0.command, platformKey: $0.platformKey)
+        }
+    }
+}
+
+extension PreparedThemeUpdate {
+    /// The theme slots `chrome` holds, or nil when no frame has sent a theme.
+    nonisolated static func projectedSlots(from chrome: MingaChromeSnapshot) -> [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]? {
+        chrome.theme?.map(\.components)
+    }
+}
+
+private extension GutterThemeColors {
+    /// The gutter colours `theme` names.
+    @MainActor
+    init(theme tc: ThemeColors) {
+        self.init(
+            fg: tc.gutterFgRGB, currentFg: tc.gutterCurrentFgRGB, errorFg: tc.gutterErrorFgRGB,
+            warningFg: tc.gutterWarningFgRGB, infoFg: tc.gutterInfoFgRGB, hintFg: tc.gutterHintFgRGB,
+            foldFg: tc.gutterFoldFgRGB, gitAddedFg: tc.gitAddedFgRGB, gitModifiedFg: tc.gitModifiedFgRGB,
+            gitDeletedFg: tc.gitDeletedFgRGB
+        )
+    }
+}
+
+private extension Wire.EditorNotification {
+    /// The card the core committed; `UInt32.max` auto-dismiss is a card that stays.
+    init(_ card: MingaNotificationCard) {
+        self.init(
+            id: card.id, level: NotificationLevel(rawValue: card.level), flags: card.flags,
+            createdAt: card.createdAt, updatedAt: card.updatedAt,
+            autoDismissMs: card.autoDismissMs == UInt32.max ? nil : card.autoDismissMs,
+            title: card.title, body: card.body, source: card.source,
+            actions: card.actions.map { Wire.NotificationAction(id: $0.id, label: $0.label, key: $0.key) },
+            repeatCount: card.repeatCount
+        )
+    }
+}
+
+private extension Wire.EmptyStateSection {
+    init(_ section: MingaEmptyStateSection) {
+        self.init(
+            sectionId: section.sectionID, title: section.title,
+            items: section.items.map {
+                Wire.EmptyStateItem(
+                    kind: $0.kind, id: $0.id, label: $0.label, detail: $0.detail, jumpKey: $0.jumpKey, chord: $0.chord,
+                    icon: $0.icon, iconColorRGB: $0.iconColor, meta: $0.meta, state: $0.state
+                )
+            },
+            empty: section.empty
+        )
+    }
+}
+
+private extension Wire.ConfigState {
+    /// The settings the core committed. A name sent twice keeps its last value.
+    init(_ config: MingaConfigState) {
+        var options: [String: SettingValue] = [:]
+        for option in config.options {
+            switch option.value {
+            case .bool(let value): options[option.name] = .bool(value)
+            case .int(let value): options[option.name] = .int(Int(value))
+            case .string(let value): options[option.name] = .string(value)
+            case .atom(let value): options[option.name] = .atom(value)
+            case .float(let value): options[option.name] = .float(value)
+            }
+        }
+        self.init(
+            options: options,
+            themePreviews: config.themePreviews.map {
+                Wire.ThemePreview(name: $0.name, atom: $0.atom, editorBg: $0.editorBg, editorFg: $0.editorFg, accent: $0.accent)
+            },
+            keybindings: config.keybindings.map {
+                Wire.KeybindingEntry(mode: $0.mode, key: $0.key, command: $0.command, description: $0.description)
+            }
+        )
+    }
+}
+
+// MARK: - Extension chrome from the core
+
+extension Wire.ExtensionOverlayEntry {
+    /// The extension overlay entries `chrome` holds, or none when no frame sent them.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ExtensionOverlayEntry] {
+        (chrome.extensionOverlay ?? []).map(Wire.ExtensionOverlayEntry.init)
+    }
+}
+
+extension Wire.ExtensionPanelEntry {
+    /// The extension panels `chrome` holds, or none when no frame sent them.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ExtensionPanelEntry] {
+        (chrome.extensionPanels ?? []).map(Wire.ExtensionPanelEntry.init)
+    }
+}
+
+private extension Wire.ExtensionOverlayEntry {
+    init(_ entry: MingaExtensionOverlayEntry) {
+        self.init(
+            extensionName: entry.extensionName, overlayID: entry.overlayID, windowID: entry.windowID,
+            row: entry.row, col: entry.col, shape: entry.shape,
+            colorR: UInt8((entry.fg >> 16) & 0xFF), colorG: UInt8((entry.fg >> 8) & 0xFF), colorB: UInt8(entry.fg & 0xFF),
+            opacity: entry.opacity, content: entry.content
+        )
+    }
+}
+
+private extension Wire.ExtensionPanelEntry {
+    init(_ panel: MingaExtensionPanel) {
+        self.init(
+            extensionName: panel.extensionName, panelID: panel.panelID, title: panel.title,
+            position: panel.position, sizeType: panel.sizeType, sizeValue: panel.sizeValue,
+            visible: panel.visible, blocks: panel.blocks.map(Wire.PanelContentBlock.init)
+        )
+    }
+}
+
+private extension Wire.PanelContentBlock {
+    init(_ block: MingaExtensionPanelBlock) {
+        switch block {
+        case .text(let text):
+            self = .text(text)
+        case .styledText(let runs):
+            self = .styledText(runs: runs.map {
+                (text: $0.text, r: UInt8(($0.fg >> 16) & 0xFF), g: UInt8(($0.fg >> 8) & 0xFF), b: UInt8($0.fg & 0xFF), bold: $0.bold, italic: $0.italic)
+            })
+        case .table(let columns, let rows, let selected):
+            self = .table(columns: columns, rows: rows, selected: selected)
+        case .keyValue(let pairs):
+            self = .keyValue(pairs: pairs.map { (key: $0.key, value: $0.value) })
+        case .separator:
+            self = .separator
+        case .progress(let label, let percent):
+            self = .progress(label: label, percent: Float(percent) / 100.0)
+        case .tree, .unknown:
+            // The panel has never drawn a tree from the wire; it shows nothing for one, as for content the BEAM could not map.
+            self = .unknown
+        }
+    }
+}
+
+private extension Wire.PromptCompletion {
+    init(_ completion: MingaAgentChatCompletion) {
+        self.init(
+            type: completion.kind, selected: completion.selected, anchorLine: completion.anchorLine,
+            anchorCol: completion.anchorCol,
+            candidates: completion.candidates.map {
+                Candidate(name: $0.name, detail: $0.detail, id: $0.id, tag: $0.tag, group: $0.group, matches: $0.matches)
+            },
+            note: completion.note
+        )
+    }
+}
+
+private extension AgentQuestionOffer {
+    init(_ card: MingaAgentQuestion) {
+        self.init(
+            offer: card.offer, focused: card.focused, step: card.step,
+            steps: card.steps.map { Step(header: $0.header, answered: $0.answered) },
+            prompt: card.prompt, multiSelect: card.multiSelect,
+            options: card.options.map {
+                Option(label: $0.label, description: $0.description, recommended: $0.recommended, checked: $0.checked)
+            },
+            highlight: card.highlight, typed: card.typed, editing: card.editing, cursor: card.cursor,
+            submitLabel: card.submitLabel, queueNote: card.queueNote
+        )
+    }
+}
+
+private extension AgentStopTarget {
+    init(_ target: MingaAgentTurnTarget, keyHint: String? = nil) {
+        self.init(sessionID: target.sessionID, requestID: target.requestID, keyHint: keyHint)
+    }
+}
+
+private extension AgentChatLifecycle {
+    /// The lifecycle the core committed. A kind or remedy a newer core adds reads as a live conversation or no remedy, never a crash.
+    init(_ lifecycle: MingaAgentChatLifecycle?) {
+        guard let lifecycle else { self = .conversation; return }
+        let notice = AgentLifecycleNotice(headline: lifecycle.headline, note: lifecycle.note)
+        switch lifecycle.kind {
+        case 1:
+            self = .starting(notice: notice)
+        case 2:
+            let remedy = AgentStartRemedy.Kind(rawValue: lifecycle.remedy).map {
+                AgentStartRemedy(kind: $0, label: lifecycle.actionLabel, keyHint: lifecycle.keyHint)
+            }
+            self = .failed(reason: lifecycle.reason, remedy: remedy, notice: notice)
+        case 3:
+            self = .unavailable(notice: notice)
+        default:
+            self = .conversation
+        }
+    }
+}
+
+private extension AgentPaneLabel {
+    /// The core's pane label byte: 1 unfocused, 2 focused, anything else no label.
+    init(wire: UInt8) {
+        switch wire {
+        case 1: self = .unfocused
+        case 2: self = .focused
+        default: self = .none
+        }
+    }
 }

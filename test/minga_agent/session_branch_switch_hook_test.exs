@@ -22,8 +22,6 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   end
 
   setup do
-    # The hook is a module callback with no per-test handle; the test uses a registered name.
-    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     Process.register(self(), :branch_switch_hook_test)
     previous = Options.get(:agent_hooks)
 
@@ -32,9 +30,6 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
 
     on_exit(fn ->
       Options.set(:agent_hooks, previous)
-
-      # The hook is a module callback with no per-test handle; the test uses a registered name.
-      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
       :persistent_term.erase({Policy, :answer})
     end)
 
@@ -43,8 +38,6 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   end
 
   test "a veto cancels the move, with or without a summary", ctx do
-    # The hook is a module callback with no per-test handle; the test uses a registered name.
-    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     :persistent_term.put({Policy, :answer}, {:veto, "keep this branch"})
     session = start_session(ctx)
     for n <- 1..2, do: run_turn(session, "task #{n}")
@@ -60,7 +53,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
     assert {:ok, "No branches." <> _} = Session.list_branches(session)
 
     assert {:system, "The move to another branch was cancelled: " <> rest, :error} =
-             Enum.at(Session.messages(session), -1)
+             List.last(Session.messages(session))
 
     assert rest =~ "keep this branch. You are still on the same branch."
 
@@ -68,8 +61,6 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   end
 
   test "a module hook supplies the summary the user asked for", ctx do
-    # The hook is a module callback with no per-test handle; the test uses a registered name.
-    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     :persistent_term.put({Policy, :answer}, {:summary, "## Goal\nFrom the hook"})
     session = start_session(ctx)
     for n <- 1..2, do: run_turn(session, "task #{n}")
@@ -105,10 +96,8 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   defp run_turn(session, prompt) do
     assert :ok = Session.send_prompt(session, prompt)
     assert_receive {:continuation_request, request}
-
-    outcome =
-      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("done")))
-
+    send_provider_event(session, %Event.AgentStart{})
+    outcome = Outcome.new(request, request.messages ++ [Context.assistant("done")])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()
   end

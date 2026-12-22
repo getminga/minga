@@ -14,7 +14,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VENDOR_DIR="$PROJECT_ROOT/zig/vendor"
+VENDOR_DIR="$PROJECT_ROOT/rust/minga-treesitter-sys/vendor"
 QUERIES_DIR="$PROJECT_ROOT/priv/queries"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -85,7 +85,7 @@ vendor_core() {
   # Write version file for tracking
   echo "$tag" > "$target/VERSION"
   apply_core_patches "$target"
-  info "Installed tree-sitter core → zig/vendor/tree-sitter/"
+  info "Installed tree-sitter core → rust/minga-treesitter-sys/vendor/tree-sitter/"
 }
 
 # Minga's fixes to the vendored runtime, kept as patches so a version bump applies them again. A patch that no longer
@@ -185,7 +185,7 @@ vendor_grammar() {
 
   # Write metadata
   echo "${repo}@${tag}" > "$target/VERSION"
-  info "  → zig/vendor/grammars/${name}/"
+  info "  → rust/minga-treesitter-sys/vendor/grammars/${name}/"
 }
 
 # ── Main ────────────────────────────────────────────────────────────────────
@@ -237,7 +237,7 @@ main() {
   esac
 
   echo ""
-  echo "Done. Run 'cd zig && zig build test' to verify."
+  echo "Done. Run '(cd rust && cargo test --locked -p minga-treesitter-sys -p minga-parser)' to verify."
 }
 
 main "$@"

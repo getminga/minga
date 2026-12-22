@@ -185,10 +185,15 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   } do
     item = CompletionItem.from_fields(:test, %{label: "candidate"})
     completion = Completion.new([item], {0, 0})
-    payload = CompletionPayload.new(1, completion: completion)
+    state = base_state(table)
+    payload = completion_payload(state, completion)
     generation = CompletionPayload.presentation_generation(payload)
 
-    state = table |> base_state() |> ModalWorkflow.open({:completion, payload})
+    state =
+      state
+      |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
+      |> ModalWorkflow.open({:completion, payload})
+
     original_text = Minga.Buffer.content(state.workspace.buffers.active)
 
     stale =
@@ -422,7 +427,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       Completion.new([CompletionItem.from_fields(:test, %{label: "candidate"})], {0, 0})
 
     modal =
-      ModalWorkflow.open(state, {:completion, CompletionPayload.new(1, completion: completion)})
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, completion_payload(state, completion)})
 
     assert GuiActionHandler.dispatch(modal, action) == modal
 
@@ -1054,6 +1060,37 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
       assert UIState.set_pinned(unpinned, true).panel.scroll.offset == 3
     end
+
+    test "chat_visible_anchor sets and clears viewport_anchor for matching epoch and ignores stale epochs",
+         %{sidebar_registry: table} do
+      seeded =
+        base_state(table)
+        |> then(fn state ->
+          MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+            state,
+            %{
+              state.workspace.agent_ui
+              | panel: %{
+                  state.workspace.agent_ui.panel
+                  | scroll: Minga.Editing.set_pinned(Minga.Editing.Scroll.new(5), true)
+                }
+            }
+          )
+        end)
+
+      stale = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 999, 42, 3})
+      assert stale.workspace.agent_ui.panel.viewport_anchor == nil
+      assert stale.workspace.agent_ui.panel.scroll.pinned == true
+      assert stale.workspace.agent_ui.panel.scroll.offset == 5
+
+      anchored = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 0, 42, 3})
+      assert anchored.workspace.agent_ui.panel.viewport_anchor == {42, 3}
+      assert anchored.workspace.agent_ui.panel.scroll.pinned == false
+      assert anchored.workspace.agent_ui.panel.scroll.offset == 5
+
+      cleared = GuiActionHandler.dispatch(anchored, {:chat_visible_anchor, 0, 0, -1})
+      assert cleared.workspace.agent_ui.panel.viewport_anchor == nil
+    end
   end
 
   @tag :tmp_dir
@@ -1231,8 +1268,12 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     active = CompletionItem.from_fields(:test, %{label: "active"})
     target = CompletionItem.from_fields(:test, %{label: "target"})
     completion = Completion.new([active, target], {0, 0})
-    payload = CompletionPayload.new(1, completion: completion)
-    state = table |> base_state() |> ModalWorkflow.open({:completion, payload})
+    state = base_state(table)
+    payload = completion_payload(state, completion)
+
+    state =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, payload})
 
     result =
       GuiActionHandler.dispatch(
@@ -1248,6 +1289,13 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert Minga.Buffer.content(result.workspace.buffers.active) =~ "target"
     refute Minga.Buffer.content(result.workspace.buffers.active) =~ "active"
     assert ModalWorkflow.completion(result) == nil
+  end
+
+  defp completion_payload(state, completion) do
+    ModalWorkflow.new_completion_payload(1,
+      buffer: state.workspace.buffers.active,
+      completion: completion
+    )
   end
 
   test "command completion accepts a named nonselected label and invalidates the old offer", %{
@@ -1333,8 +1381,12 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     tree_generation = FileTreeState.presentation_generation(trees.workspace.file_tree)
     item = CompletionItem.from_fields(:test, %{label: "candidate"})
     completion = Completion.new([item], {0, 0})
-    payload = CompletionPayload.new(1, completion: completion)
-    completions = ModalWorkflow.open(state, {:completion, payload})
+    payload = completion_payload(state, completion)
+
+    completions =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, payload})
+
     commands = command_target_state(state)
     command_payload = ModalWorkflow.command_completion(commands)
 
@@ -1679,6 +1731,35 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
   defp power_thermal_events_registry do
     :"power_thermal_events_#{System.unique_integer([:positive])}"
+  end
+
+  test "pane_row_fit updates window row_fit when generation matches and ignores stale reports", %{
+    sidebar_registry: table
+  } do
+    capabilities = %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+    state = base_state(table, backend: :gui, capabilities: capabilities)
+    state = MingaEditor.RenderPipeline.compute_layout(state)
+    win_id = state.workspace.windows.active
+    win = Map.fetch!(state.workspace.windows.map, win_id)
+
+    stale =
+      GuiActionHandler.dispatch(
+        state,
+        {:pane_row_fit, win_id, win.accessibility_generation + 1, 18}
+      )
+
+    assert stale.workspace == state.workspace
+    assert Map.fetch!(stale.workspace.windows.map, win_id).row_fit == nil
+
+    handled =
+      GuiActionHandler.dispatch(
+        state,
+        {:pane_row_fit, win_id, win.accessibility_generation, 18}
+      )
+
+    updated = Map.fetch!(handled.workspace.windows.map, win_id)
+    assert {_cols, _rows, false, 18} = updated.row_fit
+    assert updated.viewport.rows == 18
   end
 end
 

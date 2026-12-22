@@ -8,32 +8,40 @@ struct AgentStyledLine: View {
     let baseFontSize: CGFloat
     let monospaced: Bool
     var allowHorizontalScroll: Bool = true
+    var softenProse: Bool = false
 
     @Environment(\.themeColors) private var theme
 
     var body: some View {
+        let spacing = monospaced ? ConversationMetrics.monoOutputLineSpacing : ConversationMetrics.proseLineSpacing
         if runs.isEmpty || (runs.count == 1 && runs[0].text.isEmpty) {
             Text(" ")
                 .font(Typography.relative(to: baseFontSize, design: monospaced ? .monospaced : .default))
                 .foregroundStyle(.clear)
+                .lineSpacing(spacing)
         } else if allowHorizontalScroll && shouldScrollHorizontally {
             ScrollView(.horizontal) {
                 Text(buildAttributedString(runs, baseFontSize: baseFontSize, monospaced: monospaced))
                     .font(Typography.relative(to: baseFontSize, design: monospaced ? .monospaced : .default))
+                    .lineSpacing(spacing)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: false)
             }
         } else {
             Text(buildAttributedString(runs, baseFontSize: baseFontSize, monospaced: monospaced))
                 .font(Typography.relative(to: baseFontSize, design: monospaced ? .monospaced : .default))
+                .lineSpacing(spacing)
                 .textSelection(.enabled)
         }
     }
 
-    private func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = 13, monospaced: Bool = false) -> AttributedString {
+    private func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = ConversationMetrics.proseFontSize, monospaced: Bool = false) -> AttributedString {
         var result = AttributedString()
         for run in runs {
             var attr = AttributedString(run.text)
+            let isLink = run.linkURL != nil
+            let shouldSoften = softenProse && !monospaced && !run.bold && !run.code && !isLink
+            let alpha = shouldSoften ? ConversationMetrics.proseOpacity : 1.0
             let fg = Color(
                 red: Double(run.fgR) / 255.0,
                 green: Double(run.fgG) / 255.0,
@@ -41,28 +49,31 @@ struct AgentStyledLine: View {
             )
             // Only apply foreground if not all zeros (default/unstyled)
             if run.fgR != 0 || run.fgG != 0 || run.fgB != 0 {
-                attr.foregroundColor = fg
+                attr.foregroundColor = shouldSoften ? fg.opacity(alpha) : fg
             } else {
-                attr.foregroundColor = theme.agentTextFg
+                attr.foregroundColor = shouldSoften ? theme.agentTextFg.opacity(alpha) : theme.agentTextFg
             }
-            // Apply background if non-zero
+            // Apply background if non-zero, or tint inline code spans cleanly against the dark code surface.
             if run.bgR != 0 || run.bgG != 0 || run.bgB != 0 {
                 attr.backgroundColor = Color(
                     red: Double(run.bgR) / 255.0,
                     green: Double(run.bgG) / 255.0,
                     blue: Double(run.bgB) / 255.0
                 )
+            } else if run.code && !monospaced {
+                attr.backgroundColor = theme.agentCodeBg
             }
             let runMonospaced = monospaced || run.code
             let design: Font.Design = runMonospaced ? .monospaced : .default
+            let scale: CGFloat = (run.code && !monospaced) ? ConversationMetrics.inlineCodeScale : 1
             if run.bold && run.italic {
-                attr.font = Typography.relative(to: baseFontSize, weight: .bold, design: design).italic()
+                attr.font = Typography.relative(to: baseFontSize, scale: scale, weight: .bold, design: design).italic()
             } else if run.bold {
-                attr.font = Typography.relative(to: baseFontSize, weight: .bold, design: design)
+                attr.font = Typography.relative(to: baseFontSize, scale: scale, weight: .bold, design: design)
             } else if run.italic {
-                attr.font = Typography.relative(to: baseFontSize, design: design).italic()
+                attr.font = Typography.relative(to: baseFontSize, scale: scale, design: design).italic()
             } else if runMonospaced {
-                attr.font = Typography.relative(to: baseFontSize, design: .monospaced)
+                attr.font = Typography.relative(to: baseFontSize, scale: scale, design: .monospaced)
             }
             if run.underline {
                 attr.underlineStyle = .single

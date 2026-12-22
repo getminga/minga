@@ -10,6 +10,8 @@ defmodule MingaEditor.Agent.UIState do
   renderers read the focused UI value from the editor workspace.
   """
   alias MingaEditor.Agent.UIState.Panel
+  alias MingaEditor.Agent.UIState.TranscriptProjection
+  alias MingaEditor.Agent.TranscriptNav
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.Agent.ConnectionPrompt
@@ -530,10 +532,17 @@ defmodule MingaEditor.Agent.UIState do
     %{state | panel: %{panel | scroll: Minga.Editing.scroll_down(panel.scroll, amount)}}
   end
 
-  @doc "Pins chat to bottom. Delegates to `Minga.Editing.pin_to_bottom/1`."
+  @doc "Pins chat to bottom. Delegates to `Minga.Editing.pin_to_bottom/1` and clears the viewport anchor."
   @spec scroll_to_bottom(t()) :: t()
   def scroll_to_bottom(%__MODULE__{panel: panel} = state) do
-    %{state | panel: %{panel | scroll: Minga.Editing.pin_to_bottom(panel.scroll)}}
+    %{
+      state
+      | panel: %{
+          panel
+          | scroll: Minga.Editing.pin_to_bottom(panel.scroll),
+            viewport_anchor: nil
+        }
+    }
   end
 
   @doc """
@@ -541,12 +550,66 @@ defmodule MingaEditor.Agent.UIState do
 
   Drives the BEAM-authoritative pin state from a frontend that owns its
   transcript scroll locally (#2654 pin intents). `pinned: true` re-follows the
-  bottom, `pinned: false` pauses auto-follow, both without disturbing the
-  concrete offset a round-trip frontend still relies on.
+  bottom and clears the viewport anchor, `pinned: false` pauses
+  auto-follow, both without disturbing the concrete offset a round-trip
+  frontend still relies on.
   """
   @spec set_pinned(t(), boolean()) :: t()
-  def set_pinned(%__MODULE__{panel: panel} = state, pinned) when is_boolean(pinned) do
-    %{state | panel: %{panel | scroll: Minga.Editing.set_pinned(panel.scroll, pinned)}}
+  def set_pinned(%__MODULE__{panel: panel} = state, true) do
+    %{
+      state
+      | panel: %{
+          panel
+          | scroll: Minga.Editing.set_pinned(panel.scroll, true),
+            viewport_anchor: nil
+        }
+    }
+  end
+
+  def set_pinned(%__MODULE__{panel: panel} = state, false) do
+    %{state | panel: %{panel | scroll: Minga.Editing.set_pinned(panel.scroll, false)}}
+  end
+
+  @doc "Emits a one-shot transcript scroll command, incrementing `scroll_gen` and clearing `viewport_anchor` on `:bottom` or `:top`."
+  @spec trigger_scroll_command(t(), :page_down | :page_up | :bottom | :top) :: t()
+  def trigger_scroll_command(%__MODULE__{panel: panel} = state, cmd)
+      when cmd in [:page_down, :page_up, :bottom, :top] do
+    viewport_anchor = if cmd in [:bottom, :top], do: nil, else: panel.viewport_anchor
+
+    %{
+      state
+      | panel: %{
+          panel
+          | scroll_cmd: cmd,
+            scroll_gen: panel.scroll_gen + 1,
+            viewport_anchor: viewport_anchor
+        }
+    }
+  end
+
+  @doc "Records the stable transcript entry and code block currently in view for the active epoch; `entry_id == 0` clears the anchor and mismatched epochs are ignored."
+  @spec set_viewport_anchor(t(), non_neg_integer(), non_neg_integer(), integer()) :: t()
+  def set_viewport_anchor(%__MODULE__{panel: panel} = state, epoch, entry_id, block_index)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id >= 0 and
+             is_integer(block_index) and block_index >= -1 do
+    current_epoch = TranscriptProjection.presentation_epoch(panel.transcript)
+
+    cond do
+      epoch != current_epoch ->
+        state
+
+      entry_id == 0 ->
+        %{state | panel: %{panel | viewport_anchor: nil}}
+
+      true ->
+        scroll =
+          case TranscriptProjection.start_line(panel.transcript, entry_id) do
+            line when is_integer(line) -> Minga.Editing.Scroll.set_offset(panel.scroll, line)
+            nil -> Minga.Editing.Scroll.set_pinned(panel.scroll, false)
+          end
+
+        %{state | panel: %{panel | viewport_anchor: {entry_id, block_index}, scroll: scroll}}
+    end
   end
 
   @doc "Scrolls to top. Delegates to `Minga.Editing.scroll_to_top/1`."
@@ -559,7 +622,7 @@ defmodule MingaEditor.Agent.UIState do
   @spec set_input_focused(t(), boolean()) :: t()
   def set_input_focused(%__MODULE__{} = state, true) do
     state = state |> blur_queue() |> clear_prefix()
-    %{state | panel: %{state.panel | input_focused: true}}
+    %{state | panel: %{state.panel | input_focused: true, focused_transcript_item: nil}}
   end
 
   def set_input_focused(%__MODULE__{panel: panel} = state, false) do
@@ -581,7 +644,7 @@ defmodule MingaEditor.Agent.UIState do
       |> Panel.set_display_start(message_count)
       |> Panel.set_scroll(Minga.Editing.new_scroll())
 
-    %{state | panel: panel}
+    %{state | panel: %{panel | viewport_anchor: nil}}
   end
 
   # ── Model/provider config ──────────────────────────────────────────────────
@@ -679,11 +742,78 @@ defmodule MingaEditor.Agent.UIState do
 
   @doc "Discards transient transcript controls without changing the draft or connection."
   @spec blur_transcript(t()) :: t()
-  def blur_transcript(%__MODULE__{panel: %{pending_prefix: nil, help_visible: false}} = state),
-    do: state
+  def blur_transcript(
+        %__MODULE__{
+          panel: %{pending_prefix: nil, help_visible: false, focused_transcript_item: nil}
+        } = state
+      ),
+      do: state
 
   def blur_transcript(%__MODULE__{panel: panel} = state),
-    do: %{state | panel: %{panel | pending_prefix: nil, help_visible: false}}
+    do: %{
+      state
+      | panel: %{
+          panel
+          | pending_prefix: nil,
+            help_visible: false,
+            focused_transcript_item: nil
+        }
+    }
+
+  # ── Transcript keyboard focus ────────────────────────────────────────────────
+
+  @doc "Focuses the last navigable transcript item, or clears focus if none exist."
+  @spec focus_latest_transcript_item(t(), [TranscriptNav.item()]) :: t()
+  def focus_latest_transcript_item(%__MODULE__{panel: panel} = state, items)
+      when is_list(items) do
+    %{state | panel: %{panel | focused_transcript_item: TranscriptNav.last(items)}}
+  end
+
+  @doc "Focuses the first navigable transcript item, or clears focus if none exist."
+  @spec focus_first_transcript_item(t(), [TranscriptNav.item()]) :: t()
+  def focus_first_transcript_item(%__MODULE__{panel: panel} = state, items)
+      when is_list(items) do
+    %{state | panel: %{panel | focused_transcript_item: TranscriptNav.first(items)}}
+  end
+
+  @doc "Steps transcript keyboard focus forward or backward across navigable items."
+  @spec step_transcript_focus(t(), :next | :prev, [TranscriptNav.item()]) :: t()
+  def step_transcript_focus(%__MODULE__{panel: panel} = state, direction, items)
+      when direction in [:next, :prev] and is_list(items) do
+    next = TranscriptNav.step(items, panel.focused_transcript_item, direction)
+    %{state | panel: %{panel | focused_transcript_item: next}}
+  end
+
+  @doc "Clears transcript keyboard focus without changing the composer or rail toggle counter."
+  @spec clear_transcript_focus(t()) :: t()
+  def clear_transcript_focus(%__MODULE__{panel: %{focused_transcript_item: nil}} = state),
+    do: state
+
+  def clear_transcript_focus(%__MODULE__{panel: panel} = state),
+    do: %{state | panel: %{panel | focused_transcript_item: nil}}
+
+  @doc "Emits a one-shot rail toggle signal when the focused transcript item is an activity rail; no-op otherwise."
+  @spec toggle_focused_rail(t(), [TranscriptNav.item()]) :: t()
+  def toggle_focused_rail(%__MODULE__{panel: panel} = state, items) when is_list(items) do
+    case panel.focused_transcript_item do
+      {entry_id, -1} = target ->
+        if TranscriptNav.kind_for(items, target) == :rail do
+          %{
+            state
+            | panel: %{
+                panel
+                | rail_toggle_entry_id: entry_id,
+                  rail_toggle_gen: panel.rail_toggle_gen + 1
+              }
+          }
+        else
+          state
+        end
+
+      _other ->
+        state
+    end
+  end
 
   @doc "Toggles the conversation help overlay."
   @spec toggle_help(t()) :: t()

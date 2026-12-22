@@ -48,27 +48,27 @@ defmodule MingaAgent.ArtifactStore.Blob do
   end
 
   @doc "Synchronizes and closes both partial capture files."
-  @spec sync_and_close(ActiveCapture.t()) :: :ok | {:error, term()}
-  def sync_and_close(%ActiveCapture{} = active) do
-    result = sync_handles(active)
+  @spec sync_and_close(ActiveCapture.t(), :full | :off) :: :ok | {:error, term()}
+  def sync_and_close(%ActiveCapture{} = active, synchronous \\ :full) do
+    result = sync_handles(active, synchronous)
     _ = ActiveCapture.close(active)
     normalize_io_result(result)
   end
 
   @doc "Synchronizes and closes after its owner monitor has already fired."
-  @spec sync_and_close_after_down(ActiveCapture.t()) :: :ok | {:error, term()}
-  def sync_and_close_after_down(%ActiveCapture{} = active) do
-    result = sync_handles(active)
+  @spec sync_and_close_after_down(ActiveCapture.t(), :full | :off) :: :ok | {:error, term()}
+  def sync_and_close_after_down(%ActiveCapture{} = active, synchronous \\ :full) do
+    result = sync_handles(active, synchronous)
     _ = ActiveCapture.close_after_down(active)
     normalize_io_result(result)
   end
 
   @doc "Promotes partial files by rename and synchronizes the namespace directory."
-  @spec promote(Paths.t(), String.t()) :: :ok | {:error, term()}
-  def promote(%Paths{} = paths, directory) do
+  @spec promote(Paths.t(), String.t(), :full | :off) :: :ok | {:error, term()}
+  def promote(%Paths{} = paths, directory, synchronous \\ :full) do
     with :ok <- promote_one(paths.blob_partial, paths.blob),
          :ok <- promote_one(paths.index_partial, paths.index) do
-      Files.sync_directory(directory)
+      if synchronous == :off, do: :ok, else: Files.sync_directory(directory)
     end
   end
 
@@ -211,8 +211,10 @@ defmodule MingaAgent.ArtifactStore.Blob do
     end
   end
 
-  @spec sync_handles(ActiveCapture.t()) :: :ok | {:error, term()}
-  defp sync_handles(active) do
+  @spec sync_handles(ActiveCapture.t(), :full | :off) :: :ok | {:error, term()}
+  defp sync_handles(_active, :off), do: :ok
+
+  defp sync_handles(active, :full) do
     with :ok <- :file.sync(active.data_io) do
       :file.sync(active.index_io)
     end

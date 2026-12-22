@@ -116,6 +116,7 @@ defmodule MingaAgent.Session.TurnExecution do
   @type t :: %__MODULE__{
           mode: mode(),
           phase: phase(),
+          provider_end: Event.agent_end() | nil,
           trust_levels: %{String.t() => trust_scope()},
           trust_generations: %{String.t() => SandboxPolicy.generation()},
           pending_auto_approvals: %{String.t() => trust_scope()},
@@ -131,6 +132,7 @@ defmodule MingaAgent.Session.TurnExecution do
 
   defstruct mode: :exec,
             phase: :idle,
+            provider_end: nil,
             trust_levels: %{},
             trust_generations: %{},
             pending_auto_approvals: %{},
@@ -200,6 +202,11 @@ defmodule MingaAgent.Session.TurnExecution do
   @spec display_status(status() | nil, PublicApproval.t() | nil) :: display_status() | nil
   def display_status(_raw_status, %PublicApproval{}), do: :approval_waiting
   def display_status(raw_status, nil), do: raw_status
+
+  @doc "Returns true once `AgentEnd` arrived while active provider tools remained unsettled."
+  @spec provider_ended?(t()) :: boolean()
+  def provider_ended?(%__MODULE__{provider_end: %Event.AgentEnd{}}), do: true
+  def provider_ended?(%__MODULE__{}), do: false
 
   @doc "Returns true while provider work belongs to the current turn."
   @spec active?(t()) :: boolean()
@@ -292,7 +299,7 @@ defmodule MingaAgent.Session.TurnExecution do
   """
   @spec end_admission(t()) :: {:ok, t()} | {:error, :not_admitting}
   def end_admission(%__MODULE__{phase: {:active, :admitting, nil, _error}} = execution),
-    do: {:ok, %{execution | phase: :idle}}
+    do: {:ok, %{execution | phase: :idle, provider_end: nil}}
 
   def end_admission(%__MODULE__{}), do: {:error, :not_admitting}
 
@@ -306,6 +313,17 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def begin_turn(%__MODULE__{phase: {:active, _activity, _approval, _error}}),
     do: {:error, :turn_active}
+
+  @doc "Continues a stopped turn; rejects idle, failed, and active phases."
+  @spec continue_turn(t()) :: {:ok, t()} | {:error, :turn_active | :turn_not_stopped}
+  def continue_turn(%__MODULE__{phase: :stopped} = execution),
+    do: {:ok, activate(execution, :starting)}
+
+  def continue_turn(%__MODULE__{phase: {:active, _activity, _approval, _error}}),
+    do: {:error, :turn_active}
+
+  def continue_turn(%__MODULE__{}),
+    do: {:error, :turn_not_stopped}
 
   @doc "Accepts the provider's turn-start event."
   @spec provider_started(t()) :: {:ok, t()} | {:error, :invalid_phase}
@@ -329,13 +347,18 @@ defmodule MingaAgent.Session.TurnExecution do
   @spec request_question(t(), PendingQuestion.t()) ::
           {:ok, t()} | {:error, :turn_not_active | :interaction_pending}
   def request_question(
-        %__MODULE__{phase: {:active, activity, nil, error}} = execution,
+        %__MODULE__{phase: {:active, activity, nil, error}, provider_end: nil} = execution,
         %PendingQuestion{} = wait
-      ),
+      )
+      when activity == :thinking or
+             (is_tuple(activity) and elem(activity, 0) == :tool_execution),
       do: {:ok, %{execution | phase: {:active, activity, wait, error}}}
 
-  def request_question(%__MODULE__{phase: {:active, _, _, _}}, %PendingQuestion{}),
-    do: {:error, :interaction_pending}
+  def request_question(
+        %__MODULE__{phase: {:active, _, %_{}, _}, provider_end: nil},
+        %PendingQuestion{}
+      ),
+      do: {:error, :interaction_pending}
 
   def request_question(%__MODULE__{}, %PendingQuestion{}), do: {:error, :turn_not_active}
 
@@ -364,6 +387,75 @@ defmodule MingaAgent.Session.TurnExecution do
       do: {:interrupted, wait, %{execution | phase: {:active, activity, nil, error}}}
 
   def interrupt_question(%__MODULE__{}), do: :no_question
+
+  @doc "Withdraws only an external provider question without touching a native `ask_user` wait."
+  @spec interrupt_provider_question(t()) ::
+          {:interrupted, PendingQuestion.t(), t()} | :no_question
+  def interrupt_provider_question(
+        %__MODULE__{
+          phase: {:active, activity, %PendingQuestion{reply_to: {:provider, _, _}} = wait, error}
+        } = execution
+      ),
+      do: {:interrupted, wait, %{execution | phase: {:active, activity, nil, error}}}
+
+  def interrupt_provider_question(%__MODULE__{}), do: :no_question
+
+  @doc "Records `AgentEnd` arriving while provider tools are active, retiring a pending provider question, preserving the terminal event, and fencing further admissions."
+  @spec record_provider_end(t(), Event.agent_end()) ::
+          {:interrupted, PendingQuestion.t(), t()} | {:ok, t()}
+  def record_provider_end(
+        %__MODULE__{provider_end: %Event.AgentEnd{}} = execution,
+        %Event.AgentEnd{}
+      ),
+      do: {:ok, execution}
+
+  def record_provider_end(
+        %__MODULE__{
+          phase:
+            {:active, {:tool_execution, _tools} = activity,
+             %PendingQuestion{reply_to: {:provider, _, _}} = wait, error}
+        } = execution,
+        %Event.AgentEnd{} = ended
+      ) do
+    {:interrupted, wait,
+     %{execution | phase: {:active, activity, nil, error}, provider_end: ended}}
+  end
+
+  def record_provider_end(
+        %__MODULE__{phase: {:active, {:tool_execution, _tools}, %PendingQuestion{}, _error}} =
+          execution,
+        %Event.AgentEnd{}
+      ),
+      do: {:ok, execution}
+
+  def record_provider_end(
+        %__MODULE__{phase: {:active, {:tool_execution, _tools}, _interaction, _error}} = execution,
+        %Event.AgentEnd{} = ended
+      ),
+      do: {:ok, %{execution | provider_end: ended}}
+
+  def record_provider_end(%__MODULE__{} = execution, %Event.AgentEnd{}), do: {:ok, execution}
+
+  @doc "Consumes a deferred `AgentEnd` once all active provider tools have settled."
+  @spec take_provider_end(t()) :: {:ok, Event.agent_end(), t()} | :none
+  def take_provider_end(
+        %__MODULE__{
+          phase: {:active, :thinking, _interaction, _error},
+          provider_end: %Event.AgentEnd{} = ended
+        } = execution
+      ),
+      do: {:ok, ended, %{execution | provider_end: nil}}
+
+  def take_provider_end(%__MODULE__{}), do: :none
+
+  @doc "Withdraws a pending approval without resolving or trusting it."
+  @spec interrupt_approval(t()) :: {:interrupted, ToolApproval.t(), t()} | :no_approval
+  def interrupt_approval(
+        %__MODULE__{phase: {:active, activity, %ToolApproval{} = approval, error}} = execution
+      ),
+      do: {:interrupted, approval, %{execution | phase: {:active, activity, nil, error}}}
+
+  def interrupt_approval(%__MODULE__{}), do: :no_approval
 
   @doc """
   Resolves the matching pending approval and restores the active runtime phase.
@@ -403,26 +495,18 @@ defmodule MingaAgent.Session.TurnExecution do
   def resolve_approval(%__MODULE__{}, _approval_id, _decision, _generation),
     do: {:error, :no_pending_approval}
 
-  @doc "Records a trusted approval, or rejects it outside an admitted turn."
+  @doc "Records a trusted approval in starting, thinking, or tool execution without disturbing an unrelated pending approval."
   @spec auto_approve(t(), Event.ToolApproval.t(), trust_scope()) ::
           {:approved, ToolApproval.t(), t()} | {:rejected, ToolApproval.t()}
   def auto_approve(
-        %__MODULE__{phase: inactive},
+        %__MODULE__{phase: {:active, activity, interaction, _error}} = execution,
         %Event.ToolApproval{} = event,
-        _scope
+        scope
       )
-      when inactive in [:idle, :stopped],
-      do: {:rejected, approval_from_event(event)}
-
-  def auto_approve(
-        %__MODULE__{phase: {:failure, _message}},
-        %Event.ToolApproval{} = event,
-        _scope
-      ),
-      do: {:rejected, approval_from_event(event)}
-
-  def auto_approve(%__MODULE__{} = execution, %Event.ToolApproval{} = event, scope)
-      when scope in [:session, :turn] do
+      when scope in [:session, :turn] and
+             (is_nil(interaction) or is_struct(interaction, ToolApproval)) and
+             (activity in [:starting, :thinking] or
+                (is_tuple(activity) and elem(activity, 0) == :tool_execution)) do
     next = %{
       execution
       | pending_auto_approvals:
@@ -432,22 +516,48 @@ defmodule MingaAgent.Session.TurnExecution do
     {:approved, approval_from_event(event), next}
   end
 
-  @doc "Starts one tool and records its stable identity."
+  def auto_approve(%__MODULE__{}, %Event.ToolApproval{} = event, _scope),
+    do: {:rejected, approval_from_event(event)}
+
+  @doc "Starts one tool after provider start when no blocking interaction is pending, recording its stable identity."
   @spec tool_started(t(), Event.ToolStart.t()) ::
           {:ok, trust_scope() | nil, t()} | {:error, :invalid_phase | :tool_already_active}
   def tool_started(
         %__MODULE__{
-          phase: {:active, {:tool_execution, tools}, approval, _error}
+          phase: {:active, {:tool_execution, tools}, nil, error},
+          provider_end: nil
         } = execution,
         %Event.ToolStart{} = event
       ),
-      do: start_tool(execution, tools, approval, event)
+      do: start_tool(execution, tools, nil, error, event)
 
   def tool_started(
-        %__MODULE__{phase: {:active, _activity, approval, _error}} = execution,
+        %__MODULE__{phase: {:active, activity, nil, error}, provider_end: nil} = execution,
+        %Event.ToolStart{} = event
+      )
+      when activity in [:thinking, :completion],
+      do: start_tool(execution, [], nil, error, event)
+
+  def tool_started(
+        %__MODULE__{
+          phase:
+            {:active, {:tool_execution, tools},
+             %PendingQuestion{reply_to: {:provider, _, _}} = question, error},
+          provider_end: nil
+        } = execution,
         %Event.ToolStart{} = event
       ),
-      do: start_tool(execution, [], approval, event)
+      do: start_tool(execution, tools, question, error, event)
+
+  def tool_started(
+        %__MODULE__{
+          phase:
+            {:active, :thinking, %PendingQuestion{reply_to: {:provider, _, _}} = question, error},
+          provider_end: nil
+        } = execution,
+        %Event.ToolStart{} = event
+      ),
+      do: start_tool(execution, [], question, error, event)
 
   def tool_started(%__MODULE__{}, %Event.ToolStart{}),
     do: {:error, :invalid_phase}
@@ -686,6 +796,27 @@ defmodule MingaAgent.Session.TurnExecution do
   defp place_in_queue(execution, kind, entry, placement) do
     with {:ok, placed} <- insert_placed(execution, kind, entry, placement) do
       if pending_size_allowed?(placed), do: {:ok, placed}, else: {:error, :prompt_queue_full}
+    end
+  end
+
+  @doc """
+  Withdraws one pending input at the displayed revision so it can be sent immediately as a new turn.
+
+  Both `:steering` and `:follow_up` entries can be withdrawn; remaining queued inputs keep their order. Nothing changes on a refusal.
+  """
+  @spec send_queued_now(t(), {pos_integer(), pos_integer()}) ::
+          {:ok, queued_input(), t()}
+          | {:error, :already_consumed | :queued_input_not_found | :stale_queue_revision}
+  def send_queued_now(%__MODULE__{} = execution, {id, revision}) do
+    case find_pending_entry(execution, id) do
+      {:ok, field, queue, {^id, ^revision, _, _, _} = entry} ->
+        {:ok, entry, %{execution | field => List.keydelete(queue, id, 0)}}
+
+      {:ok, _field, _queue, _changed} ->
+        {:error, :stale_queue_revision}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -1145,6 +1276,7 @@ defmodule MingaAgent.Session.TurnExecution do
     %{
       execution
       | phase: :idle,
+        provider_end: nil,
         trust_levels: drop_turn_trust(execution.trust_levels),
         pending_auto_approvals: %{}
     }
@@ -1163,6 +1295,7 @@ defmodule MingaAgent.Session.TurnExecution do
     %{
       execution
       | phase: {:failure, message},
+        provider_end: nil,
         trust_levels: drop_turn_trust(execution.trust_levels),
         pending_auto_approvals: %{}
     }
@@ -1196,11 +1329,26 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def recover(%__MODULE__{}), do: :unchanged
 
-  @doc "Moves an admitted turn into completion."
+  @doc "Resets a stopped turn back to `:idle` after history maintenance."
+  @spec clear_stopped(t()) :: t()
+  def clear_stopped(%__MODULE__{phase: :stopped} = execution),
+    do: %{execution | phase: :idle}
+
+  def clear_stopped(%__MODULE__{} = execution), do: execution
+
+  @doc "Returns true when completion can begin after retiring orphaned interactions."
+  @spec can_begin_completion_retiring_interactions?(t()) :: boolean()
+  def can_begin_completion_retiring_interactions?(%__MODULE__{
+        phase: {:active, :thinking, _interaction, _error}
+      }),
+      do: true
+
+  def can_begin_completion_retiring_interactions?(%__MODULE__{}), do: false
+
+  @doc "Moves a thinking turn without pending interactions into completion."
   @spec begin_completion(t()) :: {:ok, t()} | {:error, :invalid_phase}
-  def begin_completion(%__MODULE__{phase: {:active, activity, _, _}} = execution)
-      when activity != :admitting,
-      do: {:ok, activate(execution, :completion)}
+  def begin_completion(%__MODULE__{phase: {:active, :thinking, nil, _error}} = execution),
+    do: {:ok, activate(execution, :completion)}
 
   def begin_completion(%__MODULE__{}), do: {:error, :invalid_phase}
 
@@ -1215,7 +1363,8 @@ defmodule MingaAgent.Session.TurnExecution do
 
     next = %{
       execution
-      | trust_levels: drop_turn_trust(execution.trust_levels),
+      | provider_end: nil,
+        trust_levels: drop_turn_trust(execution.trust_levels),
         pending_auto_approvals: %{},
         steering_queue: [],
         follow_up_queue: []
@@ -1234,7 +1383,7 @@ defmodule MingaAgent.Session.TurnExecution do
   """
   @spec hold_completion(t()) :: {:ok, t()} | {:error, :invalid_phase}
   def hold_completion(%__MODULE__{phase: {:active, :completion, nil, _error}} = execution),
-    do: {:ok, %{execution | phase: :idle, pending_auto_approvals: %{}}}
+    do: {:ok, %{execution | phase: :idle, provider_end: nil, pending_auto_approvals: %{}}}
 
   def hold_completion(%__MODULE__{}), do: {:error, :invalid_phase}
 
@@ -1259,7 +1408,7 @@ defmodule MingaAgent.Session.TurnExecution do
   @doc "Returns a failed queued-send transition to idle without restoring consumed entries."
   @spec queued_send_failed(t()) :: {:ok, t()} | {:error, :invalid_phase}
   def queued_send_failed(%__MODULE__{phase: {:active, :starting, nil, _error}} = execution),
-    do: {:ok, %{execution | phase: :idle}}
+    do: {:ok, %{execution | phase: :idle, provider_end: nil}}
 
   def queued_send_failed(%__MODULE__{}),
     do: {:error, :invalid_phase}
@@ -1472,7 +1621,8 @@ defmodule MingaAgent.Session.TurnExecution do
       name: event.name,
       args: event.args,
       reply_to: event.reply_to,
-      working_directory: event.working_directory
+      working_directory: event.working_directory,
+      preview: event.preview
     )
   end
 
@@ -1552,9 +1702,9 @@ defmodule MingaAgent.Session.TurnExecution do
 
   defp clear_approval(%__MODULE__{} = execution), do: execution
 
-  @spec start_tool(t(), [active_tool()], interaction(), Event.ToolStart.t()) ::
+  @spec start_tool(t(), [active_tool()], interaction(), String.t() | nil, Event.ToolStart.t()) ::
           {:ok, trust_scope() | nil, t()} | {:error, :tool_already_active}
-  defp start_tool(execution, tools, approval, event) do
+  defp start_tool(execution, tools, approval, error, event) do
     if List.keymember?(tools, event.tool_call_id, 0) do
       {:error, :tool_already_active}
     else
@@ -1567,7 +1717,7 @@ defmodule MingaAgent.Session.TurnExecution do
 
       next = %{
         execution
-        | phase: {:active, {:tool_execution, active_tools}, approval, nil},
+        | phase: {:active, {:tool_execution, active_tools}, approval, error},
           pending_auto_approvals: pending_auto_approvals
       }
 
@@ -1577,11 +1727,11 @@ defmodule MingaAgent.Session.TurnExecution do
 
   @spec activate(t(), activity()) :: t()
   defp activate(%__MODULE__{} = execution, activity),
-    do: %{execution | phase: {:active, activity, nil, nil}}
+    do: %{execution | phase: {:active, activity, nil, nil}, provider_end: nil}
 
   @spec completed_tool_activity([active_tool()]) ::
-          :completion | {:tool_execution, [active_tool(), ...]}
-  defp completed_tool_activity([]), do: :completion
+          :thinking | {:tool_execution, [active_tool(), ...]}
+  defp completed_tool_activity([]), do: :thinking
   defp completed_tool_activity([_tool | _rest] = tools), do: {:tool_execution, tools}
 
   @spec activity_phase(activity()) ::

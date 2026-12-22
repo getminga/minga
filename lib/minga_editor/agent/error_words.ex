@@ -19,6 +19,9 @@ defmodule MingaEditor.Agent.ErrorWords do
   @spec describe(term()) :: String.t()
   def describe(reason) when is_binary(reason), do: reason
 
+  def describe(:effect_reconciliation_failed),
+    do: "Tool effect reconciliation failed. Reload the conversation to continue safely."
+
   def describe({:conversation_persistence_failed, reason}),
     do: "the conversation could not be saved (#{describe(reason)})"
 

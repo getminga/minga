@@ -103,6 +103,10 @@ defmodule Minga.Keymap.Defaults do
     {~k(h e l), :extension_list, "List extensions"},
     {~k(h e u), :extension_update_all, "Update all extensions"},
     {~k(h e U), :extension_update, "Update extension"},
+
+    # ── Error card (SPC ! and the letter on the newest card's button) ─────────
+    {~k(! r), :error_card_action_r, "Error card action r"},
+    {~k(! o), :error_card_action_o, "Error card action o"},
     {~k(h T), :tutor, "Interactive tutorial"},
 
     # ── Code ────────────────────────────────────────────────────────────────────
@@ -191,7 +195,12 @@ defmodule Minga.Keymap.Defaults do
     # ── Toggle ────────────────────────────────────────────────────────────────
     {~k(t l), :cycle_line_numbers, "Toggle line numbers"},
     {~k(t i), :toggle_invisible, "Toggle invisible chars"},
-    {~k(t w), :toggle_wrap, "Toggle word wrap"}
+    {~k(t w), :toggle_wrap, "Toggle word wrap"},
+
+    # ── Filetype fallback (SPC m t): project-wide test commands when no filetype trie is active
+    {~k(m t a), :test_all, "Test all"},
+    {~k(m t r), :test_rerun, "Rerun last test"},
+    {~k(m t o), :test_output, "Show test output"}
   ]
 
   # Group labels shown in which-key. They read like leaves: Title Case, never a
@@ -211,13 +220,15 @@ defmodule Minga.Keymap.Defaults do
     {~k(q), "Quit"},
     {~k(h), "Help"},
     {~k(h e), "Extensions"},
+    {~k(!), "Error card"},
     {~k(o), "Open"},
     {~k(a), "Agent"},
     {~k(a q), "Queue"},
     {~k(a x), "Context"},
     {~k(a S), "Agent"},
     {~k(t), "Toggles"},
-    {~k(m), "Filetype"}
+    {~k(m), "Filetype"},
+    {~k(m t), "Test"}
   ]
 
   # Which-key sections, by the prefix they belong to (formatted, without the
@@ -227,8 +238,10 @@ defmodule Minga.Keymap.Defaults do
   # entry here get one unnamed section. See docs/design/surfaces.md.
   @which_key_sections %{
     "" => [
-      {"Groups", ~w(a s c g f b w o h t q)},
-      {"Often", ["SPC", ",", "/", ":"]}
+      {"Core", ~w(a s c g f p)},
+      {"Workspace", ~w(b w o t m)},
+      {"Often", ["SPC", ",", "/", ":", ";", "!"]},
+      {"Pinned & App", ~w(1 2 3 4 h q)}
     ],
     "a" => [
       {"Agents", ~w(l t i s)},
@@ -236,6 +249,172 @@ defmodule Minga.Keymap.Defaults do
       {"Changes", ~w(r y d u)},
       {"More", ~w(x S W A)}
     ]
+  }
+
+  # Semantic icon names for leader groups and commands. Frontends map these names
+  # to platform symbols and never guess icons from labels.
+  @group_icons %{
+    "a" => "agent",
+    "s" => "search",
+    "c" => "code",
+    "c l" => "code",
+    "g" => "git",
+    "g c" => "git",
+    "g x" => "git",
+    "g z" => "git",
+    "f" => "file",
+    "b" => "buffers",
+    "w" => "windows",
+    "o" => "open",
+    "h" => "help",
+    "h e" => "open",
+    "t" => "toggles",
+    "q" => "quit",
+    "p" => "file",
+    "m" => "code",
+    "m t" => "check",
+    "a q" => "queue",
+    "a x" => "copy",
+    "a S" => "agent"
+  }
+
+  @command_icons %{
+    command_palette: "terminal",
+    enter_eval: "spark",
+    search_project: "search",
+    search_buffer: "search",
+    search_todos: "list",
+    search_and_replace: "edit",
+    document_symbols: "code",
+    jump_list: "list",
+    timeline_toggle: "list",
+    workspace_symbols: "search",
+    find_file: "file",
+    find_file_other_window: "file",
+    remote_find_file: "open",
+    save: "save",
+    open_config: "edit",
+    buffer_list: "buffers",
+    buffer_list_all: "buffers",
+    buffer_next: "buffers",
+    buffer_prev: "buffers",
+    kill_buffer: "trash",
+    force_kill_buffer: "trash",
+    kill_other_buffers: "trash",
+    kill_all_buffers: "trash",
+    view_messages: "list",
+    view_warnings: "list",
+    new_buffer: "file",
+    set_language: "code",
+    window_left: "windows",
+    window_down: "windows",
+    window_up: "windows",
+    window_right: "windows",
+    split_vertical: "windows",
+    split_horizontal: "windows",
+    window_close: "stop",
+    quit_all: "quit",
+    session_start_fresh: "spark",
+    unsaved_text: "edit",
+    apropos: "help",
+    describe_bindings: "help",
+    describe_command: "help",
+    describe_function: "help",
+    describe_key: "help",
+    describe_lossage: "list",
+    inspect_modeline: "help",
+    describe_option: "help",
+    reload_config: "toggles",
+    theme_picker: "spark",
+    extension_list: "list",
+    error_card_action_r: "check",
+    error_card_action_o: "list",
+    extension_update_all: "open",
+    extension_update: "open",
+    tutor: "help",
+    code_action: "spark",
+    goto_definition: "code",
+    find_references: "search",
+    format_buffer: "edit",
+    goto_implementation: "code",
+    hover: "help",
+    rename_symbol: "edit",
+    goto_type_definition: "code",
+    diagnostics_list: "check",
+    call_hierarchy: "code",
+    call_hierarchy_outgoing: "code",
+    selection_expand: "edit",
+    selection_shrink: "edit",
+    lsp_info: "code",
+    lsp_restart: "toggles",
+    lsp_stop: "stop",
+    lsp_start: "spark",
+    tool_manage: "toggles",
+    project_find_file: "file",
+    project_switch: "open",
+    project_invalidate: "toggles",
+    project_add: "spark",
+    project_remove: "trash",
+    project_recent_files: "list",
+    project_browse: "open",
+    test_all: "check",
+    test_file: "check",
+    test_at_point: "check",
+    test_rerun: "check",
+    test_output: "list",
+    alternate_file: "file",
+    project_home: "open",
+    toggle_beam_observatory: "open",
+    toggle_file_tree: "open",
+    tree_reveal_active: "search",
+    sidebar_picker: "open",
+    agent_tasks: "list",
+    agent_inspect_subagent: "search",
+    agent_new_session: "spark",
+    agent_new_task: "spark",
+    agent_next_conversation: "next",
+    agent_prev_conversation: "prev",
+    agent_abort: "stop",
+    undo_agent_session: "trash",
+    reject_minga_change: "trash",
+    keep_minga_change: "check",
+    toggle_agent_split: "windows",
+    inline_ask: "help",
+    task_review: "check",
+    inline_edit: "edit",
+    code_why: "help",
+    code_autobiography: "code",
+    agent_queued_inputs: "queue",
+    agent_queue_follow_up: "queue",
+    agent_attach_buffer: "copy",
+    agent_attach_file: "copy",
+    agent_attach_diagnostics: "check",
+    agent_draft_attachments: "list",
+    agent_folder_recovery: "open",
+    agent_session_history: "list",
+    agent_session_rename: "edit",
+    agent_pick_model: "spark",
+    agent_pick_thinking: "toggles",
+    agent_start_session_picker: "terminal",
+    agent_retained_history: "list",
+    agent_checklist: "check",
+    agent_stop_session: "stop",
+    pinned_goto_1: "pin",
+    pinned_goto_2: "pin",
+    pinned_goto_3: "pin",
+    pinned_goto_4: "pin",
+    cycle_line_numbers: "toggles",
+    toggle_invisible: "toggles",
+    toggle_wrap: "toggles",
+    git_status: "git",
+    git_stage: "git",
+    git_commit: "git",
+    git_diff: "git",
+    git_log: "git",
+    git_blame: "git",
+    git_push: "git",
+    git_pull: "git",
+    git_fetch: "git"
   }
 
   # macOS platform keys, as aliases of the command they run without a modifier
@@ -290,6 +469,15 @@ defmodule Minga.Keymap.Defaults do
   @spec platform_key(atom() | tuple() | nil) :: String.t() | nil
   def platform_key(command) when is_atom(command), do: Map.get(@platform_keys, command)
   def platform_key(_command), do: nil
+
+  @doc "Returns the semantic icon name for a leader group `prefix`, or `\"\"` when none is declared."
+  @spec group_icon(String.t()) :: String.t()
+  def group_icon(prefix) when is_binary(prefix), do: Map.get(@group_icons, prefix, "")
+
+  @doc "Returns the semantic icon name for `command`, or `\"\"` when none is declared."
+  @spec command_icon(atom() | tuple() | nil) :: String.t()
+  def command_icon(command) when is_atom(command), do: Map.get(@command_icons, command, "")
+  def command_icon(_command), do: ""
 
   @doc "Returns every macOS ⌘ equivalent, keyed by the command it runs."
   @spec platform_keys() :: %{atom() => String.t()}

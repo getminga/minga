@@ -1,44 +1,53 @@
 {
-  "about": "The editor grid the macOS frontend reports at each storyboard window size, with its default chrome. The macOS storyboard renderer checks its own row fit (GridFit) against these numbers and fails with the measured grid when they differ. See docs/design/storyboard.md, \"Renders and baselines\". `chrome_grid` maps the grid-changing chrome open at a scenario's reached frame, joined with \"+\" (for example \"tasks_drawer+minibuffer\"), to the grid the window reports then; `cols` defaults to the window's columns. The project home (`empty_state`) has a wider grid than the file editor.",
+  "about": "The editor grid the macOS frontend reports at each storyboard window size, with its default chrome. The macOS storyboard renderer checks its own row fit (GridFit) against these numbers and fails with the measured grid when they differ. See docs/design/storyboard.md, \"Renders and baselines\". `chrome_grid` maps the grid-changing chrome open at a scenario's reached frame, joined with \"+\" (for example \"tasks_drawer+minibuffer\"), to the grid the window reports then; `cols` defaults to the window's columns. `text_inset` is the columns the window reports each editor pane's text stops short of its edge, because the gutter margins are drawn in points (#5436); a `chrome_grid` entry sets its own `text_inset` (0) when its frame draws no gutter, such as the project home.",
   "prompt_note": "A prompt fit records the measured aperture columns and the number of rows the BEAM uses, up to eight. PreviewHost checks that the aperture can accommodate that many rows.",
   "windows": [
     {
       "width": 1440,
       "height": 900,
-      "cols": 181,
+      "cols": 183,
+      "text_inset": 3,
       "rows": 45,
       "chrome_grid": {
         "file_tree": {
-          "cols": 150,
+          "cols": 153,
           "rows": 45
         },
         "git_status": {
-          "cols": 150,
+          "cols": 153,
           "rows": 45
         },
         "agent_chat": {
           "cols": 183,
           "rows": 45,
-          "prompt": {"cols": 86, "rows": 8}
+          "prompt": {"cols": 85, "rows": 8}
         },
         "agent_chat:whole": {
           "cols": 183,
           "rows": 45,
-          "prompt": {"cols": 177, "rows": 8}
+          "text_inset": 0,
+          "prompt": {"cols": 93, "rows": 8}
         },
         "agent_chat+edit_timeline": {
           "cols": 183,
-          "rows": 44,
-          "prompt": {"cols": 86, "rows": 8}
+          "rows": 43,
+          "prompt": {"cols": 85, "rows": 8}
         },
         "agent_chat+subagent_peek": {
           "cols": 183,
           "rows": 45,
-          "prompt": {"cols": 39, "rows": 8}
+          "prompt": {"cols": 38, "rows": 8}
+        },
+        "agent_chat+task_review": {
+          "cols": 183,
+          "rows": 45,
+          "text_inset": 0,
+          "prompt": {"cols": 93, "rows": 8}
         },
         "empty_state": {
           "cols": 183,
-          "rows": 45
+          "rows": 45,
+          "text_inset": 0
         },
         "result_list": {
           "rows": 45
@@ -47,63 +56,67 @@
           "rows": 41
         },
         "minibuffer:3": {
-          "rows": 39
+          "rows": 38
         },
         "task_review": {
           "cols": 183,
           "rows": 45
         },
         "review_confirm": {
-          "rows": 42
+          "rows": 41
         },
         "review_confirm+task_review": {
           "cols": 183,
-          "rows": 42
+          "rows": 41
         },
         "tasks_drawer": {
-          "rows": 32
+          "rows": 27
         },
         "diagnostics_drawer": {
-          "rows": 32
+          "rows": 27
         },
         "quickfix_drawer": {
-          "rows": 32
+          "rows": 27
+        },
+        "install_output_drawer": {
+          "rows": 27
         },
         "switcher_drawer": {
-          "rows": 32
+          "rows": 27
         },
         "tasks_drawer+agent_chat": {
           "cols": 183,
-          "rows": 32,
-          "prompt": {"cols": 86, "rows": 8}
+          "rows": 27,
+          "prompt": {"cols": 85, "rows": 8}
         },
         "output_drawer": {
-          "rows": 36
+          "rows": 27
         },
         "tasks_drawer+minibuffer:2": {
-          "rows": 28
+          "rows": 22
         },
         "tasks_drawer+new_task": {
-          "rows": 29
+          "rows": 23
         }
       }
     },
     {
       "width": 480,
       "height": 800,
-      "cols": 58,
-      "rows": 40,
+      "cols": 61,
+      "text_inset": 3,
+      "rows": 39,
       "chrome_grid": {
         "task_review": {
           "cols": 61,
-          "rows": 40
+          "rows": 39
         },
         "review_confirm": {
-          "rows": 36
+          "rows": 35
         },
         "review_confirm+task_review": {
           "cols": 61,
-          "rows": 36
+          "rows": 35
         }
       }
     }

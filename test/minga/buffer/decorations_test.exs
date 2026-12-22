@@ -419,7 +419,7 @@ defmodule Minga.Core.DecorationsTest do
         assert Enum.map(Decorations.annotations_for_range(current, 5, 6), & &1.id) == line_ids
 
         assert Enum.map(Decorations.annotations_for_range(current, 5, 7), & &1.id) ==
-                 List.insert_at(line_ids, -1, other)
+                 line_ids ++ [other]
 
         assert Decorations.annotations_for_line(current, 10) == []
       end

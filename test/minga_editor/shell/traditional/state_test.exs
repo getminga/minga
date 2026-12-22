@@ -29,6 +29,18 @@ defmodule MingaEditor.Shell.Traditional.StateTest do
     assert cleared.notice == original_notice
   end
 
+  test "output opens at the default height first and at the remembered height after a resize" do
+    store = MessageStore.new()
+
+    first = State.open_output(%State{}, 1, :messages, store)
+    assert OutputDrawer.default_height_percent() == 40
+    assert first.output.height_percent == 40
+
+    resized = %{first | output: OutputDrawer.change(first.output, store, {:resize, 25})}
+    reopened = resized |> State.close_output() |> State.open_output(2, :warnings, store)
+    assert reopened.output.height_percent == 25
+  end
+
   test "child installers reject foreign roots and legacy map-shaped values" do
     drawer = OutputDrawer.open(1, :messages, 30, MessageStore.new())
     tab_bar = TabBar.new(Tab.new_file(1, "one.ex"))

@@ -54,7 +54,9 @@ defmodule MingaEditor.Renderer.BufferChanges do
         ResidentWindowState.require_hydration(
           resident,
           :reset_required,
-          resident.last_version || 0
+          resident.last_version || 0,
+          resident.line_count,
+          resident.change_sequence || 0
         )
       end)
       |> Map.reject(fn {_id, value} -> is_nil(value) end)
@@ -118,6 +120,7 @@ defmodule MingaEditor.Renderer.BufferChanges do
         line_count: 1,
         change_sequence: 0,
         changes: :reset_required,
+        bounded_deltas: [],
         snapshot: nil,
         review_lease: nil,
         review_damage: :reset_required,

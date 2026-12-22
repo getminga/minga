@@ -113,7 +113,8 @@ defmodule MingaEditor.RenderPipeline.MixedWheelGeometryTest do
       {narrow_basis, _counts} = TextPresentation.windowed_wrap_counts(presentation)
       reader = RendererState.text_interaction_reader(renderer)
       version = presentation.source_version
-      assert Reader.windowed_wrap_counts(reader, id, buffer, version, wide_basis) == %{}
+      sequence = presentation.source_sequence
+      assert Reader.windowed_wrap_counts(reader, id, buffer, version, sequence, wide_basis) == %{}
 
       edited_text = String.replace(text, "ABC", "XYZ")
       assert :ok = BufferProcess.replace_lines(buffer, 0, 0, edited_text)
@@ -130,8 +131,12 @@ defmodule MingaEditor.RenderPipeline.MixedWheelGeometryTest do
       assert paint_wraps > 0
       assert paint_projections > 0
       assert presentation.source_version > version
-      assert Reader.windowed_wrap_counts(reader, id, buffer, version, narrow_basis) == %{}
-      assert_frame(edited, edited_text, 5, narrow)
+
+      assert Reader.windowed_wrap_counts(reader, id, buffer, version, sequence, narrow_basis) ==
+               %{}
+
+      # Replacing line 0 resets visual_row_offset to 0 before the next +1 wheel lands at offset 1.
+      assert_frame(edited, edited_text, 1, narrow)
       assert BufferProcess.cursor(buffer) == cursor_after_edit
     after
       :trace.session_destroy(session)
@@ -171,7 +176,18 @@ defmodule MingaEditor.RenderPipeline.MixedWheelGeometryTest do
              )
 
     identity = TextPresentation.mixed_wrap_identity(page, %{}, :test)
-    presentation = TextPresentation.new(id, buffer, before.version, identity, {:windowed, []}, 1)
+
+    presentation =
+      TextPresentation.new(
+        id,
+        buffer,
+        before.version,
+        identity,
+        {:windowed, []},
+        1,
+        before.change_sequence
+      )
+
     index = TextInteractionIndex.publish_current(TextInteractionIndex.new(), presentation)
     wheel_index = {TextInteractionIndex.reader(index), id}
 
@@ -237,6 +253,93 @@ defmodule MingaEditor.RenderPipeline.MixedWheelGeometryTest do
     assert :stale = follow_page(buffer, moved, presentation)
   end
 
+  test "MixedLayout.scroll and Reader.windowed_wrap_counts reject stale change sequences across undo aliasing" do
+    editor = gui_state(content: String.duplicate("abcd ", 40), filetype: :text, rows: 4, cols: 12)
+    buffer = editor.workspace.buffers.active
+    id = editor.workspace.windows.active
+    assert {:ok, true} = BufferProcess.set_option(buffer, :wrap, true)
+    assert {:ok, :none} = BufferProcess.set_option(buffer, :line_numbers, :none)
+
+    BufferProcess.add_virtual_text(buffer, {0, 0},
+      placement: :above,
+      segments: [{"header", Face.new()}]
+    )
+
+    before = BufferProcess.render_snapshot(buffer, 0, 0)
+    folds = FoldMap.new()
+    viewport = Viewport.new(4, 12, 0)
+    geometry = {12, %Monospace{}, {0, 0}}
+
+    assert {:ok, page, _vp, _, _} =
+             MixedLayout.page(
+               buffer,
+               before,
+               {folds, before.decorations},
+               viewport,
+               geometry,
+               0,
+               nil
+             )
+
+    identity = TextPresentation.mixed_wrap_identity(page, %{}, :test)
+
+    presentation =
+      TextPresentation.new(
+        id,
+        buffer,
+        before.version,
+        identity,
+        {:windowed, {}},
+        1,
+        before.change_sequence
+      )
+
+    index = TextInteractionIndex.publish_current(TextInteractionIndex.new(), presentation)
+    reader = TextInteractionIndex.reader(index)
+    {basis, _counts} = TextPresentation.windowed_wrap_counts(presentation)
+
+    assert map_size(
+             Reader.windowed_wrap_counts(
+               reader,
+               id,
+               buffer,
+               before.version,
+               before.change_sequence,
+               basis
+             )
+           ) > 0
+
+    assert Reader.windowed_wrap_counts(
+             reader,
+             id,
+             buffer,
+             before.version,
+             before.change_sequence + 999,
+             basis
+           ) == %{}
+
+    assert Reader.windowed_wrap_counts(reader, id, buffer, before.version, nil, basis) == %{}
+
+    :ok = BufferProcess.break_undo_coalescing(buffer)
+    :ok = BufferProcess.insert_text(buffer, "!")
+    :ok = BufferProcess.undo(buffer)
+    {aliased_version, aliased_seq} = BufferProcess.sync_revision(buffer)
+    assert aliased_version == before.version
+    assert aliased_seq > before.change_sequence
+
+    assert :stale =
+             MixedLayout.scroll(
+               buffer,
+               before,
+               {folds, before.decorations},
+               viewport,
+               geometry,
+               1,
+               nil,
+               {reader, id}
+             )
+  end
+
   test "changing the conceal reveal line invalidates retained cursor geometry" do
     buffer = start_supervised!({BufferProcess, content: "abcd\nz"})
 
@@ -277,7 +380,16 @@ defmodule MingaEditor.RenderPipeline.MixedWheelGeometryTest do
 
   defp retain_mixed_page(buffer, snapshot, page) do
     identity = TextPresentation.mixed_wrap_identity(page, %{}, :test)
-    TextPresentation.new(1, buffer, snapshot.version, identity, {:windowed, {}}, 1)
+
+    TextPresentation.new(
+      1,
+      buffer,
+      snapshot.version,
+      identity,
+      {:windowed, {}},
+      1,
+      snapshot.change_sequence
+    )
   end
 
   defp assert_frame(frame, text, offset, width) do

@@ -47,14 +47,18 @@ defmodule MingaEditor.State.MouseLaws do
   end
 
   defp ownership(buffer, replacement) do
-    mouse = Mouse.start_drag(%Mouse{}, {2, 1}, 1, buffer)
+    mouse = Mouse.start_drag(%Mouse{}, {2, 1}, 1, {buffer, {nil, 0, 0}})
 
     {Mouse.owns_buffer_drag?(mouse, 1, buffer), Mouse.owns_buffer_drag?(mouse, 2, buffer),
      Mouse.owns_buffer_drag?(mouse, 1, replacement)}
   end
 
   defp retired_capture(buffer) do
-    mouse = %Mouse{} |> Mouse.record_press_at(2, 1, 1, 100) |> Mouse.start_drag({2, 1}, 1, buffer)
+    mouse =
+      %Mouse{}
+      |> Mouse.record_press_at(2, 1, 1, 100)
+      |> Mouse.start_drag({2, 1}, 1, {buffer, {nil, 0, 0}})
+
     retired = Mouse.retire_drag(mouse)
 
     {Mouse.owns_buffer_drag?(retired, 1, buffer), Mouse.active_drag(retired),

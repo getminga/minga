@@ -10,14 +10,9 @@ defmodule Minga.ThemeTest do
       themes = Theme.available()
       assert :minga_default in themes
       assert :astrodark in themes
-      assert :doom_one in themes
       assert :catppuccin_frappe in themes
       assert :catppuccin_latte in themes
-      assert :catppuccin_macchiato in themes
-      assert :catppuccin_mocha in themes
-      assert :one_dark in themes
-      assert :one_light in themes
-      assert Enum.count(themes) >= 8
+      assert Enum.count(themes) >= 4
     end
   end
 
@@ -38,7 +33,7 @@ defmodule Minga.ThemeTest do
 
   describe "icon_color/2" do
     test "uses language and folder defaults when the theme defines no overrides" do
-      theme = Theme.get!(:one_dark)
+      theme = Theme.get!(:catppuccin_frappe)
 
       assert theme.icon == %{}
       assert Theme.icon_color(theme, :rust) == Minga.Language.Devicon.color(:rust)
@@ -49,7 +44,7 @@ defmodule Minga.ThemeTest do
 
   describe "get/1" do
     test "returns {:ok, theme} for valid name" do
-      assert {:ok, %Theme{name: :doom_one}} = Theme.get(:doom_one)
+      assert {:ok, %Theme{name: :catppuccin_frappe}} = Theme.get(:catppuccin_frappe)
     end
 
     test "returns :error for invalid name" do
@@ -59,8 +54,8 @@ defmodule Minga.ThemeTest do
 
   describe "get!/1" do
     test "returns theme struct for valid name" do
-      theme = Theme.get!(:doom_one)
-      assert %Theme{name: :doom_one} = theme
+      theme = Theme.get!(:catppuccin_frappe)
+      assert %Theme{name: :catppuccin_frappe} = theme
     end
 
     test "raises for invalid name" do
@@ -72,44 +67,20 @@ defmodule Minga.ThemeTest do
 
   describe "style_for_capture/2" do
     test "exact match" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       style = Theme.style_for_capture(theme, "keyword")
       assert Keyword.get(style, :bold) == true
       assert is_integer(Keyword.get(style, :fg))
     end
 
-    test "doom one follows upstream syntax semantic colors" do
-      theme = Theme.get!(:doom_one)
-
-      assert Keyword.get(Theme.style_for_capture(theme, "keyword"), :fg) == 0x51AFEF
-      assert Keyword.get(Theme.style_for_capture(theme, "function"), :fg) == 0xC678DD
-      assert Keyword.get(Theme.style_for_capture(theme, "function.call"), :fg) == 0xC678DD
-      assert Keyword.get(Theme.style_for_capture(theme, "function.call"), :italic) == true
-      assert Keyword.get(Theme.style_for_capture(theme, "method"), :fg) == 0x46D9FF
-      assert Keyword.get(Theme.style_for_capture(theme, "constant"), :fg) == 0xA9A1E1
-      assert Keyword.get(Theme.style_for_capture(theme, "boolean"), :fg) == 0xA9A1E1
-      assert Keyword.get(Theme.style_for_capture(theme, "variable"), :fg) == 0xDCAEEA
-    end
-
-    test "doom one follows upstream popup, tree, and git colors" do
-      theme = Theme.get!(:doom_one)
-
-      assert theme.popup.bg == 0x21242B
-      assert theme.popup.sel_bg == 0x2257A0
-      assert theme.popup.sel_fg == 0xDFDFDF
-      assert theme.git.modified_fg == 0xDA8548
-      assert theme.tree.git_modified_fg == 0xA9A1E1
-      assert theme.tree.dir_fg == theme.editor.fg
-    end
-
     test "suffix fallback" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       style = Theme.style_for_capture(theme, "keyword.unknown.deep")
       assert Keyword.get(style, :bold) == true
     end
 
     test "returns empty list for unknown capture" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       assert Theme.style_for_capture(theme, "nonexistent") == []
     end
   end
@@ -118,13 +89,8 @@ defmodule Minga.ThemeTest do
     for theme_name <- [
           :minga_default,
           :astrodark,
-          :doom_one,
           :catppuccin_frappe,
-          :catppuccin_latte,
-          :catppuccin_macchiato,
-          :catppuccin_mocha,
-          :one_dark,
-          :one_light
+          :catppuccin_latte
         ] do
       test "#{theme_name} has all required fields" do
         theme = Theme.get!(unquote(theme_name))
@@ -339,34 +305,31 @@ defmodule Minga.ThemeTest do
       assert theme.editor.bg > 0xC0C0C0
     end
 
-    test "one_light has a light background" do
-      theme = Theme.get!(:one_light)
-      assert theme.editor.bg > 0xC0C0C0
-    end
-
-    test "doom_one has a dark background" do
-      theme = Theme.get!(:doom_one)
+    test "catppuccin_frappe has a dark background" do
+      theme = Theme.get!(:catppuccin_frappe)
       assert theme.editor.bg < 0x404040
     end
 
-    test "catppuccin_mocha has a dark background" do
-      theme = Theme.get!(:catppuccin_mocha)
+    test "astrodark has a dark background" do
+      theme = Theme.get!(:astrodark)
       assert theme.editor.bg < 0x404040
     end
   end
 
   describe "agent theme fallback" do
     test "agent_theme/1 returns fallback when agent is nil" do
+      base = Theme.get!(:catppuccin_frappe)
+
       theme = %Theme{
         name: :test,
         syntax: %{},
-        editor: Theme.get!(:doom_one).editor,
-        gutter: Theme.get!(:doom_one).gutter,
-        git: Theme.get!(:doom_one).git,
-        modeline: Theme.get!(:doom_one).modeline,
-        search: Theme.get!(:doom_one).search,
-        popup: Theme.get!(:doom_one).popup,
-        tree: Theme.get!(:doom_one).tree,
+        editor: base.editor,
+        gutter: base.gutter,
+        git: base.git,
+        modeline: base.modeline,
+        search: base.search,
+        popup: base.popup,
+        tree: base.tree,
         agent: nil
       }
 
@@ -378,7 +341,7 @@ defmodule Minga.ThemeTest do
     end
 
     test "agent_theme/1 returns the theme's agent when present" do
-      theme = Theme.get!(:catppuccin_mocha)
+      theme = Theme.get!(:catppuccin_frappe)
       agent = Theme.agent_theme(theme)
       assert agent == theme.agent
     end
@@ -386,7 +349,7 @@ defmodule Minga.ThemeTest do
 
   describe "agent_syntax/1" do
     test "overrides delimiter captures with delimiter_dim color" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       syntax = Theme.agent_syntax(theme)
       agent = Theme.agent_theme(theme)
 
@@ -395,7 +358,7 @@ defmodule Minga.ThemeTest do
     end
 
     test "overrides link captures with agent colors" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       syntax = Theme.agent_syntax(theme)
       agent = Theme.agent_theme(theme)
 
@@ -404,7 +367,7 @@ defmodule Minga.ThemeTest do
     end
 
     test "maps per-level heading captures to heading colors" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       syntax = Theme.agent_syntax(theme)
       agent = Theme.agent_theme(theme)
 
@@ -416,7 +379,7 @@ defmodule Minga.ThemeTest do
     end
 
     test "preserves non-overridden captures from base syntax" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       syntax = Theme.agent_syntax(theme)
 
       # keyword, string, etc. should come from the base theme
@@ -442,14 +405,14 @@ defmodule Minga.ThemeTest do
 
   describe "agent theme consistency" do
     test "light themes have light agent panel backgrounds" do
-      for name <- [:catppuccin_latte, :one_light] do
+      for name <- [:catppuccin_latte] do
         theme = Theme.get!(name)
         assert theme.agent.panel_bg > 0xC0C0C0, "#{name} agent.panel_bg should be light"
       end
     end
 
     test "dark themes have dark agent panel backgrounds" do
-      for name <- [:doom_one, :catppuccin_mocha, :catppuccin_macchiato, :one_dark] do
+      for name <- [:catppuccin_frappe, :astrodark] do
         theme = Theme.get!(name)
         assert theme.agent.panel_bg < 0x404040, "#{name} agent.panel_bg should be dark"
       end

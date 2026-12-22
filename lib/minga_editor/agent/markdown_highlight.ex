@@ -88,8 +88,7 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
   end
 
   defp render_block(%{kind: :heading, level: level, text: heading}, id, context) do
-    line = [{heading, header_fg(context.theme_syntax), 0, @flag_bold}]
-    MarkdownBlock.heading(id, level, [line])
+    MarkdownBlock.heading(id, level, [heading_line_to_runs(heading, context.theme_syntax)])
   end
 
   defp render_block(
@@ -145,6 +144,37 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
     line
     |> Markdown.parse_inline()
     |> Enum.map(fn {segment, style} -> style_to_run(segment, style, theme_syntax) end)
+  end
+
+  @spec heading_line_to_runs(String.t(), map()) :: styled_line()
+  defp heading_line_to_runs(heading, theme_syntax) do
+    heading
+    |> Markdown.parse_inline()
+    |> Enum.map(fn {segment, style} -> heading_style_to_run(segment, style, theme_syntax) end)
+  end
+
+  @spec heading_style_to_run(String.t(), Markdown.style(), map()) :: styled_run()
+  defp heading_style_to_run(text, {kind, url}, theme) when kind in [:link, :bold_link] do
+    {text, link_fg(theme), 0, @flag_bold + @flag_underline + @flag_link, url}
+  end
+
+  defp heading_style_to_run(text, {:code_link, url}, theme) do
+    {text, link_fg(theme), code_bg(theme), @flag_bold + @flag_code + @flag_underline + @flag_link,
+     url}
+  end
+
+  defp heading_style_to_run(text, style, theme) when style in [:code, :bold_code] do
+    {text, code_fg(theme), code_bg(theme), @flag_bold + @flag_code}
+  end
+
+  defp heading_style_to_run(text, style, theme) do
+    flags =
+      case style do
+        s when s in [:italic, :bold_italic] -> @flag_bold + @flag_italic
+        _ -> @flag_bold
+      end
+
+    {text, header_fg(theme), 0, flags}
   end
 
   @spec code_lines_to_runs([String.t()], boolean(), render_context(), String.t()) ::
@@ -279,8 +309,9 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
   # ── Regex-based style mapping ──────────────────────────────────────────────
 
   @spec style_to_run(String.t(), Markdown.style(), map()) :: styled_run()
-  defp style_to_run(text, {:link, url}, theme) do
-    {fg, bg, flags} = md_style_to_colors({:link, url}, theme)
+  defp style_to_run(text, {kind, url} = style, theme)
+       when kind in [:link, :bold_link, :code_link] do
+    {fg, bg, flags} = md_style_to_colors(style, theme)
     {text, fg, bg, flags, url}
   end
 
@@ -299,8 +330,17 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
 
   defp md_style_to_colors(:code, theme), do: {code_fg(theme), code_bg(theme), @flag_code}
 
+  defp md_style_to_colors(:bold_code, theme),
+    do: {code_fg(theme), code_bg(theme), @flag_bold + @flag_code}
+
   defp md_style_to_colors({:link, _url}, theme),
     do: {link_fg(theme), 0, @flag_underline + @flag_link}
+
+  defp md_style_to_colors({:bold_link, _url}, theme),
+    do: {link_fg(theme), 0, @flag_bold + @flag_underline + @flag_link}
+
+  defp md_style_to_colors({:code_link, _url}, theme),
+    do: {link_fg(theme), code_bg(theme), @flag_code + @flag_underline + @flag_link}
 
   defp md_style_to_colors(:code_block, theme), do: {code_fg(theme), 0, 0}
 
@@ -319,16 +359,16 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
   # ── Theme color lookups ────────────────────────────────────────────────────
 
   @spec default_fg(map()) :: non_neg_integer()
-  defp default_fg(theme), do: theme_color(theme, "variable", 0xBBC2CF)
+  defp default_fg(_theme), do: 0
 
   @spec header_fg(map()) :: non_neg_integer()
-  defp header_fg(theme), do: theme_color(theme, "keyword", 0x51AFEF)
+  defp header_fg(_theme), do: 0
 
   @spec code_fg(map()) :: non_neg_integer()
   defp code_fg(theme), do: theme_color(theme, "string", 0x98BE65)
 
   @spec code_bg(map()) :: non_neg_integer()
-  defp code_bg(theme), do: theme_color(theme, "code_bg", 0x21242B)
+  defp code_bg(theme), do: theme_color(theme, "code_bg", 0)
 
   @spec comment_fg(map()) :: non_neg_integer()
   defp comment_fg(theme), do: theme_color(theme, "comment", 0x5B6268)

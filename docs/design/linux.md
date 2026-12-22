@@ -35,9 +35,19 @@ Linux has no menu bar and no menu button. The mode pill is the mouse path to eve
 
 Because nothing in the frame lists the commands, the mode pill, which-key, the act menu and the modeline segments are accessible widgets with labels and actions, so Orca reaches every command the way VoiceOver reaches the macOS menu bar.
 
+## Messages and Warnings
+
+`SPC b m` opens Messages and `SPC b W` opens Warnings in a drawer below the editor. The shortcut for each filter appears beside its label. Click the filter or press its key with the drawer focused. Press `q` or click Close to return to the editor or drawer you were using.
+
 ## Focus lost
 
 The same rule as macOS (`Batch8_windows_focus_lost`): the cursor turns hollow and the chrome rests, and nothing moves or closes. The unfocused look of the frame belongs to whoever draws it: GTK's backdrop state for the header bar, KWin on KDE, the window manager when tiled. Minga never draws its own focus border. See `Linux_FocusLost`.
+
+## In-app popups
+
+In-app notifications appear at the lower right, above the modeline or an open bottom drawer. The newest three show their details and actions. Click ✕ to dismiss just that card without moving focus, or press Esc in Normal mode to dismiss the newest error. The card leaves as soon as the editor confirms dismissal, so it does not cover the next card. The error stays in Messages, and dismissing the card does not clear an ongoing problem.
+
+While a floating popup still uses a placeholder, click ✕ to close it. Press Esc to close hover, signature help, or completion.
 
 ## Minga needs you, in the background
 
@@ -47,3 +57,12 @@ The [macOS rule](surfaces.md#notifications-and-background) holds: only needs-you
 - Clicking the notification asks the desktop to raise Minga and opens Tasks, as on macOS. Whether the window comes forward is the desktop's decision.
 - Linux has no Dock badge or bounce, so the window title stands in for them: while a task needs you, the title leads with "Minga needs you · ", and it goes back when nothing does. Window lists, task managers and tiling bars all show the title.
 - Answering withdraws the notification. Task completion posts nothing.
+
+## Extensions installing on the first launch
+
+Today the GTK window does not open until a new extension finishes installing, because the install runs before the frontend starts. With background installs the window opens at once, exactly as on macOS, and Linux shows the same chip, list rows and failed-install card from `Batch12_edit_extensions_installing`, `Batch12_settings_extensions_installing` and `Batch12_errors_extension_install_failed` ([surfaces.md](surfaces.md#extensions)). There is no Linux board, because nothing about them differs from macOS except the following.
+
+- **The icon.** The chip's extension icon is the GTK symbolic icon `package-x-generic-symbolic` in the muted chrome colour, where macOS uses an SF Symbol. The words, order and click are the same.
+- **The hover.** The chip's explanation is a GTK tooltip, with the same text and key as the macOS hover.
+- **No startup screen.** macOS keeps its startup screen for the case where every extension is already installed and loads before the first frame. The GTK frontend has no startup screen; that case simply opens when the load finishes, as it does today.
+- **No desktop notification.** A failed install is an error card inside the window and never posts a notification, as on macOS: only needs-you escalates.

@@ -1,5 +1,3 @@
-# Zig builds share the project-wide local cache owned by the Mix Zig compiler.
-Code.require_file("../mix/compilers/minga_zig.ex", __DIR__)
 Code.require_file("fixtures/highlight_fixtures.exs", __DIR__)
 
 defmodule Minga.Bench.HighlightPipeline do
@@ -13,7 +11,7 @@ defmodule Minga.Bench.HighlightPipeline do
 
   Two layers, one run:
 
-    * Parser: `zig build highlight-bench` replays the parser's `edit_buffer` work for every edit of every
+    * Parser: `highlight-bench` replays the parser's `edit_buffer` work for every edit of every
       fixture. Every edit runs the full highlight query on the incrementally reparsed tree. It reports
       query-cursor matches and captures per result kind, spans, bytes per message, and stage times. After each
       edit it also makes one text-object target request and one document symbols request on the edited tree
@@ -31,8 +29,8 @@ defmodule Minga.Bench.HighlightPipeline do
       MIX_ENV=test mix run bench/highlight_pipeline.exs
       MIX_ENV=test mix run bench/highlight_pipeline.exs --profile ci --output /tmp/highlight.json
 
-  The first run builds a `ReleaseSafe` parser and the benchmark binary into `_build/highlight_bench/` with
-  `zig build` (several minutes cold, cached afterwards). `--parser PATH` and `--bench-binary PATH` use existing
+  The first run builds the release Rust parser and `highlight-bench` binary into `rust/target/release/` with `cargo build`.
+  `--parser PATH` and `--bench-binary PATH` use existing
   binaries instead.
 
   Options:
@@ -202,41 +200,22 @@ defmodule Minga.Bench.HighlightPipeline do
        do: {Path.expand(parser), Path.expand(bench)}
 
   defp ensure_binaries(options) do
-    prefix = Path.join(@build_dir, "ReleaseSafe")
+    args = ["build", "--locked", "--release", "-p", "minga-parser", "--features", "work-counters"]
 
-    args =
-      [
-        "build",
-        "install",
-        "highlight-bench-install",
-        "-Doptimize=ReleaseSafe",
-        "--prefix",
-        prefix
-      ] ++
-        zig_target_args()
+    IO.puts("Building release Rust parser and highlight benchmark: cargo #{Enum.join(args, " ")}")
 
-    IO.puts("Building ReleaseSafe parser and highlight benchmark: zig #{Enum.join(args, " ")}")
-
-    case System.cmd("zig", args,
-           cd: Path.join(@root, "zig"),
-           env: Mix.Tasks.Compile.MingaZig.zig_env(),
+    case System.cmd("cargo", args,
+           cd: Path.join(@root, "rust"),
            stderr_to_stdout: true
          ) do
       {_output, 0} -> :ok
-      {output, status} -> raise "zig build failed (#{status}):\n#{output}"
+      {output, status} -> raise "cargo build failed (#{status}):\n#{output}"
     end
 
-    {Path.expand(options.parser || Path.join([prefix, "bin", "minga-parser"])),
-     Path.expand(options.bench_binary || Path.join([prefix, "bin", "highlight-bench"]))}
-  end
+    target_release = Path.join([@root, "rust", "target", "release"])
 
-  # The same target pin as the Mix Zig compiler: Zig 0.16 cannot detect newer macOS versions as a native target.
-  defp zig_target_args do
-    case {:os.type(), :erlang.system_info(:system_architecture) |> to_string()} do
-      {{:unix, :darwin}, "aarch64" <> _rest} -> ["-Dtarget=aarch64-macos.26.0"]
-      {{:unix, :darwin}, "x86_64" <> _rest} -> ["-Dtarget=x86_64-macos.26.0"]
-      _other -> []
-    end
+    {Path.expand(options.parser || Path.join(target_release, "minga-parser")),
+     Path.expand(options.bench_binary || Path.join(target_release, "highlight-bench"))}
   end
 
   # ── Parser layer ─────────────────────────────────────────────────────────────

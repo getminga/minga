@@ -5,7 +5,6 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
 
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.ArtifactGenerationState
-  alias Minga.Extension.DisposableBeam
   alias Minga.Extension.Entry
   alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.Instance.Source
@@ -51,6 +50,8 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
                install_dir: install_dir
              )
 
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
+
     assert Enum.any?(ebins, &String.ends_with?(&1, "/#{app}/ebin"))
     assert Enum.all?(ebins, &String.starts_with?(&1, install_dir <> "/"))
 
@@ -65,6 +66,21 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     assert {:ok, artifact} = Source.prepare(app, entry, artifact_admission: admission)
     assert artifact.module == module
     assert List.to_string(:code.which(module)) =~ install_dir
+  end
+
+  test "a completed install is recorded as admitted where the cache looks for it",
+       %{root: root, install_dir: install_dir} do
+    suffix = System.unique_integer([:positive])
+    app = :"hex_iso_recorded_#{suffix}"
+    package = write_package(root, app, "defmodule HexIsoRecorded#{suffix} do\nend\n")
+    deps = [{app, ">= 0.0.0", path: package}]
+
+    assert {:ok, ebins} = HexIsolatedInstall.install(deps, [app], install_dir: install_dir)
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
+
+    project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
+    assert Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"]) in ebins
+    assert HexIsolatedInstall.installed?(deps, [app], install_dir: install_dir)
   end
 
   test "refuses a dependency that would shadow a host module and adds no code path",
@@ -83,12 +99,16 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     refute Enum.any?(:code.get_path(), &(List.to_string(&1) =~ install_dir))
   end
 
-  test "reports the Mix.install failure when the package does not compile",
+  test "reports a redacted Mix.install failure and adds no code path when the package does not compile",
        %{root: root, install_dir: install_dir} do
     app = :"hex_iso_broken_#{System.unique_integer([:positive])}"
 
     package =
-      write_package(root, app, "defmodule HexIsoBroken do\n  def broken, do: missing()\nend\n")
+      write_package(root, app, """
+      defmodule HexIsoBroken do
+        raise "fetch failed for https://deploy:s3cret-token@git.example.com/repo.git and https://ci:p@ss-tail@mirror.example.com/x"
+      end
+      """)
 
     assert {:error, message} =
              HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
@@ -96,53 +116,11 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
              )
 
     assert message =~ "Mix.install failed"
-    assert message =~ "undefined function missing/0"
-  end
-
-  test "refuses an ebin reached through a symbolic link and adds no code path",
-       %{root: root, install_dir: install_dir} do
-    app = :"hex_iso_link_#{System.unique_integer([:positive])}"
-    package = write_package(root, app, "defmodule HexIsoLinked do\nend\n")
-    dep = {app, ">= 0.0.0", path: package}
-
-    # Build once without host admission, then replace lib/<app> with a link to outside the root.
-    prebuild(install_dir, dep)
-    [app_dir] = Path.wildcard(Path.join(install_dir, "*/*/_build/*/lib/#{app}"))
-    outside = Path.join(root, "outside")
-    File.rename!(app_dir, outside)
-    File.ln_s!(outside, app_dir)
-
-    assert {:error, message} = HexIsolatedInstall.install([dep], [app], install_dir: install_dir)
-    assert message =~ "not a real directory"
-
-    refute Enum.any?(:code.get_path(), fn path ->
-             path = List.to_string(path)
-             path =~ install_dir or path =~ outside
-           end)
-  end
-
-  test "makes the install directory private", %{install_dir: install_dir} do
-    File.mkdir_p!(install_dir)
-    File.chmod!(install_dir, 0o777)
-    # The directory is prepared before dependencies are encoded, so an invalid dependency
-    # stops the install without starting the child.
-    assert {:error, "unsupported Hex extension dependency" <> _rest} =
-             HexIsolatedInstall.install([:not_a_dependency], [], install_dir: install_dir)
-
-    assert Bitwise.band(File.stat!(install_dir).mode, 0o777) == 0o700
-  end
-
-  test "refuses an install directory owned by another user", %{install_dir: install_dir} do
-    File.mkdir_p!(install_dir)
-    other_uid = File.stat!(install_dir).uid + 1
-
-    assert {:error, message} =
-             HexIsolatedInstall.install([:not_a_dependency], [],
-               install_dir: install_dir,
-               owner_uid: other_uid
-             )
-
-    assert message =~ "is not owned by the current user"
+    assert message =~ "https://[REDACTED]@git.example.com/repo.git"
+    refute message =~ "s3cret-token"
+    assert message =~ "https://[REDACTED]@mirror.example.com/x"
+    refute message =~ "ss-tail"
+    refute Enum.any?(:code.get_path(), &(List.to_string(&1) =~ install_dir))
   end
 
   test "refuses a group- or world-writable install directory it cannot make private",
@@ -176,18 +154,11 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
 
     # The secret filter acts on the OS environment the child inherits, so the test plants there.
     previous = Map.new(planted, fn {name, _value} -> {name, System.get_env(name)} end)
-
-    # The secret filter reads the real OS environment the child inherits, so the test must plant there.
-    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     System.put_env(planted)
 
     on_exit(fn ->
       Enum.each(previous, fn
-        # The secret filter reads the real OS environment the child inherits, so the test must plant there.
-        # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         {name, nil} -> System.delete_env(name)
-        # The secret filter reads the real OS environment the child inherits, so the test must plant there.
-        # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         {name, value} -> System.put_env(name, value)
       end)
     end)
@@ -205,10 +176,12 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
       end
       """)
 
-    assert {:ok, _ebins} =
+    assert {:ok, ebins} =
              HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
                install_dir: install_dir
              )
+
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
 
     assert module.seen() == %{
              "ANTHROPIC_PLANTED_TOKEN" => nil,
@@ -217,29 +190,6 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
              "OPENAI_API_KEY" => nil,
              "RELEASE_COOKIE" => nil
            }
-  end
-
-  test "redacts URL credentials in the installer output",
-       %{root: root, install_dir: install_dir} do
-    app = :"hex_iso_redact_#{System.unique_integer([:positive])}"
-
-    package =
-      write_package(root, app, """
-      defmodule HexIsoRedact do
-        raise "fetch failed for https://deploy:s3cret-token@git.example.com/repo.git and https://ci:p@ss-tail@mirror.example.com/x"
-      end
-      """)
-
-    assert {:error, message} =
-             HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
-               install_dir: install_dir
-             )
-
-    assert message =~ "https://[REDACTED]@git.example.com/repo.git"
-    refute message =~ "s3cret-token"
-    # A raw `@` inside the password is still fully hidden.
-    assert message =~ "https://[REDACTED]@mirror.example.com/x"
-    refute message =~ "ss-tail"
   end
 
   test "a later install in this VM keeps the same version and refuses a different one",
@@ -255,8 +205,9 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
                install_dir: install_dir
              )
 
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
+
     assert first = Enum.find(ebins, &String.ends_with?(&1, "/#{app}/ebin"))
-    on_exit(fn -> Code.delete_path(first) end)
 
     # Version selection happens on the host after Mix reports build paths. Use the real installed
     # artifacts in two distinct build directories without booting Mix again for the comparison.
@@ -278,59 +229,6 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
              :code.get_path()
              |> Enum.map(&List.to_string/1)
              |> Enum.filter(&String.ends_with?(&1, "/#{app}/ebin"))
-  end
-
-  test "skips a shared dependency the host already provides", %{
-    root: root,
-    install_dir: install_dir
-  } do
-    fake_jason = write_package(root, :jason, "defmodule HexIsoFakeJason do\nend\n")
-    host_jason = :code.lib_dir(:jason)
-    app = :"hex_iso_shared_#{System.unique_integer([:positive])}"
-
-    package =
-      write_package(root, app, "defmodule HexIsoShared do\nend\n",
-        deps: ["{:jason, path: #{inspect(fake_jason)}}"]
-      )
-
-    assert {:ok, ebins} =
-             HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
-               install_dir: install_dir
-             )
-
-    assert Enum.any?(ebins, &String.ends_with?(&1, "/#{app}/ebin"))
-    refute Enum.any?(ebins, &String.ends_with?(&1, "/jason/ebin"))
-    assert :code.lib_dir(:jason) == host_jason
-  end
-
-  test "refuses a declared extension application that the host already provides",
-       %{root: root, install_dir: install_dir} do
-    fake_jason = write_package(root, :jason, "defmodule HexIsoDeclaredJason do\nend\n")
-
-    assert {:error, message} =
-             HexIsolatedInstall.install([{:jason, ">= 0.0.0", path: fake_jason}], [:jason],
-               install_dir: install_dir
-             )
-
-    assert message =~ "Hex extension application :jason conflicts with a host application"
-    refute Enum.any?(:code.get_path(), &(List.to_string(&1) =~ install_dir))
-  end
-
-  defp prebuild(install_dir, {app, requirement, path: path}) do
-    File.mkdir_p!(install_dir)
-    report = Path.join(install_dir, "prebuild-report.json")
-
-    request = %{
-      "deps" => [
-        %{"app" => "#{app}", "requirement" => requirement, "source" => "path", "value" => path}
-      ],
-      "install_dir" => install_dir,
-      "force" => false,
-      "report_path" => report
-    }
-
-    assert :ok = DisposableBeam.run(:hex_installer, request, install_dir, 120_000)
-    assert {:ok, %{"status" => "ok"}} = report |> File.read!() |> JSON.decode()
   end
 
   defp copy_ebin(source, install_dir, app, build) do

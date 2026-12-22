@@ -88,7 +88,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       application_quit_response: 0x1A,
       presentation_target: 0x1B,
       presentation_operation: 0x1C,
-      agent_desktop_notification: 0x61
+      agent_desktop_notification: 0x61,
+      reset_probe: 0x63
     )
   end
 
@@ -118,7 +119,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       request_textobject_target: 0x42,
       request_document_symbols: 0x43,
       set_budget: 0x44,
-      prepare_language: 0x46
+      prepare_language: 0x46,
+      request_ancestor_chain: 0x47
     )
   end
 
@@ -140,7 +142,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       document_symbols_result: 0x3E,
       parse_complete: 0x3F,
       highlight_line_spans: 0x41,
-      budget_exceeded: 0x45
+      budget_exceeded: 0x45,
+      ancestor_chain_result: 0x48
     )
   end
 
@@ -208,7 +211,10 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_output_drawer: 0xB4,
       gui_quickfix_drawer: 0xB5,
       gui_task_review: 0xB6,
-      gui_drop_result: 0xB7
+      gui_drop_result: 0xB7,
+      gui_which_key_panel: 0xB8,
+      gui_agent_transcript_details: 0xB9,
+      gui_install_output_drawer: 0xBA
     )
   end
 
@@ -303,7 +309,10 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       task_review_action: 0x80,
       agent_open_transcript_source: 0x81,
       drop_files: 0x84,
-      inline_object_action: 0x85
+      inline_object_action: 0x85,
+      pane_row_fit: 0x86,
+      install_output_drawer_action: 0x87,
+      chat_visible_anchor: 0x88
     )
   end
 

@@ -1,0 +1,32 @@
+# Fuzzes the wire codecs and shipped parser runtime. Run with `rust/proofs/check fuzz`.
+[package]
+name = "minga-wire-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+minga-parser = { path = "../../minga-parser" }
+minga-parser-core = { path = "../../minga-parser-core" }
+minga-wire = { path = "../../minga-wire" }
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parser_decode"
+path = "fuzz_targets/parser_decode.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the rust/ workspace: it needs a nightly compiler and libFuzzer, which the frontend crates do not.
+[workspace]

@@ -41,6 +41,7 @@ defmodule Minga.Test.KeyGrammar do
 
   @space 32
   @enter 13
+  @backspace 127
 
   @typedoc "A key tuple as stored in keymap tries: `{codepoint, modifiers}`."
   @type key :: {non_neg_integer(), non_neg_integer()}
@@ -142,6 +143,8 @@ defmodule Minga.Test.KeyGrammar do
     {:diagnostics, :cua} => :special_cua,
     {:quickfix, :normal} => :special,
     {:quickfix, :cua} => :special_cua,
+    {:install_output, :normal} => :special,
+    {:install_output, :cua} => :special_cua,
     {:tasks, :normal} => :special,
     {:tasks, :cua} => :special_cua
   }
@@ -184,6 +187,10 @@ defmodule Minga.Test.KeyGrammar do
      "⌥↩ adds a new line in the composer, or queues with :chat_enter_sends off"},
     {{@enter, @ctrl}, [:typing], [:agent_submit_or_newline],
      "⌃↩ sends now, steering a working turn, while ↩ queues (Claude Code)"},
+    {{@enter, @ctrl}, [:vim_source, :typing], [:keep_minga_change],
+     "⌃↩ keeps a pending Minga change from a code buffer (terminal and Linux)"},
+    {{@backspace, @ctrl}, [:vim_source, :typing], [:reject_minga_change],
+     "⌃⌫ rejects a pending Minga change from a code buffer (terminal and Linux)"},
     {{?x, @ctrl}, [:typing], [:agent_submit_or_newline],
      "⌃X ⌃S sends now from any terminal (Claude Code's fallback for ⌃↩)"},
     {{?s, @ctrl}, [:typing], [:agent_submit_or_newline],
@@ -229,8 +236,14 @@ defmodule Minga.Test.KeyGrammar do
   # allowed only in the Agent composer, and only while it runs the command its
   # Normal-mode ↩ runs.
   @surface_platform_aliases [
-    {{@enter, @cmd}, :agent, [:typing, :vim_text], {:input_normal, [{@enter, 0}]},
-     "⌘↩ sends from the composer, as ↩ does in its Normal mode"}
+    {{@enter, @cmd}, :agent, [:typing, :vim_text], {:agent, :input_normal, [{@enter, 0}]},
+     "⌘↩ sends from the composer, as ↩ does in its Normal mode"},
+    {{@enter, @cmd}, :editor, [:vim_source, :typing],
+     {:leader, :normal, [{@space, 0}, {?a, 0}, {?y, 0}]},
+     "⌘↩ keeps a pending Minga change in a file, as SPC a y does"},
+    {{@backspace, @cmd}, :editor, [:vim_source, :typing],
+     {:leader, :normal, [{@space, 0}, {?a, 0}, {?d, 0}]},
+     "⌘⌫ rejects a pending Minga change in a file, as SPC a d does"}
   ]
 
   # ── CUA profile (ADR-0007) ──────────────────────────────────────────────────
@@ -247,6 +260,8 @@ defmodule Minga.Test.KeyGrammar do
   @cua_select_all [:select_all]
   @cua_palette [:command_palette]
   @cua_newline [:agent_insert_newline]
+  @cua_keep_change [:keep_minga_change]
+  @cua_reject_change [:reject_minga_change]
 
   @cua_conventions [
     {{?c, @cmd}, @cua_copy, "⌘C copies (macOS)"},
@@ -265,7 +280,12 @@ defmodule Minga.Test.KeyGrammar do
     {{?p, @ctrl ||| @shift}, @cua_palette, "⌃⇧P opens the command palette"},
     {{?P, @ctrl ||| @shift}, @cua_palette, "⌃⇧P opens the command palette"},
     {{?j, @ctrl}, @cua_newline, "⌃J adds a new line in the composer without sending"},
-    {{@enter, @alt}, @cua_newline, "⌥↩ adds a new line in the composer without sending"}
+    {{@enter, @alt}, @cua_newline, "⌥↩ adds a new line in the composer without sending"},
+    {{@enter, @cmd}, @cua_keep_change, "⌘↩ keeps a pending Minga change (macOS)"},
+    {{@backspace, @cmd}, @cua_reject_change, "⌘⌫ rejects a pending Minga change (macOS)"},
+    {{@enter, @ctrl}, @cua_keep_change, "⌃↩ keeps a pending Minga change (Linux, terminal)"},
+    {{@backspace, @ctrl}, @cua_reject_change,
+     "⌃⌫ rejects a pending Minga change (Linux, terminal)"}
   ]
 
   # ── Leader aliases ──────────────────────────────────────────────────────────
@@ -502,7 +522,7 @@ defmodule Minga.Test.KeyGrammar do
   @spec walk(Minga.Keymap.Bindings.node_t(), [key()]) :: [{[key()], term()}]
   defp walk(%{children: children}, path) do
     Enum.flat_map(children, fn {key, node} ->
-      keys = List.insert_at(path, -1, key)
+      keys = path ++ [key]
       own = if node.command, do: [{keys, node.command}], else: []
       own ++ walk(node, keys)
     end)
@@ -682,10 +702,15 @@ defmodule Minga.Test.KeyGrammar do
 
   @spec surface_platform_alias?(key(), scope(), context(), term(), [binding()]) :: boolean()
   defp surface_platform_alias?(key, scope, context, command, inventory) do
-    Enum.any?(@surface_platform_aliases, fn {alias_key, alias_scope, contexts,
-                                             {canonical_state, canonical_keys}, _why} ->
+    Enum.any?(@surface_platform_aliases, fn {alias_key, alias_scope, contexts, canonical, _why} ->
+      {canonical_scope, canonical_state, canonical_keys} =
+        case canonical do
+          {c_scope, c_state, c_keys} -> {c_scope, c_state, c_keys}
+          {c_state, c_keys} -> {scope, c_state, c_keys}
+        end
+
       alias_key == key and alias_scope == scope and context in contexts and
-        command == scope_command(inventory, scope, canonical_state, canonical_keys)
+        command == scope_command(inventory, canonical_scope, canonical_state, canonical_keys)
     end)
   end
 

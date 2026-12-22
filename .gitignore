@@ -30,6 +30,8 @@ macos/.generated/
 macos/Packages/*/.build/
 macos/Packages/*/.swiftpm/
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift
+# Decode outputs of earlier generators; `mix protocol.gen` deletes them.
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
 macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
@@ -49,10 +51,10 @@ erl_crash.dump
 /priv/minga-shell-output-reader
 /priv/minga-lsp-guard
 /priv/minga-run
+/priv/minga-atomic-save
 /priv/minga-clone-tree
 /priv/minga-apple-inference
 /priv/minga-apple-inference.next-*
-/priv/minga-test-harness
 /priv/extensions
 
 # Editor / OS
@@ -92,7 +94,6 @@ CLAUDE.md
 autoresearch.*
 go/tui/minga-renderer-go
 go/mcp/minga-mcp
-/go/gtk4/minga-renderer-gtk
 
 # Local performance measurements
 # Benchmarks: commit the scripts, fixtures, and the baselines and budgets CI reads. Run output
@@ -100,7 +101,16 @@ go/mcp/minga-mcp
 /bench/*
 !/bench/*.exs
 !/bench/target_discovery.py
+!/bench/visible_response.py
+!/bench/visible_response_report.py
+!/bench/gutter_response.py
+!/bench/gtk_response.py
+!/bench/compare_response.py
+!/bench/cursor_glide.py
+!/bench/cursor_glide_report.py
 !/bench/latency_budgets.json
+!/bench/response_pairs.py
+!/bench/response_budgets.py
 !/bench/fixtures/
 !/bench/baselines/
 !/bench/gtk_editor_surface/

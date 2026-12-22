@@ -8,7 +8,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
   alias Minga.RenderModel.UI.TasksDrawer
   alias Minga.Protocol.Opcodes
+  alias MingaAgent.Event
   alias MingaAgent.Event.ToolStart
+  alias MingaAgent.Session
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaAgent.Subagent.Handle
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
@@ -196,16 +198,58 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     refute Enum.any?(model.hints, &(elem(&1, 0) in ["r", "f", "↩"]))
   end
 
-  defp output_model(state) do
-    TasksDrawerBuilder.build(
-      state.agent_connection.tasks,
-      drawers(state),
-      0,
-      TasksDrawerWorkflow.focused?(state),
-      nil,
-      state.conversations,
-      MingaEditor.Agent.TaskOutput.width(state.frontend)
+  test "Retry on a waiting row with a stale or missing target leaves the newer stopped turn alone" do
+    session =
+      start_supervised!(
+        {Session,
+         provider: Minga.Test.SessionContinuationProvider,
+         provider_opts: [test_pid: self()],
+         persist?: false}
+      )
+
+    assert :ok = Session.subscribe(session, self())
+    assert :ok = Session.send_prompt(session, "Retry this request")
+    assert_receive {:continuation_request, _request}
+    assert %{stop_target: {id, _} = old_target} = Session.editor_snapshot(session)
+
+    Minga.Test.SessionCase.send_provider_event(
+      session,
+      %Event.RetryScheduled{attempt: 1, delay_ms: 40_000, reason: "HTTP 429"}
     )
+
+    assert_receive {:agent_event, ^session, {:retry_scheduled, 40_000, "HTTP 429"} = wait}
+
+    waiting =
+      MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+      |> TaskWorkflow.follow(session, session_id: id, title: "Retry this request")
+      |> TaskWorkflow.observe(session, {:status_changed, :thinking})
+      |> TaskWorkflow.observe(session, {:stop_target_changed, old_target})
+      |> TaskWorkflow.observe(session, wait)
+      |> TasksDrawerWorkflow.open()
+
+    assert :ok = Session.stop_turn(session, old_target)
+    assert :ok = Session.continue_stopped(session, old_target)
+    assert_receive {:continuation_request, _request}
+    assert %{stop_target: {^id, _} = new_target} = Session.editor_snapshot(session)
+    refute new_target == old_target
+    assert :ok = Session.stop_turn(session, new_target)
+
+    assert %{state: :waiting, actions: [{"r", "Retry now"}]} =
+             waiting |> output_model() |> TasksDrawer.selected()
+
+    rejected = TasksDrawerWorkflow.run(waiting, :tasks_retry)
+    assert NoticeWorkflow.message(rejected) =~ "stale turn"
+
+    missing = TaskWorkflow.observe(waiting, session, {:stop_target_changed, nil})
+    assert %{state: :waiting, actions: []} = missing |> output_model() |> TasksDrawer.selected()
+    assert TasksDrawerWorkflow.run(missing, :tasks_retry) == missing
+
+    assert %{continue_target: ^new_target} = Session.editor_snapshot(session)
+    refute_received {:continuation_request, _request}
+  end
+
+  defp output_model(state) do
+    TasksDrawerBuilder.build_for_editor(state, TasksDrawerWorkflow.focused?(state))
   end
 
   test "↩ on a working task brings its conversation to the front and closes the drawer" do
@@ -549,5 +593,37 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
 
     assert [%{label: "Open agent", section: "This agent"}] = model.lead
     assert Enum.all?(model.rows, &(&1.section == "This agent"))
+  end
+
+  test "opening the Tasks drawer retires active CUA completion and pending LSP requests" do
+    alias Minga.Editing.Completion
+    alias MingaEditor.Shell.Traditional.ModalWorkflow
+    alias MingaEditor.State.LSP, as: LSPState
+
+    {state, _id} = state_with_task([{:status_changed, :thinking}])
+
+    closed = %{state | interaction: %{state.interaction | editing_model: :cua}}
+    req_ref = make_ref()
+    completion = Completion.new([%{label: "cua_task", insert_text: "cua_task"}], {0, 0})
+    payload = ModalWorkflow.new_completion_payload(nil, completion: completion)
+
+    completing =
+      %{
+        closed
+        | lsp:
+            LSPState.track_completion_result_request(
+              closed.lsp,
+              {req_ref, :primary, :pending, self(), closed.workspace.buffers.active, {nil, 0, 0},
+               make_ref(), 1, {0, 0}}
+            )
+      }
+      |> ModalWorkflow.open({:completion, payload})
+
+    assert ModalWorkflow.completion(completing) == completion
+
+    opened = TasksDrawerWorkflow.open(completing)
+    assert opened.shell_runtime.state.modal == :none
+    assert LSPState.fetch_pending_request(opened.lsp, req_ref) == :error
+    assert opened.interaction.editing_model == :cua
   end
 end

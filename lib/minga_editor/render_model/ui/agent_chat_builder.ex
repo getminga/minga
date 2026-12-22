@@ -1,6 +1,8 @@
 defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @moduledoc false
 
+  @tool_group MingaEditor.Agent.ToolGroup.name()
+
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec, as: AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.EncodingError
   alias MingaAgent.ToolApproval
@@ -11,6 +13,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.PendingQuestion
+  alias MingaEditor.Agent.ModelChoices
+  alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.Agent.RetainedOutputTarget
   alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Agent.StartFailure
@@ -23,12 +27,15 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias MingaEditor.RenderModel.UI.AgentChatResident
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.Agent.View.PromptFrame
+  alias MingaEditor.Layout
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State.Agent, as: AgentState
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.ApprovalView
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
   alias MingaEditor.Agent.MentionCompletion
   alias Minga.RenderModel.UI.AgentChat.StartRemedy
+  alias Minga.Keymap.Defaults, as: DefaultKeys
   alias Minga.Keymap.Scope.Agent, as: AgentScope
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
   alias Minga.RenderModel.UI.AgentChat.ToolCallView
@@ -63,14 +70,38 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     end
   end
 
+  # The Talk footer needs the same exact pane identity as the header, even when there is no header.
+  @spec pane_identity(Context.t()) :: {AgentChat.pane_label(), AgentChat.pane_target()}
+  defp pane_identity(%Context{windows: windows, layout: layout}) do
+    Enum.find_value(windows.map, fn {id, window} ->
+      displayed_chat_pane(window, Map.get(layout.window_layouts, id), id == windows.active)
+    end) || {nil, nil}
+  end
+
+  defp displayed_chat_pane(
+         %{id: id, content: {:agent_chat, _}, accessibility_generation: gen},
+         win_layout,
+         active?
+       )
+       when is_map(win_layout) do
+    label = if active?, do: :focused, else: :unfocused
+    label = if Layout.pane_header_visible?(win_layout), do: label
+    {label, {id, gen}}
+  end
+
+  defp displayed_chat_pane(_window, _layout, _active?), do: nil
+
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
   defp build_visible(%Context{prompt: nil} = ctx, _lifecycle, _conversation) do
     {messages, truncated?, epoch} = resident_transcript(ctx)
+    {pane_label, pane_target} = pane_identity(ctx)
 
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      pane_label: pane_label,
+      pane_target: pane_target,
       lifecycle: {:failed, @composer_unavailable, nil},
       lifecycle_headline: "Agent unavailable",
       prompt_visible_rows: 0,
@@ -109,15 +140,33 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     continue_target = bound_turn(shell_agent.continue_target, session)
     status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
+    {pane_label, pane_target} = pane_identity(ctx)
+
+    pending_question_model =
+      pending_question(
+        shell_agent.pending_question,
+        session,
+        question_focused?(ctx, panel),
+        agent_ui.queue
+      )
+
+    transcript_focus =
+      build_transcript_focus(ctx, agent_ui, panel, session, pending_question_model)
+
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      pane_label: pane_label,
+      pane_target: pane_target,
+      session_started_at_unix_ms: session_start(pane_label, agent_ui.connection, session),
+      reply_review_key: reply_review_key(ctx, session),
       context_usage: context_usage(panel),
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),
       draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
       status: status,
       model_name: model_name(agent_ui, status),
+      model_pill: model_pill(model_name(agent_ui, status), agent_ui, panel),
       thinking_level: panel.thinking_level,
       thinking_options:
         Enum.map(panel.thinking_options, &{&1, ThinkingLevelSource.display_name(&1)}),
@@ -131,14 +180,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       prompt_presentation: submission_generation(ctx.prompt),
       draft_attachment_count: attachment_count(agent_ui.draft_save),
       draft_attachment_offer: DraftSave.attachment_offer(agent_ui.draft_save),
-      pending_question:
-        pending_question(
-          shell_agent.pending_question,
-          session,
-          question_focused?(ctx, panel),
-          agent_ui.queue
-        ),
+      pending_question: pending_question_model,
       stop_target: stop_target,
+      stop_key_hint: if(stop_target, do: ctx.intent.frame.agent_stop_key_hint),
+      transcript_focus: transcript_focus,
       continue_target: continue_target,
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
       prompt_completion: build_prompt_completion(panel),
@@ -148,6 +193,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       resident_truncated?: resident_truncated?,
       transcript_epoch: transcript_epoch
     }
+  end
+
+  @spec session_start(AgentChat.pane_label(), term(), pid() | nil) :: non_neg_integer() | nil
+  defp session_start(label, %{target: %{session: session}, created_at: %DateTime{} = at}, session)
+       when label != nil and is_pid(session),
+       do: DateTime.to_unix(at, :millisecond)
+
+  defp session_start(_pane_label, _connection, _session), do: nil
+
+  @spec reply_review_key(Context.t(), pid() | nil) :: String.t() | nil
+  defp reply_review_key(_ctx, nil), do: nil
+
+  defp reply_review_key(%Context{intent: %{frame: frame}}, _session) do
+    AgentScope.reply_review_key_hint(
+      Minga.Keymap.leader_trie(frame.keymap_server),
+      frame.editing_model,
+      Minga.Config.get(:space_leader)
+    )
   end
 
   # How full the context is: the short label the chat shows and the detail that separates the
@@ -247,7 +310,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       approval: nil,
       footer: [],
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
-      derive: fn item, _decoration -> item |> maybe_style_message(nil) |> to_core_message(nil) end,
+      derive: fn item, _decoration -> derive_message(item, nil, nil) end,
       measure: &measure_entry/1,
       tool_id: &item_tool_id/1,
       decoratable?: &running_tool?/1
@@ -280,9 +343,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       footer: resident_footer(identity, session),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
       derive: fn item, decoration ->
-        item
-        |> maybe_style_message(decoration)
-        |> to_core_message({scope, source_scope, recovery_hint})
+        derive_message(item, decoration, {scope, source_scope, recovery_hint})
       end,
       measure: &measure_entry/1,
       tool_id: &item_tool_id/1,
@@ -295,11 +356,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # and renderer bases stay aligned and no other presentation is shown.
   @spec measure_entry(AgentChat.message()) ::
           {:ok, pos_integer()} | {:fallback, AgentChat.message(), pos_integer(), atom()}
-  defp measure_entry({id, _body} = message) do
+  defp measure_entry(message) do
     {:ok, AgentChatMessageCodec.resident_entry_size(message)}
   rescue
-    error in EncodingError ->
-      fallback = {id, {:system, "Message too large to display", :error}}
+    error in [EncodingError, Minga.Protocol.EncodingError] ->
+      fallback =
+        {AgentChatMessageCodec.message_id(message),
+         {:system, "Message too large to display", :error}}
+
       {:fallback, fallback, AgentChatMessageCodec.resident_entry_size(fallback), error.field}
   end
 
@@ -364,11 +428,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp resident_footer(_identity, _session),
     do: SemanticUIRegistry.transcript_enrichments(SemanticUIRegistry.default_table())
 
-  @spec item_tool_id(TranscriptProjection.Index.item()) :: String.t() | nil
+  @spec item_tool_id(TranscriptProjection.Index.display_item()) :: String.t() | nil
+  defp item_tool_id({:annotated, item, _details}), do: item_tool_id(item)
   defp item_tool_id({_id, {:tool_call, %ToolCall{id: id}}, _style}), do: id
   defp item_tool_id(_item), do: nil
 
-  @spec running_tool?(TranscriptProjection.Index.item()) :: boolean()
+  @spec running_tool?(TranscriptProjection.Index.display_item()) :: boolean()
+  defp running_tool?({:annotated, item, _details}), do: running_tool?(item)
   defp running_tool?({_id, {:tool_call, %ToolCall{status: :running}}, _style}), do: true
   defp running_tool?(_item), do: false
 
@@ -468,6 +534,21 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp model_name(ui, _status), do: UIState.model_label(ui)
 
+  # The pill reads the model in use and the level it runs at; a model with no thinking levels shows its name alone.
+  # Without a resolved model it shows the label the chat has ("Starting…", an extension's model).
+  @spec model_pill(String.t(), UIState.t(), Panel.t()) :: String.t()
+  defp model_pill(label, ui, panel) do
+    level = if panel.thinking_options == [], do: nil, else: panel.thinking_level
+
+    name =
+      case UIState.model_selection(ui) do
+        %MingaAgent.ModelSelection{route: route} -> route.display_name
+        nil -> label |> String.split(":", parts: 2) |> List.last()
+      end
+
+    ModelChoices.pill_label(name, level)
+  end
+
   # A model or thinking change made during a turn waits for the next model request, so the header
   # keeps showing what is in use and says what comes next.
   @spec pending_model_change(UIState.t()) :: String.t() | nil
@@ -512,15 +593,56 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       ctx.intent.frame.focus_owner.surface == :agent
   end
 
+  # Keeps focus blue exclusive: suppresses the focus target while another surface or card owns keys.
+  # Still carries rail_toggle_* and scroll_* when their generations are nonzero.
+  @spec build_transcript_focus(
+          Context.t(),
+          UIState.t(),
+          Panel.t(),
+          pid() | nil,
+          Minga.RenderModel.UI.QuestionCard.t() | nil
+        ) :: AgentChat.transcript_focus() | nil
+  defp build_transcript_focus(ctx, agent_ui, panel, session, pending_question_model) do
+    approval_waiting? =
+      pending_approval(shell_pending_approval(ctx.intent.frame.shell_state), session) != nil
+
+    focus_allowed? =
+      question_focused?(ctx, panel) and
+        pending_question_model == nil and
+        not QueueSurface.focused?(agent_ui.queue) and
+        not approval_waiting?
+
+    {entry_id, block_index} =
+      case {focus_allowed?, panel.focused_transcript_item} do
+        {true, {id, idx}} when is_integer(id) and id > 0 and is_integer(idx) -> {id, idx}
+        _suppressed -> {0, -1}
+      end
+
+    if entry_id > 0 or panel.rail_toggle_gen > 0 or panel.scroll_gen > 0 do
+      %{
+        focused_entry_id: entry_id,
+        focused_block_index: block_index,
+        rail_toggle_entry_id: panel.rail_toggle_entry_id,
+        rail_toggle_gen: panel.rail_toggle_gen,
+        scroll_cmd: panel.scroll_cmd,
+        scroll_gen: panel.scroll_gen
+      }
+    end
+  end
+
   # The focused composer's key hints come from the Agent scope, which binds the
-  # keys they name; a composer without the keys shows none.
+  # keys they name; a composer without the keys shows none. While the completion
+  # popup is open they are the popup's keys, from `MentionCompletion.key_hints/1`.
   @spec composer_hints(Context.t(), Panel.t(), boolean(), boolean()) :: [
           AgentChat.composer_hint()
         ]
   defp composer_hints(ctx, panel, stoppable?, continuable?) do
-    if composer_focused?(ctx, panel),
-      do: focused_composer_hints(ctx, stoppable?, continuable?),
-      else: []
+    cond do
+      not composer_focused?(ctx, panel) -> []
+      # An open completion popup takes ↑↓, Tab, ↩ and esc, so the border names its keys instead.
+      panel.mention_completion != nil -> MentionCompletion.key_hints(panel.mention_completion)
+      true -> focused_composer_hints(ctx, stoppable?, continuable?)
+    end
   end
 
   # Stop is hinted exactly when this conversation has a turn to stop: the stop
@@ -538,6 +660,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         ctx.intent.frame.backend != :gtk and
           MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
       busy: busy?(ctx.intent.frame.shell_state),
+      sends_queued: sends_queued?(ctx),
       enter_sends: ctx.intent.frame.chat_enter_sends,
       ctrl_enter: ctx.intent.frame.ctrl_enter,
       working: stoppable?,
@@ -549,7 +672,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # ↩ queues exactly while the send command would queue (`MingaEditor.Commands.Agent.scope_send_or_queue/1`).
   @spec busy?(term()) :: boolean()
   defp busy?(shell_state),
-    do: MingaAgent.RuntimeState.busy?(TraditionalState.agent(shell_state).runtime)
+    do: AgentState.composer_working?(TraditionalState.agent(shell_state))
+
+  # A second ↩ on an empty draft sends the first queued message now (QueueWorkflow.send_first_now/1).
+  @spec sends_queued?(Context.t()) :: boolean()
+  defp sends_queued?(ctx) do
+    ctx.prompt.projection.lines |> Enum.join() |> String.trim() == "" and
+      QueueSurface.first_waiting(ctx.workspace.agent_ui.queue) != nil
+  end
 
   @spec composer_focus(atom(), atom()) :: AgentScope.composer_focus()
   defp composer_focus(:cua, _mode), do: :cua
@@ -673,24 +803,36 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp more_note(more) when more > 0, do: "+#{more} more"
   defp more_note(_none), do: ""
 
-  # Slash rows insert `candidates` and show `slash_candidates`, index for index.
+  # Slash rows insert `candidates` and show `slash_candidates` and `slash_presentation`, index for index.
   # A file row leads with the file name and follows with its directory.
   @spec completion_rows(map()) :: {:mention | :slash, [PromptCompletion.Candidate.t()]}
-  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts}) do
+  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts} = comp) do
+    shown = Map.get(comp, :slash_presentation, [])
+    blank = %{tag: "", group: "", matches: []}
+
     rows =
-      Enum.zip_with(inserts, labels, fn insert, {label, description} ->
-        %PromptCompletion.Candidate{id: insert, name: label, detail: description}
+      [inserts, labels, shown ++ List.duplicate(blank, length(inserts) - length(shown))]
+      |> Enum.zip_with(fn [insert, {label, description}, extra] ->
+        %PromptCompletion.Candidate{
+          id: insert,
+          name: label,
+          detail: description,
+          tag: extra.tag,
+          group: extra.group,
+          matches: shown_matches(extra.matches)
+        }
       end)
 
     {:slash, rows}
   end
 
   defp completion_rows(%{candidates: paths} = comp),
-    do: {:mention, Enum.map(paths, &mention_row(&1, MentionCompletion.tag(comp, &1)))}
+    do:
+      {:mention, Enum.map(paths, &mention_row(&1, MentionCompletion.tag(comp, &1), comp.prefix))}
 
-  @spec mention_row(String.t(), MingaEditor.Agent.MentionRanking.tag()) ::
+  @spec mention_row(String.t(), MingaEditor.Agent.MentionRanking.tag(), String.t()) ::
           PromptCompletion.Candidate.t()
-  defp mention_row(id, tag) do
+  defp mention_row(id, tag, query) do
     path = String.trim_trailing(id, "/")
     name = if path == id, do: Path.basename(path), else: Path.basename(path) <> "/"
     directory = Path.dirname(path)
@@ -699,9 +841,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       id: id,
       name: name,
       detail: if(directory == ".", do: "", else: directory),
-      tag: tag_word(tag)
+      tag: tag_word(tag),
+      matches: name |> MingaEditor.Agent.MentionRanking.name_matches(query) |> shown_matches()
     }
   end
+
+  # The wire counts a row's matches in one byte; a query that long highlights only its start.
+  @spec shown_matches([non_neg_integer()]) :: [non_neg_integer()]
+  defp shown_matches(matches), do: Enum.take(matches, 255)
 
   @spec tag_word(MingaEditor.Agent.MentionRanking.tag()) :: String.t()
   defp tag_word(:open), do: "open"
@@ -769,6 +916,56 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @typep action_context ::
            {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil, String.t()}
            | nil
+  @spec derive_message(
+          TranscriptProjection.Index.display_item(),
+          approval_card() | nil,
+          action_context()
+        ) :: AgentChat.message()
+  defp derive_message({:annotated, item, details}, decoration, context) do
+    item
+    |> maybe_style_message(decoration)
+    |> to_core_message(context)
+    |> present_turn(details.occurred_at, details.reply_summary)
+  end
+
+  defp derive_message(item, decoration, context) do
+    item
+    |> maybe_style_message(decoration)
+    |> to_core_message(context)
+    |> present_turn(nil, nil)
+  end
+
+  @spec present_turn({pos_integer(), AgentChat.message_body()}, DateTime.t() | nil, map() | nil) ::
+          AgentChat.message()
+  defp present_turn({id, body} = message, at, summary) do
+    timestamp = if at, do: Minga.Log.LocalTime.format(at, "%-I:%M %p")
+    occurred_at_unix_ms = if at, do: DateTime.to_unix(at, :millisecond)
+    footer = reply_footer(body, summary)
+
+    if timestamp || occurred_at_unix_ms || footer,
+      do:
+        {id, body,
+         %{timestamp: timestamp, occurred_at_unix_ms: occurred_at_unix_ms, footer: footer}},
+      else: message
+  end
+
+  @spec reply_footer(AgentChat.message_body(), map() | nil) :: AgentChat.reply_footer() | nil
+  defp reply_footer(_body, %{files_changed: count, duration_ms: elapsed}) do
+    label = if count == 1, do: "1 file changed", else: "#{count} files changed"
+    seconds = max(div(elapsed + 500, 1_000), 1)
+
+    duration =
+      case {div(seconds, 60), rem(seconds, 60)} do
+        {0, seconds} -> "#{seconds} s"
+        {minutes, 0} -> "#{minutes} min"
+        {minutes, seconds} -> "#{minutes} min #{seconds} s"
+      end
+
+    {:changed, label, duration}
+  end
+
+  defp reply_footer(_body, nil), do: nil
+
   @spec to_core_message({pos_integer(), term()}, action_context()) :: {pos_integer(), term()}
   defp to_core_message({id, {:tool_call, %ToolCall{} = tc}}, scope),
     do: {id, {:tool_call, tool_call_view(tc, scope, id)}}
@@ -798,7 +995,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tool_call_view(%ToolCall{} = tc, context, id) do
     {scope, source_scope, hint} = context || {nil, nil, ""}
     recovery = MingaEditor.Agent.FolderRecovery.offer(scope, id, tc)
-    preview = tc.preview || ToolApproval.build_transcript_preview(tc.name, tc.args)
+    preview = tool_call_preview(tc)
     status = tool_call_status(tc)
     source_link = TranscriptSourceTarget.offer(source_scope, id, tc)
 
@@ -813,15 +1010,31 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       is_error: tc.is_error,
       collapsed: tc.collapsed,
       duration_ms: tc.duration_ms,
+      started_at_unix_ms: if(status == :running, do: tc.started_at_unix_ms),
+      stop_key: if(status == :running, do: DefaultKeys.platform_key(:agent_abort)),
+      diff_counts: if(status == :complete, do: tc.diff_counts),
       auto_approved_scope: tc.auto_approved_scope,
-      preview_kind: Map.get(preview, :kind, :args),
-      preview_lines: Map.get(preview, :lines, []),
+      preview_kind: if(preview, do: preview.kind, else: :target),
+      preview_lines: if(preview, do: preview.lines, else: []),
       folder_recovery:
         if(recovery, do: {recovery, MingaEditor.Agent.FolderRecovery.label(), hint}),
       source_link: source_link,
       retained_output_offer: RetainedOutputTarget.offer(scope, id, tc)
     }
   end
+
+  @spec tool_call_preview(ToolCall.t()) :: MingaAgent.ToolApproval.Preview.t() | nil
+  defp tool_call_preview(%ToolCall{preview: %MingaAgent.ToolApproval.Preview{} = preview}),
+    do: preview
+
+  # A committed call may have no sample yet, or its sample may have been omitted before restore.
+  # Its requested edit is not a substitute for the committed file receipt.
+  defp tool_call_preview(%ToolCall{status: :complete, invocation_key: {_, _, _}, name: name})
+       when name in ["edit_file", "write_file"],
+       do: nil
+
+  defp tool_call_preview(%ToolCall{name: name, args: args}),
+    do: ToolApproval.build_transcript_preview(name, args)
 
   @spec tool_call_step(ToolCall.t(), ToolCallView.status()) :: String.t()
   defp tool_call_step(
@@ -834,12 +1047,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     "#{headline} #{result}"
   end
 
-  defp tool_call_step(%ToolCall{name: name, args: args}, status),
-    do: ToolStep.sentence(name, args, status)
+  # A run of reads and searches shown as one row carries its own sentence (MingaEditor.Agent.ToolGroup).
+  defp tool_call_step(%ToolCall{name: @tool_group, args: %{"sentence" => sentence}}, _status),
+    do: sentence
+
+  defp tool_call_step(
+         %ToolCall{terminal_reason: :before_execution, name: name, args: args},
+         :cancelled
+       ),
+       do: ToolStep.sentence(name, args, :cancelled_before_execution)
+
+  defp tool_call_step(%ToolCall{name: name, args: args, failure_summary: summary}, status),
+    do: ToolStep.sentence(name, args, status, summary)
 
   @spec tool_call_status(ToolCall.t()) :: ToolCallView.status()
   defp tool_call_status(%ToolCall{status: :error, terminal_reason: :approval_timeout}),
     do: :approval_expired
+
+  defp tool_call_status(%ToolCall{status: :running, started_at: nil}), do: :waiting
 
   defp tool_call_status(%ToolCall{status: status})
        when status in [:running, :complete, :error, :denied, :cancelled],
@@ -865,6 +1090,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       request_id: request_id,
       # The card's headline: the question in the decision's words, from the admitted call.
       summary: ToolStep.question(approval.name, approval.args),
+      filename: if(preview.kind == :diff, do: Path.basename(preview.summary)),
+      diff_counts: if(preview.kind == :diff, do: {preview.added, preview.removed}),
       preview_kind: preview.kind,
       preview_lines: preview.lines,
       access_lines: approval.offer.access_lines,

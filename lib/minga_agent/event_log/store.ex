@@ -12,14 +12,15 @@ defmodule MingaAgent.EventLog.Store do
   @type db :: Sqlite3.db()
 
   @schema_version 2
+  @default_synchronous Application.compile_env(:minga, :event_log_default_synchronous, :normal)
 
   @doc "Opens or creates the agent event database."
-  @spec open(String.t()) :: {:ok, db()} | {:error, term()}
-  def open(db_path) do
+  @spec open(String.t(), :normal | :full | :off) :: {:ok, db()} | {:error, term()}
+  def open(db_path, synchronous \\ :normal) when synchronous in [:normal, :full, :off] do
     with :ok <- ensure_database_directory(db_path),
          :ok <- ensure_private_database_files(db_path) do
       case Sqlite3.open(db_path) do
-        {:ok, db} -> setup_opened(db, db_path)
+        {:ok, db} -> setup_opened(db, db_path, synchronous)
         {:error, reason} -> {:error, reason}
       end
     end
@@ -28,8 +29,10 @@ defmodule MingaAgent.EventLog.Store do
   @doc "Opens the writer connection, recreating a database that fails an integrity check."
   @impl MingaAgent.EventLog.StoreBackend
   @spec open_writer(String.t(), keyword()) :: {:ok, db()} | {:error, term()}
-  def open_writer(db_path, _opts) do
-    case open(db_path) do
+  def open_writer(db_path, opts) do
+    synchronous = Keyword.get(opts, :synchronous, @default_synchronous)
+
+    case open(db_path, synchronous) do
       {:ok, db} ->
         {:ok, db}
 
@@ -363,10 +366,11 @@ defmodule MingaAgent.EventLog.Store do
     end
   end
 
-  @spec setup_opened(db(), String.t() | nil) :: {:ok, db()} | {:error, term()}
-  defp setup_opened(db, db_path \\ nil) do
+  @spec setup_opened(db(), String.t() | nil, :normal | :full | :off) ::
+          {:ok, db()} | {:error, term()}
+  defp setup_opened(db, db_path \\ nil, synchronous \\ :normal) do
     result =
-      case setup(db) do
+      case setup(db, synchronous) do
         :ok -> ensure_private_database_files(db_path)
         {:error, _reason} = error -> error
       end
@@ -381,11 +385,11 @@ defmodule MingaAgent.EventLog.Store do
     end
   end
 
-  @spec setup(db()) :: :ok | {:error, term()}
-  defp setup(db) do
+  @spec setup(db(), :normal | :full | :off) :: :ok | {:error, term()}
+  defp setup(db, synchronous) do
     statements = [
+      synchronous_pragma(synchronous),
       "PRAGMA journal_mode=WAL",
-      "PRAGMA synchronous=NORMAL",
       "PRAGMA cache_size=-8000",
       "PRAGMA foreign_keys=ON",
       """
@@ -412,6 +416,11 @@ defmodule MingaAgent.EventLog.Store do
       )
     end
   end
+
+  @spec synchronous_pragma(:normal | :full | :off) :: String.t()
+  defp synchronous_pragma(:normal), do: "PRAGMA synchronous=NORMAL"
+  defp synchronous_pragma(:full), do: "PRAGMA synchronous=FULL"
+  defp synchronous_pragma(:off), do: "PRAGMA synchronous=OFF"
 
   @spec ensure_schema_version(db()) :: :ok | {:error, term()}
   defp ensure_schema_version(db) do

@@ -12,7 +12,9 @@ Reopen the file to review its pending Minga changes. You do not have to find it 
 
 A recovered unsaved file gets the review state that was recorded with those bytes. While a saved file has Minga changes nobody kept or rejected, its review record also keeps the saved text (up to 64 MiB). So when the file changed outside Minga in the meantime, for example after a `git checkout` or a formatter run in your terminal, reopening it restores the review state against that text and records the difference as untracked changes: unchanged lines keep their author, and only the lines that changed lose Minga's marks. A save writes the new checkpoint as pending before it writes the file and promotes it afterwards, so a crash between the two still finds a checkpoint for whatever the file holds. When the marks cannot come back (the file changed and no text was kept, or the record cannot be read), the changes become untracked, and the start says once in *Messages*: "Could not restore review marks for N files; their changes are now untracked." (for one file: "for 1 file; its changes are now untracked.") Reopening a file does not restore your ordinary undo stack.
 
-Reject and explicit review restore update the buffer and its recovery checkpoint, not the project file. Save to write the current buffer to disk. A later ordinary edit resumes auto-save if it was enabled. To discard recovered review text without saving it, use `:e!` to reload the file.
+Explicit review restore updates the buffer and its recovery checkpoint, not the project file. Save to write the current buffer to disk. A later ordinary edit resumes auto-save if it was enabled. To discard recovered review text without saving it, use `:e!` to reload the file.
+
+Reject in `*minga-review*` or the blocked-change inspector writes the reversal to disk. If the source has unsaved edits, save it and retry. A completed reject also drops waiting edits from that task in the file and blocks later writes from the same task there, even after reopening the buffer.
 
 If the file on disk changed after a review swap was written, Minga does not replace it on startup. Open the waiting text from recovery to inspect it yourself. If the file save succeeds but the review checkpoint fails, *Messages* reports that distinction.
 
@@ -28,7 +30,9 @@ An older readable conversation without a draft starts at revision zero. A draft-
 
 `MingaAgent.Session` owns two related records. The display transcript contains stable entry IDs, user-visible tool calls, thinking, usage, branches, and pins. The provider continuation contains the exact ReqLLM messages used for the next model request, including inline attachment bytes, grouped tool calls and results, reasoning details, and provider-native content.
 
-After a turn completes, Session persists the continuation boundary, transcript, branch boundaries, pins, provider selection, usage, and memory snapshot together. Reopening the saved session restores that boundary. Collapsing tool output or thinking changes only the display transcript; it does not rewrite the next model request.
+After a turn completes, Session persists the continuation boundary, transcript, branch boundaries, pins, provider selection, and usage together. Reopening the saved session restores that boundary. Collapsing tool output or thinking changes only the display transcript; it does not rewrite the next model request.
+
+`MEMORY.md` belongs to your profile, not to a conversation. Reopening an older conversation neither restores nor clears that file, so it keeps the changes you made since the conversation was saved.
 
 Adjacent native tool turns use the completed assistant ReqLLM message, not reconstructed display text. Ordered content, supported provider blocks and reasoning signatures, and the original tool-call group and IDs reach the next request through the selected transport's encoder. Text, thinking, tool progress, and usage are separate projections. A cancelled or malformed response is incomplete and never becomes a successful assistant turn.
 

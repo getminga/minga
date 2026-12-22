@@ -56,7 +56,7 @@ defmodule MingaEditor.UI.Face.RegistryTest do
 
   describe "from_theme/1" do
     test "default and foreground-only syntax faces let the surface background show through" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       reg = Registry.from_theme(theme)
 
       default = Registry.resolve(reg, "default")
@@ -66,7 +66,7 @@ defmodule MingaEditor.UI.Face.RegistryTest do
     end
 
     test "all syntax entries become resolvable faces" do
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       reg = Registry.from_theme(theme)
 
       keyword = Registry.resolve(reg, "keyword")

@@ -37,7 +37,8 @@ defmodule Minga.Mode.EvalTest do
     end
 
     test "backspace on single-char input transitions to normal" do
-      assert {:transition, :normal, %{input: ""}} = Eval.handle_key({127, 0}, fresh_state("x"))
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               Eval.handle_key({127, 0}, fresh_state("x"))
     end
 
     test "backspace on empty input transitions to normal" do
@@ -49,12 +50,13 @@ defmodule Minga.Mode.EvalTest do
 
   describe "Enter" do
     test "evaluates expression and transitions to normal" do
-      assert {:execute_then_transition, [{:eval_expression, "1 + 1"}], :normal, %{input: ""}} =
+      assert {:execute_then_transition, [{:eval_expression, "1 + 1"}], :normal,
+              %Minga.Mode.State{}} =
                Eval.handle_key({@enter, 0}, fresh_state("1 + 1"))
     end
 
     test "enter on empty input transitions to normal without evaluating" do
-      assert {:transition, :normal, %{input: ""}} =
+      assert {:transition, :normal, %Minga.Mode.State{}} =
                Eval.handle_key({@enter, 0}, fresh_state())
     end
   end
@@ -63,12 +65,12 @@ defmodule Minga.Mode.EvalTest do
 
   describe "Escape" do
     test "cancels eval and transitions to normal" do
-      assert {:transition, :normal, %{input: ""}} =
+      assert {:transition, :normal, %Minga.Mode.State{}} =
                Eval.handle_key({@escape, 0}, fresh_state("some code"))
     end
 
     test "escape on empty input transitions to normal" do
-      assert {:transition, :normal, %{input: ""}} =
+      assert {:transition, :normal, %Minga.Mode.State{}} =
                Eval.handle_key({@escape, 0}, fresh_state())
     end
   end
@@ -85,6 +87,26 @@ defmodule Minga.Mode.EvalTest do
     test "control sequences are ignored" do
       state = fresh_state("test")
       assert {:continue, ^state} = Eval.handle_key({?a, 0x02}, state)
+    end
+
+    test "C1 controls, surrogates, Kitty functional PUA, NSEvent, and out-of-range codepoints are ignored" do
+      state = fresh_state("test")
+
+      for cp <- [
+            128,
+            159,
+            0xD800,
+            0xDFFF,
+            57_344,
+            57_364,
+            57_454,
+            0xF700,
+            0xF704,
+            0xF747,
+            0x110000
+          ] do
+        assert {:continue, ^state} = Eval.handle_key({cp, 0}, state)
+      end
     end
   end
 end

@@ -189,6 +189,7 @@ defmodule MingaEditor.Input.HoverTest do
           viewport: state.frontend.terminal_viewport,
           buffer: state.workspace.buffers.active,
           version: 0,
+          sequence: 0,
           position: {0, 0},
           anchor: {5, 2},
           terminal_caret_row: 20,
@@ -380,8 +381,9 @@ defmodule MingaEditor.Input.HoverTest do
       assert popup.focused
       complete = HoverPopup.copy_text(popup)
 
+      # The inspection names the whole identity as a path: its folder, then its name.
       assert complete =~
-               "project_search_retry_timeout_policy.ex  distinct_directory_with_a_very_long_identity"
+               "distinct_directory_with_a_very_long_identity/project_search_retry_timeout_policy.ex"
 
       assert complete =~ "SPC ,"
       assert complete =~ "Pending keys: #{pending}"

@@ -90,13 +90,14 @@ defmodule MingaEditor.Agent.ImageOpen do
   @doc """
   Deletes the opened copies of a draft's images, as its send or clear does. Copies never opened are skipped.
 
-  The send runs on the Editor, so the files go in a task when the editor's task supervisor is running.
+  The send runs on the Editor, so the files go in a task when the editor's task supervisor is running. The deletion is the `[:minga, :agent, :draft_images_discard]` telemetry span, with the deleted `paths` in its metadata, so its `:stop` event marks the moment the copies are gone.
   """
   @spec discard(DraftImages.t()) :: :ok
   def discard(%DraftImages{} = images) do
     if not DraftImages.empty?(images) do
       paths = images.images |> Map.values() |> Enum.map(&path/1)
-      delete = fn -> Enum.each(paths, &File.rm/1) end
+
+      delete = fn -> delete_copies(paths) end
 
       case Process.whereis(Minga.Eval.TaskSupervisor) do
         nil -> delete.()
@@ -105,6 +106,13 @@ defmodule MingaEditor.Agent.ImageOpen do
     end
 
     :ok
+  end
+
+  @spec delete_copies([String.t()]) :: :ok
+  defp delete_copies(paths) do
+    Minga.Telemetry.span([:minga, :agent, :draft_images_discard], %{paths: paths}, fn ->
+      Enum.each(paths, &File.rm/1)
+    end)
   end
 
   @doc "Deletes every opened copy, as the editor does when it starts."

@@ -186,7 +186,7 @@ defmodule MingaEditor.Agent.PromptAccessibilityTest do
     ctx = %ViewContext{
       ui_state: ui,
       capabilities: Capabilities.default(),
-      theme: Theme.get!(:doom_one),
+      theme: Theme.get!(:catppuccin_frappe),
       editing: Keyword.get(opts, :editing, VimState.transition(VimState.new(), :insert)),
       buffers: nil
     }

@@ -295,12 +295,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       refute SlashCommand.known_command?("/modle")
     end
 
-    test "suggests close slash command names" do
-      assert SlashCommand.unknown_command_message("/modle") ==
-               "Unknown command: /modle. Did you mean /model?"
-    end
-
-    test "returns a plain unknown command message when there is no close match" do
+    test "names the unknown command and suggests nothing, even for a near miss" do
+      assert SlashCommand.unknown_command_message("/modle") == "Unknown command: /modle"
+      assert SlashCommand.unknown_command_message("/mo") == "Unknown command: /mo"
       assert SlashCommand.unknown_command_message("/zzzz") == "Unknown command: /zzzz"
     end
   end
@@ -312,6 +309,71 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       refute "help" in labels
     end
 
+    test "lists every command once, grouped by purpose, each with one line and no slash" do
+      candidates = SlashCommand.completion_candidates(mock_state(), "")
+      groups = candidates |> Enum.map(& &1.group) |> Enum.dedup()
+
+      # Each group's commands sit together, so each group has one heading.
+      assert groups == Enum.uniq(groups)
+      assert Enum.take(groups, 4) == ["Conversation", "Agent", "Project", "Account"]
+
+      for candidate <- candidates do
+        refute candidate.label =~ "/"
+        refute candidate.description =~ "/"
+        refute candidate.description =~ "\n"
+      end
+
+      assert %{group: "Agent", description: "Change model and provider"} =
+               Enum.find(candidates, &(&1.label == "model"))
+    end
+
+    test "marks the typed letters, which are each command's first ones" do
+      candidates = SlashCommand.completion_candidates(mock_state(), "mo")
+      assert [%{label: "model", matches: [0, 1]}] = candidates
+      assert Enum.all?(SlashCommand.completion_candidates(mock_state(), ""), &(&1.matches == []))
+    end
+
+    test "after /thinking and a space, lists the levels the shown model supports and marks the current one" do
+      state =
+        update_in(mock_state().workspace.agent_ui.panel, fn panel ->
+          %{panel | thinking_options: ["off", "low", "high"], thinking_level: "low"}
+        end)
+
+      assert [
+               %{label: "off", insert: "thinking off", tag: ""},
+               %{label: "low", insert: "thinking low", tag: "current"},
+               %{label: "high", insert: "thinking high", tag: ""}
+             ] = SlashCommand.completion_candidates(state, "thinking ")
+
+      assert [%{label: "high", description: "High reasoning effort", matches: [0]}] =
+               SlashCommand.completion_candidates(state, "thinking h")
+    end
+
+    test "the thinking levels sit under a heading naming the model and its provider" do
+      state =
+        update_in(mock_state().workspace.agent_ui.panel, fn panel ->
+          %{
+            panel
+            | thinking_options: ["low"],
+              thinking_level: "low",
+              model_name: "Claude Sonnet 5",
+              provider_label: "Anthropic"
+          }
+        end)
+
+      assert [%{group: "Thinking · Claude Sonnet 5 on Anthropic"}] =
+               SlashCommand.completion_candidates(state, "thinking ")
+
+      state = update_in(state.workspace.agent_ui.panel, &%{&1 | provider_label: nil})
+
+      assert [%{group: "Thinking · Claude Sonnet 5"}] =
+               SlashCommand.completion_candidates(state, "thinking ")
+    end
+
+    test "a model with no thinking levels lists none" do
+      assert SlashCommand.completion_candidates(mock_state(), "thinking ") == []
+    end
+
     test "returns exact model route candidates after model and a space", %{tmp_dir: dir} do
       session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
       assert {:ok, [candidate], _, _} = Session.cached_available_models(session)
@@ -320,11 +382,228 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                SlashCommand.completion_candidates(mock_state(session: session), "model gpt")
 
       id = MingaAgent.ModelSelection.id(candidate.selection)
-      assert completion.label == "GPT-4o · openai"
+      assert completion.label == "GPT-4o"
+      assert completion.group == "openai API"
       assert completion.insert == "model #{id}"
-      assert completion.description =~ "GPT-4o"
-      assert completion.description =~ "openai:env"
-      assert completion.description =~ "tools yes, images no, streaming yes"
+      assert completion.matches == [0, 1, 2]
+      refute completion.description =~ "openai:env"
+      refute completion.description =~ "tools"
+      assert completion.description == "" or completion.description =~ "context"
+    end
+
+    test "formats thinking tags for multi-level, single-level, and non-thinking models", %{
+      tmp_dir: dir
+    } do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      multi =
+        ModelSelectionFixture.selection(
+          model_id: "sonnet",
+          display_name: "Sonnet",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      fixed =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "fixed",
+            display_name: "Fixed",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %MingaAgent.ModelSelection.Policy.Reasoning{effort: "medium", options: ["medium"]}
+        )
+
+      none =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "plain",
+            display_name: "Plain",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %MingaAgent.ModelSelection.Policy.Reasoning{effort: nil, options: []}
+        )
+
+      entries =
+        SlashCommand.model_entries([
+          %ModelCandidate{selection: multi, favorite: false, current: false},
+          %ModelCandidate{selection: fixed, favorite: false, current: false},
+          %ModelCandidate{selection: none, favorite: false, current: false}
+        ])
+
+      session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
+
+      assert [c_multi, c_fixed, c_none] =
+               SlashCommand.model_completion_candidates("model ", entries, session)
+
+      assert c_multi.tag =~ "›"
+      assert c_fixed.tag == "Medium"
+      assert c_none.tag == ""
+    end
+
+    test "marks current models in the trailing tag across multi-level, fixed-level, and plain models",
+         %{tmp_dir: dir} do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.ModelSelection.Policy.Reasoning
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      multi =
+        ModelSelectionFixture.selection(
+          model_id: "sonnet",
+          display_name: "Sonnet",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      fixed =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "fixed",
+            display_name: "Fixed",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %Reasoning{effort: "medium", options: ["medium"]}
+        )
+
+      none =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "plain",
+            display_name: "Plain",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %Reasoning{effort: nil, options: []}
+        )
+
+      entries =
+        SlashCommand.model_entries([
+          %ModelCandidate{selection: multi, favorite: false, current: true},
+          %ModelCandidate{selection: fixed, favorite: false, current: true},
+          %ModelCandidate{selection: none, favorite: false, current: true}
+        ])
+
+      session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
+
+      assert [c_multi, c_fixed, c_none] =
+               SlashCommand.model_completion_candidates("model ", entries, session)
+
+      assert c_multi.tag ==
+               "current · #{MingaEditor.Agent.ModelChoices.level_label(multi.policy.reasoning.effort)} ›"
+
+      assert c_fixed.tag == "current · Medium"
+      assert c_none.tag == "current"
+    end
+
+    test "gathers interleaved provider rows contiguously in first-seen order", %{tmp_dir: dir} do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      anthropic_current =
+        ModelSelectionFixture.selection(
+          model_id: "claude-sonnet",
+          display_name: "Anthropic Current",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      openai_favorite =
+        ModelSelectionFixture.selection(
+          model_id: "gpt-4o",
+          display_name: "OpenAI Favorite",
+          model_provider: "openai",
+          request_provider: :openai
+        )
+
+      anthropic_sibling =
+        ModelSelectionFixture.selection(
+          model_id: "claude-opus",
+          display_name: "Anthropic Sibling",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      codex_model =
+        ModelSelectionFixture.selection(
+          model_id: "o3",
+          display_name: "Codex Model",
+          model_provider: "openai",
+          request_provider: :openai_codex
+        )
+
+      entries =
+        SlashCommand.model_entries([
+          %ModelCandidate{selection: anthropic_current, favorite: false, current: true},
+          %ModelCandidate{selection: openai_favorite, favorite: true, current: false},
+          %ModelCandidate{selection: anthropic_sibling, favorite: false, current: false},
+          %ModelCandidate{selection: codex_model, favorite: false, current: false}
+        ])
+
+      session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
+
+      rows = SlashCommand.model_completion_candidates("model ", entries, session)
+
+      assert Enum.map(rows, &{&1.group, &1.label}) == [
+               {"anthropic API", "Anthropic Current"},
+               {"anthropic API", "Anthropic Sibling"},
+               {"openai API", "OpenAI Favorite"},
+               {"ChatGPT", "Codex Model"}
+             ]
+
+      assert hd(rows).tag =~ "current · "
+    end
+
+    test "remembered_levels prefers queued_model_selection thinking effort over panel thinking_level" do
+      alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      queued =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "gpt-4o",
+            display_name: "GPT-4o",
+            model_provider: "openai"
+          ).policy.reasoning.effort,
+          "xhigh"
+        )
+
+      state = mock_state()
+      panel = %{state.workspace.agent_ui.panel | thinking_level: "low"}
+
+      connection = %ConnectionSnapshot{
+        target: ConnectionTarget.new(self(), "fixture-agent", nil, make_ref()),
+        credential_readiness: :configured,
+        provider_phase: :running,
+        model_selection: nil,
+        queued_model_selection: queued,
+        operation: :idle,
+        problem: nil
+      }
+
+      ui = %{state.workspace.agent_ui | panel: panel, connection: connection}
+      state = put_in(state.workspace.agent_ui, ui)
+
+      assert SlashCommand.remembered_levels(state).in_use == "xhigh"
+    end
+
+    test "remembered_levels reads default and overrides from state.interaction.options_server" do
+      events = Module.concat(__MODULE__, "RememberedEvents#{System.unique_integer([:positive])}")
+      start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+      {:ok, "high"} = Minga.Config.Options.set(options, :agent_thinking_level, "high")
+
+      {:ok, _} =
+        Minga.Config.Options.set(options, :agent_thinking_level_model_overrides, %{
+          "openai/gpt-4o" => "low"
+        })
+
+      state = mock_state()
+      state = %{state | interaction: %{state.interaction | options_server: options}}
+
+      assert %{
+               default: "high",
+               overrides: %{"openai/gpt-4o" => "low"}
+             } = SlashCommand.remembered_levels(state)
     end
 
     test "renders every exact route when many are available", %{tmp_dir: dir} do
@@ -406,6 +685,15 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     test "/help returns ok and sets status message" do
       {:ok, state} = SlashCommand.execute(mock_state(), "/help")
       assert state.shell_runtime.state.notice.message == "Commands listed in chat"
+    end
+
+    test "/help keeps each command's usage, which the completion list leaves out" do
+      {:ok, session} = Minga.Test.StubServer.start_link(notify: self())
+      {:ok, _state} = SlashCommand.execute(mock_state(session: session), "/help")
+
+      assert_receive {:stub_system_message, help, _level}
+      assert help =~ "/thinking — Set the thinking level: /thinking <level>"
+      assert help =~ "/clear — Start a fresh session\n"
     end
 
     for {reason, words} <- [

@@ -9,6 +9,8 @@ defmodule MingaEditor.CompletionAsyncTest do
   alias Minga.Editing.Completion.Session, as: CompletionSession
   alias Minga.Test.Call
   alias MingaEditor.CompletionHandling
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.PickerUI
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Buffers
   alias MingaEditor.CompletionTrigger
@@ -17,6 +19,7 @@ defmodule MingaEditor.CompletionAsyncTest do
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.UI.Picker.CommandSource
 
   defp items(raws), do: Completion.parse_response(%{"items" => raws})
 
@@ -30,8 +33,16 @@ defmodule MingaEditor.CompletionAsyncTest do
   defp open_completion_modal(state, completion, gen) do
     owner = state.shell_runtime.state.tab_bar.active_id
     trigger = %CompletionTrigger{gen: gen, phase: {:pending, {0, 0}}}
-    payload = CompletionPayload.new(owner, completion: completion, trigger: trigger)
-    ModalWorkflow.open(state, {:completion, payload})
+
+    payload =
+      CompletionPayload.new(owner,
+        buffer: state.workspace.buffers.active,
+        completion: completion,
+        trigger: trigger
+      )
+
+    %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+    |> ModalWorkflow.open({:completion, payload})
   end
 
   defp labels(%Completion{filtered: filtered}), do: Enum.map(filtered, & &1.label)
@@ -41,9 +52,10 @@ defmodule MingaEditor.CompletionAsyncTest do
       ctx = start_editor("hello")
       on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
       state = editor_state(ctx)
+      state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
       buffer = state.workspace.buffers.active
       Minga.LSP.SyncServer.put_clients(buffer, [self()])
-      version = Minga.Buffer.version(buffer)
+      snapshot = Minga.Buffer.file_sync_revision(buffer)
       trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1}
       state = ModalWorkflow.put_completion_trigger(state, trigger)
 
@@ -62,7 +74,7 @@ defmodule MingaEditor.CompletionAsyncTest do
           :primary,
           self(),
           buffer,
-          version,
+          snapshot,
           1,
           {0, 0},
           result
@@ -71,7 +83,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(returned) == nil
 
       assert_receive {:completion_processed, 1, :primary, %Completion{} = built, {0, 0}, ^buffer,
-                      ^version}
+                      ^snapshot}
 
       assert labels(built) == ["apple", "banana"]
     end
@@ -90,7 +102,8 @@ defmodule MingaEditor.CompletionAsyncTest do
         |> items()
         |> Completion.new({0, 0})
 
-      _state = CompletionHandling.accept(state, completion)
+      _state =
+        state |> open_completion_modal(completion, 1) |> CompletionHandling.accept(completion)
 
       assert Minga.Buffer.content(buffer) == "λe\u0301_value"
       assert Minga.Buffer.cursor(buffer) == {0, byte_size("λe\u0301_value")}
@@ -107,7 +120,8 @@ defmodule MingaEditor.CompletionAsyncTest do
         |> items()
         |> Completion.new({0, 0})
 
-      _state = CompletionHandling.accept(state, completion)
+      _state =
+        state |> open_completion_modal(completion, 1) |> CompletionHandling.accept(completion)
 
       assert Minga.Buffer.content(buffer) == "foo(x)\nnext"
       assert Minga.Buffer.cursor(buffer) == {0, 3}
@@ -167,7 +181,9 @@ defmodule MingaEditor.CompletionAsyncTest do
     assert buffer_content(ctx) == "    hand(1)"
     assert buffer_cursor(ctx) == {0, 7}
 
-    assert_receive {^client, {:async_request, "textDocument/completion", params, caller, ref}}
+    assert_receive {^client,
+                    {:request_document_async, _uri, _buffer, _snapshot, "textDocument/completion",
+                     params, caller, ref}}
 
     assert params["position"] == %{"line" => 0, "character" => 7}
 
@@ -199,21 +215,120 @@ defmodule MingaEditor.CompletionAsyncTest do
              MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
   end
 
+  test "a new buffer in the same tab can accept its own completion while the old request was pending" do
+    dir = Minga.Test.TempDir.create!()
+    [path_a, path_b] = Enum.map(["first.ex", "second.ex"], &Path.join(dir, &1))
+    File.write!(path_a, "first")
+    File.write!(path_b, "second")
+    ctx = start_editor("first", file_path: path_a)
+    first = ctx.buffer
+    :ok = Minga.API.open(path_b, ctx.editor)
+    second = active_buffer(ctx)
+    on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
+    :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+
+    client = start_completion_client()
+
+    for buffer <- [first, second] do
+      Minga.LSP.SyncServer.put_clients(buffer, [client])
+      on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
+    end
+
+    send_keys_sync(ctx, "i.")
+
+    assert_receive {^client,
+                    {:request_document_async, _, ^first, _, "textDocument/completion", _, _caller,
+                     first_ref}}
+
+    :ok = Minga.API.execute(:buffer_next, ctx.editor)
+    assert active_buffer(ctx) == second
+    assert editor_mode(ctx) == :insert
+    assert_receive {^client, {:cancel_request, ^first_ref}}
+
+    send_keys_sync(ctx, ".")
+
+    assert_receive {^client,
+                    {:request_document_async, _, ^second, _, "textDocument/completion", _, caller,
+                     second_ref}}
+
+    send(caller, {:lsp_response, second_ref, {:ok, [%{"label" => "offer"}]}})
+    wait_until(ctx, fn state -> match?(%Completion{}, ModalWorkflow.completion(state)) end)
+
+    send_key_sync(ctx, 9)
+    assert Minga.Buffer.content(first) == ".first"
+    assert Minga.Buffer.content(second) == ".offersecond"
+  end
+
+  @tag :tmp_dir
+  test "opening an API picker cancels the displaced session's held resolve before the source exits",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "resolve.ex")
+    File.write!(path, "text")
+    ctx = start_editor("text", file_path: path)
+    client = start_completion_client()
+    Minga.LSP.SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
+
+    send_keys_sync(ctx, "iof")
+
+    assert_receive {^client,
+                    {:request_document_async, _, _, _, "textDocument/completion", _, caller, ref}}
+
+    raw = %{"label" => "offer"}
+    send(caller, {:lsp_response, ref, {:ok, [raw]}})
+    wait_until(ctx, fn state -> match?(%Completion{}, ModalWorkflow.completion(state)) end)
+
+    state = send_key_sync(ctx, ?n, MingaEditor.Input.mod_ctrl())
+
+    assert %CompletionSession{} =
+             session =
+             state |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
+
+    assert %Completion.Item{} =
+             item = state |> ModalWorkflow.completion() |> Completion.selected_item()
+
+    send(
+      ctx.editor,
+      {:completion_resolve, session.id, session.generation, item.provider_id, item.id}
+    )
+
+    assert_receive {^client,
+                    {:async_request, "completionItem/resolve", ^raw, editor, resolve_ref}}
+
+    :ok = Minga.API.execute(:buffer_list_all, ctx.editor)
+    assert picker_open?(ctx)
+    assert_receive {^client, {:cancel_request, ^resolve_ref}}
+
+    send(editor, {:lsp_response, resolve_ref, {:ok, %{"documentation" => "late"}}})
+    assert picker_open?(ctx)
+    :ok = GenServer.stop(ctx.buffer)
+  end
+
   defp start_completion_client do
     parent = self()
-    start_supervised!({Task, fn -> completion_client_loop(parent) end}, id: make_ref())
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(
+             %{"completionProvider" => %{"triggerCharacters" => ["."]}},
+             :utf16
+           )
+
+           send(parent, {:negotiated, self()})
+           completion_client_loop(parent)
+         end},
+        id: make_ref()
+      )
+
+    assert_receive {:negotiated, ^client}
+    client
   end
 
   defp completion_client_loop(parent) do
     receive do
-      {:"$gen_call", from, :capabilities} ->
-        GenServer.reply(from, %{"completionProvider" => %{"triggerCharacters" => ["."]}})
-
-      {:"$gen_call", from, :encoding} ->
-        GenServer.reply(from, :utf16)
-
-      {:"$gen_cast", message} ->
-        send(parent, {self(), message})
+      {:"$gen_cast", message} -> send(parent, {self(), message})
     end
 
     completion_client_loop(parent)
@@ -307,7 +422,13 @@ defmodule MingaEditor.CompletionAsyncTest do
     completion = Completion.new(CompletionSession.index(session), trigger_pos, nil)
     trigger = CompletionTrigger.new() |> CompletionTrigger.put_session(session)
     owner = state.shell_runtime.state.tab_bar.active_id
-    payload = CompletionPayload.new(owner, completion: completion, trigger: trigger)
+
+    payload =
+      CompletionPayload.new(owner,
+        buffer: state.workspace.buffers.active,
+        completion: completion,
+        trigger: trigger
+      )
 
     state =
       %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
@@ -341,26 +462,29 @@ defmodule MingaEditor.CompletionAsyncTest do
       |> Completion.parse_response({:lsp_client, client})
       |> Completion.new({0, start_char})
 
-    {buffer, CompletionHandling.accept(state, completion)}
+    {buffer,
+     state |> open_completion_modal(completion, 1) |> CompletionHandling.accept(completion)}
   end
 
-  # Answers `Minga.LSP.Client.encoding/1` like a client that negotiated `encoding`.
   defp start_encoding_responder(encoding) do
-    pid =
-      spawn_link(fn ->
-        receive_loop = fn loop ->
-          receive do
-            {:"$gen_call", from, :encoding} ->
-              GenServer.reply(from, encoding)
-              loop.(loop)
-          end
-        end
+    parent = self()
 
-        receive_loop.(receive_loop)
-      end)
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, encoding)
+           send(parent, {:negotiated, self()})
 
-    on_exit(fn -> Process.exit(pid, :kill) end)
-    pid
+           receive do
+             :stop -> :ok
+           end
+         end},
+        id: make_ref()
+      )
+
+    assert_receive {:negotiated, ^client}
+    client
   end
 
   describe "completion updates" do
@@ -391,7 +515,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       ctx = start_editor("hello")
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      snapshot = Minga.Buffer.file_sync_revision(buffer)
 
       existing = completion_from([%{"label" => "keep", "filterText" => "keep"}], {0, 0}, "")
       state = open_completion_modal(state, existing, 5)
@@ -404,12 +528,12 @@ defmodule MingaEditor.CompletionAsyncTest do
         )
 
       discarded =
-        CompletionHandling.apply_processed(state, 4, :primary, stale, {0, 0}, buffer, version)
+        CompletionHandling.apply_processed(state, 4, :primary, stale, {0, 0}, buffer, snapshot)
 
       assert labels(MingaEditor.Shell.Traditional.ModalWorkflow.completion(discarded)) == ["keep"]
 
       applied =
-        CompletionHandling.apply_processed(state, 5, :primary, stale, {0, 0}, buffer, version)
+        CompletionHandling.apply_processed(state, 5, :primary, stale, {0, 0}, buffer, snapshot)
 
       assert "stale-sentinel" in labels(
                MingaEditor.Shell.Traditional.ModalWorkflow.completion(applied)
@@ -420,7 +544,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       ctx = start_editor("hello")
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      snapshot = Minga.Buffer.file_sync_revision(buffer)
       existing = completion_from([%{"label" => "keep", "filterText" => "keep"}], {0, 0}, "")
       state = open_completion_modal(state, existing, 5)
       other = start_supervised!({BufferProcess, content: "other"}, id: {:buffer, make_ref()})
@@ -430,7 +554,42 @@ defmodule MingaEditor.CompletionAsyncTest do
       changed = %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
 
       result =
-        CompletionHandling.apply_processed(changed, 5, :primary, stale, {0, 0}, buffer, version)
+        CompletionHandling.apply_processed(changed, 5, :primary, stale, {0, 0}, buffer, snapshot)
+
+      assert labels(MingaEditor.Shell.Traditional.ModalWorkflow.completion(result)) == ["keep"]
+    end
+
+    test "legacy processed completion rejects same-version edit+undo aliasing" do
+      ctx = start_editor("hello")
+      state = editor_state(ctx)
+      buffer = state.workspace.buffers.active
+      aliased_snapshot = Minga.Buffer.file_sync_revision(buffer)
+      {_, 0, 0} = aliased_snapshot
+      existing = completion_from([%{"label" => "keep", "filterText" => "keep"}], {0, 0}, "")
+      state = open_completion_modal(state, existing, 5)
+
+      :ok = Minga.Buffer.insert_text(buffer, "x")
+      :ok = Minga.Buffer.undo(buffer)
+      assert Minga.Buffer.version(buffer) == 0
+      assert {_, 0, 2} = Minga.Buffer.file_sync_revision(buffer)
+
+      stale =
+        completion_from(
+          [%{"label" => "aliased-stale", "filterText" => "aliased-stale"}],
+          {0, 0},
+          ""
+        )
+
+      result =
+        CompletionHandling.apply_processed(
+          state,
+          5,
+          :primary,
+          stale,
+          {0, 0},
+          buffer,
+          aliased_snapshot
+        )
 
       assert labels(MingaEditor.Shell.Traditional.ModalWorkflow.completion(result)) == ["keep"]
     end
@@ -442,7 +601,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       BufferProcess.move_to(ctx.buffer, {0, 5})
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      snapshot = Minga.Buffer.file_sync_revision(buffer)
 
       existing =
         completion_from(
@@ -460,7 +619,15 @@ defmodule MingaEditor.CompletionAsyncTest do
         ])
 
       merged =
-        CompletionHandling.apply_processed(state, 5, :merge, merge_items, {0, 0}, buffer, version)
+        CompletionHandling.apply_processed(
+          state,
+          5,
+          :merge,
+          merge_items,
+          {0, 0},
+          buffer,
+          snapshot
+        )
 
       completion = MingaEditor.Shell.Traditional.ModalWorkflow.completion(merged)
 
@@ -472,13 +639,13 @@ defmodule MingaEditor.CompletionAsyncTest do
       ctx = start_editor("hello")
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      snapshot = Minga.Buffer.file_sync_revision(buffer)
       secondary = completion_from([%{"label" => "from_secondary"}], {0, 0}, "")
       state = open_completion_modal(state, secondary, 5)
       primary = completion_from([%{"label" => "from_primary"}], {0, 0}, "")
 
       merged =
-        CompletionHandling.apply_processed(state, 5, :primary, primary, {0, 0}, buffer, version)
+        CompletionHandling.apply_processed(state, 5, :primary, primary, {0, 0}, buffer, snapshot)
 
       result_labels = labels(MingaEditor.Shell.Traditional.ModalWorkflow.completion(merged))
 
@@ -492,7 +659,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       ctx = start_editor("hello")
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      snapshot = Minga.Buffer.file_sync_revision(buffer)
       completion = completion_from([%{"label" => "hello", "filterText" => "hello"}], {0, 0}, "")
       state = open_completion_modal(state, completion, 1)
       primary_ref = make_ref()
@@ -506,7 +673,7 @@ defmodule MingaEditor.CompletionAsyncTest do
           :primary,
           self(),
           buffer,
-          version,
+          snapshot,
           1,
           {0, 0}
         )
@@ -515,11 +682,11 @@ defmodule MingaEditor.CompletionAsyncTest do
           :secondary,
           self(),
           buffer,
-          version,
+          snapshot,
           1,
           {0, 0}
         )
-        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, version, {0, 0})
+        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, snapshot, {0, 0})
 
       result = CompletionHandling.dismiss(%{state | lsp: lsp})
 
@@ -528,14 +695,77 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert LSPState.fetch_pending_request(result.lsp, secondary_ref) == :error
 
       assert LSPState.fetch_pending_request(result.lsp, signature_ref) ==
-               {:ok, {:signature_help, self(), buffer, version, {0, 0}}}
+               {:ok, {:signature_help, self(), buffer, snapshot, {0, 0}}}
+    end
+
+    @tag :tmp_dir
+    test "a buffer exit retires its menu and cancels the client resolve before Tab reaches its replacement",
+         %{tmp_dir: dir} do
+      ctx = start_editor("source")
+      path = Path.join(dir, "survivor.txt")
+      File.write!(path, "survivor")
+      :ok = Minga.API.open(path, ctx.editor)
+      replacement = active_buffer(ctx)
+      :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+      assert active_buffer(ctx) == ctx.buffer
+      send_keys_sync(ctx, "i")
+
+      client = self()
+      source = ctx.buffer
+      completion = completion_from([%{"label" => "sourceItem"}], {0, 0}, "")
+      snapshot = Minga.Buffer.file_sync_revision(source)
+      resolve_ref = make_ref()
+
+      Call.replace_state(ctx.editor, fn state ->
+        state = open_completion_modal(state, completion, 1)
+        raw_item = Completion.selected_item(completion).raw
+
+        %{
+          state
+          | lsp:
+              LSPState.track_completion_resolve_request(
+                state.lsp,
+                resolve_ref,
+                client,
+                source,
+                snapshot,
+                1,
+                raw_item
+              )
+        }
+      end)
+
+      assert completion_visible?(ctx)
+      :ok = GenServer.stop(source)
+      assert_receive {:"$gen_cast", {:cancel_request, ^resolve_ref}}
+      assert active_buffer(ctx) == replacement
+      refute completion_visible?(ctx)
+
+      send_key_sync(ctx, 9)
+      refute Minga.Buffer.content(replacement) =~ "sourceItem"
+    end
+
+    test "accept refuses an offer left on screen for another active buffer" do
+      ctx = start_editor("source")
+      other = start_supervised!({BufferProcess, content: "survivor"})
+      completion = completion_from([%{"label" => "wrong buffer"}], {0, 0}, "")
+
+      state = open_completion_modal(editor_state(ctx), completion, 1)
+
+      workspace =
+        SessionState.set_buffers(state.workspace, Buffers.add(state.workspace.buffers, other))
+
+      result = CompletionHandling.accept(%{state | workspace: workspace}, completion)
+
+      assert Minga.Buffer.content(other) == "survivor"
+      assert ModalWorkflow.completion(result) == nil
     end
 
     test "direct modal dismissal drops session result and resolve refs" do
       ctx = start_editor("hello")
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      {_, version, _} = snapshot = Minga.Buffer.file_sync_revision(buffer)
       session_id = make_ref()
       result_ref = make_ref()
       accepted_ref = make_ref()
@@ -577,15 +807,16 @@ defmodule MingaEditor.CompletionAsyncTest do
       lsp =
         state.lsp
         |> LSPState.track_completion_result_request(
-          {result_ref, :primary, :pending, self(), buffer, version, session_id, 1, {0, 0}}
+          {result_ref, :primary, :pending, self(), buffer, snapshot, session_id, 1, {0, 0}}
         )
         |> LSPState.track_completion_resolve_request(
-          {resolve_ref, self(), buffer, version, session_id, 1, :accepted, item.id, item.raw}
+          {resolve_ref, self(), buffer, snapshot, session_id, 1, :accepted, item.id, item.raw}
         )
-        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, version, {0, 0})
+        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, snapshot, {0, 0})
 
       dismissed =
         state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> Map.put(:lsp, lsp)
         |> ModalWorkflow.open({:completion, payload})
         |> ModalWorkflow.dismiss()
@@ -595,9 +826,8 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert LSPState.fetch_pending_request(dismissed.lsp, resolve_ref) == :error
 
       assert LSPState.fetch_pending_request(dismissed.lsp, signature_ref) ==
-               {:ok, {:signature_help, self(), buffer, version, {0, 0}}}
+               {:ok, {:signature_help, self(), buffer, snapshot, {0, 0}}}
 
-      assert_receive {:"$gen_cast", {:cancel_request, ^result_ref}}
       assert_receive {:"$gen_cast", {:cancel_request, ^resolve_ref}}
     end
   end
@@ -617,7 +847,8 @@ defmodule MingaEditor.CompletionAsyncTest do
         provider = :pending
         client = self()
         role = if offer == :visible, do: :secondary, else: :primary
-        fact = {pending_ref, role, provider, client, buffer, version, session_id, 1, {0, 0}}
+        identity = Minga.Buffer.file_sync_revision(buffer)
+        fact = {pending_ref, role, provider, client, buffer, identity, session_id, 1, {0, 0}}
 
         session =
           CompletionSession.new(session_id, 1, buffer, version, {0, 0})
@@ -706,7 +937,6 @@ defmodule MingaEditor.CompletionAsyncTest do
         assert ModalWorkflow.completion(pasted) == nil
         assert ModalWorkflow.completion_generation(pasted) == 0
         assert LSPState.fetch_pending_request(pasted.lsp, pending_ref) == :error
-        assert_receive {:"$gen_cast", {:cancel_request, ^pending_ref}}
 
         raw = [%{"label" => "alphaLate"}]
         batch = ProviderBatch.from_response(session_id, 1, provider, client, pending_ref, raw)
@@ -727,11 +957,12 @@ defmodule MingaEditor.CompletionAsyncTest do
       Call.replace_state(ctx.editor, fn state ->
         owner = state.shell_runtime.state.tab_bar.active_id
         buffer = state.workspace.buffers.active
-        version = Minga.Buffer.version(buffer)
+        snapshot = Minga.Buffer.file_sync_revision(buffer)
         trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1}
         payload = CompletionPayload.new(owner, trigger: trigger)
 
         state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> ModalWorkflow.open({:completion, payload})
         |> Map.update!(:lsp, fn lsp ->
           LSPState.track_completion_result_request(
@@ -740,7 +971,7 @@ defmodule MingaEditor.CompletionAsyncTest do
             :primary,
             client,
             buffer,
-            version,
+            snapshot,
             1,
             {0, 0}
           )
@@ -806,8 +1037,9 @@ defmodule MingaEditor.CompletionAsyncTest do
     test "a malformed secondary merge keeps the primary batch pending" do
       ctx = start_editor("hello")
       state = editor_state(ctx)
+      state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      snapshot = Minga.Buffer.file_sync_revision(buffer)
 
       owner = state.shell_runtime.state.tab_bar.active_id
       trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1}
@@ -815,14 +1047,94 @@ defmodule MingaEditor.CompletionAsyncTest do
       state = ModalWorkflow.open(state, {:completion, payload})
 
       result =
-        CompletionHandling.apply_processed(state, 1, :merge, :failed, {0, 0}, buffer, version)
+        CompletionHandling.apply_processed(state, 1, :merge, :failed, {0, 0}, buffer, snapshot)
 
       assert ModalOverlay.match(result.shell_runtime.state.modal, :completion)
       assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(result) == nil
     end
   end
 
+  test "canceling a pending debounce releases the modal slot for a picker" do
+    ctx = start_editor("ab")
+    send_keys_sync(ctx, "A")
+    buffer = ctx.buffer
+    identity = Minga.Buffer.file_sync_revision(buffer)
+    timer = :erlang.start_timer(60_000, self(), :completion_debounce)
+    trigger = %CompletionTrigger{phase: {:debounced, timer, [self()], buffer, identity, {0, 0}}}
+
+    pending = Call.replace_state(ctx.editor, &ModalWorkflow.put_completion_trigger(&1, trigger))
+    assert ModalWorkflow.completion_generation(pending) > 0
+    :ok = Minga.Buffer.insert_char(buffer, "c")
+
+    send(ctx.editor, {:timeout, timer, :completion_debounce})
+    canceled = editor_state(ctx)
+    assert Process.read_timer(timer) == false
+    assert canceled.shell_runtime.state.modal == :none
+    assert FocusOwner.derive(PickerUI.open(canceled, CommandSource)).surface == :picker
+  end
+
   describe "session-owned runtime path" do
+    for {kind, items} <- [empty: [], filtered: [%{"label" => "banana"}]] do
+      @tag provider_items: items
+      test "Enter inserts a newline while a #{kind} completion waits for another provider", %{
+        provider_items: items
+      } do
+        ctx = start_editor("zz")
+        send_keys_sync(ctx, "A")
+        buffer = ctx.buffer
+        identity = Minga.Buffer.file_sync_revision(buffer)
+        version = Minga.Buffer.version(buffer)
+        session_id = make_ref()
+        first_ref = make_ref()
+        later_ref = make_ref()
+        client = self()
+        Minga.LSP.SyncServer.put_clients(buffer, [client])
+        on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
+
+        session =
+          CompletionSession.new(session_id, 1, buffer, version, {0, 0})
+          |> CompletionSession.register_requests([
+            {:first, client, first_ref},
+            {:later, client, later_ref}
+          ])
+
+        first_fact =
+          {first_ref, :primary, :first, client, buffer, identity, session_id, 1, {0, 0}}
+
+        later_fact =
+          {later_ref, :secondary, :later, client, buffer, identity, session_id, 1, {0, 0}}
+
+        batch = ProviderBatch.from_response(session_id, 1, :first, client, first_ref, items)
+
+        waiting =
+          Call.replace_state(ctx.editor, fn state ->
+            trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
+
+            state
+            |> ModalWorkflow.put_completion_trigger(trigger)
+            |> CompletionHandling.install_completion_tracking([later_fact])
+            |> CompletionHandling.apply_processed(first_fact, batch)
+          end)
+
+        refute completion_visible?(ctx)
+        assert FocusOwner.derive(waiting).surface == :editor
+
+        assert {:ok, {:completion_result, ^later_fact}} =
+                 LSPState.fetch_pending_request(waiting.lsp, later_ref)
+
+        later_batch =
+          ProviderBatch.from_response(session_id, 1, :later, client, later_ref, [
+            %{"label" => "zz_match"}
+          ])
+
+        ready = CompletionHandling.apply_processed(waiting, later_fact, later_batch)
+        assert FocusOwner.derive(ready).surface == :completion
+
+        send_key_sync(ctx, 13)
+        assert buffer_content(ctx) == "zz\n"
+      end
+    end
+
     test "a routed worker result is accepted only by its exact live session request" do
       ctx = start_editor("hello")
       on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
@@ -856,7 +1168,8 @@ defmodule MingaEditor.CompletionAsyncTest do
          }}
 
       fact =
-        {request_ref, :primary, provider_id, self(), buffer, version, session_id, 1, {0, 0}}
+        {request_ref, :primary, provider_id, self(), buffer,
+         Minga.Buffer.file_sync_revision(buffer), session_id, 1, {0, 0}}
 
       state = CompletionHandling.install_completion_tracking(state, [fact])
 
@@ -883,9 +1196,25 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert labels(ModalWorkflow.completion(applied)) == ["hello"]
       live_session = applied |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
       assert CompletionSession.incomplete_providers(live_session) == [{provider_id, self()}]
+
+      # A detached provider's result cannot open a menu or leave phantom pending work.
+      Minga.LSP.SyncServer.remove_buffer(buffer)
+      detached = CompletionHandling.apply_processed(returned, fact, batch)
+      assert ModalWorkflow.completion(detached) == nil
+      assert CompletionTrigger.session(ModalWorkflow.completion_trigger(detached)) == nil
+      Minga.LSP.SyncServer.put_clients(buffer, [self()])
+
+      # Undo restores the original version and cursor, not the exact request sequence.
+      assert :ok = Minga.Buffer.insert_char(buffer, "x")
+      assert :ok = Minga.Buffer.undo(buffer)
+      assert Minga.Buffer.version(buffer) == version
+      restored = CompletionHandling.apply_processed(returned, fact, batch)
+      assert ModalWorkflow.completion(restored) == nil
+
+      refute CompletionTrigger.retriggerable?(ModalWorkflow.completion_trigger(restored))
     end
 
-    test "an empty batch and the last provider failure keep their distinct outcomes" do
+    test "empty results release the modal only when no provider can continue" do
       state = "h" |> start_editor() |> editor_state()
       buffer = state.workspace.buffers.active
       version = Minga.Buffer.version(buffer)
@@ -909,18 +1238,21 @@ defmodule MingaEditor.CompletionAsyncTest do
         |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> ModalWorkflow.open({:completion, payload})
 
+      Minga.LSP.SyncServer.put_clients(buffer, [self()])
+      on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
       empty = ProviderBatch.from_response(session_id, 1, :empty, self(), empty_ref, [])
-      empty_fact = {empty_ref, :primary, :empty, self(), buffer, version, session_id, 1, {0, 0}}
+      identity = Minga.Buffer.file_sync_revision(buffer)
+      empty_fact = {empty_ref, :primary, :empty, self(), buffer, identity, session_id, 1, {0, 0}}
 
       failed_fact =
-        {failed_ref, :secondary, :failed, self(), buffer, version, session_id, 1, {0, 0}}
+        {failed_ref, :secondary, :failed, self(), buffer, identity, session_id, 1, {0, 0}}
 
       empty_then_failed =
         state
         |> CompletionHandling.apply_processed(empty_fact, empty)
         |> CompletionHandling.apply_processed(failed_fact, :failed)
 
-      assert %Completion{} = ModalWorkflow.completion(empty_then_failed)
+      assert empty_then_failed.shell_runtime.state.modal == :none
 
       still_pending = CompletionHandling.apply_processed(state, failed_fact, :failed)
 
@@ -929,94 +1261,126 @@ defmodule MingaEditor.CompletionAsyncTest do
 
       failed_then_empty = CompletionHandling.apply_processed(still_pending, empty_fact, empty)
 
-      assert ModalWorkflow.completion(failed_then_empty) == nil
+      assert failed_then_empty.shell_runtime.state.modal == :none
+
+      incomplete =
+        ProviderBatch.from_response(session_id, 1, :empty, self(), empty_ref, %{
+          "isIncomplete" => true,
+          "items" => []
+        })
+
+      waiting = CompletionHandling.apply_processed(still_pending, empty_fact, incomplete)
+      assert FocusOwner.derive(waiting).surface == :editor
+
+      session = CompletionTrigger.session(ModalWorkflow.completion_trigger(waiting))
+      assert CompletionSession.incomplete_providers(session) == [{:empty, self()}]
     end
 
-    test "complete results remain resolvable after additional prefix input" do
-      ctx = start_editor("he")
-      on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
-      state = editor_state(ctx)
-      buffer = state.workspace.buffers.active
-      :ok = BufferProcess.move_to(buffer, {0, 2})
-      version = Minga.Buffer.version(buffer)
-      provider_id = {:lsp_client, self()}
-      request_ref = make_ref()
-      session_id = make_ref()
+    for {revision, documentation} <- [current: "Full docs", restored: ""] do
+      @tag revision: revision, documentation: documentation
+      test "resolve after additional prefix input on a #{revision} revision", %{
+        revision: revision,
+        documentation: documentation
+      } do
+        ctx = start_editor("he")
+        on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
+        state = editor_state(ctx)
+        buffer = state.workspace.buffers.active
+        :ok = BufferProcess.move_to(buffer, {0, 2})
+        version = Minga.Buffer.version(buffer)
+        provider_id = {:lsp_client, self()}
+        request_ref = make_ref()
+        session_id = make_ref()
 
-      session =
-        CompletionSession.new(session_id, 1, buffer, version, {0, 0})
-        |> CompletionSession.register_requests([{provider_id, self(), request_ref}])
+        session =
+          CompletionSession.new(session_id, 1, buffer, version, {0, 0})
+          |> CompletionSession.register_requests([{provider_id, self(), request_ref}])
 
-      batch =
-        ProviderBatch.from_response(
-          session_id,
-          1,
-          provider_id,
-          self(),
-          request_ref,
-          %{"items" => [%{"label" => "hello", "filterText" => "hello"}]}
-        )
+        batch =
+          ProviderBatch.from_response(
+            session_id,
+            1,
+            provider_id,
+            self(),
+            request_ref,
+            %{"items" => [%{"label" => "hello", "filterText" => "hello"}]}
+          )
 
-      assert {:ok, session} = CompletionSession.accept_batch(session, batch)
+        assert {:ok, session} = CompletionSession.accept_batch(session, batch)
 
-      completion =
-        Completion.new(CompletionSession.items(session), {0, 0}) |> Completion.filter("he")
+        completion =
+          Completion.new(CompletionSession.items(session), {0, 0}) |> Completion.filter("he")
 
-      payload =
-        CompletionPayload.new(state.shell_runtime.state.tab_bar.active_id,
-          completion: completion,
-          trigger: %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
-        )
+        payload =
+          CompletionPayload.new(state.shell_runtime.state.tab_bar.active_id,
+            completion: completion,
+            trigger: %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
+          )
 
-      state =
-        state
-        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
-        |> ModalWorkflow.open({:completion, payload})
+        state =
+          state
+          |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
+          |> ModalWorkflow.open({:completion, payload})
 
-      Minga.LSP.SyncServer.put_clients(buffer, [self()])
-      :ok = BufferProcess.insert_char(buffer, "l")
+        Minga.LSP.SyncServer.put_clients(buffer, [self()])
+        :ok = BufferProcess.insert_char(buffer, "l")
 
-      continued = CompletionHandling.maybe_handle(state, true, ?l, 0)
-      assert labels(ModalWorkflow.completion(continued)) == ["hello"]
+        continued = CompletionHandling.maybe_handle(state, true, ?l, 0)
+        assert labels(ModalWorkflow.completion(continued)) == ["hello"]
 
-      continued_session =
-        continued |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
+        continued_session =
+          continued |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
 
-      assert continued_session.id == session_id
-      assert continued_session.generation == 1
-      assert continued_session.buffer_version == Minga.Buffer.version(buffer)
-      refute_receive {:"$gen_cast", {:async_request, "textDocument/completion", _, _, _}}, 50
+        assert continued_session.id == session_id
+        assert continued_session.generation == 1
+        assert continued_session.buffer_version == Minga.Buffer.version(buffer)
+        refute_receive {:"$gen_cast", {:request_document_async, _, _, _, _, _, _, _}}, 50
 
-      resolving = CompletionHandling.maybe_resolve_selected(continued)
+        resolving = CompletionHandling.maybe_resolve_selected(continued)
 
-      selected =
-        CompletionSession.find_item(continued_session, continued_session.selected_item_id)
+        selected =
+          CompletionSession.find_item(continued_session, continued_session.selected_item_id)
 
-      resolving =
-        CompletionHandling.flush_resolve(
-          resolving,
-          session_id,
-          1,
-          provider_id,
-          selected.id
-        )
+        resolving =
+          CompletionHandling.flush_resolve(
+            resolving,
+            session_id,
+            1,
+            provider_id,
+            selected.id
+          )
 
-      assert_receive {:"$gen_cast",
-                      {:async_request, "completionItem/resolve", raw_item, caller, resolve_ref}}
+        assert_receive {:"$gen_cast",
+                        {:async_request, "completionItem/resolve", raw_item, caller, resolve_ref}}
 
-      assert raw_item == selected.raw
-      assert caller == self()
+        assert raw_item == selected.raw
+        assert caller == self()
 
-      {resolved, effects} =
-        MingaEditor.Handlers.LspEventHandler.handle(
-          resolving,
-          {:lsp_response, resolve_ref, {:ok, %{"documentation" => "Full docs"}}}
-        )
+        if revision == :restored do
+          {path, version, sequence} = Minga.Buffer.file_sync_revision(buffer)
+          cursor = Minga.Buffer.cursor(buffer)
+          :ok = Minga.Buffer.break_undo_coalescing(buffer)
+          :ok = Minga.Buffer.insert_text(buffer, "!")
+          :ok = Minga.Buffer.undo(buffer)
+          :ok = Minga.Buffer.move_to(buffer, cursor)
 
-      assert effects == [:render_now]
+          assert {^path, ^version, restored_sequence} = Minga.Buffer.file_sync_revision(buffer)
+          assert restored_sequence > sequence
+          assert Minga.Buffer.content(buffer) == "hel"
+          assert Minga.Buffer.cursor(buffer) == cursor
+        end
 
-      assert Completion.selected_item(ModalWorkflow.completion(resolved)).documentation ==
-               "Full docs"
+        {resolved, effects} =
+          MingaEditor.Handlers.LspEventHandler.handle(
+            resolving,
+            {:lsp_response, resolve_ref, {:ok, %{"documentation" => "Full docs"}}}
+          )
+
+        assert effects == [:render_now]
+
+        assert Completion.selected_item(ModalWorkflow.completion(resolved)).documentation ==
+                 documentation
+      end
     end
 
     test "mode switch rejects a late provider response before background processing" do
@@ -1038,17 +1402,86 @@ defmodule MingaEditor.CompletionAsyncTest do
           trigger: %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
         )
 
-      state = ModalWorkflow.open(state, {:completion, payload})
+      state =
+        state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
+        |> ModalWorkflow.open({:completion, payload})
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :normal))
+
       Minga.LSP.SyncServer.put_clients(buffer, [self()])
 
       fact =
-        {request_ref, :primary, provider_id, self(), buffer, version, session_id, 1, {0, 0}}
+        {request_ref, :primary, provider_id, self(), buffer,
+         Minga.Buffer.file_sync_revision(buffer), session_id, 1, {0, 0}}
 
       returned =
         CompletionHandling.handle_completion_result(state, fact, {:ok, [%{"label" => "late"}]})
 
-      assert returned == state
+      assert ModalWorkflow.completion(returned) == nil
+      refute CompletionTrigger.retriggerable?(ModalWorkflow.completion_trigger(returned))
       refute_receive {:completion_processed, ^fact, _}, 50
+    end
+
+    @tag :tmp_dir
+    test "switching splits in insert mode and same tab retires completion and never edits the other buffer",
+         %{tmp_dir: dir} do
+      path_a = Path.join(dir, "split_a.txt")
+      path_b = Path.join(dir, "split_b.txt")
+      File.write!(path_a, "alpha")
+      File.write!(path_b, "beta")
+
+      ctx = start_editor("alpha", file_path: path_a)
+      buf_a = active_buffer(ctx)
+      {:ok, buf_b} = BufferProcess.start_link(content: "beta", file_path: path_b)
+
+      base = editor_state(ctx)
+      {:ok, tree} = MingaEditor.WindowTree.split(base.workspace.windows.tree, 1, :vertical, 2)
+
+      windows =
+        base.workspace.windows
+        |> MingaEditor.State.Windows.add_window(MingaEditor.Window.new(2, buf_b, 24, 80, {0, 0}))
+        |> MingaEditor.State.Windows.set_tree(tree)
+
+      buffers = Buffers.add_background(base.workspace.buffers, buf_b)
+
+      state = %{
+        base
+        | workspace:
+            base.workspace
+            |> SessionState.set_buffers(buffers)
+            |> SessionState.set_windows(windows)
+            |> SessionState.transition_mode(:insert)
+      }
+
+      completion =
+        completion_from([%{"label" => "alphaMatch", "insertText" => "alphaMatch"}], {0, 0}, "")
+
+      owner = state.shell_runtime.state.tab_bar.active_id
+      payload = CompletionPayload.new(owner, completion: completion)
+      opened = ModalWorkflow.open(state, {:completion, payload})
+
+      # Moving focus to split 2 retires completion immediately while staying in Insert + same tab
+      focused = MingaEditor.WindowFocus.focus(opened, 2)
+      assert focused.workspace.editing.mode == :insert
+      assert focused.shell_runtime.state.tab_bar.active_id == owner
+      assert focused.workspace.windows.active == 2
+      assert focused.workspace.buffers.active == buf_b
+      assert ModalWorkflow.completion(focused) == nil
+
+      # Even if a stale modal were still resident after pane change, accept refuses to edit buf_b or buf_a
+      stale_switched = %{
+        opened
+        | workspace: %{
+            opened.workspace
+            | windows: %{opened.workspace.windows | active: 2},
+              buffers: Buffers.switch_to_pid(opened.workspace.buffers, buf_b)
+          }
+      }
+
+      dismissed = CompletionHandling.accept(stale_switched, completion)
+      assert ModalWorkflow.completion(dismissed) == nil
+      assert Minga.Buffer.content(buf_a) == "alpha"
+      assert Minga.Buffer.content(buf_b) == "beta"
     end
   end
 end

@@ -5,7 +5,7 @@ inputs:
     description: Verified Xcode build version for the compiler cache key
     required: true
   macos-build:
-    description: macOS build version for the Zig helper cache key
+    description: macOS build version for the helper cache key
     required: true
   recovery:
     description: Run the recovery mutation and timing proof after ordinary native correctness
@@ -37,8 +37,24 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: macos/DerivedData/SourcePackages
-        key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Packages/MingaProtocol/Package.swift', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+        key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Packages/MingaProtocol/Package.swift', 'macos/Packages/MingaRustCore/Package.swift', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
         restore-keys: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Restore built MingaProtocol package
+      id: swift-protocol-build
+      uses: actions/cache/restore@v6
+      with:
+        path: macos/Packages/MingaProtocol/.build
+        key: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/Packages/MingaProtocol/**', 'docs/protocol_schema.toml') }}
+        restore-keys: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-
+
+    - name: Restore built MingaRustCore package
+      id: swift-rust-core-build
+      uses: actions/cache/restore@v6
+      with:
+        path: macos/Packages/MingaRustCore/.build
+        key: swift-rust-core-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/Packages/MingaRustCore/**', 'macos/Packages/MingaProtocol/**', 'docs/protocol_schema.toml') }}
+        restore-keys: swift-rust-core-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-
 
     - name: Configure compiler cache for correctness builds
       shell: bash
@@ -46,6 +62,7 @@ runs:
         runner_temp=$(cd "$RUNNER_TEMP" && pwd -P)
         cat > "$runner_temp/swift-cache.xcconfig" <<EOF
         MINGA_APP_PROTOCOL_PREGENERATED = 1
+        MINGA_RUST_CORE_PREBUILT = 1
         COMPILATION_CACHE_ENABLE_CACHING = YES
         COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS = YES
         COMPILATION_CACHE_CAS_PATH = $runner_temp/swift-compiler-cas
@@ -64,6 +81,16 @@ runs:
       shell: bash
       run: scripts/check_macos_release_optimization
 
+    - name: Restore BEAM test build cache
+      id: beam-test-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          deps
+          _build/test
+        key: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**') }}
+        restore-keys: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-
+
     - name: Build BEAM for native helper tests
       id: native-helper-beam
       shell: bash
@@ -71,39 +98,88 @@ runs:
         TIMEFORMAT='[timing] Native helper BEAM build: %3Rs'
         time env MIX_ENV=test mix compile || exit $?
 
-    - name: Restore built Zig helpers
-      id: zig-helpers
+    - name: Save BEAM test build cache
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          deps
+          _build/test
+        key: ${{ steps.beam-test-cache.outputs.cache-primary-key }}
+
+    - name: Restore built Rust helpers
+      id: rust-helpers
       uses: actions/cache/restore@v6
       with:
         path: |
           priv/minga-lsp-guard
           priv/minga-hook-runner
           priv/minga-run
-        key: swift-zig-helpers-v4-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('zig/src/lsp_guard.c', 'zig/src/hook_runner_main.zig', 'zig/src/pty.zig', 'zig/src/pty_os.c', 'zig/src/run_main.zig', 'zig/build.zig') }}
+          priv/minga-shell-output-reader
+          priv/minga-atomic-save
+        key: swift-rust-helpers-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('mix/compilers/minga_rust_helpers.ex', 'rust/minga-helpers/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
 
-    - uses: mlugg/setup-zig@v2
-      if: steps.zig-helpers.outputs.cache-hit != 'true'
+    # Keyed on the whole Rust workspace, so a path dependency the library gains later invalidates it without editing this key (ci.yml derives the same set from the manifests).
+    - name: Restore built Rust macOS core
+      id: rust-macos-core
+      uses: actions/cache/restore@v6
       with:
-        version: 0.17.1
-        use-cache: false
+        path: rust/target/release/libminga_macos_core.a
+        key: swift-rust-macos-core-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('rust/**', '!rust/target/**') }}
 
-    - name: Build the Zig helpers
-      if: steps.zig-helpers.outputs.cache-hit != 'true'
+    - name: Install the pinned Rust toolchain
+      if: steps.rust-helpers.outputs.cache-hit != 'true' || steps.rust-macos-core.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        zig cc -std=c11 -Wall -Wextra -Werror zig/src/lsp_guard.c -o priv/minga-lsp-guard
-        (cd zig && zig build-exe src/hook_runner_main.zig -lc -femit-bin=../priv/minga-hook-runner)
-        (cd zig && zig build run-install -Doptimize=ReleaseSafe && cp zig-out/bin/minga-run ../priv/minga-run)
+        if ! command -v rustup > /dev/null; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        fi
+        (cd rust && rustup toolchain install)
 
-    - name: Save built Zig helpers
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zig-helpers.outputs.cache-hit != 'true'
+    - name: Build the Rust helpers
+      if: steps.rust-helpers.outputs.cache-hit != 'true'
+      shell: bash
+      run: mix compile.minga_rust_helpers
+
+    - name: Build the Rust macOS core static library
+      if: steps.rust-macos-core.outputs.cache-hit != 'true'
+      shell: bash
+      run: (cd rust && cargo build --locked --release -p minga-macos-core)
+
+    - name: Save built Rust helpers
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-helpers.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: |
           priv/minga-lsp-guard
           priv/minga-hook-runner
           priv/minga-run
-        key: ${{ steps.zig-helpers.outputs.cache-primary-key }}
+          priv/minga-shell-output-reader
+          priv/minga-atomic-save
+        key: ${{ steps.rust-helpers.outputs.cache-primary-key }}
+
+    - name: Save built Rust macOS core
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-macos-core.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: rust/target/release/libminga_macos_core.a
+        key: ${{ steps.rust-macos-core.outputs.cache-primary-key }}
+
+    - name: Link the Apple Silicon Release app
+      env:
+        XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+      shell: bash
+      run: |
+        xcodebuild -project macos/Minga.xcodeproj -scheme Minga \
+          -configuration Release -derivedDataPath macos/DerivedData \
+          CODE_SIGNING_ALLOWED=NO build
+        archs="$(lipo -archs macos/DerivedData/Build/Products/Release/Minga.app/Contents/MacOS/Minga)"
+        if [[ "$archs" != arm64 ]]; then
+          echo "::error::Expected an arm64-only Release app, found: $archs"
+          exit 1
+        fi
 
     - name: Verify language server cleanup on quit and SIGKILL
       shell: bash
@@ -123,15 +199,31 @@ runs:
       id: native-units
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+        # The runner reads this from its own environment, not from the xcconfig, and only verifies the library restored or built above instead of running Cargo, which a full Rust cache hit never installs.
+        MINGA_RUST_CORE_PREBUILT: "1"
       shell: bash
       run: scripts/test_macos_unit --output-dir macos-unit-evidence
 
     - name: Save SwiftPM packages
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true'
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: macos/DerivedData/SourcePackages
         key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
+
+    - name: Save built MingaProtocol package
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swift-protocol-build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: macos/Packages/MingaProtocol/.build
+        key: ${{ steps.swift-protocol-build.outputs.cache-primary-key }}
+
+    - name: Save built MingaRustCore package
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swift-rust-core-build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: macos/Packages/MingaRustCore/.build
+        key: ${{ steps.swift-rust-core-build.outputs.cache-primary-key }}
 
     # Run after native units, which also use the worker's general pasteboard.
     - name: Test native system clipboard exact text

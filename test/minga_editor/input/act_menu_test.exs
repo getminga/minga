@@ -359,11 +359,14 @@ defmodule MingaEditor.Input.ActMenuTest do
     window = state.workspace.windows.active
     change(buffer, 0, "ONE", "task")
     :ok = Buffer.set_read_only(buffer, true)
-    %{review_lease: lease} = Buffer.renderer_consume(buffer)
+    %{review_lease: lease, change_sequence: sequence} = Buffer.renderer_consume(buffer)
     assert {:ok, [{:text, id, {0, 0}, 0}]} = Buffer.render_review_regions(buffer, lease, [{0, 0}])
 
     index =
-      TextInteractionIndex.publish_gutters(TextInteractionIndex.new(), %{window => {1, lease}})
+      TextInteractionIndex.publish_gutters(
+        TextInteractionIndex.new(),
+        %{window => {1, lease, {elem(lease, 1), sequence}}}
+      )
 
     render = Render.connect_renderer(state.render, self(), TextInteractionIndex.reader(index))
     state = %{state | render: render}
@@ -565,9 +568,12 @@ defmodule MingaEditor.Input.ActMenuTest do
         MingaEditor.State.Mouse.set_hover(state.workspace.mouse, row, col)
       )
 
+    state = %{state | workspace: workspace}
+    observation = CodeHoverWorkflow.pointer_observation(state, row, col, nil)
+
     for {cursor, key} <- [{{0, 0}, ""}, {{2, 0}, "g."}] do
       :ok = Buffer.move_to(buffer, cursor)
-      hovered = CodeHoverWorkflow.open_pointer(%{state | workspace: workspace})
+      hovered = CodeHoverWorkflow.open_pointer(state, observation)
       popup = MingaEditor.Shell.Runtime.state(hovered.shell_runtime).hover_popup
       assert %{code_source: %{position: {2, 0}, actions_key: ^key}} = popup
 
@@ -813,6 +819,133 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert "Reject change" in labels
     assert "Show diff" in labels
     assert "Open agent" in labels
+  end
+
+  test "open_ribbon and confirm_review_reject reject an edit+undo that aliases Buffer.version" do
+    state = TestHelpers.base_state(content: "one\nmine\n")
+    buffer = state.workspace.buffers.active
+    window = state.workspace.windows.active
+    change(buffer, 0, "ONE", "task")
+    %{review_lease: lease, change_sequence: seq0} = Buffer.renderer_consume(buffer)
+    version = elem(lease, 1)
+    assert {:ok, [{:text, id, {0, 0}, 0}]} = Buffer.render_review_regions(buffer, lease, [{0, 0}])
+
+    index =
+      TextInteractionIndex.publish_gutters(
+        TextInteractionIndex.new(),
+        %{window => {1, lease, {version, seq0}}}
+      )
+
+    render = Render.connect_renderer(state.render, self(), TextInteractionIndex.reader(index))
+    state = %{state | render: render}
+
+    # Edit and undo aliases version back to the lease version while advancing sequence.
+    assert :ok = Buffer.move_to(buffer, {1, 0})
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    {^version, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
+
+    ribbon_rejected = ActMenuWorkflow.open_ribbon(state, window, 1, {:text, id, {0, 0}}, {0, 0})
+    assert ActMenuWorkflow.current(ribbon_rejected) == nil
+
+    assert NoticeWorkflow.message(ribbon_rejected) ==
+             "The target changed. Open the act menu again."
+
+    # confirm_review_reject also refuses nil snapshot or an aliased snapshot sequence.
+    assert {:ok, target, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "task"}})
+    file = {window, buffer, version, {0, 0}}
+    review_source = {:review, file, target, 1, {:visual, nil, {0, 0}}}
+    {path, ^version, current_seq} = Buffer.file_sync_revision(buffer)
+    stale_snapshot = {path, version, current_seq - 1}
+
+    assert NoticeWorkflow.message(
+             ActMenuWorkflow.confirm_review_reject(state, review_source, nil)
+           ) ==
+             "The target changed. Open the act menu again."
+
+    assert NoticeWorkflow.message(
+             ActMenuWorkflow.confirm_review_reject(state, review_source, stale_snapshot)
+           ) == "The target changed. Open the act menu again."
+
+    assert Buffer.content(buffer) == "ONE\nmine\n"
+  end
+
+  test "Vim Search preserves Ctrl-. Act menu for Submit and Cancel while normal search typing bypasses passive overlays" do
+    ctx = start_editor("alpha\nbeta\nalpha\n")
+
+    searching = send_keys_sync(ctx, "/be")
+    assert editor_mode(ctx) == :search
+    assert searching.workspace.editing.mode_state.input == "be"
+    assert ActMenuWorkflow.current(searching) == nil
+
+    # Ctrl-. opens the Search Act menu instead of typing '.' or losing the prompt
+    opened = send_key_sync(ctx, ?., 0x02)
+
+    assert %{title: "Search", lead: [submit], rows: [cancel]} =
+             opened |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert submit.label == "Submit"
+    assert cancel.label == "Cancel"
+    assert opened.workspace.editing.mode_state.input == "be"
+
+    # Cancelling via 'c' exits Search without advancing to the match
+    cancelled = send_keys_sync(ctx, "c")
+    assert ActMenuWorkflow.current(cancelled) == nil
+    assert editor_mode(ctx) == :normal
+    assert buffer_cursor(ctx) == {0, 0}
+
+    # Re-open search, open Act menu, and Submit via Enter to jump to "beta"
+    send_keys_sync(ctx, "/beta")
+    send_key_sync(ctx, ?., 0x02)
+    submitted = send_key_sync(ctx, 13, 0)
+    assert ActMenuWorkflow.current(submitted) == nil
+    assert editor_mode(ctx) == :normal
+    assert buffer_cursor(ctx) == {1, 0}
+  end
+
+  test "ActMenu owns Escape ahead of an open :scope WhichKey and Ctrl-. dismisses :scope WhichKey" do
+    state =
+      TestHelpers.base_state(content: "before")
+      |> PromptUI.open(MingaEditor.UI.Prompt.AgentSessionRename,
+        kind: :text,
+        label: "Rename session:"
+      )
+
+    scope_wk = MingaEditor.Input.WhichKey.open(state)
+    assert scope_wk.shell_runtime.state.whichkey.owner == :scope
+    assert scope_wk.shell_runtime.state.whichkey.node != nil
+
+    # Even if :scope WhichKey and ActMenu coexist in state, Escape goes to ActMenu first
+    both =
+      ActMenuWorkflow.replace(
+        scope_wk,
+        ActMenu.new(
+          "Prompt act",
+          :neutral,
+          nil,
+          {:prompt, 1},
+          [{"This prompt", "y", "Yes", "y", "", false, {:prompt, :yes}}],
+          []
+        )
+      )
+
+    assert both.shell_runtime.state.whichkey.owner == :scope
+    assert ActMenuWorkflow.current(both) != nil
+
+    after_esc = Router.route_key(both, 27, 0)
+    assert ActMenuWorkflow.current(after_esc) == nil
+    assert PromptUI.open?(after_esc)
+    assert after_esc.shell_runtime.state.whichkey.owner == :scope
+
+    # Opening ActMenu for typing via Ctrl-. dismisses :scope WhichKey and Escape closes ActMenu
+    after_ctrl_dot = Router.route_key(scope_wk, ?., 0x02)
+    assert after_ctrl_dot.shell_runtime.state.whichkey.node == nil
+    assert ActMenuWorkflow.current(after_ctrl_dot) != nil
+
+    closed = Router.route_key(after_ctrl_dot, 27, 0)
+    assert ActMenuWorkflow.current(closed) == nil
+    assert PromptUI.open?(closed)
   end
 
   defp change(buffer, row, text, task),

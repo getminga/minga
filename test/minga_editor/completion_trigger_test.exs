@@ -1,11 +1,13 @@
 defmodule MingaEditor.CompletionTriggerTest do
   @moduledoc "Tests for CompletionTrigger: debounce fan-out to multiple LSP clients."
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Buffer.CursorContext
+  alias Minga.LSP.SyncServer
   alias Minga.Editing.Completion.Session
   alias Minga.Editing.Completion.ProviderBatch
   alias MingaEditor.CompletionTrigger
@@ -15,13 +17,12 @@ defmodule MingaEditor.CompletionTriggerTest do
       trigger = CompletionTrigger.new()
 
       assert trigger == %CompletionTrigger{phase: :idle, gen: 0}
-      assert Map.keys(Map.from_struct(trigger)) |> Enum.sort() == [:gen, :phase, :session]
       assert CompletionTrigger.generation(trigger) == 0
     end
   end
 
   describe "maybe_trigger/4" do
-    test "tracks distinct providers in order and sends requests before superseding", %{
+    test "tracks distinct providers in order when superseding a session", %{
       tmp_dir: tmp_dir
     } do
       path = Path.join(tmp_dir, "test_replace_trigger.ex")
@@ -32,6 +33,7 @@ defmodule MingaEditor.CompletionTriggerTest do
       secondary = start_client(:utf16)
       BufferProcess.move_to(buf, {0, 3})
       context = Minga.Buffer.cursor_context(buf)
+      identity = CursorContext.identity(context)
       old_ref = make_ref()
 
       old_session =
@@ -48,14 +50,13 @@ defmodule MingaEditor.CompletionTriggerTest do
                   session: %Session{id: session_id} = session
                 },
                 [
-                  {primary_ref, :primary, {:lsp_client, ^primary}, ^primary, ^buf, version,
+                  {primary_ref, :primary, {:lsp_client, ^primary}, ^primary, ^buf, ^identity,
                    session_id, 2, {0, 3}},
                   {secondary_ref, :secondary, {:lsp_client, ^secondary}, ^secondary, ^buf,
-                   version, session_id, 2, {0, 3}}
+                   ^identity, session_id, 2, {0, 3}}
                 ]} = CompletionTrigger.maybe_trigger(trigger, ".", buf, context)
 
         assert session_id != old_session.id
-        assert version == context.version
         assert session.provider_order == [{:lsp_client, primary}, {:lsp_client, secondary}]
 
         assert session.provider_requests == %{
@@ -65,14 +66,12 @@ defmodule MingaEditor.CompletionTriggerTest do
 
         assert_receive {^primary, first_message}
 
-        assert {:async_request, "textDocument/completion", first_params, _caller, ^primary_ref} =
-                 first_message
-
-        assert_receive {^primary, {:cancel_request, ^old_ref}}
+        assert {:request_document_async, _uri, ^buf, _snapshot, "textDocument/completion",
+                first_params, _caller, ^primary_ref} = first_message
 
         assert_receive {^secondary,
-                        {:async_request, "textDocument/completion", second_params, _caller,
-                         ^secondary_ref}}
+                        {:request_document_async, _uri, ^buf, _snapshot,
+                         "textDocument/completion", second_params, _caller, ^secondary_ref}}
 
         assert first_params["position"] == %{"line" => 0, "character" => 3}
         assert second_params["position"] == %{"line" => 0, "character" => 2}
@@ -82,19 +81,19 @@ defmodule MingaEditor.CompletionTriggerTest do
       end
     end
 
-    test "identifier debounce phase sends only the generation message", %{tmp_dir: tmp_dir} do
+    test "identifier debounce phase sends the armed timer's identity", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "test_debounce.ex")
       File.write!(path, "")
       {:ok, buf} = BufferProcess.start_link(file_path: path)
       :ok = BufferProcess.insert_char(buf, "a")
       :ok = BufferProcess.insert_char(buf, "b")
       clients = [self()]
-      version = Minga.Buffer.version(buf)
+      identity = Minga.Buffer.file_sync_revision(buf)
       Minga.LSP.SyncServer.put_clients(buf, clients)
 
       try do
         assert {%CompletionTrigger{
-                  phase: {:debounced, timer, ^clients, ^buf, ^version, {0, 0}},
+                  phase: {:debounced, timer, ^clients, ^buf, ^identity, {0, 0}},
                   gen: 1
                 }, []} =
                  CompletionTrigger.maybe_trigger(
@@ -105,7 +104,7 @@ defmodule MingaEditor.CompletionTriggerTest do
                  )
 
         assert is_reference(timer)
-        assert_receive {:completion_debounce, 1}
+        assert_receive {:timeout, ^timer, :completion_debounce}
       after
         Minga.LSP.SyncServer.remove_buffer(buf)
         GenServer.stop(buf)
@@ -171,59 +170,9 @@ defmodule MingaEditor.CompletionTriggerTest do
                {0, byte_size("λe\u0301_")}
              ) == "val"
     end
-
-    test "trigger requests convert the byte cursor to the client's UTF-16 position", %{
-      tmp_dir: tmp_dir
-    } do
-      text = "λ."
-      path = Path.join(tmp_dir, "test_position_encoding.ex")
-      File.write!(path, text)
-      {:ok, buf} = BufferProcess.start_link(file_path: path)
-      BufferProcess.move_to(buf, {0, byte_size(text)})
-      Minga.LSP.SyncServer.put_clients(buf, [self()])
-
-      try do
-        assert {%CompletionTrigger{
-                  phase: {:pending, {0, 3}},
-                  session: %Session{id: session_id}
-                },
-                [
-                  {ref, :primary, {:lsp_client, client}, client, ^buf, _version, session_id, 1,
-                   {0, 3}}
-                ]} =
-                 CompletionTrigger.maybe_trigger(
-                   CompletionTrigger.new(),
-                   ".",
-                   buf,
-                   Minga.Buffer.cursor_context(buf)
-                 )
-
-        assert_receive {:"$gen_cast",
-                        {:async_request, "textDocument/completion", params, _caller, ^ref}}
-
-        assert params["position"] == %{"line" => 0, "character" => 2}
-      after
-        Minga.LSP.SyncServer.remove_buffer(buf)
-        GenServer.stop(buf)
-      end
-    end
   end
 
   describe "flush_debounce/2" do
-    test "wrong generation debounce flush sends no LSP request" do
-      {:ok, buf} = BufferProcess.start_link(file_path: "/tmp/test_wrong_gen.ex", content: "ab")
-      timer = Process.send_after(self(), :old_debounce, 10_000)
-
-      trigger = %CompletionTrigger{
-        phase: {:debounced, timer, [self()], buf, Minga.Buffer.version(buf), {0, 0}},
-        gen: 3
-      }
-
-      assert {^trigger, []} = CompletionTrigger.flush_debounce(trigger, 2)
-      refute_receive {:"$gen_cast", {:async_request, "textDocument/completion", _, _, _}}
-      GenServer.stop(buf)
-    end
-
     test "current debounce flush sends requests and returns captured origin facts", %{
       tmp_dir: tmp_dir
     } do
@@ -233,9 +182,15 @@ defmodule MingaEditor.CompletionTriggerTest do
 
       me = self()
       BufferProcess.move_to(buf, {0, 5})
-      version = Minga.Buffer.version(buf)
+      identity = Minga.Buffer.file_sync_revision(buf)
       timer = Process.send_after(self(), :old_debounce, 10_000)
-      trigger = %CompletionTrigger{phase: {:debounced, timer, [me], buf, version, {0, 3}}, gen: 4}
+
+      trigger = %CompletionTrigger{
+        phase: {:debounced, timer, [me], buf, identity, {0, 3}},
+        gen: 4
+      }
+
+      register_client(buf, me)
 
       assert {%CompletionTrigger{
                 phase: {:pending, {0, 3}},
@@ -243,32 +198,54 @@ defmodule MingaEditor.CompletionTriggerTest do
                 session: %Session{id: session_id}
               },
               [
-                {ref, :primary, {:lsp_client, ^me}, ^me, ^buf, ^version, session_id, 4, {0, 3}}
+                {ref, :primary, {:lsp_client, ^me}, ^me, ^buf, ^identity, session_id, 4, {0, 3}}
               ]} =
-               CompletionTrigger.flush_debounce(trigger, 4)
+               CompletionTrigger.flush_debounce(trigger, timer)
 
       assert_receive {:"$gen_cast",
-                      {:async_request, "textDocument/completion", _params, _caller, ^ref}}
+                      {:request_document_async, _uri, ^buf, _snapshot, "textDocument/completion",
+                       _params, _caller, ^ref}}
 
       GenServer.stop(buf)
     end
 
-    test "newer generation makes an older debounce message inert", %{tmp_dir: tmp_dir} do
+    test "a canceled timer cannot flush a new debounce with the same request generation", %{
+      tmp_dir: tmp_dir
+    } do
       path = Path.join(tmp_dir, "test_stale_debounce.ex")
       File.write!(path, "ab")
       {:ok, buf} = BufferProcess.start_link(file_path: path)
+      register_client(buf, self())
+      identity = Minga.Buffer.file_sync_revision(buf)
 
-      old_timer = Process.send_after(self(), :old_debounce, 10_000)
-      new_timer = Process.send_after(self(), :new_debounce, 10_000)
+      old_timer = :erlang.start_timer(60_000, self(), :completion_debounce)
 
-      trigger = %CompletionTrigger{
-        phase: {:debounced, new_timer, [self()], buf, Minga.Buffer.version(buf), {0, 0}},
-        gen: 6
+      old = %CompletionTrigger{
+        phase: {:debounced, old_timer, [self()], buf, identity, {0, 0}},
+        gen: 1
       }
 
-      assert {^trigger, []} = CompletionTrigger.flush_debounce(trigger, 5)
-      assert Process.cancel_timer(old_timer) != false
-      refute_receive {:"$gen_cast", {:async_request, "textDocument/completion", _, _, _}}
+      CompletionTrigger.dismiss(old)
+
+      new_timer = :erlang.start_timer(60_000, self(), :completion_debounce)
+
+      new = %CompletionTrigger{
+        old
+        | phase: {:debounced, new_timer, [self()], buf, identity, {0, 0}}
+      }
+
+      assert {^new, []} = CompletionTrigger.flush_debounce(new, old_timer)
+      refute_receive {:"$gen_cast", {:request_document_async, _, _, _, _, _, _, _}}
+
+      assert {%CompletionTrigger{phase: {:pending, {0, 0}}},
+              [{ref, :primary, _, _, ^buf, ^identity, _, 1, {0, 0}}]} =
+               CompletionTrigger.flush_debounce(new, new_timer)
+
+      assert_receive {:"$gen_cast",
+                      {:request_document_async, _uri, ^buf, _snapshot, "textDocument/completion",
+                       _params, _caller, ^ref}}
+
+      Process.cancel_timer(new_timer)
       GenServer.stop(buf)
     end
   end
@@ -283,7 +260,7 @@ defmodule MingaEditor.CompletionTriggerTest do
       timer = Process.send_after(self(), :dismissed_debounce, 10_000)
 
       trigger = %CompletionTrigger{
-        phase: {:debounced, timer, [self()], self(), 1, {0, 0}},
+        phase: {:debounced, timer, [self()], self(), {nil, 1, 1}, {0, 0}},
         gen: 6
       }
 
@@ -302,11 +279,19 @@ defmodule MingaEditor.CompletionTriggerTest do
           {:second, self(), second_ref}
         ])
 
-      trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
+      first = watch_attempt(first_ref)
+      second = watch_attempt(second_ref)
+
+      trigger = %CompletionTrigger{
+        phase: {:pending, {0, 0}},
+        gen: 1,
+        session: session,
+        attempts: %{first_ref => first, second_ref => second}
+      }
 
       assert CompletionTrigger.dismiss(trigger) == %CompletionTrigger{phase: :idle, gen: 1}
-      assert_receive {:"$gen_cast", {:cancel_request, ^first_ref}}
-      assert_receive {:"$gen_cast", {:cancel_request, ^second_ref}}
+      assert_receive {:canceled, ^first_ref}
+      assert_receive {:canceled, ^second_ref}
     end
   end
 
@@ -317,6 +302,8 @@ defmodule MingaEditor.CompletionTriggerTest do
       {:ok, buf} = BufferProcess.start_link(file_path: path)
       BufferProcess.move_to(buf, {0, 5})
       context = Minga.Buffer.cursor_context(buf)
+      identity = CursorContext.identity(context)
+      register_client(buf, self())
       session = Session.new(make_ref(), 1, buf, context.version, {0, 0})
       request_ref = make_ref()
       session = Session.register_requests(session, [{:provider, self(), request_ref}])
@@ -335,20 +322,20 @@ defmodule MingaEditor.CompletionTriggerTest do
       trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
 
       assert {%CompletionTrigger{session: %Session{id: session_id, generation: 2}},
-              [{ref, :primary, :provider, client, ^buf, version, session_id, 2, {0, 0}}]} =
+              [{ref, :primary, :provider, client, ^buf, ^identity, session_id, 2, {0, 0}}]} =
                CompletionTrigger.retrigger_incomplete(trigger, context)
 
       assert client == self()
-      assert version == context.version
 
       assert_receive {:"$gen_cast",
-                      {:async_request, "textDocument/completion", params, _caller, ^ref}}
+                      {:request_document_async, _uri, ^buf, _snapshot, "textDocument/completion",
+                       params, _caller, ^ref}}
 
       assert params["context"] == %{"triggerKind" => 3}
       GenServer.stop(buf)
     end
 
-    test "cancels an in-flight provider request before sending its replacement", %{
+    test "cancels an in-flight provider request when requesting its replacement", %{
       tmp_dir: tmp_dir
     } do
       path = Path.join(tmp_dir, "test_pending_retrigger.ex")
@@ -356,45 +343,81 @@ defmodule MingaEditor.CompletionTriggerTest do
       context = Minga.Buffer.cursor_context(buf)
       client = self()
       old_ref = make_ref()
+      register_client(buf, client)
 
       session =
         Session.new(make_ref(), 1, buf, context.version, {0, 0})
         |> Session.register_requests([{:provider, client, old_ref}])
 
-      trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
+      trigger = %CompletionTrigger{
+        phase: {:pending, {0, 0}},
+        gen: 1,
+        session: session,
+        attempts: %{old_ref => watch_attempt(old_ref)}
+      }
 
       assert {%CompletionTrigger{gen: 2},
               [{ref, :primary, :provider, ^client, ^buf, _version, _session_id, 2, {0, 0}}]} =
                CompletionTrigger.retrigger_incomplete(trigger, context)
 
-      assert_receive {:"$gen_cast", first_message}
-      assert first_message == {:cancel_request, old_ref}
+      assert_receive {:canceled, ^old_ref}
 
       assert_receive {:"$gen_cast",
-                      {:async_request, "textDocument/completion", params, _caller, ^ref}}
+                      {:request_document_async, _uri, ^buf, _snapshot, "textDocument/completion",
+                       params, _caller, ^ref}}
 
       assert params["context"] == %{"triggerKind" => 3}
       GenServer.stop(buf)
     end
   end
 
-  defp start_client(encoding) do
-    parent = self()
-    start_supervised!({Task, fn -> client_loop(parent, encoding) end}, id: make_ref())
+  defp register_client(buffer, client) do
+    if client == self(), do: Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+    SyncServer.put_clients(buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(buffer) end)
   end
 
-  defp client_loop(parent, encoding) do
+  defp watch_attempt(ref) do
+    parent = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         receive do
+           :cancel_document_request -> send(parent, {:canceled, ref})
+         end
+       end},
+      id: ref
+    )
+  end
+
+  defp start_client(encoding) do
+    parent = self()
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(
+             %{"completionProvider" => %{"triggerCharacters" => ["."]}},
+             encoding
+           )
+
+           send(parent, {:negotiated, self()})
+           client_loop(parent)
+         end},
+        id: make_ref()
+      )
+
+    assert_receive {:negotiated, ^client}
+    client
+  end
+
+  defp client_loop(parent) do
     receive do
-      {:"$gen_call", from, :capabilities} ->
-        GenServer.reply(from, %{"completionProvider" => %{"triggerCharacters" => ["."]}})
-
-      {:"$gen_call", from, :encoding} ->
-        GenServer.reply(from, encoding)
-
-      {:"$gen_cast", message} ->
-        send(parent, {self(), message})
+      {:"$gen_cast", message} -> send(parent, {self(), message})
     end
 
-    client_loop(parent, encoding)
+    client_loop(parent)
   end
 end

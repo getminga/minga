@@ -6,8 +6,10 @@ import Foundation
 enum PreviewSnapshotPolicy {
     private static let fullShellViews: Set<String> = ["EditorChromeView", "AgentChromeView", "AgentWorkspaceChromeView", "DiagnosticsEditorView", "InsertModeEditorView", "HoverEditorView", "SignatureHelpEditorView"]
     private static let renderedWindowViews = fullShellViews.union([
-        "AgentChatView", "AgentChatStreaming", "AgentChatApproval", "AgentChatApprovalComposerFocused",
-        "AgentChatError", "AgentChatCompletion", "AgentChatSummary"
+        "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused",
+        "AgentChatError", "AgentChatCompletion", "AgentChatSummary",
+        "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt",
+        "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte"
     ])
     private static let eagerLayoutViews: Set<String> = ["GitStatusView", "FileTreeView", "FileTreeEmpty", "FileTreeError", "FileTreeDeep", "GitStatusClean", "GitStatusConflict", "GitStatusDense", "FileTreeRename"]
 
@@ -51,7 +53,7 @@ enum PreviewSnapshotPolicy {
         case "OutputDrawerNarrow": CGSize(width: 180, height: 250)
         case "SettingsView": CGSize(width: 600, height: 480)
         case "ObservatoryView": CGSize(width: 320, height: 640)
-        case "AgentChatView", "AgentChatStreaming", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary": CGSize(width: 760, height: 600)
+        case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt", "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte": CGSize(width: 760, height: 600)
         case "PickerOverlay": CGSize(width: 600, height: 400)
         case "PickerModelRows": CGSize(width: 680, height: 900)
         case "PickerMixedScroll": CGSize(width: 680, height: 600)
@@ -95,14 +97,11 @@ enum PreviewSnapshotPolicy {
         return eagerLayoutViews.contains(viewName)
     }
 
-    /// Waits until a static fixture's frame is presented, asking for another draw before each poll.
-    ///
-    /// A fixture commits one frame and nothing follows it. Core Animation does not always report a lone drawable as presented when its window has only just become visible, and the editor publishes a presentation only from that report. The running app is repaired by its next frame, so the fixture has to supply one. Returns false when the timeout passes or the task is cancelled.
+    /// Observes the fixture's normal asynchronous presentation without manufacturing redraw demand.
     @MainActor
     static func waitForPresentation(
         timeout: Duration,
         pollInterval: Duration = .milliseconds(16),
-        requestFrame: @MainActor () -> Void,
         isPresented: @MainActor () -> Bool
     ) async -> Bool {
         let clock = ContinuousClock()
@@ -110,7 +109,6 @@ enum PreviewSnapshotPolicy {
         while !Task.isCancelled {
             if isPresented() { return true }
             guard clock.now < deadline else { return false }
-            requestFrame()
             do {
                 try await clock.sleep(until: min(deadline, clock.now.advanced(by: pollInterval)))
             } catch {

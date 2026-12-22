@@ -21,7 +21,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
     tmp_dir: dir
   } do
     {list, paths} = files(dir, ["one.txt", "two.txt", "three.txt"])
-    target = open_file(Enum.at(paths, -1))
+    target = open_file(List.last(paths))
     {state, buffer} = export(list)
     dragged = result_pointer(state, buffer, [{:press, 0}, {:drag, 1}, {:release, 1}])
     assert {_, ^buffer, _, ^list} = ResultListWorkflow.focused(dragged)
@@ -154,7 +154,9 @@ defmodule MingaEditor.ResultListWorkflowTest do
     original = "zero\nneedle\nlast\n"
     File.write!(path, original)
     buffer = open_file(path)
-    {state, _list} = export(location(path, original, {1, 3}, {buffer, Buffer.version(buffer)}))
+
+    {state, _list} =
+      export(location(path, original, {1, 3}, {buffer, Buffer.sync_revision(buffer)}))
 
     QuickfixWorkflow.each(state, "normal rX")
     assert Buffer.content(buffer) == "zero\nneeXle\nlast\n"
@@ -169,7 +171,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
     buffer = open_file(path)
 
     {state, list_buffer} =
-      export(location(path, original, {1, 0}, {buffer, Buffer.version(buffer)}))
+      export(location(path, original, {1, 0}, {buffer, Buffer.sync_revision(buffer)}))
 
     :ok = Buffer.move_to(buffer, {0, 0})
     :ok = Buffer.insert_text(buffer, "inserted\n")
@@ -179,6 +181,27 @@ defmodule MingaEditor.ResultListWorkflowTest do
     assert NoticeWorkflow.message(refused) == "The quickfix location is unavailable"
     assert Buffer.pid_for_path(path) == {:ok, buffer}
     assert Buffer.content(buffer) == "inserted\nzero\nneedle\nlast\n"
+  end
+
+  test "cdo rejects an undo-aliased {buffer, {version, old_sequence}} target", %{tmp_dir: dir} do
+    path = Path.join(dir, "alias_target.txt")
+    original = "zero\nneedle\nlast\n"
+    File.write!(path, original)
+    buffer = open_file(path)
+    rev0 = Buffer.sync_revision(buffer)
+
+    {state, list_buffer} = export(location(path, original, {1, 0}, {buffer, rev0}))
+
+    :ok = Buffer.insert_text(buffer, "X")
+    :ok = Buffer.undo(buffer)
+    {v_after, s_after} = Buffer.sync_revision(buffer)
+    assert v_after == elem(rev0, 0)
+    assert s_after > elem(rev0, 1)
+
+    refused = QuickfixWorkflow.each(state, "normal dd")
+    assert refused.workspace.buffers.active == list_buffer
+    assert NoticeWorkflow.message(refused) == "The quickfix location is unavailable"
+    assert Buffer.content(buffer) == original
   end
 
   test "a location removed after export neither opens a split nor leaves a hidden buffer", %{
@@ -285,7 +308,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
 
   defp result_pointer(state, buffer, events, button \\ :left) do
     window = state.workspace.windows.active
-    version = Buffer.version(buffer)
+    {version, sequence} = Buffer.sync_revision(buffer)
 
     Enum.reduce(events, state, fn {type, row}, current ->
       target =
@@ -293,6 +316,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
           window_id: window,
           buffer: buffer,
           source_version: version,
+          source_sequence: sequence,
           line: row,
           byte: 0
         })

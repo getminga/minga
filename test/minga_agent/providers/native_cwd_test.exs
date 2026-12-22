@@ -41,24 +41,26 @@ defmodule MingaAgent.Providers.NativeCwdTest do
       MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
       |> Keyword.delete(:credential_snapshot)
 
-    client = fn _model, _messages, _opts ->
-      count = :counters.get(call_count, 1)
-      :counters.add(call_count, 1, 1)
+    client = fn _model, messages, opts ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+        count = :counters.get(call_count, 1)
+        :counters.add(call_count, 1, 1)
 
-      chunks =
-        if count == 0 do
-          [
-            StreamChunk.tool_call("find", %{"pattern" => "*.ex", "path" => "."}, %{
-              id: "tc_find_without_project",
-              index: 0
-            }),
-            StreamChunk.meta(%{finish_reason: :tool_use})
-          ]
-        else
-          [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
-        end
+        chunks =
+          if count == 0 do
+            [
+              StreamChunk.tool_call("find", %{"pattern" => "*.ex", "path" => "."}, %{
+                id: "tc_find_without_project",
+                index: 0
+              }),
+              StreamChunk.meta(%{finish_reason: :tool_use})
+            ]
+          else
+            [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
+          end
 
-      build_stream_response(chunks, %{total_cost: 0.001})
+        build_stream_response(chunks, %{total_cost: 0.001})
+      end
     end
 
     File.cd!(cwd, fn ->

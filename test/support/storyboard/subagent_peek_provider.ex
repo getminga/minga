@@ -48,29 +48,37 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
 
   @spec respond(LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) ::
           {:ok, ReqLLM.StreamResponse.t()} | {:error, term()}
-  defp respond(model, messages, _opts) do
-    user = Enum.find(Enum.reverse(messages), &(&1.role == :user))
+  defp respond(model, messages, opts) do
+    case Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+      :ok ->
+        user = Enum.find(Enum.reverse(messages), &(&1.role == :user))
 
-    prompt =
-      if user, do: for(%{type: :text, text: text} <- user.content, into: "", do: text), else: ""
+        prompt =
+          if user,
+            do: for(%{type: :text, text: text} <- user.content, into: "", do: text),
+            else: ""
 
-    last = List.last(messages).role
+        last = List.last(messages).role
 
-    cond do
-      String.starts_with?(prompt, "Review the marketing site") ->
-        respond_as_parent(model, last)
+        cond do
+          String.starts_with?(prompt, "Review the marketing site") ->
+            respond_as_parent(model, last)
 
-      String.starts_with?(prompt, "Host notice") ->
-        stream(model, [StreamChunk.text("Noted.")], :stop)
+          String.starts_with?(prompt, "Host notice") ->
+            stream(model, [StreamChunk.text("Noted.")], :stop)
 
-      briefed?(prompt, hd(@subagents)) ->
-        respond_as_reviewer(model, last)
+          briefed?(prompt, hd(@subagents)) ->
+            respond_as_reviewer(model, last)
 
-      Enum.any?(tl(@subagents), &briefed?(prompt, &1)) ->
-        hold_next_report()
+          Enum.any?(tl(@subagents), &briefed?(prompt, &1)) ->
+            hold_next_report()
 
-      true ->
-        stream(model, [StreamChunk.text("Follow-up received by this subagent.")], :stop)
+          true ->
+            stream(model, [StreamChunk.text("Follow-up received by this subagent.")], :stop)
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -109,12 +117,11 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
   defp respond_as_reviewer(model, _role), do: stream(model, [StreamChunk.text(@report)], :stop)
 
   # The Native provider owns and cancels this fetch when the fixture stops its session. Keeping the parent's next step and the other reports pending makes the first real report observable.
+  # It holds until then, with no deadline of its own: an expiry let a slow run settle the other children and change the scene.
   @spec hold_next_report() :: {:error, term()}
   defp hold_next_report do
     receive do
       :fixture_closed -> {:error, :fixture_closed}
-    after
-      30_000 -> {:error, :fixture_expired}
     end
   end
 
@@ -124,7 +131,7 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
 
     {:ok,
      %ReqLLM.StreamResponse{
-       stream: List.insert_at(chunks, -1, StreamChunk.meta(%{finish_reason: reason})),
+       stream: chunks ++ [StreamChunk.meta(%{finish_reason: reason})],
        metadata_handle: handle,
        cancel: fn -> :ok end,
        model: model,

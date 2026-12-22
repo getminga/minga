@@ -52,6 +52,25 @@ defmodule Minga.Credo.NoShortAssertReceiveTimeoutCheck do
        ),
        do: short_timeout_issue(timeout, meta, attrs, min, issue_meta)
 
+  # `receive do after N -> ... end` with an empty `do:` block is a disguised Process.sleep/1.
+  defp find_short_timeout({:receive, meta, [clauses]}, attrs, _min, issue_meta)
+       when is_list(clauses) do
+    with [] <- Keyword.get(clauses, :do),
+         [{:->, _, [[timeout], _body]} | _] <- Keyword.get(clauses, :after),
+         milliseconds when is_integer(milliseconds) and milliseconds > 0 <- resolve(timeout, attrs) do
+      [
+        format_issue(issue_meta,
+          message:
+            "`receive do after #{milliseconds}` is a disguised `Process.sleep/1`. Synchronize with a real signal or `:sys.get_state/1` instead.",
+          trigger: "receive",
+          line_no: meta[:line]
+        )
+      ]
+    else
+      _ -> []
+    end
+  end
+
   defp find_short_timeout(_node, _attrs, _min, _issue_meta), do: []
 
   defp short_timeout_issue(timeout, meta, attrs, min, issue_meta) do

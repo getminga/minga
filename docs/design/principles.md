@@ -24,7 +24,7 @@ What keys do is derived from what is on screen and under the cursor, not from a 
 
 ## 6. Yes and no mean the same thing everywhere Minga asks
 
-`y` yes (approve once, keep a change), `n` no (deny, reject), `a` always, `t` for this turn. On most cards `a` is always for this session. A shell command that needs more than the sandbox's defaults and has a rule to trust uses `l` for **Trust like this** (the rule, for this session) and keeps `a` for always, which there means always for this project. The card sends its keys and words, so every frontend shows the same ones. The same keys work in the tasks drawer, the review buffer, the terminal's approval prompt and the TUI.
+`y` yes (allow once, keep a change), `n` no (deny, reject), `a` always, `t` for this turn. On most cards `a` is always for this session. A shell command that needs more than the sandbox's defaults and has a rule to trust uses `l` for **Trust like this** (the rule, for this session) and keeps `a` for always, which there means always for this project. The card sends its keys and words, so every frontend shows the same ones. The same keys work in the tasks drawer, the review buffer, the terminal's approval prompt and the TUI.
 
 ## 7. Interrupt by need, never by focus
 
@@ -40,7 +40,7 @@ Minga is Bavarian for Munich, and the voice shows up only at the edges: three li
 
 ## 10. The keyboard is how you discover
 
-Press `SPC` (or any prefix) and pause: which-key shows what comes next, with live counts. `:` runs commands. Hold ⌘ on macOS to reveal shortcuts on visible controls. Resting surfaces carry no hint lines or key legends. Transient surfaces, the ones that exist only to be acted on, show every action with its key, in the form "`y` Approve once". Not mysterious, just quiet: Neovim and Doom Emacs, with Mac polish.
+Press `SPC` (or any prefix) and pause: which-key shows what comes next, with live counts. `:` runs commands. Hold ⌘ on macOS to reveal shortcuts on visible controls. Resting surfaces carry no hint lines or key legends. Transient surfaces, the ones that exist only to be acted on, show every action with its key, in the form "`y` Allow once". Not mysterious, just quiet: Neovim and Doom Emacs, with Mac polish.
 
 ## 11. Keys are chords and mnemonics
 

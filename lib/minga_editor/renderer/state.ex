@@ -33,6 +33,7 @@ defmodule MingaEditor.Renderer.State do
   @type editor_ref :: pid() | atom() | nil
   @type pipeline :: (Input.t() -> Input.t())
   @type recovery_reserver :: (-> FrontendManager.recovery_context())
+  @type timeout_notifier :: (non_neg_integer(), non_neg_integer() -> term())
 
   @type frame_successor :: FrameAttempt.t()
   @type frame_credit ::
@@ -40,6 +41,8 @@ defmodule MingaEditor.Renderer.State do
           | {:scheduled, reference(), FrameAttempt.t(), non_neg_integer(),
              frame_successor() | nil}
           | {:awaiting_ack, AckLease.t(), frame_successor() | nil}
+
+  @type credit_advance :: {:idle, t()} | {:schedule, t(), FrameAttempt.t()}
 
   @type t :: %__MODULE__{
           editor_pid: editor_ref(),
@@ -59,7 +62,9 @@ defmodule MingaEditor.Renderer.State do
           pipeline: pipeline(),
           require_ack?: boolean(),
           recovery_reserver: recovery_reserver() | nil,
-          rejection_state: RejectionState.t()
+          timeout_notifier: timeout_notifier() | nil,
+          rejection_state: RejectionState.t(),
+          last_rejected_generation: non_neg_integer()
         }
 
   defstruct editor_pid: nil,
@@ -79,7 +84,9 @@ defmodule MingaEditor.Renderer.State do
             pipeline: &RenderPipeline.run/1,
             require_ack?: true,
             recovery_reserver: nil,
-            rejection_state: RejectionState.new()
+            timeout_notifier: nil,
+            rejection_state: RejectionState.new(),
+            last_rejected_generation: 0
 
   @spec new(keyword()) :: t()
   def new(opts) do
@@ -91,7 +98,8 @@ defmodule MingaEditor.Renderer.State do
       next_frame_seq: Keyword.get(opts, :next_frame_seq, 1),
       caches: Caches.new(Keyword.get(opts, :recovery_generation, 0)),
       text_presentations: TextPresentations.new(),
-      recovery_reserver: Keyword.get(opts, :recovery_reserver)
+      recovery_reserver: Keyword.get(opts, :recovery_reserver),
+      timeout_notifier: Keyword.get(opts, :timeout_notifier)
     }
   end
 
@@ -239,10 +247,15 @@ defmodule MingaEditor.Renderer.State do
 
   @spec accept_intent(t(), Intent.t()) :: {:accepted, t()} | {:blocked, t()}
   def accept_intent(%__MODULE__{} = state, %Intent{} = intent) do
-    if RejectionState.blocks?(state.rejection_state, intent) do
-      {:blocked, state}
-    else
-      {:accepted, %{state | rejection_state: RejectionState.clear(state.rejection_state)}}
+    cond do
+      RejectionState.blocks?(state.rejection_state, intent) ->
+        {:blocked, state}
+
+      preserve_adaptation?(state, intent) ->
+        {:accepted, state}
+
+      true ->
+        {:accepted, clear_adaptation(state)}
     end
   end
 
@@ -259,7 +272,11 @@ defmodule MingaEditor.Renderer.State do
   @spec schedule_frame(t(), FrameAttempt.t(), reference()) :: t()
   def schedule_frame(%__MODULE__{} = state, %FrameAttempt{} = attempt, token)
       when is_reference(token) do
-    %{state | frame_credit: {:scheduled, token, attempt, 0, nil}}
+    %{
+      state
+      | frame_credit: {:scheduled, token, attempt, 0, nil},
+        rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+    }
   end
 
   @spec coalesce_frame(t(), FrameAttempt.t()) ::
@@ -267,18 +284,74 @@ defmodule MingaEditor.Renderer.State do
   def coalesce_frame(%__MODULE__{frame_credit: :idle}, %FrameAttempt{}), do: :idle
 
   def coalesce_frame(
+        %__MODULE__{frame_credit: {:scheduled, token, current, retry_count, nil}} = state,
+        %FrameAttempt{} = attempt
+      ) do
+    if preserve_active_adaptation?(state, current, attempt.intent) do
+      refreshed = FrameAttempt.refresh_bookkeeping(current, attempt.intent)
+      {:coalesced, %{state | frame_credit: {:scheduled, token, refreshed, retry_count, nil}}, nil}
+    else
+      {:coalesced,
+       %{
+         state
+         | frame_credit: {:scheduled, token, current, retry_count, attempt},
+           rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+       }, nil}
+    end
+  end
+
+  def coalesce_frame(
         %__MODULE__{frame_credit: {:scheduled, token, current, retry_count, successor}} = state,
         %FrameAttempt{} = attempt
       ) do
-    {:coalesced, %{state | frame_credit: {:scheduled, token, current, retry_count, attempt}},
-     successor}
+    if preserve_active_adaptation?(state, successor, attempt.intent) do
+      refreshed = FrameAttempt.refresh_bookkeeping(successor, attempt.intent)
+
+      {:coalesced, %{state | frame_credit: {:scheduled, token, current, retry_count, refreshed}},
+       nil}
+    else
+      {:coalesced,
+       %{
+         state
+         | frame_credit: {:scheduled, token, current, retry_count, attempt},
+           rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+       }, successor}
+    end
+  end
+
+  def coalesce_frame(
+        %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, nil}} = state,
+        %FrameAttempt{} = attempt
+      ) do
+    if preserve_active_adaptation?(state, lease.attempt, attempt.intent) do
+      refreshed = FrameAttempt.refresh_bookkeeping(lease.attempt, attempt.intent)
+      updated_lease = %{lease | attempt: refreshed}
+      {:coalesced, %{state | frame_credit: {:awaiting_ack, updated_lease, nil}}, nil}
+    else
+      {:coalesced,
+       %{
+         state
+         | frame_credit: {:awaiting_ack, lease, attempt},
+           rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+       }, nil}
+    end
   end
 
   def coalesce_frame(
         %__MODULE__{frame_credit: {:awaiting_ack, lease, successor}} = state,
         %FrameAttempt{} = attempt
       ) do
-    {:coalesced, %{state | frame_credit: {:awaiting_ack, lease, attempt}}, successor}
+    if preserve_active_adaptation?(state, successor, attempt.intent) do
+      refreshed = FrameAttempt.refresh_bookkeeping(successor, attempt.intent)
+      {:coalesced, %{state | frame_credit: {:awaiting_ack, lease, refreshed}}, nil}
+    else
+      {:coalesced,
+       %{
+         state
+         | frame_credit: {:awaiting_ack, lease, attempt},
+           rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+       }, successor}
+    end
   end
 
   @spec consume_render_token(t(), reference()) ::
@@ -302,7 +375,35 @@ defmodule MingaEditor.Renderer.State do
     %{state | frame_credit: {:awaiting_ack, lease, successor}}
   end
 
-  @spec advance_credit(t()) :: {:idle, t()} | {:schedule, t(), FrameAttempt.t()}
+  @doc "Arms the acknowledgement timeout once a retained lease is actually admitted to the Port."
+  @spec arm_lease_timer(t(), non_neg_integer(), non_neg_integer()) :: t()
+  def arm_lease_timer(
+        %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{timer_ref: nil} = lease, successor}} =
+          state,
+        generation,
+        seq
+      ) do
+    if AckLease.matches?(lease, generation, seq) do
+      %{
+        state
+        | frame_credit:
+            {:awaiting_ack, AckLease.arm_timer(lease, state.ack_timeout_ms), successor}
+      }
+    else
+      state
+    end
+  end
+
+  def arm_lease_timer(%__MODULE__{} = state, _generation, _seq), do: state
+
+  @doc "Invalidates adapter encoder caches for a single missed window without disturbing siblings."
+  @spec invalidate_window_caches(t(), Window.id()) :: t()
+  def invalidate_window_caches(%__MODULE__{} = state, window_id)
+      when is_integer(window_id) and window_id >= 0 do
+    %{state | caches: Caches.invalidate_window(state.caches, window_id)}
+  end
+
+  @spec advance_credit(t()) :: credit_advance()
   def advance_credit(%__MODULE__{frame_credit: :idle} = state), do: {:idle, state}
 
   def advance_credit(%__MODULE__{frame_credit: {:scheduled, _, _, _, successor}} = state),
@@ -339,50 +440,72 @@ defmodule MingaEditor.Renderer.State do
           Intent.t()
         ) :: {:ok, t()} | {:error, t()}
   def record_adaptation(
-        %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
+        %__MODULE__{
+          frame_credit:
+            {:awaiting_ack,
+             %AckLease{
+               generation: generation,
+               attempt: %FrameAttempt{seq: frame_seq, variant: :full} = attempt
+             } = lease, successor},
+          rejection_state: %RejectionState{adaptation: nil}
+        } = state,
         generation,
         frame_seq,
-        %{dimension: dimension} = descriptor,
+        %{dimension: dimension, rejected_value: rejected_value, adapted_value: adapted_value} =
+          descriptor,
         %Intent{} = adapted
       )
-      when lease.generation == generation and lease.attempt.seq == frame_seq do
-    rejected = lease.attempt.intent
-    # An adapted retry renders the original attempt's transcript root, never a fresh update.
-    adapted =
-      adapted
-      |> Intent.with_agent_transcript(Intent.agent_transcript(rejected))
-      |> Intent.with_peek_transcript(rejected.workspace.peek_transcript)
+      when is_integer(generation) and generation > 0 and
+             dimension in [:frame_bytes, :frame_commands, :window_rows] and
+             is_integer(rejected_value) and is_integer(adapted_value) and
+             rejected_value > 0 and adapted_value > 0 and rejected_value != adapted_value do
+    case merge_matching_successor(attempt, successor) do
+      {:ok, merged_attempt, bookkeeping_source} ->
+        rejected = merged_attempt.intent
+        # An adapted retry renders the original attempt's transcript root, never a fresh update.
+        adapted =
+          adapted
+          |> Intent.with_agent_transcript(Intent.agent_transcript(rejected))
+          |> Intent.with_peek_transcript(rejected.workspace.peek_transcript)
+          |> Intent.refresh_bookkeeping(bookkeeping_source)
 
-    if adapted != rejected and advertised_dimension?(rejected, dimension) do
-      rejection_state =
-        RejectionState.adapt(state.rejection_state, generation, frame_seq, descriptor, adapted)
+        if not Intent.same_material?(adapted, rejected) and
+             advertised_dimension?(rejected, dimension) do
+          rejection_state =
+            RejectionState.adapt(
+              state.rejection_state,
+              generation,
+              frame_seq,
+              descriptor,
+              adapted
+            )
 
-      {:ok, %{state | rejection_state: rejection_state}}
-    else
-      {:error, state}
+          updated_credit = {:awaiting_ack, %{lease | attempt: merged_attempt}, nil}
+
+          {:ok, %{state | frame_credit: updated_credit, rejection_state: rejection_state}}
+        else
+          {:error, state}
+        end
+
+      :error ->
+        {:error, state}
     end
   end
 
   def record_adaptation(%__MODULE__{} = state, _generation, _frame_seq, _descriptor, %Intent{}),
     do: {:error, state}
 
-  @spec terminal_failure(t(), non_neg_integer(), atom()) :: t()
+  @doc "Retires the rejected lease and advances only to a materially different successor."
+  @spec terminal_failure(t(), non_neg_integer(), atom()) :: credit_advance()
   def terminal_failure(
         %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
         last_good_frame_seq,
         reason
       ) do
     rejection_state =
-      RejectionState.terminal(
-        state.rejection_state,
-        lease.generation,
-        lease.attempt.seq,
-        last_good_frame_seq,
-        reason,
-        lease.attempt.intent
-      )
+      RejectionState.terminal(state.rejection_state, lease, last_good_frame_seq, reason)
 
-    %{state | frame_credit: :idle, rejection_state: rejection_state}
+    advance_credit(%{state | rejection_state: rejection_state, last_rejected_generation: 0})
   end
 
   @spec terminal_failure(t()) :: RejectionState.terminal() | nil
@@ -391,7 +514,12 @@ defmodule MingaEditor.Renderer.State do
   @spec consume_adaptation(t(), AckLease.t()) :: {:ok, t(), Intent.t()} | :error
   def consume_adaptation(
         %__MODULE__{
-          frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor},
+          frame_credit:
+            {:awaiting_ack,
+             %AckLease{
+               generation: generation,
+               attempt: %FrameAttempt{seq: frame_seq, variant: :full} = attempt
+             } = lease, successor},
           rejection_state: %{
             adaptation: %{
               generation: generation,
@@ -403,50 +531,118 @@ defmodule MingaEditor.Renderer.State do
             }
           }
         } = state,
-        %AckLease{generation: generation, attempt: %FrameAttempt{seq: frame_seq}}
+        %AckLease{
+          generation: generation,
+          attempt: %FrameAttempt{seq: frame_seq, variant: :full}
+        }
       )
-      when lease.generation == generation and lease.attempt.seq == frame_seq and
-             rejected_value != adapted_value and adapted != lease.attempt.intent do
-    rejected = lease.attempt.intent
+      when is_integer(generation) and generation > 0 and rejected_value != adapted_value do
+    with {:ok, merged_attempt, bookkeeping_source} <- merge_matching_successor(attempt, successor) do
+      rejected = merged_attempt.intent
 
-    if advertised_dimension?(rejected, dimension) do
-      cleared = %{state | rejection_state: RejectionState.clear(state.rejection_state)}
-      {:ok, cleared, adapted}
-    else
-      :error
+      if not Intent.same_material?(adapted, rejected) and
+           advertised_dimension?(rejected, dimension) do
+        cleared_state =
+          %{state | frame_credit: {:awaiting_ack, %{lease | attempt: merged_attempt}, nil}}
+          |> clear_adaptation()
+
+        {:ok, cleared_state, Intent.refresh_bookkeeping(adapted, bookkeeping_source)}
+      else
+        :error
+      end
     end
   end
 
   def consume_adaptation(%__MODULE__{}, %AckLease{}), do: :error
 
+  @doc "Records the failed generation that started retryable recovery for RequestKeyframe correlation."
+  @spec note_rejected_generation(t(), non_neg_integer()) :: t()
+  def note_rejected_generation(%__MODULE__{} = state, generation)
+      when is_integer(generation) and generation >= 0,
+      do: %{state | last_rejected_generation: generation}
+
+  @doc "Clears any stored rejected generation when recovery shifts away from the failed generation."
+  @spec clear_rejected_generation(t()) :: t()
+  def clear_rejected_generation(%__MODULE__{last_rejected_generation: 0} = state), do: state
+
+  def clear_rejected_generation(%__MODULE__{} = state),
+    do: %{state | last_rejected_generation: 0}
+
+  @doc "Builds the post-fence attempt for a connection reset, preserving matching adapted retries across the fence."
+  @spec resolve_reset_attempt(t(), Intent.t(), non_neg_integer(), integer()) :: FrameAttempt.t()
+  def resolve_reset_attempt(%__MODULE__{} = state, %Intent{} = intent, seq, pushed_at) do
+    forced = Intent.force_keyframe(intent)
+
+    case active_adapted_for_reset(state, intent) do
+      {:ok, adapted_intent, origin_intent} ->
+        FrameAttempt.adapted(
+          adapted_intent |> Intent.refresh_bookkeeping(intent) |> Intent.force_keyframe(),
+          seq,
+          pushed_at,
+          Intent.refresh_bookkeeping(origin_intent, intent)
+        )
+
+      :none ->
+        FrameAttempt.new(forced, seq, pushed_at)
+    end
+  end
+
+  @spec clear_adaptation(t()) :: t()
+  def clear_adaptation(%__MODULE__{rejection_state: %{adaptation: nil}} = state), do: state
+
+  def clear_adaptation(%__MODULE__{} = state) do
+    %{state | rejection_state: RejectionState.clear_adaptation(state.rejection_state)}
+  end
+
   @spec clear_rejection(t()) :: t()
+  def clear_rejection(
+        %__MODULE__{
+          rejection_state: %{terminal: nil, adaptation: nil},
+          last_rejected_generation: 0
+        } = state
+      ),
+      do: state
+
   def clear_rejection(%__MODULE__{} = state) do
-    %{state | rejection_state: RejectionState.clear(state.rejection_state)}
+    %{
+      state
+      | rejection_state: RejectionState.clear(state.rejection_state),
+        last_rejected_generation: 0
+    }
   end
 
   @spec reconcile_windows(t(), Intent.t()) :: t()
   def reconcile_windows(%__MODULE__{} = state, %Intent{windows: windows}) do
     wanted =
       Map.new(windows, fn
-        {window_id, %{content: {:buffer, buffer}}} -> {window_id, buffer}
-        {window_id, _semantic_window} -> {window_id, nil}
+        {window_id, %{content: {:buffer, buffer}, editor_content_epoch: epoch}} ->
+          {window_id, {buffer, epoch}}
+
+        {window_id, %{content: {:buffer, buffer}}} ->
+          {window_id, {buffer, 0}}
+
+        {window_id, _semantic_window} ->
+          {window_id, nil}
       end)
 
     resident_windows =
       Enum.reduce(wanted, %{}, fn
-        {window_id, buffer}, acc when is_pid(buffer) ->
+        {window_id, {buffer, editor_epoch}}, acc when is_pid(buffer) ->
           existing = Map.get(state.resident_windows, window_id)
 
           resident =
             case existing do
-              %ResidentWindowState{buffer: ^buffer} ->
+              %ResidentWindowState{buffer: ^buffer, editor_content_epoch: ^editor_epoch} ->
+                existing
+
+              %ResidentWindowState{buffer: ^buffer} when editor_epoch == 0 ->
                 existing
 
               %ResidentWindowState{} ->
-                ResidentWindowState.new(window_id, buffer, :buffer_replacement)
+                ResidentWindowState.new(window_id, buffer, :buffer_replacement, editor_epoch)
 
               nil ->
-                ResidentWindowState.new(window_id, buffer, :renderer_restart)
+                ResidentWindowState.new(window_id, buffer, :renderer_restart, editor_epoch)
             end
 
           Map.put(acc, window_id, resident)
@@ -469,8 +665,12 @@ defmodule MingaEditor.Renderer.State do
   @spec window_cache(t(), Window.id()) :: WindowCache.t()
   def window_cache(%__MODULE__{} = state, id) do
     case Map.get(state.resident_windows, id) do
+      %ResidentWindowState{last_version: version, change_sequence: sequence} = resident
+      when is_integer(version) and is_integer(sequence) ->
+        WindowCache.with_fetch_revision(resident.render_cache, {version, sequence})
+
       %ResidentWindowState{} = resident ->
-        WindowCache.with_fetch_version(resident.render_cache, resident.last_version)
+        WindowCache.with_fetch_revision(resident.render_cache, nil)
 
       nil ->
         WindowCache.reset()
@@ -520,15 +720,29 @@ defmodule MingaEditor.Renderer.State do
       | caches: Caches.reset_frontend_state(state.caches, recovery_generation),
         font_registry: FontRegistry.require_reregistration(state.font_registry),
         resident_windows: residents,
-        observed_buffers: ObservedBuffers.reset_review(state.observed_buffers)
+        observed_buffers: ObservedBuffers.reset_review(state.observed_buffers),
+        rejection_state: RejectionState.clear_adaptation(state.rejection_state)
     }
   end
 
-  @doc "Resets frontend state after the transport connection itself was abandoned."
-  @spec reset_connection(t(), non_neg_integer(), ResidentWindowState.hydration_reason()) :: t()
-  def reset_connection(%__MODULE__{} = state, recovery_generation, reason \\ :reset_required) do
-    state = reset_frontend(state, recovery_generation, reason)
-    %{state | text_presentations: TextPresentations.reset(state.text_presentations)}
+  @doc "Retires frame credit and bases from before the handshake. Only a fresh connection clears terminal rejection."
+  @spec reset_after_ready(t(), non_neg_integer(), MingaEditor.Frontend.Adapter.ready_origin()) ::
+          t()
+  def reset_after_ready(%__MODULE__{} = state, recovery_generation, origin) do
+    state = reset_frontend(state, recovery_generation, :renderer_restart)
+    state = %{state | frame_credit: :idle, last_rejected_generation: 0}
+
+    case origin do
+      :new_connection ->
+        %{
+          state
+          | text_presentations: TextPresentations.reset(state.text_presentations),
+            rejection_state: RejectionState.clear(state.rejection_state)
+        }
+
+      :in_place_reset ->
+        state
+    end
   end
 
   @doc "Retains immutable text presentations from one acknowledged frontend frame."
@@ -570,7 +784,19 @@ defmodule MingaEditor.Renderer.State do
   end
 
   defp advance_successor(state, nil), do: {:idle, state}
-  defp advance_successor(state, %FrameAttempt{} = successor), do: {:schedule, state, successor}
+
+  defp advance_successor(
+         %__MODULE__{rejection_state: %{terminal: nil}} = state,
+         %FrameAttempt{} = successor
+       ),
+       do: {:schedule, state, successor}
+
+  defp advance_successor(state, %FrameAttempt{intent: intent} = successor) do
+    case accept_intent(state, intent) do
+      {:accepted, accepted} -> {:schedule, accepted, successor}
+      {:blocked, blocked} -> {:idle, blocked}
+    end
+  end
 
   defp advertised_dimension?(
          %Intent{frame: %{capabilities: %Capabilities{resource_policy: policy}}},
@@ -579,4 +805,128 @@ defmodule MingaEditor.Renderer.State do
        do: ResourcePolicy.advertised?(policy, dimension)
 
   defp advertised_dimension?(%Intent{}, _dimension), do: false
+
+  @spec preserve_adaptation?(t(), Intent.t()) :: boolean()
+  defp preserve_adaptation?(%__MODULE__{rejection_state: %{adaptation: nil}}, _intent), do: false
+
+  defp preserve_adaptation?(%__MODULE__{frame_credit: :idle}, _intent), do: false
+
+  defp preserve_adaptation?(
+         %__MODULE__{frame_credit: {:scheduled, _token, current, _retry_count, nil}},
+         intent
+       ),
+       do: FrameAttempt.same_material?(current, intent)
+
+  defp preserve_adaptation?(
+         %__MODULE__{frame_credit: {:scheduled, _token, _current, _retry_count, successor}},
+         intent
+       ),
+       do: FrameAttempt.same_material?(successor, intent)
+
+  defp preserve_adaptation?(
+         %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{attempt: current}, nil}},
+         intent
+       ),
+       do: FrameAttempt.same_material?(current, intent)
+
+  defp preserve_adaptation?(
+         %__MODULE__{frame_credit: {:awaiting_ack, _lease, successor}},
+         intent
+       ),
+       do: FrameAttempt.same_material?(successor, intent)
+
+  @spec preserve_active_adaptation?(t(), FrameAttempt.t(), Intent.t()) :: boolean()
+  defp preserve_active_adaptation?(
+         %__MODULE__{rejection_state: %{adaptation: %{}}},
+         %FrameAttempt{} = target,
+         %Intent{} = incoming
+       ),
+       do: FrameAttempt.same_material?(target, incoming)
+
+  defp preserve_active_adaptation?(
+         %__MODULE__{},
+         %FrameAttempt{variant: :adapted} = target,
+         %Intent{} = incoming
+       ),
+       do: FrameAttempt.same_material?(target, incoming)
+
+  defp preserve_active_adaptation?(%__MODULE__{}, %FrameAttempt{}, %Intent{}), do: false
+
+  @spec merge_matching_successor(FrameAttempt.t(), FrameAttempt.t() | nil) ::
+          {:ok, FrameAttempt.t(), Intent.t()} | :error
+  defp merge_matching_successor(%FrameAttempt{} = active, nil),
+    do: {:ok, active, active.intent}
+
+  defp merge_matching_successor(%FrameAttempt{} = active, %FrameAttempt{intent: successor_intent}) do
+    if FrameAttempt.same_material?(active, successor_intent) do
+      {:ok, FrameAttempt.refresh_bookkeeping(active, successor_intent), successor_intent}
+    else
+      :error
+    end
+  end
+
+  @spec active_adapted_for_reset(t(), Intent.t()) :: {:ok, Intent.t(), Intent.t()} | :none
+  defp active_adapted_for_reset(
+         %__MODULE__{
+           frame_credit:
+             {:awaiting_ack, %AckLease{attempt: %FrameAttempt{variant: :adapted} = active},
+              successor}
+         },
+         intent
+       ) do
+    matching_adapted_reset(active, successor, intent)
+  end
+
+  defp active_adapted_for_reset(
+         %__MODULE__{
+           frame_credit:
+             {:scheduled, _token, %FrameAttempt{variant: :adapted} = active, _, successor}
+         },
+         intent
+       ) do
+    matching_adapted_reset(active, successor, intent)
+  end
+
+  defp active_adapted_for_reset(
+         %__MODULE__{
+           frame_credit:
+             {:awaiting_ack,
+              %AckLease{
+                generation: generation,
+                attempt: %FrameAttempt{seq: frame_seq, variant: :full} = active
+              }, successor},
+           rejection_state: %{
+             adaptation: %{generation: generation, frame_seq: frame_seq, intent: adapted_intent}
+           }
+         },
+         intent
+       ) do
+    case merge_matching_successor(active, successor) do
+      {:ok, merged, _bookkeeping} ->
+        if FrameAttempt.same_material?(merged, intent) do
+          {:ok, adapted_intent, merged.origin_intent || merged.intent}
+        else
+          :none
+        end
+
+      :error ->
+        :none
+    end
+  end
+
+  defp active_adapted_for_reset(%__MODULE__{}, _intent), do: :none
+
+  defp matching_adapted_reset(active, successor, intent) do
+    case merge_matching_successor(active, successor) do
+      {:ok, merged, _bookkeeping} ->
+        if FrameAttempt.same_material?(merged, intent) do
+          {:ok, merged.intent, merged.origin_intent || merged.intent}
+        else
+          :none
+        end
+
+      :error ->
+        :none
+    end
+  end
 end

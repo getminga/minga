@@ -73,6 +73,57 @@ defmodule MingaEditor.Handlers.BufferRegistryNavigationTest do
     assert %{path: ^target_path} = FileTree.selected_entry(revealed)
   end
 
+  test "focusing or opening from the file tree retires active CUA completion", %{tmp_dir: tmp_dir} do
+    alias Minga.Editing.Completion
+    alias MingaEditor.Shell.Traditional.ModalWorkflow
+    alias MingaEditor.State.LSP, as: LSPState
+
+    active_path = write_file!(tmp_dir, "cua-active.txt")
+    target_path = write_file!(tmp_dir, "cua-target.txt")
+    active = file_buffer!(active_path)
+    target = file_buffer!(target_path)
+
+    {:ok, tree} =
+      tmp_dir
+      |> FileTree.new()
+      |> FileTree.ensure_entries()
+      |> FileTree.select_path(target_path)
+
+    state = [active, target] |> state_with_buffers(0) |> with_active_tab(active, "cua-active.txt")
+    file_tree = FileTreeState.set_tree(state.workspace.file_tree, tree)
+
+    workspace = SessionState.set_file_tree(state.workspace, file_tree)
+
+    req_ref = make_ref()
+    completion = Completion.new([%{label: "cua_item", insert_text: "cua_item"}], {0, 0})
+    payload = ModalWorkflow.new_completion_payload(1, completion: completion)
+
+    completing =
+      %{
+        state
+        | interaction: %{state.interaction | editing_model: :cua},
+          workspace: workspace,
+          lsp:
+            LSPState.track_completion_result_request(
+              state.lsp,
+              {req_ref, :primary, :pending, self(), active, {nil, 0, 0}, make_ref(), 1, {0, 0}}
+            )
+      }
+      |> ModalWorkflow.open({:completion, payload})
+
+    assert ModalWorkflow.completion(completing) == completion
+
+    focused = FileTreeCommands.focus_tree(completing)
+    assert focused.shell_runtime.state.modal == :none
+    assert LSPState.fetch_pending_request(focused.lsp, req_ref) == :error
+    assert focused.interaction.editing_model == :cua
+
+    opened = FileTreeCommands.open_or_toggle(completing)
+    assert opened.shell_runtime.state.modal == :none
+    assert LSPState.fetch_pending_request(opened.lsp, req_ref) == :error
+    assert opened.workspace.buffers.active == target
+  end
+
   test "switches to an existing tab when requested and a tab exists", %{tmp_dir: tmp_dir} do
     target_path = write_file!(tmp_dir, "target.txt")
     active_path = write_file!(tmp_dir, "active.txt")

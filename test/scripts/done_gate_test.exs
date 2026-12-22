@@ -42,6 +42,7 @@ defmodule Minga.DoneGateTest do
           "scripts/lint",
           "scripts/credo_changed",
           "scripts/test_macos_unit",
+          "scripts/xcode_build_settings.py",
           "scripts/lib/changed_files.sh"
         ] do
       File.cp!(Path.join(@root, path), Path.join(dir, path))
@@ -62,9 +63,10 @@ defmodule Minga.DoneGateTest do
           "macos/.generated/AccountingFixture.swift",
           "macos/Packages/MingaProtocol/Package.swift",
           "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
-          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
-          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
-          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
+          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolEnums.generated.swift",
+          "macos/Packages/MingaRustCore/Package.swift",
+          "macos/Packages/MingaRustCore/Sources/AccountingFixture.swift",
+          "rust/target/release/libminga_macos_core.a",
           "macos/project.yml",
           "macos/Minga.xcodeproj/project.pbxproj"
         ] do
@@ -251,9 +253,11 @@ defmodule Minga.DoneGateTest do
     assert output =~ "[pass] swift.build"
     assert output =~ "[FAIL] swift.test"
     evidence = native_results(ctx.dir)
-    [swift_package, ordinary | _] = evidence["actions"]
+    [swift_package, rust_core_package, ordinary | _] = evidence["actions"]
     assert swift_package["name"] == "swift-package"
     assert swift_package["success"]
+    assert rust_core_package["name"] == "rust-core-package"
+    assert rust_core_package["success"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
     bundle = Path.join(results_dir, ordinary["result_bundle"])
     log = Path.join(results_dir, ordinary["log"])
@@ -303,9 +307,14 @@ defmodule Minga.DoneGateTest do
     {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}, {"NO_RESULT", "1"}])
 
     assert output =~ "[FAIL] swift.test"
-    [swift_package, ordinary, policy, replay | _] = native_results(ctx.dir)["actions"]
+
+    [swift_package, rust_core_package, ordinary, policy, replay | _] =
+      native_results(ctx.dir)["actions"]
+
     assert swift_package["name"] == "swift-package"
     assert swift_package["success"]
+    assert rust_core_package["name"] == "rust-core-package"
+    assert rust_core_package["success"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
 
     for action <- [ordinary, policy, replay] do
@@ -334,8 +343,9 @@ defmodule Minga.DoneGateTest do
       )
 
     evidence = native_results(ctx.dir)
-    [swift_package, ordinary, policy, replay, geometry] = evidence["actions"]
+    [swift_package, rust_core_package, ordinary, policy, replay, geometry] = evidence["actions"]
     assert swift_package["success"]
+    assert rust_core_package["success"]
     assert geometry["success"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 
@@ -390,6 +400,31 @@ defmodule Minga.DoneGateTest do
     assert output =~ "[pass] site"
   end
 
+  test "serial mode runs lint checks synchronously via --serial and MINGA_LINT_SERIAL", ctx do
+    write!(ctx.dir, "lib/change.ex", "changed\n")
+
+    {output, 0} =
+      command(ctx.dir, Path.join(ctx.dir, "scripts/lint"), ["--serial", "fast"], ctx.env)
+
+    assert output =~ "[pass] format"
+    assert output =~ "[pass] credo"
+    assert output =~ "[pass] ex-dna"
+    assert output =~ "[pass] compile"
+    assert output =~ "[pass] dialyzer"
+    assert output =~ "[pass] reach"
+    assert output =~ "fast lint checks passed"
+
+    {env_output, 0} =
+      command(
+        ctx.dir,
+        Path.join(ctx.dir, "scripts/lint"),
+        ["fast"],
+        [{"MINGA_LINT_SERIAL", "1"} | ctx.env]
+      )
+
+    assert env_output =~ "fast lint checks passed"
+  end
+
   defp install_site!(dir) do
     write!(dir, "test/scripts/check_site_links_test.py", """
     import unittest
@@ -416,6 +451,11 @@ defmodule Minga.DoneGateTest do
     fixture = Path.join(bin, "native-approval-geometry-fixture")
     File.cp!(Path.join(@root, "test/fixtures/native_approval_geometry_observer.py"), fixture)
     File.chmod!(fixture, 0o755)
+
+    # The unit runner builds the Rust core before the package suite; the fixture already has the library.
+    executable!(bin, "cargo", """
+    [ "${PWD##*/}" = rust ] && [ "$*" = "build --locked --release -p minga-macos-core" ]
+    """)
 
     python = ~S"""
     import json, os, plistlib, shutil, sys

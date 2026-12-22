@@ -6,7 +6,7 @@
 import Foundation
 
 /// Tracks the state of an active IME composition (marked text).
-package struct IMEComposition {
+package struct IMEComposition: Equatable {
     /// Native destinations not already handled by an exact composer or menu route.
     package enum CommitOwner {
         case document(windowID: UInt16?, presentationID: UInt64?)

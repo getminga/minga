@@ -42,12 +42,20 @@ fn u8_of(v: &Json, key: &str) -> u8 {
     u8::try_from(uint(v, key)).unwrap_or_else(|_| panic!("{key} does not fit u8"))
 }
 
+fn optional_u8(v: &Json, key: &str) -> Option<u8> {
+    v.get(key).map(|_| u8_of(v, key))
+}
+
 fn u16_of(v: &Json, key: &str) -> u16 {
     u16::try_from(uint(v, key)).unwrap_or_else(|_| panic!("{key} does not fit u16"))
 }
 
 fn u32_of(v: &Json, key: &str) -> u32 {
     u32::try_from(uint(v, key)).unwrap_or_else(|_| panic!("{key} does not fit u32"))
+}
+
+fn u64_of(v: &Json, key: &str) -> u64 {
+    uint(v, key)
 }
 
 fn signed(v: &Json, key: &str) -> i64 {
@@ -201,18 +209,30 @@ fn build(fixture: &Json) -> Option<Outbound> {
         "resize" => Outbound::Resize(Resize {
             width: u16_of(v, "Width"),
             height: u16_of(v, "Height"),
+            text_inset: optional_u8(v, "TextInset"),
         }),
         "ready" => Outbound::Ready(Ready {
             width: u16_of(v, "Width"),
             height: u16_of(v, "Height"),
-            body: match (v.get("Capabilities"), v.get("ProtocolVersion")) {
-                (None, None) => ReadyBody::Short,
-                (Some(_), None) => ReadyBody::Unversioned(capabilities(v)),
-                (Some(_), Some(_)) => ReadyBody::Versioned {
+            body: match (
+                v.get("Capabilities"),
+                v.get("ProtocolVersion"),
+                v.get("ConnEpoch"),
+            ) {
+                (None, None, None) => ReadyBody::Short,
+                (Some(_), None, None) => ReadyBody::Unversioned(capabilities(v)),
+                (Some(_), Some(_), None) => ReadyBody::Versioned {
                     capabilities: capabilities(v),
                     protocol_version: u16_of(v, "ProtocolVersion"),
+                    text_inset: optional_u8(v, "TextInset"),
                 },
-                (None, Some(_)) => panic!("a protocol version without capabilities"),
+                (Some(_), Some(_), Some(_)) => ReadyBody::VersionedWithEpoch {
+                    capabilities: capabilities(v),
+                    protocol_version: u16_of(v, "ProtocolVersion"),
+                    text_inset: v.get("TextInset").map_or(0, |_| u8_of(v, "TextInset")),
+                    conn_epoch: u32_of(v, "ConnEpoch"),
+                },
+                _ => panic!("invalid ready fixture fields: {v:?}"),
             },
         }),
         "mouse_event" => Outbound::MouseEvent(MouseEvent {
@@ -239,12 +259,20 @@ fn build(fixture: &Json) -> Option<Outbound> {
         }),
         "scroll_batch" => Outbound::ScrollBatch(ScrollBatch {
             window_id: u16_of(v, "WindowID"),
+            flags: u8_of(v, "Flags"),
             delta_rows: i16_of(v, "DeltaRows"),
             direction: match uint(v, "Direction") {
                 0 => ScrollDirection::Down,
                 1 => ScrollDirection::Up,
                 other => panic!("unknown scroll Direction {other}"),
             },
+            seq: u32_of(v, "Seq"),
+            anchor_line: u32_of(v, "AnchorLine"),
+            anchor_offset: u16_of(v, "AnchorOffset"),
+            buffer_sequence: u64_of(v, "BufferSequence"),
+            authoritative_scroll_seq: u64_of(v, "AuthoritativeScrollSeq"),
+            fold_generation: u32_of(v, "FoldGeneration"),
+            content_epoch: u32_of(v, "ContentEpoch"),
         }),
         "frame_applied" => Outbound::FrameApplied(FrameApplied {
             generation: u32_of(v, "Generation"),
@@ -564,6 +592,11 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "focus_window" => GuiAction::FocusWindow {
             window_id: u16_of(v, "WindowID"),
             generation: uint(v, "Generation"),
+        },
+        "pane_row_fit" => GuiAction::PaneRowFit {
+            window_id: u16_of(v, "WindowID"),
+            generation: uint(v, "Generation"),
+            rows: u16_of(v, "Rows"),
         },
         "semantic_item_activate" => GuiAction::SemanticItemActivate {
             activation: semantic_activation(v),
@@ -957,6 +990,11 @@ fn queue_action(v: &Json) -> AgentQueueAction {
         (6, None, None) => AgentQueueAction::Composer {
             workspace_id,
             record_id,
+        },
+        (7, Some(row), None) => AgentQueueAction::SendNow {
+            workspace_id,
+            record_id,
+            row,
         },
         other => panic!("queue action does not fit a variant: {other:?}"),
     }

@@ -35,4 +35,19 @@ public enum GridFit {
         guard cellWidth > 0 else { return 1 }
         return UInt16(max((width - gutterPadding) / cellWidth, 1))
     }
+
+    /// Columns at the end of every editor pane's text area that `insetPoints` of drawn
+    /// margin covers: the margin in points over the cell width, rounded up, so text
+    /// wrapped that many columns short of the pane's edge always ends inside the pane.
+    /// The frontend reports it with the grid; the BEAM subtracts it from each pane's
+    /// text width and does no pixel math of its own (ADR-0001).
+    ///
+    /// - Parameters:
+    ///   - insetPoints: Points the frontend draws beside the gutter in every pane.
+    ///   - cellWidth: Width of one monospaced cell in points.
+    /// - Returns: Column count, 0 without a margin or a usable cell width, at most 255.
+    nonisolated public static func textInsetColumns(insetPoints: CGFloat, cellWidth: CGFloat) -> UInt8 {
+        guard cellWidth > 0, insetPoints > 0 else { return 0 }
+        return UInt8(min(ceil(insetPoints / cellWidth), 255))
+    }
 }

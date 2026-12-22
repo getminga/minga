@@ -111,7 +111,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
     parent = propose_repository_job(ctx, root, recipient)
     assert :ok = EffectScheduler.claim(ctx.scheduler, parent)
 
-    changed = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:doom_one))
+    changed = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:astrodark))
     {state, committed} = EventEffect.apply(changed, parent)
     assert state.appearance == changed.appearance
     assert {:completed, _} = committed.value
@@ -182,7 +182,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
   end
 
   test "a changed callback candidate commits through the compact result", ctx do
-    theme = MingaEditor.UI.Theme.get!(:doom_one)
+    theme = MingaEditor.UI.Theme.get!(:astrodark)
     expected = EditorState.apply_theme(ctx.state, theme)
     refute expected == ctx.state
 
@@ -206,7 +206,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
        ctx do
     render = RenderState.append_message(ctx.state.render, "render advanced", :info, :editor)
     current = %{ctx.state | render: render}
-    candidate = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:doom_one))
+    candidate = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:astrodark))
 
     history =
       MingaEditor.KeystrokeHistory.record(
@@ -291,7 +291,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
              outcome.value
 
     assert :ok = EffectScheduler.claim(ctx.scheduler, outcome)
-    current = EditorState.apply_theme(state, MingaEditor.UI.Theme.get!(:doom_one))
+    current = EditorState.apply_theme(state, MingaEditor.UI.Theme.get!(:astrodark))
 
     assert {result, %Outcome{value: {:stale, _reason}} = applied} =
              EventEffect.apply(current, outcome)
@@ -305,7 +305,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
 
   test "discarding a handled Git action shows stale feedback instead of applying its candidate",
        ctx do
-    theme = MingaEditor.UI.Theme.get!(:doom_one)
+    theme = MingaEditor.UI.Theme.get!(:astrodark)
     candidate = EditorState.apply_theme(ctx.state, theme)
 
     for {action, message} <- [
@@ -421,7 +421,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
     assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
     assert_receive {:extension_callback_entered, ^token, worker}
-    current = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:doom_one))
+    current = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:astrodark))
     refute current == ctx.state
     send(worker, {:release_extension_callback, token})
 

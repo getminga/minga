@@ -10,9 +10,11 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
+  alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.MentionCompletion
   alias MingaEditor.Agent.MentionRanking
   alias MingaEditor.Agent.MentionSignals
+  alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.SlashModelCompletion
   alias MingaEditor.Agent.UIState
@@ -66,6 +68,66 @@ defmodule MingaEditor.Commands.AgentSubStates do
   def handle_mention_key(
         %{
           workspace: %{
+            agent_ui: %{panel: %{mention_completion: %{model_level_choice: _} = comp}}
+          }
+        } = state,
+        cp,
+        0
+      )
+      when cp in [57_350, 0xF702, 0x445B1B],
+      do: close_model_levels(state, comp)
+
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{panel: %{mention_completion: %{model_level_choice: _}}}
+          }
+        } = state,
+        cp,
+        0
+      )
+      when cp in [57_351, 0xF703, 0x435B1B],
+      do: state
+
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{panel: %{mention_completion: %{model_level_choice: _}}}
+          }
+        } = state,
+        9,
+        0
+      ),
+      do: state
+
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{panel: %{mention_completion: %{model_level_choice: choice} = comp}}
+          }
+        } = state,
+        13,
+        0
+      ),
+      do: accept_model_level(state, comp, choice)
+
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{
+              panel: %{mention_completion: %{model_session: _, candidates: [_ | _]} = comp}
+            }
+          }
+        } = state,
+        cp,
+        0
+      )
+      when cp in [57_351, 0xF703, 0x435B1B],
+      do: open_model_levels(state, comp)
+
+  def handle_mention_key(
+        %{
+          workspace: %{
             agent_ui: %{
               panel: %{mention_completion: %{model_session: _, candidates: [_ | _]} = comp}
             }
@@ -75,6 +137,9 @@ defmodule MingaEditor.Commands.AgentSubStates do
         0
       ),
       do: accept_model_completion(state, comp, false)
+
+  # Tab selects the highlighted row: it goes into the draft and nothing runs.
+  def handle_mention_key(state, 9, 0), do: accept_completion(state, false)
 
   def handle_mention_key(state, cp, 0) when cp in [57_352, 0xF700, 0x415B1B],
     do:
@@ -116,11 +181,34 @@ defmodule MingaEditor.Commands.AgentSubStates do
     accept_model_completion(state, comp, true)
   end
 
-  def handle_mention_key(state, 13, _mods), do: accept_completion(state)
+  def handle_mention_key(state, 13, _mods), do: accept_completion(state, true)
 
   def handle_mention_key(state, 27, _mods) do
     update_panel(state, fn p -> %{p | mention_completion: nil} end)
   end
+
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{panel: %{mention_completion: %{model_level_choice: _}}}
+          }
+        } = state,
+        127,
+        _mods
+      ),
+      do: state
+
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{panel: %{mention_completion: %{model_level_choice: _}}}
+          }
+        } = state,
+        cp,
+        mods
+      )
+      when cp in 32..0x10FFFF and cp not in 0xD800..0xDFFF and band(mods, 0x0E) == 0,
+      do: state
 
   def handle_mention_key(state, 127, _mods) do
     comp = state.workspace.agent_ui.panel.mention_completion
@@ -174,6 +262,32 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @doc "Returns true when the prompt cursor is inside the leading slash command token."
   @spec slash_command_token_at_cursor?(state()) :: boolean()
   def slash_command_token_at_cursor?(state), do: slash_command_token_at_cursor(state) != nil
+
+  @doc "Opens `/model ` completion in the composer, showing the provider-grouped model list."
+  @spec open_model_completion(state()) :: state()
+  def open_model_completion(state) do
+    text = "/model "
+
+    state
+    |> enter_model_completion_input()
+    |> sync_mention_to_buffer(text, 0, String.length(text))
+    |> refresh_slash_completion("model ", 0, 0)
+  end
+
+  # Bare `/model` can run outside Insert; switch Vim to Insert so typing, Enter, and refreshes work.
+  @spec enter_model_completion_input(state()) :: state()
+  defp enter_model_completion_input(state) do
+    state =
+      state
+      |> MingaEditor.Commands.FileTree.leave_focus()
+      |> update_agent_ui(&MingaEditor.Agent.PromptBuffer.set_input_focused(&1, true))
+
+    if state.workspace.editing.mode in [:insert, :cua] do
+      state
+    else
+      %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :insert)}
+    end
+  end
 
   @doc "Triggers /slash command completion from the current slash command token."
   @spec trigger_slash_completion(state()) :: state()
@@ -520,12 +634,13 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec slash_completion?(map() | nil) :: boolean()
   defp slash_completion?(comp), do: is_map(comp) and Map.has_key?(comp, :slash_candidates)
 
-  @spec accept_completion(state()) :: state()
-  defp accept_completion(state) do
+  # `run?` is true for Enter, which also runs a thinking level row; Tab only fills the row in.
+  @spec accept_completion(state(), boolean()) :: state()
+  defp accept_completion(state, run?) do
     comp = state.workspace.agent_ui.panel.mention_completion
 
     if slash_completion?(comp) do
-      accept_slash_completion(state, comp)
+      accept_slash_completion(state, comp, run?)
     else
       accept_mention_completion(state)
     end
@@ -631,14 +746,44 @@ defmodule MingaEditor.Commands.AgentSubStates do
          {entries, lookup},
          revision
        ) do
+    remembered = SlashCommand.remembered_levels(state)
+    active_provider = SlashCommand.active_provider(state)
+
     completion =
       input
-      |> SlashCommand.model_completion_candidates(entries, session)
-      |> slash_completion_state(input, line, col, previous)
+      |> SlashCommand.model_completion_candidates(entries, session, remembered, active_provider)
+      |> slash_completion_state(input, line, col, previous_model_list(previous))
       |> Map.merge(%{model_session: session, model_lookup: lookup, model_revision: revision})
+      |> preserve_model_levels(previous)
 
     update_slash_completion(completion, state)
   end
+
+  @spec previous_model_list(map() | nil) :: map() | nil
+  defp previous_model_list(%{model_level_choice: _, model_list_state: list_state}),
+    do: list_state
+
+  defp previous_model_list(previous), do: previous
+
+  @spec preserve_model_levels(map(), map() | nil) :: map()
+  defp preserve_model_levels(completion, %{model_level_choice: %ModelChoices{id: id}} = previous) do
+    case Enum.find(completion.model_choices, &match?(%ModelChoices{id: ^id}, &1)) do
+      %ModelChoices{} = updated_choice ->
+        if ModelChoices.choose_level?(updated_choice) do
+          selected_level =
+            Enum.at(Map.get(previous, :candidates, []), Map.get(previous, :selected, 0))
+
+          build_model_level_completion(completion, updated_choice, selected_level)
+        else
+          completion
+        end
+
+      nil ->
+        completion
+    end
+  end
+
+  defp preserve_model_levels(completion, _previous), do: completion
 
   @spec model_argument_entries(state(), pid(), map() | nil) ::
           {[SlashCommand.model_entry()], model_lookup()}
@@ -732,7 +877,23 @@ defmodule MingaEditor.Commands.AgentSubStates do
       selected: selected,
       anchor_line: line,
       anchor_col: col,
-      slash_candidates: Enum.map(candidates, &{&1.label, &1.description})
+      slash_candidates: Enum.map(candidates, &{&1.label, &1.description}),
+      slash_presentation: Enum.map(candidates, &slash_presentation/1),
+      model_choices: Enum.map(candidates, &Map.get(&1, :choice))
+    }
+  end
+
+  # Trailing tag, section heading, and matched-letter offsets forwarded to semantic rendering.
+  @spec slash_presentation(SlashCommand.completion_candidate()) :: %{
+          tag: String.t(),
+          group: String.t(),
+          matches: [non_neg_integer()]
+        }
+  defp slash_presentation(candidate) do
+    %{
+      tag: Map.get(candidate, :tag, ""),
+      group: Map.get(candidate, :group, ""),
+      matches: Map.get(candidate, :matches, [])
     }
   end
 
@@ -767,10 +928,84 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp leading_slash_token?("/model " <> _argument), do: true
 
   defp leading_slash_token?("/" <> rest) do
-    SlashCommand.model_argument_input?(rest) or not String.contains?(rest, [" ", "\t", "\n"])
+    SlashCommand.model_argument_input?(rest) or SlashCommand.thinking_argument_input?(rest) or
+      not String.contains?(rest, [" ", "\t", "\n"])
   end
 
   defp leading_slash_token?(_text), do: false
+
+  @spec open_model_levels(state(), map()) :: state()
+  defp open_model_levels(state, comp) do
+    choice = Enum.at(Map.get(comp, :model_choices, []), comp.selected)
+
+    if match?(%ModelChoices{}, choice) and ModelChoices.choose_level?(choice) do
+      comp
+      |> build_model_level_completion(choice, nil)
+      |> update_slash_completion(state)
+    else
+      state
+    end
+  end
+
+  @spec build_model_level_completion(map(), ModelChoices.choice(), String.t() | nil) :: map()
+  defp build_model_level_completion(list_comp, %ModelChoices{} = choice, selected_level) do
+    heading = ModelChoices.levels_title(choice)
+
+    saved =
+      Map.take(list_comp, [
+        :candidates,
+        :selected,
+        :slash_candidates,
+        :slash_presentation,
+        :model_choices
+      ])
+
+    selected =
+      (is_binary(selected_level) &&
+         Enum.find_index(choice.levels, &(&1.level == selected_level))) ||
+        Enum.find_index(choice.levels, & &1.chosen?) || 0
+
+    %{
+      list_comp
+      | candidates: Enum.map(choice.levels, & &1.level),
+        selected: selected,
+        slash_candidates: Enum.map(choice.levels, &{&1.label, ""}),
+        slash_presentation:
+          Enum.map(choice.levels, fn lvl ->
+            %{
+              tag: if(lvl.chosen?, do: "current", else: ""),
+              group: heading,
+              matches: []
+            }
+          end),
+        model_choices: Enum.map(choice.levels, fn _ -> nil end)
+    }
+    |> Map.merge(%{model_level_choice: choice, model_list_state: saved})
+  end
+
+  @spec close_model_levels(state(), map()) :: state()
+  defp close_model_levels(state, %{model_list_state: saved} = comp) do
+    restored =
+      comp
+      |> Map.drop([:model_level_choice, :model_list_state])
+      |> Map.merge(saved)
+
+    update_slash_completion(restored, state)
+  end
+
+  @spec accept_model_level(state(), map(), ModelChoices.choice()) :: state()
+  defp accept_model_level(state, comp, %ModelChoices{} = choice) do
+    case Enum.at(choice.levels, comp.selected) do
+      %{level: level} ->
+        state = sync_mention_to_buffer(state, "", 0, 0)
+        state = update_slash_completion(nil, state)
+
+        ConnectionAction.schedule_current(state, {:model_level, choice.selection, level})
+
+      nil ->
+        update_slash_completion(nil, state)
+    end
+  end
 
   @spec accept_model_completion(state(), map(), boolean()) :: state()
   defp accept_model_completion(state, %{model_session: session} = comp, submit?) do
@@ -801,14 +1036,19 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   defp current_model_lookup?(_lookup), do: true
 
-  @spec accept_slash_completion(state(), map()) :: state()
-  defp accept_slash_completion(state, comp) do
+  @spec accept_slash_completion(state(), map(), boolean()) :: state()
+  defp accept_slash_completion(state, comp, run?) do
     case Enum.at(comp.candidates, comp.selected) do
       nil ->
         update_panel(state, fn p -> %{p | mention_completion: nil} end)
 
       insert ->
-        replace_slash_input(state, comp, insert)
+        state = replace_slash_input(state, comp, insert)
+
+        # A thinking level row sets the level, as a model row switches the model.
+        if run? and SlashCommand.thinking_argument_input?(comp.prefix),
+          do: AgentCommands.submit_slash_command(state, "/" <> insert),
+          else: state
     end
   end
 
@@ -836,7 +1076,12 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
     state = sync_mention_to_buffer(state, new_content, line, new_col)
     state = update_slash_completion(nil, state)
-    if insert == "model", do: refresh_model_argument(state), else: state
+
+    case insert do
+      "model" -> refresh_model_argument(state)
+      "thinking" -> trigger_slash_completion(state)
+      _other -> state
+    end
   end
 
   @spec mention_insert_char(state(), String.t()) :: state()

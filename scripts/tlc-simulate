@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Run TLC in random simulation mode (-simulate) against specs/ models, or exhaustively with --exhaustive.
+
+By default TLC simulation runs unboundedly until a violation or trace limit.
+This runner bounds each protocol by wall-clock seconds, strips temporal
+PROPERTY/PROPERTIES sections (which TLC -simulate rejects), and emits a
+structured JSON report suitable for CI artifact upload and automated issue
+filing.
+
+With --exhaustive it instead runs `scripts/tlc <protocol>`, which checks the
+main config and every checks/ slice exhaustively, and reports each config that
+fails in the same format. The CI gate skips the checks/ slices because checking
+them for every model takes far longer than the gate may run, so the nightly run
+checks them here and files an issue for each violation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+TLA_VERSION = "1.7.4"
+TLA_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+TLA_URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{TLA_VERSION}/tla2tools.jar"
+
+ROOT = Path(__file__).resolve().parent.parent
+SPECS_DIR = ROOT / "specs"
+
+CFG_DIRECTIVES = (
+    "SPECIFICATION",
+    "INIT",
+    "NEXT",
+    "CONSTANT",
+    "CONSTANTS",
+    "INVARIANT",
+    "INVARIANTS",
+    "PROPERTY",
+    "PROPERTIES",
+    "CHECK_DEADLOCK",
+    "SYMMETRY",
+    "VIEW",
+    "CONSTRAINT",
+    "CONSTRAINTS",
+    "ACTION_CONSTRAINT",
+    "ACTION_CONSTRAINTS",
+    "ALIAS",
+    "POSTCONDITION",
+)
+
+TEMPORAL_RE = re.compile(r"^Error:\s+Temporal properties were violated", re.MULTILINE)
+SECTION_RE = re.compile(r"^=== ([a-z0-9-]+): (\S+\.cfg) must pass$", re.MULTILINE)
+SEED_RE = re.compile(r"Running Random Simulation with seed (-?\d+)")
+VIOLATION_RE = re.compile(r"^Error:\s+(Invariant|Action property)\s+([A-Za-z0-9_]+)\s+is violated", re.MULTILINE)
+DEADLOCK_RE = re.compile(r"^Error:\s+Deadlock reached", re.MULTILINE)
+ANY_ERROR_RE = re.compile(r"^Error:", re.MULTILINE)
+PROGRESS_STATES_RE = re.compile(r"(\d[\d,]*)\s+states\s+(?:generated|left)", re.IGNORECASE)
+TRACES_RE = re.compile(r"(\d[\d,]*)\s+traces", re.IGNORECASE)
+
+
+def cache_dir() -> Path:
+    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return base / "minga" / "tla"
+
+
+def jar_path() -> Path:
+    return cache_dir() / f"tla2tools-{TLA_VERSION}.jar"
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_jar() -> Path:
+    if shutil.which("java") is None:
+        raise RuntimeError("java is not installed")
+    jar = jar_path()
+    if jar.is_file() and file_sha256(jar) == TLA_SHA256:
+        return jar
+    jar.parent.mkdir(parents=True, exist_ok=True)
+    partial = jar.with_name(f"{jar.name}.partial.{os.getpid()}")
+    print(f"Downloading tla2tools.jar {TLA_VERSION}", file=sys.stderr)
+    urllib.request.urlretrieve(TLA_URL, partial)
+    actual = file_sha256(partial)
+    if actual != TLA_SHA256:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(f"tla2tools.jar checksum mismatch: expected {TLA_SHA256}, got {actual}")
+    os.replace(partial, jar)
+    return jar
+
+
+def discover_protocols(specs_dir: Path = SPECS_DIR) -> list[str]:
+    if not specs_dir.is_dir():
+        return []
+    return sorted(p.name for p in specs_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+
+def resolve_main_module(protocol_dir: Path) -> str:
+    for cfg in sorted(protocol_dir.glob("*.cfg")):
+        tla = cfg.with_suffix(".tla")
+        if tla.is_file():
+            return cfg.stem
+    raise RuntimeError(f"{protocol_dir} has no <Name>.tla with a matching <Name>.cfg")
+
+
+def resolve_config(protocol_dir: Path, module: str, explicit_config: str | None = None) -> Path:
+    if explicit_config:
+        cfg = Path(explicit_config)
+        if not cfg.is_absolute():
+            cfg = (Path.cwd() / cfg).resolve()
+        if not cfg.is_file():
+            raise RuntimeError(f"no config {cfg}")
+        return cfg
+    sim_cfg = protocol_dir / "simulate.cfg"
+    if sim_cfg.is_file():
+        return sim_cfg
+    return protocol_dir / f"{module}.cfg"
+
+
+def strip_properties(cfg_text: str) -> str:
+    """Remove PROPERTY and PROPERTIES sections because TLC -simulate rejects temporal formulas."""
+    out: list[str] = []
+    skipping = False
+    directive_re = re.compile(r"^\s*(" + "|".join(CFG_DIRECTIVES) + r")(?:\s|$)")
+    for line in cfg_text.splitlines(keepends=True):
+        match = directive_re.match(line)
+        if match:
+            directive = match.group(1)
+            skipping = directive in ("PROPERTY", "PROPERTIES")
+            if skipping:
+                continue
+        if skipping:
+            continue
+        out.append(line)
+    return "".join(out)
+
+
+def extract_counterexample(output: str, max_lines: int = 120, max_bytes: int = 8192) -> str:
+    match = ANY_ERROR_RE.search(output)
+    if not match:
+        lines = output.strip().splitlines()
+        snippet = "\n".join(lines[-40:])
+    else:
+        snippet = output[match.start() :].strip()
+    lines = snippet.splitlines()
+    truncated = False
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        truncated = True
+    text = "\n".join(lines)
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) > max_bytes:
+        text = encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip()
+        truncated = True
+    if truncated:
+        text += "\n... (counterexample truncated)"
+    return text
+
+
+def parse_tlc_output(output: str) -> dict[str, Any]:
+    seed_match = SEED_RE.search(output)
+    seed = seed_match.group(1) if seed_match else None
+
+    violation: str | None = None
+    viol_match = VIOLATION_RE.search(output)
+    if viol_match:
+        violation = viol_match.group(2)
+    elif DEADLOCK_RE.search(output):
+        violation = "Deadlock"
+    elif ANY_ERROR_RE.search(output):
+        violation = "TLCError"
+
+    states_matches = PROGRESS_STATES_RE.findall(output)
+    states_generated = int(states_matches[-1].replace(",", "")) if states_matches else None
+
+    traces_matches = TRACES_RE.findall(output)
+    traces = int(traces_matches[-1].replace(",", "")) if traces_matches else None
+
+    counterexample = extract_counterexample(output) if violation else ""
+
+    return {
+        "seed": seed,
+        "violation": violation,
+        "states_generated": states_generated,
+        "traces": traces,
+        "counterexample": counterexample,
+    }
+
+
+def classify_run(timed_out: bool, returncode: int | None, parsed: dict[str, Any]) -> str:
+    if parsed.get("violation"):
+        return "fail"
+    if timed_out:
+        return "pass"
+    if returncode == 0:
+        return "pass"
+    return "fail"
+
+
+def terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        return
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+
+
+def run_protocol_simulation(
+    protocol: str,
+    jar: Path,
+    seconds: int,
+    depth: int,
+    seed: str | None,
+    workers: str,
+    explicit_config: str | None = None,
+    log_dir: Path | None = None,
+    specs_dir: Path = SPECS_DIR,
+) -> dict[str, Any]:
+    protocol_dir = specs_dir / protocol
+    if not protocol_dir.is_dir():
+        raise RuntimeError(f"no model at {protocol_dir}")
+    module = resolve_main_module(protocol_dir)
+    cfg_path = resolve_config(protocol_dir, module, explicit_config)
+    sanitized_cfg = strip_properties(cfg_path.read_text(encoding="utf-8"))
+
+    java_opts = os.environ.get("TLC_JAVA_OPTS", "-XX:+UseParallelGC").split()
+    start = time.monotonic()
+    timed_out = False
+    returncode: int | None = None
+
+    with tempfile.TemporaryDirectory() as meta_dir:
+        with tempfile.NamedTemporaryFile("w", suffix=".cfg", encoding="utf-8", delete=False) as tmp_cfg:
+            tmp_cfg.write(sanitized_cfg)
+            tmp_cfg_path = Path(tmp_cfg.name)
+
+        try:
+            cmd = [
+                "java",
+                *java_opts,
+                "-cp",
+                str(jar),
+                "tlc2.TLC",
+                "-simulate",
+                "-depth",
+                str(depth),
+                "-workers",
+                str(workers),
+                "-metadir",
+                meta_dir,
+                "-config",
+                str(tmp_cfg_path),
+                f"{module}.tla",
+            ]
+            if seed is not None and seed != "":
+                cmd.extend(["-seed", str(seed)])
+
+            proc = subprocess.Popen(
+                cmd,
+                cwd=protocol_dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+            )
+            try:
+                stdout, _ = proc.communicate(timeout=seconds)
+                returncode = proc.returncode
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                terminate_process_group(proc)
+                partial_out = exc.stdout or ""
+                if isinstance(partial_out, bytes):
+                    partial_out = partial_out.decode("utf-8", errors="replace")
+                rest_out, _ = proc.communicate()
+                stdout = partial_out + (rest_out or "")
+                returncode = proc.returncode
+        finally:
+            tmp_cfg_path.unlink(missing_ok=True)
+
+    elapsed = round(time.monotonic() - start, 2)
+    if log_dir is not None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / f"{protocol}.log").write_text(stdout, encoding="utf-8")
+
+    parsed = parse_tlc_output(stdout)
+    status = classify_run(timed_out, returncode, parsed)
+    if status == "fail" and not parsed["violation"]:
+        parsed["violation"] = f"ExitCode{returncode}"
+        parsed["counterexample"] = extract_counterexample(stdout)
+
+    rel_cfg = str(cfg_path.relative_to(ROOT)) if cfg_path.is_relative_to(ROOT) else str(cfg_path)
+    return {
+        "protocol": protocol,
+        "module": module,
+        "config": rel_cfg,
+        "status": status,
+        "timed_out": timed_out,
+        "returncode": returncode,
+        "duration_seconds": elapsed,
+        "depth": depth,
+        **parsed,
+    }
+
+
+def split_config_sections(output: str) -> list[tuple[str, str]]:
+    """Splits `scripts/tlc <protocol>` output into (config name, that config's output) pairs, in order."""
+    matches = list(SECTION_RE.finditer(output))
+    return [
+        (match.group(2), output[match.end() : matches[i + 1].start() if i + 1 < len(matches) else len(output)])
+        for i, match in enumerate(matches)
+    ]
+
+
+def config_result(protocol: str, name: str, section: str) -> tuple[str, float | None]:
+    """Whether scripts/tlc printed PASS or FAIL for this config, with the seconds it took; "fail" when it printed neither."""
+    match = re.search(rf"^(PASS|FAIL) {re.escape(protocol)}/{re.escape(name)} \((\d+) s\)$", section, re.MULTILINE)
+    if not match:
+        return "fail", None
+    return match.group(1).lower(), float(match.group(2))
+
+
+def exhaustive_entries(
+    protocol: str, module: str, output: str, returncode: int, timed_out: bool = False
+) -> list[dict[str, Any]]:
+    """One report entry per config `scripts/tlc <protocol>` checked, plus one for a failure outside every config.
+
+    When the run was stopped at its time limit, the config still running is reported as a Timeout.
+    """
+    entries: list[dict[str, Any]] = []
+    sections = split_config_sections(output)
+    for index, (name, section) in enumerate(sections):
+        status, seconds = config_result(protocol, name, section)
+        parsed = parse_tlc_output(section)
+        if timed_out and index == len(sections) - 1 and seconds is None and not parsed["violation"]:
+            parsed["violation"] = "Timeout"
+            parsed["counterexample"] = extract_counterexample(section)
+        # Simulation strips temporal properties, but an exhaustive check keeps them, and TLC does not name the one it violated.
+        if status == "fail" and parsed["violation"] == "TLCError" and TEMPORAL_RE.search(section):
+            parsed["violation"] = "TemporalProperties"
+        if status == "fail" and not parsed["violation"]:
+            parsed["violation"] = "TLCError"
+            parsed["counterexample"] = extract_counterexample(section)
+        entries.append(
+            {
+                "mode": "exhaustive",
+                "protocol": protocol,
+                "module": module,
+                "config": f"specs/{protocol}/{name}",
+                "status": status,
+                "duration_seconds": seconds,
+                **parsed,
+            }
+        )
+    if (timed_out or returncode != 0) and not any(entry["status"] == "fail" for entry in entries):
+        # A stale PlusCal translation or a missing jar fails before any config runs.
+        entries.append(
+            {
+                "mode": "exhaustive",
+                "protocol": protocol,
+                "module": module,
+                "config": f"specs/{protocol}/{module}.cfg",
+                "status": "fail",
+                "duration_seconds": None,
+                **parse_tlc_output(""),
+                "violation": "Timeout" if timed_out else f"ExitCode{returncode}",
+                "counterexample": extract_counterexample(output),
+            }
+        )
+    return entries
+
+
+def run_protocol_exhaustive(
+    protocol: str,
+    workers: str,
+    seconds: int,
+    log_dir: Path | None = None,
+    specs_dir: Path = SPECS_DIR,
+) -> list[dict[str, Any]]:
+    """Runs `scripts/tlc <protocol>` for at most `seconds`, so a model that outgrows the nightly job is reported rather than killed with it."""
+    protocol_dir = specs_dir / protocol
+    if not protocol_dir.is_dir():
+        raise RuntimeError(f"no model at {protocol_dir}")
+    module = resolve_main_module(protocol_dir)
+    env = dict(os.environ, TLC_WORKERS=str(workers))
+    proc = subprocess.Popen(
+        [str(ROOT / "scripts/tlc"), protocol],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=True,
+    )
+    timed_out = False
+    try:
+        output, _ = proc.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        terminate_process_group(proc)
+        # After a timeout, communicate() returns everything the process wrote, including what exc.stdout already holds.
+        output, _ = proc.communicate()
+        output = output or ""
+    if log_dir is not None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / f"{protocol}-exhaustive.log").write_text(output, encoding="utf-8")
+    return exhaustive_entries(protocol, module, output, proc.returncode, timed_out)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run TLC -simulate across Minga specs/ models.")
+    parser.add_argument("protocols", nargs="*", help="Protocol names under specs/ (e.g., modal-fsm agent-turn)")
+    parser.add_argument("--all", action="store_true", help="Simulate every protocol under specs/")
+    parser.add_argument("--seconds", type=int, default=180, help="Wall-clock seconds per protocol (default: 180)")
+    parser.add_argument("--depth", type=int, default=100, help="Max trace depth for TLC -simulate (default: 100)")
+    parser.add_argument("--seed", default=None, help="Optional TLC -seed for deterministic reproduction")
+    parser.add_argument("--workers", default=os.environ.get("TLC_WORKERS", "auto"), help="TLC worker count")
+    parser.add_argument("--config", default=None, help="Explicit .cfg path (only when running a single protocol)")
+    parser.add_argument("--log-dir", default=None, help="Directory to write raw TLC simulation logs")
+    parser.add_argument("--report", default=None, help="Write JSON report of all protocol runs to this path")
+    parser.add_argument(
+        "--exhaustive",
+        action="store_true",
+        help="Check the main config and every checks/ slice exhaustively with scripts/tlc instead of simulating",
+    )
+    parser.add_argument(
+        "--exhaustive-seconds",
+        type=int,
+        default=2400,
+        help="Wall-clock seconds per protocol for --exhaustive before the config still running is reported as a Timeout (default: 2400)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.all and args.protocols:
+        parser.error("pass either --all or explicit protocol names, not both")
+    if not args.all and not args.protocols:
+        parser.error("pass --all or one or more protocol names")
+    if args.config and len(args.protocols) != 1:
+        parser.error("--config requires exactly one protocol name")
+
+    protocols = discover_protocols() if args.all else args.protocols
+    if not protocols:
+        print("No protocols found under specs/", file=sys.stderr)
+        return 2
+
+    if args.exhaustive and args.config:
+        parser.error("--config does not apply to --exhaustive, which checks every must-pass config")
+
+    jar = ensure_jar()
+    log_dir = Path(args.log_dir) if args.log_dir else None
+    results: list[dict[str, Any]] = []
+    failed = False
+
+    if args.exhaustive:
+        for protocol in protocols:
+            print(f"=== exhaustive {protocol}", flush=True)
+            for entry in run_protocol_exhaustive(
+                protocol, workers=args.workers, seconds=args.exhaustive_seconds, log_dir=log_dir
+            ):
+                results.append(entry)
+                label = entry["config"].removeprefix(f"specs/{protocol}/")
+                if entry["status"] == "pass":
+                    print(f"PASS {protocol}/{label} ({entry['duration_seconds']}s)", flush=True)
+                else:
+                    failed = True
+                    print(f"FAIL {protocol}/{label}: {entry['violation']}", flush=True)
+                    if entry["counterexample"]:
+                        print(entry["counterexample"], flush=True)
+    else:
+        for protocol in protocols:
+            print(f"=== simulate {protocol} (seconds={args.seconds}, depth={args.depth})", flush=True)
+            entry = run_protocol_simulation(
+                protocol=protocol,
+                jar=jar,
+                seconds=args.seconds,
+                depth=args.depth,
+                seed=args.seed,
+                workers=args.workers,
+                explicit_config=args.config,
+                log_dir=log_dir,
+            )
+            results.append(entry)
+            seed_label = entry["seed"] or "unknown"
+            if entry["status"] == "pass":
+                print(f"PASS {protocol} (seed={seed_label}, {entry['duration_seconds']}s)", flush=True)
+            else:
+                failed = True
+                print(f"FAIL {protocol}: {entry['violation']} (seed={seed_label}, {entry['duration_seconds']}s)", flush=True)
+                if entry["counterexample"]:
+                    print(entry["counterexample"], flush=True)
+
+    if args.report:
+        report_path = Path(args.report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"results": results, "failed": failed}
+        report_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

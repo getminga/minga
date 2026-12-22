@@ -1,6 +1,6 @@
 .PHONY: help clean done lint lint.full lint.format lint.credo lint.credo.changed lint.compile lint.dialyzer lint.dialyzer.incremental lint.ex-dna lint.reach lint.fix test test.llm \
-       native.support native.tui native.go-tui native.mcp native.gtk xcodegen-install xcodegen-generate \
-       release release-tui release-mac install install-tui install-mac install-rust-gtk uninstall
+       native.support native.headless native.mcp native.gtk xcodegen-install xcodegen-generate \
+       release release-headless release-mac install install-headless install-mac install-rust-gtk uninstall
 
 .DEFAULT_GOAL := help
 
@@ -9,9 +9,8 @@ help:
 	@printf "\033[1;35m│\033[0m  \033[1mMinga developer commands\033[0m                 \033[1;35m│\033[0m\n"
 	@printf "\033[1;35m╰────────────────────────────────────────────╯\033[0m\n\n"
 	@printf "\033[1;36mRun the editor\033[0m\n"
-	@printf "  \033[1mbin/minga\033[0m          Launch the native GUI when installed, otherwise the terminal editor\n"
-	@printf "  \033[1mbin/minga +gui\033[0m     Require the platform's native GUI\n"
-	@printf "  \033[1mbin/minga --tui\033[0m    Use the Go/Bubble Tea TUI\n\n"
+	@printf "  \033[1mbin/minga\033[0m          Launch the native GUI or headless editor commands\n"
+	@printf "  \033[1mbin/minga --headless\033[0m Start a headless BEAM daemon\n\n"
 	@printf "  \033[1mmake clean\033[0m         Reset this worktree's Minga development profile\n\n"
 	@printf "\033[1;36mQuality checks\033[0m\n"
 	@printf "  \033[1mmake done\033[0m          Optional local sweep: lint, non-heavy tests, and applicable site/macOS checks\n"
@@ -22,20 +21,19 @@ help:
 	@printf "  \033[1mmake test.llm\033[0m      Build parser support and run LLM-friendly tests\n\n"
 	@printf "\033[1;36mNative builds\033[0m\n"
 	@printf "  \033[1mmake native.support\033[0m Build parser and native helper binaries for tests and source runs\n"
-	@printf "  \033[1mmake native.tui\033[0m     Build the TUI binaries (Go renderer, parser)\n"
-	@printf "  \033[1mmake native.go-tui\033[0m  Build only the Go TUI renderer\n"
-	@printf "  \033[1mmake native.mcp\033[0m     Build the Go MCP stdio bridge (minga-mcp)\n"
+	@printf "  \033[1mmake native.headless\033[0m Build native binaries for the standalone headless release\n"
+	@printf "  \033[1mmake native.mcp\033[0m     Build the Rust MCP stdio bridge (minga-mcp)\n"
 	@printf "  \033[1mmake native.gtk\033[0m     Build and install the Linux GTK4 renderer in priv\n"
 	@printf "  \033[1mmake xcodegen-install\033[0m Install the pinned XcodeGen locally\n"
 	@printf "  \033[1mmake xcodegen-generate\033[0m Regenerate the macOS Xcode project\n\n"
 	@printf "\033[1;36mBuild and install\033[0m\n"
 	@printf "  \033[1mmake release\033[0m       Build release artifacts for this platform\n"
-	@printf "  \033[1mmake release-tui\033[0m   Build the TUI release\n"
+	@printf "  \033[1mmake release-headless\033[0m Build the standalone headless release\n"
 	@printf "  \033[1mmake release-mac\033[0m   Build the macOS GUI app\n"
 	@printf "  \033[1mmake install\033[0m       Install available local artifacts\n"
 	@printf "  \033[1mmake install-rust-gtk\033[0m Install the Rust GTK app with its desktop entry and icon (Linux)\n"
 	@printf "  \033[1mmake uninstall\033[0m     Remove installed local artifacts\n\n"
-	@printf "\033[2mTip: pass a file to a launcher, for example \033[0m\033[1mbin/minga-go README.md\033[0m\n\n"
+	@printf "\033[2mTip: pass a file to a launcher, for example \033[0m\033[1mbin/minga README.md\033[0m\n\n"
 
 clean:
 	@python3 scripts/dev_profile.py clean
@@ -50,10 +48,10 @@ ifeq ($(ARCH),arm64)
 endif
 
 ifeq ($(OS),Darwin)
-  TUI_TARGET := minga_macos_$(ARCH)
-  STANDALONE_INSTALL_NAME := minga-tui
+  HEADLESS_TARGET := minga_macos_$(ARCH)
+  STANDALONE_INSTALL_NAME := minga-headless
 else
-  TUI_TARGET := minga_linux_$(ARCH)
+  HEADLESS_TARGET := minga_linux_$(ARCH)
   STANDALONE_INSTALL_NAME := minga
 endif
 
@@ -62,9 +60,9 @@ PREFIX  ?= $(HOME)/.local
 BINDIR   = $(PREFIX)/bin
 APP_DIR ?= /Applications
 
-TUI_RELEASE := _build/prod/rel/minga
-TUI_ARCHIVE := _build/prod/$(TUI_TARGET).tar.gz
-TUI_INSTALL_DIR := $(PREFIX)/libexec/minga-tui
+HEADLESS_RELEASE := _build/prod/rel/minga
+HEADLESS_ARCHIVE := _build/prod/$(HEADLESS_TARGET).tar.gz
+HEADLESS_INSTALL_DIR := $(PREFIX)/libexec/minga-headless
 
 # The Rust GTK app is matched to its desktop entry and icon by its app ID (docs/design/linux.md).
 RUST_GTK_APP_ID := dev.mingacode.Minga
@@ -127,27 +125,24 @@ test.llm: native.support
 native.support:
 	mix native.build.support
 
-native.tui:
-	mix native.build.tui
-
-native.go-tui:
-	mix native.build.go_tui
+native.headless:
+	mix native.build.headless
 
 native.mcp:
-	mix native.build.go_mcp
+	mix native.build.mcp
 
 native.gtk:
 	@test "$(OS)" = Linux || { echo "make native.gtk is only available on Linux." >&2; exit 1; }
-	@pkg-config --atleast-version=4.14 gtk4 && pkg-config --exists gobject-introspection-1.0 || { \
-		echo "Install GTK 4.14+ and GObject Introspection development packages and pkg-config." >&2; exit 1; \
+	@pkg-config --atleast-version=4.14 gtk4 || { \
+		echo "Install GTK 4.14+ development packages and pkg-config." >&2; exit 1; \
 	}
-	cd go/gtk4 && CGO_ENABLED=1 go build ./cmd/minga-renderer-gtk
-	install -m 755 go/gtk4/minga-renderer-gtk priv/minga-renderer-gtk
+	cd rust && cargo build --locked --release -p minga-gtk
+	install -Dm755 rust/target/release/minga-gtk priv/minga-renderer-gtk
 
 # ── XcodeGen ────────────────────────────────────────────────────────────
 
 XCODEGEN_DIR := $(CURDIR)/.tools/xcodegen
-XCODEGEN_BIN := $(XCODEGEN_DIR)/xcodegen/bin/xcodegen
+XCODEGEN_BIN := $(XCODEGEN_DIR)/bin/xcodegen
 
 xcodegen-install:
 	@scripts/install_xcodegen "$(XCODEGEN_DIR)"
@@ -158,41 +153,41 @@ xcodegen-generate: xcodegen-install
 # ── Release (build without installing) ─────────────────────────────────
 
 ifeq ($(OS),Linux)
-release-tui: export EXQLITE_USE_SYSTEM :=
+release-headless: export EXQLITE_USE_SYSTEM :=
 endif
 
-release-tui:
-	@echo "Building native TUI release for $(TUI_TARGET)..."
+release-headless:
+	@echo "Building standalone headless release for $(HEADLESS_TARGET)..."
 	MIX_ENV=prod mix deps.get --only prod
 	@if [ "$(OS)" = Linux ]; then MIX_ENV=prod mix deps.clean exqlite --build; fi
-	MIX_ENV=prod mix native.build.tui
-	MIX_ENV=prod mix release.tui --overwrite
-	@scripts/check-release-contents "$(TUI_RELEASE)" --runtime-receipt "$$MINGA_RELEASE_ERTS_RECEIPT"
-	COPYFILE_DISABLE=1 tar -czf "$(TUI_ARCHIVE)" -C "$(dir $(TUI_RELEASE))" "$(notdir $(TUI_RELEASE))"
-	@echo "TUI archive: $(TUI_ARCHIVE)"
+	MIX_ENV=prod mix native.build.headless
+	MIX_ENV=prod mix release.headless --overwrite
+	@scripts/check-release-contents "$(HEADLESS_RELEASE)" --runtime-receipt "$$MINGA_RELEASE_ERTS_RECEIPT"
+	COPYFILE_DISABLE=1 tar -czf "$(HEADLESS_ARCHIVE)" -C "$(dir $(HEADLESS_RELEASE))" "$(notdir $(HEADLESS_RELEASE))"
+	@echo "Headless archive: $(HEADLESS_ARCHIVE)"
 
 release-mac:
 ifeq ($(OS),Darwin)
 release-mac: xcodegen-install
 	@command -v xcodebuild >/dev/null 2>&1 || { echo "\033[31mError: xcodebuild not found. Install Xcode from the App Store.\033[0m"; exit 1; }
 	@echo "Building macOS GUI app..."
-	PATH="$(XCODEGEN_DIR)/xcodegen/bin:$$PATH" MIX_ENV=prod mix app.assemble
+	PATH="$(XCODEGEN_DIR)/bin:$$PATH" MIX_ENV=prod mix app.assemble
 	@echo "\033[32mMinga.app built successfully.\033[0m"
 else
 	@echo "\033[31mError: make release-mac is only available on macOS.\033[0m"; exit 1
 endif
 
-release: release-tui
+release: release-headless
 ifeq ($(OS),Darwin)
 release: release-mac
 endif
 
 # ── Install ─────────────────────────────────────────────────────────────
 
-install-tui: release-tui
-	@mkdir -p "$(BINDIR)" "$(TUI_INSTALL_DIR)"
-	rsync -a --delete "$(TUI_RELEASE)/" "$(TUI_INSTALL_DIR)/"
-	ln -sfn "$$(cd "$(TUI_INSTALL_DIR)" && pwd -P)/launchers/minga" "$(BINDIR)/$(STANDALONE_INSTALL_NAME)"
+install-headless: release-headless
+	@mkdir -p "$(BINDIR)" "$(HEADLESS_INSTALL_DIR)"
+	rsync -a --delete "$(HEADLESS_RELEASE)/" "$(HEADLESS_INSTALL_DIR)/"
+	ln -sfn "$$(cd "$(HEADLESS_INSTALL_DIR)" && pwd -P)/launchers/minga" "$(BINDIR)/$(STANDALONE_INSTALL_NAME)"
 	@"$(BINDIR)/$(STANDALONE_INSTALL_NAME)" --version
 
 install-mac: release-mac
@@ -215,19 +210,19 @@ ifeq ($(OS),Darwin)
 	}; \
 	mkdir -p "$(BINDIR)"; \
 	ln -sf "$(APP_DIR)/Minga.app/Contents/Resources/bin/minga" "$(BINDIR)/minga"; \
-	ln -sf "$(APP_DIR)/Minga.app/Contents/Resources/bin/minga-tui" "$(BINDIR)/minga-tui"; \
+	ln -sf "$(APP_DIR)/Minga.app/Contents/Resources/bin/minga-headless" "$(BINDIR)/minga-headless"; \
 	echo "\033[32mInstalled Minga.app and launchers to $(BINDIR)\033[0m"
 else
 	@echo "\033[31mError: make install-mac is only available on macOS.\033[0m"; exit 1
 endif
 
-# Builds the Rust GTK app and installs it with the desktop entry and icon its app ID names, so the desktop shows Minga's name and icon in its frame and task switcher. The entry's Exec is the installed binary's full path, because a desktop session's PATH often lacks $(BINDIR).
+# Builds the Rust GTK app and installs it with the desktop entry and icon its app ID names, so the desktop shows Minga's name and icon in its frame and task switcher. The entry's Exec uses the installed launcher's full path, because a desktop session's PATH often lacks $(BINDIR).
 install-rust-gtk:
 	@test "$(OS)" = Linux || { echo "make install-rust-gtk is only available on Linux." >&2; exit 1; }
 	cd rust && cargo build --locked --release -p minga-gtk
 	install -Dm755 rust/target/release/minga-gtk "$(BINDIR)/minga-gtk"
 	@mkdir -p "$(dir $(RUST_GTK_DESKTOP))"
-	sed 's|^Exec=minga-gtk$$|Exec=$(BINDIR)/minga-gtk|' packaging/linux/$(RUST_GTK_APP_ID).desktop > "$(RUST_GTK_DESKTOP)"
+	sed 's|^Exec=minga |Exec=$(BINDIR)/minga |' packaging/linux/$(RUST_GTK_APP_ID).desktop > "$(RUST_GTK_DESKTOP)"
 	install -Dm644 $(RUST_GTK_ICON_SOURCE)/$(RUST_GTK_APP_ID).svg "$(RUST_GTK_ICON_DIR)/scalable/apps/$(RUST_GTK_APP_ID).svg"
 	for size in $(RUST_GTK_ICON_SIZES); do install -Dm644 $(RUST_GTK_ICON_SOURCE)/$(RUST_GTK_APP_ID)-$$size.png "$(RUST_GTK_ICON_DIR)/$${size}x$${size}/apps/$(RUST_GTK_APP_ID).png"; done
 	-gtk-update-icon-cache -f -t "$(RUST_GTK_ICON_DIR)"
@@ -235,15 +230,15 @@ install-rust-gtk:
 ifeq ($(OS),Darwin)
 install: install-mac
 else
-install: install-tui
+install: install-headless
 endif
 
 # ── Uninstall ───────────────────────────────────────────────────────────
 
 uninstall:
 	@rm -f "$(BINDIR)/minga" && echo "Removed $(BINDIR)/minga" || true
-	@rm -f "$(BINDIR)/minga-tui" && echo "Removed $(BINDIR)/minga-tui" || true
-	@rm -rf "$(TUI_INSTALL_DIR)"
+	@rm -f "$(BINDIR)/minga-headless" "$(BINDIR)/minga-tui" && echo "Removed $(BINDIR)/minga-headless" || true
+	@rm -rf "$(HEADLESS_INSTALL_DIR)"
 	@rm -f "$(BINDIR)/minga-gtk" "$(RUST_GTK_DESKTOP)" $(foreach icon,$(RUST_GTK_ICONS),"$(icon)")
 ifeq ($(OS),Darwin)
 	@rm -rf "$(APP_DIR)/Minga.app" && echo "Removed $(APP_DIR)/Minga.app" || true

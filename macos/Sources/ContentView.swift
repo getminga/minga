@@ -88,27 +88,6 @@ public struct AnchoredOverlayPlacement: Equatable {
     }
 }
 
-/// Preference key for measuring the right pane's total height.
-/// Basis for the output drawer's committed height, without a greedy GeometryReader.
-private struct PaneHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 600
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        // Single measurement source (one GeometryReader); last write wins.
-        value = nextValue()
-    }
-}
-
-/// Preference key for measuring the editor column's total width.
-/// Used as a stable basis for percent-sized extension panels: the panels live
-/// inside this column, so its width does not shrink when a panel mounts (unlike
-/// the editor NSView, which is the surface left over after the panel takes space).
-private struct PaneWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 800
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 enum ContentViewFrameProbePoint: Hashable {
     case shell
     case fileTree
@@ -233,7 +212,7 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
         ZStack(alignment: .topLeading) {
             if let content = input.signatureHelpState.content {
                 GeometryReader { viewport in
-                    anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .above, maxHeight: 220, viewportSize: viewport.size) { placement in
+                    anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .above, maxHeight: 220, viewportSize: viewport.size, anchorCellHeight: geometry.actMenuGridCellSize?.height) { placement in
                         if placement.maxHeight > 0 {
                             SignatureHelpOverlay(state: input.signatureHelpState)
                                 .frame(maxWidth: max(0, viewport.size.width - Spacing.md), alignment: .leading)
@@ -260,7 +239,7 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
             }
 
             if let content = input.completionState.content {
-                anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .below, maxHeight: 420, gap: 2) { _ in
+                anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .below, maxHeight: 420, gap: 2, anchorCellHeight: geometry.actMenuGridCellSize?.height) { _ in
                     CompletionOverlay(state: input.completionState, sendAction: translatedAction { action in
                         switch action {
                         case .select(let generation, let itemID): .selectCompletion(generation: generation, itemID: itemID)
@@ -392,14 +371,15 @@ private struct AnchoredEditorOverlay<Content: View>: View {
         let placement = placement
         content(placement)
             .environment(\.anchoredOverlayContext, AnchoredOverlayContext(side: placement.side, maxHeight: placement.maxHeight))
-            .frame(maxHeight: placement.maxHeight, alignment: .topLeading)
             .background(
+                // Measured before the frame below, which would stretch a short popup to the maximum height and misplace it.
                 GeometryReader { geo in
                     Color.clear
                         .preference(key: AnchoredOverlayHeightKey.self, value: geo.size.height)
                         .preference(key: AnchoredOverlayWidthKey.self, value: geo.size.width)
                 }
             )
+            .frame(maxHeight: placement.maxHeight, alignment: .topLeading)
             .onPreferenceChange(AnchoredOverlayHeightKey.self) { measuredHeight = $0 }
             .onPreferenceChange(AnchoredOverlayWidthKey.self) { measuredWidth = $0 }
             .offset(x: offsetX, y: placement.offsetY)
@@ -584,6 +564,8 @@ public struct ContentView<EditorSurface: View>: View {
     @Environment(\.displayScale) private var displayScale
 
     @State private var rightPaneHeight: CGFloat = 600
+    /// How tall the open bottom drawers and panels stand above the status bar, as laid out, so a notification card sits above them and never covers their footer controls.
+    @State private var bottomDrawerHeight: CGFloat = 0
     @State private var workspaceWidth: CGFloat = 800
     @State private var sidebarWidth: CGFloat = SidebarSizing.defaultWidth
     @Namespace private var frontendExtensionNamespace
@@ -635,17 +617,9 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
 
+    /// Notification cards stand 18pt above whatever is open at the bottom of the editor column: any drawer (Show output, Tasks, Diagnostics, Quickfix, the picker, the output drawer) and extension bottom panels. The height is measured from layout rather than recomputed per drawer, so a resized drawer or a new one is covered too.
     private func notificationCenterBottomInset(_ input: WindowOverlayHostInput) -> CGFloat {
-        let statusBarHeight: CGFloat = 24
-        let panelHeight: CGFloat
-
-        if let drawer = input.outputDrawerState.presentation {
-            panelHeight = OutputDrawerView.height(percent: drawer.heightPercent, available: rightPaneHeight)
-        } else {
-            panelHeight = 0
-        }
-
-        return statusBarHeight + panelHeight + 18
+        StatusBarView.height + bottomDrawerHeight + 18
     }
 
     public var body: some View {
@@ -838,48 +812,62 @@ public struct ContentView<EditorSurface: View>: View {
                 sendAction: translatedAction(FrontendActionComposition.outbound)
             )
 
-            if input.pickerState.switcherVisible {
-                PickerOverlay(
-                    state: input.pickerState,
-                    sendAction: translatedAction(FrontendActionComposition.outbound),
-                    sendKey: sendPickerKey,
-                    drawerAvailableHeight: rightPaneHeight
-                )
-            } else {
-                if input.tasksDrawerState.visible {
-                    TasksDrawerView(
-                        state: input.tasksDrawerState,
+            // The drawers and bottom panels as one measured stack, so notification cards can stand above it.
+            VStack(spacing: 0) {
+                if input.pickerState.switcherVisible {
+                    PickerOverlay(
+                        state: input.pickerState,
                         sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
+                        sendKey: sendPickerKey,
+                        drawerAvailableHeight: rightPaneHeight
                     )
+                } else {
+                    if input.tasksDrawerState.visible {
+                        TasksDrawerView(
+                            state: input.tasksDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.diagnosticsDrawerState.drawer.offer != 0 {
+                        DiagnosticsDrawerView(
+                            state: input.diagnosticsDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.quickfixDrawerState.drawer.offer != 0 {
+                        QuickfixDrawerView(
+                            state: input.quickfixDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.installOutputDrawerState.presentation != nil {
+                        InstallOutputDrawerView(
+                            state: input.installOutputDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
+
+                    if input.outputDrawerState.presentation != nil {
+                        OutputDrawerView(
+                            state: input.outputDrawerState,
+                            sendAction: translatedAction(FrontendActionComposition.outbound),
+                            availableHeight: rightPaneHeight
+                        )
+                    }
                 }
 
-                if input.diagnosticsDrawerState.drawer.offer != 0 {
-                    DiagnosticsDrawerView(
-                        state: input.diagnosticsDrawerState,
-                        sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
-                    )
-                }
-
-                if input.quickfixDrawerState.drawer.offer != 0 {
-                    QuickfixDrawerView(
-                        state: input.quickfixDrawerState,
-                        sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
-                    )
-                }
-
-                if input.outputDrawerState.presentation != nil {
-                    OutputDrawerView(
-                        state: input.outputDrawerState,
-                        sendAction: translatedAction(FrontendActionComposition.outbound),
-                        availableHeight: rightPaneHeight
-                    )
-                }
+                extensionBottomPanels(input)
             }
-
-            extensionBottomPanels(input)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                bottomDrawerHeight = height
+            }
 
             if input.minibufferState.visible {
                 MinibufferView(
@@ -895,18 +883,11 @@ public struct ContentView<EditorSurface: View>: View {
                 )
             }
         }
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .preference(key: PaneHeightKey.self, value: geo.size.height)
-                    .preference(key: PaneWidthKey.self, value: geo.size.width)
-            }
-        )
-        .onPreferenceChange(PaneHeightKey.self) { height in
-            rightPaneHeight = height
-        }
-        .onPreferenceChange(PaneWidthKey.self) { width in
-            workspaceWidth = width
+        // The editor column's size is the basis for percent-sized drawers and panels. They live inside it, so it
+        // does not change when one opens. The preference keys this replaces never updated, so drawers sized against 600 pt.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            rightPaneHeight = size.height
+            workspaceWidth = size.width
         }
     }
 
@@ -933,6 +914,11 @@ public struct ContentView<EditorSurface: View>: View {
                                 .accessibilityHidden(true)
                         }
                     }
+
+                if !input.splitPaneHeaderState.headers.isEmpty,
+                   let placement = input.agentChatState.conversationPaneGeometry {
+                    splitPaneHeadersLayer(input, geometry: placement)
+                }
 
                 if !input.taskReviewPaneState.panes.isEmpty,
                    let placement = input.agentChatState.conversationPaneGeometry {
@@ -1004,6 +990,8 @@ public struct ContentView<EditorSurface: View>: View {
                                 .taskReviewAction(windowID: windowID, generation: generation, offer: offer, intent: intent)
                             case .scroll(let windowID, let rows):
                                 .scrollBatch(windowID: windowID, deltaLines: rows, direction: rows > 0 ? 0 : 1)
+                            case .executeCommand(let name):
+                                .executeCommand(name: name)
                             }
                         }
                     )
@@ -1015,14 +1003,62 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
 
+    private func splitPaneHeadersLayer(_ input: EditorHostInput, geometry: ConversationPaneGeometry) -> some View {
+        GeometryReader { viewport in
+            ForEach(input.splitPaneHeaderState.headers) { entry in
+                let paneFrame = geometry.frame(
+                    for: entry.totalRect,
+                    viewport: viewport.size,
+                    displayScale: displayScale
+                )
+                let split = geometry.splitHeaderFrames(for: paneFrame, hasHeader: true)
+                if let headerFrame = split.headerFrame {
+                    SplitPaneHeaderView(
+                        kind: .file(entry.fileIdentity, icon: entry.fileIcon, reviewSource: entry.reviewSource),
+                        focused: entry.fileIdentity.isFocused,
+                        accessibilityID: "minga.pane-header.\(entry.id).\(entry.generation)",
+                        onFocus: {
+                            encoder?.send(.focusWindow(windowID: entry.id, generation: entry.generation))
+                        }
+                    )
+                    .frame(width: headerFrame.width, height: headerFrame.height)
+                    .offset(x: headerFrame.minX, y: headerFrame.minY)
+                }
+            }
+        }
+    }
+
     private func agentConversationSurface(_ input: EditorHostInput, rect: GUICellRect, geometry: ConversationPaneGeometry) -> some View {
         let peek = input.subagentPeekState
         let pane = peek.metadata.pane
         return GeometryReader { viewport in
-            let frame = geometry.frame(
+            let paneFrame = geometry.frame(
                 for: rect, viewport: viewport.size, displayScale: displayScale
             )
+            let split = geometry.splitHeaderFrames(
+                for: paneFrame,
+                hasHeader: input.agentChatState.paneLabel != .none
+            )
+            let bodyFrame = split.contentFrame
             ZStack(alignment: .topLeading) {
+                if let headerFrame = split.headerFrame {
+                    SplitPaneHeaderView(
+                        kind: .agent(
+                            status: input.agentChatState.status,
+                            title: input.agentChatState.title,
+                            startedAtUnixMs: input.agentChatState.sessionStartedAtUnixMs
+                        ),
+                        focused: input.agentChatState.paneLabel == .focused,
+                        accessibilityID: "minga.agent-pane-header",
+                        onFocus: {
+                            if let target = input.agentChatState.paneTarget {
+                                encoder?.send(.focusWindow(windowID: target.windowID, generation: target.generation))
+                            }
+                        }
+                    )
+                    .frame(width: headerFrame.width, height: headerFrame.height)
+                    .offset(x: headerFrame.minX, y: headerFrame.minY)
+                }
                 AgentChatView(
                     state: input.agentChatState,
                     queueState: input.agentQueueState,
@@ -1031,20 +1067,22 @@ public struct ContentView<EditorSurface: View>: View {
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )
-                .frame(width: frame.width, height: frame.height)
+                .frame(width: bodyFrame.width, height: bodyFrame.height)
                 .clipped()
-                .offset(x: frame.minX, y: frame.minY)
+                .offset(x: bodyFrame.minX, y: bodyFrame.minY)
 
                 if let pane {
                     let child = pane.peekRect
-                    let peekFrame = geometry.frame(
+                    let rawPeekFrame = geometry.frame(
                         for: GUICellRect(row: child.row, col: child.col, width: child.width, height: child.height),
                         viewport: viewport.size, displayScale: displayScale
                     )
+                    let peekTop = max(rawPeekFrame.minY, bodyFrame.minY)
+                    let peekHeight = max(0, rawPeekFrame.maxY - peekTop)
                     SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound), resultScrollAttachment: peek.resultScrollAttachment)
-                        .frame(width: peekFrame.width, height: peekFrame.height)
+                        .frame(width: rawPeekFrame.width, height: peekHeight)
                         .clipped()
-                        .offset(x: peekFrame.minX, y: peekFrame.minY)
+                        .offset(x: rawPeekFrame.minX, y: peekTop)
                 }
             }
         }
@@ -1063,9 +1101,25 @@ public struct ContentView<EditorSurface: View>: View {
         cellHeight: CGFloat,
         gutterPad: CGFloat
     ) -> CGPoint {
+        overlayContentOrigin(
+            textCol: textCol,
+            y: CGFloat(textRow) * cellHeight,
+            scrollLeft: scrollLeft,
+            cellWidth: cellWidth,
+            gutterPad: gutterPad
+        )
+    }
+
+    nonisolated static func overlayContentOrigin(
+        textCol: UInt16,
+        y: CGFloat,
+        scrollLeft: UInt16,
+        cellWidth: CGFloat,
+        gutterPad: CGFloat
+    ) -> CGPoint {
         CGPoint(
             x: CGFloat(textCol) * cellWidth + gutterPad - CGFloat(scrollLeft) * cellWidth,
-            y: CGFloat(textRow) * cellHeight
+            y: y
         )
     }
 
@@ -1090,12 +1144,15 @@ public struct ContentView<EditorSurface: View>: View {
                 let content = input.windowContent(for: wid)
                 let geometry = content?.paneGeometry
                 let scrollLeft = content?.scrollLeft ?? 0
+                let hasPaneHeader = content?.fileIdentity?.showsLabel == true
+                let textRowY = hasPaneHeader
+                    ? CGFloat(geometry?.textRect.row ?? 0) * ch + PaneHeaderMetrics.height
+                    : CGFloat(geometry?.textRect.row ?? 0) * ch
                 let origin = Self.overlayContentOrigin(
                     textCol: geometry?.textRect.col ?? frameGutterCols,
-                    textRow: geometry?.textRect.row ?? 0,
+                    y: textRowY,
                     scrollLeft: scrollLeft,
                     cellWidth: cw,
-                    cellHeight: ch,
                     gutterPad: gutterPad
                 )
 
@@ -1291,12 +1348,11 @@ public struct ContentView<EditorSurface: View>: View {
             )
         }
 
-        // Which-key sits above the modeline, md from the window edges (anatomy.md), never over it. It paints above
-        // the picker: the mode pill opens a picker's own keys over it.
+        // Which-key docks edge-to-edge flush above the modeline with a 16 pt internal content inset matching StatusBarView.sideInset,
+        // never over the modeline. It paints above the picker: the mode pill opens a picker's own keys over it.
         WhichKeyOverlay(state: input.whichKeyState, sendAction: translatedAction(FrontendActionComposition.outbound))
-            .padding(.horizontal, Spacing.md)
             .padding(.top, Spacing.md)
-            .padding(.bottom, StatusBarView.height + Spacing.md)
+            .padding(.bottom, StatusBarView.height)
 
         if input.floatPopupState.content != nil {
             let geo = editorGeometry()

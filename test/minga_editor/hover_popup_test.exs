@@ -8,7 +8,7 @@ defmodule MingaEditor.HoverPopupTest do
   alias MingaEditor.HoverPopup.Presenter
   alias MingaEditor.UI.Theme
 
-  @theme Theme.get!(:doom_one)
+  @theme Theme.get!(:catppuccin_frappe)
   @viewport {24, 80}
 
   describe "new/4" do
@@ -236,6 +236,7 @@ defmodule MingaEditor.HoverPopupTest do
         viewport: MingaEditor.Viewport.new(24, 80),
         buffer: self(),
         version: 1,
+        sequence: 1,
         position: {22, 4},
         anchor: {7, 10},
         path: nil
@@ -332,6 +333,7 @@ defmodule MingaEditor.HoverPopupTest do
         viewport: MingaEditor.Viewport.new(24, 80),
         buffer: self(),
         version: 1,
+        sequence: 1,
         position: {0, 0},
         anchor: {1, 1},
         path: nil
@@ -356,6 +358,23 @@ defmodule MingaEditor.HoverPopupTest do
       linked = HoverPopup.select_link(focused, :next)
       assert linked.selected_link != nil
       assert HoverPopup.open_action_key(linked) == nil
+    end
+
+    test "indexes heading, bold, and code-labeled links as clickable hover destinations" do
+      lines =
+        MingaAgent.Markdown.parse("""
+        ## [Guide](https://example.com/guide)
+        **[API](https://example.com/api)** and [`Mix`](https://example.com/mix)
+        """)
+
+      popup =
+        "initial"
+        |> Builder.new(1, 1)
+        |> HoverPopup.resolve_code(lines)
+
+      assert HoverPopup.link_at(popup, 2) == {:documentation_url, "https://example.com/guide"}
+      assert HoverPopup.link_at(popup, 3) == {:documentation_url, "https://example.com/api"}
+      assert HoverPopup.link_at(popup, 4) == {:documentation_url, "https://example.com/mix"}
     end
 
     test "names no key when there is no Open action" do

@@ -1,5 +1,5 @@
 defmodule Minga.Extensions.ThemePacks.Catppuccin do
-  @moduledoc "Bundled Catppuccin theme pack: Frappe, Latte, Macchiato, and Mocha."
+  @moduledoc "Bundled Catppuccin theme pack: Frappe and Latte."
 
   use Minga.Extension.Editor
 
@@ -9,7 +9,7 @@ defmodule Minga.Extensions.ThemePacks.Catppuccin do
 
   @impl true
   @spec description() :: String.t()
-  def description, do: "Catppuccin theme family (Frappe, Latte, Macchiato, Mocha)"
+  def description, do: "Catppuccin theme family (Frappe, Latte)"
 
   @impl true
   @spec version() :: String.t()
@@ -29,9 +29,7 @@ defmodule Minga.Extensions.ThemePacks.Catppuccin do
   def theme_modules do
     [
       MingaEditor.UI.Theme.CatppuccinFrappe,
-      MingaEditor.UI.Theme.CatppuccinLatte,
-      MingaEditor.UI.Theme.CatppuccinMacchiato,
-      MingaEditor.UI.Theme.CatppuccinMocha
+      MingaEditor.UI.Theme.CatppuccinLatte
     ]
   end
 end

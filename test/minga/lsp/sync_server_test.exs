@@ -174,7 +174,10 @@ defmodule Minga.LSP.SyncServerTest do
     } do
       path = Path.join(dir, "undo.txt")
       File.write!(path, "base\n")
-      buf = start_buffer(sync, file_path: path)
+      capture = :"#{sync.events}_undo"
+      start_supervised!(Events.child_spec(name: capture), id: :capture)
+      Events.subscribe(:buffer_changed, capture)
+      buf = start_buffer(sync, file_path: path, events_registry: capture)
       client = start_client(:incremental)
       attach_clients(sync, buf, [client])
 
@@ -184,12 +187,12 @@ defmodule Minga.LSP.SyncServerTest do
         BufferProcess.break_undo_coalescing(buf)
       end
 
-      assert flush_to_client(sync, buf, client) == BufferProcess.content(buf)
+      assert release_batch(sync, buf, client, 3) == BufferProcess.content(buf)
 
       # Each undo returns the buffer to an earlier version, so the revisions of these changes go down.
       for _ <- 1..3, do: assert(:ok = BufferProcess.undo(buf))
 
-      assert flush_to_client(sync, buf, client) == "base\n"
+      assert release_batch(sync, buf, client, 3) == "base\n"
       assert BufferProcess.content(buf) == "base\n"
 
       # An edit and its undo in one window: the undo returns to the version before the edit.
@@ -197,7 +200,7 @@ defmodule Minga.LSP.SyncServerTest do
       BufferProcess.break_undo_coalescing(buf)
       assert :ok = BufferProcess.undo(buf)
 
-      assert flush_to_client(sync, buf, client) == "base\n"
+      assert release_batch(sync, buf, client, 2) == "base\n"
     end
 
     test "request admission flushes the latest revision before registering the request", %{
@@ -222,7 +225,7 @@ defmodule Minga.LSP.SyncServerTest do
                SyncServer.request_document(
                  buf,
                  client,
-                 BufferProcess.version(buf),
+                 BufferProcess.file_sync_revision(buf),
                  "textDocument/hover",
                  %{"textDocument" => %{"uri" => SyncServer.path_to_uri(path)}},
                  sync.name
@@ -238,6 +241,166 @@ defmodule Minga.LSP.SyncServerTest do
       assert context.buffer_sequence == 0
     end
 
+    test "admission rejects a captured identity after undo restores the same buffer version", %{
+      tmp_dir: dir,
+      sync: sync
+    } do
+      path = Path.join(dir, "restored.txt")
+      File.write!(path, "hello")
+      buf = start_buffer(sync, file_path: path)
+      client = start_client(:full)
+      attach_clients(sync, buf, [client])
+      {^path, version, sequence} = identity = BufferProcess.file_sync_revision(buf)
+
+      :ok = BufferProcess.insert_text(buf, "before ")
+      :ok = BufferProcess.undo(buf)
+      {^path, ^version, restored_sequence} = restored = BufferProcess.file_sync_revision(buf)
+      assert restored_sequence > sequence
+
+      method = "textDocument/definition"
+      params = %{"textDocument" => %{"uri" => SyncServer.path_to_uri(path)}}
+
+      assert {:error, :stale_document} =
+               SyncServer.request_document(buf, client, identity, method, params, sync.name)
+
+      assert {:ok, ref, _context} =
+               SyncServer.request_document(buf, client, restored, method, params, sync.name)
+
+      assert_received {:client_document_request, ^client, ^method, ^ref}
+      refute_received {:client_document_request, ^client, ^method, _other_ref}
+    end
+
+    test "an admission interrupted by SyncServer exit returns a tagged failure", %{
+      tmp_dir: dir,
+      sync: sync
+    } do
+      path = Path.join(dir, "interrupted.txt")
+      File.write!(path, "hello")
+      buf = start_buffer(sync, file_path: path)
+      parent = self()
+      server = Process.whereis(sync.name)
+
+      client =
+        start_supervised!(
+          {Task,
+           fn ->
+             receive do
+               {:"$gen_call", {^server, _tag},
+                {:request_document, _uri, ^buf, _snapshot, _method, _params, caller, ref}} ->
+                 send(parent, {:awaiting_admission, caller, ref})
+
+                 receive do
+                   {:release_response, response} -> send(caller, {:lsp_response, ref, response})
+                 end
+             end
+           end}
+        )
+
+      SyncServer.put_clients(buf, [client], sync.table)
+      identity = BufferProcess.file_sync_revision(buf)
+      params = %{"textDocument" => %{"uri" => SyncServer.path_to_uri(path)}}
+
+      requester =
+        Task.async(fn ->
+          result =
+            SyncServer.request_document(
+              buf,
+              client,
+              identity,
+              "textDocument/definition",
+              params,
+              sync.name
+            )
+
+          send(parent, {:admission_result, result})
+
+          receive do
+            {:lsp_response, _ref, _result} = response -> response
+          end
+        end)
+
+      requester_pid = requester.pid
+      assert_receive {:awaiting_admission, ^requester_pid, ref}
+      Process.exit(server, :kill)
+      assert_receive {:admission_result, {:error, :sync_unavailable}}
+
+      # A server reply can still reach the caller, but admission did not give it a ref to track.
+      send(client, {:release_response, {:ok, nil}})
+      assert {:lsp_response, ^ref, {:ok, nil}} = Task.await(requester, Call.timeout())
+    end
+
+    test "cancel reaches a dispatched request after its SyncServer exits", %{
+      tmp_dir: dir,
+      sync: sync
+    } do
+      path = Path.join(dir, "cancel-after-sync-exit.txt")
+      uri = SyncServer.path_to_uri(path)
+      buf = start_buffer(sync, content: "hello", file_path: path)
+      client = start_client()
+      SyncServer.put_clients(buf, [client], sync.table)
+      method = "textDocument/completion"
+      identity = BufferProcess.file_sync_revision(buf)
+      params = %{"textDocument" => %{"uri" => uri}}
+      server = Process.whereis(sync.name)
+
+      {ref, worker} =
+        SyncServer.request_document_async(buf, client, identity, method, params, server)
+
+      assert_receive {:client_cast, ^client,
+                      {:request_document_async, ^uri, ^buf, _snapshot, ^method, ^params, ^worker,
+                       ^ref}}
+
+      monitor = Process.monitor(server)
+      Process.exit(server, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^server, :killed}
+
+      SyncServer.cancel_document_request(worker)
+      assert_receive {:client_cast, ^client, {:cancel_request, ^ref}}
+      assert_receive {:lsp_response, ^ref, {:error, :canceled}}
+    end
+
+    test "an admission call that never returns reports a sync timeout", %{
+      tmp_dir: dir,
+      sync: sync
+    } do
+      path = Path.join(dir, "timeout.txt")
+      File.write!(path, "hello")
+      buf = start_buffer(sync, file_path: path)
+      parent = self()
+
+      stalled =
+        start_supervised!(
+          {Task,
+           fn ->
+             receive do
+               {:"$gen_call", _from,
+                {:request_document, ^buf, _client, _identity, _method, _params}} ->
+                 send(parent, :admission_received)
+                 receive do: (:release -> :ok)
+             end
+           end}
+        )
+
+      identity = BufferProcess.file_sync_revision(buf)
+      params = %{"textDocument" => %{"uri" => SyncServer.path_to_uri(path)}}
+
+      requester =
+        Task.async(fn ->
+          SyncServer.request_document(
+            buf,
+            self(),
+            identity,
+            "textDocument/definition",
+            params,
+            stalled
+          )
+        end)
+
+      assert_receive :admission_received
+      assert {:error, :sync_timeout} = Task.await(requester, Call.timeout())
+      send(stalled, :release)
+    end
+
     test "request through a replaced client still flushes the attached client", %{
       tmp_dir: dir,
       sync: sync
@@ -249,7 +412,7 @@ defmodule Minga.LSP.SyncServerTest do
       attached = start_client(:full)
       attach_clients(sync, buf, [attached])
 
-      revision = BufferProcess.version(buf)
+      {_, revision, _} = identity = BufferProcess.file_sync_revision(buf)
 
       # Seed a pending full sync without a debounce timer that could flush independently.
       Call.replace_state(sync.name, fn state ->
@@ -260,7 +423,7 @@ defmodule Minga.LSP.SyncServerTest do
                SyncServer.request_document(
                  buf,
                  replaced,
-                 revision,
+                 identity,
                  "textDocument/hover",
                  %{},
                  sync.name
@@ -307,13 +470,13 @@ defmodule Minga.LSP.SyncServerTest do
 
         :ok = BufferProcess.move_to(buf, {0, 4})
         :ok = BufferProcess.insert_text(buf, "x")
-        revision = BufferProcess.version(buf)
+        {_, revision, _} = identity = BufferProcess.file_sync_revision(buf)
 
         assert {:ok, ref, context} =
                  SyncServer.request_document(
                    buf,
                    client,
-                   revision,
+                   identity,
                    "textDocument/hover",
                    %{"textDocument" => %{"uri" => SyncServer.path_to_uri(path)}},
                    sync.name
@@ -532,13 +695,11 @@ defmodule Minga.LSP.SyncServerTest do
       restart_sync_server(sync)
 
       # The stale client is no longer in the reconstructed ETS
-      revision = BufferProcess.version(buf)
-
       assert {:error, :client_replaced} =
                SyncServer.request_document(
                  buf,
                  stale_client,
-                 revision,
+                 BufferProcess.file_sync_revision(buf),
                  "textDocument/hover",
                  %{},
                  sync.name
@@ -564,7 +725,7 @@ defmodule Minga.LSP.SyncServerTest do
   end
 
   defp start_buffer(sync, opts) do
-    start_supervised!({BufferProcess, [events_registry: sync.events] ++ opts},
+    start_supervised!({BufferProcess, Keyword.put_new(opts, :events_registry, sync.events)},
       id: {:buffer, make_ref()}
     )
   end
@@ -623,6 +784,22 @@ defmodule Minga.LSP.SyncServerTest do
     end
   end
 
+  # The buffer publishes to a separate registry, so the timer cannot split these batches.
+  defp release_batch(sync, buffer, client, count) do
+    events =
+      for _ <- 1..count do
+        assert_receive {:minga_event, :buffer_changed,
+                        %Events.BufferChangedEvent{buffer: ^buffer} = event}
+
+        event
+      end
+
+    flush_batch(sync, buffer, events)
+    Call.state(sync.name)
+    uri = buffer |> BufferProcess.file_path() |> SyncServer.path_to_uri()
+    Call.call(client, {:document_text, uri})
+  end
+
   defp observe_buffer_call(parent, {:in, {:"$gen_call", _from, request}}, _state) do
     send(parent, {:observed_buffer_call, request})
     parent
@@ -657,6 +834,11 @@ defmodule Minga.LSP.SyncServerTest do
 
       {:"$gen_call", from, :encoding} ->
         GenServer.reply(from, encoding)
+        client_loop(parent, sync_kind, encoding, documents)
+
+      {:"$gen_call", from, {:document_text, uri}} ->
+        {_doc, text} = Map.fetch!(documents, uri)
+        GenServer.reply(from, text)
         client_loop(parent, sync_kind, encoding, documents)
 
       {:"$gen_call", from,

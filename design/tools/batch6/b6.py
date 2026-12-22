@@ -33,11 +33,11 @@ def home_area(inner,wide=True):
 def head(name,path,line):
     return f'<div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:20px;font-weight:700;color:#ecebe8">{name}</span><span style="{MONO};font-size:12px;color:#8f8d88">{path}</span></div><div style="margin-top:4px;font-size:12.5px;color:#a5a39e">{line}</div>'
 def home_ml(file="*home*",minga=None,needs=False,right=None):
-    ny=f'<span style="display:flex;align-items:center;gap:6px;padding:0 10px;color:#f2b544">{B.st("Needs you",12)}1 needs you</span>' if needs else ""
+    ny=f'<span style="display:flex;align-items:center;gap:6px;padding:0 10px;color:#f2b544;font-weight:600">{B.st("Needs you",12)}1 needs you</span>' if needs else ""
     m=seg(minga) if minga else ""
     position=seg('<span style="font-family:ui-monospace,monospace;font-size:11.5px">1:1</span>',"padding-right:14px") if file!="*home*" else ""
-    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">{mode_pill("NORMAL")}{ny}{seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span>')}{seg('<span style="color:#8f8d88">main</span><span style="color:#8f8d88">+11</span>') if right!="nogit" else ""}{m}<span style="flex:1"></span>{position}</div>'''
-WORKING=seg_state("Working","Minga editing retry.ex 2/3","#b98cf0")
+    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">{mode_pill("NORMAL")}{seg(f'<span style="color:#ecebe8;font-weight:600;font-size:13px">{file}</span>')}{seg('<span style="color:#8f8d88">main</span>') if right!="nogit" else ""}{ny}{m}<span style="flex:1"></span>{position}</div>'''
+WORKING=seg_state("Working","1 working","#b98cf0")
 
 # shell snippet shown beside the TUI frame
 def shell_snip(cwd,cmd,w=60,branch=" main"):
@@ -66,9 +66,9 @@ def tui_home(title_name,path,line,sections,actions,needs=False,minga=None,file="
             g.put(r,5,key,G.PURPLE,None,"b"); g.put(r,5+kw,lab,G.CODE)
         r+=1
     parts=[]
-    if needs: parts.append((" ◉ 1 needs you ",G.AMBER,"#3a3120","b"))
     parts.append((f" {file} ",G.TXT,"#30313a","b"))
-    if git: parts.append((" main +11 ",G.SUB,"#25262c"))
+    if git: parts.append((" main ",G.SUB,"#25262c"))
+    if needs: parts.append((" ◉ 1 needs you ",G.AMBER,"#3a3120","b"))
     if minga: parts.append((minga,G.PURPLE,"#25262c"))
     tmode(g,grid_h-2,"NORMAL",parts,"" if file=="*home*" else " 1:1 ")
     return g
@@ -99,7 +99,7 @@ RET=[(37,f'{kw("def")} retryable?(%{{status: 429}} = error), {kw("do")}:'),(38,'
 rcode="\n".join(f'<div class="ln"><span class="num" style="color:#7a7c85">{n}</span><span class="sign"></span><span class="bar"></span><span class="code">{t}</span></div>' for n,t in RET)
 split=f'<div style="flex:1;min-height:0;display:flex">{pane(code(10,minga="on"),"chrome_state.ex  lib/minga_editor/session")}<div style="width:1px;background:rgba(255,255,255,0.08)"></div>{pane(rcode,"retry.ex",active=False)}</div>'
 ec=echo(f'<span style="color:#dcdce2">Restored 3 files from last time.</span><span style="flex:1"></span>{hint("SPC q n","start fresh")}{sp()}{hint("SPC p h","project home")}')
-mac=macwin(split+ec+modeline(minga=WORKING.replace("Minga editing retry.ex 2/3","Minga editing retry.ex 2/3")),h=430)
+mac=macwin(split+ec+modeline(minga=WORKING),h=430)
 g=G.Grid(TW,TH)
 for i in range(11):
     n,t=TC[i]; g.put(i,0,f"{n:>5} ",G.DIM); g.put(i,7,("╳" if n==234 else "┃") if 234<=n<=237 else " ",G.PURPLED); g.put(i,9,t[:52],G.CODE)
@@ -108,7 +108,7 @@ for i in range(11):
         g.put(i,64,"│","#3a3c44"); g.put(i,66,f"{n2:>3} ",G.DIM); g.put(i,70,plain[:56],"#9a988f")
 g.fill(11,64,64,"#232429"); g.put(11,65,"retry.ex",G.DIM,"#232429")
 g.fill(13,0,TW,"#1b1c21"); g.segs(13,1,[("Restored 3 files from last time.",G.TXT,"#1b1c21"),("   SPC q n",G.TXT,"#1b1c21"),(" start fresh   ",G.DIM,"#1b1c21"),("SPC p h",G.TXT,"#1b1c21"),(" project home",G.DIM,"#1b1c21")])
-tmode(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" main +11 ",G.SUB,"#25262c"),(" ◐ Minga editing retry.ex 2/3 ",G.PURPLE,"#25262c")])
+tmode(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" main ",G.SUB,"#25262c"),(" ◐ 1 working ",G.PURPLE,"#25262c")])
 write("Batch6_start_open_dir_restored.dc.html",board("Batch 6: opening a project with a saved session",("minga .  ·  a saved session exists","files, splits and cursors come back as you left them; the echo line offers a clean start"),mac,"",tterm(g,"TUI","same restore; the third file is open but hidden in the buffer list"),
  [("SPC q n","start.open_dir.home (closes the restored files, keeps Minga's tasks)"),("SPC p h","start.open_dir.home (opens home in this window; files stay open)"),("(any other key)","edit.working (the echo fades on the next keystroke)")],
  "The session stores open files, cursors, scroll and the active buffer. Minga's tasks are not part of the window session; they keep running, so the modeline still says what Minga is doing. Start fresh never discards unsaved edits or Minga's unreviewed changes."))

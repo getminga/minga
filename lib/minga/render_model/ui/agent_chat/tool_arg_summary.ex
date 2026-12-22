@@ -9,54 +9,63 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
   @spec summarize(String.t(), map()) :: String.t()
   def summarize(name, args) do
     case raw_summary(name, args) do
-      text when is_binary(text) -> text
+      text when is_binary(text) -> compact_home_paths(text)
       _other -> ""
     end
   end
 
   @spec raw_summary(String.t(), map()) :: term()
   defp raw_summary("ask_user", _args), do: "Clarification"
-  defp raw_summary("shell", %{"command" => cmd}), do: cmd
-  defp raw_summary("shell", %{command: cmd}), do: cmd
-  defp raw_summary("read_file", %{"path" => path}), do: path
-  defp raw_summary("read_file", %{path: path}), do: path
-  defp raw_summary("list_directory", %{"path" => path}), do: path
-  defp raw_summary("list_directory", %{path: path}), do: path
-  defp raw_summary("write_file", %{"path" => path}), do: path
-  defp raw_summary("write_file", %{path: path}), do: path
-  defp raw_summary("edit_file", %{"path" => path}), do: path
-  defp raw_summary("edit_file", %{path: path}), do: path
-  defp raw_summary("delete_file", %{"path" => path}), do: path
-  defp raw_summary("delete_file", %{path: path}), do: path
 
-  defp raw_summary("find", %{"name" => name, "path" => path}), do: located(name, path)
-  defp raw_summary("find", %{name: name, path: path}), do: located(name, path)
-  defp raw_summary("find", %{"pattern" => pattern, "path" => path}), do: located(pattern, path)
-  defp raw_summary("find", %{pattern: pattern, path: path}), do: located(pattern, path)
-  defp raw_summary("find", %{"pattern" => pattern}), do: pattern
-  defp raw_summary("find", %{pattern: pattern}), do: pattern
-  defp raw_summary("find", %{"name" => name}), do: name
-  defp raw_summary("find", %{name: name}), do: name
-  defp raw_summary("find", %{"path" => path}), do: path
-  defp raw_summary("find", %{path: path}), do: path
+  defp raw_summary(name, args) when name in ["shell", "bash", "run_command"],
+    do: arg(args, ["command", :command, "CommandLine", :CommandLine, "cmd", :cmd])
 
-  defp raw_summary("grep", %{"pattern" => pattern, "path" => path}), do: located(pattern, path)
-  defp raw_summary("grep", %{pattern: pattern, path: path}), do: located(pattern, path)
-  defp raw_summary("grep", %{"query" => query, "path" => path}), do: located(query, path)
-  defp raw_summary("grep", %{query: query, path: path}), do: located(query, path)
-  defp raw_summary("grep", %{"pattern" => pattern}), do: pattern
-  defp raw_summary("grep", %{pattern: pattern}), do: pattern
-  defp raw_summary("grep", %{"query" => query}), do: query
-  defp raw_summary("grep", %{query: query}), do: query
+  defp raw_summary("read_file", args) do
+    path = arg(args, ["path", :path, "Path", :Path])
+    start_line = arg(args, ["start_line", :start_line, "StartLine", :StartLine])
+    end_line = arg(args, ["end_line", :end_line, "EndLine", :EndLine])
+    format_read_target(path, start_line, end_line)
+  end
 
-  defp raw_summary("subagent", %{"task" => task}), do: task
-  defp raw_summary("subagent", %{task: task}), do: task
+  defp raw_summary(name, args)
+       when name in [
+              "list_directory",
+              "write_file",
+              "edit_file",
+              "delete_file",
+              "multi_edit_file",
+              "apply_diff"
+            ],
+       do: arg(args, ["path", :path, "Path", :Path, "TargetFile", :TargetFile])
 
-  defp raw_summary("git_stage", %{"paths" => paths}) when is_list(paths), do: listed(paths)
-  defp raw_summary("git_stage", %{paths: paths}) when is_list(paths), do: listed(paths)
+  defp raw_summary("find", args) do
+    what = arg(args, ["name", :name, "Name", :Name, "pattern", :pattern, "Pattern", :Pattern])
+    where = arg(args, ["path", :path, "Path", :Path, "SearchDirectory", :SearchDirectory])
+    if is_nil(what), do: where, else: located(what, where)
+  end
 
-  defp raw_summary("git_commit", %{"message" => msg}), do: msg
-  defp raw_summary("git_commit", %{message: msg}), do: msg
+  defp raw_summary("grep", args) do
+    what = arg(args, ["pattern", :pattern, "Pattern", :Pattern, "query", :query, "Query", :Query])
+    where = arg(args, ["path", :path, "Path", :Path, "SearchPath", :SearchPath])
+    located(what, where)
+  end
+
+  defp raw_summary("manage_task", args) do
+    action = arg(args, ["action", :action, "Action", :Action])
+    task_id = arg(args, ["task_id", :task_id, "TaskId", :TaskId])
+    format_task_target(action, task_id)
+  end
+
+  defp raw_summary("subagent", args), do: arg(args, ["task", :task, "Task", :Task])
+
+  defp raw_summary("git_stage", args) do
+    case arg(args, ["paths", :paths]) do
+      paths when is_list(paths) -> listed(paths)
+      _other -> nil
+    end
+  end
+
+  defp raw_summary("git_commit", args), do: arg(args, ["message", :message])
   defp raw_summary(_name, args) when map_size(args) == 0, do: ""
 
   # Any other tool reads as its plain arguments, never as an Elixir map: one
@@ -66,6 +75,40 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
       [{_key, value}] -> value
       pairs -> Enum.map_join(pairs, ", ", fn {key, value} -> "#{key}: #{value}" end)
     end
+  end
+
+  @spec arg(map(), [String.t() | atom()]) :: term()
+  defp arg(args, keys) do
+    Enum.find_value(keys, &Map.get(args, &1))
+  end
+
+  @spec format_read_target(term(), term(), term()) :: String.t() | nil
+  defp format_read_target(path, start_line, end_line)
+       when is_binary(path) and is_integer(start_line) and is_integer(end_line),
+       do: "#{path} (#{start_line}-#{end_line})"
+
+  defp format_read_target(path, _start_line, end_line)
+       when is_binary(path) and is_integer(end_line),
+       do: "#{path} (1-#{end_line})"
+
+  defp format_read_target(path, start_line, _end_line)
+       when is_binary(path) and is_integer(start_line),
+       do: "#{path} (#{start_line}-)"
+
+  defp format_read_target(path, _start_line, _end_line) when is_binary(path), do: path
+  defp format_read_target(_path, _start_line, _end_line), do: nil
+
+  @spec format_task_target(term(), term()) :: String.t()
+  defp format_task_target(action, task_id) when is_binary(action) and is_binary(task_id),
+    do: "#{action} #{task_id}"
+
+  defp format_task_target(action, _task_id) when is_binary(action), do: action
+  defp format_task_target(_action, task_id) when is_binary(task_id), do: task_id
+  defp format_task_target(_action, _task_id), do: ""
+
+  @spec compact_home_paths(String.t()) :: String.t()
+  defp compact_home_paths(text) do
+    Regex.replace(~r{(?:^|(?<=[\s"'=:,]))/Users/[^/\s"']+(?=/|$|\s)}, text, "~")
   end
 
   # What was looked for and where. A place that is not text is left out; a

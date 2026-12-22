@@ -32,6 +32,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
+  alias MingaEditor.State.ModalOverlay.Prompt, as: PromptPayload
   alias MingaEditor.State.Picker, as: PickerState
   alias MingaEditor.State.Picker.Extension, as: ExtensionPicker
   alias MingaEditor.State.Picker.ActivationOffer
@@ -107,22 +108,29 @@ defmodule MingaEditor.PickerUI do
   """
   @spec open(state(), module(), map() | nil) :: state()
   def open(state, source_module, context \\ nil) do
-    state = cancel_current_fetch(state)
-    callback_source = Source.source_identity(source_module)
-
-    if Source.async?(source_module, callback_source) do
-      open_async(state, source_module, context)
+    with {:ok, admitted, return_prompt} <- admit_picker_open(state, context),
+         {:ok, opened} <- open_source(admitted, source_module, context, return_prompt) do
+      opened
     else
-      open_sync(state, source_module, context, callback_source)
+      {:error, :modal_busy} -> state
+      :empty -> MingaEditor.Input.Ordered.picker_failed(state)
     end
   end
 
   @doc "Opens the extension-owned picker and starts its first result page."
   @spec open_extension(state(), module(), PublicSource.owner(), term()) :: state()
   def open_extension(state, source, owner, args) do
+    case ModalWorkflow.admit_open(state, :picker) do
+      :ok -> do_open_extension(state, source, owner, args)
+      {:error, :modal_busy} -> MingaEditor.Input.Ordered.picker_failed(state)
+    end
+  end
+
+  @spec do_open_extension(state(), module(), PublicSource.owner(), term()) :: state()
+  defp do_open_extension(state, source, owner, args) do
     case PublicSource.presentation(owner, source) do
       {:ok, title, preview?, live_file_preview?} ->
-        state = prepare_picker_open(state)
+        state = MingaEditor.KeyDispatch.cancel_pending(state)
 
         origin = if live_file_preview?, do: Source.capture_origin(state)
 
@@ -130,18 +138,15 @@ defmodule MingaEditor.PickerUI do
         max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
         picker = Picker.new([], title: title, max_visible: max_vis, results: :all)
         picker_state = PickerState.extension_loading(picker, source, owner, extension, origin)
-        state = ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
 
-        case state.shell_runtime.state.modal do
-          {:picker, %PickerPayload{picker_ui: ^picker_state}} ->
-            schedule_extension_page(state, picker_state, :start)
-
-          _modal ->
-            state
-        end
+        state
+        |> ModalWorkflow.open({:picker, PickerPayload.new(picker_state)})
+        |> schedule_extension_page(picker_state, :start)
 
       {:error, message} ->
-        NoticeWorkflow.publish(state, message)
+        state
+        |> NoticeWorkflow.publish(message)
+        |> MingaEditor.Input.Ordered.picker_failed()
     end
   end
 
@@ -162,29 +167,43 @@ defmodule MingaEditor.PickerUI do
     schedule_fetch(state, request, loading.source, revision)
   end
 
-  @spec prepare_picker_open(state()) :: state()
-  defp prepare_picker_open(state) do
-    state |> restore_live_origin() |> cancel_current_preview() |> cancel_current_fetch()
+  @spec open_source(state(), module(), map() | nil, PromptPayload.t() | nil) ::
+          {:ok, state()} | :empty
+  defp open_source(state, source_module, context, return_prompt) do
+    callback_source = Source.source_identity(source_module)
+
+    if Source.async?(source_module, callback_source) do
+      {opened, revision} =
+        build_loading_picker(state, source_module, context, callback_source, return_prompt)
+
+      {:ok, schedule_current_fetch(opened, source_module, revision)}
+    else
+      open_sync(state, source_module, context, callback_source, return_prompt)
+    end
   end
 
-  @spec open_sync(state(), module(), map() | nil, PickerState.callback_source()) :: state()
-  defp open_sync(state, source_module, context, callback_source) do
+  @spec open_sync(
+          state(),
+          module(),
+          map() | nil,
+          PickerState.callback_source(),
+          PromptPayload.t() | nil
+        ) :: {:ok, state()} | :empty
+  defp open_sync(state, source_module, context, callback_source, return_prompt) do
     ctx = Context.from_editor_state(state, context)
     items = Source.candidates(source_module, ctx, callback_source)
 
     # A source with next steps opens even when empty, so the picker can say what to do; others stay closed.
     if items == [] and not Source.offers_next_steps?(source_module) do
-      state
+      :empty
     else
-      state = prepare_picker_open(state)
-      open_with_items(state, source_module, items, context, callback_source)
-    end
-  end
+      opened =
+        state
+        |> MingaEditor.KeyDispatch.cancel_pending()
+        |> open_with_items(source_module, items, context, callback_source, return_prompt)
 
-  @spec open_async(state(), module(), map() | nil) :: state()
-  defp open_async(state, source_module, context) do
-    {new_state, revision} = open_loading(state, source_module, context)
-    schedule_current_fetch(new_state, source_module, revision)
+      {:ok, opened}
+    end
   end
 
   @spec schedule_current_fetch(state(), module(), reference()) :: state()
@@ -202,21 +221,37 @@ defmodule MingaEditor.PickerUI do
     schedule_fetch(state, request, source_module, revision)
   end
 
-  @doc "Opens an async picker in its loading state without starting a fetch."
-  @spec open_loading(state(), module(), map() | nil) :: {state(), reference()}
+  @doc "Opens an async picker without starting a fetch, returning a revision only if admitted."
+  @spec open_loading(state(), module(), map() | nil) ::
+          {:ok, state(), reference()} | {:error, :modal_busy}
   def open_loading(state, source_module, context \\ nil) do
-    state = prepare_picker_open(state)
-    max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
-    callback_source = Source.source_identity(source_module)
+    with {:ok, admitted, return_prompt} <- admit_picker_open(state, context) do
+      callback_source = Source.source_identity(source_module)
 
+      {opened, revision} =
+        build_loading_picker(admitted, source_module, context, callback_source, return_prompt)
+
+      {:ok, opened, revision}
+    end
+  end
+
+  @spec build_loading_picker(
+          state(),
+          module(),
+          map() | nil,
+          PickerState.callback_source(),
+          PromptPayload.t() | nil
+        ) :: {state(), reference()}
+  defp build_loading_picker(state, source_module, context, callback_source, return_prompt) do
+    state = MingaEditor.KeyDispatch.cancel_pending(state)
+    max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
     source_context = Context.from_editor_state(state, context)
 
     picker =
       Picker.new([], title: Source.title(source_module, callback_source), max_visible: max_vis)
       |> filter_initial_query(source_module, context)
 
-    new_state = clear_whichkey(state)
-    layout = MingaEditor.UI.Picker.Source.layout(source_module, callback_source)
+    layout = Source.layout(source_module, callback_source)
     # The switcher never previews a file, so selection has no preview origin to restore.
     restore = if source_module == SwitcherSource, do: nil, else: Source.capture_origin(state)
 
@@ -234,14 +269,14 @@ defmodule MingaEditor.PickerUI do
     {picker_state, revision} =
       PickerState.begin_fetch(picker_state, fetch_identity(source_module, source_context))
 
-    new_state =
-      MingaEditor.Shell.Traditional.ModalWorkflow.open(
-        new_state,
-        {:picker,
-         PickerPayload.new(picker_state, return_prompt: task_return_prompt(state, context))}
+    opened =
+      state
+      |> clear_whichkey()
+      |> ModalWorkflow.open(
+        {:picker, PickerPayload.new(picker_state, return_prompt: return_prompt)}
       )
 
-    {new_state, revision}
+    {opened, revision}
   end
 
   @spec schedule_fetch(state(), Request.t(), module(), reference()) :: state()
@@ -455,9 +490,10 @@ defmodule MingaEditor.PickerUI do
           module(),
           [Picker.item()],
           map() | nil,
-          PickerState.callback_source()
+          PickerState.callback_source(),
+          PromptPayload.t() | nil
         ) :: state()
-  defp open_with_items(state, source_module, items, context, callback_source) do
+  defp open_with_items(state, source_module, items, context, callback_source, return_prompt) do
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
 
     picker =
@@ -467,8 +503,7 @@ defmodule MingaEditor.PickerUI do
         results: picker_results(source_module)
       )
 
-    new_state = clear_whichkey(state)
-    layout = MingaEditor.UI.Picker.Source.layout(source_module, callback_source)
+    layout = Source.layout(source_module, callback_source)
 
     picker_state =
       %PickerState{
@@ -484,15 +519,37 @@ defmodule MingaEditor.PickerUI do
       |> PickerState.begin_query_session()
       |> offer_fallback_when_empty()
 
-    MingaEditor.Shell.Traditional.ModalWorkflow.open(
-      new_state,
-      {:picker,
-       PickerPayload.new(picker_state, return_prompt: task_return_prompt(state, context))}
+    state
+    |> clear_whichkey()
+    |> ModalWorkflow.open(
+      {:picker, PickerPayload.new(picker_state, return_prompt: return_prompt)}
     )
   end
 
-  @spec task_return_prompt(state(), map() | nil) ::
-          MingaEditor.State.ModalOverlay.Prompt.t() | nil
+  @spec admit_picker_open(state(), map() | nil) ::
+          {:ok, state(), PromptPayload.t() | nil} | {:error, :modal_busy}
+  defp admit_picker_open(state, context) do
+    return_prompt = task_return_prompt(state, context)
+    state = release_modal_for_picker(state, return_prompt)
+
+    with :ok <- ModalWorkflow.admit_open(state, :picker) do
+      {:ok, state, return_prompt}
+    end
+  end
+
+  @spec release_modal_for_picker(state(), PromptPayload.t() | nil) :: state()
+  defp release_modal_for_picker(state, %PromptPayload{}), do: ModalWorkflow.close(state)
+
+  defp release_modal_for_picker(
+         %{session: %{pending_quit: nil}, shell_runtime: %{state: %{modal: {:completion, _}}}} =
+           state,
+         nil
+       ),
+       do: ModalWorkflow.dismiss(state)
+
+  defp release_modal_for_picker(state, nil), do: state
+
+  @spec task_return_prompt(state(), map() | nil) :: PromptPayload.t() | nil
   defp task_return_prompt(
          %{
            shell_runtime: %{
@@ -1027,8 +1084,11 @@ defmodule MingaEditor.PickerUI do
          :picker_select
        ) do
     case Picker.selected_item(picker) do
-      nil -> state |> restore_picker_origin() |> close()
-      item -> select_item(state, item, source, callback_source)
+      nil ->
+        state |> restore_picker_origin() |> close() |> MingaEditor.Input.Ordered.picker_failed()
+
+      item ->
+        select_item(state, item, source, callback_source)
     end
   end
 
@@ -1482,8 +1542,15 @@ defmodule MingaEditor.PickerUI do
        do: {:locations, picker, picker.match_count}
 
   defp match_offer(%PickerState{source: source, picker: picker}, _item)
-       when source in [BufferSource, BufferAllSource],
-       do: {:buffers, picker, picker.match_count}
+       when source in [BufferSource, BufferAllSource] do
+    case Picker.count_matching(
+           picker,
+           &match?(%Item{id: {tag, pid}} when tag in [:buffer, :pid] and is_pid(pid), &1)
+         ) do
+      0 -> nil
+      count -> {:buffers, picker, count}
+    end
+  end
 
   defp match_offer(_ps, _item), do: nil
 
@@ -1826,7 +1893,9 @@ defmodule MingaEditor.PickerUI do
         stay_open_selection(state, source, next_context)
 
       {:reject, message} ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, message)
+        state
+        |> MingaEditor.Input.Ordered.picker_failed()
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(message)
     end
   end
 
@@ -1906,7 +1975,9 @@ defmodule MingaEditor.PickerUI do
         close(new_state)
 
       {:error, new_state, message} ->
-        update_picker(new_state, &PickerState.fail_fetch(&1, message))
+        new_state
+        |> MingaEditor.Input.Ordered.picker_failed()
+        |> update_picker(&PickerState.fail_fetch(&1, message))
     end
   end
 
@@ -1938,15 +2009,50 @@ defmodule MingaEditor.PickerUI do
   defp cancel_current_fetch(
          %{
            effect_scheduler: scheduler,
-           shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{source: source}}}}}
+           shell_runtime: %{
+             state: %{modal: {:picker, %{picker_ui: %{source: source} = picker_ui}}}
+           }
          } = state
        )
        when is_atom(source) do
     _result = EffectScheduler.cancel_resource(scheduler, {:picker_fetch, source})
+    maybe_cancel_todo_search(scheduler, picker_ui)
     state
   end
 
   defp cancel_current_fetch(state), do: state
+
+  @spec maybe_cancel_todo_search(pid() | nil, PickerState.t()) :: :ok
+  defp maybe_cancel_todo_search(scheduler, %{
+         source: TodoSearchSource,
+         context: %{todo_root: %Minga.Project.Root{} = root}
+       }) do
+    _result = EffectScheduler.cancel_resource(scheduler, {:todo_search, root})
+    :ok
+  end
+
+  defp maybe_cancel_todo_search(scheduler, %{source: TodoSearchSource}) do
+    case active_todo_root() do
+      %Minga.Project.Root{} = root ->
+        _result = EffectScheduler.cancel_resource(scheduler, {:todo_search, root})
+        :ok
+
+      nil ->
+        :ok
+    end
+  end
+
+  defp maybe_cancel_todo_search(_scheduler, _picker_ui), do: :ok
+
+  @spec active_todo_root() :: Minga.Project.Root.t() | nil
+  defp active_todo_root do
+    case Minga.Project.snapshot() do
+      %Minga.Project.WorkspaceSnapshot{root: %Minga.Project.Root{} = root} -> root
+      _snapshot -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
 
   @spec cancel_current_preview(state()) :: state()
   defp cancel_current_preview(
@@ -2034,6 +2140,45 @@ defmodule MingaEditor.PickerUI do
     end
   end
 
+  @doc "Tears down an open picker, its live preview, async fetch, and origin before preemption."
+  @spec teardown_for_preemption(state()) :: state()
+  def teardown_for_preemption(
+        %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %PickerState{}}}}}} = state
+      ) do
+    state = state |> cancel_current_preview() |> cancel_current_fetch()
+
+    state =
+      case picker_state(state) do
+        %PickerState{extension: %ExtensionPicker{}, restore: origin} ->
+          Source.restore_origin(state, origin, notify_shell?: false)
+
+        %PickerState{} = current ->
+          root = root_picker(current)
+
+          state
+          |> Source.restore_origin(root.restore)
+          |> then(&Source.on_cancel(current.source, &1, current.callback_source))
+          |> cancel_parent_picker_source(current, root)
+      end
+
+    %{state | buffer_lifecycle: BufferLifecycle.expect_buffer(state.buffer_lifecycle, :open)}
+  end
+
+  def teardown_for_preemption(state), do: state
+
+  @spec root_picker(PickerState.t()) :: PickerState.t()
+  defp root_picker(%PickerState{parent: %PickerState{} = parent}), do: root_picker(parent)
+  defp root_picker(%PickerState{} = picker), do: picker
+
+  @spec cancel_parent_picker_source(state(), PickerState.t(), PickerState.t()) :: state()
+  defp cancel_parent_picker_source(state, current, root) when current == root, do: state
+
+  defp cancel_parent_picker_source(state, _current, %PickerState{
+         source: source,
+         callback_source: owner
+       }),
+       do: Source.on_cancel(source, state, owner)
+
   @doc "Closes the picker and resets picker-related state."
   @spec close(state()) :: state()
   def close(state) do
@@ -2069,7 +2214,9 @@ defmodule MingaEditor.PickerUI do
 
     case state.shell_runtime.state.modal do
       {:picker, %PickerPayload{return_prompt: %MingaEditor.State.ModalOverlay.Prompt{} = prompt}} ->
-        ModalWorkflow.transition(state, {:prompt, prompt})
+        state
+        |> ModalWorkflow.close()
+        |> ModalWorkflow.open({:prompt, prompt})
 
       _other ->
         MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(state)
@@ -2133,6 +2280,20 @@ defmodule MingaEditor.PickerUI do
     request = FetchEffect.request(source, callback_source, context, revision)
     schedule_fetch(loading_state, request, source, revision)
   end
+
+  @doc """
+  Replaces the open picker's title, for a source whose title counts something the editor tracks (the extensions list counts installs). Without an open picker, nothing changes.
+  """
+  @spec retitle(state(), String.t()) :: state()
+  def retitle(
+        %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{picker: %Picker{}}}}}}} =
+          state,
+        title
+      )
+      when is_binary(title),
+      do: update_picker(state, &PickerState.update_picker(&1, Picker.retitle(&1.picker, title)))
+
+  def retitle(state, _title), do: state
 
   @doc """
   Applies `fun` to the current PickerState inside the modal and writes back

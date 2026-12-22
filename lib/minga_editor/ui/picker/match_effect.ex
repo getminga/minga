@@ -4,6 +4,7 @@ defmodule MingaEditor.UI.Picker.MatchEffect do
 
   alias Minga.Buffer
   alias Minga.Buffer.Document
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Core.PositionEncoding
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.EffectScheduler
@@ -322,12 +323,12 @@ defmodule MingaEditor.UI.Picker.MatchEffect do
   defp location(%Item{}), do: nil
 
   @spec read_file(String.t(), pos_integer()) ::
-          {:ok, String.t(), {pid(), non_neg_integer()} | nil} | :unavailable
+          {:ok, String.t(), {pid(), TextSnapshot.identity()} | nil} | :unavailable
   defp read_file(path, limit) do
-    case Buffer.pid_for_path(path) do
+    case Buffer.pid_for_file(path) do
       {:ok, buffer} ->
-        {content, version} = Buffer.content_with_version(buffer)
-        {:ok, content, {buffer, version}}
+        snap = Buffer.text_snapshot(buffer)
+        {:ok, snap.content, {buffer, TextSnapshot.identity(snap)}}
 
       :not_found ->
         with {:ok, %{type: :regular, size: size}} when size <= limit <- File.stat(path),

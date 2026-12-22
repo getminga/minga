@@ -3,7 +3,7 @@ defmodule Minga.MacOSLauncherTest do
   use ExUnit.Case, async: false
 
   @launcher Path.expand("../../macos/Resources/bin/minga", __DIR__)
-  @tui_wrapper Path.expand("../../macos/Resources/bin/minga-tui", __DIR__)
+  @headless_wrapper Path.expand("../../macos/Resources/bin/minga-headless", __DIR__)
 
   setup do
     tmp_dir = File.cd!(System.tmp_dir!(), &File.cwd!/0)
@@ -225,15 +225,6 @@ defmodule Minga.MacOSLauncherTest do
     end
   end
 
-  test "--tui and --standalone force the standalone runtime and are not forwarded", ctx do
-    assert {_, 0} = run_launcher(["--tui", "README.md"], ctx)
-    assert read_args(ctx.standalone_log) == ["README.md"]
-    refute File.exists?(ctx.open_log)
-
-    assert {_, 0} = run_launcher(["--standalone", "--safe", "README.md"], ctx)
-    assert read_args(ctx.standalone_log) == ["--safe", "README.md"]
-  end
-
   test "a symlinked launcher resolves an app installed in a custom directory", ctx do
     bundled_launcher = Path.join(ctx.app, "Contents/Resources/bin/minga")
     symlinked_launcher = Path.join(ctx.root, "bin/minga")
@@ -266,7 +257,7 @@ defmodule Minga.MacOSLauncherTest do
 
     assert {output, 1} = run_launcher(["README.md"], %{ctx | env: damaged_env})
     assert output =~ "Minga.app is missing or damaged"
-    assert output =~ "minga --tui"
+    assert output =~ "minga --headless"
     refute File.exists?(ctx.standalone_log)
 
     failing_env = [{"MINGA_TEST_OPEN_STATUS", "23"} | ctx.env]
@@ -459,13 +450,13 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == ["-a", ctx.app]
   end
 
-  test "the bundled TUI wrapper classifies editor and terminal startup", ctx do
+  test "the bundled headless wrapper classifies editor and cli startup", ctx do
     release_log = Path.join(ctx.root, "release.log")
 
     release_bin =
       write_script!(ctx.root, "release", """
       printf 'editor=[%s]\\n' "$MINGA_STANDALONE_EDITOR" > "$MINGA_TEST_RELEASE_LOG"
-      printf 'mode=[%s]\\n' "$MINGA_STANDALONE_TUI" >> "$MINGA_TEST_RELEASE_LOG"
+      printf 'mode=[%s]\\n' "$MINGA_STANDALONE_RELEASE" >> "$MINGA_TEST_RELEASE_LOG"
       printf 'args=[%s]\\n' "$MINGA_CLI_ARGS_B64" >> "$MINGA_TEST_RELEASE_LOG"
       for arg in "$@"; do printf '[%s]\\n' "$arg" >> "$MINGA_TEST_RELEASE_LOG"; done
       """)
@@ -475,31 +466,31 @@ defmodule Minga.MacOSLauncherTest do
       {"MINGA_TEST_RELEASE_LOG", release_log}
     ]
 
-    assert {_, 0} = System.cmd(@tui_wrapper, ["README.md"], env: env, stderr_to_stdout: true)
+    assert {_, 0} = System.cmd(@headless_wrapper, ["README.md"], env: env, stderr_to_stdout: true)
 
     assert File.read!(release_log) ==
              "editor=[1]\nmode=[1]\nargs=[#{encode_args(["README.md"])}]\n[start]\n"
 
     attach_args = ["attach", "ssh://devbox/work/app"]
-    assert {_, 0} = System.cmd(@tui_wrapper, attach_args, env: env, stderr_to_stdout: true)
+    assert {_, 0} = System.cmd(@headless_wrapper, attach_args, env: env, stderr_to_stdout: true)
 
     assert File.read!(release_log) ==
              "editor=[1]\nmode=[1]\nargs=[#{encode_args(attach_args)}]\n[start]\n"
 
     login_args = ["login", "--manual"]
-    assert {_, 0} = System.cmd(@tui_wrapper, login_args, env: env, stderr_to_stdout: true)
+    assert {_, 0} = System.cmd(@headless_wrapper, login_args, env: env, stderr_to_stdout: true)
 
     assert File.read!(release_log) ==
              "editor=[0]\nmode=[1]\nargs=[#{encode_args(login_args)}]\n[start]\n"
 
     headless_args = ["--headless", "--port", "4821"]
-    assert {_, 0} = System.cmd(@tui_wrapper, headless_args, env: env, stderr_to_stdout: true)
+    assert {_, 0} = System.cmd(@headless_wrapper, headless_args, env: env, stderr_to_stdout: true)
 
     assert File.read!(release_log) ==
              "editor=[0]\nmode=[1]\nargs=[#{encode_args(headless_args)}]\n[start]\n"
   end
 
-  test "the TUI wrapper installs explicit cookies before the release VM starts", ctx do
+  test "the headless wrapper installs explicit cookies before the release VM starts", ctx do
     release_log = Path.join(ctx.root, "cookie-release.log")
 
     release_bin =
@@ -515,7 +506,7 @@ defmodule Minga.MacOSLauncherTest do
     env_cookie = "abcdefghijklmnopqrstuvwxyz123456"
 
     assert {_, 0} =
-             System.cmd(@tui_wrapper, ["--headless"],
+             System.cmd(@headless_wrapper, ["--headless"],
                env: [{"MINGA_COOKIE", env_cookie} | base_env],
                stderr_to_stdout: true
              )
@@ -528,7 +519,7 @@ defmodule Minga.MacOSLauncherTest do
     File.chmod!(cookie_file, 0o600)
 
     assert {_, 0} =
-             System.cmd(@tui_wrapper, ["--headless", "--cookie-file", cookie_file],
+             System.cmd(@headless_wrapper, ["--headless", "--cookie-file", cookie_file],
                env: [{"MINGA_COOKIE", env_cookie} | base_env],
                stderr_to_stdout: true
              )
@@ -536,7 +527,8 @@ defmodule Minga.MacOSLauncherTest do
     assert File.read!(release_log) == "cookie=[#{file_cookie}]\n"
   end
 
-  test "all bundled TUI boots clear pre-VM flags and assert local preboot distribution", ctx do
+  test "all bundled standalone boots clear pre-VM flags and assert local preboot distribution",
+       ctx do
     release_log = Path.join(ctx.root, "local-release.log")
 
     release_bin =
@@ -566,12 +558,12 @@ defmodule Minga.MacOSLauncherTest do
         "elixir_erl_options=[]\nrelease_vm_args=[]\ncookie_length=[64]\n"
 
     for args <- [["README.md"], ["--headless"], ["attach", "ssh://devbox/work/app"]] do
-      assert {_, 0} = System.cmd(@tui_wrapper, args, env: env, stderr_to_stdout: true)
+      assert {_, 0} = System.cmd(@headless_wrapper, args, env: env, stderr_to_stdout: true)
       assert File.read!(release_log) == expected
     end
   end
 
-  test "the TUI wrapper resolves the standalone runtime from an installed app", ctx do
+  test "the headless wrapper resolves the standalone runtime from an installed app", ctx do
     release_log = Path.join(ctx.root, "installed-release.log")
     release_bin = Path.join(ctx.app, "Contents/Resources/release/bin/minga_macos")
     File.mkdir_p!(Path.dirname(release_bin))
@@ -588,7 +580,7 @@ defmodule Minga.MacOSLauncherTest do
       {"MINGA_TEST_RELEASE_LOG", release_log}
     ]
 
-    assert {_, 0} = System.cmd(@tui_wrapper, ["README.md"], env: env, stderr_to_stdout: true)
+    assert {_, 0} = System.cmd(@headless_wrapper, ["README.md"], env: env, stderr_to_stdout: true)
     assert File.read!(release_log) == "args=[#{encode_args(["README.md"])}]\n[start]\n"
   end
 
@@ -612,7 +604,7 @@ defmodule Minga.MacOSLauncherTest do
     """)
 
     launcher = Path.join(root, "launchers/minga")
-    File.cp!(@tui_wrapper, launcher)
+    File.cp!(@headless_wrapper, launcher)
 
     File.cp!(
       Path.expand("../../bin/lib/frontend.sh", __DIR__),
@@ -620,7 +612,7 @@ defmodule Minga.MacOSLauncherTest do
     )
 
     File.chmod!(launcher, 0o755)
-    installed = Path.join(ctx.root, "minga-tui")
+    installed = Path.join(ctx.root, "minga-headless")
     File.ln_s!(launcher, installed)
 
     expected = "start:none:#{encode_args(["--version"])}\n"

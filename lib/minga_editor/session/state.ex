@@ -30,7 +30,7 @@ defmodule MingaEditor.Session.State do
   alias Minga.Keymap.Scope
 
   @typedoc "A document highlight range from the LSP server."
-  @type document_highlight :: Minga.LSP.DocumentHighlight.t()
+  @type document_highlights :: Minga.LSP.DocumentHighlight.offer() | nil
 
   @typedoc "A buffer position as `{line, byte_col}`."
   @type position :: {non_neg_integer(), non_neg_integer()}
@@ -50,7 +50,7 @@ defmodule MingaEditor.Session.State do
           search: Search.t(),
           editing: VimState.t(),
           feature_state: FeatureState.t(),
-          document_highlights: [document_highlight()] | nil,
+          document_highlights: document_highlights(),
           hover_observation: HoverObservation.t(),
           agent_ui: UIState.t(),
           launchpad: MingaEditor.State.Launchpad.t() | nil
@@ -122,6 +122,21 @@ defmodule MingaEditor.Session.State do
   @spec active_window_struct(t()) :: Window.t() | nil
   def active_window_struct(%__MODULE__{windows: ws}), do: Windows.active_struct(ws)
 
+  @doc "Returns buffers in visible source panes, excluding panes covered by a full-editor view."
+  @spec visible_source_buffers(t()) :: MapSet.t(pid())
+  def visible_source_buffers(%__MODULE__{windows: windows}) do
+    ids =
+      case Windows.visible_tree(windows) do
+        nil -> []
+        tree -> MingaEditor.WindowTree.leaves(tree)
+      end
+
+    for id <- ids,
+        %Window{content: {:buffer, buffer}} <- [Map.get(windows.map, id)],
+        into: MapSet.new(),
+        do: buffer
+  end
+
   @doc "Returns the focused window viewport or the supplied terminal fallback."
   @spec current_viewport(t(), Viewport.t()) :: Viewport.t()
   def current_viewport(%__MODULE__{} = workspace, %Viewport{} = fallback) do
@@ -150,30 +165,115 @@ defmodule MingaEditor.Session.State do
   """
   @spec observe_window(t(), Window.id(), WindowObservation.t(), WindowObservation.revision_read()) ::
           t()
-  def observe_window(
-        %__MODULE__{windows: windows} = workspace,
-        id,
-        %WindowObservation{
-          buffer: buffer,
-          viewport: %Viewport{} = viewport,
-          buffer_version: version,
-          buffer_sequence: sequence,
-          revision_handle: handle
-        },
-        {handle, current_sequence}
-      )
-      when is_pid(buffer) and is_integer(version) and version >= 0 and
-             is_integer(sequence) and sequence >= 0 do
-    with :fresh <- observation_sequence_classification(current_sequence, sequence),
-         {:ok, %Window{content: {:buffer, ^buffer}} = window} <- Windows.fetch(windows, id) do
-      replace_window(workspace, id, Window.observe_render(window, viewport, version))
-    else
-      _stale_or_other_buffer -> workspace
+  def observe_window(%__MODULE__{} = workspace, id, %WindowObservation{} = obs, revision) do
+    case unpack_revision(revision, obs.revision_handle) do
+      {:ok, current_sequence, live_cursor, slice} ->
+        apply_window_observation(workspace, id, obs, current_sequence, live_cursor, slice)
+
+      :unavailable ->
+        workspace
     end
   end
 
-  def observe_window(%__MODULE__{} = workspace, _id, %WindowObservation{}, _revision),
-    do: workspace
+  @spec unpack_revision(WindowObservation.revision_read(), term()) ::
+          {:ok, non_neg_integer(), Minga.Buffer.position() | nil,
+           WindowObservation.changes_slice() | nil}
+          | :unavailable
+  defp unpack_revision({handle, current_sequence}, handle)
+       when is_integer(current_sequence) and current_sequence >= 0,
+       do: {:ok, current_sequence, nil, nil}
+
+  defp unpack_revision({handle, current_sequence, live_cursor, slice}, handle)
+       when is_integer(current_sequence) and current_sequence >= 0,
+       do: {:ok, current_sequence, live_cursor, slice}
+
+  defp unpack_revision(_revision, _handle), do: :unavailable
+
+  @spec apply_window_observation(
+          t(),
+          Window.id(),
+          WindowObservation.t(),
+          non_neg_integer(),
+          Minga.Buffer.position() | nil,
+          WindowObservation.changes_slice() | nil
+        ) :: t()
+  defp apply_window_observation(
+         %__MODULE__{windows: windows} = workspace,
+         id,
+         %WindowObservation{buffer: buffer, buffer_version: version, buffer_sequence: sequence} =
+           obs,
+         current_sequence,
+         live_cursor,
+         slice
+       )
+       when is_pid(buffer) and is_integer(version) and version >= 0 and
+              is_integer(sequence) and sequence >= 0 do
+    case Windows.fetch(windows, id) do
+      {:ok, %Window{content: {:buffer, ^buffer}} = window} ->
+        {obs_changes, win_changes} = extract_post_changes(slice, obs, window, current_sequence)
+        active? = id == windows.active
+
+        case Window.observe_observation(
+               window,
+               obs,
+               live_cursor,
+               obs_changes,
+               win_changes,
+               {current_sequence, active?}
+             ) do
+          {:ok, updated, _follow_up?} -> replace_window(workspace, id, updated)
+          :superseded -> workspace
+        end
+
+      _other ->
+        workspace
+    end
+  end
+
+  defp apply_window_observation(workspace, _id, _obs, _seq, _cursor, _slice), do: workspace
+
+  @spec extract_post_changes(
+          WindowObservation.changes_slice() | nil,
+          WindowObservation.t(),
+          Window.t(),
+          non_neg_integer()
+        ) ::
+          {{[term()] | :reset_required, non_neg_integer() | nil},
+           {[term()] | :reset_required, non_neg_integer() | nil}}
+  defp extract_post_changes(slice, obs, window, current_sequence) do
+    obs_changes = slice_entries_since(slice, obs.buffer_sequence, current_sequence)
+
+    win_seq = window.anchor_sequence
+    win_changes = slice_entries_since(slice, win_seq, current_sequence)
+    {obs_changes, win_changes}
+  end
+
+  @spec slice_entries_since(
+          WindowObservation.changes_slice() | nil,
+          non_neg_integer() | nil,
+          non_neg_integer()
+        ) :: {[term()] | :reset_required, non_neg_integer() | nil}
+  defp slice_entries_since(_slice, nil, _current_sequence), do: {[], nil}
+
+  defp slice_entries_since(_slice, seq, current_sequence) when seq >= current_sequence,
+    do: {[], nil}
+
+  defp slice_entries_since(nil, _seq, _current_sequence), do: {:reset_required, nil}
+
+  defp slice_entries_since({_from, :reset_required, last_line}, _seq, _current_sequence),
+    do: {:reset_required, last_line}
+
+  defp slice_entries_since(
+         {from_seq, {:ok, _end_seq, entries}, last_line},
+         seq,
+         _current_sequence
+       )
+       when seq >= from_seq do
+    {Enum.drop(entries, seq - from_seq), last_line}
+  end
+
+  defp slice_entries_since({_from_seq, _entries, last_line}, _seq, _current_sequence),
+    do: {:reset_required, last_line}
 
   @doc "Classifies a renderer observation against the authoritative buffer sequence."
   @spec observation_sequence_classification(non_neg_integer(), non_neg_integer()) ::
@@ -616,7 +716,7 @@ defmodule MingaEditor.Session.State do
   end
 
   @doc "Updates the document highlights from LSP."
-  @spec set_document_highlights(t(), [document_highlight()] | nil) :: t()
+  @spec set_document_highlights(t(), document_highlights()) :: t()
   def set_document_highlights(%__MODULE__{} = wspace, highlights) do
     %{wspace | document_highlights: highlights}
   end

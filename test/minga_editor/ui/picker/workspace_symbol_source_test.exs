@@ -19,12 +19,14 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.TabBar
+  alias MingaEditor.State.Windows
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.FetchEffect
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.WorkspaceSymbolSource
+  alias MingaEditor.Window
 
   @moduletag :tmp_dir
 
@@ -49,7 +51,9 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
       assert picker_ui(applied).picker.items == []
     end
 
-    test "opening over another picker with a query still settles", %{state: state} do
+    test "closing another picker with a query and opening workspace symbols still settles", %{
+      state: state
+    } do
       other =
         %PickerState{
           picker: [] |> Picker.new(title: "Other", max_visible: 5) |> Picker.filter("abc"),
@@ -57,7 +61,8 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
         }
 
       covered = ModalWorkflow.open(state, {:picker, PickerPayload.new(other)})
-      opened = PickerUI.open(covered, WorkspaceSymbolSource)
+      assert PickerUI.open(covered, WorkspaceSymbolSource) == covered
+      opened = covered |> PickerUI.close() |> PickerUI.open(WorkspaceSymbolSource)
 
       assert_receive {:effect_result, _scheduler, %Outcome{value: {:completed, _}} = outcome}
       refute_received {:symbol_request, _query, _caller, _ref}
@@ -170,7 +175,18 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
 
   # Stands in for an LSP client: forwards workspace/symbol requests to the test, which replies to the caller.
   defp start_fake_client(test_pid) do
-    spawn_link(fn -> fake_client_loop(test_pid) end)
+    parent = self()
+
+    pid =
+      spawn_link(fn ->
+        Minga.LSP.Client.Metadata.publish(%{}, :utf8)
+        send(parent, {:fake_client_ready, self()})
+        fake_client_loop(test_pid)
+      end)
+
+    receive do
+      {:fake_client_ready, ^pid} -> pid
+    end
   end
 
   defp fake_client_loop(test_pid) do
@@ -212,7 +228,19 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
   defp active_file_state(buffer, stale_label) do
     state = base_state(content: "scratch")
     buffers = %Buffers{active: buffer, list: [buffer], active_index: 0}
-    workspace = SessionState.set_buffers(state.workspace, buffers)
+    active_window = Windows.active_struct(state.workspace.windows)
+
+    windows =
+      Windows.replace_window(
+        state.workspace.windows,
+        active_window.id,
+        Window.show_buffer(active_window, buffer)
+      )
+
+    workspace =
+      state.workspace
+      |> SessionState.set_buffers(buffers)
+      |> SessionState.set_windows(windows)
 
     tab = Tab.new_file(1, stale_label) |> Tab.set_context(TabContext.from_workspace(workspace))
     tab_bar = %TabBar{tabs: [tab], active_id: 1, next_id: 2}

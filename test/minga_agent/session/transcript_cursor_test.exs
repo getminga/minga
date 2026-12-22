@@ -28,7 +28,7 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
     next =
       source
       |> Transcript.update_at(0, fn _ -> {:user, "revised"} end)
-      |> Transcript.append_many([{:thinking, "reason", false}, {:assistant, "a"}])
+      |> Transcript.append_many([{:thinking, "reason", false, nil}, {:assistant, "a"}])
       |> Transcript.append_stream_tail(:assistant, ["b", "c"])
       |> Transcript.append_stream_tail(:assistant, ["d"])
 
@@ -36,7 +36,7 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
 
     assert pairs(changes.entries) == [
              {1, {:user, "revised"}},
-             {3, {:thinking, "reason", false}},
+             {3, {:thinking, "reason", false, nil}},
              {4, {:assistant, "abcd"}}
            ]
 
@@ -139,9 +139,29 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
              |> Transcript.since(Transcript.cursor(source))
   end
 
+  test "an update to a live checkpoint cannot replace an older unkeyed call with the same ID" do
+    old =
+      ToolCall.new("reused", "write_file", %{"path" => "history.txt"}) |> ToolCall.complete("old")
+
+    transcript = new([{:tool_call, old}])
+
+    key = {"new-request", "new-checkpoint", "reused"}
+    build = fn -> ToolCall.new("reused", "write_file", %{"path" => "history.txt"}, key) end
+
+    changed =
+      Transcript.update_checkpoint_tool_call(
+        transcript,
+        key,
+        &ToolCall.complete(&1, "new"),
+        {2, build}
+      )
+
+    assert [{:tool_call, ^old}] = Transcript.messages(changed)
+  end
+
   test "preview and collapse facts remain distinct from content revisions" do
     tool = %ToolCall{id: "tool", name: "shell"}
-    source = new([{:tool_call, tool}, {:thinking, "reason", false}, {:assistant, "tail"}])
+    source = new([{:tool_call, tool}, {:thinking, "reason", false, nil}, {:assistant, "tail"}])
     next = Transcript.update_tool_call(source, "tool", &ToolCall.update_partial(&1, "text"))
     text_revision = next.revision
     cursor = Transcript.cursor(next)
@@ -530,16 +550,16 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
   end
 
   defp model_transition(source, model, 0, _index, text),
-    do: {Transcript.append(source, {:user, text}), List.insert_at(model, -1, {:user, text})}
+    do: {Transcript.append(source, {:user, text}), model ++ [{:user, text}]}
 
   defp model_transition(source, model, 1, _index, text) do
     expected =
-      case Enum.at(model, -1) do
+      case List.last(model) do
         {:assistant, previous} ->
           List.update_at(model, -1, fn _ -> {:assistant, previous <> text} end)
 
         _ ->
-          List.insert_at(model, -1, {:assistant, text})
+          model ++ [{:assistant, text}]
       end
 
     {Transcript.append_stream_tail(source, :assistant, [text]), expected}

@@ -25,6 +25,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x7A   | gui_cursorline  | Cursorline row + bg color      |
   | 0x7B   | gui_gutter      | Structured gutter data         |
   | 0xB4   | gui_output_drawer | Messages or Warnings and retained matching rows |
+  | 0xBA   | gui_install_output_drawer | Show output for one extension install |
   | 0x7D   | gui_picker_preview | Picker preview content      |
   | 0x7F   | gui_minibuffer  | Native minibuffer + candidates|
   | 0x81   | gui_hover_popup | Native hover tooltip popup    |
@@ -99,6 +100,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x72       | agent_notification_open |
   | 0x76       | agent_queue_action      |
   | 0x7E       | hover_focus             |
+  | 0x88       | chat_visible_anchor     |
 
   """
 
@@ -132,6 +134,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_tasks_drawer_action Opcodes.gui_action_tasks_drawer_action()
   @gui_action_diagnostics_drawer_action Opcodes.gui_action_diagnostics_drawer_action()
   @gui_action_quickfix_drawer_action Opcodes.gui_action_quickfix_drawer_action()
+  @gui_action_install_output_drawer_action Opcodes.gui_action_install_output_drawer_action()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
   @gui_action_agent_notification_open Opcodes.gui_action_agent_notification_open()
   @gui_action_agent_question_action Opcodes.gui_action_agent_question_action()
@@ -186,6 +189,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_float_popup_dismiss Opcodes.gui_action_float_popup_dismiss()
   @gui_action_chat_scrolled_away_from_bottom Opcodes.gui_action_chat_scrolled_away_from_bottom()
   @gui_action_chat_returned_to_bottom Opcodes.gui_action_chat_returned_to_bottom()
+  @gui_action_chat_visible_anchor Opcodes.gui_action_chat_visible_anchor()
   @gui_action_picker_query_changed Opcodes.gui_action_picker_query_changed()
   @gui_action_picker_item_activate Opcodes.gui_action_picker_item_activate()
   @gui_action_picker_fit Opcodes.gui_action_picker_fit()
@@ -204,6 +208,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_agent_prompt_fit Opcodes.gui_action_agent_prompt_fit()
   @gui_action_agent_prompt_scroll Opcodes.gui_action_agent_prompt_scroll()
   @gui_action_agent_tool_approval Opcodes.gui_action_agent_tool_approval()
+  @gui_action_pane_row_fit Opcodes.gui_action_pane_row_fit()
 
   @search_flag_replace_mode 0x01
   @search_flag_case_sensitive 0x02
@@ -300,6 +305,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow.action()}
           | {:quickfix_drawer_action, pos_integer(),
              MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.action()}
+          | {:install_output_drawer_action, non_neg_integer(),
+             MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -351,6 +358,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:fold_toggle_at_line, window_id :: non_neg_integer(),
              generation :: non_neg_integer(), buffer_line :: non_neg_integer()}
           | {:focus_window, window_id :: non_neg_integer(), generation :: non_neg_integer()}
+          | {:pane_row_fit, window_id :: non_neg_integer(), generation :: non_neg_integer(),
+             rows :: pos_integer()}
           | {:scroll_to_line, window_id :: non_neg_integer(), generation :: non_neg_integer(),
              line :: non_neg_integer()}
           | {:scroll_to_visual_rank, window_id :: non_neg_integer(),
@@ -395,6 +404,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | :float_popup_dismiss
           | :chat_scrolled_away_from_bottom
           | :chat_returned_to_bottom
+          | {:chat_visible_anchor, epoch :: non_neg_integer(), entry_id :: non_neg_integer(),
+             block_index :: integer()}
           | {:agent_prompt_fit, pos_integer(), pos_integer(), pos_integer(), pos_integer()}
           | {:agent_prompt_scroll, pos_integer(), pos_integer(), integer()}
           | {:file_dialog_result, request_id :: non_neg_integer(),
@@ -865,6 +876,16 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       when offer > 0 and row > 0,
       do: {:ok, {:quickfix_drawer_action, offer, {:visit, row - 1}}}
 
+  # A close or a retry carries no line, and a select names a line by its id; any other shape is malformed. A close is
+  # honoured whatever its offer, so it decodes for every offer.
+  def decode_gui_action(@gui_action_install_output_drawer_action, <<offer::64, kind, 0::32>>)
+      when kind in [0, 1],
+      do: {:ok, {:install_output_drawer_action, offer, elem({:close, :retry}, kind)}}
+
+  def decode_gui_action(@gui_action_install_output_drawer_action, <<offer::64, 2, line::32>>)
+      when line > 0,
+      do: {:ok, {:install_output_drawer_action, offer, {:select, line}}}
+
   def decode_gui_action(
         @gui_action_task_review_action,
         <<window::16, generation::64, offer::64, 0, line::32, field::16>>
@@ -1174,6 +1195,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_focus_window, <<window_id::16, generation::64>>),
     do: {:ok, {:focus_window, window_id, generation}}
 
+  def decode_gui_action(@gui_action_pane_row_fit, <<window_id::16, generation::64, rows::16>>)
+      when window_id > 0 and rows > 0,
+      do: {:ok, {:pane_row_fit, window_id, generation, rows}}
+
   def decode_gui_action(
         @gui_action_semantic_item_activate,
         <<surface::8, intent::8, generation::32, item_id_len::16,
@@ -1335,6 +1360,13 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
     do: {:ok, :chat_returned_to_bottom}
 
   def decode_gui_action(
+        @gui_action_chat_visible_anchor,
+        <<epoch::32, entry_id::32, block_index::32-signed>>
+      )
+      when block_index >= -1,
+      do: {:ok, {:chat_visible_anchor, epoch, entry_id, block_index}}
+
+  def decode_gui_action(
         @gui_action_file_dialog_result,
         <<request_id::32, outcome::8, path_count::16, paths::binary>>
       ) do
@@ -1459,6 +1491,9 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   defp decode_queue_intent(4, {id, revision} = row, {0, 0}) when id > 0 and revision > 0,
     do: {:ok, :edit, row, nil}
+
+  defp decode_queue_intent(7, {id, revision} = row, {0, 0}) when id > 0 and revision > 0,
+    do: {:ok, :send_now, row, nil}
 
   defp decode_queue_intent(action, {id, revision} = row, {removed, removed_revision} = source)
        when action in [2, 3] and id > 0 and revision > 0 and removed > 0 and removed_revision > 0,

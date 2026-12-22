@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 struct PreparedResidentGuideRow {
     let presentationRow: Int
@@ -55,9 +56,9 @@ struct RenderSurfaceDrawContext {
     let preparedSurface: PreparedPresentedSurface
     let renderingPrompt: Bool
     let transform: AgentPromptPresentationTransform?
-    let content: GUIWindowContent
+    let content: CommittedWindow
     let panningCaret: GUIAccessibilityCursor?
-    let gutter: Wire.WindowGutter
+    let gutter: CommittedGutter
     let windowRowOffset: Float
     let scrollableWindowRowOffset: Float
     let scrollableWindowColOffset: Float
@@ -258,19 +259,28 @@ extension CoreTextMetalRenderer {
                 let hScrollPx = Float(scrollLeftInt) * cellW * scale
 
                 // Selection overlay quads (drawn before text).
-                let integralLocalRowOffset = Int(floor(presentationScrollOffsetPx.y / (displayCellH * scale)))
+                let integralLocalRowOffset = Int(floor(presentationScrollOffsetPx.y / rowPitchPx))
+                let fractionalOffsetPx = presentationScrollOffsetPx.y - Float(integralLocalRowOffset) * rowPitchPx
+                let selectionRows = committedVisibleRows + (motion?.bodyRows ?? 0)
+                // A fractional translation exposes part of one extra resident row. Project
+                // its selection too; appendSelectionQuads clips it at the same edge as text.
+                let residentSelectionRows = selectionRows + (fractionalOffsetPx > 0 && motion == nil ? 1 : 0)
                 let residentSelection = preparedSurface.surface.residentSemantics.flatMap {
-                    CoreTextMetalRenderer.projectedSelection($0.selection, hiddenRows: content.hiddenRows, visibleStart: visibleSlice.originRank + integralLocalRowOffset, visibleRows: committedVisibleRows + (motion?.bodyRows ?? 0))
+                    CoreTextMetalRenderer.projectedSelection(
+                        $0.selection, hiddenRows: content.hiddenRows,
+                        visibleStart: visibleSlice.originRank + integralLocalRowOffset,
+                        visibleRows: residentSelectionRows
+                    )
                 }
                 if let selection = residentSelection ?? content.selection.map(SelectionSlice.init),
                    preparedSurface.surface.residentSemantics != nil || content.accessibilitySelectionRanges.isEmpty || selection.type == .line {
-                    let selectionRowOffset = residentSelection == nil ? scrollableWindowRowOffset : windowRowOffset - (presentationScrollOffsetPx.y - Float(integralLocalRowOffset) * displayCellH * scale)
+                    let selectionRowOffset = residentSelection == nil ? scrollableWindowRowOffset : windowRowOffset - fractionalOffsetPx
                     appendSelectionQuads(
                         selection: selection,
                         rowOffset: selectionRowOffset,
                         colOffset: contentColOffset - scrollableWindowColOffset,
                         scrollLeft: scrollLeftInt,
-                        visibleRows: committedVisibleRows + (motion?.bodyRows ?? 0),
+                        visibleRows: residentSelection == nil ? selectionRows : residentSelectionRows,
                         cellW: cellW, cellH: displayCellH, scale: scale,
                         clipRight: contentRightPx,
                         clipLeft: contentColOffset,
@@ -480,7 +490,7 @@ extension CoreTextMetalRenderer {
                             objects, content: content, cursorColumn: cursorColumn, defaultBg: defaultBg,
                             defaultBgRGB: frameState.defaultBg,
                             hover: inlineObjectHover, opacity: inlineObjectOpacity, wcr: wcr, atlas: atlas,
-                            quads: &inlineObjectQuads, lines: &lineInstances
+                            quads: &inlineObjectQuads, lines: &lineInstances, metrics: &frameMetrics
                         )
                         inlineObjects += drawn.objects
                         blockCursorFillsObject = blockCursorFillsObject || drawn.cursorFilled
@@ -550,7 +560,7 @@ extension CoreTextMetalRenderer {
                         // The closed header's ellipsis, closer and count, cut from its own texture and faded.
                         let closedRow = command.row.rowId == movingHeader.closedHeader.rowId
                             ? command.row
-                            : ResidentRenderPreparation.clip(row: movingHeader.closedHeader, scrollLeft: 0, viewportCols: Int(frameState.cols) + 2)
+                            : RenderRowPreparation.clip(row: movingHeader.closedHeader, scrollLeft: 0, viewportCols: Int(frameState.cols) + 2)
                         if let entry = wcr.renderRowToAtlas(displayRow: displayRow, row: closedRow, windowId: content.windowId, contentEpoch: content.contentEpoch, atlas: atlas, metrics: &frameMetrics) {
                             let cellPx = cellW * scale
                             // The ellipsis shrinks with its capsule, about the capsule's centre.
@@ -591,22 +601,25 @@ extension CoreTextMetalRenderer {
                     let slice = preparedSurface.slice
                     if let offset = Self.cursorDiagnosticRowOffset(in: slice.rows, cursorLine: content.shownSourceLine(gutter.cursorLine)) {
                         // The next drawn row, which skips any rows a closed fold hides.
-                        let next = offset + 1 < slice.rows.count
-                            ? slice.rows[offset + 1]
-                            : content.rowStore.row(at: content.hiddenRows.firstVisibleStoreIndex(atOrAfter: slice.rowIndices[offset] + 1))
-                        let continues = next?.rowType == .wrapContinuation && next?.bufLine == slice.rows[offset].bufLine
+                        let next: (isWrapContinuation: Bool, bufLine: UInt32)? = if offset + 1 < slice.rows.count {
+                            (slice.rows[offset + 1].rowType == .wrapContinuation, slice.rows[offset + 1].bufLine)
+                        } else {
+                            content.row(at: content.hiddenRows.firstVisibleStoreIndex(atOrAfter: slice.rowIndices[offset] + 1)).map {
+                                ($0.rowType == GUIVisualRowType.wrapContinuation.rawValue, $0.bufLine)
+                            }
+                        }
+                        let continues = next?.isWrapContinuation == true && next?.bufLine == slice.rows[offset].bufLine
                         let row = offset - slice.overscanBeforeRows
-                        let emptyLineIsVisible = slice.rows[offset].text.isEmpty && scrollLeftInt == 0 && scrollableWindowColOffset == 0
+                        let emptyLineIsVisible = slice.rows[offset].isTextEmpty && scrollLeftInt == 0 && scrollableWindowColOffset == 0
                         let end = visibleRowEnds[row] ?? (emptyLineIsVisible ? contentColOffset : -.infinity)
                         let x = end + Float(wcr.annotationGap) * scale
                         let y = Self.viewportLocalRowY(localRow: row, origin: scrollableWindowRowOffset, cellHeight: displayCellH, scale: scale, motion: motion) + textYOffset
                         let rowBottom = motion?.clipBottomPx(row: row, originPx: scrollableWindowRowOffset, pitchPx: rowPitchPx, paneBottom: contentBottomPx) ?? contentBottomPx
                         if !continues, end >= contentColOffset, x < contentRightPx, y < rowBottom, y + Float(wcr.linePixelHeight) > contentTopPx {
                             let fg = wcr.defaultFgRGB
-                            let key = AtlasKey(namespace: .cursorDiagnostic, windowId: content.windowId, row: 0, subIndex: 0)
-                            if let entry = wcr.renderSimpleText(
-                                message, fg: fg, italic: true, key: key,
-                                contentHash: gutterContentHash(text: message, fg: fg), atlas: atlas, metrics: &frameMetrics
+                            if let entry = wcr.renderGutterText(
+                                message, fg: fg, face: .italic, windowId: content.windowId,
+                                atlas: atlas, metrics: &frameMetrics
                             ) {
                                 let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
                                 let width = min(Float(entry.pixelWidth), contentRightPx - x)
@@ -790,6 +803,7 @@ extension CoreTextMetalRenderer {
         let candidateQuadBuffer = ctx.candidateQuadBuffer
         let preparedSurfaces = ctx.preparedSurfaces
         let frameState = ctx.frameState
+        let metadata = ctx.metadata
         let cellW = ctx.cellW
         let displayCellH = ctx.displayCellH
         let scale = ctx.scale
@@ -848,9 +862,19 @@ extension CoreTextMetalRenderer {
             )
             let guideScrollOffsetY = guideScrollOffset.y
             let guideScrollOffsetX = guideScrollOffset.x
-            let guideTopY = Float(paneGeometry.textRect.row) * displayCellH * scale
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameState.cols,
+                frameRows: frameState.rows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: sourceClipExtentPx,
+                scale: scale
+            )
+            let guideTopY = Float(surfaceBoundsPt.contentFrame.minY) * scale
             let guideHeightPx = Float(max(Int(paneGeometry.textRect.height), 0)) * lineCellH
-            let guideBottomY = min(guideTopY + guideHeightPx, Float(sourceClipExtentPx.height))
+            let guideBottomY = min(guideTopY + guideHeightPx, min(Float(surfaceBoundsPt.contentFrame.maxY) * scale, Float(sourceClipExtentPx.height)))
             let textRightPx = contentRightPx
 
             var guideQuads: [QuadGPU] = []
@@ -932,6 +956,71 @@ extension CoreTextMetalRenderer {
         }
     }
 
+    /// Paints the native preedit without shifting any committed glyphs or touching text hit tests.
+    func encodeMarkedText(
+        _ marked: MarkedEditorText, at caret: RenderCursor, in ctx: RenderPassEncodingContext,
+        background: SIMD3<Float>, textYOffset: Float, uniforms: inout CTUniformsGPU,
+        metrics: inout FrameMetrics
+    ) {
+        guard let surface = ctx.cursorSurface else { return }
+        let offset = Self.presentationScrollOffset(
+            scrollLeft: surface.content.scrollLeft,
+            scrollOffsetPx: Self.smoothScrollOffset(for: caret.windowId, targetWindowId: ctx.scrollTargetWindowId,
+                                                   scrollOffsetPx: ctx.smoothScrollOffsetPx)
+        )
+        let horizontal = Self.textHorizontalBounds(
+            geometry: surface.paneGeometry, gutter: surface.renderGutter, frameCols: ctx.frameState.cols,
+            cellW: ctx.cellW, scale: ctx.scale, gutterLeftMarginPx: ctx.caretGutterLeftMarginPx,
+            gutterPaddingPx: ctx.caretGutterPaddingPx, viewportWidth: Float(ctx.sourceClipExtentPx.width)
+        )
+        guard let vertical = Self.paneVerticalBounds(
+            surface: surface, frameState: ctx.frameState, metadata: ctx.metadata,
+            cellW: ctx.cellW, displayCellH: ctx.displayCellH, scale: ctx.scale, viewportSize: ctx.sourceClipExtentPx
+        ) else { return }
+        let x = Self.snapToPixel(caret.x - offset.x)
+        let y = Self.snapToPixel(caret.y - offset.y + ctx.cursorFoldShiftPx)
+        let bottom = min(vertical.bottom, ctx.cursorFoldClipBottomPx - offset.y)
+        guard x < horizontal.x + horizontal.width,
+              let row = Self.clipVerticalQuad(y: y, height: ctx.displayCellH * ctx.scale, top: vertical.top, bottom: bottom),
+              let entry = ctx.candidateWindowRenderer.renderMarkedText(marked, atlas: ctx.candidateAtlas, metrics: &metrics),
+              let texture = ctx.candidateAtlas.texture else { return }
+
+        let width = Float(entry.pixelWidth)
+        let height = Float(entry.pixelHeight)
+        let glyphY = Self.snapToPixel(y + textYOffset)
+        let uv = ctx.candidateAtlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
+        guard var glyph = Self.clippedHorizontalLineGPU(
+            x: x, y: glyphY, width: width, height: height, uvOrigin: uv.0, uvSize: uv.1,
+            clipLeft: horizontal.x, clipRight: horizontal.x + horizontal.width
+        ), let ink = Self.clipVerticalQuad(y: glyphY, height: height, top: vertical.top, bottom: bottom) else { return }
+
+        var paper = QuadGPU()
+        paper.position = SIMD2<Float>(glyph.position.x, row.y)
+        paper.size = SIMD2<Float>(glyph.size.x, row.height)
+        paper.color = background
+        glyph.position.y = ink.y
+        glyph.size.y = ink.height
+        glyph.uvOrigin.y += glyph.uvSize.y * (ink.y - glyphY) / height
+        glyph.uvSize.y *= ink.height / height
+        if let transform = ctx.caretTransform {
+            Self.placePromptQuad(&paper, transform: transform, scale: ctx.scale)
+            Self.placePromptLine(&glyph, transform: transform, scale: ctx.scale)
+        }
+
+        let encoder = ctx.encoder
+        var params = BgParamsGPU(scale: ctx.scale)
+        encoder.setRenderPipelineState(bgPipeline)
+        encoder.setVertexBytes(&paper, length: MemoryLayout<QuadGPU>.stride, index: 0)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<CTUniformsGPU>.size, index: 1)
+        encoder.setFragmentBytes(&params, length: MemoryLayout<BgParamsGPU>.size, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
+
+        encoder.setRenderPipelineState(linePipeline)
+        encoder.setVertexBytes(&glyph, length: MemoryLayout<LineGPU>.stride, index: 0)
+        encoder.setFragmentTexture(texture, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
+    }
+
     func encodeCursorAndChromePasses(
         _ ctx: RenderPassEncodingContext,
         buffers: RenderPassBuffers,
@@ -942,7 +1031,6 @@ extension CoreTextMetalRenderer {
     ) {
         let encoder = ctx.encoder
         let candidateAtlas = ctx.candidateAtlas
-        let candidateWindowRenderer = ctx.candidateWindowRenderer
         let candidateInstanceBuffer = ctx.candidateInstanceBuffer
         let candidateQuadBuffer = ctx.candidateQuadBuffer
         let gutterChromeQuads = ctx.gutterChromeQuads
@@ -1002,10 +1090,13 @@ extension CoreTextMetalRenderer {
             }
             let cursorBounds = cursorSurface.flatMap { surface in
                 CoreTextMetalRenderer.paneVerticalBounds(
-                    geometry: surface.paneGeometry,
+                    surface: surface,
+                    frameState: frameState,
+                    metadata: metadata,
+                    cellW: cellW,
                     displayCellH: displayCellH,
                     scale: scale,
-                    viewportHeight: Float(sourceClipExtentPx.height)
+                    viewportSize: sourceClipExtentPx
                 )
             }
             var shouldDrawCursor = true
@@ -1079,11 +1170,14 @@ extension CoreTextMetalRenderer {
         if metadata.splitBorderColor != 0 {
             let sepColor = colorFromU24(metadata.splitBorderColor, default: SIMD3<Float>(0.3, 0.3, 0.3))
 
-            // Vertical separators: 1px-wide lines spanning startRow..endRow
+            // Vertical separators: 1px-wide lines spanning startRow..endRow cleanly through the 32 pt Jump Bar
+            // so the vertical divider intersects the header's bottom hairline in an unbroken "+".
             for vert in metadata.verticalSeparators {
-                let sepX = Float(vert.col) * cellW * scale
                 let sepY = Float(vert.startRow) * displayCellH * scale
-                let sepH = Float(vert.endRow &- vert.startRow &+ 1) * displayCellH * scale
+                let sepX = Float(vert.col) * cellW * scale
+                let sepBottomY = Float(vert.endRow &+ 1) * displayCellH * scale
+                let sepH = max(0, sepBottomY - sepY)
+                guard sepH > 0 else { continue }
 
                 var vertQuad = QuadGPU()
                 vertQuad.position = SIMD2<Float>(sepX, sepY)
@@ -1097,9 +1191,9 @@ extension CoreTextMetalRenderer {
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
             }
 
-            // Horizontal separators: 1px-high line.
+            // Horizontal separators: 1px-high line positioned flush above splitY so SwiftUI split headers starting at splitY never clip it.
             for horiz in metadata.horizontalSeparators {
-                let hY = Float(horiz.row) * displayCellH * scale + (displayCellH * scale * 0.5) - 0.5
+                let hY = Float(horiz.row) * displayCellH * scale + (displayCellH * scale * 0.5) - 1.0
                 let hX = Float(horiz.col) * cellW * scale
                 let hW = Float(horiz.width) * cellW * scale
 
@@ -1116,48 +1210,6 @@ extension CoreTextMetalRenderer {
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
             }
         }
-
-        // The label belongs to the pane, not the divider or the scrolled document.
-        do {
-            let primary = themeColors?.roleColorRGB(.text) ?? candidateWindowRenderer.defaultFgRGB
-            let secondary = themeColors?.roleColorRGB(.textMuted) ?? primary
-            let reviewInk = themeColors?.roleColorRGB(.minga) ?? primary
-            for surface in surfaces {
-                guard let label = surface.fileLabel else { continue }
-                let rect = label.rect(cellWidth: CGFloat(cellW * scale), rowPitch: CGFloat(displayCellH * scale))
-                    .intersection(CGRect(origin: .zero, size: sourceClipExtentPx))
-                guard !rect.isNull, !rect.isEmpty else { continue }
-                let leading = if surface.content.reviewSource != nil {
-                    // The Review title belongs to the whole pane, rather than the code inset.
-                    Float(rect.minX) + 16 * scale
-                } else {
-                    Float(surface.paneGeometry.textRect.col) * cellW * scale + gutterLeftMarginPx + gutterPaddingPx
-                }
-                let x = ceil(min(max(Float(rect.minX), leading), Float(rect.minX + rect.width / 4)))
-                let availablePixels = Int(rect.maxX.rounded(.down)) - Int(x)
-                guard let entry = candidateWindowRenderer.renderFileLabel(
-                    label.identity, source: surface.content.reviewSource, windowId: surface.windowId, maxPixelWidth: availablePixels,
-                    primary: primary, secondary: secondary, reviewInk: reviewInk, atlas: candidateAtlas, metrics: &frameMetrics
-                ), let atlasTexture = candidateAtlas.texture else { continue }
-
-                let height = min(Float(rect.height), Float(entry.pixelHeight))
-                let y = Float(rect.minY) + (Float(rect.height) - height) / 2
-                let (uvOrigin, uvSize) = candidateAtlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
-                let yRatio = height / Float(entry.pixelHeight)
-                guard var labelGPU = Self.clippedHorizontalLineGPU(
-                    x: x, y: y, width: Float(entry.pixelWidth), height: height,
-                    uvOrigin: SIMD2<Float>(uvOrigin.x, uvOrigin.y + uvSize.y * (1 - yRatio) / 2),
-                    uvSize: SIMD2<Float>(uvSize.x, uvSize.y * yRatio),
-                    clipLeft: Float(rect.minX), clipRight: Float(rect.maxX)
-                ) else { continue }
-                encoder.setRenderPipelineState(linePipeline)
-                encoder.setVertexBytes(&labelGPU, length: MemoryLayout<LineGPU>.stride, index: 0)
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<CTUniformsGPU>.size, index: 1)
-                encoder.setFragmentTexture(atlasTexture, index: 0)
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
-            }
-        }
-
 
         // Pass 6: Cursor overlay for beam and underline shapes.
         // Block cursor is drawn in pass 2 (before text) so text shows on top.
@@ -1193,10 +1245,13 @@ extension CoreTextMetalRenderer {
 
             let cursorBounds = cursorSurface.flatMap { surface in
                 CoreTextMetalRenderer.paneVerticalBounds(
-                    geometry: surface.paneGeometry,
+                    surface: surface,
+                    frameState: frameState,
+                    metadata: metadata,
+                    cellW: cellW,
                     displayCellH: displayCellH,
                     scale: scale,
-                    viewportHeight: Float(sourceClipExtentPx.height)
+                    viewportSize: sourceClipExtentPx
                 )
             }
 

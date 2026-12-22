@@ -29,6 +29,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   alias MingaEditor.RenderPipeline.Content
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.StatusBar.Data, as: StatusData
+  alias MingaEditor.UI.Panel.MessageStore
 
   alias MingaEditor.Shell.Traditional.{
     DiagnosticsDrawer,
@@ -38,6 +41,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   }
 
   alias MingaEditor.Shell.Traditional.{
+    InFileReview,
     NoticeWorkflow,
     QuickfixDrawerWorkflow,
     TaskReviewWorkflow,
@@ -81,8 +85,11 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   @first "FIRST\nsecond\nthird"
   @both "FIRST\nsecond\nTHIRD"
 
-  setup %{tmp_dir: dir} do
-    events = :"review_workflow_events_#{System.unique_integer([:positive])}"
+  setup %{tmp_dir: root} do
+    run = System.unique_integer([:positive])
+    dir = Path.join(root, "run-#{run}")
+    File.mkdir!(dir)
+    events = :"review_workflow_events_#{run}"
     start_supervised!({Events, name: events})
     options = start_supervised!({Options, name: nil})
     tasks = start_supervised!({Task.Supervisor, []})
@@ -241,7 +248,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   end
 
   test "an explicit reopen deferred behind inventory coalesces, and an obsolete Reject cannot leave Insert or decide the replacement",
-       %{state: state, buffer: buffer} do
+       %{state: state, buffer: buffer} = ctx do
+    replacement = file_buffer(ctx, "replacement.ex", @original)
+    state = add_background(state, replacement)
     change(buffer, @first, "old")
     {state, review, _, source} = open_review(state)
     old = semantic_target(state, :task_review_reject)
@@ -249,8 +258,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     state = state |> decision(:task_review_reject) |> finish(:decide) |> settle()
     assert Buffer.content(buffer) == @original
 
-    change(buffer, @first, "replacement")
-    state = TaskReviewWorkflow.source_changed(state, source_event(buffer))
+    change(replacement, @first, "replacement")
+    state = TaskReviewWorkflow.timeline_edited(state)
     refresh = candidate(state, :refresh)
     state = state |> TaskReviewWorkflow.open() |> TaskReviewWorkflow.open()
     refute NoticeWorkflow.message(state) == "Task review failed: :queue_full"
@@ -273,13 +282,68 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     refused = press(insert, old)
     assert Minga.Editing.mode(refused) == :insert
     assert refused.workspace.buffers.active == buffer
-    assert {[_], _, {0, 1, _}} = Buffer.task_review_entries(buffer, @task)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(replacement, @task)
     kept = press(refused, keep)
     assert Minga.Editing.mode(kept) == :normal
     kept = kept |> finish(:decide) |> settle()
     assert kept.workspace.buffers.active == review
-    assert Buffer.content(buffer) == @first
-    assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(buffer, @task)
+    assert Buffer.content(buffer) == @original
+    assert Buffer.content(replacement) == @first
+    assert {[], nil, {1, 0, _}} = Buffer.task_review_entries(replacement, @task)
+  end
+
+  test "Reject asks to save a dirty source without changing the file or dropping its parked edit",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "committed")
+    assert :ok = Buffer.insert_text(buffer, "> ")
+    path = Buffer.file_path(buffer)
+    {unsaved, version} = Buffer.content_with_version(buffer)
+    identity = {:buffer, path}
+    revision = FileMutation.revision(unsaved, version, identity)
+    test = self()
+
+    parked =
+      Task.async(fn ->
+        Buffer.conditional_mutate(
+          buffer,
+          revision,
+          {:edit, [{"third", "THIRD"}]},
+          identity,
+          {:minga, @task, "parked"},
+          on_wait: fn ^buffer -> send(test, {:parked, self()}) end
+        )
+      end)
+
+    assert_receive {:parked, pid} when pid == parked.pid
+    {opened, _, _, _} = open_review(state)
+    refused = opened |> decision(:task_review_reject) |> finish(:decide) |> settle()
+
+    assert NoticeWorkflow.message(refused) =~ "Save the file and try Reject again."
+    assert Buffer.content_with_version(buffer) == {unsaved, version}
+    assert File.read!(path) == @first
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    assert :ok = Buffer.save(buffer)
+
+    assert {:ok, %FileMutation.Receipt{waited?: true}} =
+             Task.await(parked, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+
+    assert File.read!(path) == String.replace(unsaved, "third", "THIRD")
+  end
+
+  test "Reject refuses a stale source revision even when the selected change is still pending",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "selected")
+    {opened, _, _, _} = open_review(state)
+    change(buffer, @both, "new", "another-task")
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    refused = opened |> decision(:task_review_reject) |> finish(:decide) |> settle()
+
+    assert NoticeWorkflow.message(refused) =~ "The file or its review changed."
+    assert Buffer.content(buffer) == @both
+    assert File.read!(Buffer.file_path(buffer)) == @both
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
   test "a captured Reject key continues the pending New conversation leader without deciding the change",
@@ -339,14 +403,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {state, review, window, _} = open_review(state)
     old_reject = semantic_target(state, :task_review_reject)
     {model, _} = TaskReviewWorkflow.focused(state)
-    {last, _, {2, 0}, _, _} = Enum.at(model.pending, -1)
+    {last, _, {2, 0}, _, _} = List.last(model.pending)
     {^window, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+    {^version, sequence} = Buffer.sync_revision(review)
 
     target =
       TextTarget.new(%{
         window_id: window,
         buffer: review,
         source_version: version,
+        source_sequence: sequence,
         line: Map.fetch!(view.changes, last),
         byte: 0,
         painted_source?: true
@@ -410,7 +476,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {initial, _} = TaskReviewWorkflow.focused(state)
     assert {first, _, {0, 0}, _, _} = TaskReview.selected(initial)
     {^id, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
-    {last, _, {2, 0}, _, _} = Enum.at(initial.pending, -1)
+    {^version, sequence} = Buffer.sync_revision(review)
+    {last, _, {2, 0}, _, _} = List.last(initial.pending)
     line = Map.fetch!(view.changes, last)
 
     target =
@@ -418,6 +485,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
         window_id: id,
         buffer: review,
         source_version: version,
+        source_sequence: sequence,
         line: line,
         byte: 0,
         painted_source?: true
@@ -632,8 +700,286 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
     assert Buffer.content(buffer) == "firsT\nsecond\nthird"
+    assert File.read!(Buffer.file_path(buffer)) == "firsT\nsecond\nthird"
     assert {[], nil, {0, 2, _}} = Buffer.task_review_entries(buffer, @task)
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, "independent")
+  end
+
+  test "canceling a Quickfix Reject releases only the later file, while busy locations never wait",
+       %{state: state, buffer: buffer} = ctx do
+    change(buffer, @first, "first")
+    later = file_buffer(ctx, "z-later.ex", "later")
+    change(later, "later edited", "later")
+    path = Buffer.file_path(buffer)
+    later_path = Buffer.file_path(later)
+
+    state =
+      state
+      |> add_background(later)
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    controller = self()
+
+    Minga.Test.Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, controller: controller)
+    end)
+
+    deciding = QuickfixWorkflow.each(state, "Minga reject")
+    scheduler = state.effect_scheduler
+    assert_receive {:effect_lifecycle, %Outcome{request: %{id: id}, value: :running}}
+    assert_receive {:local_save_before_commit, ^buffer, _temp, ^path}
+
+    try do
+      assert InFileReview.rejecting_buffer?(deciding, later)
+      list = deciding.interaction.quickfix
+      assert [{^path, _, _}, {^later_path, _, _}] = Quickfix.entries(list)
+
+      move = Task.async(fn -> QuickfixWorkflow.jump(deciding, list.id, 0) end)
+      assert {:error, _} = Task.await(move, 1_000)
+
+      assert :ok = EffectScheduler.cancel(scheduler, id)
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{id: ^id}, value: {:canceled, _}} = canceled}
+
+      state = apply_candidate(deciding, canceled)
+      refute EffectScheduler.admitted?(scheduler, id)
+      refute InFileReview.rejecting_buffer?(state, later)
+      assert {:ok, visited} = QuickfixWorkflow.jump(state, list.id, 1)
+      assert visited.workspace.buffers.active == later
+
+      # The originating Buffer is busy, not the picker or the editor's UI.
+      state = GuiActionHandler.dispatch(state, {:execute_command, "enter_eval"})
+      assert state.workspace.editing.mode == :eval
+      assert MingaEditor.Shell.Traditional.InFileReview.rejecting_buffer?(state, buffer)
+      assert File.read!(path) == @first
+
+      send(buffer, :continue_local_save_commit)
+      assert_receive {:review_writer_settled, owner, receipts}
+
+      state = TaskReviewWorkflow.writer_settled(state, owner, receipts)
+      refute MingaEditor.Shell.Traditional.InFileReview.rejecting_buffer?(state, buffer)
+      assert MessageStore.newest_matching(state.render.message_store, :info, path) != nil
+      assert File.read!(path) == @original
+      assert File.read!(later_path) == "later edited"
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+  end
+
+  for origin <- [:manual, :conversation] do
+    test "Enter keeps #{origin} Review focused while its exact source is writing Reject",
+         %{state: state, buffer: buffer} do
+      state =
+        if unquote(origin) == :conversation do
+          {state, _prompt} = conversation(state, "Review this task")
+          state
+        else
+          state
+        end
+
+      change(buffer, @first, "first")
+      {state, review, _, _} = open_review(state)
+      path = Buffer.file_path(buffer)
+      controller = self()
+
+      Minga.Test.Call.replace_state(
+        buffer,
+        &put_in(&1.local_persistence.file_system_options, controller: controller)
+      )
+
+      deciding = decision(state, :task_review_reject)
+      assert_receive {:local_save_before_commit, ^buffer, _, ^path}
+
+      try do
+        enter = Task.async(fn -> MingaEditor.Input.TaskReview.handle_key(deciding, 13, 0) end)
+        assert {:handled, stayed} = Task.await(enter, 1_000)
+        assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(stayed)
+        assert NoticeWorkflow.message(stayed) == "The review location is unavailable"
+        assert File.read!(path) == @first
+      after
+        send(buffer, :continue_local_save_commit)
+      end
+    end
+  end
+
+  test "dismissing Task Review does not wait for a Reject writing the parent Buffer",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "first")
+    {state, _, _, _} = open_review(state)
+    path = Buffer.file_path(buffer)
+    controller = self()
+
+    Minga.Test.Call.replace_state(
+      buffer,
+      &put_in(&1.local_persistence.file_system_options, controller: controller)
+    )
+
+    deciding = decision(state, :task_review_reject)
+    assert_receive {:local_save_before_commit, ^buffer, _, ^path}
+
+    try do
+      close = Task.async(fn -> TaskReviewWorkflow.close(deciding) end)
+
+      closed =
+        case Task.yield(close, 1_000) do
+          {:ok, closed} -> closed
+          nil -> flunk(inspect(Process.info(close.pid, :current_stacktrace)))
+        end
+
+      assert TaskReviewWorkflow.focused(closed) == nil
+      assert closed.workspace.buffers.active == buffer
+      assert File.read!(path) == @first
+    after
+      send(buffer, :continue_local_save_commit)
+    end
+  end
+
+  test "a hidden task-review completion records the unconfirmed write by its admitted path once",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "first")
+    path = Buffer.file_path(buffer)
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    Minga.Test.Call.replace_state(buffer, fn state ->
+      put_in(state.local_persistence.file_system_options, fail_at: :commit_receipt)
+    end)
+
+    deciding = QuickfixWorkflow.each(state, "Minga reject")
+    completed = candidate(deciding, :decide)
+    hidden = TabWorkflow.leave_to_home(deciding)
+    decided = apply_candidate(hidden, completed)
+
+    receipt = "Reject: #{path}. Could not confirm the write. Check the file before retrying."
+    source_rows = :gb_trees.values(decided.render.message_store.rows)
+    assert [%{text: ^receipt}] = Enum.filter(source_rows, &(&1.text == receipt))
+    refute Enum.any?(source_rows, &(&1.text == "Rejected Minga changes in #{path}."))
+    assert File.read!(path) == @original
+  end
+
+  test "quickfix Reject reports a blocked unit and still writes the independent reversal",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "first")
+    change(buffer, @both, "third")
+
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
+
+    assert :ok = Buffer.save(buffer)
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    assert [_, _] = Quickfix.entries(state.interaction.quickfix)
+    decided = state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
+
+    assert NoticeWorkflow.message(decided) ==
+             "Review not confirmed in 1 file."
+
+    assert MessageStore.newest_matching(
+             decided.render.message_store,
+             :warning,
+             "Your edit overlaps a selected change."
+           ) != nil
+
+    assert File.read!(Buffer.file_path(buffer)) == "F!RST\nsecond\nthird"
+    assert Buffer.content(buffer) == "F!RST\nsecond\nthird"
+    assert {[_], _, {0, 1, _}} = Buffer.task_review_entries(buffer, @task)
+  end
+
+  test "quickfix Reject counts unique failed files and includes each file's next action",
+       %{state: state, buffer: buffer} = ctx do
+    dirty = file_buffer(ctx, "z-dirty.ex", "original")
+    change(dirty, "MINGA", "dirty")
+    assert :ok = Buffer.insert_text(dirty, "unsaved ")
+    change(buffer, @first, "first")
+    change(buffer, @both, "third")
+
+    for row <- [0, 2] do
+      assert {:ok, _} =
+               Buffer.replace_byte_range_if_version(
+                 buffer,
+                 Buffer.version(buffer),
+                 {row, 1},
+                 1,
+                 "!"
+               )
+    end
+
+    assert :ok = Buffer.save(buffer)
+
+    state =
+      state
+      |> add_background(dirty)
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    assert [_, _, _] = Quickfix.entries(state.interaction.quickfix)
+    decided = state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
+
+    assert NoticeWorkflow.message(decided) ==
+             "Review not confirmed in 2 files."
+
+    assert [%{id: action, label: "View Messages"}] = StatusData.notice_actions(decided)
+    opened = GuiActionHandler.dispatch(decided, {:execute_command, action})
+    store = opened.render.message_store
+    assert %{title: "Messages"} = ShellState.output_drawer(opened.shell_runtime.state, store)
+
+    for {id, details} <- [
+          {store.next_id - 2,
+           "#{Buffer.file_path(buffer)}: Your edit overlaps a selected change. Resolve the overlap before retrying."},
+          {store.next_id - 1,
+           "#{Buffer.file_path(dirty)}: The file has unsaved edits. Save the file and try Reject again."}
+        ] do
+      assert {:value, %{text: text}} = MessageStore.row(store, id)
+      assert text == details
+    end
+
+    assert File.read!(Buffer.file_path(buffer)) == "F!RST\nsecond\nT!IRD"
+    assert File.read!(Buffer.file_path(dirty)) == "MINGA"
+    assert Buffer.content(dirty) =~ "unsaved "
+  end
+
+  test "quickfix Reject refuses a stale batch even when all listed units still exist",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "first")
+    change(buffer, @both, "third")
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    assert [_, _] = Quickfix.entries(state.interaction.quickfix)
+    changed = "FIRST\nSECOND\nTHIRD"
+    change(buffer, changed, "second", "another-task")
+
+    refused = state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
+
+    assert NoticeWorkflow.message(refused) ==
+             "Review not confirmed in 1 file."
+
+    assert MessageStore.newest_matching(
+             refused.render.message_store,
+             :warning,
+             "The file or its review changed."
+           ) != nil
+
+    assert Buffer.content(buffer) == changed
+    assert File.read!(Buffer.file_path(buffer)) == changed
+    assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
   test "quickfix moves display and command ownership together across files",
@@ -1208,7 +1554,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
         data: modeline_data(state).common.status
       })
 
-    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){5}\d+/, packet)
+    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){6}\d+/, packet)
     target
   end
 
@@ -1247,6 +1593,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
          events_registry: ctx.events,
          options_server: ctx.options,
          swap_dir: Path.join(ctx.dir, "swap"),
+         persistence_file_system: Minga.Buffer.ControllableFileSystem,
          keep_observer: fn _, _ -> :unproven end},
         id: path
       )
@@ -1476,5 +1823,78 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
              " · Fix auth lookup",
              " · SPC a r"
            ]
+  end
+
+  test "j/k step through selectable tree rows, C/E collapse settled and expand all, and N confirms reject remaining",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "one")
+    change(buffer, @both, "two")
+    {opened, review, _win, _view} = open_review(state)
+
+    {_task_review, {_buf, win_id, _, _, _}, _ver, view, _source} =
+      SessionState.get_feature_state(opened.workspace, :builtin, :task_review)
+
+    first_file_line = Enum.find(view.nodes, &(&1.kind == :file)).line
+    change_lines = for %{kind: :change, line: l} <- view.nodes, do: l
+    assert [c1, c2] = change_lines
+
+    stepped_up = TaskReviewWorkflow.step_row(opened, :previous)
+    assert Buffer.cursor(review) == {first_file_line, 0}
+
+    refute elem(SessionState.get_feature_state(stepped_up.workspace, :builtin, :task_review), 0).selected
+
+    stepped_down = TaskReviewWorkflow.step_row(stepped_up, :next)
+    assert Buffer.cursor(review) == {c1, 0}
+
+    assert elem(SessionState.get_feature_state(stepped_down.workspace, :builtin, :task_review), 0).selected
+
+    stepped_down2 = TaskReviewWorkflow.step_row(stepped_down, :next)
+    assert Buffer.cursor(review) == {c2, 0}
+
+    {_rev2, _, _, view2, _} =
+      SessionState.get_feature_state(stepped_down2.workspace, :builtin, :task_review)
+
+    kept =
+      stepped_down2
+      |> TaskReviewWorkflow.decide_presented(
+        win_id,
+        view2.generation,
+        view2.offer,
+        :task_review_keep
+      )
+      |> finish(:decide)
+      |> settle()
+
+    collapsed = TaskReviewWorkflow.collapse_settled(kept)
+    {:ok, col_win} = Windows.fetch(collapsed.workspace.windows, win_id)
+
+    {_rev, _, _, kept_view, _} =
+      SessionState.get_feature_state(collapsed.workspace, :builtin, :task_review)
+
+    kept_section = kept_view.groups[{:section, :kept}]
+    assert MingaEditor.FoldMap.fold_start?(col_win.fold_map, kept_section.start_line)
+
+    expanded = TaskReviewWorkflow.expand_all(collapsed)
+    {:ok, exp_win} = Windows.fetch(expanded.workspace.windows, win_id)
+    refute MingaEditor.FoldMap.fold_start?(exp_win.fold_map, kept_section.start_line)
+
+    prompted = TaskReviewWorkflow.confirm_reject_all(expanded)
+    assert PromptUI.open?(prompted)
+    %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: prompt}}}}} = prompted
+    assert prompt.label =~ "Reject remaining"
+
+    rejected =
+      prompted
+      |> GuiActionHandler.dispatch(%MingaEditor.Target{
+        surface: :command_completion,
+        intent: :accept,
+        generation: prompt.generation,
+        item_id: "Yes"
+      })
+      |> finish(:decide)
+      |> settle()
+
+    {final_review, _} = TaskReviewWorkflow.focused(rejected)
+    assert final_review.pending == []
   end
 end

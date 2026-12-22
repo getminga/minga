@@ -2,6 +2,7 @@ defmodule MingaEditor.Renderer.Caches do
   @moduledoc "Explicit render-pipeline cache state retained by the renderer."
 
   alias Minga.Frontend.Adapter.GUI.Caches, as: GUICaches
+  alias MingaEditor.RenderModel.UI.FileTreeBuilder
   alias MingaEditor.RenderModel.Window.WindowDiagnostics
 
   defstruct chrome_prev_fingerprint: nil,
@@ -10,6 +11,7 @@ defmodule MingaEditor.Renderer.Caches do
             doc_highlight_cache: nil,
             cmd_hover_link_cache: nil,
             diagnostics: %{},
+            file_tree_diagnostic_badges: nil,
             frame_rows_rasterized: 0,
             frame_render_path: :full,
             last_title: nil,
@@ -30,6 +32,7 @@ defmodule MingaEditor.Renderer.Caches do
           doc_highlight_cache: term(),
           cmd_hover_link_cache: term(),
           diagnostics: %{String.t() => WindowDiagnostics.t()},
+          file_tree_diagnostic_badges: FileTreeBuilder.diagnostic_badges(),
           frame_rows_rasterized: non_neg_integer(),
           frame_render_path: :patch | :full,
           last_title: String.t() | nil,
@@ -95,6 +98,16 @@ defmodule MingaEditor.Renderer.Caches do
   def retain_diagnostics(%__MODULE__{} = caches, diagnostics) when is_map(diagnostics),
     do: %{caches | diagnostics: diagnostics}
 
+  @spec record_file_tree_diagnostic_badges(t(), FileTreeBuilder.diagnostic_badges()) :: t()
+  def record_file_tree_diagnostic_badges(
+        %__MODULE__{file_tree_diagnostic_badges: nil} = caches,
+        nil
+      ),
+      do: caches
+
+  def record_file_tree_diagnostic_badges(%__MODULE__{} = caches, badges),
+    do: %{caches | file_tree_diagnostic_badges: badges}
+
   @doc "Returns the diagnostic view prefetched for a file path this frame, or the empty view."
   @spec diagnostics_for(t(), String.t() | nil) :: WindowDiagnostics.t()
   def diagnostics_for(%__MODULE__{diagnostics: diagnostics}, path),
@@ -113,12 +126,23 @@ defmodule MingaEditor.Renderer.Caches do
     }
   end
 
+  @doc "Clears adapter encoder caches for one window on targeted window recovery."
+  @spec invalidate_window(t(), non_neg_integer()) :: t()
+  def invalidate_window(%__MODULE__{} = caches, window_id)
+      when is_integer(window_id) and window_id >= 0 do
+    %{
+      caches
+      | adapter_gui_caches: GUICaches.invalidate_window(caches.adapter_gui_caches, window_id)
+    }
+  end
+
   @spec reset_frontend_state(t(), non_neg_integer()) :: t()
   def reset_frontend_state(%__MODULE__{} = caches, recovery_generation)
       when is_integer(recovery_generation) and recovery_generation >= 0 do
     %{
       caches
       | adapter_gui_caches: Minga.Frontend.Adapter.GUI.Caches.new(),
+        file_tree_diagnostic_badges: nil,
         last_title: nil,
         last_window_bg: nil,
         last_link_cursor: nil,

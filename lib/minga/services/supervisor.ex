@@ -50,6 +50,7 @@ defmodule Minga.Services.Supervisor do
       ├── Minga.Config.Loader                Evaluates user config on init
       ├── MingaAgent.ModelDiscovery.Supervisor  Lazy resident model discovery owner
       ├── Minga.Config.Writer                Debounced GUI settings overlay writer
+      ├── Minga.LSP.Client.Metadata          Negotiated client facts for nonblocking reads
       ├── Minga.LSP.Supervisor               DynamicSupervisor for LSP clients
       ├── Minga.LSP.SyncServer               Subscribes to buffer events, manages LSP sync
       ├── Minga.Project                      Project root detection, file cache
@@ -124,6 +125,7 @@ defmodule Minga.Services.Supervisor do
         {DynamicSupervisor, name: MingaAgent.ModelDiscovery.Supervisor, strategy: :one_for_one}
       ),
       StartupTimer.timed_child_spec(:svc_config_writer, Minga.Config.Writer),
+      StartupTimer.timed_child_spec(:svc_lsp_metadata, Minga.LSP.Client.Metadata),
       StartupTimer.timed_child_spec(:svc_lsp_supervisor, Minga.LSP.Supervisor),
       StartupTimer.timed_child_spec(:svc_lsp_sync, Minga.LSP.SyncServer),
       StartupTimer.timed_child_spec(
@@ -132,7 +134,12 @@ defmodule Minga.Services.Supervisor do
       ),
       StartupTimer.timed_child_spec(:svc_session_manager, MingaAgent.SessionManager),
       StartupTimer.timed_child_spec(:svc_reactive_diag, MingaAgent.ReactiveDiagnostics),
-      StartupTimer.timed_child_spec(:svc_remote_maintenance, Minga.Remote.Maintenance)
+      StartupTimer.timed_child_spec(:svc_remote_maintenance, Minga.Remote.Maintenance),
+      # Last, so a crash restarts only the installs: it installs the extensions the config loader left pending.
+      StartupTimer.timed_child_spec(
+        :svc_background_install,
+        Minga.Extension.BackgroundInstallSupervisor
+      )
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

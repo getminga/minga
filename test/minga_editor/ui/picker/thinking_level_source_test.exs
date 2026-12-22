@@ -55,7 +55,7 @@ defmodule MingaEditor.UI.Picker.ThinkingLevelSourceTest do
       viewport: Viewport.new(80, 24),
       picker_ui: %{context: %{current_level: level}},
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 end

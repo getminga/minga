@@ -7,33 +7,187 @@ import CoreGraphics
 import simd
 import MingaProtocol
 
-@Suite("Scroll settle unconfirmed-line reconciliation")
-struct ScrollSettleReconcileTests {
+@Suite("Scroll settle explicit scroll_ack reconciliation")
+@MainActor struct ScrollSettleReconcileTests {
 
-    @Test("no anchor delta leaves the prediction untouched")
-    func noDelta() {
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 3, anchorDelta: 0) == 3)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -2, anchorDelta: 0) == -2)
+    @Test("resident scrollTarget resolves wrapped visual rows by visible rank")
+    func scrollTargetResolvesWrappedRows() throws {
+        let rows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a0", spans: []),
+            GUIVisualRow(kind: .wrapContinuation, rowId: 2, bufLine: 0, contentHash: 2, text: "a1", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 3, bufLine: 1, contentHash: 3, text: "b0", spans: []),
+        ]
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: true
+        )
+        // A resident store needs a pane to place it, so the window commits with the frame's pane.
+        let content = committedSurface(content: GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .residentWrapped,
+            rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            scrollPresentation: scroll
+        )).content
+        #expect(content.scrollTarget(atVisibleRank: 0)?.line == 0)
+        #expect(content.scrollTarget(atVisibleRank: 0)?.offset == 0)
+        #expect(content.scrollTarget(atVisibleRank: 1)?.line == 0)
+        #expect(content.scrollTarget(atVisibleRank: 1)?.offset == 1)
+        #expect(content.scrollTarget(atVisibleRank: 2)?.line == 1)
+        #expect(content.scrollTarget(atVisibleRank: 2)?.offset == 0)
     }
 
-    @Test("a matching commit brings the prediction to zero")
-    func matchingCommit() {
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 3, anchorDelta: 3) == 0)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -2, anchorDelta: -2) == 0)
+    @Test("windowed scrollTarget returns nil outside the overscan window instead of clamping")
+    func windowedScrollTargetReturnsNilOutOfRange() throws {
+        let rows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 10, contentHash: 1, text: "l10", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 2, bufLine: 11, contentHash: 2, text: "l11", spans: []),
+        ]
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 10, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 10, visibleEndLine: 11, overscanStartLine: 10, overscanEndLine: 11,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
+        )
+        let content = try committed(GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .windowed,
+            rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            scrollPresentation: scroll
+        ))
+        #expect(content.scrollTarget(atVisibleRank: -1) == nil)
+        #expect(content.scrollTarget(atVisibleRank: 0)?.line == 10)
+        #expect(content.scrollTarget(atVisibleRank: 1)?.line == 11)
+        #expect(content.scrollTarget(atVisibleRank: 2) == nil)
     }
 
-    @Test("a partial commit reduces the prediction toward zero")
-    func partialCommit() {
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 3, anchorDelta: 1) == 2)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -3, anchorDelta: -1) == -2)
+    @Test("GUISourceLineShift rebases pending lines across buffer edits and EOF contraction")
+    func sourceLineShiftRebasesPendingLine() {
+        let shift = GUISourceLineShift(startLine: 6, deletedLines: 0, insertedLines: 3, previousLastTextLine: 25)
+        #expect(shift.shiftedLine(4, newLastTextLine: 28) == 4)
+        #expect(shift.shiftedLine(6, newLastTextLine: 28) == 9)
+        #expect(shift.shiftedLine(20, newLastTextLine: 28) == 23)
+
+        let shrink = GUISourceLineShift(startLine: 18, deletedLines: 8, insertedLines: 0, previousLastTextLine: 25)
+        #expect(shrink.shiftedLine(25, newLastTextLine: 17) == 17)
     }
 
-    @Test("an overshooting commit clamps to zero instead of flipping sign")
-    func overshootClamps() {
-        // A BEAM jump larger than the prediction (e.g. ctrl-d racing a settle) must not
-        // invert the prediction and animate the wrong way; it clamps to the grid.
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 2, anchorDelta: 5) == 0)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -2, anchorDelta: -5) == 0)
+    @Test("single-line EOF contraction via row splices emits a shift and clamps line 1 to 0, and a rows snapshot records none")
+    func singleLineEOFContractionEmitsShift() throws {
+        let initialRows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 2, text: "b", spans: []),
+        ]
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
+        )
+        let base = GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .resident,
+            rows: initialRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            scrollPresentation: scroll
+        )
+        let contractedRow = GUIVisualRow(kind: .normal, rowId: 3, bufLine: 1, contentHash: 3, text: "", spans: [])
+
+        let spliceDelta = GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: 2, resultRowCount: 2,
+            rowSplices: [GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: [.full(contractedRow)])],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
+        )
+        let history = WindowHistory()
+        let committedBase = try history.commit([.guiWindowContent(data: base)], after: nil)
+        let spliced = try history.commit([.guiWindowRowsDelta(data: spliceDelta)], after: committedBase)
+        #expect(spliced.lastTextSourceLine == 0)
+        #expect(spliced.sourceLineShifts.count == 1)
+        #expect(spliced.sourceLineShifts[0].shiftedLine(1, newLastTextLine: spliced.lastTextSourceLine) == 0)
+
+        let snapshotDelta = GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            rows: [.reference(rowId: 1, contentHash: 1), .full(contractedRow)],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
+        )
+        let snapshotted = try history.commit([.guiWindowRowsDelta(data: snapshotDelta)], after: committedBase)
+        #expect(snapshotted.lastTextSourceLine == 0)
+        // A snapshot replaces the rows without saying what moved, so the core records no shifts and marks them unknown; scroll settling trusts only a splice's shifts.
+        #expect(spliced.sourceLineShiftsKnown)
+        #expect(!snapshotted.sourceLineShiftsKnown)
+        #expect(snapshotted.sourceLineShifts.isEmpty)
+    }
+
+    @Test("multi-splice 0xA2 batch with FinalNewline and viewport_rows = 1 threads sequential per-splice bounds")
+    func multiSpliceWithFinalNewlineThreadsPerSpliceBounds() throws {
+        // Store `["a", "b", ""]` -> FinalNewline = TRUE, lastTextSourceLine = 1, trailing `""` at line 2.
+        let initialRows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 2, text: "b", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 3, bufLine: 2, contentHash: 3, text: "", spans: []),
+        ]
+        let pane = GUICellRect(row: 0, col: 0, width: 80, height: 1)
+        let geom = GUIPaneGeometry(
+            windowId: 1, totalRect: pane, contentRect: pane, textRect: pane,
+            gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 1), clipRect: pane,
+            viewport: GUIViewportSummary(top: 0, left: 0, rows: 1, cols: 80, totalLines: 3, visualRowOffset: 0, totalVisualRows: 3),
+            gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+        )
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 2,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
+        )
+        let base = GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .resident,
+            rows: initialRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            paneGeometry: geom, scrollPresentation: scroll
+        )
+
+        // Sub-splice 0 inserts "x" at row 0 (`stepOldLast=1 -> stepNewLast=2`).
+        // Sub-splice 1 deletes "b" at pre-batch row 1 (`stepOldLast=2 -> stepNewLast=1`), yielding `["x", "a", ""]`.
+        let insX = GUIVisualRow(kind: .normal, rowId: 10, bufLine: 0, contentHash: 10, text: "x", spans: [])
+        let delta = GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: 3, resultRowCount: 3,
+            rowSplices: [
+                GUIWindowRowSplice(startIndex: 0, deleteCount: 0, insertEntries: [.full(insX)]),
+                GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: []),
+            ],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: geom, cursorline: nil, scrollPresentation: scroll
+        )
+        let history = WindowHistory()
+        let next = try history.commit([.guiWindowRowsDelta(data: delta)], after: history.commit([.guiWindowContent(data: base)], after: nil))
+        #expect(next.sourceLineShifts.count == 2)
+        #expect(next.sourceLineShifts[0].previousLastTextLine == 1)
+        #expect(next.sourceLineShifts[0].newLastTextLine == 2)
+        #expect(next.sourceLineShifts[1].previousLastTextLine == 2)
+        #expect(next.sourceLineShifts[1].newLastTextLine == 1)
+
+        // Tracked line 1 ("b", <= oldLast=1) shifts 1 -> 2 on splice 0, then clamps 2 -> 1 ("a") on splice 1
+        // because splice 1 knows stepOldLast=2 (instead of reusing batch-wide previousLastTextLine=1).
+        var line1: UInt32 = 1
+        for shift in next.sourceLineShifts {
+            line1 = shift.shiftedLine(line1, newLastTextLine: shift.newLastTextLine ?? next.lastTextSourceLine)
+        }
+        #expect(line1 == 1)
+
+        // Trailing empty row at line 2 (`oldLast + 1`, reachable with `viewport_rows == 1`) shifts 2 -> 3 -> 2
+        // without prematurely clamping onto line 1.
+        var line2: UInt32 = 2
+        for shift in next.sourceLineShifts {
+            line2 = shift.shiftedLine(line2, newLastTextLine: shift.newLastTextLine ?? next.lastTextSourceLine)
+        }
+        #expect(line2 == 2)
     }
 }
 
@@ -77,14 +231,11 @@ struct DiscreteTickEasingTests {
         }
     }
 
-    @Test("once the anchor commits, the offset rests exactly on the grid")
+    @Test("once settled, the offset rests on the grid")
     func restsOnGrid() {
         let cell: CGFloat = 20
-        // The BEAM commits the predicted line: reconcile to zero unconfirmed lines.
-        let unconfirmedAfterCommit = EditorNSView.reconciledUnconfirmedLines(current: 1, anchorDelta: 1)
-        #expect(unconfirmedAfterCommit == 0)
-        // With the residual fully decayed and the anchor committed, the presentation is on the grid.
-        let rested = renderedOffset(residualStart: -cell, unconfirmed: unconfirmedAfterCommit, cellHeight: cell, progress: 1)
+        // After explicit BEAM scroll_ack settles, pending offset is 0 and residual has decayed.
+        let rested = renderedOffset(residualStart: -cell, unconfirmed: 0, cellHeight: cell, progress: 1)
         #expect(rested == 0)
     }
 
@@ -96,8 +247,7 @@ struct DiscreteTickEasingTests {
         #expect(atStart == 0)
         let atEnd = renderedOffset(residualStart: cell, unconfirmed: -1, cellHeight: cell, progress: 1)
         #expect(atEnd == -cell)
-        let unconfirmedAfterCommit = EditorNSView.reconciledUnconfirmedLines(current: -1, anchorDelta: -1)
-        let rested = renderedOffset(residualStart: cell, unconfirmed: unconfirmedAfterCommit, cellHeight: cell, progress: 1)
+        let rested = renderedOffset(residualStart: cell, unconfirmed: 0, cellHeight: cell, progress: 1)
         #expect(rested == 0)
     }
 }
@@ -333,12 +483,6 @@ struct ThumbDragPresentationTests {
         #expect(!ThumbDragSession.madeProgress(previousAnchorTop: 55, nextAnchorTop: 55, targetLine: 100))
         #expect(!ThumbDragSession.madeProgress(previousAnchorTop: 100, nextAnchorTop: 100, targetLine: 100))
     }
-
-    @Test("watchdog expiry is a simple deadline since last progress")
-    func watchdogDeadline() {
-        #expect(!ThumbDragSession.watchdogExpired(now: 1.0, lastProgress: 0.8, deadline: 0.5))
-        #expect(ThumbDragSession.watchdogExpired(now: 1.4, lastProgress: 0.8, deadline: 0.5))
-    }
 }
 
 @Suite("Thumb-drag session state machine (issue #2665)")
@@ -377,7 +521,7 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         // Many ordinary frames arrive; the session keeps its gate and tracks the offset.
         for anchor: UInt32 in [40, 50, 60] {
-            let out = s.advance(committed: committed(anchorTop: anchor), now: 0, buttonHeld: true)
+            let out = s.advance(committed: committed(anchorTop: anchor), now: 0)
             #expect(!out.finished)
             #expect(out.offsetLines == Int64(100) - Int64(anchor))
         }
@@ -388,7 +532,7 @@ struct ThumbDragSessionTests {
     func residencyLostMidDragFinishes() {
         var s = ThumbDragSession(windowId: 1, targetLine: 100)
         _ = s.takeIntent()
-        let out = s.advance(committed: nil, now: 0, buttonHeld: true)
+        let out = s.advance(committed: nil, now: 0)
         #expect(out.finished)
         #expect(out.offsetLines == 0)
     }
@@ -399,7 +543,7 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         // A seq bump / backward anchor jump mid-hold would interrupt a reconcile, but during the
         // live drag the offset keeps tracking (interrupt only runs post-release).
-        let out = s.advance(committed: committed(anchorTop: 20, scrollSeq: 99), now: 0, buttonHeld: true)
+        let out = s.advance(committed: committed(anchorTop: 20, scrollSeq: 99), now: 0)
         #expect(!out.finished)
         #expect(out.offsetLines == 80)
         #expect(s.phase == .dragging)
@@ -420,27 +564,13 @@ struct ThumbDragSessionTests {
         // Release with the committed anchor still lagging at 40.
         #expect(s.release(committed: committed(anchorTop: 40), now: 0) == nil)
         // Echo commits step the anchor toward the target; the offset drains and never finishes early.
-        let f1 = s.advance(committed: committed(anchorTop: 70), now: 0.01, buttonHeld: false)
+        let f1 = s.advance(committed: committed(anchorTop: 70), now: 0.01)
         #expect(!f1.finished)
         #expect(f1.offsetLines == 30)
         // The final echo lands exactly on the target: offset 0, finished, no settle-jump.
-        let f2 = s.advance(committed: committed(anchorTop: 100), now: 0.02, buttonHeld: false)
+        let f2 = s.advance(committed: committed(anchorTop: 100), now: 0.02)
         #expect(f2.finished)
         #expect(f2.offsetLines == 0)
-    }
-
-    @Test("lost mouseUp: a button-up frame in the dragging phase releases and reconciles")
-    func lostMouseUpReleasesAndReconciles() {
-        var s = ThumbDragSession(windowId: 1, targetLine: 100)
-        _ = s.takeIntent()
-        // No mouseUp arrived, but the button is physically up: advance treats it as a release.
-        let out = s.advance(committed: committed(anchorTop: 40), now: 0, buttonHeld: false)
-        #expect(s.phase == .reconciling)
-        #expect(!out.finished)
-        #expect(out.offsetLines == 60)
-        // The anchor then reaches the target and the reconcile lands.
-        let done = s.advance(committed: committed(anchorTop: 100), now: 0.01, buttonHeld: false)
-        #expect(done.finished)
     }
 
     @Test("reconcile watchdog clears a stranded drag when no progress arrives (dropped final flush)")
@@ -449,10 +579,10 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         _ = s.release(committed: committed(anchorTop: 40), now: 0)
         // The final flush was dropped (disconnected port / backpressure): the anchor never moves.
-        let within = s.advance(committed: committed(anchorTop: 40), now: 0.1, buttonHeld: false)
+        let within = s.advance(committed: committed(anchorTop: 40), now: 0.1)
         #expect(!within.finished)
         // After the watchdog deadline with no progress, the drag clears so the gate cannot stay open.
-        let expired = s.advance(committed: committed(anchorTop: 40), now: ThumbDragSession.watchdogDeadline + 0.1, buttonHeld: false)
+        let expired = s.advance(committed: committed(anchorTop: 40), now: ThumbDragSession.watchdogDeadline + 0.1)
         #expect(expired.finished)
         #expect(expired.offsetLines == 0)
     }
@@ -463,7 +593,7 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         _ = s.release(committed: committed(anchorTop: 40, scrollSeq: 5), now: 0)
         // A seq bump lands mid-reconcile: finish now so the BEAM's discard wins.
-        let out = s.advance(committed: committed(anchorTop: 55, scrollSeq: 6), now: 0.01, buttonHeld: false)
+        let out = s.advance(committed: committed(anchorTop: 55, scrollSeq: 6), now: 0.01)
         #expect(out.finished)
         #expect(out.offsetLines == 0)
     }

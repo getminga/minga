@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Measures what each frame costs on macOS with the shared Rust core settling it alone (#5802, #5957): the core's framer on the reader thread, and the core's settlement with Swift's publication on the main thread, at p50, p95 and max. Run it on two commits to compare them. Builds the unit tests with optimization, so the numbers are comparable to a release app.
+#
+# usage: scripts/bench_core_settle_cost [CAPTURE_DIR]
+#   CAPTURE_DIR  optional output of `MIX_ENV=test mix run bench/frame_staging_capture.exs CAPTURE_DIR`, adding the scroll, typing and agent-stream workloads to the conformance corpus.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="${ROOT}/_build/core-settle-cost"
+REPORT="$(mktemp "${TMPDIR:-/tmp}/core-settle-cost.XXXXXX")"
+trap 'rm -f "$REPORT"' EXIT
+
+if [[ $# -gt 1 ]]; then
+  echo "usage: $0 [CAPTURE_DIR]" >&2
+  exit 2
+fi
+if [[ $# -eq 1 ]]; then
+  export TEST_RUNNER_MINGA_FRAME_STAGING_CAPTURES="$(cd "$1" && pwd)"
+fi
+
+(cd "$ROOT" && mix protocol.gen >/dev/null)
+(cd "$ROOT/rust" && cargo build --locked --release -q -p minga-macos-core)
+(cd "$ROOT/macos" && xcodegen generate --quiet)
+
+export TEST_RUNNER_MINGA_CORE_SETTLE_BENCH=1
+export TEST_RUNNER_MINGA_CORE_SETTLE_BENCH_OUTPUT="$REPORT"
+xcodebuild test \
+  -project "$ROOT/macos/Minga.xcodeproj" -scheme MingaUnitTests -configuration Debug \
+  -destination platform=macOS -derivedDataPath "$BUILD_DIR" \
+  -only-testing:MingaTests/CoreSettleCostBenchmark \
+  SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule ENABLE_TESTABILITY=YES \
+  CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO >"$BUILD_DIR.log" 2>&1 || {
+    echo "error: benchmark run failed; log: $BUILD_DIR.log" >&2
+    exit 1
+  }
+cat "$REPORT"

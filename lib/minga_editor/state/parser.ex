@@ -21,6 +21,7 @@ defmodule MingaEditor.State.Parser do
 
   @type t :: %__MODULE__{
           parser_manager: GenServer.server(),
+          query_timeout: pos_integer() | nil,
           parser_status: status(),
           worker_statuses: %{non_neg_integer() => status()},
           visible_sent: MapSet.t(pid()) | nil,
@@ -29,6 +30,7 @@ defmodule MingaEditor.State.Parser do
         }
 
   defstruct parser_manager: Minga.Parser.Manager,
+            query_timeout: nil,
             parser_status: :available,
             worker_statuses: %{},
             visible_sent: nil,
@@ -36,9 +38,9 @@ defmodule MingaEditor.State.Parser do
             face_override_registries: %{}
 
   @doc "Creates parser state for the configured parser manager."
-  @spec new(GenServer.server()) :: t()
-  def new(parser_manager \\ Minga.Parser.Manager),
-    do: %__MODULE__{parser_manager: parser_manager}
+  @spec new(GenServer.server(), pos_integer() | nil) :: t()
+  def new(parser_manager \\ Minga.Parser.Manager, query_timeout \\ nil),
+    do: %__MODULE__{parser_manager: parser_manager, query_timeout: query_timeout}
 
   @doc "Records the parser manager serving this editor."
   @spec connect_manager(t(), GenServer.server()) :: t()

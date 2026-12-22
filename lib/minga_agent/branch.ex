@@ -34,15 +34,17 @@ defmodule MingaAgent.Branch do
   @spec entry_ids(t()) :: [pos_integer()]
   def entry_ids(%__MODULE__{} = branch), do: Enum.map(branch.entries, & &1.id)
 
-  @doc "Lists branches with their names and message counts."
-  @spec list([t()]) :: String.t()
-  def list([]), do: "No branches. Use /branch <turn_number> to create one."
+  @doc "Lists branches with their names, message counts and creation times in the user's local time."
+  @spec list([t()], Minga.Log.LocalTime.zone()) :: String.t()
+  def list(branches, zone \\ Minga.Log.LocalTime.zone())
 
-  def list(branches) do
+  def list([], _zone), do: "No branches. Use /branch <turn_number> to create one."
+
+  def list(branches, zone) do
     branches
     |> Enum.with_index(1)
     |> Enum.map_join("\n", fn {branch, index} ->
-      time = Calendar.strftime(branch.created_at, "%H:%M:%S UTC")
+      time = Minga.Log.LocalTime.format_hms(branch.created_at, zone)
 
       "  #{index}. #{branch.name} (#{Plural.count(Enum.count(branch.entries), "message", "messages")}, created #{time})"
     end)

@@ -12,6 +12,7 @@ defmodule MingaAgent.Compaction.BranchSummary do
   """
 
   alias MingaAgent.Compaction
+  alias MingaAgent.Session.PortableHistory
   alias ReqLLM.Context
   alias ReqLLM.Message
 
@@ -173,7 +174,19 @@ defmodule MingaAgent.Compaction.BranchSummary do
       "from_hook" => Keyword.get(opts, :from_hook, false)
     }
 
-    Context.user(@message_prefix <> summary <> @message_suffix, %{@entry_key => entry})
+    message = Context.user(@message_prefix <> summary <> @message_suffix, %{@entry_key => entry})
+
+    case prep do
+      %Preparation{messages: summarized} ->
+        PortableHistory.stamp_summary_gateway_origins(
+          message,
+          summarized,
+          Keyword.get(opts, :gateway_producer)
+        )
+
+      nil ->
+        message
+    end
   end
 
   @doc "The branch-summary entry a message carries, or `nil` for any other message."

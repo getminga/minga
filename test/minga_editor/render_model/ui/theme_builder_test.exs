@@ -6,17 +6,17 @@ defmodule MingaEditor.RenderModel.UI.ThemeBuilderTest do
 
   describe "build/1" do
     test "produces a Theme model from a built-in theme" do
-      editor_theme = MingaEditor.UI.Theme.get!(:doom_one)
+      editor_theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       model = ThemeBuilder.build(editor_theme)
 
       assert %Theme{} = model
-      assert model.name == :doom_one
+      assert model.name == :catppuccin_frappe
       assert is_list(model.color_slots)
       assert Enum.count(model.color_slots) > 20
     end
 
     test "rejects nil color slots" do
-      editor_theme = MingaEditor.UI.Theme.get!(:doom_one)
+      editor_theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       model = ThemeBuilder.build(editor_theme)
 
       # Every slot in the model should have a non-nil color
@@ -26,7 +26,7 @@ defmodule MingaEditor.RenderModel.UI.ThemeBuilderTest do
     end
 
     test "slot IDs are non-negative integers" do
-      editor_theme = MingaEditor.UI.Theme.get!(:doom_one)
+      editor_theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       model = ThemeBuilder.build(editor_theme)
 
       Enum.each(model.color_slots, fn {slot_id, _rgb} ->
@@ -35,7 +35,7 @@ defmodule MingaEditor.RenderModel.UI.ThemeBuilderTest do
     end
 
     test "produces consistent output for the same theme" do
-      editor_theme = MingaEditor.UI.Theme.get!(:doom_one)
+      editor_theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       model1 = ThemeBuilder.build(editor_theme)
       model2 = ThemeBuilder.build(editor_theme)
 

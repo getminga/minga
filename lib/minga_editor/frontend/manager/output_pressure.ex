@@ -5,36 +5,53 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
 
   defstruct current: nil,
             replacement: nil,
+            in_flight: nil,
+            in_flight_timeout_token: nil,
             controls: %{},
-            unwritable_since: nil,
+            frame_unwritable: nil,
             retry_token: nil,
             minimum_ack_generation: 0,
             last_admitted_generation: 0,
             last_admitted_frame_seq: 0,
             last_applied_generation: 0,
-            last_applied_frame_seq: 0
+            last_applied_frame_seq: 0,
+            last_rejected_generation: 0
 
   @type control_key :: non_neg_integer() | {non_neg_integer(), non_neg_integer()}
-  @type timeout_disposition :: :continue | {:recover_frame, PendingFrame.t()} | :transport_failure
+  @type frame_unwritable :: {non_neg_integer(), non_neg_integer(), integer()}
+  @type in_flight :: %{
+          generation: non_neg_integer(),
+          frame_seq: non_neg_integer(),
+          base_frame_seq: non_neg_integer()
+        }
   @type recovery_context ::
           {generation :: pos_integer(), next_frame_seq :: pos_integer()}
+  @type rejection_disposition ::
+          :retryable_recovery
+          | :targeted_replacement
+          | :adapted_retry
+          | :terminal_frontend_failure
 
   @type t :: %__MODULE__{
           current: PendingFrame.t() | nil,
           replacement: PendingFrame.t() | nil,
+          in_flight: in_flight() | nil,
+          in_flight_timeout_token: reference() | nil,
           controls: %{control_key() => binary()},
-          unwritable_since: integer() | nil,
+          frame_unwritable: frame_unwritable() | nil,
           retry_token: reference() | nil,
           minimum_ack_generation: non_neg_integer(),
           last_admitted_generation: non_neg_integer(),
           last_admitted_frame_seq: non_neg_integer(),
           last_applied_generation: non_neg_integer(),
-          last_applied_frame_seq: non_neg_integer()
+          last_applied_frame_seq: non_neg_integer(),
+          last_rejected_generation: non_neg_integer()
         }
 
   @type stats :: %{
           current_frame_seq: non_neg_integer() | nil,
           replacement_frame_seq: non_neg_integer() | nil,
+          in_flight: in_flight() | nil,
           current_bytes: non_neg_integer(),
           replacement_bytes: non_neg_integer(),
           retained_bytes: non_neg_integer(),
@@ -106,10 +123,10 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
   def control_admitted(%__MODULE__{} = pressure, key),
     do: %{pressure | controls: Map.delete(pressure.controls, key)}
 
-  @doc "Drops retained frames while preserving controls and the shared unwritable interval."
+  @doc "Drops retained frames while preserving controls and active retry scheduling."
   @spec revoke_frames(t()) :: t()
   def revoke_frames(%__MODULE__{} = pressure),
-    do: %{pressure | current: nil, replacement: nil}
+    do: %{pressure | current: nil, replacement: nil, frame_unwritable: nil}
 
   @doc "Reserves a generation and sequence floor, revoking superseded retained frames."
   @spec reserve_recovery_context(t()) :: {recovery_context(), t()}
@@ -120,13 +137,22 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
         max(pressure.last_admitted_generation, pressure.last_applied_generation)
       ) + 1
 
-    next_frame_seq = max(pressure.last_admitted_frame_seq, pressure.last_applied_frame_seq) + 1
+    in_flight_seq =
+      case pressure.in_flight do
+        %{frame_seq: seq} -> seq
+        nil -> 0
+      end
+
+    next_frame_seq =
+      max(max(pressure.last_admitted_frame_seq, pressure.last_applied_frame_seq), in_flight_seq) +
+        1
 
     {{generation, next_frame_seq},
      %{
        pressure
        | current: nil,
          replacement: nil,
+         frame_unwritable: nil,
          minimum_ack_generation: generation
      }}
   end
@@ -136,11 +162,11 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
   def obsolete_frame?(%__MODULE__{} = pressure, %PendingFrame{} = frame),
     do: frame.generation < pressure.minimum_ack_generation
 
-  @doc "Clears the unwritable interval after every retained batch drains."
+  @doc "Clears retry tracking after every retained batch drains."
   @spec settled(t()) :: t()
   def settled(%__MODULE__{current: nil, replacement: nil, controls: controls} = pressure)
       when map_size(controls) == 0,
-      do: %{pressure | unwritable_since: nil, retry_token: nil}
+      do: %{pressure | frame_unwritable: nil, retry_token: nil}
 
   def settled(%__MODULE__{} = pressure), do: pressure
 
@@ -152,13 +178,31 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
   @spec retry_scheduled?(t()) :: boolean()
   def retry_scheduled?(%__MODULE__{retry_token: token}), do: is_reference(token)
 
-  @doc "Marks the current admission unwritable and correlates one retry token."
-  @spec mark_unwritable(t(), integer(), reference()) :: t()
-  def mark_unwritable(%__MODULE__{} = pressure, now, retry_token)
-      when is_integer(now) and is_reference(retry_token) do
-    since = pressure.unwritable_since || now
-    %{pressure | unwritable_since: since, retry_token: retry_token}
-  end
+  @doc "Marks the exact current frame attempt unwritable and correlates one retry token."
+  @spec mark_frame_unwritable(t(), PendingFrame.t(), integer(), reference()) :: t()
+  def mark_frame_unwritable(
+        %__MODULE__{frame_unwritable: {generation, frame_seq, since}} = pressure,
+        %PendingFrame{generation: generation, frame_seq: frame_seq},
+        now,
+        retry_token
+      )
+      when is_integer(now) and is_reference(retry_token),
+      do: %{pressure | frame_unwritable: {generation, frame_seq, since}, retry_token: retry_token}
+
+  def mark_frame_unwritable(
+        %__MODULE__{} = pressure,
+        %PendingFrame{generation: generation, frame_seq: frame_seq},
+        now,
+        retry_token
+      )
+      when is_integer(now) and is_reference(retry_token),
+      do: %{pressure | frame_unwritable: {generation, frame_seq, now}, retry_token: retry_token}
+
+  @doc "Correlates a control retry token without starting or advancing any frame's unwritable deadline."
+  @spec mark_control_unwritable(t(), reference()) :: t()
+  def mark_control_unwritable(%__MODULE__{} = pressure, retry_token)
+      when is_reference(retry_token),
+      do: %{pressure | retry_token: retry_token}
 
   @doc "Consumes the matching retry token and rejects stale timer messages."
   @spec consume_retry(t(), reference()) :: {:ok, t()} | :stale
@@ -167,52 +211,71 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
 
   def consume_retry(%__MODULE__{}, _token), do: :stale
 
-  @doc "Returns whether the current unwritable interval reached its failure budget."
-  @spec expired?(t(), integer(), non_neg_integer()) :: boolean()
-  def expired?(%__MODULE__{unwritable_since: since}, now, failure_ms)
-      when is_integer(since) and is_integer(now) and is_integer(failure_ms) and failure_ms >= 0,
-      do: now - since >= failure_ms
+  @doc "Associates the live in-flight timeout token with the admitted frame."
+  @spec arm_in_flight_timeout(t(), reference()) :: t()
+  def arm_in_flight_timeout(%__MODULE__{in_flight: %{}} = pressure, token)
+      when is_reference(token),
+      do: %{pressure | in_flight_timeout_token: token}
 
-  def expired?(%__MODULE__{}, _now, _failure_ms), do: false
+  def arm_in_flight_timeout(%__MODULE__{} = pressure, _token), do: pressure
+
+  @doc "Consumes the active in-flight timeout token only if both the token and in-flight frame still match."
+  @spec consume_in_flight_timeout(t(), reference(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, t()} | :stale
+  def consume_in_flight_timeout(
+        %__MODULE__{
+          in_flight: %{generation: generation, frame_seq: frame_seq},
+          in_flight_timeout_token: token
+        } = pressure,
+        token,
+        generation,
+        frame_seq
+      )
+      when is_reference(token),
+      do: {:ok, %{pressure | in_flight_timeout_token: nil}}
+
+  def consume_in_flight_timeout(%__MODULE__{}, _token, _generation, _frame_seq), do: :stale
 
   @doc """
-  Classifies the shared unwritable interval against its two budgets.
+  Returns the current frame to recover once its own unwritable interval reaches the frame budget and no controls remain.
 
-  A full pipe is back-pressure from a frontend that is busy, not a failure. Retained frames can be replaced, so a frame-only interval longer than `frame_recovery_ms` drops them and asks for a keyframe. Retained controls carry effects a later frame does not repeat (a title, a clipboard write, a file action), so they wait, with frames coalescing behind them, and only an interval longer than `unresponsive_ms` ends the transport.
+  Retained controls keep waiting for admission regardless of elapsed time.
   """
-  @spec classify_timeout(t(), integer(), non_neg_integer(), non_neg_integer()) ::
-          timeout_disposition()
-  def classify_timeout(
-        %__MODULE__{controls: controls} = pressure,
+  @spec expired_frame(t(), integer(), non_neg_integer()) :: PendingFrame.t() | nil
+  def expired_frame(
+        %__MODULE__{
+          in_flight: nil,
+          current: %PendingFrame{generation: generation, frame_seq: frame_seq} = frame,
+          frame_unwritable: {generation, frame_seq, since},
+          controls: controls
+        },
         now,
-        _frame_recovery_ms,
-        unresponsive_ms
+        recovery_ms
       )
-      when map_size(controls) > 0 do
-    if expired?(pressure, now, unresponsive_ms), do: :transport_failure, else: :continue
-  end
+      when map_size(controls) == 0 and is_integer(since) and now - since >= recovery_ms,
+      do: frame
 
-  def classify_timeout(
-        %__MODULE__{current: %PendingFrame{} = current} = pressure,
-        now,
-        frame_recovery_ms,
-        _unresponsive_ms
-      ) do
-    if expired?(pressure, now, frame_recovery_ms), do: {:recover_frame, current}, else: :continue
-  end
-
-  def classify_timeout(%__MODULE__{}, _now, _frame_recovery_ms, _unresponsive_ms), do: :continue
+  def expired_frame(%__MODULE__{}, _now, _recovery_ms), do: nil
 
   @doc "Advances after the current frame is admitted and returns the admitted frame."
   @spec admitted(t()) :: {PendingFrame.t(), t()}
   def admitted(%__MODULE__{current: %PendingFrame{} = current} = pressure) do
     {generation, frame_seq} = admission_watermark(pressure, current)
 
+    in_flight = %{
+      generation: current.generation,
+      frame_seq: current.frame_seq,
+      base_frame_seq: current.base_frame_seq
+    }
+
     {current,
      %{
        pressure
        | current: pressure.replacement,
          replacement: nil,
+         frame_unwritable: nil,
+         in_flight: in_flight,
+         in_flight_timeout_token: nil,
          last_admitted_generation: generation,
          last_admitted_frame_seq: frame_seq
      }}
@@ -229,39 +292,166 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
       pressure
       | current: nil,
         replacement: nil,
-        unwritable_since: nil,
+        frame_unwritable: nil,
         retry_token: nil,
         minimum_ack_generation: max(pressure.minimum_ack_generation, failed.generation + 1)
     }
   end
 
-  @doc "Drops retained output and invalidates retry correlation after terminal transport failure."
-  @spec fail_transport(t()) :: t()
-  def fail_transport(%__MODULE__{} = pressure) do
-    %{
-      pressure
-      | current: nil,
-        replacement: nil,
-        controls: %{},
-        unwritable_since: nil,
-        retry_token: nil
-    }
+  @doc "Accepts an acknowledgement only when it matches the exact Port-admitted in-flight frame."
+  @spec acknowledge(t(), non_neg_integer(), non_neg_integer()) :: {:accepted, t()} | :stale
+  def acknowledge(
+        %__MODULE__{in_flight: %{generation: generation, frame_seq: frame_seq}} = pressure,
+        generation,
+        frame_seq
+      )
+      when is_integer(generation) and generation >= 0 and is_integer(frame_seq) and frame_seq >= 0 do
+    {:accepted,
+     %{
+       pressure
+       | in_flight: nil,
+         in_flight_timeout_token: nil,
+         last_applied_generation: generation,
+         last_applied_frame_seq: frame_seq,
+         last_rejected_generation: 0
+     }}
   end
 
-  @doc "Accepts a correlated acknowledgement or rejects stale generation and sequence values."
-  @spec acknowledge(t(), non_neg_integer(), non_neg_integer()) :: {:accepted, t()} | :stale
-  def acknowledge(%__MODULE__{} = pressure, generation, frame_seq)
-      when is_integer(generation) and generation >= 0 and is_integer(frame_seq) and frame_seq >= 0 do
-    if stale_ack?(pressure, generation, frame_seq) do
-      :stale
-    else
-      {:accepted,
-       %{
-         pressure
-         | last_applied_generation: generation,
-           last_applied_frame_seq: frame_seq
-       }}
-    end
+  def acknowledge(%__MODULE__{}, _generation, _frame_seq), do: :stale
+
+  @doc "Accepts a typed frame rejection only for the exact in-flight frame and observed publication base."
+  @spec accept_rejection(
+          t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          rejection_disposition()
+        ) :: {:accepted, t()} | :stale
+  def accept_rejection(
+        pressure,
+        generation,
+        frame_seq,
+        last_applied_frame_seq,
+        disposition \\ :retryable_recovery
+      )
+
+  def accept_rejection(
+        %__MODULE__{
+          in_flight: %{generation: generation, frame_seq: frame_seq},
+          last_applied_frame_seq: last_applied_frame_seq
+        } = pressure,
+        generation,
+        frame_seq,
+        last_applied_frame_seq,
+        disposition
+      )
+      when is_integer(generation) and generation >= 0 and is_integer(frame_seq) and frame_seq >= 0 and
+             is_integer(last_applied_frame_seq) and last_applied_frame_seq >= 0 do
+    rejected_generation =
+      if disposition == :terminal_frontend_failure, do: 0, else: generation
+
+    {:accepted,
+     %{
+       pressure
+       | in_flight: nil,
+         in_flight_timeout_token: nil,
+         last_rejected_generation: rejected_generation
+     }}
+  end
+
+  def accept_rejection(
+        %__MODULE__{},
+        _generation,
+        _frame_seq,
+        _last_applied_frame_seq,
+        _disposition
+      ),
+      do: :stale
+
+  @doc "Accepts a window reference miss only for an in-flight delta whose nonzero wire base matches observed publication."
+  @spec accept_window_ref_miss(t(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:accepted, t()} | :stale
+  def accept_window_ref_miss(
+        %__MODULE__{
+          in_flight: %{
+            generation: generation,
+            frame_seq: frame_seq,
+            base_frame_seq: base_frame_seq
+          },
+          last_applied_frame_seq: last_applied_frame_seq
+        } = pressure,
+        generation,
+        frame_seq,
+        last_applied_frame_seq
+      )
+      when is_integer(base_frame_seq) and base_frame_seq > 0 and
+             last_applied_frame_seq == base_frame_seq do
+    {:accepted,
+     %{pressure | in_flight: nil, in_flight_timeout_token: nil, last_rejected_generation: 0}}
+  end
+
+  def accept_window_ref_miss(%__MODULE__{}, _generation, _frame_seq, _last_applied_frame_seq),
+    do: :stale
+
+  @doc "Correlates a manual request_keyframe against the live in-flight or pending-recovery rejected generation and observed publication base."
+  @spec correlate_recovery_request(t(), non_neg_integer(), non_neg_integer()) :: :ok | :stale
+  def correlate_recovery_request(
+        %__MODULE__{
+          in_flight: %{generation: generation},
+          last_applied_frame_seq: last_applied_frame_seq
+        },
+        generation,
+        last_applied_frame_seq
+      )
+      when is_integer(generation) and generation > 0 and
+             is_integer(last_applied_frame_seq) and last_applied_frame_seq >= 0,
+      do: :ok
+
+  def correlate_recovery_request(
+        %__MODULE__{
+          last_rejected_generation: rejected_generation,
+          last_applied_frame_seq: last_applied_frame_seq
+        },
+        rejected_generation,
+        last_applied_frame_seq
+      )
+      when is_integer(rejected_generation) and rejected_generation > 0 and
+             is_integer(last_applied_frame_seq) and last_applied_frame_seq >= 0,
+      do: :ok
+
+  def correlate_recovery_request(%__MODULE__{}, _generation, _last_applied_frame_seq), do: :stale
+
+  @doc "Returns whether the given `{generation, frame_seq}` matches the sole in-flight Port frame."
+  @spec in_flight?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
+  def in_flight?(
+        %__MODULE__{in_flight: %{generation: generation, frame_seq: frame_seq}},
+        generation,
+        frame_seq
+      ),
+      do: true
+
+  def in_flight?(%__MODULE__{}, _generation, _frame_seq), do: false
+
+  @doc "Clears write-budget tracking when queued frames are blocked solely on an active in-flight frame."
+  @spec settle_in_flight_blocked(t()) :: t()
+  def settle_in_flight_blocked(%__MODULE__{controls: controls, in_flight: in_flight} = pressure)
+      when map_size(controls) == 0 and not is_nil(in_flight),
+      do: %{pressure | frame_unwritable: nil, retry_token: nil}
+
+  def settle_in_flight_blocked(%__MODULE__{} = pressure), do: pressure
+
+  @doc "Resets live frontend in-flight and publication tracking after a Ready handshake while keeping admission floors."
+  @spec reset_connection_state(t()) :: t()
+  def reset_connection_state(%__MODULE__{} = pressure) do
+    %{
+      pressure
+      | in_flight: nil,
+        in_flight_timeout_token: nil,
+        frame_unwritable: nil,
+        last_applied_generation: 0,
+        last_applied_frame_seq: 0,
+        last_rejected_generation: 0
+    }
   end
 
   @doc "Returns bounded retained-byte and acknowledgement diagnostics."
@@ -278,6 +468,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
     %{
       current_frame_seq: frame_seq(pressure.current),
       replacement_frame_seq: frame_seq(pressure.replacement),
+      in_flight: pressure.in_flight,
       current_bytes: current_bytes,
       replacement_bytes: replacement_bytes,
       retained_bytes: current_bytes + replacement_bytes,
@@ -290,17 +481,6 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
       last_applied_generation: pressure.last_applied_generation,
       last_applied_frame_seq: pressure.last_applied_frame_seq
     }
-  end
-
-  @spec stale_ack?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
-  defp stale_ack?(pressure, generation, frame_seq) do
-    generation < pressure.minimum_ack_generation or
-      generation > pressure.last_admitted_generation or
-      (generation == pressure.last_admitted_generation and
-         frame_seq > pressure.last_admitted_frame_seq) or
-      generation < pressure.last_applied_generation or
-      (generation == pressure.last_applied_generation and
-         frame_seq <= pressure.last_applied_frame_seq)
   end
 
   @spec admission_watermark(t(), PendingFrame.t()) ::

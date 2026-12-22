@@ -34,6 +34,13 @@ defmodule MingaAgent.BranchTest do
     assert result =~ "2 messages"
   end
 
+  test "lists each branch's creation time in the user's local zone" do
+    result = Branch.list([branch("first", [{1, {:user, "one"}}])], -7 * 3600)
+
+    assert result =~ "created 05:00:00)"
+    refute result =~ "UTC"
+  end
+
   test "lists help when no branches exist" do
     assert Branch.list([]) =~ "No branches"
   end

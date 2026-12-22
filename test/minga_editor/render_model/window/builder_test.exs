@@ -110,7 +110,7 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
       {:ok, deltas} -> WindowCache.apply_edit_deltas(cache, buffer, deltas, consumed.snapshot)
       :reset_required -> WindowCache.mark_identity_reset(cache)
     end
-    |> WindowCache.with_fetch_version(consumed.version)
+    |> WindowCache.with_fetch_revision({consumed.version, consumed.change_sequence})
     |> WindowCache.with_review_lease(
       consumed.review_lease,
       consumed.review_damage,
@@ -157,7 +157,7 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
   end
 
   # A window fold header ends with its capsule when it has no closer.
-  defp last_span(%Row{spans: spans}), do: Enum.at(spans, -1)
+  defp last_span(%Row{spans: spans}), do: List.last(spans)
 
   defp has_span?(%Row{spans: spans}, start_col, end_col) do
     Enum.any?(spans, fn span ->
@@ -872,13 +872,13 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
         assert short.text == "é"
         assert empty.text == ""
         assert [%{start_col: 0, end_col: ^width, bg: ^bg}] = empty.spans
-        assert %{start_col: 1, end_col: ^width, fg: 0, bg: ^bg} = Enum.at(short.spans, -1)
+        assert %{start_col: 1, end_col: ^width, fg: 0, bg: ^bg} = List.last(short.spans)
 
         assert Enum.all?(Enum.drop(rest, -1), fn row ->
-                 Enum.all?(row.spans, &(&1.bg == bg)) and Enum.at(row.spans, -1).end_col == width
+                 Enum.all?(row.spans, &(&1.bg == bg)) and List.last(row.spans).end_col == width
                end)
 
-        refute Enum.any?(Enum.at(rest, -1).spans, &(&1.bg == bg))
+        refute Enum.any?(List.last(rest).spans, &(&1.bg == bg))
       end
 
       assert Enum.any?(initial.rows, &(&1.row_type == :wrap_continuation))
@@ -1160,6 +1160,94 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
       assert model.accessibility_selection_ranges == [{0, 1, 2}]
     end
 
+    test "windowed document highlights paint the received symbol in display columns" do
+      state = gui_state(content: "a\r😀target\nwrong row")
+      buffer = state.workspace.buffers.active
+      {document, identity} = Buffer.snapshot_with_revision(buffer)
+
+      reply = %{
+        "range" => %{
+          "start" => %{"line" => 1, "character" => 2},
+          "end" => %{"line" => 1, "character" => 8}
+        }
+      }
+
+      [highlight] = Minga.LSP.DocumentHighlight.from_lsp([reply], document, :utf16)
+
+      workspace =
+        SessionState.set_document_highlights(state.workspace, {buffer, identity, [highlight]})
+
+      {[wf], _cursor, _state} = build_content(%{state | workspace: workspace})
+
+      assert [painted] = wf.window_model.document_highlights
+      assert painted.start_row == 0
+      assert painted.end_row == 0
+      assert painted.end_col - painted.start_col == 6
+      assert painted.start_col in 3..5
+    end
+
+    test "resident document highlights decorate the target grapheme and retire after edit and undo" do
+      state = gui_state(content: "éx")
+      buffer = state.workspace.buffers.active
+      state = install_x_highlight(state, buffer)
+
+      {[_arming], _, state} = build_content(state)
+      {[resident], _, state} = build_content(state)
+      assert {:resident, _} = resident.window_model.row_store_mode
+      [row] = resident.window_model.rows
+      assert row.text == "éx"
+
+      assert [%{start_col: 1, end_col: 2, bg: highlight_bg}] =
+               Enum.filter(row.spans, &(&1.start_col == 1 and &1.bg != 0))
+
+      :ok = Buffer.insert_text(buffer, "!")
+      :ok = Buffer.undo(buffer)
+      {[edited], _, _state} = build_content(state)
+      assert {:resident, _} = edited.window_model.row_store_mode
+      [row] = edited.window_model.rows
+      assert row.text == "éx"
+      refute Enum.any?(row.spans, &(&1.bg == highlight_bg))
+    end
+
+    test "a split does not paint another buffer's highlight, in either store mode" do
+      state = gui_state(content: "éx")
+      buffer = state.workspace.buffers.active
+      other = start_supervised!({BufferProcess, content: "éx"}, id: :other_highlight_buffer)
+      assert Buffer.file_sync_revision(buffer) == Buffer.file_sync_revision(other)
+      state = install_x_highlight(state, buffer)
+
+      origin = state.workspace.windows.active
+      second = origin + 1
+      {:ok, tree} = WindowTree.split(state.workspace.windows.tree, origin, :vertical, second)
+
+      maps = Map.put(state.workspace.windows.map, second, EditorWindow.new(second, other, 24, 40))
+      windows = Windows.new(tree, second, second + 1, maps)
+      buffers = MingaEditor.State.Buffers.add(state.workspace.buffers, other)
+
+      workspace =
+        state.workspace |> SessionState.set_windows(windows) |> SessionState.set_buffers(buffers)
+
+      {frames, _, state} = build_content(%{state | workspace: workspace})
+      [source, replacement] = Enum.sort_by(frames, & &1.window_model.window_id)
+      assert source.window_model.window_id == origin
+      assert [%{start_col: 1, end_col: 2}] = source.window_model.document_highlights
+      assert replacement.window_model.window_id == second
+      assert replacement.window_model.document_highlights == []
+
+      {frames, _, _} = build_content(state)
+      [source, replacement] = Enum.sort_by(frames, & &1.window_model.window_id)
+      assert {:resident, _} = source.window_model.row_store_mode
+      assert {:resident, _} = replacement.window_model.row_store_mode
+      assert [source_row] = source.window_model.rows
+      assert [replacement_row] = replacement.window_model.rows
+
+      assert %{start_col: 1, end_col: 2, bg: highlight_bg} =
+               Enum.find(source_row.spans, &(&1.start_col == 1))
+
+      assert highlight_bg != 0
+      refute Enum.any?(replacement_row.spans, &(&1.bg == highlight_bg))
+    end
+
     test "hover source excludes inline inlays inside its byte range" do
       state = gui_state(content: "ab")
       buffer = state.workspace.buffers.active
@@ -1171,13 +1259,16 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
           placement: :inline
         )
 
+      {version, sequence} = Buffer.sync_revision(buffer)
+
       source = %{
         trigger: :cursor,
         tab: nil,
         window: window.id,
         viewport: window.viewport,
         buffer: buffer,
-        version: Buffer.version(buffer),
+        version: version,
+        sequence: sequence,
         position: {0, 0},
         anchor: {0, 0},
         path: nil
@@ -2160,6 +2251,26 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
     {guides, levels} = Minga.Core.IndentGuide.compute_with_levels(source, 2, 0)
     assert model.indent_guides.line_indent_levels == levels
     assert model.indent_guides.guide_cols == Enum.map(guides, & &1.col)
+  end
+
+  defp install_x_highlight(state, buffer) do
+    reply = %{
+      "range" => %{
+        "start" => %{"line" => 0, "character" => 1},
+        "end" => %{"line" => 0, "character" => 2}
+      }
+    }
+
+    origin = %{
+      buffer: buffer,
+      identity: Buffer.file_sync_revision(buffer),
+      encoding: :utf16,
+      client: self(),
+      tab_id: nil,
+      cursor: {0, 0}
+    }
+
+    MingaEditor.LspActions.handle_document_highlight_response(state, {:ok, [reply]}, origin)
   end
 
   # Hydrates a resident store for `lines`, wrapped or not, with a keyword span over the first three bytes of each line.

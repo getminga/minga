@@ -75,6 +75,8 @@ defmodule MingaEditor.UI.Picker.AgentTranscriptSource do
   defp source_row({id, {:styled_tool_call, tool, _lines}}),
     do: source_row({id, {:tool_call, tool}})
 
+  defp source_row({id, body, _presentation}), do: source_row({id, body})
+
   defp source_row(_message), do: []
 
   @spec item(source_row(), String.t(), TranscriptProjection.t()) :: Item.t()

@@ -117,7 +117,8 @@ defmodule MingaEditor.RenderPipeline.Content do
         | window: reset_window,
           line_identity: Window.line_identity(reset_window),
           content_epoch: Window.content_epoch(reset_window),
-          full_refresh: true
+          full_refresh: true,
+          scroll_reset_required: true
       }
 
       {reset_scroll, render_ctx, state, plan} = prepare_window_source(state, reset_scroll)
@@ -179,6 +180,7 @@ defmodule MingaEditor.RenderPipeline.Content do
       gutter_w: scroll.gutter_w,
       content_w: scroll.content_w,
       has_sign_column: scroll.has_sign_column,
+      snapshot: scroll.snapshot,
       file_path: scroll.snapshot.file_path,
       change_sequence: scroll.snapshot.change_sequence,
       options: scroll.snapshot.options,
@@ -221,7 +223,9 @@ defmodule MingaEditor.RenderPipeline.Content do
     {window_model, build_result, window, font_registry} =
       build_window_model_with_slot_reset(state, scroll, window, render_ctx, plan)
 
-    {window_model, window, viewport} = finalize_buffer_presentation(window_model, window, scroll)
+    {window_model, window, viewport} =
+      finalize_buffer_presentation(state, window_model, window, scroll)
+
     cursor_info = model_cursor(window_model, scroll, viewport, render_ctx.decorations)
 
     presentation =
@@ -265,11 +269,13 @@ defmodule MingaEditor.RenderPipeline.Content do
   end
 
   @spec finalize_buffer_presentation(
+          state(),
           Minga.RenderModel.Window.t(),
           Window.t(),
           WindowScroll.t()
         ) :: {Minga.RenderModel.Window.t(), Window.t(), Viewport.t()}
   defp finalize_buffer_presentation(
+         state,
          model,
          window,
          %WindowScroll{wrap_on: true, full_residence: true} = scroll
@@ -284,26 +290,49 @@ defmodule MingaEditor.RenderPipeline.Content do
         geometry.visual_row_offset + 1
       )
 
-    window = window |> Window.set_viewport(viewport) |> Window.settle_scroll_seq()
-    model = %{model | scroll_seq: Window.scroll_seq(window)}
+    max_off = fn buf_line ->
+      max(Enum.count(model.rows, &(&1.buf_line == buf_line)) - 1, 0)
+    end
+
+    opts = BufferPrefetch.settle_scroll_opts(state, scroll, max_off)
+    window = window |> Window.set_viewport(viewport) |> Window.settle_scroll_seq(opts)
+
+    model = %{
+      model
+      | scroll_seq: Window.scroll_seq(window),
+        authoritative_scroll_seq: Window.authoritative_scroll_seq(window)
+    }
+
     {model, window, viewport}
   end
 
-  defp finalize_buffer_presentation(model, window, %WindowScroll{wrap_on: true} = scroll),
+  defp finalize_buffer_presentation(_state, model, window, %WindowScroll{wrap_on: true} = scroll),
     do: {model, window, scroll.viewport}
 
-  defp finalize_buffer_presentation(model, window, %WindowScroll{full_residence: true} = scroll) do
+  defp finalize_buffer_presentation(
+         state,
+         model,
+         window,
+         %WindowScroll{full_residence: true} = scroll
+       ) do
     viewport =
       scroll.viewport
       |> Viewport.put_left(model.scroll_left)
       |> Viewport.put_horizontal_pan_limit(model.horizontal_pan_limit)
 
-    window = window |> Window.set_viewport(viewport) |> Window.settle_scroll_seq()
-    model = %{model | scroll_seq: Window.scroll_seq(window)}
+    opts = BufferPrefetch.settle_scroll_opts(state, scroll)
+    window = window |> Window.set_viewport(viewport) |> Window.settle_scroll_seq(opts)
+
+    model = %{
+      model
+      | scroll_seq: Window.scroll_seq(window),
+        authoritative_scroll_seq: Window.authoritative_scroll_seq(window)
+    }
+
     {model, window, viewport}
   end
 
-  defp finalize_buffer_presentation(model, window, scroll) do
+  defp finalize_buffer_presentation(_state, model, window, scroll) do
     viewport = Viewport.put_horizontal_pan_limit(scroll.viewport, model.horizontal_pan_limit)
     {model, Window.set_viewport(window, viewport), viewport}
   end

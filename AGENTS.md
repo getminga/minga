@@ -6,18 +6,15 @@ Minga is a BEAM-powered modal text editor with native GUI frontends. The editor 
 
 ## Strategic Direction: GUI-First
 
-Native GUI experiences lead the design. The macOS frontend (Swift/Metal) is the most mature and sets the quality bar. A Linux frontend (GTK4) is planned. The TUI frontend (Go/Bubble Tea) continues to ship features, but new work is designed for GUI frontends first. Think Emacs: the GUI is the primary experience, the terminal mode is a capable fallback that benefits from the same core improvements.
-
-When building new features, design for the GUI rendering path first, then ensure the TUI has a reasonable equivalent.
+Native GUI experiences lead the design. The macOS frontend (Swift/Metal) is the most mature and sets the quality bar, and the Linux frontend (Rust/GTK4) brings the same native GUI experience to Linux.
 
 ### Frontend-specific guides
 
 Each frontend has its own AGENTS.md with architecture, coding standards, and conventions specific to that platform. **Read the relevant frontend guide before working on frontend code.**
 
 - **macOS (Swift/Metal):** `macos/AGENTS.md` — CoreText rendering pipeline, State+View pattern, Metal shader conventions, protocol sync rules
-- **Terminal (Go/Bubble Tea):** `docs/CHARM_TUI.md` — semantic Charm/Bubble Tea client, the only terminal frontend
 - **Linux (Rust/GTK4):** `rust/AGENTS.md` — the standing rules, spec rule and pre-PR checks for the Rust GTK frontend
-- **Parser (Zig + tree-sitter):** `zig/AGENTS.md` — the `minga-parser` Port, tree-sitter grammar registration, queries, highlighter
+- **Parser (Rust + tree-sitter):** `rust/AGENTS.md`, `rust/minga-parser`, and `rust/minga-treesitter-sys`: the `minga-parser` Port, tree-sitter grammar registration, queries, and highlighter
 
 ## Agent skills
 
@@ -27,14 +24,13 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **A live macOS check or a reproduced macOS bug:** drive debug instances with `scripts/minga-drive` (see the `minga-snapshot` skill), not computer use.
 - **A change that moves a storyboard render:** list each changed scenario with its reason under `Render changes` in the pull request description, and commit no baseline; `main`'s CI run records the new renders after the merge ([Renders and baselines](docs/design/storyboard.md#renders-and-baselines)). Visual review is not a per-PR step; it is a look-back against the design boards: `docs/recipes/visual-review.md`
+- **PRs with GUI changes:** verify renders locally with `scripts/check_storyboard` or `scripts/minga-drive` and summarize the visible changes under `Render changes` in the PR description. Do not block PR review on attaching screenshots to GitHub (`gh` CLI cannot upload PR image attachments, and visual review happens as a look-back against the design boards).
 
 ## Tech Stack
 
 - **Elixir 1.20 / OTP 29**: editor core (buffers, modes, commands, orchestration)
 - **Swift 6 / Metal 3.1** — macOS native GUI frontend (primary)
-- **GTK4** — Linux native GUI frontend (planned)
-- **Go 1.27 / Bubble Tea**: terminal frontend (the only TUI)
-- **Zig 0.17**: tree-sitter parser infrastructure (`minga-parser`)
+- **Rust:** Linux native GUI frontend (`rust/minga-gtk`), tree-sitter parser (`rust/minga-parser`, `rust/minga-treesitter-sys`, `rust/minga-parser-core`), POSIX process helpers (`rust/minga-helpers`), and MCP stdio bridge (`rust/minga-mcp`)
 - **ExUnit** + **StreamData** — testing
 - Pinned versions in `.tool-versions`
 
@@ -53,6 +49,7 @@ Use the directory and entry-point tables in `docs/agents/code-organization.md` t
 - **Always create a feature branch** before making changes. Use descriptive names: `feat/release-pipeline`, `fix/viewport-scroll`, `refactor/layout-compute`.
 - **Never switch branches if another agent session is active on a branch.** Multiple LLM agents may be working in this repo concurrently. If you see uncommitted changes or a branch that isn't yours, leave it alone. Create a new branch from `main` instead.
 - **Check your current branch** before starting work: `git branch --show-current`. If you're on `main`, create a branch. If you're on someone else's feature branch, switch to `main` and branch from there.
+- **Use Draft PRs while iterating; mark ready once checks and review are complete.** Open work-in-progress or multi-commit branches with `gh pr create --draft` so CI runs only fast lint checks (`lint` and `spec-code-separation`) while you iterate. Run `gh pr ready` only after local validation and review passes are done and you are ready for the full CI merge gate.
 - **Push your branch and open a PR** when the work is ready. An agent that pushes a PR owns its required CI checks until they pass on the current PR head, even when merging is out of scope. Stop earlier only if the user explicitly requests push-only delivery or a concrete blocker prevents progress. Report the blocker and the affected check. Green CI does not authorize merging.
 - **A PR closes its ticket.** Its body says `Closes #N` and it delivers every acceptance criterion. Do not open "Part of" PRs that leave the ticket open. If the work is too big for one PR, split the ticket into smaller tickets first, each closed by its own PR. Do not file follow-up issues or tracker entries for leftovers: fix them in the PR, or tell the owner and let them decide.
 
@@ -119,15 +116,6 @@ Verify all required hosted checks on the current PR head before merging. Read th
 
 Read the [testing guide](docs/agents/testing.md) before adding or restructuring tests. Test the public promise at the cheapest layer that proves it. Start with `mix test.debug path/to/test.exs` for a focused test and use `mix test.quick` when the change affects a broader area.
 
-### Zig
-
-See `zig/AGENTS.md` for the full Zig developer guide. Quick reference:
-
-- `zig fmt` for all formatting, `mix zig.lint` must pass
-- Doc comments (`///`) on all public functions
-- Explicit error handling, no `catch unreachable` outside tests
-- `std.log` for debug output, never write to stdout (that's the Port channel)
-
 ### Logging, telemetry, and benchmarks
 
 Use subsystem-aware `Minga.Log`, not direct `Logger` calls. Use `Minga.API.message/1` for user-visible lifecycle events that must always appear in `*Messages*`. Instrument timing with `Minga.Telemetry.span/3`, never ad-hoc `System.monotonic_time` timing. Commit benchmark scripts under `bench/`, never their run output. Read `docs/agents/logging-telemetry.md` before you add logging, a log subsystem, a telemetry span, or a benchmark.
@@ -140,19 +128,19 @@ type(scope): short description
 Longer body if needed.
 ```
 
-Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore` Scopes: `buffer`, `editing`, `ui`, `port`, `editor`, `mode`, `keymap`, `config`, `lsp`, `command`, `git`, `agent`, `input`, `language`, `session`, `project`, `zig`, `macos`, `gtk`, `cli`
+Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore` Scopes: `buffer`, `editing`, `ui`, `port`, `editor`, `mode`, `keymap`, `config`, `lsp`, `command`, `git`, `agent`, `input`, `language`, `session`, `project`, `rust`, `macos`, `gtk`, `cli`
 
 Examples:
 - `feat(buffer): implement gap buffer with cursor movement`
 - `feat(macos): add native hover tooltips for LSP content`
-- `feat(zig): add parser highlight query validation`
+- `feat(rust): add parser highlight query validation`
 - `test(buffer): add property-based tests for insert/delete`
 
 ## Port Protocol
 
-BEAM ↔ frontend communication uses length-prefixed binary messages over stdin/stdout of the frontend process. Both live frontends (Swift and Go) speak the same protocol; GTK4 is planned. The Go TUI uses `/dev/tty` for terminal I/O, not stdout.
+BEAM <-> frontend communication uses length-prefixed binary messages over stdin/stdout of the frontend process. Both live frontends (Swift on macOS and Rust/GTK4 on Linux) speak the same protocol.
 
-See `docs/PROTOCOL.md` for the full message specification and `docs/GUI_PROTOCOL.md` for Semantic UI opcodes shared by the native GUI and Go TUI.
+See `docs/PROTOCOL.md` for the full message specification and `docs/GUI_PROTOCOL.md` for Semantic UI opcodes shared by the native GUI frontends.
 
 Ordering-sensitive protocols have bounded TLA+ models under `specs/`; read `docs/agents/protocol-models.md` before you change one, or a file its `sources.txt` lists.
 
@@ -186,7 +174,7 @@ Every built-in binding follows the key grammar, which `test/minga/keymap/grammar
 ## Mouse Support (first-class citizen)
 
 
-Mouse support is not optional or secondary to keyboard input. Minga ships multiple frontends (macOS GUI via Swift/Metal, TUI via Go/Bubble Tea, Linux GUI via GTK4 planned), and all must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
+Mouse support is not optional or secondary to keyboard input. Minga ships two native frontends (macOS via Swift/Metal, Linux via Rust/GTK4), and both must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
 
 Mouse events route through `MingaEditor.Input.Router.dispatch_mouse/7` and the `MingaEditor.FocusTree` hit path. When you add a clickable UI element, add mouse interaction in the same change. Read `docs/agents/keymap-mouse.md` for the routing rules and the Doom Emacs baseline.
 
@@ -208,9 +196,9 @@ Shared visible chrome (status bar, tab bar, file tree, picker, popups, agent sur
 
 Do **not** add new shared chrome through `ProtocolGUI.encode_gui_*`, `DisplayList`, or another compatibility layer. The remaining `ProtocolGUI.encode_gui_*` functions exist only as byte-for-byte parity oracles for protocol tests. Picker orchestration remains in `picker_ui.ex`; semantic builders consume its state.
 
-Render and command code selects the semantic path with `Capabilities.semantic_ui?`, never `gui?`. Both live frontends (macOS GUI and Go TUI) advertise `semantic_ui` and take `Chrome.GUI` / `Layout.GUI` / the semantic builders, which are the only render path. `gui?` is reserved for native-window-only concerns that are not render/command dispatch (native-renderer config, GUI defaults, the native-window title, GUI-only key bindings, settings-panel config push). Shared chrome commands live directly in their command module, without frontend-specific dispatch submodules.
+Render and command code selects the semantic path with `Capabilities.semantic_ui?`, never `gui?`. Both live frontends (macOS and Linux GTK) advertise `semantic_ui` and take `Chrome.GUI` / `Layout.GUI` / the semantic builders, which are the only render path. `gui?` is reserved for native-window-only concerns that are not render/command dispatch (native-renderer config, GUI defaults, the native-window title, GUI-only key bindings, settings-panel config push). Shared chrome commands live directly in their command module, without frontend-specific dispatch submodules.
 
-When adding chrome data (diagnostic counts, indent info, selection size, etc.), design the semantic model fields first, extend the wire format in `docs/PROTOCOL.md` / `docs/GUI_PROTOCOL.md`, update the adapter encoder and `gui_protocol_test.exs`, then ensure each frontend that should display it decodes and renders the new fields. Cross-frontend coverage must include both macOS SwiftUI and the Charm/Go TUI.
+When adding chrome data (diagnostic counts, indent info, selection size, etc.), design the semantic model fields first, extend the wire format in `docs/PROTOCOL.md` / `docs/GUI_PROTOCOL.md`, update the adapter encoder, its tests under `test/minga/frontend/adapter/gui/` and the golden fixtures, then ensure each frontend that should display it decodes and renders the new fields. Cross-frontend coverage must include macOS SwiftUI and the Linux Rust/GTK4 frontend (see `rust/AGENTS.md` for its spec and surface rules).
 
 ### Development recipes
 

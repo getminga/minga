@@ -13,7 +13,7 @@ defmodule Minga.RenderModel.UI.Completion do
           selected_offset: non_neg_integer(),
           selected_item_id: String.t(),
           items: [Item.t()],
-          documentation: String.t(),
+          documentation: [Minga.RenderModel.UI.HoverPopup.Line.t()],
           total_count: non_neg_integer(),
           matched_count: non_neg_integer(),
           incomplete?: boolean()
@@ -26,7 +26,7 @@ defmodule Minga.RenderModel.UI.Completion do
             selected_offset: 0,
             selected_item_id: "",
             items: [],
-            documentation: "",
+            documentation: [],
             total_count: 0,
             matched_count: 0,
             incomplete?: false

@@ -10,6 +10,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
   alias Minga.Test.ProtocolGolden.Messages
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Frontend.Protocol.ScrollBatch
   alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.Frontend.TerminalReport
   alias MingaEditor.Mouse.TextEvent
@@ -81,6 +82,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
         "max",
         record(width: u16(0xFFFF), height: u16(0xFFFF)),
         {:resize, 0xFFFF, 0xFFFF}
+      ),
+      # protocol_version 105: the columns each editor pane's text stops short of its edge.
+      fixture(
+        "resize",
+        "text_inset",
+        record(width: u16(120), height: u16(40), text_inset: u8(3)),
+        {:resize, 120, 40, 3}
       )
     ]
   end
@@ -168,12 +176,31 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
       ),
       fixture(
         "ready",
+        "caps_v2_text_inset",
+        record(
+          [width: u16(80), height: u16(24)] ++
+            caps(2, caps_v2()) ++ [protocol_version: u16(105), text_inset: u8(3)]
+        ),
+        {:ready, 80, 24, caps_v2_term(), 105, 3}
+      ),
+      fixture(
+        "ready",
         "caps_v3_versioned",
         record(
           [width: u16(0xFFFF), height: u16(1)] ++
             caps(3, caps_v3()) ++ [protocol_version: u16(0xFFFF)]
         ),
         {:ready, 0xFFFF, 1, caps_v3_term(), 0xFFFF}
+      ),
+      fixture(
+        "ready",
+        "caps_v3_conn_epoch",
+        record(
+          [width: u16(80), height: u16(24)] ++
+            caps(3, caps_v3()) ++
+            [protocol_version: u16(105), text_inset: u8(2), conn_epoch: u32(77)]
+        ),
+        {:ready, 80, 24, caps_v3_term(), 105, 2, 77}
       ),
       fixture(
         "ready",
@@ -601,15 +628,96 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
     [
       fixture(
         "scroll_batch",
-        "down",
-        record(window_id: u16(1), delta_rows: i16(3), direction: u8(0)),
-        {:scroll_batch, 1, 3, :down}
+        "anchored_down",
+        record(
+          window_id: u16(1),
+          flags: u8(1),
+          delta_rows: i16(3),
+          direction: u8(0),
+          seq: u32(7),
+          anchor_line: u32(120),
+          anchor_offset: u16(2),
+          buffer_sequence: u64(42),
+          authoritative_scroll_seq: u64(3),
+          fold_generation: u32(5),
+          content_epoch: u32(9)
+        ),
+        {:scroll_batch,
+         %ScrollBatch{
+           window_id: 1,
+           anchored?: true,
+           delta_rows: 3,
+           direction: :down,
+           seq: 7,
+           anchor_line: 120,
+           anchor_offset: 2,
+           buffer_sequence: 42,
+           authoritative_scroll_seq: 3,
+           fold_generation: 5,
+           content_epoch: 9
+         }}
       ),
       fixture(
         "scroll_batch",
-        "up_negative_delta",
-        record(window_id: u16(0xFFFF), delta_rows: i16(-32_768), direction: u8(1)),
-        {:scroll_batch, 0xFFFF, -32_768, :up}
+        "unanchored_up_negative_delta",
+        record(
+          window_id: u16(0xFFFF),
+          flags: u8(0),
+          delta_rows: i16(-32_768),
+          direction: u8(1),
+          seq: u32(99),
+          anchor_line: u32(0),
+          anchor_offset: u16(0),
+          buffer_sequence: u64(0),
+          authoritative_scroll_seq: u64(0),
+          fold_generation: u32(0),
+          content_epoch: u32(0)
+        ),
+        {:scroll_batch,
+         %ScrollBatch{
+           window_id: 0xFFFF,
+           anchored?: false,
+           delta_rows: -32_768,
+           direction: :up,
+           seq: 99,
+           anchor_line: 0,
+           anchor_offset: 0,
+           buffer_sequence: 0,
+           authoritative_scroll_seq: 0,
+           fold_generation: 0,
+           content_epoch: 0
+         }}
+      ),
+      fixture(
+        "scroll_batch",
+        "anchored_token_above_u32",
+        record(
+          window_id: u16(2),
+          flags: u8(1),
+          delta_rows: i16(-1),
+          direction: u8(1),
+          seq: u32(0xFFFF_FFFF),
+          anchor_line: u32(4),
+          anchor_offset: u16(0),
+          buffer_sequence: u64(0xFFFF_FFFF_FFFF_FFFF),
+          authoritative_scroll_seq: u64(0x0000_0001_0000_0002),
+          fold_generation: u32(0xFFFF_FFFF),
+          content_epoch: u32(1)
+        ),
+        {:scroll_batch,
+         %ScrollBatch{
+           window_id: 2,
+           anchored?: true,
+           delta_rows: -1,
+           direction: :up,
+           seq: 0xFFFF_FFFF,
+           anchor_line: 4,
+           anchor_offset: 0,
+           buffer_sequence: 0xFFFF_FFFF_FFFF_FFFF,
+           authoritative_scroll_seq: 0x0000_0001_0000_0002,
+           fold_generation: 0xFFFF_FFFF,
+           content_epoch: 1
+         }}
       ),
       fixture(
         "horizontal_pan",

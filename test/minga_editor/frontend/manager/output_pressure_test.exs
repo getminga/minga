@@ -36,7 +36,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
     assert PendingFrame.follows?(frame(12, 0, 2), first)
   end
 
-  test "recovery raises the acknowledgement floor and only admitted frames can acknowledge" do
+  test "recovery raises the acknowledgement floor and only exact in-flight frames can acknowledge" do
     failed = frame(11, 10, 3)
     {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), failed)
     pressure = OutputPressure.require_recovery(pressure, failed)
@@ -47,8 +47,9 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
     recovery = frame(12, 0, 4)
     {:attempt, pressure} = OutputPressure.enqueue(pressure, recovery)
     assert {^recovery, pressure} = OutputPressure.admitted(pressure)
-    assert {:accepted, pressure} = OutputPressure.acknowledge(pressure, 4, 12)
     assert OutputPressure.acknowledge(pressure, 4, 11) == :stale
+    assert {:accepted, pressure} = OutputPressure.acknowledge(pressure, 4, 12)
+    assert OutputPressure.acknowledge(pressure, 4, 12) == :stale
 
     stats = OutputPressure.stats(pressure)
     assert stats.minimum_ack_generation == 4
@@ -56,7 +57,56 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
     assert stats.last_admitted_frame_seq == 12
     assert stats.last_applied_generation == 4
     assert stats.last_applied_frame_seq == 12
+    assert stats.in_flight == nil
     assert stats.retained_bytes == 0
+  end
+
+  test "exact in_flight rejects earlier sequence after newer write and allows genuine late acknowledgement" do
+    first = frame(21, 0, 2)
+    {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), first)
+    {^first, pressure} = OutputPressure.admitted(pressure)
+
+    second = frame(22, 0, 2)
+    {:attempt, pressure} = OutputPressure.enqueue(pressure, second)
+    {^second, pressure} = OutputPressure.admitted(pressure)
+
+    assert OutputPressure.acknowledge(pressure, 2, 21) == :stale
+    assert {:accepted, pressure} = OutputPressure.acknowledge(pressure, 2, 22)
+
+    late = frame(80, 0, 1)
+    {:attempt, pressure} = OutputPressure.enqueue(pressure, late)
+    {^late, pressure} = OutputPressure.admitted(pressure)
+    assert {{3, 81}, pressure} = OutputPressure.reserve_recovery_context(pressure)
+    assert {:accepted, pressure} = OutputPressure.acknowledge(pressure, 1, 80)
+    assert pressure.in_flight == nil
+    assert pressure.last_applied_generation == 1
+    assert pressure.last_applied_frame_seq == 80
+  end
+
+  test "rejections, window misses, and manual recovery requests validate exact in-flight origin" do
+    keyframe = frame(10, 0, 1)
+    {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), keyframe)
+    {^keyframe, pressure} = OutputPressure.admitted(pressure)
+    {:accepted, pressure} = OutputPressure.acknowledge(pressure, 1, 10)
+
+    # Keyframe in flight (base_frame_seq == 0) never accepts window_ref_miss
+    kf_next = frame(11, 0, 1)
+    {:attempt, pressure} = OutputPressure.enqueue(pressure, kf_next)
+    {^kf_next, pressure} = OutputPressure.admitted(pressure)
+    assert OutputPressure.accept_window_ref_miss(pressure, 1, 11, 10) == :stale
+    assert :ok = OutputPressure.correlate_recovery_request(pressure, 1, 10)
+    assert :stale = OutputPressure.correlate_recovery_request(pressure, 2, 10)
+    assert :stale = OutputPressure.correlate_recovery_request(pressure, 1, 9)
+    assert OutputPressure.accept_rejection(pressure, 1, 11, 9) == :stale
+    assert {:accepted, pressure} = OutputPressure.accept_rejection(pressure, 1, 11, 10)
+
+    # Delta in flight accepts window_ref_miss only with exact nonzero wire base == last_applied
+    delta = frame(12, 10, 1)
+    {:attempt, pressure} = OutputPressure.enqueue(pressure, delta)
+    {^delta, pressure} = OutputPressure.admitted(pressure)
+    assert OutputPressure.accept_window_ref_miss(pressure, 1, 12, 9) == :stale
+    assert {:accepted, pressure} = OutputPressure.accept_window_ref_miss(pressure, 1, 12, 10)
+    assert pressure.in_flight == nil
   end
 
   test "recovery contexts exceed connection watermarks and revoke retained old frames" do
@@ -134,22 +184,45 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
     assert stats.control_bytes == byte_size(latest_font) + byte_size(title)
   end
 
-  test "unwritable failure timing starts once and retry tokens are correlated" do
+  test "the frame budget starts on the first blocked write and retries use the latest token" do
     pending = frame(7, 6, 1)
     {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), pending)
     first_token = make_ref()
     second_token = make_ref()
-    pressure = OutputPressure.mark_unwritable(pressure, 100, first_token)
-    pressure = OutputPressure.mark_unwritable(pressure, 120, second_token)
+    pressure = OutputPressure.mark_frame_unwritable(pressure, pending, 100, first_token)
+    pressure = OutputPressure.mark_frame_unwritable(pressure, pending, 120, second_token)
 
-    refute OutputPressure.expired?(pressure, 149, 50)
-    assert OutputPressure.expired?(pressure, 150, 50)
+    assert OutputPressure.expired_frame(pressure, 149, 50) == nil
+    assert OutputPressure.expired_frame(pressure, 150, 50) == pending
     assert OutputPressure.consume_retry(pressure, first_token) == :stale
     assert {:ok, pressure} = OutputPressure.consume_retry(pressure, second_token)
     assert pressure.retry_token == nil
   end
 
-  test "revoking frames preserves controls and the shared unwritable interval" do
+  test "control retries never start or advance a frame unwritable deadline" do
+    pending = frame(7, 6, 1)
+    control = Protocol.encode_set_title("Minga")
+    control_token = make_ref()
+    frame_token = make_ref()
+
+    pressure =
+      OutputPressure.new()
+      |> OutputPressure.retain_control(Opcodes.set_title(), control)
+      |> OutputPressure.mark_control_unwritable(control_token)
+
+    assert pressure.frame_unwritable == nil
+    {:attempt, pressure} = OutputPressure.enqueue(pressure, pending)
+    assert OutputPressure.expired_frame(pressure, 10_000, 50) == nil
+
+    pressure = OutputPressure.control_admitted(pressure, Opcodes.set_title())
+    assert pressure.frame_unwritable == nil
+
+    pressure = OutputPressure.mark_frame_unwritable(pressure, pending, 500, frame_token)
+    assert OutputPressure.expired_frame(pressure, 549, 50) == nil
+    assert OutputPressure.expired_frame(pressure, 550, 50) == pending
+  end
+
+  test "revoking frames or reserving recovery clears frame unwritable while preserving controls" do
     first = frame(7, 6, 1)
     replacement = frame(8, 7, 1)
     control = Protocol.encode_set_title("Minga")
@@ -161,49 +234,90 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
     pressure =
       pressure
       |> OutputPressure.retain_control(Opcodes.set_title(), control)
-      |> OutputPressure.mark_unwritable(100, token)
+      |> OutputPressure.mark_frame_unwritable(first, 100, token)
       |> OutputPressure.revoke_frames()
 
     assert pressure.current == nil
     assert pressure.replacement == nil
     assert pressure.controls == %{Opcodes.set_title() => control}
-    assert pressure.unwritable_since == 100
+    assert pressure.frame_unwritable == nil
     assert pressure.retry_token == token
   end
 
-  test "a frame-only interval past the frame budget recovers the frame" do
-    frame = frame(7, 6, 1)
-    {:attempt, frame_only} = OutputPressure.enqueue(OutputPressure.new(), frame)
-    frame_only = OutputPressure.mark_unwritable(frame_only, 100, make_ref())
+  test "in_flight timeout tokens and rejected generations track live, unwritten, and acknowledged recovery" do
+    first = frame(10, 0, 1)
+    recovery = frame(11, 0, 2)
+    token = make_ref()
+    stale_token = make_ref()
 
-    assert OutputPressure.classify_timeout(frame_only, 149, 50, 10_000) == :continue
-    assert OutputPressure.classify_timeout(frame_only, 150, 50, 10_000) == {:recover_frame, frame}
+    {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), first)
+    {^first, pressure} = OutputPressure.admitted(pressure)
+
+    assert {:accepted, pressure} =
+             OutputPressure.accept_rejection(pressure, 1, 10, 0, :retryable_recovery)
+
+    assert pressure.in_flight == nil
+    assert pressure.last_rejected_generation == 1
+
+    # Unwritten replacement: correlation works before enqueue and while queued in current without settling credit
+    assert OutputPressure.correlate_recovery_request(pressure, 1, 0) == :ok
+    assert OutputPressure.correlate_recovery_request(pressure, 1, 1) == :stale
+    assert OutputPressure.correlate_recovery_request(pressure, 2, 0) == :stale
+
+    {:attempt, queued} = OutputPressure.enqueue(pressure, recovery)
+    assert queued.in_flight == nil
+    assert queued.current == recovery
+    assert OutputPressure.correlate_recovery_request(queued, 1, 0) == :ok
+    assert OutputPressure.correlate_recovery_request(queued, 2, 0) == :stale
+    assert OutputPressure.correlate_recovery_request(queued, 1, 1) == :stale
+
+    {^recovery, admitted} = OutputPressure.admitted(queued)
+    admitted = OutputPressure.arm_in_flight_timeout(admitted, token)
+
+    assert OutputPressure.correlate_recovery_request(admitted, 1, 0) == :ok
+    assert OutputPressure.correlate_recovery_request(admitted, 2, 0) == :ok
+    assert OutputPressure.correlate_recovery_request(admitted, 1, 10) == :stale
+    assert OutputPressure.consume_in_flight_timeout(admitted, stale_token, 2, 11) == :stale
+    assert OutputPressure.consume_in_flight_timeout(admitted, token, 1, 10) == :stale
+    assert {:ok, cleared} = OutputPressure.consume_in_flight_timeout(admitted, token, 2, 11)
+    assert cleared.in_flight_timeout_token == nil
+
+    assert {:accepted, acked} = OutputPressure.acknowledge(cleared, 2, 11)
+    assert acked.last_rejected_generation == 0
+    assert OutputPressure.correlate_recovery_request(acked, 1, 11) == :stale
+    assert OutputPressure.correlate_recovery_request(acked, 1, 0) == :stale
   end
 
-  test "retained controls wait out the frame budget and fail only past the unresponsive budget" do
-    frame = frame(7, 6, 1)
-    control = Protocol.encode_set_title("Minga")
-    token = make_ref()
+  test "terminal rejection clears last_rejected_generation so old retry requests stay stale" do
+    first = frame(10, 0, 1)
+    recovery = frame(11, 0, 2)
 
-    {:attempt, with_frame} = OutputPressure.enqueue(OutputPressure.new(), frame)
+    {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), first)
+    {^first, pressure} = OutputPressure.admitted(pressure)
 
-    with_control =
-      with_frame
-      |> OutputPressure.mark_unwritable(100, token)
-      |> OutputPressure.retain_control(Opcodes.set_title(), control)
+    assert {:accepted, terminal} =
+             OutputPressure.accept_rejection(pressure, 1, 10, 0, :terminal_frontend_failure)
 
-    assert OutputPressure.classify_timeout(with_control, 150, 50, 10_000) == :continue
-    assert OutputPressure.classify_timeout(with_control, 10_099, 50, 10_000) == :continue
-    assert OutputPressure.classify_timeout(with_control, 10_100, 50, 10_000) == :transport_failure
+    assert terminal.in_flight == nil
+    assert terminal.last_rejected_generation == 0
+    assert OutputPressure.correlate_recovery_request(terminal, 1, 0) == :stale
 
-    control_only =
-      OutputPressure.new()
-      |> OutputPressure.retain_control(Opcodes.set_title(), control)
-      |> OutputPressure.mark_unwritable(100, token)
+    {:attempt, retryable} =
+      OutputPressure.enqueue(OutputPressure.new(), first)
+      |> then(fn {:attempt, p} ->
+        {^first, p} = OutputPressure.admitted(p)
+        {:accepted, p} = OutputPressure.accept_rejection(p, 1, 10, 0, :retryable_recovery)
+        OutputPressure.enqueue(p, recovery)
+      end)
 
-    assert OutputPressure.classify_timeout(control_only, 150, 50, 10_000) == :continue
-    assert OutputPressure.classify_timeout(control_only, 149, 50, 50) == :continue
-    assert OutputPressure.classify_timeout(control_only, 150, 50, 50) == :transport_failure
+    {^recovery, retryable} = OutputPressure.admitted(retryable)
+
+    assert {:accepted, terminal_after_retry} =
+             OutputPressure.accept_rejection(retryable, 2, 11, 0, :terminal_frontend_failure)
+
+    assert terminal_after_retry.last_rejected_generation == 0
+    assert OutputPressure.correlate_recovery_request(terminal_after_retry, 1, 0) == :stale
+    assert OutputPressure.correlate_recovery_request(terminal_after_retry, 2, 0) == :stale
   end
 
   test "queued controls keep their order and drop the oldest past the limit" do
@@ -222,24 +336,6 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
              pressure
              |> OutputPressure.control_admitted(Opcodes.set_title())
              |> OutputPressure.next_control()
-  end
-
-  test "terminal transport failure clears retained output and invalidates retry correlation" do
-    frame = frame(7, 6, 1)
-    control = Protocol.encode_set_title("Minga")
-    token = make_ref()
-
-    {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), frame)
-
-    pressure =
-      pressure
-      |> OutputPressure.retain_control(Opcodes.set_title(), control)
-      |> OutputPressure.mark_unwritable(100, token)
-      |> OutputPressure.fail_transport()
-
-    assert OutputPressure.consume_retry(pressure, token) == :stale
-    assert OutputPressure.classify_timeout(pressure, 200, 50, 50) == :continue
-    assert OutputPressure.stats(pressure).total_retained_bytes == 0
   end
 
   defp frame(frame_seq, base_frame_seq, generation) do

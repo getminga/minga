@@ -37,6 +37,8 @@ public struct AgentPromptView: View {
         case abort(AgentStopTarget)
         case resume(AgentStopTarget)
         case attachments
+        /// Runs a conversation command from the composer's controls (model, thinking, and the overflow menu).
+        case executeCommand(String)
         /// Accepts the completion row whose BEAM-authored id this is, as Enter does.
         case acceptCompletion(String)
     }
@@ -55,9 +57,11 @@ public struct AgentPromptView: View {
     public let maximumHeight: CGFloat
     @Environment(\.agentPromptSurface) private var surface
     @State private var measuredHeight: CGFloat = 0
+    @State private var isAttachmentsHovered: Bool = false
 
     private var textHeight: CGFloat {
-        CGFloat(max(1, Int(state.promptVisibleRows))) * state.promptRowPitch
+        guard state.promptRowPitch > 0 else { return ConversationMetrics.composerFallbackRowHeight }
+        return CGFloat(max(1, Int(state.promptVisibleRows))) * state.promptRowPitch
     }
 
     /// Capsule border color: accent when in insert mode, subtle border otherwise.
@@ -65,9 +69,6 @@ public struct AgentPromptView: View {
         if isInsertMode { return theme.agentInputBorder.opacity(0.5) }
         return theme.agentCodeBorder.opacity(0.3)
     }
-
-    /// Vim mode label shown in the prompt border.
-    private var modeLabel: String { state.promptMode.displayName }
 
     public var body: some View {
         promptArea
@@ -80,41 +81,32 @@ public struct AgentPromptView: View {
                     AgentPromptCompletionPopup(completion: completion) { id in
                         sendAction?(.acceptCompletion(id))
                     }
-                    .padding(.horizontal, Spacing.lg)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .conversationColumn()
                     // A zero-height frame pinned to the composer's top edge; the popup hangs upward from it.
                     .frame(height: 0, alignment: .bottom)
-                    .offset(y: -Spacing.xs)
+                    .offset(y: -Spacing.sm)
                 }
             }
     }
 
     // MARK: - Prompt area
 
+    private var placeholderText: String {
+        if state.composerResumeTarget != nil {
+            return "Continue, or tell Minga what to do instead"
+        }
+        if state.composerTurnActive && state.composerHints.contains(where: { $0.action == "send queued now" }) {
+            return "Press ↩ again to send the first one now"
+        }
+        return "Ask Minga"
+    }
+
     @ViewBuilder
     private var promptArea: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
             promptCapsule
-            HStack(spacing: Spacing.md) {
-                AgentPromptActionButtons(state: state, sendAction: sendAction)
-                Spacer(minLength: 0)
-                Button {
-                    sendAction?(.attachments)
-                } label: {
-                    HStack(spacing: Spacing.xs) {
-                        Image(systemName: "paperclip")
-                        if state.draftAttachmentCount > 0 {
-                            Text(state.draftAttachmentCount, format: .number)
-                                .font(.caption.monospacedDigit())
-                        }
-                    }
-                    .frame(minWidth: 24, minHeight: 24)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.agentInputBorder)
-                .help("Draft attachments")
-                .accessibilityLabel("Draft attachments")
-                .accessibilityValue("\(state.draftAttachmentCount)")
+            if !state.pendingModelChange.isEmpty {
+                AgentPendingModelChangeNote(label: state.pendingModelChange)
             }
             if let note = state.question?.queueNote, !note.isEmpty {
                 Text(note)
@@ -127,34 +119,57 @@ public struct AgentPromptView: View {
                 AgentComposerHints(hints: state.composerHints)
             }
         }
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.md)
+        .conversationColumn()
+        .padding(.top, Spacing.xs)
+        .padding(.bottom, Spacing.sm)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent prompt")
+    }
+
+    private var attachmentsButton: some View {
+        Button {
+            sendAction?(.attachments)
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "paperclip")
+                    .font(Typography.font(.emphasis))
+                if state.draftAttachmentCount > 0 {
+                    Text(state.draftAttachmentCount, format: .number)
+                        .font(Typography.font(.body).monospacedDigit())
+                }
+            }
+            .padding(.horizontal, state.draftAttachmentCount > 0 ? Spacing.sm : 0)
+            .frame(minWidth: ConversationMetrics.composerControlHeight, minHeight: ConversationMetrics.composerControlHeight, maxHeight: ConversationMetrics.composerControlHeight)
+            .background {
+                if state.draftAttachmentCount > 0 {
+                    Capsule().fill(theme.agentTextFg.opacity(isAttachmentsHovered ? 0.14 : 0.08))
+                } else {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .fill(theme.agentTextFg.opacity(isAttachmentsHovered ? 0.08 : 0))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(state.draftAttachmentCount > 0 ? theme.agentInputBorder : theme.agentMutedFg)
+        .onHover { isAttachmentsHovered = $0 }
+        .help("Draft attachments")
+        .accessibilityLabel("Draft attachments")
+        .accessibilityValue("\(state.draftAttachmentCount)")
     }
 
     @ViewBuilder
     private var promptCapsule: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Mode changes must not move text between clicks in one selection gesture.
-            HStack(spacing: Spacing.xs) {
-                Text(modeLabel)
-                    .font(Typography.font(.micro, weight: .bold, design: .monospaced))
-                    .foregroundStyle(theme.agentInputBorder)
-                Spacer()
-            }
-            .padding(.horizontal, Spacing.lg)
-            .padding(.top, Spacing.xs)
-            .padding(.bottom, Spacing.hairline)
-
             if let surface {
                 surface.makeAperture(max(0, maximumHeight - measuredHeight + textHeight))
                     .frame(height: textHeight)
                     .overlay(alignment: .topLeading) {
                         if state.prompt.isEmpty {
-                            Text(state.composerResumeTarget == nil ? "Ask Minga" : "Continue, or tell Minga what to do instead")
-                                .font(Typography.font(.body))
+                            Text(placeholderText)
+                                .font(Typography.relative(to: ConversationMetrics.proseFontSize, design: .monospaced))
                                 .foregroundStyle(theme.agentInputPlaceholder)
+                                .padding(.leading, state.promptFocused && !isInsertMode ? Spacing.md + Spacing.hairline : 0)
                                 .allowsHitTesting(false)
                         }
                     }
@@ -166,9 +181,27 @@ public struct AgentPromptView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, Spacing.lg)
-                    .padding(.vertical, Spacing.sm)
+                    .padding(.horizontal, ConversationMetrics.composerTextPaddingH)
+                    .padding(.top, ConversationMetrics.composerTextPaddingTop)
+                    .padding(.bottom, ConversationMetrics.composerTextPaddingBottom)
             }
+
+            // Quiet controls share the same unified surface below the writing zone:
+            // attachments, model selector, and overflow on the left, send and stop buttons on the right.
+            HStack(spacing: Spacing.sm) {
+                attachmentsButton
+                AgentChatControls(state: state, sendAction: sendAction.map { send in
+                    { (action: AgentChatControls.Action) in
+                        switch action {
+                        case .executeCommand(let name): send(.executeCommand(name))
+                        }
+                    }
+                })
+                Spacer(minLength: 0)
+                AgentPromptActionButtons(state: state, sendAction: sendAction)
+            }
+            .padding(.horizontal, Spacing.lg)
+            .padding(.vertical, ConversationMetrics.composerControlsPaddingV)
         }
         .backgroundPreferenceValue(AgentPromptApertureKey.self) { aperture in
             GeometryReader { geometry in
@@ -176,7 +209,7 @@ public struct AgentPromptView: View {
                 Path { path in
                     path.addRoundedRect(
                         in: CGRect(origin: .zero, size: geometry.size),
-                        cornerSize: CGSize(width: Radius.xl, height: Radius.xl)
+                        cornerSize: CGSize(width: ConversationMetrics.composerRadius, height: ConversationMetrics.composerRadius)
                     )
                     if !aperture.isEmpty {
                         path.addRect(aperture.offsetBy(dx: -origin.x, dy: -origin.y))
@@ -189,7 +222,7 @@ public struct AgentPromptView: View {
             .allowsHitTesting(false)
         }
         .overlay(
-            RoundedRectangle(cornerRadius: Radius.xl)
+            RoundedRectangle(cornerRadius: ConversationMetrics.composerRadius)
                 .strokeBorder(capsuleBorderColor, lineWidth: 1)
         )
         .background { Color.clear.anatomyPart("conversation.capsule").accessibilityHidden(true).allowsHitTesting(false) }
@@ -206,16 +239,17 @@ struct AgentComposerHints: View {
             ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
                 HStack(spacing: Spacing.xs) {
                     Text(hint.keys)
-                        .font(Typography.font(.caption, weight: .medium))
-                        .foregroundStyle(theme.agentTextFg)
-                    Text(hint.action)
-                        .font(Typography.font(.caption))
+                        .font(Typography.font(.small, weight: .medium))
                         .foregroundStyle(theme.agentMutedFg)
+                    Text(hint.action)
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.agentMutedFg.opacity(0.75))
                 }
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: 0)
         }
+        .padding(.horizontal, Spacing.hairline)
         .lineLimit(1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Composer keys")
@@ -238,43 +272,49 @@ struct AgentPromptActionButtons: View {
         // is kept and the "Starting Agent" notice explains why.
         let sendable = hasDraft && !active && state.lifecycle == .conversation
         let waitingForQuestion = state.question != nil
-        let submitAction: AgentPromptView.Action? = waitingForQuestion
-            ? queue.map { .queue(followUp: false, target: $0) }
-            : (sendable ? .submit : nil)
+        // While Minga works, Send queues the draft for after the turn, as ↩ does; a clarification
+        // the agent is waiting on reads the draft as soon as it is sent, so there it goes now.
+        let submitAction: AgentPromptView.Action? = if waitingForQuestion {
+            queue.map { .queue(followUp: false, target: $0) }
+        } else if active {
+            queue.map { .queue(followUp: true, target: $0) }
+        } else {
+            sendable ? .submit : nil
+        }
+        let sendHelp = active && !waitingForQuestion
+            ? "Queue for after this turn (↩); send now (⌃↩)"
+            : "Send (↩)"
 
-        HStack(spacing: Spacing.md) {
+        HStack(spacing: Spacing.sm) {
             if let resume {
-                button("Continue", icon: "play.circle.fill", action: .resume(resume))
-            } else {
-                button("Send", icon: "arrow.up.circle.fill", action: submitAction)
+                circleButton("Continue", icon: "play.fill", help: "Continue the stopped reply (↩)", fill: theme.agentInputBorder, foreground: theme.editorBg, action: .resume(resume))
+            } else if !active || hasDraft {
+                let fill = submitAction == nil ? theme.agentTextFg.opacity(0.06) : theme.agentInputBorder
+                let fg = submitAction == nil ? theme.agentMutedFg.opacity(0.55) : theme.editorBg
+                circleButton("Send", icon: "arrow.up", help: sendHelp, fill: fill, foreground: fg, action: submitAction)
             }
-            if resume == nil && state.status.spineState != .stopped {
-                button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
-                button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
-                button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            if resume == nil && state.status.spineState != .stopped && active {
+                circleButton("Stop", icon: "stop.fill", iconSize: Typography.Step.caption.rawValue, help: "Stop (⌘.)", fill: theme.agentTextFg.opacity(0.10), foreground: theme.roleColor(.failure), action: stop.map(AgentPromptView.Action.abort))
             }
         }
     }
 
-    private func button(_ label: String, icon: String, action: AgentPromptView.Action?) -> some View {
+    // Icon buttons: the tooltip names the action and its key, and VoiceOver reads the action.
+    private func circleButton(_ label: String, icon: String, iconSize: CGFloat = Typography.Step.body.rawValue, help: String, fill: Color, foreground: Color, action: AgentPromptView.Action?) -> some View {
         Button {
             if let action { sendAction?(action) }
         } label: {
-            // A narrow composer keeps every control in place and drops a title
-            // only when it no longer fits on one line.
-            ViewThatFits(in: .horizontal) {
-                Label(label, systemImage: icon)
-                    .lineLimit(1)
-                Image(systemName: icon)
-            }
-            .font(Typography.font(.small))
-            .foregroundStyle(action == nil ? theme.agentTextFg.opacity(0.4) : theme.agentInputBorder)
-            .frame(minHeight: 24)
+            Image(systemName: icon)
+                .font(Typography.relative(to: iconSize, weight: .semibold))
+                .foregroundStyle(foreground)
+                .frame(width: ConversationMetrics.sendButtonSize, height: ConversationMetrics.sendButtonSize)
+                .background(Circle().fill(fill))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(action == nil)
         .accessibilityLabel(label)
-        .help(label)
+        .help(help)
     }
 }
 

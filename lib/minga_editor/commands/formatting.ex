@@ -15,6 +15,7 @@ defmodule MingaEditor.Commands.Formatting do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Effects.ExternalFormat
+  alias MingaEditor.Effects.Feedback, as: EffectFeedback
   alias MingaEditor.LSP.FormatLifecycle
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ToolPrompts
@@ -23,8 +24,11 @@ defmodule MingaEditor.Commands.Formatting do
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.OperationFeedback
+  alias MingaEditor.State.Session, as: SessionState
   alias Minga.Tool.Recipe.Registry, as: RecipeRegistry
   alias Minga.LSP.Client
+  alias Minga.LSP.Client.Metadata
+  alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
 
   @typedoc "Internal editor state."
@@ -69,8 +73,12 @@ defmodule MingaEditor.Commands.Formatting do
       {:ok, state} ->
         {:pending, state}
 
-      {:failed, _reason, state} ->
+      {:failed, {:lsp_request_rejected, :stale_document}, state} ->
         {:rejected, BufferManagement.continue_after_format(state, continuation, :stale)}
+
+      {:failed, {:lsp_request_rejected, reason}, state} ->
+        {:rejected,
+         BufferManagement.continue_after_format(state, continuation, {:rejected, reason})}
 
       :not_available ->
         case start_external_format(state, buf, continuation) do
@@ -106,7 +114,7 @@ defmodule MingaEditor.Commands.Formatting do
   # ── LSP Formatting ────────────────────────────────────────────────────────
 
   @spec try_lsp_format(state(), pid(), BufferManagement.save_continuation() | nil) ::
-          {:ok, state()} | {:failed, application_quit_setup_failure(), state()} | :not_available
+          {:ok, state()} | {:failed, {:lsp_request_rejected, atom()}, state()} | :not_available
   defp try_lsp_format(state, buf, continuation) when is_pid(buf) do
     buf
     |> SyncServer.clients_for_buffer()
@@ -118,11 +126,27 @@ defmodule MingaEditor.Commands.Formatting do
   end
 
   @spec supports_formatting?(pid()) :: boolean()
-  defp supports_formatting?(client) do
-    provider = get_in(Client.capabilities(client), ["documentFormattingProvider"])
-    is_map(provider) or provider == true
-  catch
-    :exit, _reason -> false
+  defp supports_formatting?(client) when is_pid(client) do
+    case Metadata.get(client) do
+      %Metadata{capabilities: caps} ->
+        provider = Map.get(caps, "documentFormattingProvider")
+        is_map(provider) or provider == true
+
+      nil ->
+        false
+    end
+  end
+
+  @spec ready_client_metadata(pid()) :: {:ok, Metadata.t()} | {:error, atom()}
+  defp ready_client_metadata(client) when is_pid(client) do
+    if Process.alive?(client) do
+      case Metadata.get(client) do
+        %Metadata{} = metadata -> {:ok, metadata}
+        nil -> {:error, :client_not_ready}
+      end
+    else
+      {:error, :client_unavailable}
+    end
   end
 
   @spec request_lsp_format(
@@ -134,7 +158,7 @@ defmodule MingaEditor.Commands.Formatting do
           {:ok, state()} | {:failed, application_quit_setup_failure(), state()}
   defp request_lsp_format(state, buf, client, continuation) do
     state = cancel_buffer_format(state, buf)
-    file_path = Buffer.file_path(buf)
+    {file_path, version, sequence} = identity = Buffer.file_sync_revision(buf)
     uri = SyncServer.path_to_uri(file_path)
     tab_width = Buffer.get_option(buf, :tab_width) || 2
     insert_spaces = Buffer.get_option(buf, :indent_with) != :tabs
@@ -144,37 +168,78 @@ defmodule MingaEditor.Commands.Formatting do
       "options" => %{"tabSize" => tab_width, "insertSpaces" => insert_spaces}
     }
 
-    version =
-      case continuation do
-        {:save_after_format, ^buf, requested_version, _action} -> requested_version
-        nil -> Buffer.version(buf)
-      end
+    with :ok <- require_save_revision(continuation, buf, identity),
+         {:ok, %Metadata{encoding: encoding}} <- ready_client_metadata(client) do
+      {ref, worker} =
+        SyncServer.request_document_async(
+          buf,
+          client,
+          identity,
+          "textDocument/formatting",
+          params
+        )
 
-    case SyncServer.request_document(buf, client, version, "textDocument/formatting", params) do
-      {:ok, ref, context} ->
-        operation = FormatLifecycle.arm(context, ref, continuation)
+      context = %DocumentContext{
+        client: client,
+        buffer: buf,
+        uri: uri,
+        buffer_file_path: file_path,
+        buffer_revision: version,
+        buffer_sequence: sequence,
+        lsp_version: 1,
+        encoding: encoding
+      }
 
-        {:ok, %{state | lsp: (&LSPState.track_format(&1, operation)).(state.lsp)}}
+      operation = FormatLifecycle.arm(context, ref, continuation)
 
+      lsp =
+        state.lsp
+        |> LSPState.track_format(operation)
+        |> LSPState.track_async_worker(ref, worker)
+
+      {:ok, %{state | lsp: lsp}}
+    else
       {:error, reason} ->
         state = NoticeWorkflow.publish(state, "Format request rejected: #{reason}")
         {:failed, {:lsp_request_rejected, reason}, state}
     end
   end
 
-  @spec cancel_pending_format(state()) :: {:canceled, state()} | :none
+  @spec require_save_revision(
+          BufferManagement.save_continuation() | nil,
+          pid(),
+          TextSnapshot.identity()
+        ) ::
+          :ok | {:error, :stale_document}
+  defp require_save_revision(nil, _buffer, _identity), do: :ok
+
+  defp require_save_revision({:save_after_format, buffer, identity, _action}, buffer, identity),
+    do: :ok
+
+  defp require_save_revision(_continuation, _buffer, _identity), do: {:error, :stale_document}
+
+  @spec cancel_pending_format(state()) :: {:canceled | :confirmed_save_canceled, state()} | :none
   def cancel_pending_format(state) do
+    buffer = state.workspace.buffers.active
+    operation = if is_pid(buffer), do: LSPState.format_for_buffer(state.lsp, buffer)
+
+    case operation do
+      %{continuation: {:save_after_format, ^buffer, _, {:confirmed_save_as, _, _}}} ->
+        if MingaEditor.FocusOwner.document_keyboard?(state),
+          do: {:confirmed_save_canceled, cancel_operation(state, operation)},
+          else: cancel_latest_ordinary_format(state)
+
+      _other ->
+        cancel_latest_ordinary_format(state)
+    end
+  end
+
+  @spec cancel_latest_ordinary_format(state()) :: {:canceled, state()} | :none
+  defp cancel_latest_ordinary_format(state) do
     case LSPState.newest_format(state.lsp) do
-      nil ->
-        :none
-
-      operation ->
-        state =
-          %{state | lsp: (&LSPState.drop_format(&1, operation.ref)).(state.lsp)}
-
-        FormatLifecycle.cancel(operation)
-        state = continue_canceled_format(state, operation)
-        {:canceled, state}
+      nil -> :none
+      %{continuation: {:save_after_format, _, _, {:confirmed_save_as, _, _}}} -> :none
+      operation -> {:canceled, cancel_operation(state, operation)}
     end
   end
 
@@ -214,16 +279,18 @@ defmodule MingaEditor.Commands.Formatting do
   @spec cancel_buffer_format(state(), pid()) :: state()
   defp cancel_buffer_format(state, buffer) do
     case LSPState.format_for_buffer(state.lsp, buffer) do
-      nil ->
-        state
-
-      operation ->
-        state =
-          %{state | lsp: (&LSPState.drop_format(&1, operation.ref)).(state.lsp)}
-
-        FormatLifecycle.cancel(operation)
-        continue_canceled_format(state, operation)
+      nil -> state
+      operation -> cancel_operation(state, operation)
     end
+  end
+
+  @spec cancel_operation(state(), MingaEditor.State.LSP.FormatOperation.t()) :: state()
+  defp cancel_operation(state, operation) do
+    {worker, lsp} = LSPState.take_async_worker(state.lsp, operation.ref)
+    if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+    state = %{state | lsp: LSPState.drop_format(lsp, operation.ref)}
+    FormatLifecycle.cancel(operation)
+    continue_canceled_format(state, operation)
   end
 
   defp continue_canceled_format(state, %{continuation: nil}), do: state
@@ -276,6 +343,43 @@ defmodule MingaEditor.Commands.Formatting do
     {state, operation.id}
   end
 
+  @doc "Retires any in-flight LSP or external format request owned by a canceled native quit."
+  @spec cancel_application_quit_format(state(), non_neg_integer()) :: state()
+  def cancel_application_quit_format(state, request_id) when is_integer(request_id) do
+    {lsp_ops, lsp} = LSPState.take_application_quit_formats(state.lsp, request_id)
+    lsp = Enum.reduce(lsp_ops, lsp, &retire_quit_lsp_operation/2)
+    state = %{state | lsp: lsp}
+
+    case SessionState.take_application_quit_format(state.session, request_id) do
+      {{scheduler_request_id, operation_id}, session} ->
+        state = EditorState.accept_application_quit_transition(state, session)
+        cancel_scheduled_external_format(state.effect_scheduler, scheduler_request_id)
+        EffectFeedback.finished(state, operation_id, :canceled, "Format canceled")
+
+      {nil, session} ->
+        EditorState.accept_application_quit_transition(state, session)
+    end
+  end
+
+  defp retire_quit_lsp_operation(operation, lsp) do
+    {worker, lsp} = LSPState.take_async_worker(lsp, operation.ref)
+
+    if is_pid(worker),
+      do: SyncServer.cancel_document_request(worker),
+      else: Client.cancel_request(operation.client, operation.ref)
+
+    FormatLifecycle.cancel(operation)
+    lsp
+  end
+
+  defp cancel_scheduled_external_format(nil, _request_id), do: :ok
+
+  defp cancel_scheduled_external_format(scheduler, request_id) do
+    EffectScheduler.cancel(scheduler, request_id)
+  catch
+    :exit, _reason -> :ok
+  end
+
   @spec schedule_external_format(
           state(),
           pid(),
@@ -299,16 +403,26 @@ defmodule MingaEditor.Commands.Formatting do
     # The formatter runs in the open project's root, the same root a config reload passes on.
     directory = state.workspace.file_tree.project_root
     identity = Buffer.file_sync_revision(buf)
-    request = ExternalFormat.request(buf, identity, spec, operation_id, continuation, directory)
 
-    case EffectScheduler.schedule(state.effect_scheduler, request) do
-      {:ok, _request_id, disposition} when disposition in [:queued, :running] ->
-        {:pending, state}
+    case require_save_revision(continuation, buf, identity) do
+      :ok ->
+        request =
+          ExternalFormat.request(buf, identity, spec, operation_id, continuation, directory)
+
+        case EffectScheduler.schedule(state.effect_scheduler, request) do
+          {:ok, scheduler_request_id, disposition} when disposition in [:queued, :running] ->
+            {:pending,
+             track_quit_external_format(state, continuation, scheduler_request_id, operation_id)}
+
+          {:error, reason} ->
+            state =
+              finish_format_setup_failure(state, operation_id, "Format not scheduled: #{reason}")
+
+            {:failed, {:scheduling_rejected, reason}, state}
+        end
 
       {:error, reason} ->
-        state =
-          finish_format_setup_failure(state, operation_id, "Format not scheduled: #{reason}")
-
+        state = finish_format_setup_failure(state, operation_id, "Format rejected: #{reason}")
         {:failed, {:scheduling_rejected, reason}, state}
     end
   end
@@ -325,6 +439,33 @@ defmodule MingaEditor.Commands.Formatting do
 
     %{state | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)}
   end
+
+  @spec track_quit_external_format(
+          state(),
+          BufferManagement.save_continuation() | nil,
+          reference(),
+          pos_integer()
+        ) :: state()
+  defp track_quit_external_format(
+         state,
+         {:save_after_format, _buf, _version,
+          {:quit_save, {:application, request_id}, _rest, _name}},
+         scheduler_request_id,
+         operation_id
+       ) do
+    session =
+      SessionState.track_application_quit_format(
+        state.session,
+        request_id,
+        scheduler_request_id,
+        operation_id
+      )
+
+    EditorState.accept_application_quit_transition(state, session)
+  end
+
+  defp track_quit_external_format(state, _continuation, _scheduler_request_id, _operation_id),
+    do: state
 
   @spec safely_commit((-> term())) :: term()
   defp safely_commit(fun) do

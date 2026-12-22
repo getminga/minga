@@ -118,7 +118,7 @@ struct ProtocolSchemaSwiftTests {
     @Test("Render opcode constants match schema")
     func renderOpcodes() throws {
         let schema = try loadSchema()
-        try expectOpcodes(schema, "render", [("begin_frame", OP_BEGIN_FRAME), ("commit_frame", OP_COMMIT_FRAME), ("set_cursor_shape", OP_SET_CURSOR_SHAPE), ("set_title", OP_SET_TITLE), ("set_window_bg", OP_SET_WINDOW_BG), ("protocol_error", OP_PROTOCOL_ERROR)])
+        try expectOpcodes(schema, "render", [("begin_frame", OP_BEGIN_FRAME), ("commit_frame", OP_COMMIT_FRAME), ("reset_probe", OP_RESET_PROBE), ("set_cursor_shape", OP_SET_CURSOR_SHAPE), ("set_title", OP_SET_TITLE), ("set_window_bg", OP_SET_WINDOW_BG), ("protocol_error", OP_PROTOCOL_ERROR)])
     }
 
     @Test("Config opcode constants match schema")
@@ -177,7 +177,7 @@ struct ProtocolSchemaSwiftTests {
             ("gui_window_rows_delta", OP_GUI_WINDOW_ROWS_DELTA),
             ("gui_surface_layout", OP_GUI_SURFACE_LAYOUT)
         ])
-        try expectOpcodes(schema, "gui_semantic", [("gui_request", OP_GUI_REQUEST), ("gui_output_drawer", OP_GUI_OUTPUT_DRAWER)])
+        try expectOpcodes(schema, "gui_semantic", [("gui_request", OP_GUI_REQUEST), ("gui_output_drawer", OP_GUI_OUTPUT_DRAWER), ("gui_which_key_panel", OP_GUI_WHICH_KEY_PANEL)])
     }
 
     @Test("GUI action sub-opcode constants match schema")

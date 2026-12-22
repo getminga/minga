@@ -12,7 +12,9 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
   alias MingaEditor.Agent.QueueSurface
+  alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.Tasks
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.FocusOwner
   alias MingaEditor.State.Conversations
@@ -211,6 +213,66 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert Session.get_queued_messages(session) == {[], ["later"]}
   end
 
+  @tag :rendered
+  test "a second Enter on the empty composer interrupts and sends the first queued message, and a row's send now does the same",
+       %{editor_ctx: ctx, session: session} do
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    queue(ctx, "first")
+    queue(ctx, "second")
+    queue(ctx, "third")
+    state = await_queue(ctx, ["first", "second", "third"], [])
+    assert Session.get_queued_messages(session) == {[], ["first", "second", "third"]}
+
+    # The composer is empty, so ↩ interrupts the current turn and sends the first queued message immediately.
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(ctx, fn _state ->
+      Session.get_queued_messages(session) == {[], ["second", "third"]} and
+        user_messages(session) == ["start", "first"]
+    end)
+
+    await_working(ctx)
+
+    # A row's send now icon names the row it was drawn for, without focusing the queue.
+    %{origin: origin, contents: %{pending: pending}} = editor_state(ctx).workspace.agent_ui.queue
+    %{identity: identity} = Enum.find(pending, &(&1.preview == "third"))
+    {workspace, record} = QueueSurface.control_origin(origin)
+    refute QueueSurface.focused?(state.workspace.agent_ui.queue)
+
+    send_gui_action(ctx, {:agent_queue_action, {workspace, record}, :send_now, identity, nil})
+
+    wait_until(ctx, fn state ->
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+      Session.get_queued_messages(session) == {[], ["second"]} and
+        user_messages(session) == ["start", "first", "third"] and
+        agent.continue_target == nil and
+        agent.runtime.status == :thinking
+    end)
+
+    assert %{continue_target: nil} = Session.editor_snapshot(session)
+    assert Enum.count(Session.messages(session), &match?({:system, "Stopped", :info}, &1)) == 2
+
+    # Finish the active turn cleanly, clearing the remaining sibling, then verify a normal submit works.
+    Session.clear_queues(session)
+    Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
+
+    wait_until(ctx, fn state ->
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+      agent.runtime.status == :idle and agent.continue_target == nil
+    end)
+
+    send_keys_async(ctx, "after send now")
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(ctx, fn _state ->
+      user_messages(session) == ["start", "first", "third", "after send now"]
+    end)
+  end
+
   test "queue keys remove, place and recall one message without sending it", %{
     editor_ctx: ctx,
     session: session
@@ -293,6 +355,60 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     state = editor_state(ctx)
     assert FocusOwner.derive(state).surface == :agent
     assert state.workspace.agent_ui.panel.input_focused
+  end
+
+  @tag :rendered
+  test "clicking select on an unfocused queue focuses *minga-queue* and q returns to the composer",
+       %{editor_ctx: ctx, session: session} do
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    queue(ctx, "first")
+    queue(ctx, "second")
+
+    %{
+      origin: {_, ^session, _} = origin,
+      contents: %{pending: [first, _second]}
+    } =
+      wait_until(
+        ctx,
+        fn s ->
+          match?(%{contents: %{pending: [_, _]}}, s.workspace.agent_ui.queue)
+        end,
+        message: "expected two queued messages in unfocused queue"
+      ).workspace.agent_ui.queue
+
+    {workspace, record} = QueueSurface.control_origin(origin)
+
+    send_gui_action(
+      ctx,
+      {:agent_queue_action, {workspace, record}, :select, first.identity, nil}
+    )
+
+    focused_state =
+      wait_until(
+        ctx,
+        fn s ->
+          QueueSurface.focused?(s.workspace.agent_ui.queue) and
+            s.workspace.agent_ui.queue.selected_id == elem(first.identity, 0)
+        end,
+        message: "expected :select click on unfocused queue to focus *minga-queue*"
+      )
+
+    assert FocusOwner.derive(focused_state).surface == :queue
+
+    send_keys_sync(ctx, "q")
+
+    returned_state =
+      wait_until(
+        ctx,
+        fn s -> not QueueSurface.focused?(s.workspace.agent_ui.queue) end,
+        message: "expected q to return focus from queue to composer"
+      )
+
+    assert FocusOwner.derive(returned_state).surface == :agent
+    assert returned_state.workspace.agent_ui.panel.input_focused
   end
 
   @tag :rendered
@@ -488,8 +604,8 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       assert Session.get_queued_messages(session) == {[], ["later"]}
       assert prompt(ctx) == "draft"
 
-      wait_until(ctx, fn _state -> modeline(ctx) =~ "Minga stopped" end,
-        message: "expected the modeline to say Minga stopped"
+      wait_until(ctx, fn _state -> not (modeline(ctx) =~ "working") end,
+        message: "expected the modeline to settle quietly once stopped"
       )
     end
   end
@@ -530,8 +646,8 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
           send_keys_sync(ctx, "<Esc><CR>")
 
         :click ->
-          wait_until(ctx, fn _state -> modeline(ctx) =~ "Minga stopped" end,
-            message: "expected the exact stopped turn to be displayed"
+          wait_until(ctx, fn _state -> not (modeline(ctx) =~ "working") end,
+            message: "expected the modeline to settle quietly before continuing"
           )
 
           send_gui_action(ctx, {:agent_continue_turn, {record, "another request"}})
@@ -560,6 +676,50 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     end
   end
 
+  test "Enter after an MCP history clear sends the draft instead of continuing the cleared turn",
+       %{
+         editor_ctx: ctx,
+         session: session
+       } do
+    send_keys_async(ctx, "go")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    %{stop_target: interrupted} = Session.editor_snapshot(session)
+    send_key_sync(ctx, ?., @cmd)
+
+    wait_until(ctx, fn state ->
+      MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).continue_target ==
+        {session, interrupted}
+    end)
+
+    req_id = Session.request_clear_mcp_session(session, Session.session_id(session))
+    assert {:reply, :ok} = :gen_server.wait_response(req_id, 5_000)
+
+    # The cleared turn is gone, so the composer must stop offering Continue for it.
+    wait_until(
+      ctx,
+      fn state ->
+        agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+        agent.continue_target == nil and agent.runtime.status == :idle
+      end,
+      message: "expected the clear to withdraw the Continue offer"
+    )
+
+    assert {:ok, %{status: :idle}} =
+             Conversations.fetch(editor_state(ctx), Conversations.focused_id(editor_state(ctx)))
+
+    # The clear republishes the connection, and the mock provider names no model, so name one again.
+    configure_model(ctx)
+    send_keys_async(ctx, "fresh start")
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(ctx, fn _state -> user_messages(session) == ["fresh start"] end,
+      observe: [session],
+      message: "expected Enter to send the draft as a new prompt"
+    )
+  end
+
   for {label, to_front} <- [
         {"the conversation's split is closed", "<Esc><Esc><SPC>av"},
         {"SPC a l went back to the file", "<Esc><Esc><SPC>al"},
@@ -581,11 +741,11 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
       refute minibuffer(ctx) =~ "no longer active"
 
-      wait_until(ctx, fn _state -> modeline(ctx) =~ "Minga stopped" end,
-        message: "expected the modeline of the file in front to say Minga stopped"
+      wait_until(ctx, fn _state -> not (modeline(ctx) =~ "working") end,
+        message: "expected the modeline of the file in front to settle quietly once stopped"
       )
 
-      assert spoken_states(ctx, session) == %{modeline: :stopped, task: :stopped}
+      assert spoken_states(ctx, session) == %{modeline: nil, task: :stopped}
     end
   end
 
@@ -647,18 +807,22 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   end
 
   defp await_queue(ctx, pending, removed) do
+    scheduler = editor_state(ctx).effect_scheduler
+
     wait_until(
       ctx,
       fn state ->
         case state.workspace.agent_ui.queue do
           %QueueSurface{contents: %{pending: shown_pending, removed: shown_removed}} ->
             Enum.map(shown_pending, & &1.preview) == pending and
-              Enum.map(shown_removed, & &1.preview) == removed
+              Enum.map(shown_removed, & &1.preview) == removed and
+              not EffectScheduler.active?(scheduler, QueueWorkflow)
 
           %QueueSurface{} ->
             false
         end
       end,
+      observe: if(is_pid(scheduler), do: [scheduler], else: []),
       message: "expected the displayed queue and removed rows to match"
     )
   end
@@ -673,8 +837,51 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
         agent.runtime.status in [:thinking, :tool_executing] and agent.queue_target != nil and
           agent.stop_target != nil
       end,
-      message: "expected Minga to be working"
+      message: fn -> not_working_report(ctx) end
     )
+  end
+
+  # What the editor and Session held when the wait gave up: which fact never arrived,
+  # and whether the Session refused the request.
+  defp not_working_report(ctx) do
+    state = editor_state(ctx)
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+    session = MingaEditor.State.Conversations.session(state)
+
+    snapshot =
+      case session do
+        pid when is_pid(pid) ->
+          session_snapshot(pid)
+
+        nil ->
+          nil
+      end
+
+    notices =
+      ctx
+      |> message_store_entries()
+      |> Enum.take(-5)
+
+    """
+    expected Minga to be working
+      status: #{inspect(agent.runtime.status)}
+      queue_target: #{inspect(agent.queue_target)}
+      stop_target: #{inspect(agent.stop_target)}
+      continue_target: #{inspect(agent.continue_target)}
+      pending turn requests: #{inspect(Map.values(state.agent_connection.turn_requests))}
+      notice: #{inspect(notice_message(ctx))}
+      latest messages: #{inspect(notices)}
+      session snapshot: #{inspect(snapshot)}
+    """
+  end
+
+  # The report must still print when the Session has already exited.
+  defp session_snapshot(session) do
+    session
+    |> Session.editor_snapshot()
+    |> Map.take([:status, :display_status, :error, :stop_target, :continue_target, :queue_target])
+  catch
+    :exit, reason -> {:session_exited, reason}
   end
 
   # The mock provider reports no model selection, so the panel would block sends as
@@ -697,7 +904,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     minga = Enum.find(left ++ right, &(&1.id == :minga))
 
     %{
-      modeline: minga.state,
+      modeline: minga && minga.state,
       task: Tasks.Entry.state(task)
     }
   end

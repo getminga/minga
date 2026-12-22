@@ -5,15 +5,13 @@ defmodule MingaEditor.UI.Picker.OutputFilterSource do
 
   import Bitwise
 
+  alias MingaEditor.OutputDrawer
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow, as: Drawer
   alias MingaEditor.State
   alias MingaEditor.UI.Picker.{Context, Item}
 
   @typep group :: :level | :subsystem
-
-  @levels ["Debug", "Info", "Warning", "Error"]
-  @subsystems ["Editor", "LSP", "Parser", "Git", "Render", "Agent", "Zig", "GUI"]
 
   @spec open(State.t(), group()) :: State.t()
   def open(state, group) do
@@ -50,7 +48,9 @@ defmodule MingaEditor.UI.Picker.OutputFilterSource do
   def on_select(%Item{id: index, meta: %{group: :subsystem, target: {offer, stream}}}, state),
     do: Drawer.click(state, offer, stream, {:toggle_subsystem, index})
 
-  @spec options(MingaEditor.OutputDrawer.t(), group()) :: {[String.t()], non_neg_integer()}
-  defp options(drawer, :level), do: {@levels, drawer.level_mask}
-  defp options(drawer, :subsystem), do: {@subsystems, drawer.subsystem_mask}
+  @spec options(OutputDrawer.t(), group()) :: {[String.t()], non_neg_integer()}
+  defp options(drawer, :level), do: {OutputDrawer.level_names(), drawer.level_mask}
+
+  defp options(drawer, :subsystem),
+    do: {OutputDrawer.subsystem_names(), drawer.subsystem_mask}
 end

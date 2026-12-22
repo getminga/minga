@@ -36,11 +36,11 @@ defmodule Minga.Mode.SubstituteConfirmTest do
     assert {:substitute_confirm, [:substitute_confirm_advance], second} = press(state, ?n)
     assert {:substitute_confirm, [:substitute_confirm_advance], third} = press(second, ?n)
 
-    assert {:normal, [:apply_substitute_confirm], accepted} = press(third, ?y)
+    assert {:normal, [{:apply_substitute_confirm, accepted}], %Mode.State{}} = press(third, ?y)
     assert SubstituteConfirmState.accepted_matches(accepted) == [last]
     assert SubstituteConfirmState.current_match(accepted) == nil
 
-    assert {:normal, [:apply_substitute_confirm], skipped} = press(third, ?n)
+    assert {:normal, [{:apply_substitute_confirm, skipped}], %Mode.State{}} = press(third, ?n)
     assert SubstituteConfirmState.accepted_matches(skipped) == []
     assert SubstituteConfirmState.current_match(skipped) == nil
   end
@@ -52,7 +52,7 @@ defmodule Minga.Mode.SubstituteConfirmTest do
     last: last
   } do
     assert {:substitute_confirm, [:substitute_confirm_advance], next} = press(state, ?y)
-    assert {:normal, [:apply_substitute_confirm], done} = press(next, ?a)
+    assert {:normal, [{:apply_substitute_confirm, done}], %Mode.State{}} = press(next, ?a)
     assert SubstituteConfirmState.accepted_matches(done) == [last, second, first]
     assert SubstituteConfirmState.current_match(done) == nil
   end
@@ -61,7 +61,7 @@ defmodule Minga.Mode.SubstituteConfirmTest do
     assert {:substitute_confirm, [:substitute_confirm_advance], next} = press(state, ?y)
 
     for key <- [?q, 27] do
-      assert {:normal, [:apply_substitute_confirm], done} = press(next, key)
+      assert {:normal, [{:apply_substitute_confirm, done}], %Mode.State{}} = press(next, key)
       assert SubstituteConfirmState.accepted_matches(done) == [first]
     end
   end
