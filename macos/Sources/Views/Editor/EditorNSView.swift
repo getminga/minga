@@ -883,7 +883,10 @@ package final class EditorNSView: MTKView {
 
     private func committedPresentationChanged() {
         let echoesKey = pendingKeyEcho == dispatcher.lastCommittedInputSeq
-        if echoesKey { pendingKeyEcho = nil }
+        if echoesKey {
+            pendingKeyEcho = nil
+            revealCursorAtTrackpadRest()
+        }
         if let reason = presentationPreflightDiscardReason() {
             if presentationAvailable { suspendPresentation(reason: reason) }
             else if window != nil { discardPresentationSample(reason) }

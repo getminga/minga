@@ -1504,6 +1504,29 @@ extension ContentViewTests {
         return try #require(inputs.first)
     }
 
+    @Test("a key echo reveals the clipped cursor row without moving a fully visible cursor", arguments: [UInt32(0), 10])
+    func keyRevealsClippedTrackpadRow(anchor: UInt32) throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        fixture.window.controlledKeyWindow = true
+        let initial = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: anchor, cursorRow: 2)
+        fixture.dispatcher.promoteVisibleEditorSnapshot(initial)
+        let point = view.convert(NSPoint(x: view.cellWidth * 8, y: view.cellHeight * 6), to: nil)
+        let distance: CGFloat = anchor == 0 ? 9 : view.cellHeight - 1
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point, deltaY: -distance, phase: .began))
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point, deltaY: 0, phase: .ended))
+        try #require(view.prepareLocalScrollPresentationForTesting(committedSnapshot: initial).presentation?.offset.y == distance)
+
+        let first = try pressKey(fixture, spy: spy)
+        let middle = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: anchor, inputSeq: first, cursorRow: 1)
+        #expect(view.prepareLocalScrollPresentationForTesting(committedSnapshot: middle).presentation?.offset.y == distance)
+        let second = try pressKey(fixture, spy: spy)
+        let top = try commitScrollFrame(fixture.dispatcher, frameSeq: 3, anchorTop: anchor, inputSeq: second, cursorRow: 0)
+        #expect(view.prepareLocalScrollPresentationForTesting(committedSnapshot: top).presentation == nil)
+    }
+
     @Test("only the newest accepted key can draw early, once, through the ordinary draw owner")
     func earlyKeyEcho() throws {
         let spy = SpyEncoder()

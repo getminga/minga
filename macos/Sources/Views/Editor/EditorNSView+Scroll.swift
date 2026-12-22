@@ -1146,6 +1146,21 @@ extension EditorNSView {
         }
     }
 
+    /// A precise stop shifts the first committed row up by a fraction the BEAM cannot see.
+    /// Only a keyboard echo can ask to reveal it. Preserve whole rows awaiting an acknowledgement.
+    func revealCursorAtTrackpadRest() {
+        guard let windowId = scrollTrackpadWindowId, scrollTargetWindowId == nil,
+              !isSelectionDragActive, scrollAccumulator.pixelOffsetY > 0,
+              let surface = dispatcher.committedEditorSnapshot?.activeSurface, surface.windowId == windowId else { return }
+        if let cursor = surface.residentSemantics?.cursor {
+            guard cursor.eligible,
+                  surface.content.hiddenRows.visibleRank(ofStoreIndex: Int(cursor.row)) == surface.visibleRanks.lowerBound else { return }
+        } else {
+            guard surface.content.cursorVisible, surface.content.cursorRow == 0 else { return }
+        }
+        scrollAccumulator.snapVertical()
+    }
+
     private func projectTrackpadOffset(windowId: UInt16, content: CommittedWindow?) {
         if hiddenTrackpadRows[windowId] != nil, let content,
            let anchor = content.residentAnchorRank, let maxTop = content.residentMaxTop {
