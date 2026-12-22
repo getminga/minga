@@ -860,14 +860,6 @@ defmodule MingaEditor.Commands do
     state
   end
 
-  defp execute_checked(
-         %{workspace: %{keymap_scope: :agent}} = state,
-         :move_to_document_start,
-         _command,
-         _leaving_mode_state
-       ),
-       do: AgentCommands.scope_focus_first_item(state)
-
   defp execute_checked(state, _cmd, %Command{requires_buffer: true}, _leaving_mode_state)
        when is_nil(state.workspace.buffers.active) do
     state

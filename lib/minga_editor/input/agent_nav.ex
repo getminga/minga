@@ -25,9 +25,7 @@ defmodule MingaEditor.Input.AgentNav do
 
   import Bitwise
 
-  alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState
-  alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.State, as: EditorState
 
   @ctrl MingaEditor.Input.mod_ctrl()
@@ -59,8 +57,6 @@ defmodule MingaEditor.Input.AgentNav do
           MingaEditor.Input.Handler.result()
   def handle_chat_nav(state, cp, mods) do
     case chat_nav_command(cp, mods) do
-      {:step, dir} -> {:handled, step_or_scroll_chat(state, dir)}
-      :bottom -> {:handled, focus_bottom_chat(state)}
       {:scroll, fun} -> {:handled, scroll_chat(state, fun)}
       :passthrough -> {:passthrough, state}
     end
@@ -74,8 +70,6 @@ defmodule MingaEditor.Input.AgentNav do
     case chat_nav_command(cp, mods) do
       # Visual and insert input belong to the mode FSM.
       _command when binding_state not in [:normal, :cua] -> {:passthrough, state}
-      {:step, dir} -> {:handled, step_or_scroll_chat(state, dir)}
-      :bottom -> {:handled, focus_bottom_chat(state)}
       {:scroll, fun} -> {:handled, scroll_chat(state, fun)}
       :passthrough -> unclaimed_key(state, binding_state, {cp, mods})
     end
@@ -97,72 +91,10 @@ defmodule MingaEditor.Input.AgentNav do
     |> unpin_agent_chat_window()
   end
 
-  @spec step_or_scroll_chat(EditorState.t(), :next | :prev) :: EditorState.t()
-  defp step_or_scroll_chat(state, dir) do
-    ui = state.workspace.agent_ui
-    items = TranscriptNav.items(ui.panel.transcript)
-
-    case items do
-      [] ->
-        scroll_fn =
-          if dir == :next, do: &UIState.scroll_down(&1, 1), else: &UIState.scroll_up(&1, 1)
-
-        scroll_chat(state, scroll_fn)
-
-      _non_empty ->
-        prev = ui.panel.focused_transcript_item
-        next_ui = UIState.step_transcript_focus(ui, dir, items)
-        next = next_ui.panel.focused_transcript_item
-        synced_ui = sync_scroll_for_step(next_ui, prev, next, dir)
-
-        state
-        |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(synced_ui)
-        |> unpin_agent_chat_window()
-    end
-  end
-
-  @spec sync_scroll_for_step(
-          UIState.t(),
-          TranscriptNav.target() | nil,
-          TranscriptNav.target() | nil,
-          :next | :prev
-        ) :: UIState.t()
-  defp sync_scroll_for_step(ui, prev, prev, :next), do: UIState.scroll_down(ui, 1)
-  defp sync_scroll_for_step(ui, prev, prev, :prev), do: UIState.scroll_up(ui, 1)
-
-  defp sync_scroll_for_step(ui, _prev, {entry_id, _block}, dir) do
-    case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
-      line when is_integer(line) -> UIState.set_scroll(ui, line)
-      nil when dir == :next -> UIState.scroll_down(ui, 1)
-      nil -> UIState.scroll_up(ui, 1)
-    end
-  end
-
-  defp sync_scroll_for_step(ui, _prev, nil, :next), do: UIState.scroll_down(ui, 1)
-  defp sync_scroll_for_step(ui, _prev, nil, :prev), do: UIState.scroll_up(ui, 1)
-
-  @spec focus_bottom_chat(EditorState.t()) :: EditorState.t()
-  defp focus_bottom_chat(state) do
-    ui = state.workspace.agent_ui
-    items = TranscriptNav.items(ui.panel.transcript)
-
-    next_ui =
-      ui
-      |> UIState.focus_latest_transcript_item(items)
-      |> UIState.scroll_to_bottom()
-
-    state
-    |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(next_ui)
-    |> unpin_agent_chat_window()
-  end
-
   @spec chat_nav_command(non_neg_integer(), non_neg_integer()) ::
-          {:step, :next | :prev}
-          | :bottom
-          | {:scroll, (UIState.t() -> UIState.t())}
-          | :passthrough
-  defp chat_nav_command(?j, 0), do: {:step, :next}
-  defp chat_nav_command(?k, 0), do: {:step, :prev}
+          {:scroll, (UIState.t() -> UIState.t())} | :passthrough
+  defp chat_nav_command(?j, 0), do: {:scroll, &UIState.scroll_down(&1, 1)}
+  defp chat_nav_command(?k, 0), do: {:scroll, &UIState.scroll_up(&1, 1)}
 
   defp chat_nav_command(?d, mods) when band(mods, @ctrl) != 0,
     do: {:scroll, &UIState.scroll_down(&1, 10)}
@@ -170,7 +102,7 @@ defmodule MingaEditor.Input.AgentNav do
   defp chat_nav_command(?u, mods) when band(mods, @ctrl) != 0,
     do: {:scroll, &UIState.scroll_up(&1, 10)}
 
-  defp chat_nav_command(?G, 0), do: :bottom
+  defp chat_nav_command(?G, 0), do: {:scroll, &UIState.scroll_to_bottom/1}
   defp chat_nav_command(_cp, _mods), do: :passthrough
 
   @spec unpin_agent_chat_window(EditorState.t()) :: EditorState.t()

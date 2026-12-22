@@ -246,7 +246,7 @@ defmodule MingaEditor.Input.Scoped do
           MingaEditor.Input.Handler.result()
   defp handle_focused_input_normal(state, 27, 0) do
     case Minga.Editing.mode(state) do
-      :normal -> {:handled, AgentCommands.scope_enter_transcript_nav(state)}
+      :normal -> {:handled, AgentCommands.scope_unfocus_input(state)}
       _ -> {:handled, AgentPanel.dispatch_prompt_via_mode_fsm(state, 27, 0)}
     end
   end
