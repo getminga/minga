@@ -101,6 +101,24 @@ extension EditorNSView {
         imeCommitTarget == currentIMECommitTarget
     }
 
+    /// Only present marked text on the Metal caret that owns the composition.
+    /// Other responders (including the editor-routed minibuffer) must not paint it in the file.
+    var markedEditorText: MarkedEditorText? {
+        guard let text = imeComposition.markedText, let target = imeCommitTarget,
+              imeCommitTargetIsCurrent else { return nil }
+        let windowID: UInt16
+        if target.parentComposerPresentation != nil {
+            windowID = 65_534
+        } else {
+            guard target.focusOwner?.surface == 0, target.minibufferMode == nil,
+                  target.peekWindowID == nil, target.questionOffer == nil,
+                  focusedReviewDecisionWindowID == nil, let documentWindowID = target.windowID,
+                  target.focusOwner?.windowID == UInt32(documentWindowID) else { return nil }
+            windowID = documentWindowID
+        }
+        return MarkedEditorText(windowID: windowID, text: text, selectedRange: imeComposition.selectedRange)
+    }
+
     func cancelIMECompositionIfTargetChanged() {
         guard imeComposition.hasMarkedText, !imeCommitTargetIsCurrent else { return }
         cancelIMEComposition()

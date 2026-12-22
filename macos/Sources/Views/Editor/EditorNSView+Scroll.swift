@@ -14,8 +14,8 @@ extension EditorNSView {
     ) -> (LocalScrollPresentation?, needsNextStep: Bool) {
         clearSmoothScrollStateIfTargetWindowMissing(in: committedSnapshot)
         let scrolling = advancePresentationScrollAnimation(snapshot: committedSnapshot)
-        let thumbDragging = advanceThumbDragPresentation(committedSnapshot: committedSnapshot)
-        return (localScrollPresentation, scrolling || thumbDragging)
+        advanceThumbDragPresentation(committedSnapshot: committedSnapshot)
+        return (localScrollPresentation, scrolling)
     }
 
     /// Starts, continues or ends the fold transition against the snapshot this draw renders, and returns the frame to draw.
@@ -74,6 +74,7 @@ extension EditorNSView {
 
         // Thumb interaction supersedes trackpad/discrete prediction, including reconciliation.
         resetSmoothScrollState()
+        cancelThumbDragWatch()
         thumbDragSession = nil
         let windowID = surface.windowId
         scrollIndicatorTarget = ScrollIndicatorTarget(
@@ -85,6 +86,7 @@ extension EditorNSView {
             thumbDragSession = session
             applyThumbDragOffset(target: target, windowId: windowID)
             invalidateLocalPresentation()
+            armThumbDragWatch()
         } else {
             sendScrollIndicatorIntent(target)
         }
@@ -104,29 +106,28 @@ extension EditorNSView {
             return
         }
         let position = scrollTrackTarget(atY: y, metrics: metrics, content: surface.content)
-        if let windowId = thumbDragSession?.windowId {
+        if let session = thumbDragSession {
+            guard position != session.targetLine else { return }
             thumbDragSession?.updateTarget(position)
-            applyThumbDragOffset(target: position, windowId: windowId)
+            applyThumbDragOffset(target: position, windowId: session.windowId)
             invalidateLocalPresentation()
         } else {
             sendScrollIndicatorIntent(position)
         }
     }
 
-    /// Handles thumb-drag release. Flushes any final throttled intent through the session, then
-    /// hands off to the draw-loop reconcile: the offset keeps tracking the committed anchor until
-    /// the BEAM's echo-marked commit reaches the target (offset 0), so there is no settle-jump.
+    /// Flushes the last target, then follows echo commits without moving the visible rows.
     func endThumbDragPresentation() {
-        guard var session = thumbDragSession else {
+        guard var session = thumbDragSession, session.phase == .dragging else {
             scrollIndicatorTarget = nil
             return
         }
-        guard session.phase == .dragging else { return }
-        if let intent = session.release(committed: committedThumbDrag(for: session.windowId), now: CACurrentMediaTime()) {
-            sendScrollIndicatorIntent(intent)
-        }
+        // Release is in the displayed coordinate space. An authoritative commit that landed
+        // before mouseUp but has not drawn must still interrupt the reconcile.
+        let intent = session.release(committed: committedThumbDrag(for: session.windowId), now: thumbDragNow())
         thumbDragSession = session
-        invalidateLocalPresentation()
+        if let intent { sendScrollIndicatorIntent(intent) }
+        if let snapshot = dispatcher.committedEditorSnapshot { reconcileThumbDragOutsideDraw(snapshot) }
     }
 
     /// Forced discard of an in-flight thumb drag that never silently drops the dragged position:
@@ -141,6 +142,7 @@ extension EditorNSView {
 
     private func discardThumbDragPresentation(requestDraw: Bool = true) {
         guard thumbDragSession != nil else { return }
+        cancelThumbDragWatch()
         thumbDragSession = nil
         scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: 0)
         if requestDraw { invalidateLocalPresentation() }
@@ -190,21 +192,16 @@ extension EditorNSView {
         )
     }
 
-    /// Advances the thumb-drag session one frame and applies its decision: flushes at most one
-    /// throttled intent (AC4), tracks the offset against the committed anchor, and finishes the
-    /// session when the reconcile lands, an authoritative event interrupts it, the presentation
-    /// vanishes, the button is released without a mouseUp, or the reconcile watchdog expires.
-    private func advanceThumbDragPresentation(committedSnapshot: CommittedEditorSnapshot) -> Bool {
-        guard var session = thumbDragSession else { return false }
+    /// A draw consumes the latest committed anchor and at most one pending target. Unchanged
+    /// offsets need no extra frame: the pointer and subsequent commits already request draws.
+    private func advanceThumbDragPresentation(committedSnapshot: CommittedEditorSnapshot) {
+        guard var session = thumbDragSession else { return }
         let committed = committedThumbDrag(for: session.windowId, in: committedSnapshot)
-        // The button check catches a lost mouseUp (system modal / Mission Control / Cmd-Tab mid-drag)
-        // so a gesture cannot stay stuck in the dragging phase with the gate held open.
-        let buttonHeld = NSEvent.pressedMouseButtons & 0x1 != 0
-        let outcome = session.advance(committed: committed, now: CACurrentMediaTime(), buttonHeld: buttonHeld)
+        let outcome = session.advance(committed: committed, now: thumbDragNow())
 
         if let intent = outcome.intent, committed != nil { sendScrollIndicatorIntent(intent) }
         if outcome.finished {
-            if committed == nil || !buttonHeld { scrollIndicatorTarget = nil }
+            if committed == nil || !isDraggingScrollIndicator { scrollIndicatorTarget = nil }
             discardThumbDragPresentation(requestDraw: false)
         } else {
             thumbDragSession = session
@@ -212,8 +209,52 @@ extension EditorNSView {
             if rowPitch > 0 {
                 scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: CGFloat(outcome.offsetLines) * rowPitch)
             }
+            armThumbDragWatch()
         }
-        return outcome.needsRedraw
+    }
+
+    /// Detect a lost mouseUp independently of the GPU, then wake only at the reconcile deadline.
+    func armThumbDragWatch() {
+        guard thumbDragWatchTask == nil, thumbDragSession != nil else { return }
+        let clock = thumbDragClock
+        thumbDragWatchTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let delay = self?.thumbDragWatchDelay {
+                do { try await clock.sleep(for: delay) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.checkThumbDragWatch()
+            }
+        }
+    }
+
+    private var thumbDragWatchDelay: Duration? {
+        guard let session = thumbDragSession else { return nil }
+        return session.phase == .dragging ? .milliseconds(50) : .seconds(max(0, session.watchdogExpiresAt - thumbDragNow()))
+    }
+
+    func cancelThumbDragWatch() {
+        thumbDragWatchTask?.cancel()
+        thumbDragWatchTask = nil
+    }
+
+    private func checkThumbDragWatch() {
+        guard let session = thumbDragSession else { return }
+        switch session.phase {
+        case .dragging:
+            guard !thumbDragButtonIsHeld() else { return }
+            isDraggingScrollIndicator = false
+            scrollIndicatorDragOffset = nil
+            leftMousePressActive = false
+            consumeLeftGestureTail = true
+            endThumbDragPresentation()
+        case .reconciling:
+            if let snapshot = dispatcher.committedEditorSnapshot { reconcileThumbDragOutsideDraw(snapshot) }
+        }
+    }
+
+    private func reconcileThumbDragOutsideDraw(_ snapshot: CommittedEditorSnapshot) {
+        let previous = localScrollPresentation
+        advanceThumbDragPresentation(committedSnapshot: snapshot)
+        if localScrollPresentation != previous { invalidateLocalPresentation() }
     }
 
     func scrollIndicatorSurface(for target: ScrollIndicatorTarget, in snapshot: CommittedEditorSnapshot) -> PresentedWindowSurface? {
@@ -233,6 +274,7 @@ extension EditorNSView {
         guard let target = scrollIndicatorTarget,
               let snapshot = editorPresentationSnapshot,
               let surface = scrollIndicatorSurface(for: target, in: snapshot) else { return }
+        retireEarlyKeyOffer()
         if target.visualBasis != nil {
             guard let presentationID = snapshot.metadata.textPresentations[target.windowID] else { return }
             encoder.send(.scrollToVisualRank(windowID: target.windowID, presentationID: presentationID, rank: position))
@@ -338,6 +380,7 @@ extension EditorNSView {
         // event mid-resize would hit-test in-flux geometry and re-establish the scroll
         // offset the resize discard just cleared.
         guard !inLiveResize else { return }
+        if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 { retireEarlyKeyOffer() }
         // A native Review pane never establishes an editor-cell scroll transform.
         if let review = reviewPane(at: convert(event.locationInWindow, from: nil)) {
             let delta = event.hasPreciseScrollingDeltas ? -event.scrollingDeltaY / TaskReviewFit.rowPitch : -event.scrollingDeltaY

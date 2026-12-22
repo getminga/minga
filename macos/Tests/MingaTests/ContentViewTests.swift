@@ -224,7 +224,8 @@ struct ContentViewTests {
         scrollSeq: UInt32 = 0, resident: Bool = true, extraRows: Int = 0,
         windowID: UInt16 = 1, paneCol: UInt16 = 0, paneCols: UInt16 = 80, anchorLeft: UInt16 = 0,
         layoutGeneration: UInt32 = 1, canPanHorizontally: Bool = true, horizontalPanAck: UInt32 = 0,
-        horizontalPanLimit: UInt16 = 24, cursorCol: UInt16 = 0, scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt64 = 1
+        horizontalPanLimit: UInt16 = 24, cursorRow: UInt16 = 0, cursorCol: UInt16 = 0, cursorShape: CursorShape = .block,
+        scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt64 = 1
     ) throws -> GUIWindowContent {
         var rows: [GUIVisualRow] = []
         rows.reserveCapacity(100)
@@ -286,9 +287,9 @@ struct ContentViewTests {
             windowId: windowID,
             fullRefresh: fullRefresh,
             contentEpoch: contentEpoch,
-            cursorRow: 0,
+            cursorRow: cursorRow,
             cursorCol: cursorCol,
-            cursorShape: .block,
+            cursorShape: cursorShape,
             scrollLeft: anchorLeft,
             rowStoreMode: resident ? .resident : .windowed,
             rows: rows,
@@ -1543,13 +1544,20 @@ struct ContentViewTests {
         frameSeq: UInt32,
         anchorTop: UInt32,
         inputSeq: UInt32 = 0,
-        cursorCol: UInt16 = 0
+        paneCols: UInt16 = 80,
+        cursorRow: UInt16 = 0,
+        cursorCol: UInt16 = 0,
+        cursorShape: CursorShape = .block,
+        scrollSeq: UInt32 = 0
     ) throws -> CommittedEditorSnapshot {
         dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
         if frameSeq == 1 {
             dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         }
-        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: anchorTop, cursorCol: cursorCol)))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(
+            anchorTop: anchorTop, scrollSeq: scrollSeq, paneCols: paneCols,
+            cursorRow: cursorRow, cursorCol: cursorCol, cursorShape: cursorShape
+        )))
         dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: inputSeq))
         return try #require(dispatcher.committedEditorSnapshot)
     }

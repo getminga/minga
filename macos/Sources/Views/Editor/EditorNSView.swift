@@ -213,7 +213,12 @@ package final class EditorNSView: MTKView {
     private var drewThisInterval = false
     /// The core repeats the last processed input on later frames, including pointer updates.
     /// Only the first editor commit echoing the latest accepted key can use an early turn.
-    var pendingKeyEcho: UInt32?
+    /// A chrome-only commit is not evidence the key is done, but intervening input is.
+    private var pendingKeyEcho: UInt32?
+    private var observedRedrawRevision: UInt64?
+    private var presentationObservationTask: Task<Void, Never>?
+    private var canRecoverMissingObservation = true
+    package var presentationObservationClock: any Clock<Duration> = ContinuousClock()
     private var presentationAvailable = false
     private var presentationAvailabilityEpoch: UInt64 = 0
     private var presentationScale: CGFloat?
@@ -265,6 +270,7 @@ package final class EditorNSView: MTKView {
 
     /// Window currently registered for key/resign notifications.
     private weak var observedWindow: NSWindow?
+    private var windowPointerMonitor: Any?
 
     /// Chat chrome leaves a transparent aperture over this same input/render surface.
     var agentChatVisible: Bool { focusPolicy.agentOverlayVisible }
@@ -456,8 +462,11 @@ package final class EditorNSView: MTKView {
     required init(coder: NSCoder) { fatalError("Not implemented") }
 
     isolated deinit {
+        if let windowPointerMonitor { NSEvent.removeMonitor(windowPointerMonitor) }
         redrawDisplayLink?.invalidate()
         if case .retry(let task) = redrawWakeup { task.cancel() }
+        presentationObservationTask?.cancel()
+        thumbDragWatchTask?.cancel()
         blinkTask?.cancel()
     }
 
@@ -751,6 +760,10 @@ package final class EditorNSView: MTKView {
     /// keep the round-trip `sendScrollToLine` path (`thumbDragSession` stays nil). It outlives the
     /// button-held phase until the BEAM's echo-marked commit reaches the target or an authoritative interrupt or watchdog fires.
     var thumbDragSession: ThumbDragSession?
+    var thumbDragWatchTask: Task<Void, Never>?
+    package var thumbDragClock: any Clock<Duration> = ContinuousClock()
+    package var thumbDragNow: @MainActor () -> CFTimeInterval = { CACurrentMediaTime() }
+    package var thumbDragButtonIsHeld: @MainActor () -> Bool = { NSEvent.pressedMouseButtons & 0x1 != 0 }
     /// The pane and coordinate basis at press, not the lease (which follows the display).
     struct ScrollIndicatorTarget {
         let windowID: UInt16
@@ -830,6 +843,14 @@ package final class EditorNSView: MTKView {
     /// Signed wheel direction (+1 down, -1 up, 0 neutral) per window for `NoBackstep`.
     var verticalScrollDirections: [UInt16: Int] = [:]
 
+    func noteAcceptedKeyForEarlyPresentation(_ sequence: UInt32) {
+        pendingKeyEcho = sequence
+    }
+
+    func retireEarlyKeyOffer() {
+        pendingKeyEcho = nil
+    }
+
     private func committedPresentationChanged() {
         let echoesKey = pendingKeyEcho == dispatcher.lastCommittedInputSeq
         if echoesKey { pendingKeyEcho = nil }
@@ -853,6 +874,12 @@ package final class EditorNSView: MTKView {
 
     /// Records a change to discardable editor presentation without asking the BEAM for a frame.
     package func invalidateLocalPresentation() {
+        invalidatePresentation(recoverMissingObservation: true)
+    }
+
+    private func invalidatePresentation(recoverMissingObservation: Bool) {
+        cancelPresentationObservation()
+        canRecoverMissingObservation = recoverMissingObservation
         redrawRevision &+= 1
         retriedRefusal = false
         // A newer revision replaces the work, not the credit the renderer owes us.
@@ -860,6 +887,26 @@ package final class EditorNSView: MTKView {
         redrawDemand = .requested
         if case .retry = redrawWakeup { cancelRedrawWakeup() }
         postDrawIfRequested()
+    }
+
+    /// Handoff frees native capacity, but only Core Animation can confirm visibility.
+    /// If the final handoff goes unobserved, request one fresh exposure of the surface.
+    private func watchForPresentationObservation(revision: UInt64) {
+        guard revision == redrawRevision, revision != observedRedrawRevision,
+              canRecoverMissingObservation, case .clean = redrawDemand else { return }
+        let clock = presentationObservationClock
+        presentationObservationTask = Task { @MainActor [weak self] in
+            do { try await clock.sleep(for: .milliseconds(150)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.presentationObservationTask = nil
+            guard self.presentationPreflightDiscardReason() == nil else { return }
+            self.invalidatePresentation(recoverMissingObservation: false)
+        }
+    }
+
+    private func cancelPresentationObservation() {
+        presentationObservationTask?.cancel()
+        presentationObservationTask = nil
     }
 
     private func postDrawIfRequested() {
@@ -1072,6 +1119,7 @@ package final class EditorNSView: MTKView {
             inlineObjectHover: inlineObjectState.hover,
             inlineObjectOpacity: inlineObjectOpacity,
             promptPlacement: promptPlacement,
+            markedText: markedEditorText,
             presentationInputSeq: presentationInputSeq,
             latencyRecorder: dispatcher.latency,
             connectionID: connectionID,
@@ -1088,7 +1136,14 @@ package final class EditorNSView: MTKView {
                 guard let dispatcher, dispatcher.isCurrentConnection(connectionID) else { return }
                 dispatcher.textPresentationLeases.finishAttempt(textAttempt)
             },
+            onPresented: { [weak self] _ in
+                self?.watchForPresentationObservation(revision: revision)
+            },
             onInteractionPresented: { [weak self, localScrollPresentation] snapshot, textLayout, geometry in
+                if let self, revision == self.redrawRevision {
+                    self.observedRedrawRevision = revision
+                    self.cancelPresentationObservation()
+                }
                 self?.promotePresentedSnapshot(
                     snapshot,
                     localScrollPresentation: localScrollPresentation,
@@ -1166,6 +1221,8 @@ package final class EditorNSView: MTKView {
     }
 
     package var inFlightNativePresentationCountForTesting: Int { coreTextRenderer.inFlightPresentationCount }
+    package var presentationObservationTaskForTesting: Task<Void, Never>? { presentationObservationTask }
+    package var thumbDragWatchTaskForTesting: Task<Void, Never>? { thumbDragWatchTask }
     package var pendingRedrawRetryForTesting: Task<Void, Never>? {
         if case .retry(let task) = redrawWakeup { return task }
         return nil
@@ -1426,6 +1483,7 @@ package final class EditorNSView: MTKView {
 
     /// Re-announces `ready` tagged with the probe's `epoch` after the BEAM restarts over surviving pipes.
     package func respondToResetProbe(epoch: UInt32) {
+        pendingKeyEcho = nil
         readySent = false
         pendingReadyEpoch = epoch
         horizontalPanSequence = 0
@@ -1476,6 +1534,18 @@ package final class EditorNSView: MTKView {
 
         removeWindowObservers()
         observedWindow = window
+        // SwiftUI chrome shares this window but does not enter the editor's mouse handlers.
+        // Observe actual AppKit pointer input before either surface can emit unsequenced work.
+        windowPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
+            .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel,
+        ]) { [weak self] event in
+            guard let self, self.pendingKeyEcho != nil, event.window === self.window else { return event }
+            if event.type != .scrollWheel || event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+                self.retireEarlyKeyOffer()
+            }
+            return event
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -1545,6 +1615,10 @@ package final class EditorNSView: MTKView {
 
     /// Removes key-window notifications from the previously observed window.
     private func removeWindowObservers() {
+        if let windowPointerMonitor {
+            NSEvent.removeMonitor(windowPointerMonitor)
+            self.windowPointerMonitor = nil
+        }
         guard let observedWindow else { return }
         NotificationCenter.default.removeObserver(
             self,
@@ -1628,6 +1702,7 @@ package final class EditorNSView: MTKView {
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
+        pendingKeyEcho = nil
         refreshAccessibilityNativeFocus()
         stopCursorBlink()
         applySpaceLeader(spaceLeader.cancel())
@@ -1656,12 +1731,15 @@ package final class EditorNSView: MTKView {
         if !alwaysShowScrollbar, scrollFadeTask == nil { coreTextRenderer.scrollIndicatorAlpha = 0 }
         invalidateLocalPresentation()
         resetCursorBlink()
+        armThumbDragWatch()
     }
 
     private func suspendPresentation(reason: LatencyRecorder.DiscardReason) {
         presentationAvailable = false
         presentationAvailabilityEpoch &+= 1
         cancelRedrawWakeup()
+        cancelPresentationObservation()
+        cancelThumbDragWatch()
         redrawDisplayLink?.invalidate()
         redrawDisplayLink = nil
         redrawDemand = .requested

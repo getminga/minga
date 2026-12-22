@@ -401,7 +401,7 @@ extension EditorNSView {
 #endif
         let receipt = encoder.send(.keyPress(codepoint: codepoint, modifiers: modifiers, sequence: seq, composerOffer: composerOffer))
         guard receipt.wasAccepted else { return }
-        pendingKeyEcho = seq
+        noteAcceptedKeyForEarlyPresentation(seq)
         if focusOwner?.ownsPicker == true {
             dispatcher.previewPickerNavigation(codepoint: codepoint, modifiers: modifiers, sequence: seq)
         }

@@ -37,6 +37,7 @@ extension EditorNSView {
         clearMotionHistory()
         // Pop the hand before another native surface takes ownership of the cursor.
         setLinkCursorActive(false)
+        retireEarlyKeyOffer()
         encoder.send(.mouse(row: -1, column: -1, button: MOUSE_BUTTON_NONE, modifiers: 0, eventType: MOUSE_MOTION, clickCount: 1))
     }
 
@@ -72,6 +73,7 @@ extension EditorNSView {
             lastTextHover = hit.target
             lastTextHoverModifiers = modifiers
             sentCommandHover = modifiers & Self.commandHoverModifier != 0
+            retireEarlyKeyOffer()
         }
         let row = eventType == MOUSE_MOTION ? Int16(clamping: Int(point.y / effectiveCellHeight)) : 0
         let col = eventType == MOUSE_MOTION ? cellColumn(at: point, row: row) : 0
@@ -89,6 +91,7 @@ extension EditorNSView {
         // guard gates every geometry-hit-testing handler below; press/release pairs
         // that straddle a resize are completed by viewWillStartLiveResize instead.
         guard !inLiveResize else { return }
+        retireEarlyKeyOffer()
         if reviewPane(at: convert(event.locationInWindow, from: nil)) != nil,
            dividerHitState(at: convert(event.locationInWindow, from: nil)) == .none {
             consumeLeftGestureTail = true
@@ -168,6 +171,7 @@ extension EditorNSView {
     }
 
     package override func mouseUp(with event: NSEvent) {
+        retireEarlyKeyOffer()
         if controlClickIsSecondary {
             controlClickIsSecondary = false
             secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags.subtracting(.control)))
@@ -207,12 +211,14 @@ extension EditorNSView {
     }
 
     package override func rightMouseDown(with event: NSEvent) {
+        retireEarlyKeyOffer()
         // Hit-tested against the frame on screen first, as in mouseDown.
         defer { endFoldTransition() }
         secondaryMouseDown(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
     package override func rightMouseUp(with event: NSEvent) {
+        retireEarlyKeyOffer()
         secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
@@ -267,6 +273,7 @@ extension EditorNSView {
     }
 
     package override func otherMouseDown(with event: NSEvent) {
+        retireEarlyKeyOffer()
         if reviewPane(at: convert(event.locationInWindow, from: nil)) != nil {
             consumeMiddleGestureTail = true
             return
@@ -294,6 +301,7 @@ extension EditorNSView {
     }
 
     package override func otherMouseUp(with event: NSEvent) {
+        retireEarlyKeyOffer()
         if consumeMiddleGestureTail {
             consumeMiddleGestureTail = false
             middleMousePressActive = false
@@ -309,6 +317,7 @@ extension EditorNSView {
     package override func mouseDragged(with event: NSEvent) {
         guard !consumeLeftGestureTail, !controlClickIsSecondary else { return }
         guard !inLiveResize else { return }
+        retireEarlyKeyOffer()
         if continueInlineObjectPress(event) { return }
         if isDraggingScrollIndicator {
             let point = convert(event.locationInWindow, from: nil)
@@ -377,6 +386,7 @@ extension EditorNSView {
         lastMoveCol = col
         lastMoveModifiers = modifiers
         sentCommandHover = modifiers & Self.commandHoverModifier != 0
+        retireEarlyKeyOffer()
         encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_NONE, modifiers: modifiers, eventType: MOUSE_MOTION, clickCount: 1))
     }
 

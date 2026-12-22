@@ -65,6 +65,13 @@ struct BgParamsGPU {
     var scale: Float = 1.0
 }
 
+/// Discardable AppKit composition projected at the caret of its owning Metal pane.
+package struct MarkedEditorText {
+    let windowID: UInt16
+    let text: String
+    let selectedRange: NSRange
+}
+
 /// Cursor geometry in device pixels for the current render frame.
 package struct RenderCursor: Equatable {
     package let x: Float
@@ -453,6 +460,7 @@ package final class CoreTextMetalRenderer {
                 inlineObjectHover: InlineObjectHover? = nil,
                 inlineObjectOpacity: [UInt32: Float] = [:],
                 promptPlacement: AgentPromptPlacement? = nil,
+                markedText: MarkedEditorText? = nil,
                 presentationInputSeq: UInt32 = 0,
                 latencyRecorder: LatencyRecorder? = nil,
                 connectionID: UInt64 = 0,
@@ -618,7 +626,7 @@ package final class CoreTextMetalRenderer {
         // A fold in motion may also draw the closed header row its committed content no longer holds.
         let neededSlots = CoreTextMetalRenderer.atlasSlotDemand(
             frameState: frameState, preparedSurfaces: preparedSurfaces
-        ) + (foldMotion == nil ? 0 : 1)
+        ) + (foldMotion == nil ? 0 : 1) + (markedText == nil ? 0 : 1)
         let atlasPixelWidth = Int(ceil(CGFloat(frameState.cols) * CGFloat(cellW) * CGFloat(scale)))
         switch candidateAtlas.ensureCapacity(maxSlots: neededSlots, width: atlasPixelWidth,
                                              frameSequence: presentationInputSeq) {
@@ -1314,7 +1322,7 @@ package final class CoreTextMetalRenderer {
             scrollOffset: scrollOffset,
             smoothScrollOffsetPx: smoothScrollOffsetPx,
             foldMotion: foldMotion,
-            cursorBlinkVisible: cursorBlinkVisible,
+            cursorBlinkVisible: cursorBlinkVisible && (markedText == nil || markedText?.windowID != resolvedCursor?.windowId),
             renderCursor: renderCursor,
             cursorSurface: cursorSurface,
             caretTransform: caretTransform,
@@ -1328,6 +1336,10 @@ package final class CoreTextMetalRenderer {
             defaultBgParams: &defaultBgParams, quadWriteOffset: &candidateQuadWriteOffset,
             frameMetrics: &frameMetrics
         )
+        if let markedText, let caret = resolvedCursor, caret.windowId == markedText.windowID {
+            encodeMarkedText(markedText, at: caret, in: cursorPassContext, background: defaultBg,
+                             textYOffset: textYOffset, uniforms: &uniforms, metrics: &frameMetrics)
+        }
         encodeScrollIndicatorPass(cursorPassContext, uniforms: &uniforms)
         if let atlas {
             frameMetrics.textureUploads = atlas.frameTextureUploads
