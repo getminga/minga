@@ -1043,7 +1043,7 @@ struct ContentViewTests {
             Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         factories.observeCompletion = { completions.observeCompletion($0, $1) }
-        let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, factories: factories)
+        let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, factories: factories, makeRedrawDisplayLink: { _, _, _ in nil })
         let frame = NSRect(x: 0, y: 0, width: 640, height: 160)
         let window = ControlledPresentationWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         editor.enableSetNeedsDisplay = false
@@ -1083,7 +1083,7 @@ struct ContentViewTests {
             let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
             let drawable = ReadbackDrawable(texture: texture)
             editor.drawableProvider = { drawable }
-            editor.draw(editor.bounds)
+            drawAtNextPresentationBoundary(editor)
             try #require(editor.inFlightNativePresentationCountForTesting == 1)
             await completions.waitForPending(1)
             completions.flushFirst()
