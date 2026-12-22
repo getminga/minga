@@ -503,10 +503,10 @@ struct AgentConversationList: View {
                 state.reconcileRailChoices(in: segmentation.segments, messages: messages)
                 state.applyPendingRailToggle(in: segmentation.segments, messages: messages)
             }
-            .onChange(of: state.railToggleGen, initial: true) {
+            .onChange(of: state.pendingRailToggleRevision, initial: true) {
                 state.applyPendingRailToggle(in: segmentation.segments, messages: messages)
             }
-            .onChange(of: state.scrollGen, initial: true) {
+            .onChange(of: state.pendingScrollCommandRevision, initial: true) {
                 guard let cmd = state.consumePendingScrollCommand() else { return }
                 let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
                 switch cmd {

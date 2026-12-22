@@ -365,17 +365,66 @@ defmodule MingaEditor.Agent.TranscriptFocusWiringTest do
       assert after_g.workspace.agent_ui.panel.scroll_cmd == :bottom
       assert after_g.workspace.agent_ui.panel.scroll_gen == 1
 
-      {:handled, after_d} = AgentNav.handle_key(after_g, ?d, @ctrl)
-      assert after_d.workspace.agent_ui.panel.scroll_cmd == :page_down
-      assert after_d.workspace.agent_ui.panel.scroll_gen == 2
-
-      {:handled, after_u} = AgentNav.handle_key(after_d, ?u, @ctrl)
+      {:handled, after_u} = AgentNav.handle_key(after_g, ?u, @ctrl)
       assert after_u.workspace.agent_ui.panel.scroll_cmd == :page_up
-      assert after_u.workspace.agent_ui.panel.scroll_gen == 3
+      assert after_u.workspace.agent_ui.panel.scroll_gen == 2
 
-      after_gg = AgentCommands.scope_focus_first_item(after_u)
+      {:handled, after_d} = AgentNav.handle_key(after_u, ?d, @ctrl)
+      assert after_d.workspace.agent_ui.panel.scroll_cmd == :page_down
+      assert after_d.workspace.agent_ui.panel.scroll_gen == 3
+
+      after_gg = AgentCommands.scope_focus_first_item(after_d)
       assert after_gg.workspace.agent_ui.panel.scroll_cmd == :top
       assert after_gg.workspace.agent_ui.panel.scroll_gen == 4
+    end
+
+    test "Ctrl+d while already pinned keeps scroll pinned without emitting page_down so k and Esc focus the last item" do
+      messages =
+        for i <- 1..30 do
+          if rem(i, 2) == 1, do: {:user, "Prompt #{i}"}, else: {:assistant, "Reply #{i}"}
+        end
+
+      state = make_state(messages: messages, input_focused: false, visible: true)
+      items = TranscriptNav.items(state.workspace.agent_ui.panel.transcript)
+      assert Enum.count(items) == 30
+      {last_id, last_block, _kind} = Enum.at(items, 29)
+
+      pinned_ui =
+        state.workspace.agent_ui
+        |> UIState.record_scroll_metrics(120, 40)
+        |> UIState.scroll_to_bottom()
+        |> UIState.focus_transcript_item({last_id, last_block})
+
+      pinned = Workflow.install_agent_ui(state, pinned_ui)
+      assert pinned.workspace.agent_ui.panel.scroll.pinned
+      assert pinned.workspace.agent_ui.panel.scroll_gen == 0
+
+      {:handled, after_d} = AgentNav.handle_key(pinned, ?d, @ctrl)
+      assert after_d.workspace.agent_ui.panel.scroll.pinned
+      assert after_d.workspace.agent_ui.panel.scroll_cmd == :none
+      assert after_d.workspace.agent_ui.panel.scroll_gen == 0
+      assert after_d.workspace.agent_ui.panel.focused_transcript_item == nil
+
+      {:handled, after_k} = AgentNav.handle_key(after_d, ?k, 0)
+      assert after_k.workspace.agent_ui.panel.focused_transcript_item == {last_id, last_block}
+
+      after_esc =
+        after_d
+        |> then(
+          &Workflow.install_agent_ui(
+            &1,
+            PromptBuffer.set_input_focused(&1.workspace.agent_ui, true)
+          )
+        )
+        |> then(
+          &%{&1 | workspace: MingaEditor.Session.State.transition_mode(&1.workspace, :normal)}
+        )
+        |> then(fn s ->
+          {:handled, next} = ScopedInputHelpers.walk_surface_handlers(s, 27, 0)
+          next
+        end)
+
+      assert after_esc.workspace.agent_ui.panel.focused_transcript_item == {last_id, last_block}
     end
   end
 end

@@ -232,4 +232,43 @@ struct AgentTranscriptFocusTests {
         #expect(AgentTranscriptSegmentation.shouldSkipFocusScroll(target: empty, handledByScrollCommand: &handled))
         #expect(handled == nil)
     }
+
+    @Test("First scroll command and za toggle fire immediately after epoch change even when generations match")
+    @MainActor func firstScrollAndRailToggleFireAfterEpochChangeWithMatchingGens() {
+        let state = AgentChatState(visible: true, model: "test-model")
+        let messages = Self.sampleMessages()
+        state.publishTranscript(AgentTranscriptMessages(entries: messages), epoch: 1, truncated: false)
+        let seg1 = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false)
+
+        // Establish baselines on epoch 1.
+        state.setTranscriptFocus(entryID: 2, blockIndex: -1, railToggleEntryID: 2, railToggleGen: 5, scrollCmd: 1, scrollGen: 5)
+        #expect(state.consumePendingScrollCommand() == nil)
+        #expect(!state.applyPendingRailToggle(in: seg1.segments, messages: state.messages))
+
+        // Switch conversation (epoch 2). Even without the view calling consume/apply on the first
+        // commit, setTranscriptFocus records the baseline at the same gen numbers (5, 5).
+        state.publishTranscript(AgentTranscriptMessages(entries: messages), epoch: 2, truncated: false)
+        let seg2 = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false)
+        state.setTranscriptFocus(entryID: 2, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 5, scrollCmd: 0, scrollGen: 5)
+        let scrollRevBefore = state.pendingScrollCommandRevision
+        let railRevBefore = state.pendingRailToggleRevision
+
+        // Increment both by 1: BOTH the first scroll command and the first za rail toggle must fire immediately.
+        state.setTranscriptFocus(entryID: 2, blockIndex: -1, railToggleEntryID: 2, railToggleGen: 6, scrollCmd: 4, scrollGen: 6)
+        #expect(state.pendingScrollCommandRevision == scrollRevBefore + 1)
+        #expect(state.pendingRailToggleRevision == railRevBefore + 1)
+        #expect(state.consumePendingScrollCommand() == .top)
+        #expect(state.applyPendingRailToggle(in: seg2.segments, messages: state.messages))
+        #expect(state.railChoices(firstMessageID: 2).foldOverride == false)
+
+        // hide() clears baselines and pending commands AFTER resetting focus fields so reopening never replays.
+        state.setTranscriptFocus(entryID: 2, blockIndex: -1, railToggleEntryID: 2, railToggleGen: 7, scrollCmd: 3, scrollGen: 7)
+        state.hide()
+        #expect(state.consumePendingScrollCommand() == nil)
+        #expect(!state.applyPendingRailToggle(in: seg2.segments, messages: state.messages))
+        state.publishTranscript(AgentTranscriptMessages(entries: messages), epoch: 3, truncated: false)
+        state.setTranscriptFocus(entryID: 2, blockIndex: -1, railToggleEntryID: 2, railToggleGen: 1, scrollCmd: 2, scrollGen: 1)
+        #expect(state.consumePendingScrollCommand() == nil)
+        #expect(!state.applyPendingRailToggle(in: seg2.segments, messages: state.messages))
+    }
 }

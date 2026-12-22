@@ -157,13 +157,10 @@ defmodule MingaEditor.Agent.TranscriptNav do
           target() | nil
   defp pick_enclosing_item([], _target_line), do: nil
 
-  defp pick_enclosing_item([{first_line, first_id, first_block} | _rest] = located, target_line) do
+  defp pick_enclosing_item([{_first_line, first_id, first_block} | _rest] = located, target_line) do
     case Enum.filter(located, fn {line, _id, _blk} -> line <= target_line end) do
-      [] when first_line > target_line ->
-        {first_id, first_block}
-
       [] ->
-        nil
+        {first_id, first_block}
 
       matches ->
         {max_line, _id, _blk} = Enum.max_by(matches, &elem(&1, 0))
@@ -233,7 +230,7 @@ defmodule MingaEditor.Agent.TranscriptNav do
   defp find_rail_anchor_id([entry | rest], target_entry_id, rail_id) do
     {id, msg} = unwrap_entry(entry)
 
-    if is_integer(id) and id > 0 and rail_activity?(msg) do
+    if rail_activity?(msg) do
       anchor_id = rail_id || id
 
       if id == target_entry_id,

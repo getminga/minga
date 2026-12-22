@@ -1153,7 +1153,14 @@ fn child() {
     assert!(tv.follow_pill_visible());
     assert_eq!(
         sent.borrow().as_slice(),
-        &[Outbound::GuiAction(GuiAction::ChatScrolledAwayFromBottom)]
+        &[
+            Outbound::GuiAction(GuiAction::ChatScrolledAwayFromBottom),
+            Outbound::GuiAction(GuiAction::ChatVisibleAnchor {
+                epoch: 2,
+                entry_id: 16,
+                block_index: -1,
+            }),
+        ]
     );
     sent.borrow_mut().clear();
 

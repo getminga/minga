@@ -144,18 +144,30 @@ defmodule MingaEditor.Input.AgentNav do
   end
 
   @spec page_chat(EditorState.t(), :page_down | :page_up) :: EditorState.t()
-  defp page_chat(state, cmd) do
-    scroll_fun =
-      case cmd do
-        :page_down -> &UIState.scroll_down(&1, 10)
-        :page_up -> &UIState.scroll_up(&1, 10)
-      end
+  defp page_chat(state, :page_down) do
+    ui = state.workspace.agent_ui
 
     updated_ui =
+      if ui.panel.scroll.pinned do
+        UIState.clear_transcript_focus(ui)
+      else
+        ui
+        |> UIState.scroll_down(10)
+        |> UIState.clear_transcript_focus()
+        |> UIState.trigger_scroll_command(:page_down)
+      end
+
+    state
+    |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(updated_ui)
+    |> unpin_agent_chat_window()
+  end
+
+  defp page_chat(state, :page_up) do
+    updated_ui =
       state.workspace.agent_ui
-      |> scroll_fun.()
+      |> UIState.scroll_up(10)
       |> UIState.clear_transcript_focus()
-      |> UIState.trigger_scroll_command(cmd)
+      |> UIState.trigger_scroll_command(:page_up)
 
     state
     |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(updated_ui)
