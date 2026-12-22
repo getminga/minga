@@ -4520,6 +4520,117 @@ mod ffi_tests {
             assert_eq!(held.stop_key_hint.len, 0);
             assert_eq!(held.session_started_at_unix_ms, 0);
             assert_eq!(held.reply_review_key.len, 0);
+            assert_eq!(
+                (
+                    held.focused_entry_id,
+                    held.focused_block_index,
+                    held.rail_toggle_entry_id,
+                    held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
+                ),
+                (0, -1, 0, 0, 0, 0)
+            );
+            minga_conversation_snapshot_free(snapshot);
+            minga_core_free(handle);
+        }
+    }
+
+    #[test]
+    fn ffi_transcript_focus_roundtrip_and_clear() {
+        // SAFETY: every pointer is valid for this test.
+        unsafe {
+            let mut body_entry = Vec::new();
+            body_entry.extend_from_slice(&12u32.to_be_bytes());
+            body_entry.extend_from_slice(&u32::MAX.to_be_bytes());
+            body_entry.extend_from_slice(&0u32.to_be_bytes());
+            body_entry.extend_from_slice(&0u32.to_be_bytes());
+            body_entry.push(0);
+            body_entry.extend_from_slice(&0u32.to_be_bytes());
+
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            let chat = gui_agent_chat_cmd(&[(0x01, vec![1, 2]), (0x1B, body_entry)]);
+            let packet = packet4(&keyframe_with(1, &chat));
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+            let snapshot = minga_core_conversation_snapshot(handle);
+            let mut held = MingaAgentChat::default();
+            assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
+            assert_eq!(
+                (
+                    held.focused_entry_id,
+                    held.focused_block_index,
+                    held.rail_toggle_entry_id,
+                    held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
+                ),
+                (12, -1, 0, 0, 0, 0)
+            );
+            minga_conversation_snapshot_free(snapshot);
+
+            let mut body_block = Vec::new();
+            body_block.extend_from_slice(&42u32.to_be_bytes());
+            body_block.extend_from_slice(&2u32.to_be_bytes());
+            body_block.extend_from_slice(&17u32.to_be_bytes());
+            body_block.extend_from_slice(&3u32.to_be_bytes());
+            body_block.push(2);
+            body_block.extend_from_slice(&7u32.to_be_bytes());
+            let chat = gui_agent_chat_cmd(&[(0x01, vec![1, 2]), (0x1B, body_block)]);
+            let packet = packet4(&delta_with(2, 1, &chat));
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_rejected, 0);
+            let snapshot = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
+            assert_eq!(
+                (
+                    held.focused_entry_id,
+                    held.focused_block_index,
+                    held.rail_toggle_entry_id,
+                    held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
+                ),
+                (42, 2, 17, 3, 2, 7)
+            );
+            minga_conversation_snapshot_free(snapshot);
+
+            let packet = packet4(&delta_with(
+                3,
+                2,
+                &gui_agent_chat_cmd(&[(0x01, vec![1, 2])]),
+            ));
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_rejected, 0);
+            let snapshot = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_chat(snapshot, &mut held));
+            assert_eq!(
+                (
+                    held.focused_entry_id,
+                    held.focused_block_index,
+                    held.rail_toggle_entry_id,
+                    held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
+                ),
+                (0, -1, 0, 0, 0, 0)
+            );
             minga_conversation_snapshot_free(snapshot);
             minga_core_free(handle);
         }

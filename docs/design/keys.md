@@ -335,7 +335,16 @@ Special buffers (git status, the file tree, blame) follow the same rule as Minga
 
 | Keys | Action |
 |---|---|
+| `j` / `k` | Move keyboard focus to the next / previous conversation item (user prompt, activity rail, Minga reply, fenced code block) and scroll it into view |
+| `gg` / `G` | Focus the first / last conversation item and scroll to top / bottom |
+| `⌃D` / `⌃U` | Page down / up ten lines and clear focus while paging |
+| `za` | Expand or fold the focused activity rail |
+| `zA` | Expand or collapse every tool call and thinking block |
+| `↩` | Expand or fold a focused activity rail; otherwise focus the composer |
+| `y` / `Y` | Copy the focused code block (or first block of a focused reply) / copy the focused message |
+| `ga` / `gp` | Apply the focused code block / pin or unpin the focused message |
 | `gf` | Choose a verified completed edit step and open its exact local file |
+| `i`, `a`, `A` | Focus the composer and clear transcript focus |
 
 ## Composer
 
@@ -349,7 +358,7 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
 | `⌘.` | Stop; the queue is kept (`SPC a s` in the terminal) | shipped (#4055) |
-| `esc` in Normal | Leave the composer for the conversation, where `q` closes the split | kept |
+| `esc` in Normal | Leave the composer into transcript item navigation (focusing the latest item when pinned, or the visible item when scrolled up); `q` closes the split | updated (#6008) |
 | `q` in Normal | Vim's macro key, as in any buffer | changed (#4055); was "leave the composer" |
 | `⌃U`, `⌃W` and the other readline keys in Insert | Edit the line, as in every prompt | shipped (#4055) |
 | Paste of image file paths (`⌘V`, or a drop on a terminal) | Attach each image as a numbered marker, `󰋩 [Image 1]`, at the cursor; in Normal mode after it | new (#5296) |

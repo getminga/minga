@@ -4,7 +4,7 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
   Matches the visual segmentation used by the native frontends (`AgentChatView.swift` and `rust/minga-gtk/src/surface/agent/transcript.rs`):
 
-  - `{:usage, _}` entries are skipped without breaking an activity rail (they fold onto the closing reply).
+  - `{:usage, _}` entries flush any open activity rail and are skipped, matching macOS `AgentChatView.swift` and GTK `rust/minga-gtk/src/surface/agent/transcript.rs`.
   - Consecutive `{:thinking, ...}` and `{:tool_call, _}` (or `{:styled_tool_call, _, _}`) entries collapse into a single `:rail` item anchored at the first entry's stable id.
   - `{:user, ...}` entries become standalone `:user` items.
   - `{:assistant, text}` entries become a `:reply` item followed by one `:code_block` item per fenced code block returned by `MingaAgent.Markdown.extract_code_blocks/1` (0-based `block_index`).
@@ -92,6 +92,155 @@ defmodule MingaEditor.Agent.TranscriptNav do
     end)
   end
 
+  @doc "Resolves the navigable item visible at `scroll`, falling back to `last(items)` when pinned or when line offsets are unavailable."
+  @spec item_at_scroll(TranscriptProjection.t(), [item()], Minga.Editing.Scroll.t()) ::
+          target() | nil
+  def item_at_scroll(_projection, [], _scroll), do: nil
+  def item_at_scroll(_projection, items, %{pinned: true}), do: last(items)
+
+  def item_at_scroll(%TranscriptProjection{} = projection, items, scroll) do
+    case TranscriptProjection.line_count(projection) do
+      0 ->
+        last(items)
+
+      total ->
+        target_line = Minga.Editing.resolve_scroll(scroll, total, 1)
+
+        exact_item_at_line(projection, items, target_line) ||
+          enclosing_item_at_line(projection, items, target_line) ||
+          last(items)
+    end
+  end
+
+  @spec exact_item_at_line(TranscriptProjection.t(), [item()], non_neg_integer()) ::
+          target() | nil
+  defp exact_item_at_line(projection, items, target_line) do
+    case TranscriptProjection.line_at(projection, target_line) do
+      {id, {:assistant, text}, local_offset, :code} when is_binary(text) ->
+        block_idx = code_block_index_at_offset(text, local_offset)
+        find_target(items, id, block_idx)
+
+      {id, _msg, _offset, _type} ->
+        find_target(items, id, -1)
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec find_target([item()], pos_integer(), integer()) :: target() | nil
+  defp find_target(items, entry_id, block_idx) do
+    if Enum.any?(items, fn {id, blk, _kind} -> id == entry_id and blk == block_idx end),
+      do: {entry_id, block_idx}
+  end
+
+  @spec enclosing_item_at_line(TranscriptProjection.t(), [item()], non_neg_integer()) ::
+          target() | nil
+  defp enclosing_item_at_line(projection, items, target_line) do
+    projection
+    |> locate_items(items)
+    |> pick_enclosing_item(target_line)
+  end
+
+  @spec locate_items(TranscriptProjection.t(), [item()]) ::
+          [{non_neg_integer(), pos_integer(), integer()}]
+  defp locate_items(projection, items) do
+    Enum.flat_map(items, fn {id, block, _kind} ->
+      case TranscriptProjection.start_line(projection, id) do
+        line when is_integer(line) -> [{line, id, block}]
+        nil -> []
+      end
+    end)
+  end
+
+  @spec pick_enclosing_item([{non_neg_integer(), pos_integer(), integer()}], non_neg_integer()) ::
+          target() | nil
+  defp pick_enclosing_item([], _target_line), do: nil
+
+  defp pick_enclosing_item([{_first_line, first_id, first_block} | _rest] = located, target_line) do
+    case Enum.filter(located, fn {line, _id, _blk} -> line <= target_line end) do
+      [] ->
+        {first_id, first_block}
+
+      matches ->
+        {max_line, _id, _blk} = Enum.max_by(matches, &elem(&1, 0))
+        {_line, id, blk} = Enum.find(matches, fn {line, _id, _blk} -> line == max_line end)
+        {id, blk}
+    end
+  end
+
+  @spec code_block_index_at_offset(String.t(), non_neg_integer()) :: non_neg_integer()
+  defp code_block_index_at_offset(text, offset) do
+    text
+    |> :binary.split("\n", [:global])
+    |> Enum.take(offset + 1)
+    |> walk_code_block_fences(0, false)
+  end
+
+  @spec walk_code_block_fences([String.t()], non_neg_integer(), boolean()) :: non_neg_integer()
+  defp walk_code_block_fences([], block_idx, _open?), do: block_idx
+
+  defp walk_code_block_fences([line], block_idx, _open?) do
+    _ = line
+    block_idx
+  end
+
+  defp walk_code_block_fences([line | rest], block_idx, open?) do
+    if String.starts_with?(String.trim_leading(line), "```") do
+      if open?,
+        do: walk_code_block_fences(rest, block_idx + 1, false),
+        else: walk_code_block_fences(rest, block_idx, true)
+    else
+      walk_code_block_fences(rest, block_idx, open?)
+    end
+  end
+
+  @doc "Resolves a reported `{entry_id, block_index}` viewport anchor against `items` and `entries`: prefers exact match, maps activity-rail member entries to `{rail_anchor_id, -1}`, then falls back to whole entry `{entry_id, -1}`, else nil."
+  @spec resolve_anchor([item()], TranscriptProjection.t() | [raw_entry()], target() | nil) ::
+          target() | nil
+  def resolve_anchor(_items, _entries, nil), do: nil
+  def resolve_anchor([], _entries, _anchor), do: nil
+
+  def resolve_anchor(items, %TranscriptProjection{} = projection, anchor) do
+    resolve_anchor(items, TranscriptProjection.presentation(projection), anchor)
+  end
+
+  def resolve_anchor(items, entries, {entry_id, block_index})
+      when is_list(items) and is_list(entries) and is_integer(entry_id) and
+             is_integer(block_index) do
+    find_target(items, entry_id, block_index) ||
+      find_rail_anchor(items, entries, entry_id) ||
+      find_target(items, entry_id, -1)
+  end
+
+  @spec find_rail_anchor([item()], [raw_entry()], pos_integer()) :: target() | nil
+  defp find_rail_anchor(items, entries, target_entry_id) do
+    entries
+    |> find_rail_anchor_id(target_entry_id, nil)
+    |> case do
+      nil -> nil
+      anchor_id -> find_target(items, anchor_id, -1)
+    end
+  end
+
+  @spec find_rail_anchor_id([raw_entry()], pos_integer(), pos_integer() | nil) ::
+          pos_integer() | nil
+  defp find_rail_anchor_id([], _target_entry_id, _rail_id), do: nil
+
+  defp find_rail_anchor_id([entry | rest], target_entry_id, rail_id) do
+    {id, msg} = unwrap_entry(entry)
+
+    if rail_activity?(msg) do
+      anchor_id = rail_id || id
+
+      if id == target_entry_id,
+        do: anchor_id,
+        else: find_rail_anchor_id(rest, target_entry_id, anchor_id)
+    else
+      find_rail_anchor_id(rest, target_entry_id, nil)
+    end
+  end
+
   @doc "Resolves a visible transcript entry by stable id."
   @spec resolve_entry(TranscriptProjection.t() | [raw_entry()], pos_integer()) ::
           {pos_integer(), term()} | nil
@@ -114,7 +263,7 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
   @spec accumulate(pos_integer(), term(), [item()], pos_integer() | nil) ::
           {[item()], pos_integer() | nil}
-  defp accumulate(_id, {:usage, _usage}, acc, rail_id), do: {acc, rail_id}
+  defp accumulate(_id, {:usage, _usage}, acc, rail_id), do: {flush_rail(acc, rail_id), nil}
 
   defp accumulate(id, msg, acc, rail_id) when is_integer(id) and id > 0 do
     cond do

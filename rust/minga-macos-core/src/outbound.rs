@@ -514,6 +514,12 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         },
         op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM => GuiAction::ChatScrolledAwayFromBottom,
         op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM => GuiAction::ChatReturnedToBottom,
+        // chat_visible_anchor: u32s[0] epoch, u32s[1] entry id, i32s[0] block index (-1 whole entry/rail, >= 0 code block).
+        op::GUI_ACTION_CHAT_VISIBLE_ANCHOR => GuiAction::ChatVisibleAnchor {
+            epoch: s.u32s[0],
+            entry_id: s.u32s[1],
+            block_index: s.i32s[0],
+        },
         // picker_query_changed: u32s[0] generation, u32s[1] edit seq, bytes[0] query.
         op::GUI_ACTION_PICKER_QUERY_CHANGED => GuiAction::PickerQueryChanged {
             generation: s.u32s[0],

@@ -1326,6 +1326,9 @@ fn agent_conversation() -> String {
     let divider_rule_op = conversation::DIVIDER_RULE_OPACITY;
     let hover_pill_op = conversation::HOVER_META_PILL_OPACITY;
     let hover_border_op = conversation::HOVER_META_BORDER_OPACITY;
+    let focus_bar_w = conversation::FOCUS_BAR_WIDTH_PX;
+    let focus_wash_op = conversation::FOCUS_WASH_OPACITY;
+    let focus_border_op = conversation::FOCUS_BORDER_OPACITY;
     let raised_card = "mix(@minga_surface_raised, shade(@minga_surface, 1.35), 0.85)";
     format!(
         "
@@ -1709,6 +1712,38 @@ button.minga-agent-sticky-bar:hover {{
 .minga-agent-hover-meta:backdrop {{
   color: alpha(@minga_text_muted, 0.78);
   border-color: alpha(@minga_border, 0.24);
+}}
+.minga-agent-turn-you.minga-agent-item-focused {{
+  background-color: alpha(@minga_focus, {focus_wash_op});
+  border-color: alpha(@minga_focus, {focus_border_op});
+}}
+.minga-agent-chat.minga-light-theme .minga-agent-turn-you.minga-agent-item-focused,
+.minga-subagent-peek.minga-light-theme .minga-agent-turn-you.minga-agent-item-focused {{
+  background-color: alpha(@minga_focus, {focus_wash_op});
+  border-color: alpha(@minga_focus, {focus_border_op});
+}}
+.minga-agent-rail.minga-agent-item-focused,
+.minga-agent-reply-focused {{
+  padding-left: {sm}px;
+  border-left: {focus_bar_w}px solid @minga_focus;
+  background-color: alpha(@minga_focus, {focus_wash_op});
+  border-radius: {radius_sm}px;
+}}
+.minga-agent-code-card.minga-agent-item-focused {{
+  border-color: alpha(@minga_focus, {focus_border_op});
+  border-left: {focus_bar_w}px solid @minga_focus;
+  background-color: alpha(@minga_focus, {focus_wash_op});
+}}
+.minga-agent-focus-meta {{
+  margin-top: {xs}px;
+  font-size: {caption}px;
+  font-family: monospace;
+  color: @minga_text_muted;
+}}
+.minga-agent-rail-focus-hint {{
+  font-size: {caption}px;
+  font-family: monospace;
+  color: @minga_focus;
 }}
 
 .minga-agent-chat button.minga-agent-follow-pill {{

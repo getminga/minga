@@ -15,6 +15,7 @@ use crate::generated::decode::{
     decode_gui_agent_chat_pending_model_change, decode_gui_agent_chat_prompt_presentation,
     decode_gui_agent_chat_queue_target, decode_gui_agent_chat_reply_chrome,
     decode_gui_agent_chat_stop_key_hint, decode_gui_agent_chat_thinking_options,
+    decode_gui_agent_chat_transcript_focus,
 };
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
@@ -22,6 +23,7 @@ use crate::generated::messages::{
     GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPaneTarget,
     GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
     GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint, GuiAgentChatThinkingOptions,
+    GuiAgentChatTranscriptFocus,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
@@ -81,6 +83,8 @@ pub enum AgentChatSection {
     ReplyChrome(GuiAgentChatReplyChrome),
     /// 0x1A. The key the current keyboard scope advertises for Stop; an empty key advertises none.
     StopKeyHint(GuiAgentChatStopKeyHint),
+    /// 0x1B. Keyboard focus inside the conversation transcript and one-shot activity rail toggle signal.
+    TranscriptFocus(GuiAgentChatTranscriptFocus),
 }
 
 /// Section 0x03: the retained composer prompt.
@@ -307,6 +311,7 @@ impl AgentChatSection {
             AgentChatSection::PaneTarget(_) => 0x18,
             AgentChatSection::ReplyChrome(_) => 0x19,
             AgentChatSection::StopKeyHint(_) => 0x1A,
+            AgentChatSection::TranscriptFocus(_) => 0x1B,
         }
     }
 }
@@ -462,6 +467,10 @@ fn read_section_body(
         },
         0x1A => match decode_gui_agent_chat_stop_key_hint(cursor) {
             Ok(v) => AgentChatSection::StopKeyHint(v),
+            Err(e) => return Err(e),
+        },
+        0x1B => match decode_gui_agent_chat_transcript_focus(cursor) {
+            Ok(v) => AgentChatSection::TranscriptFocus(v),
             Err(e) => return Err(e),
         },
         _ => {
@@ -1065,6 +1074,10 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
             AgentChatSection::StopKeyHint(h) => (
                 "StopKeyHint",
                 crate::generated::golden::golden_gui_agent_chat_stop_key_hint(h),
+            ),
+            AgentChatSection::TranscriptFocus(tf) => (
+                "TranscriptFocus",
+                crate::generated::golden::golden_gui_agent_chat_transcript_focus(tf),
             ),
         };
         fields.push(entry);

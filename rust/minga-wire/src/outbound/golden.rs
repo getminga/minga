@@ -562,6 +562,11 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         },
         "chat_scrolled_away_from_bottom" => GuiAction::ChatScrolledAwayFromBottom,
         "chat_returned_to_bottom" => GuiAction::ChatReturnedToBottom,
+        "chat_visible_anchor" => GuiAction::ChatVisibleAnchor {
+            epoch: u32_of(v, "Epoch"),
+            entry_id: u32_of(v, "EntryID"),
+            block_index: u32_of(v, "BlockIndex") as i32,
+        },
         "picker_query_changed" => GuiAction::PickerQueryChanged {
             generation: u32_of(v, "Generation"),
             edit_seq: u32_of(v, "EditSeq"),

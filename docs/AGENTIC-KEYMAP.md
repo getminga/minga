@@ -363,30 +363,32 @@ These apply while the composer is not focused.
 
 | Keys | Action |
 |------|--------|
-| `j` / `k` | Scroll down / up one line |
-| `⌃D` / `⌃U` | Scroll down / up ten lines |
-| `gg` / `G` | Go to the top / bottom |
+| `j` / `k` | Move keyboard focus to the next / previous conversation item (user prompt, activity rail, Minga reply, code block) and scroll it into view |
+| `⌃D` / `⌃U` | Scroll down / up ten lines and clear item focus while paging |
+| `gg` / `G` | Focus the first / last conversation item and scroll to top / bottom |
 | `/` | Search the agent transcript |
 | `n` / `N` | Next / previous match |
+| `za` | Expand or fold the focused activity rail |
 | `zA` | Expand or collapse every tool call and thinking block |
 | `]c` / `[c` | Next / previous code block |
 | `]f` / `[f` | Next / previous file the agent changed |
 | `]F` | Browse all the files the agent changed |
-| `y` | Copy the code block at the cursor |
-| `Y` | Copy the whole message at the cursor |
+| `y` | Copy the focused code block (or first block of a focused reply) |
+| `Y` | Copy the focused message |
 | `gf` | Choose a verified completed edit step and open its exact local file |
-| `ga` | Apply the code block at the cursor to its file |
-| `gp` | Pin or unpin the message |
+| `ga` | Apply the focused code block to its file |
+| `gp` | Pin or unpin the focused message |
 | `gd` | Go to definition |
 | `gb` | Go back to the source line, after `SPC a W` brought you here |
-| `i`, `a`, `A` or `↩` | Focus the composer |
+| `↩` | Expand or fold a focused activity rail; otherwise focus the composer |
+| `i`, `a`, `A` | Focus the composer |
 | `s` | Switch agent |
 | `Tab` | Open the agent's review |
 | `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` everywhere) |
 | `r` | Retry or set up a provider, when the agent failed to start |
 | `?` | Show or hide Help |
 | `q` | Close the conversation and return to the pane that opened it |
-| `esc` | Close whatever is open on top (Help, search). With nothing open, return to where you were |
+| `esc` | Close whatever is open on top (Help, search). From composer Normal mode, enter transcript item navigation focusing the latest item (or the visible item when scrolled up). With nothing open, return to where you were |
 
 Leader keys work here too, and `:` opens the command line, so `:w`, `:qa` and `:agent-models` work from the conversation. While a leader sequence, the command line or a search is waiting for input, every key goes to it: `SPC h k` followed by `q` describes `q` and does not close the view, and `:x` never rejects a change.
 

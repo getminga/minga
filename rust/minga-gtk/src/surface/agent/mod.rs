@@ -723,6 +723,14 @@ impl AgentChatSurface {
         let actions_enabled = chat.lifecycle.is_none();
         self.transcript
             .update(transcript, turn_active, show_working_tail, actions_enabled);
+        self.transcript.apply_transcript_focus(
+            chat.focused_entry_id,
+            chat.focused_block_index,
+            chat.rail_toggle_entry_id,
+            chat.rail_toggle_gen,
+            chat.scroll_cmd,
+            chat.scroll_gen,
+        );
 
         self.question.set_question(chat.question.as_ref(), None);
         self.question_slot.set_sensitive(actions_enabled);

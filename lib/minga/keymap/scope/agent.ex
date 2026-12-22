@@ -336,7 +336,7 @@ defmodule Minga.Keymap.Scope.Agent do
     # key was consumed by the trie and the Mode FSM never saw it.
     #
     # g-prefix: domain + vim standard commands
-    |> Bindings.bind(~k(g g), :move_to_document_start, "Go to top")
+    |> Bindings.bind(~k(g g), :agent_nav_top, "Go to top")
     |> Bindings.bind(~k(g .), :act_menu, "Act on the current target")
     |> Bindings.bind(~k(g f), :agent_open_transcript_source, "Open source from completed step")
     |> Bindings.bind(~k(g a), :agent_apply_code_block, "Compare proposed code")
@@ -344,6 +344,7 @@ defmodule Minga.Keymap.Scope.Agent do
     |> Bindings.bind(~k(g d), :goto_definition, "Go to definition")
     |> Bindings.bind(~k(g b), :agent_provenance_return, "Back to source line")
     # z-prefix: domain fold/collapse commands
+    |> Bindings.bind(~k(z a), :agent_toggle_focused_rail, "Toggle focused activity rail")
     |> Bindings.bind(~k(z A), :agent_toggle_all_collapse, "Toggle all collapsible blocks")
     # ]-prefix: semantic navigation (domain-specific)
     |> Bindings.bind(~k(] f), :timeline_next_file, "Next changed file")
@@ -357,7 +358,7 @@ defmodule Minga.Keymap.Scope.Agent do
     |> Bindings.bind(~k(i), :agent_focus_input, "Focus input")
     |> Bindings.bind(~k(a), :agent_focus_input, "Focus input")
     |> Bindings.bind(~k(A), :agent_focus_input, "Focus input (append)")
-    |> Bindings.bind(~k(RET), :agent_focus_input, "Focus input")
+    |> Bindings.bind(~k(RET), :agent_activate_focused, "Activate focused item / focus input")
     # Panel
     |> Bindings.bind(~k(TAB), :agent_switch_focus, "Focus Review")
     # Search keys are intentionally left unbound here for the input stack.
@@ -529,6 +530,7 @@ defmodule Minga.Keymap.Scope.Agent do
        ]},
       {"Fold / Collapse",
        [
+         {"za / Enter", "Toggle focused activity rail"},
          {"zA", "Toggle all collapsible blocks"}
        ]},
       {"Jump",

@@ -39,6 +39,8 @@ pub const BOTTOM_SLACK: f64 = 50.0;
 pub const SCROLL_EPSILON: f64 = 1.0;
 /// Follow-output pill fade duration (`AgentChatView.swift:323`).
 pub const PILL_FADE_MS: u32 = 200;
+/// Debounce window before emitting a settled `chat_visible_anchor` while unpinned.
+pub const ANCHOR_DEBOUNCE_MS: u64 = 120;
 /// Scroll-to-bottom ease-out duration (`AgentChatView.swift:794`).
 pub const SCROLL_DURATION_US: i64 = 150_000;
 /// How many of its newest lines live thinking displays (`AgentChatView.liveThinkingLines`).
@@ -186,6 +188,182 @@ pub fn format_hover_metadata(occurred_at_unix_ms: u64, usage: Option<Usage>) -> 
         None
     } else {
         Some(parts.join(" \u{00b7} "))
+    }
+}
+
+/// Formats the metadata and contextual shortcut strip revealed while a transcript item holds keyboard focus.
+#[must_use]
+pub fn format_focus_metadata_line(
+    occurred_at_unix_ms: u64,
+    usage: Option<Usage>,
+    keys: &[&str],
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(meta) = format_hover_metadata(occurred_at_unix_ms, usage) {
+        parts.push(meta);
+    }
+    for key in keys {
+        if !key.is_empty() {
+            parts.push((*key).to_string());
+        }
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// Inline contextual shortcut hint for a focused activity rail.
+#[must_use]
+pub fn rail_focus_hint_text(folded: bool) -> &'static str {
+    if folded {
+        "\u{21a9} / za expand"
+    } else {
+        "\u{21a9} / za fold"
+    }
+}
+
+/// Tracks the per-conversation `rail_toggle_gen` baseline (`docs/GUI_PROTOCOL.md` section 0x1B).
+/// The first observed generation establishes the baseline and returns `None`; only strictly
+/// increasing generations with a non-zero `entry_id` return `Some(entry_id)`.
+pub fn next_rail_toggle_target(
+    baseline: &mut Option<u32>,
+    toggle_gen: u32,
+    entry_id: u32,
+) -> Option<u32> {
+    let Some(prev) = *baseline else {
+        *baseline = Some(toggle_gen);
+        return None;
+    };
+    if toggle_gen > prev {
+        *baseline = Some(toggle_gen);
+        (entry_id > 0).then_some(entry_id)
+    } else {
+        None
+    }
+}
+
+/// One-shot transcript scroll commands delivered in section `0x1B` (`docs/GUI_PROTOCOL.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollCommand {
+    PageDown = 1,
+    PageUp = 2,
+    Bottom = 3,
+    Top = 4,
+}
+
+impl ScrollCommand {
+    #[must_use]
+    pub fn from_wire(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::PageDown),
+            2 => Some(Self::PageUp),
+            3 => Some(Self::Bottom),
+            4 => Some(Self::Top),
+            _ => None,
+        }
+    }
+}
+
+/// Tracks the per-conversation `scroll_gen` baseline (`docs/GUI_PROTOCOL.md` section 0x1B).
+/// The first observed generation establishes the baseline and returns `None`; strictly
+/// increasing generations return the latest `ScrollCommand` once and advance the baseline.
+pub fn next_scroll_command(
+    baseline: &mut Option<u32>,
+    scroll_gen: u32,
+    scroll_cmd: u8,
+) -> Option<ScrollCommand> {
+    let Some(prev) = *baseline else {
+        *baseline = Some(scroll_gen);
+        return None;
+    };
+    if scroll_gen > prev {
+        *baseline = Some(scroll_gen);
+        ScrollCommand::from_wire(scroll_cmd)
+    } else {
+        None
+    }
+}
+
+/// Vertical bounds of one navigable transcript item relative to the transcript list box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavigableItemBounds {
+    pub entry_id: u32,
+    pub block_index: i32,
+    pub top_y: f64,
+    pub bottom_y: f64,
+}
+
+impl NavigableItemBounds {
+    fn distance_to(self, center_y: f64) -> f64 {
+        if center_y < self.top_y {
+            self.top_y - center_y
+        } else if center_y > self.bottom_y {
+            center_y - self.bottom_y
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Selects the navigable transcript item intersecting the vertical center of the viewport,
+/// preferring a fenced code block card over its enclosing reply, and falling back to the
+/// nearest navigable item when the center lands on a gap or divider (`docs/GUI_PROTOCOL.md`).
+#[must_use]
+pub fn select_center_navigable_item(
+    items: &[NavigableItemBounds],
+    viewport_top: f64,
+    viewport_height: f64,
+) -> Option<(u32, i32)> {
+    if items.is_empty() || viewport_height <= 0.0 {
+        return None;
+    }
+    let center_y = viewport_top + viewport_height * 0.5;
+    if let Some(code_block) = items
+        .iter()
+        .find(|item| item.block_index >= 0 && item.top_y <= center_y && center_y <= item.bottom_y)
+    {
+        return Some((code_block.entry_id, code_block.block_index));
+    }
+    if let Some(whole) = items
+        .iter()
+        .find(|item| item.top_y <= center_y && center_y <= item.bottom_y)
+    {
+        return Some((whole.entry_id, whole.block_index));
+    }
+    items
+        .iter()
+        .min_by(|lhs, rhs| {
+            let ld = lhs.distance_to(center_y);
+            let rd = rhs.distance_to(center_y);
+            ld.total_cmp(&rd)
+                .then_with(|| rhs.block_index.cmp(&lhs.block_index))
+        })
+        .map(|item| (item.entry_id, item.block_index))
+}
+
+/// Returns whether a half-page scroll command lands inside the bottom follow threshold.
+#[must_use]
+pub fn half_page_reaches_bottom(direction: f64, target: f64, max_val: f64) -> bool {
+    direction > 0.0 && max_val - target <= BOTTOM_SLACK
+}
+
+/// Cancels a pending debounced anchor report when the epoch changes or auto-follow resumes.
+#[cfg(test)]
+fn should_emit_debounced_anchor(expected_gen: u64, current_gen: u64, is_following: bool) -> bool {
+    expected_gen == current_gen && !is_following
+}
+
+/// Transcript item currently holding keyboard focus (section 0x1B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranscriptFocusState {
+    pub entry_id: u32,
+    pub block_index: i32,
+}
+
+impl Default for TranscriptFocusState {
+    fn default() -> Self {
+        Self {
+            entry_id: 0,
+            block_index: -1,
+        }
     }
 }
 
@@ -1062,6 +1240,7 @@ struct RenderedTurn {
     hover_pill: Option<gtk::Label>,
     hover_meta_text: Rc<RefCell<String>>,
     hover_active: Rc<Cell<bool>>,
+    focus_meta_label: Option<gtk::Label>,
     header_widget: Option<gtk::Widget>,
     items: Vec<RenderedItem>,
 }
@@ -1114,6 +1293,13 @@ pub struct TranscriptView {
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
     reference_now_unix_ms: Rc<Cell<Option<u64>>>,
+    last_rail_toggle_gen: Cell<Option<u32>>,
+    last_scroll_gen: Cell<Option<u32>>,
+    anchor_debounce_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    anchor_generation: Rc<Cell<u64>>,
+    last_reported_anchor: Cell<Option<(u32, u32, i32)>>,
+    focus_state: Cell<TranscriptFocusState>,
+    last_scrolled_focus: Cell<TranscriptFocusState>,
 }
 
 impl TranscriptView {
@@ -1283,6 +1469,13 @@ impl TranscriptView {
             pending_catch_up: Rc::new(Cell::new(false)),
             pill_hide_timer: Rc::new(RefCell::new(None)),
             reference_now_unix_ms: Rc::new(Cell::new(None)),
+            last_rail_toggle_gen: Cell::new(None),
+            last_scroll_gen: Cell::new(None),
+            anchor_debounce_timer: Rc::new(RefCell::new(None)),
+            anchor_generation: Rc::new(Cell::new(0)),
+            last_reported_anchor: Cell::new(None),
+            focus_state: Cell::new(TranscriptFocusState::default()),
+            last_scrolled_focus: Cell::new(TranscriptFocusState::default()),
         });
 
         let _ = view.self_weak.set(Rc::downgrade(&view));
@@ -1536,6 +1729,8 @@ impl TranscriptView {
             FollowDecision::Holding => {
                 if was_following {
                     self.set_following(false);
+                } else {
+                    self.schedule_debounced_anchor_report();
                 }
             }
         }
@@ -1560,6 +1755,8 @@ impl TranscriptView {
             FollowDecision::Holding => {
                 if was_following {
                     self.set_following(false);
+                } else {
+                    self.schedule_debounced_anchor_report();
                 }
             }
         }
@@ -1589,9 +1786,195 @@ impl TranscriptView {
         }
         self.update_follow_pill(!following);
         if following {
+            self.cancel_pending_anchor_report();
+            self.last_reported_anchor.set(None);
             self.sink.action(GuiAction::ChatReturnedToBottom);
         } else {
             self.sink.action(GuiAction::ChatScrolledAwayFromBottom);
+            self.report_visible_anchor_now();
+        }
+    }
+
+    fn cancel_pending_anchor_report(&self) {
+        self.anchor_generation
+            .set(self.anchor_generation.get().wrapping_add(1));
+        if let Some(timer) = self.anchor_debounce_timer.borrow_mut().take() {
+            timer.remove();
+        }
+    }
+
+    fn schedule_debounced_anchor_report(self: &Rc<Self>) {
+        if self.is_following() {
+            return;
+        }
+        self.cancel_pending_anchor_report();
+        let expected_gen = self.anchor_generation.get();
+        let weak = Rc::downgrade(self);
+        let timer_slot = Rc::clone(&self.anchor_debounce_timer);
+        let id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(ANCHOR_DEBOUNCE_MS),
+            move || {
+                *timer_slot.borrow_mut() = None;
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                if view.anchor_generation.get() != expected_gen || view.is_following() {
+                    return;
+                }
+                view.report_visible_anchor_now();
+            },
+        );
+        *self.anchor_debounce_timer.borrow_mut() = Some(id);
+    }
+
+    fn report_visible_anchor_now(&self) {
+        if self.is_following() {
+            return;
+        }
+        let Some(epoch) = self
+            .last_transcript
+            .borrow()
+            .as_ref()
+            .map(HeldTranscript::epoch)
+        else {
+            return;
+        };
+        let vadj = self.scroller.vadjustment();
+        let viewport_height = vadj.page_size();
+        if viewport_height <= 0.0 {
+            return;
+        }
+        let bounds = self.collect_navigable_item_bounds();
+        let Some((entry_id, block_index)) =
+            select_center_navigable_item(&bounds, vadj.value(), viewport_height)
+        else {
+            return;
+        };
+        let report = (epoch, entry_id, block_index);
+        if self.last_reported_anchor.get() == Some(report) {
+            return;
+        }
+        self.last_reported_anchor.set(Some(report));
+        self.sink.action(GuiAction::ChatVisibleAnchor {
+            epoch,
+            entry_id,
+            block_index,
+        });
+    }
+
+    fn collect_navigable_item_bounds(&self) -> Vec<NavigableItemBounds> {
+        let origin = graphene::Point::new(0.0, 0.0);
+        let rendered = self.rendered_turns.borrow();
+        let mut bounds = Vec::new();
+        for turn in rendered.iter() {
+            if turn.speaker == Speaker::You
+                && let Some(entry_id) = turn.user_entry_id
+                && entry_id > 0
+                && let Some(pt) = turn.wrapper.compute_point(&self.list_box, &origin)
+            {
+                let top_y = f64::from(pt.y());
+                let h = f64::from(turn.wrapper.height()).max(0.0);
+                bounds.push(NavigableItemBounds {
+                    entry_id,
+                    block_index: -1,
+                    top_y,
+                    bottom_y: top_y + h,
+                });
+            } else if turn.speaker == Speaker::Minga {
+                for item in &turn.items {
+                    match &item.snapshot.item {
+                        DisplayItem::ActivityRail { id, .. } if *id > 0 => {
+                            if let Some(pt) = item.widget.compute_point(&self.list_box, &origin) {
+                                let top_y = f64::from(pt.y());
+                                let h = f64::from(item.widget.height()).max(0.0);
+                                bounds.push(NavigableItemBounds {
+                                    entry_id: *id,
+                                    block_index: -1,
+                                    top_y,
+                                    bottom_y: top_y + h,
+                                });
+                            }
+                        }
+                        DisplayItem::Single { msg, .. } if msg.id > 0 => match &msg.body {
+                            MessageBody::Assistant { .. }
+                            | MessageBody::AssistantMarkdown { .. }
+                            | MessageBody::StyledAssistant { .. } => {
+                                if let Some(pt) = item.widget.compute_point(&self.list_box, &origin)
+                                {
+                                    let top_y = f64::from(pt.y());
+                                    let h = f64::from(item.widget.height()).max(0.0);
+                                    bounds.push(NavigableItemBounds {
+                                        entry_id: msg.id,
+                                        block_index: -1,
+                                        top_y,
+                                        bottom_y: top_y + h,
+                                    });
+                                }
+                                let mut code_cards = Vec::new();
+                                collect_descendants_with_class(
+                                    &item.widget,
+                                    "minga-agent-code-card",
+                                    &mut code_cards,
+                                );
+                                for (idx, card) in code_cards.into_iter().enumerate() {
+                                    if let Ok(block_index) = i32::try_from(idx)
+                                        && let Some(pt) =
+                                            card.compute_point(&self.list_box, &origin)
+                                    {
+                                        let top_y = f64::from(pt.y());
+                                        let h = f64::from(card.height()).max(0.0);
+                                        bounds.push(NavigableItemBounds {
+                                            entry_id: msg.id,
+                                            block_index,
+                                            top_y,
+                                            bottom_y: top_y + h,
+                                        });
+                                    }
+                                }
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        bounds
+    }
+
+    fn scroll_to_offset_now(&self, target: f64) {
+        let vadj = self.scroller.vadjustment();
+        let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+        let clamped = target.clamp(0.0, max_val);
+        let mut state = self.follow.borrow_mut();
+        if let Some(tick) = state.scroll_anim_tick.take() {
+            tick.remove();
+        }
+        state.programmatic_scroll = true;
+        drop(state);
+        vadj.set_value(clamped);
+        self.follow.borrow_mut().programmatic_scroll = false;
+    }
+
+    fn scroll_by_half_page(self: &Rc<Self>, direction: f64) {
+        let vadj = self.scroller.vadjustment();
+        let page = vadj.page_size();
+        if page <= 0.0 {
+            return;
+        }
+        let max_val = (vadj.upper() - page).max(0.0);
+        let current = vadj.value();
+        let target = (current + page * 0.5 * direction).clamp(0.0, max_val);
+        if (target - current).abs() < 0.5 {
+            return;
+        }
+        if half_page_reaches_bottom(direction, target, max_val) {
+            self.set_following(true);
+            self.scroll_to_offset_now(target);
+        } else {
+            self.set_following(false);
+            self.scroll_to_offset_now(target);
+            self.schedule_debounced_anchor_report();
         }
     }
 
@@ -1745,6 +2128,12 @@ impl TranscriptView {
         if epoch_changed {
             self.rail_states.borrow_mut().clear();
             self.rail_scroll_states.borrow_mut().clear();
+            self.last_rail_toggle_gen.set(None);
+            self.last_scroll_gen.set(None);
+            self.cancel_pending_anchor_report();
+            self.last_reported_anchor.set(None);
+            self.last_scrolled_focus
+                .set(TranscriptFocusState::default());
             {
                 let mut state = self.follow.borrow_mut();
                 state.following = true;
@@ -1999,7 +2388,317 @@ impl TranscriptView {
             }
         }
         drop(rendered);
+        self.apply_focus_in_place(self.focus_state.get());
         self.update_sticky_bar();
+    }
+
+    /// Applies section `0x1B` (`transcript_focus`) in place: updates the per-conversation
+    /// `rail_toggle_gen` and `scroll_gen` baselines, toggles the target rail or executes the
+    /// latest one-shot scroll command on strictly increasing generations, updates focus
+    /// classes/metadata/hints without rebuilding live turn widgets, and scrolls a newly focused
+    /// item into view (pausing auto-follow).
+    pub fn apply_transcript_focus(
+        self: &Rc<Self>,
+        focused_entry_id: u32,
+        focused_block_index: i32,
+        rail_toggle_entry_id: u32,
+        rail_toggle_gen: u32,
+        scroll_cmd: u8,
+        scroll_gen: u32,
+    ) {
+        let mut baseline = self.last_rail_toggle_gen.get();
+        let toggle_target =
+            next_rail_toggle_target(&mut baseline, rail_toggle_gen, rail_toggle_entry_id);
+        self.last_rail_toggle_gen.set(baseline);
+
+        if let Some(target_rail_id) = toggle_target {
+            let toggle_info = self.find_rail_toggle_info(target_rail_id);
+            if let Some((folded, attention_ids)) = toggle_info {
+                self.handle_rail_action(
+                    target_rail_id,
+                    RailUiAction::ToggleFold {
+                        folded: !folded,
+                        acknowledged_attention_ids: attention_ids,
+                    },
+                );
+            }
+        }
+
+        let mut scroll_baseline = self.last_scroll_gen.get();
+        let pending_scroll = next_scroll_command(&mut scroll_baseline, scroll_gen, scroll_cmd);
+        self.last_scroll_gen.set(scroll_baseline);
+
+        let next_focus = TranscriptFocusState {
+            entry_id: focused_entry_id,
+            block_index: focused_block_index,
+        };
+        self.focus_state.set(next_focus);
+        self.apply_focus_in_place(next_focus);
+
+        if let Some(cmd) = pending_scroll {
+            match cmd {
+                ScrollCommand::PageDown => self.scroll_by_half_page(1.0),
+                ScrollCommand::PageUp => self.scroll_by_half_page(-1.0),
+                ScrollCommand::Bottom => {
+                    self.set_following(true);
+                    self.scroll_to_bottom_now();
+                }
+                ScrollCommand::Top => {
+                    self.set_following(false);
+                    self.scroll_to_offset_now(0.0);
+                    self.schedule_debounced_anchor_report();
+                }
+            }
+            self.last_scrolled_focus.set(next_focus);
+        } else if next_focus.entry_id == 0 {
+            self.last_scrolled_focus
+                .set(TranscriptFocusState::default());
+        } else if next_focus != self.last_scrolled_focus.get() {
+            if self.is_latest_focus_target(next_focus) {
+                if self.is_following() {
+                    self.last_scrolled_focus.set(next_focus);
+                } else {
+                    self.set_following(true);
+                    self.scroll_to_bottom_now();
+                    if self.scroller.vadjustment().upper() > 0.0 {
+                        self.last_scrolled_focus.set(next_focus);
+                    }
+                }
+            } else {
+                self.set_following(false);
+                if self.scroll_to_focused_item(next_focus) {
+                    self.last_scrolled_focus.set(next_focus);
+                }
+            }
+        }
+    }
+
+    fn is_latest_focus_target(&self, focus: TranscriptFocusState) -> bool {
+        let rendered = self.rendered_turns.borrow();
+        let latest = rendered.iter().rev().find_map(|turn| {
+            turn.items
+                .iter()
+                .rev()
+                .find_map(|item| match &item.snapshot.item {
+                    DisplayItem::ActivityRail { id, .. } if *id > 0 => Some(TranscriptFocusState {
+                        entry_id: *id,
+                        block_index: -1,
+                    }),
+                    DisplayItem::Single { msg, .. } if msg.id > 0 => match &msg.body {
+                        MessageBody::User { .. } | MessageBody::UserSentNow { .. } => {
+                            Some(TranscriptFocusState {
+                                entry_id: msg.id,
+                                block_index: -1,
+                            })
+                        }
+                        MessageBody::Assistant { .. }
+                        | MessageBody::AssistantMarkdown { .. }
+                        | MessageBody::StyledAssistant { .. } => {
+                            let count = count_code_blocks_in_body(&msg.body);
+                            let block_index = if count > 0 {
+                                i32::try_from(count - 1).unwrap_or(-1)
+                            } else {
+                                -1
+                            };
+                            Some(TranscriptFocusState {
+                                entry_id: msg.id,
+                                block_index,
+                            })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        });
+        latest == Some(focus)
+    }
+
+    fn find_rail_toggle_info(&self, target_rail_id: u32) -> Option<(bool, Vec<u32>)> {
+        let rendered = self.rendered_turns.borrow();
+        for turn in rendered.iter() {
+            for item in &turn.items {
+                if let DisplayItem::ActivityRail {
+                    id,
+                    entries,
+                    is_active_phase,
+                    followed_by_prose,
+                } = &item.snapshot.item
+                    && *id == target_rail_id
+                {
+                    let analysis =
+                        RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
+                    return Some((
+                        item.snapshot.rail_folded,
+                        analysis.attention_entry_ids.clone(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    fn apply_focus_in_place(&self, focus: TranscriptFocusState) {
+        let rendered = self.rendered_turns.borrow();
+        for turn in rendered.iter() {
+            let mut turn_has_whole_focus = false;
+            let mut turn_focus_text = String::new();
+
+            if turn.speaker == Speaker::You {
+                let user_focused = focus.entry_id > 0
+                    && focus.block_index == -1
+                    && turn.user_entry_id == Some(focus.entry_id);
+                set_css_class(&turn.container, "minga-agent-item-focused", user_focused);
+                if user_focused {
+                    turn_has_whole_focus = true;
+                    turn_focus_text = format_focus_metadata_line(
+                        turn.occurred_at_unix_ms,
+                        None,
+                        &["Y copy", "i compose"],
+                    );
+                }
+            } else if turn.speaker == Speaker::Minga {
+                for item in &turn.items {
+                    match &item.snapshot.item {
+                        DisplayItem::ActivityRail { id, .. } => {
+                            let rail_focused = focus.entry_id > 0
+                                && focus.block_index == -1
+                                && *id == focus.entry_id;
+                            set_css_class(&item.widget, "minga-agent-item-focused", rail_focused);
+                            if let Some(hint) = find_descendant_with_class(
+                                &item.widget,
+                                "minga-agent-rail-focus-hint",
+                            )
+                            .and_then(|w| w.downcast::<gtk::Label>().ok())
+                            {
+                                hint.set_label(rail_focus_hint_text(item.snapshot.rail_folded));
+                                hint.set_visible(rail_focused);
+                            }
+                        }
+                        DisplayItem::Single { msg, .. } => {
+                            let is_msg_match = focus.entry_id > 0 && msg.id == focus.entry_id;
+                            let reply_focused = is_msg_match && focus.block_index == -1;
+                            set_css_class(&item.widget, "minga-agent-reply-focused", reply_focused);
+                            if reply_focused {
+                                turn_has_whole_focus = true;
+                                let has_code = message_has_code_blocks(&msg.body);
+                                let keys: &[&str] = if has_code {
+                                    &["Y copy", "y copy code", "i compose"]
+                                } else {
+                                    &["Y copy", "i compose"]
+                                };
+                                turn_focus_text = format_focus_metadata_line(
+                                    turn.occurred_at_unix_ms,
+                                    turn.usage,
+                                    keys,
+                                );
+                            }
+
+                            let mut code_cards = Vec::new();
+                            collect_descendants_with_class(
+                                &item.widget,
+                                "minga-agent-code-card",
+                                &mut code_cards,
+                            );
+                            for (idx, card) in code_cards.into_iter().enumerate() {
+                                let code_focused = is_msg_match
+                                    && focus.block_index >= 0
+                                    && usize::try_from(focus.block_index).ok() == Some(idx);
+                                set_css_class(&card, "minga-agent-item-focused", code_focused);
+                                if let Some(meta) =
+                                    find_descendant_with_class(&card, "minga-agent-focus-meta")
+                                        .and_then(|w| w.downcast::<gtk::Label>().ok())
+                                {
+                                    if code_focused {
+                                        let text = format_focus_metadata_line(
+                                            turn.occurred_at_unix_ms,
+                                            turn.usage,
+                                            &[
+                                                "y copy code",
+                                                "ga apply",
+                                                "Y copy reply",
+                                                "i compose",
+                                            ],
+                                        );
+                                        meta.set_label(&text);
+                                        meta.set_visible(!text.is_empty());
+                                    } else {
+                                        meta.set_visible(false);
+                                    }
+                                }
+                            }
+                        }
+                        DisplayItem::MilestoneGroup { .. }
+                        | DisplayItem::TimeDivider { .. }
+                        | DisplayItem::WorkingPlaceholder => {}
+                    }
+                }
+            }
+
+            if let Some(ref meta_lbl) = turn.focus_meta_label {
+                if turn_has_whole_focus && !turn_focus_text.is_empty() {
+                    meta_lbl.set_label(&turn_focus_text);
+                    meta_lbl.set_visible(true);
+                } else {
+                    meta_lbl.set_visible(false);
+                }
+            }
+        }
+    }
+
+    fn scroll_to_focused_item(&self, focus: TranscriptFocusState) -> bool {
+        let Some(widget) = self.find_focused_widget(focus) else {
+            return false;
+        };
+        let origin = graphene::Point::new(0.0, 0.0);
+        let Some(pt) = widget.compute_point(&self.list_box, &origin) else {
+            return false;
+        };
+        let vadj = self.scroller.vadjustment();
+        let page = vadj.page_size();
+        let max_val = (vadj.upper() - page).max(0.0);
+        let h = f64::from(widget.height());
+        let center_pad = ((page - h) * 0.5).max(0.0);
+        let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
+        let mut state = self.follow.borrow_mut();
+        state.programmatic_scroll = true;
+        drop(state);
+        vadj.set_value(target);
+        self.follow.borrow_mut().programmatic_scroll = false;
+        true
+    }
+
+    fn find_focused_widget(&self, focus: TranscriptFocusState) -> Option<gtk::Widget> {
+        let rendered = self.rendered_turns.borrow();
+        for turn in rendered.iter() {
+            if turn.speaker == Speaker::You && turn.user_entry_id == Some(focus.entry_id) {
+                return Some(turn.wrapper.clone());
+            }
+            for item in &turn.items {
+                match &item.snapshot.item {
+                    DisplayItem::ActivityRail { id, .. } if *id == focus.entry_id => {
+                        return Some(item.widget.clone());
+                    }
+                    DisplayItem::Single { msg, .. } if msg.id == focus.entry_id => {
+                        if focus.block_index >= 0 {
+                            let mut code_cards = Vec::new();
+                            collect_descendants_with_class(
+                                &item.widget,
+                                "minga-agent-code-card",
+                                &mut code_cards,
+                            );
+                            if let Ok(idx) = usize::try_from(focus.block_index)
+                                && let Some(card) = code_cards.get(idx)
+                            {
+                                return Some(card.clone());
+                            }
+                        }
+                        return Some(item.widget.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     fn reconcile_turn_items(
@@ -2046,7 +2745,11 @@ impl TranscriptView {
                     widget: new_widget,
                 };
             } else {
-                turn.container.append(&new_widget);
+                if let Some(ref meta) = turn.focus_meta_label {
+                    new_widget.insert_before(&turn.container, Some(meta));
+                } else {
+                    turn.container.append(&new_widget);
+                }
                 turn.items.push(RenderedItem {
                     snapshot: snap,
                     widget: new_widget,
@@ -2092,6 +2795,7 @@ impl TranscriptView {
                 hover_pill: None,
                 hover_meta_text: Rc::new(RefCell::new(String::new())),
                 hover_active: Rc::new(Cell::new(false)),
+                focus_meta_label: None,
                 header_widget: None,
                 items: rendered_items,
             };
@@ -2118,6 +2822,17 @@ impl TranscriptView {
                 widget,
             });
         }
+
+        let focus_meta_label = gtk::Label::builder()
+            .label("")
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-agent-focus-meta"])
+            .build();
+        container.append(&focus_meta_label);
 
         let hover_usage = if speaker == Speaker::Minga {
             usage
@@ -2180,6 +2895,7 @@ impl TranscriptView {
             hover_pill: Some(pill),
             hover_meta_text,
             hover_active,
+            focus_meta_label: Some(focus_meta_label),
             header_widget: None,
             items: rendered_items,
         }
@@ -2350,6 +3066,13 @@ impl TranscriptView {
         *self.last_transcript.borrow_mut() = None;
         self.rail_states.borrow_mut().clear();
         self.rail_scroll_states.borrow_mut().clear();
+        self.last_rail_toggle_gen.set(None);
+        self.last_scroll_gen.set(None);
+        self.cancel_pending_anchor_report();
+        self.last_reported_anchor.set(None);
+        self.focus_state.set(TranscriptFocusState::default());
+        self.last_scrolled_focus
+            .set(TranscriptFocusState::default());
         *self.active_user.borrow_mut() = None;
         self.sticky_wrap.set_visible(false);
         let mut rendered = self.rendered_turns.borrow_mut();
@@ -2375,6 +3098,77 @@ impl TranscriptView {
     pub fn list_box(&self) -> &gtk::Box {
         &self.list_box
     }
+}
+
+fn set_css_class(widget: &impl IsA<gtk::Widget>, class: &str, active: bool) {
+    if active {
+        if !widget.has_css_class(class) {
+            widget.add_css_class(class);
+        }
+    } else if widget.has_css_class(class) {
+        widget.remove_css_class(class);
+    }
+}
+
+fn find_descendant_with_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+    if root.has_css_class(class) {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_descendant_with_class(&c, class) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn collect_descendants_with_class(root: &gtk::Widget, class: &str, out: &mut Vec<gtk::Widget>) {
+    if root.has_css_class(class) {
+        out.push(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        collect_descendants_with_class(&c, class, out);
+        child = c.next_sibling();
+    }
+}
+
+fn count_fenced_code_blocks(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut open = false;
+    for line in text.split('\n') {
+        if line.trim_start().starts_with("```") {
+            if open {
+                open = false;
+            } else {
+                open = true;
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn count_code_blocks_in_body(body: &MessageBody) -> usize {
+    match body {
+        MessageBody::AssistantMarkdown { blocks } => blocks
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b.content,
+                    minga_wire::hand::agent_conversation::MarkdownContent::CodeBlock { .. }
+                )
+            })
+            .count(),
+        MessageBody::Assistant { text } => count_fenced_code_blocks(&checked_text(text)),
+        _ => 0,
+    }
+}
+
+fn message_has_code_blocks(body: &MessageBody) -> bool {
+    count_code_blocks_in_body(body) > 0
 }
 
 fn find_rail_toggle_button(root: &gtk::Widget) -> Option<gtk::Button> {
@@ -3172,5 +3966,148 @@ mod tests {
         assert!(!should_schedule_divider_refresh(true, None));
         assert!(!should_schedule_divider_refresh(false, Some(1_000)));
         assert!(!should_schedule_divider_refresh(true, Some(1_000)));
+    }
+
+    #[test]
+    fn rail_toggle_baseline_and_focus_metadata_formatting() {
+        let mut baseline = None;
+        // First observed value only establishes the baseline and never toggles.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 3, 17), None);
+        assert_eq!(baseline, Some(3));
+        // Repeated or lower generation never toggles.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 3, 17), None);
+        assert_eq!(next_rail_toggle_target(&mut baseline, 2, 17), None);
+        // Strictly increasing generation toggles non-zero target rail.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 4, 17), Some(17));
+        assert_eq!(baseline, Some(4));
+        // Zero entry id advances baseline without toggling.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 5, 0), None);
+        assert_eq!(baseline, Some(5));
+
+        assert_eq!(rail_focus_hint_text(true), "\u{21a9} / za expand");
+        assert_eq!(rail_focus_hint_text(false), "\u{21a9} / za fold");
+
+        let usage = Usage {
+            input: 1200,
+            output: 345,
+            cache_read: 0,
+            cache_write: 0,
+            cost_micros: 0,
+        };
+        let line = format_focus_metadata_line(0, Some(usage), &["Y copy", "i compose"]);
+        assert_eq!(
+            line,
+            "\u{2191} 1,200 \u{2193} 345 \u{00b7} Y copy \u{00b7} i compose"
+        );
+    }
+
+    #[test]
+    fn count_fenced_code_blocks_handles_adjacent_blocks() {
+        let text = "```elixir\n:one\n```\n```elixir\n:two\n```";
+        assert_eq!(count_fenced_code_blocks(text), 2);
+        assert_eq!(count_fenced_code_blocks("plain reply"), 0);
+    }
+
+    #[test]
+    fn scroll_command_baseline_coalescing_and_reset() {
+        let mut baseline = None;
+        // First observed value establishes baseline without scrolling.
+        assert_eq!(next_scroll_command(&mut baseline, 4, 1), None);
+        assert_eq!(baseline, Some(4));
+        // Equal or lower generation does not execute.
+        assert_eq!(next_scroll_command(&mut baseline, 4, 1), None);
+        assert_eq!(next_scroll_command(&mut baseline, 3, 2), None);
+        // Coalesced jump (gen + 2) executes the latest command once and advances baseline.
+        assert_eq!(
+            next_scroll_command(&mut baseline, 6, 3),
+            Some(ScrollCommand::Bottom)
+        );
+        assert_eq!(baseline, Some(6));
+        assert_eq!(next_scroll_command(&mut baseline, 6, 3), None);
+        // Unknown or none command byte advances baseline without executing.
+        assert_eq!(next_scroll_command(&mut baseline, 7, 0), None);
+        assert_eq!(baseline, Some(7));
+        assert_eq!(next_scroll_command(&mut baseline, 8, 99), None);
+        assert_eq!(baseline, Some(8));
+        // Resetting baseline on epoch change makes the next observation a baseline again.
+        baseline = None;
+        assert_eq!(next_scroll_command(&mut baseline, 20, 4), None);
+        assert_eq!(baseline, Some(20));
+        assert_eq!(
+            next_scroll_command(&mut baseline, 21, 4),
+            Some(ScrollCommand::Top)
+        );
+    }
+
+    #[test]
+    fn select_center_navigable_item_prefers_code_block_over_reply_and_handles_gaps() {
+        let items = [
+            NavigableItemBounds {
+                entry_id: 1,
+                block_index: -1,
+                top_y: 0.0,
+                bottom_y: 80.0,
+            },
+            NavigableItemBounds {
+                entry_id: 2,
+                block_index: -1,
+                top_y: 120.0,
+                bottom_y: 520.0,
+            },
+            NavigableItemBounds {
+                entry_id: 2,
+                block_index: 0,
+                top_y: 180.0,
+                bottom_y: 260.0,
+            },
+            NavigableItemBounds {
+                entry_id: 2,
+                block_index: 1,
+                top_y: 340.0,
+                bottom_y: 440.0,
+            },
+        ];
+        // Center at 220 intersects both reply 2 and code block 0; prefer code block 0.
+        assert_eq!(
+            select_center_navigable_item(&items, 120.0, 200.0),
+            Some((2, 0))
+        );
+        // Center at 300 intersects only reply 2 (between code blocks).
+        assert_eq!(
+            select_center_navigable_item(&items, 200.0, 200.0),
+            Some((2, -1))
+        );
+        // Center at 100 lands in gap between entry 1 (max 80) and entry 2 (min 120); tie prefers nearest.
+        assert_eq!(
+            select_center_navigable_item(&items, 0.0, 190.0),
+            Some((1, -1))
+        );
+        assert_eq!(
+            select_center_navigable_item(&items, 10.0, 200.0),
+            Some((2, -1))
+        );
+        // Empty items or zero height returns None.
+        assert_eq!(select_center_navigable_item(&[], 0.0, 200.0), None);
+        assert_eq!(select_center_navigable_item(&items, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn debounced_anchor_cancels_on_epoch_change_or_return_to_bottom() {
+        assert!(should_emit_debounced_anchor(5, 5, false));
+        // Epoch change or clear bumped generation.
+        assert!(!should_emit_debounced_anchor(5, 6, false));
+        // Returned to bottom before timer fired.
+        assert!(!should_emit_debounced_anchor(5, 5, true));
+    }
+
+    #[test]
+    fn half_page_scroll_reaches_bottom_only_when_paging_down_into_slack() {
+        // Paging down to the exact bottom or within BOTTOM_SLACK re-pins.
+        assert!(half_page_reaches_bottom(1.0, 500.0, 500.0));
+        assert!(half_page_reaches_bottom(1.0, 450.0, 500.0));
+        // Paging down above BOTTOM_SLACK stays unpinned.
+        assert!(!half_page_reaches_bottom(1.0, 449.5, 500.0));
+        // Paging up never re-pins even if still within BOTTOM_SLACK.
+        assert!(!half_page_reaches_bottom(-1.0, 480.0, 500.0));
     }
 }

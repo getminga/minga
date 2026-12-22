@@ -31,7 +31,7 @@ struct OutboundWireMessageTests {
         case agentQueueAction, subagentPeek, agentQuestionAction, agentStopTurn, agentReviewOpen, agentContinueTurn, agentStartRemedy, executeCommand
         case openFile, dropFiles, inlineObjectAction, gitStageFile, gitUnstageFile, gitDiscardFile, gitStageAll, gitUnstageAll, gitCommit
         case gitOpenFile, gitOpenDiff, gitPush, gitPull, gitFetch, gitCommitAmend, gitPullAndRetry, spaceLeaderGesture, whichKeyPress
-        case whichKeyBack, findPasteboardSearch, chatScrolledAwayFromBottom, chatReturnedToBottom, scrollToLine, scrollToVisualRank
+        case whichKeyBack, findPasteboardSearch, chatScrolledAwayFromBottom, chatReturnedToBottom, chatVisibleAnchor, scrollToLine, scrollToVisualRank
         case foldToggleAtLine, focusWindow, paneRowFit, configQuery, configUpdate, notificationDismiss, notificationAction
         case observatoryInspect, fontSizeAdjust, searchFocus, searchQuery, searchNext, searchPrevious, searchReplace, searchReplaceAll
         case searchDismiss
@@ -133,6 +133,7 @@ struct OutboundWireMessageTests {
             case .findPasteboardSearch: self = .findPasteboardSearch
             case .chatScrolledAwayFromBottom: self = .chatScrolledAwayFromBottom
             case .chatReturnedToBottom: self = .chatReturnedToBottom
+            case .chatVisibleAnchor: self = .chatVisibleAnchor
             case .scrollToLine: self = .scrollToLine
             case .scrollToVisualRank: self = .scrollToVisualRank
             case .foldToggleAtLine: self = .foldToggleAtLine
@@ -363,6 +364,9 @@ struct OutboundWireMessageTests {
         (.findPasteboardSearch(text: "", direction: 1), .fixture("gui_action.find_pasteboard_search.backward")),
         (.chatScrolledAwayFromBottom, .fixture("gui_action.chat_scrolled_away_from_bottom.empty")),
         (.chatReturnedToBottom, .fixture("gui_action.chat_returned_to_bottom.empty")),
+        (.chatVisibleAnchor(epoch: 7, entryID: 0, blockIndex: -1), .fixture("gui_action.chat_visible_anchor.clear")),
+        (.chatVisibleAnchor(epoch: 7, entryID: 42, blockIndex: 3), .fixture("gui_action.chat_visible_anchor.typical")),
+        (.chatVisibleAnchor(epoch: 7, entryID: 42, blockIndex: -1), .fixture("gui_action.chat_visible_anchor.whole_entry")),
         (.scrollToLine(windowID: 3, generation: maxU64, line: UInt32.max), .fixture("gui_action.scroll_to_line.typical")),
         (.scrollToVisualRank(windowID: 3, presentationID: 9, rank: 120), .fixture("gui_action.scroll_to_visual_rank.typical")),
         (.foldToggleAtLine(windowID: 2, generation: 5, bufferLine: 40), .fixture("gui_action.fold_toggle_at_line.typical")),
