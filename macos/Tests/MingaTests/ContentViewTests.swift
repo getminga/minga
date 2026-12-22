@@ -900,12 +900,24 @@ struct ContentViewTests {
             return
         }
         try expectAndPresent(initial, shownRow: 12.5)
-        try expectAndPresent(commit(2, top: 12, ack: first), shownRow: 12.5)
-        try expectAndPresent(commit(3, top: 16, ack: second), shownRow: 16.5)
-        let committed = try commit(4, top: 17, ack: third)
-        try expectAndPresent(committed, shownRow: 17.5)
         editor.mouseUp(with: try #require(mouseEvent(type: .leftMouseUp, locationInWindow: dragPoint, windowNumber: 0)))
-        try expectAndPresent(committed, shownRow: 17.5)
+        trackpadSample(editor, phase: .began)
+        trackpadSample(editor, points: 1, phase: .changed)
+        try expectAndPresent(initial, shownRow: 12.5) // Still inside the existing axis-lock threshold.
+        trackpadSample(editor, points: 4, phase: .changed)
+        let subRow = 5 / pitch
+        try expectAndPresent(initial, shownRow: 12.5 + subRow)
+        trackpadSample(editor, points: pitch, phase: .changed)
+        trackpadSample(editor, phase: .ended)
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 1, _, let fourth, anchorLine: 18, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected resumed precise input to extend the last hidden target")
+            return
+        }
+        try expectAndPresent(initial, shownRow: 13.5 + subRow)
+        try expectAndPresent(commit(2, top: 12, ack: first), shownRow: 13.5 + subRow)
+        try expectAndPresent(commit(3, top: 16, ack: second), shownRow: 17.5 + subRow)
+        try expectAndPresent(commit(4, top: 17, ack: third), shownRow: 18.5 + subRow)
+        try expectAndPresent(commit(5, top: 18, ack: fourth), shownRow: 18.5 + subRow)
     }
 
     @Test("a wrapped fractional rest clips text and selection, and the caret and pointer agree with it", .timeLimit(.minutes(1)))
@@ -932,7 +944,7 @@ struct ContentViewTests {
         let width = Int(frame.width * scale)
         let height = Int(frame.height * scale)
         editor.drawableSize = CGSize(width: width, height: height)
-        let fixture = WrappedScrollFixture()
+        let fixture = WrappedScrollFixture(gutterColumns: 4)
         let selection = GUIResidentSelection(type: .line, startRow: 3, startCol: 0, endRow: 3, endCol: 0)
         let gutter = Wire.WindowGutter(
             windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 3,
@@ -1005,30 +1017,38 @@ struct ContentViewTests {
         editor.mouseUp(with: try #require(mouseEvent(
             type: .leftMouseUp, locationInWindow: text.locationInWindow, windowNumber: window.windowNumber
         )))
-        // The exposed fourth row lies outside the three committed cells, but the
-        // clipped gutter and text both show it. The press must carry its row lease.
-        let edge = NSPoint(x: gutterPoint.x, y: pane.rect.maxY - distance / 2)
-        let edgeInWindow = editor.convert(edge, to: nil)
-        let rawCount = spy.mouseEventCalls.count
-        editor.mouseDown(with: try #require(mouseEvent(
-            type: .leftMouseDown, locationInWindow: edgeInWindow, windowNumber: window.windowNumber
-        )))
-        guard case .editorText(let gutterTarget, _, _, MOUSE_PRESS, _, _, _, _, _) = spy.actions.last else {
-            Issue.record("Expected a presented-row gutter press, not a clamped grid press")
-            return
+        func clickPresentedRow(at point: CGPoint, row: Int) throws {
+            let location = editor.convert(point, to: nil)
+            let rawCount = spy.mouseEventCalls.count
+            editor.mouseDown(with: try #require(mouseEvent(
+                type: .leftMouseDown, locationInWindow: location, windowNumber: window.windowNumber
+            )))
+            guard case .editorText(let pressed, _, _, MOUSE_PRESS, _, _, _, _, _) = spy.actions.last else {
+                Issue.record("Expected a presented text press at \(point) on row \(row)")
+                return
+            }
+            #expect(pressed == EditorTextTarget(
+                windowID: 1, presentationID: 80, rowIndex: UInt32(row), rowID: fixture.rows[row].rowId, utf16Offset: 0
+            ))
+            editor.mouseUp(with: try #require(mouseEvent(
+                type: .leftMouseUp, locationInWindow: location, windowNumber: window.windowNumber
+            )))
+            #expect(spy.mouseEventCalls.count == rawCount)
+            guard case .editorText(let released, _, _, MOUSE_RELEASE, _, _, _, _, _) = spy.actions.last else {
+                Issue.record("Expected the release to follow the presented press")
+                return
+            }
+            #expect(released.rowID == pressed.rowID)
         }
-        #expect(gutterTarget == EditorTextTarget(
-            windowID: 1, presentationID: 80, rowIndex: 3, rowID: fixture.rows[3].rowId, utf16Offset: 0
-        ))
-        editor.mouseUp(with: try #require(mouseEvent(
-            type: .leftMouseUp, locationInWindow: edgeInWindow, windowNumber: window.windowNumber
-        )))
-        #expect(spy.mouseEventCalls.count == rawCount)
-        guard case .editorText(let releaseTarget, _, _, MOUSE_RELEASE, _, _, _, _, _) = spy.actions.last else {
-            Issue.record("Expected the gutter release to follow its text capture")
-            return
-        }
-        #expect(releaseTarget.rowID == gutterTarget.rowID)
+
+        // A continuation has a presented start position even in the line-number gutter.
+        try clickPresentedRow(at: gutterPoint, row: 1)
+        // The fourth row is clipped into the three-row pane. Its gutter, leading
+        // padding and first glyph must all target the same row, not the grid's last row.
+        let edgeY = pane.rect.maxY - distance / 2
+        try clickPresentedRow(at: CGPoint(x: gutterPoint.x, y: edgeY), row: 3)
+        try clickPresentedRow(at: CGPoint(x: pane.rect.minX - CoreTextMetalRenderer.gutterRightGapPt / 2, y: edgeY), row: 3)
+        try clickPresentedRow(at: CGPoint(x: pane.rect.minX + 0.1, y: edgeY), row: 3)
 
         // The fourth (selected) row is pulled into the bottom of the three-row pane, not
         // painted below its clip. Compare flat cell backgrounds away from glyphs.
@@ -2715,8 +2735,8 @@ struct ContentViewTests {
         #expect(counted.count == 4..<11)
     }
 
-    @Test("a press at a row's start only places the cursor on a line's row or a fold header whose capsule follows its text")
-    func rowStartPressPlacesCursorOnlyWhereALineStarts() {
+    @Test("a gutter press can use a line or continuation, but does not activate a decoration-only capsule")
+    func rowStartPressPlacesCursorOnSourceRows() {
         func row(_ kind: GUIVisualRow.Kind, capsuleStart: UInt16? = nil) -> RenderRow {
             let spans = capsuleStart.map { start in
                 // A decoration fold's row starts with its capsule and keeps a count; a window fold's row ends with its capsule.
@@ -2731,7 +2751,7 @@ struct ContentViewTests {
         #expect(!EditorNSView.rowStartPressPlacesCursor(row(.foldStart(sourceLines: 1), capsuleStart: 0)), "the capsule would open the fold")
         #expect(!EditorNSView.rowStartPressPlacesCursor(row(.virtualLine)))
         #expect(!EditorNSView.rowStartPressPlacesCursor(row(.block)))
-        #expect(!EditorNSView.rowStartPressPlacesCursor(row(.wrapContinuation)))
+        #expect(EditorNSView.rowStartPressPlacesCursor(row(.wrapContinuation)))
         #expect(!EditorNSView.rowStartPressPlacesCursor(nil))
     }
 

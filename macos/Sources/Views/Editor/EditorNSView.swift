@@ -591,13 +591,16 @@ package final class EditorNSView: MTKView {
     /// finger lift, momentum, and acknowledgement of the whole rows. It never drives draws.
     var scrollTrackpadWindowId: UInt16?
 
-    /// Only needed once wheel input during a selection stops matching the pane's presentation.
-    /// Reconcile these already-predicted rows without displaying any newer wheel input.
-    struct TrackpadRestDuringSelection {
-        var pending: PendingVerticalScroll?
-        var remainder: CGFloat
+    /// The visible remainder while selection-time precise input accumulates separately.
+    var trackpadRemainderDuringSelection: CGFloat?
+
+    /// Contiguous runs of accepted rows that were not predicted during selection. Both
+    /// endpoints use the owning pane's normal row identities and acknowledgement fences.
+    struct HiddenTrackpadRows {
+        var before: PendingVerticalScroll?
+        var through: PendingVerticalScroll
     }
-    var trackpadRestDuringSelection: TrackpadRestDuringSelection?
+    var hiddenTrackpadRows: [HiddenTrackpadRows] = []
 
     /// Window whose rubber-band spring-back (AC2) is in flight. Like `scrollSettleWindowId`, it
     /// outlives the live gesture so the renderer keeps applying the elastic offset to that pane

@@ -50,7 +50,10 @@ extension EditorNSView {
         let capturedWindow = textGestureWindows[button]
         let layout = dispatcher.visibleEditorPresentation?.textLayout
         let commandHover = eventType == MOUSE_MOTION && modifiers & Self.commandHoverModifier != 0
-        let hit = layout?.hit(at: point, capturedWindowID: capturedWindow, snapToRow: !commandHover)
+        let hit = layout.flatMap {
+            $0.hit(at: point, capturedWindowID: capturedWindow, snapToRow: !commandHover)
+                ?? (eventType == MOUSE_PRESS ? presentedTextInsetHit(at: point, layout: $0) : nil)
+        }
         if eventType == MOUSE_RELEASE { textGestureWindows.removeValue(forKey: button) }
         guard let hit else {
             if eventType == MOUSE_MOTION {
@@ -77,6 +80,22 @@ extension EditorNSView {
         let col = eventType == MOUSE_MOTION ? cellColumn(at: point, row: row) : 0
         encoder.send(.editorText(target: hit.target, button: button, modifiers: modifiers, eventType: eventType, clickCount: clickCount, scrollX: eventType == MOUSE_DRAG ? hit.scrollX : 0, scrollY: eventType == MOUSE_DRAG ? hit.scrollY : 0, anchorRow: UInt16(clamping: row), anchorCol: UInt16(clamping: col)))
         return true
+    }
+
+    /// The gap before the glyphs is part of the text, not a raw grid cell.
+    /// Clamp to the shown row's first text position within the same pane aperture.
+    private func presentedTextInsetHit(at point: CGPoint, layout: PresentedTextLayout) -> PresentedTextLayout.Hit? {
+        guard let snapshot = editorPresentationSnapshot, snapshot.drawsGutterMargins,
+              dividerHitState(at: point) == .none else { return nil }
+        for pane in layout.panes where pane.windowID != 65534 {
+            let textLeft = pane.rect.minX
+            guard point.x >= textLeft - CoreTextMetalRenderer.gutterRightGapPt, point.x < textLeft,
+                  point.y >= pane.rect.minY, point.y < pane.rect.maxY,
+                  let surface = snapshot.surface(for: pane.windowID),
+                  paneContentFrame(for: surface, snapshot: snapshot).contains(point) else { continue }
+            return layout.hit(at: CGPoint(x: textLeft, y: point.y), capturedWindowID: pane.windowID, snapToRow: false)
+        }
+        return nil
     }
 
     // MARK: - Mouse
@@ -604,15 +623,15 @@ extension EditorNSView {
         return .sent
     }
 
-    /// Whether a text press at the start of `row` only places the cursor, as a gutter press does: a virtual, block or wrapped row has no line start there, and a fold header that begins with its capsule would open the fold.
+    /// Whether this gutter row can route to a source position without activating an object or fold capsule.
     package static func rowStartPressPlacesCursor(_ row: RenderRow?) -> Bool {
         guard let row else { return false }
         switch row.kind {
-        case .normal:
+        case .normal, .wrapContinuation:
             return true
         case .foldStart:
             return (CoreTextMetalRenderer.foldCapsuleSpan(of: row)?.startCol ?? 1) > 0
-        case .virtualLine, .block, .wrapContinuation:
+        case .virtualLine, .block:
             return false
         }
     }

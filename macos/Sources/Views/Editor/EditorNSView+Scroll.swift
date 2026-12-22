@@ -658,11 +658,11 @@ extension EditorNSView {
         let selecting = isSelectionDragActive
         if selecting {
             holdTrackpadRestDuringSelection()
-        } else if let held = trackpadRestDuringSelection {
-            scrollAccumulator.pixelOffsetY = held.remainder
-            trackpadRestDuringSelection = nil
+        } else if let remainder = trackpadRemainderDuringSelection {
+            scrollAccumulator.pixelOffsetY = remainder
+            trackpadRemainderDuringSelection = nil
         }
-        var pendingLines = selecting ? 0 : scrollTargetWindowId.map { pendingVerticalLineOffset(for: $0, in: targetContent) } ?? 0
+        var pendingLines = selecting ? 0 : scrollTargetWindowId.map { trackpadVerticalLineOffset(for: $0, in: targetContent) } ?? 0
         let previousY = CGFloat(pendingLines) * effectiveCellHeight + scrollAccumulator.pixelOffsetY
         let events = scrollAccumulator.accumulateVertical(deltaY: deltaY, cellHeight: effectiveCellHeight)
         if let windowId = scrollTargetWindowId {
@@ -674,7 +674,9 @@ extension EditorNSView {
                     in: targetContent,
                     suppressLocalPrediction: selecting
                 )
-                pendingLines = pendingVerticalLineOffset(for: windowId, in: targetContent)
+                if !selecting {
+                    pendingLines = trackpadVerticalLineOffset(for: windowId, in: targetContent)
+                }
             }
         } else {
             for event in events {
@@ -767,15 +769,14 @@ extension EditorNSView {
 
     private func discardTrackpadVerticalRemainder() {
         scrollTrackpadWindowId = nil
-        trackpadRestDuringSelection = nil
+        trackpadRemainderDuringSelection = nil
+        hiddenTrackpadRows.removeAll()
         scrollAccumulator.snapVertical()
     }
 
     private func holdTrackpadRestDuringSelection() {
-        guard let windowId = scrollTrackpadWindowId, trackpadRestDuringSelection == nil else { return }
-        trackpadRestDuringSelection = TrackpadRestDuringSelection(
-            pending: pendingVerticalScrolls[windowId], remainder: scrollAccumulator.pixelOffsetY
-        )
+        guard scrollTrackpadWindowId != nil, trackpadRemainderDuringSelection == nil else { return }
+        trackpadRemainderDuringSelection = scrollAccumulator.pixelOffsetY
         // The rest is already on screen. Only new drag-time input earns more whole rows.
         scrollAccumulator.snapVertical()
     }
@@ -853,7 +854,7 @@ extension EditorNSView {
             return
         }
         if let target {
-            pendingVerticalScrolls[windowId] = PendingVerticalScroll(
+            let pending = PendingVerticalScroll(
                 seq: seq,
                 anchorLine: target.line,
                 anchorOffset: target.offset,
@@ -864,6 +865,15 @@ extension EditorNSView {
                 contentEpoch: currentEpoch,
                 windowedFallbackBatches: []
             )
+            if suppressLocalPrediction, windowId == scrollTrackpadWindowId {
+                let previous = pendingVerticalScrolls[windowId]
+                if let last = hiddenTrackpadRows.indices.last, hiddenTrackpadRows[last].through.seq == previous?.seq {
+                    hiddenTrackpadRows[last].through = pending
+                } else {
+                    hiddenTrackpadRows.append(HiddenTrackpadRows(before: previous, through: pending))
+                }
+            }
+            pendingVerticalScrolls[windowId] = pending
         } else if !suppressLocalPrediction {
             let prev = pendingVerticalScrolls[windowId]
             let anchorTop = scroll?.anchorTop ?? 0
@@ -902,8 +912,20 @@ extension EditorNSView {
     /// Reconciles `pendingVerticalScrolls[windowId]` against a committed frame using explicit BEAM `scrollAck`
     /// and splice-based line rebasing (`Scroll.tla` `Receive`), eliminating anchor-delta guessing.
     private func reconcilePendingVerticalScroll(against content: CommittedWindow) {
-        guard let pending = pendingVerticalScrolls[content.windowId] else { return }
-        pendingVerticalScrolls[content.windowId] = reconciledVerticalScroll(pending, against: content)
+        if let pending = pendingVerticalScrolls[content.windowId] {
+            pendingVerticalScrolls[content.windowId] = reconciledVerticalScroll(pending, against: content)
+        }
+        guard content.windowId == scrollTrackpadWindowId else { return }
+        for index in hiddenTrackpadRows.indices.reversed() {
+            guard let through = reconciledVerticalScroll(hiddenTrackpadRows[index].through, against: content) else {
+                hiddenTrackpadRows.remove(at: index)
+                continue
+            }
+            hiddenTrackpadRows[index].through = through
+            if let before = hiddenTrackpadRows[index].before {
+                hiddenTrackpadRows[index].before = reconciledVerticalScroll(before, against: content)
+            }
+        }
     }
 
     private func reconciledVerticalScroll(_ previous: PendingVerticalScroll, against content: CommittedWindow) -> PendingVerticalScroll? {
@@ -952,6 +974,16 @@ extension EditorNSView {
         verticalLineOffset(for: pendingVerticalScrolls[windowId], in: content)
     }
 
+    /// Display unconfirmed precise input, but not the still-unacknowledged portion
+    /// of each selection-time run. Later precise rows remain visible on either side of an echo.
+    private func trackpadVerticalLineOffset(for windowId: UInt16, in content: CommittedWindow?) -> Int {
+        let pending = pendingVerticalLineOffset(for: windowId, in: content)
+        guard scrollTrackpadWindowId == windowId else { return pending }
+        return hiddenTrackpadRows.reduce(pending) { visible, run in
+            visible - (verticalLineOffset(for: run.through, in: content) - verticalLineOffset(for: run.before, in: content))
+        }
+    }
+
     private func verticalLineOffset(for pending: PendingVerticalScroll?, in content: CommittedWindow?) -> Int {
         guard let pending, let content, pendingMatches(pending, content: content) else { return 0 }
         if content.rowStoreMode.isResident {
@@ -996,35 +1028,26 @@ extension EditorNSView {
 
     private func projectTrackpadOffset(windowId: UInt16, content: CommittedWindow?) {
         let ownsRest = scrollTrackpadWindowId == windowId
-        if ownsRest, var held = trackpadRestDuringSelection {
-            if let pending = held.pending, let content {
-                held.pending = reconciledVerticalScroll(pending, against: content)
-            }
-            let wholeRowsY = CGFloat(verticalLineOffset(for: held.pending, in: content)) * effectiveCellHeight
-            scrollPixelOffset.y = boundedScrollOffset(wholeRowsY + held.remainder, content: content)
-            if content?.rowStoreMode.isResident == true, scrollPixelOffset.y < wholeRowsY + held.remainder {
-                held.remainder = max(0, scrollPixelOffset.y - wholeRowsY)
-            }
-            if !isSelectionDragActive, scrollTargetWindowId == nil, held.pending == nil, pendingVerticalScrolls[windowId] == nil {
-                scrollAccumulator.pixelOffsetY = held.remainder
-                trackpadRestDuringSelection = nil
-                if held.remainder == 0 { scrollTrackpadWindowId = nil }
-            } else {
-                trackpadRestDuringSelection = held
-            }
-            return
-        }
-        let pendingLines = ownsRest || !isSelectionDragActive ? pendingVerticalLineOffset(for: windowId, in: content) : 0
+        let pendingLines = ownsRest || !isSelectionDragActive ? trackpadVerticalLineOffset(for: windowId, in: content) : 0
         let wholeRowsY = CGFloat(pendingLines) * effectiveCellHeight
-        let remainder = ownsRest ? scrollAccumulator.pixelOffsetY : 0
+        var remainder = ownsRest ? (trackpadRemainderDuringSelection ?? scrollAccumulator.pixelOffsetY) : 0
         let offsetY = wholeRowsY + remainder
         scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
         if content?.rowStoreMode.isResident == true, remainder != 0, scrollPixelOffset.y < offsetY {
             // A changed layout can move the edge under an otherwise valid remainder.
-            scrollAccumulator.pixelOffsetY = max(0, scrollPixelOffset.y - wholeRowsY)
+            remainder = max(0, scrollPixelOffset.y - wholeRowsY)
+            if trackpadRemainderDuringSelection != nil {
+                trackpadRemainderDuringSelection = remainder
+            } else {
+                scrollAccumulator.pixelOffsetY = remainder
+            }
         }
-        if scrollTargetWindowId == nil, scrollAccumulator.pixelOffsetY == 0, pendingVerticalScrolls[windowId] == nil {
-            scrollTrackpadWindowId = nil
+        if scrollTargetWindowId == nil, pendingVerticalScrolls[windowId] == nil {
+            if !isSelectionDragActive, let parked = trackpadRemainderDuringSelection {
+                scrollAccumulator.pixelOffsetY = parked
+                trackpadRemainderDuringSelection = nil
+            }
+            if remainder == 0, trackpadRemainderDuringSelection == nil { scrollTrackpadWindowId = nil }
         }
     }
 

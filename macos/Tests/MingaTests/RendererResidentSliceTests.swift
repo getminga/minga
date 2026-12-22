@@ -556,6 +556,7 @@ import Testing
 struct WrappedScrollFixture {
     var groups = [3, 1, 4]
     var fittedRows: UInt16 = 3
+    var gutterColumns: UInt16 = 0
 
     var rows: [GUIVisualRow] {
         var result: [GUIVisualRow] = []
@@ -574,14 +575,15 @@ struct WrappedScrollFixture {
 
     func geometry(top: UInt32, continuation: UInt16, totalVisualRows: UInt32? = nil) -> GUIPaneGeometry {
         let rect = GUICellRect(row: 0, col: 0, width: 80, height: fittedRows)
+        let text = GUICellRect(row: 0, col: gutterColumns, width: 80 - gutterColumns, height: fittedRows)
         return GUIPaneGeometry(
-            windowId: 1, totalRect: rect, contentRect: rect, textRect: rect,
-            gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: fittedRows), clipRect: rect,
+            windowId: 1, totalRect: rect, contentRect: rect, textRect: text,
+            gutterRect: GUICellRect(row: 0, col: 0, width: gutterColumns, height: fittedRows), clipRect: rect,
             viewport: GUIViewportSummary(
                 top: top, left: 0, rows: fittedRows, cols: 80, totalLines: UInt32(groups.count),
                 visualRowOffset: UInt32(continuation), totalVisualRows: totalVisualRows ?? UInt32(groups.reduce(0, +))
             ),
-            gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            gutterMetrics: GUIGutterMetrics(lineNumberWidth: gutterColumns, signColWidth: 0), hitRegions: []
         )
     }
 
