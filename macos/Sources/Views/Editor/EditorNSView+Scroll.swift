@@ -136,6 +136,8 @@ extension EditorNSView {
     func cancelThumbDragWithFlush() {
         guard var session = thumbDragSession else { return }
         if let intent = session.cancelWithFlush() { sendScrollIndicatorIntent(intent) }
+        // Only a held pointer still needs a route for subsequent drag events.
+        if !isDraggingScrollIndicator { scrollIndicatorTarget = nil }
         discardThumbDragPresentation()
     }
 
@@ -1341,16 +1343,16 @@ extension EditorNSView {
             hiddenTrackpadRows.removeValue(forKey: windowId)
             pendingVerticalScrolls.removeValue(forKey: windowId)
         }
-        // The transform must not outlive the pane that owns it.
+        // The captured scrollbar and the wheel can belong to different panes.
+        if let target = scrollIndicatorTarget?.windowID ?? thumbDragSession?.windowId, !availableWindowIds.contains(target) {
+            discardCapturedScrollIndicator(requestDraw: requestDraw)
+        }
         if Self.missingPresentationWindow(
-            candidateWindowIds: [scrollTargetWindowId, scrollIndicatorTarget?.windowID, thumbDragSession?.windowId, scrollTrackpadWindowId,
-                                 scrollSettleWindowId, scrollElasticWindowId, scrollHorizontalWindowId, trackpadGesture?.windowId],
+            candidateWindowIds: [scrollTargetWindowId, scrollTrackpadWindowId, scrollSettleWindowId,
+                                 scrollElasticWindowId, scrollHorizontalWindowId, trackpadGesture?.windowId],
             availableWindowIds: availableWindowIds
         ) {
             resetSmoothScrollState(requestDraw: requestDraw)
-            if thumbDragSession != nil || scrollIndicatorTarget.map({ !availableWindowIds.contains($0.windowID) }) == true {
-                discardCapturedScrollIndicator(requestDraw: false)
-            }
         }
     }
 
