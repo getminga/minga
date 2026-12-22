@@ -961,7 +961,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
     end
 
     test "restyling a retained answer uses the new palette without reading the Session" do
-      message = {:assistant, "plain answer"}
+      message = {:assistant, "`code`"}
       session = start_supervised!({StubServer, messages: [message]})
 
       state =
@@ -970,12 +970,12 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
         |> TranscriptSyncDriver.settle()
 
       theme = state.appearance.theme
-      theme = %{theme | syntax: Map.put(theme.syntax, "variable", fg: 0x123456)}
+      theme = %{theme | syntax: Map.put(theme.syntax, "string", fg: 0x123456)}
       observe_sync()
 
       updated = state |> EditorState.apply_theme(theme) |> AgentLifecycle.restyle_transcript()
 
-      assert [{1, ^message, {:markdown_blocks, [%{lines: [[{"plain answer", 0x123456, 0, 0}]]}]}}] =
+      assert [{1, ^message, {:markdown_blocks, [%{lines: [[{"code", 0x123456, 0, 0x10}]]}]}}] =
                TranscriptProjection.presentation(updated.workspace.agent_ui.panel.transcript)
 
       refute_received {:transcript_sync, _, _}
