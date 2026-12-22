@@ -155,13 +155,13 @@ extension EditorNSView {
         if dividerDragState != .none {
             encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: cc))
         } else if !sendPresentedText(event: event, button: MOUSE_BUTTON_LEFT, eventType: MOUSE_PRESS, clickCount: cc) {
-            switch sendFoldMotionGutterPress(at: point, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, clickCount: cc) {
+            switch sendPresentedGutterPress(at: point, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, clickCount: cc) {
             case .sent:
                 break
             case .dropped:
                 leftMouseDownPoint = nil
                 consumeLeftGestureTail = true
-            case .outsideMovingGutter:
+            case .noPresentedTarget:
                 encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_LEFT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: cc))
             }
         }
@@ -242,12 +242,12 @@ extension EditorNSView {
         }
         let clickCount = UInt8(clamping: event.clickCount)
         guard !sendPresentedText(at: point, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: clickCount) else { return }
-        switch sendFoldMotionGutterPress(at: point, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, clickCount: clickCount) {
+        switch sendPresentedGutterPress(at: point, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, clickCount: clickCount) {
         case .sent:
             break
         case .dropped:
             consumeRightGestureTail = true
-        case .outsideMovingGutter:
+        case .noPresentedTarget:
             let (row, col) = cellPosition(from: event)
             encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_RIGHT, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: clickCount))
         }
@@ -283,12 +283,12 @@ extension EditorNSView {
         let (row, col) = cellPosition(from: event)
         let modifiers = KeyPressIdentity.modifierBits(from: event.modifierFlags)
         guard !sendPresentedText(event: event, button: MOUSE_BUTTON_MIDDLE, eventType: MOUSE_PRESS, clickCount: 1) else { return }
-        switch sendFoldMotionGutterPress(at: point, button: MOUSE_BUTTON_MIDDLE, modifiers: modifiers, clickCount: 1) {
+        switch sendPresentedGutterPress(at: point, button: MOUSE_BUTTON_MIDDLE, modifiers: modifiers, clickCount: 1) {
         case .sent:
             break
         case .dropped:
             consumeMiddleGestureTail = true
-        case .outsideMovingGutter:
+        case .noPresentedTarget:
             encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_MIDDLE, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: 1))
         }
     }
@@ -399,9 +399,8 @@ extension EditorNSView {
     ///
     /// #2661: during an active selection drag, local presentation scrolling
     /// defers to BEAM-authoritative anchors — drag-autoscroll is BEAM-owned,
-    /// so the frontend must not layer its own ephemeral scroll offset on top
-    /// of it. Scroll-intent reports still go out normally; only the local
-    /// pixel-offset *presentation* is suppressed.
+    /// so new wheel input goes to the BEAM without local prediction. A
+    /// precise position already on screen still reconciles its earlier rows.
     var isSelectionDragActive: Bool {
         Self.isSelectionDragActive(
             hasMouseDownPoint: leftMouseDownPoint != nil,
@@ -585,17 +584,20 @@ extension EditorNSView {
         return (gutter, Int(row.rowIndex), entry)
     }
 
-    /// What a press on a line number or sign did while a fold moves in that gutter's pane.
-    enum FoldMotionGutterPress: Equatable {
-        case outsideMovingGutter, sent, dropped
+    /// Whether the presented row, rather than the committed grid, handles a gutter press.
+    enum PresentedGutterPress: Equatable {
+        case noPresentedTarget, sent, dropped
     }
 
-    /// Sends a press on a line number or sign, while a fold moves in that pane, as a text press at the start of the row drawn under the pointer; the BEAM would place a raw gutter press on the committed layout's row instead (the terminal does the same).
-    private func sendFoldMotionGutterPress(at point: NSPoint, button: UInt8, modifiers: UInt8, clickCount: UInt8) -> FoldMotionGutterPress {
+    /// A translated gutter can expose a row outside the committed grid. Use the
+    /// same row and lease as the text beside it, not a clamped grid coordinate.
+    private func sendPresentedGutterPress(at point: NSPoint, button: UInt8, modifiers: UInt8, clickCount: UInt8) -> PresentedGutterPress {
         guard let layout = editorPresentation?.textLayout,
               let (surface, gutter) = gutterHit(at: point),
-              layout.panes.contains(where: { $0.windowID == gutter.windowId && $0.foldInMotion }) else { return .outsideMovingGutter }
-        guard let target = layout.rowStartTarget(windowID: gutter.windowId, atY: point.y),
+              let pane = layout.panes.first(where: { $0.windowID == gutter.windowId }),
+              pane.foldInMotion || pane.scrollOffset.y != 0 else { return .noPresentedTarget }
+        guard point.y >= pane.rect.minY, point.y < pane.rect.maxY,
+              let target = layout.rowStartTarget(windowID: gutter.windowId, atY: point.y),
               Self.rowStartPressPlacesCursor(surface.content.row(at: Int(target.rowIndex)).map(RenderRow.init)) else { return .dropped }
         textGestureWindows[button] = target.windowID
         encoder.send(.editorText(target: target, button: button, modifiers: modifiers, eventType: MOUSE_PRESS, clickCount: clickCount, scrollX: 0, scrollY: 0))

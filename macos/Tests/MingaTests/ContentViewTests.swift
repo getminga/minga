@@ -833,6 +833,81 @@ struct ContentViewTests {
         #expect(editor.prepareLocalScrollPresentationForTesting(committedSnapshot: closed).presentation == nil)
     }
 
+    @Test("holding a selection keeps earlier precise motion visible but waits for newer wheel commits",
+          arguments: [false, true])
+    func selectionKeepsPresentedTrackpadRows(preciseWheelDuringSelection: Bool) throws {
+        let (editor, spy, initial) = try preciseVerticalFixture(reduceMotion: false)
+        let dispatcher = editor.dispatcher
+        let pitch = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: initial).cellHeight
+        let pressPoint = editor.convert(NSPoint(x: editor.cellWidth * 8, y: pitch * 3), to: nil)
+
+        func expectAndPresent(_ snapshot: CommittedEditorSnapshot, shownRow: CGFloat) throws {
+            let anchor = try #require(snapshot.content(for: 1)?.scrollPresentation?.anchorTop)
+            let presentation = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: snapshot).presentation
+            let actual = CGFloat(anchor) + (presentation?.offset.y ?? 0) / pitch
+            #expect(abs(actual - shownRow) < 0.001)
+            dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: presentation)
+        }
+
+        func commit(_ frame: UInt32, top: UInt32, ack: UInt32) throws -> CommittedEditorSnapshot {
+            dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
+            dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: top, scrollAck: ack)))
+            dispatcher.deliver(.commitFrame(frameSeq: frame, seq: 0))
+            let snapshot = try #require(dispatcher.committedEditorSnapshot)
+            try #require(snapshot.frameSeq == frame)
+            return snapshot
+        }
+
+        trackpadSample(editor, points: 2.5 * pitch, phase: .began)
+        trackpadSample(editor, phase: .ended)
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 2, _, let first, anchorLine: 12, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected two unacknowledged rows before the fractional stop")
+            return
+        }
+        try expectAndPresent(initial, shownRow: 12.5)
+        editor.mouseDown(with: try #require(mouseEvent(type: .leftMouseDown, locationInWindow: pressPoint, windowNumber: 0)))
+        try expectAndPresent(initial, shownRow: 12.5)
+        let dragPoint = editor.convert(NSPoint(x: editor.cellWidth * 8, y: pitch * 25), to: nil)
+        editor.mouseDragged(with: try #require(mouseEvent(type: .leftMouseDragged, locationInWindow: dragPoint, windowNumber: 0)))
+        #expect(spy.mouseEventCalls.last?.eventType == MOUSE_DRAG)
+
+        func discreteWheel(_ rows: CGFloat) {
+            let wheel = MountedPreciseScrollEvent(locationInWindow: pressPoint, windowNumber: 0, deltaY: -rows, phase: [])
+            wheel.preciseDeltas = false
+            editor.scrollWheel(with: wheel)
+        }
+
+        if preciseWheelDuringSelection {
+            // Borrowing the half row already drawn would incorrectly emit five rows here.
+            trackpadSample(editor, points: 4.75 * pitch, phase: .began)
+        } else {
+            discreteWheel(4)
+        }
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 4, _, let second, anchorLine: 16, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected the first selection-time scroll to extend the pending two rows")
+            return
+        }
+        try expectAndPresent(initial, shownRow: 12.5)
+
+        if preciseWheelDuringSelection {
+            trackpadSample(editor, points: 0.5 * pitch, phase: .changed)
+            trackpadSample(editor, phase: .ended)
+        } else {
+            discreteWheel(1)
+        }
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 1, _, let third, anchorLine: 17, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected a second selection-time scroll to extend the still-unacknowledged target")
+            return
+        }
+        try expectAndPresent(initial, shownRow: 12.5)
+        try expectAndPresent(commit(2, top: 12, ack: first), shownRow: 12.5)
+        try expectAndPresent(commit(3, top: 16, ack: second), shownRow: 16.5)
+        let committed = try commit(4, top: 17, ack: third)
+        try expectAndPresent(committed, shownRow: 17.5)
+        editor.mouseUp(with: try #require(mouseEvent(type: .leftMouseUp, locationInWindow: dragPoint, windowNumber: 0)))
+        try expectAndPresent(committed, shownRow: 17.5)
+    }
+
     @Test("a wrapped fractional rest clips text and selection, and the caret and pointer agree with it", .timeLimit(.minutes(1)))
     func renderedFractionalWrappedRestKeepsHitsAndClip() async throws {
         let gui = GUIState()
@@ -926,6 +1001,34 @@ struct ContentViewTests {
             type: .mouseMoved, locationInWindow: editor.convert(gutterPoint, to: nil), windowNumber: window.windowNumber
         )))
         #expect(spy.mouseEventCalls.last?.row == 1)
+
+        editor.mouseUp(with: try #require(mouseEvent(
+            type: .leftMouseUp, locationInWindow: text.locationInWindow, windowNumber: window.windowNumber
+        )))
+        // The exposed fourth row lies outside the three committed cells, but the
+        // clipped gutter and text both show it. The press must carry its row lease.
+        let edge = NSPoint(x: gutterPoint.x, y: pane.rect.maxY - distance / 2)
+        let edgeInWindow = editor.convert(edge, to: nil)
+        let rawCount = spy.mouseEventCalls.count
+        editor.mouseDown(with: try #require(mouseEvent(
+            type: .leftMouseDown, locationInWindow: edgeInWindow, windowNumber: window.windowNumber
+        )))
+        guard case .editorText(let gutterTarget, _, _, MOUSE_PRESS, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected a presented-row gutter press, not a clamped grid press")
+            return
+        }
+        #expect(gutterTarget == EditorTextTarget(
+            windowID: 1, presentationID: 80, rowIndex: 3, rowID: fixture.rows[3].rowId, utf16Offset: 0
+        ))
+        editor.mouseUp(with: try #require(mouseEvent(
+            type: .leftMouseUp, locationInWindow: edgeInWindow, windowNumber: window.windowNumber
+        )))
+        #expect(spy.mouseEventCalls.count == rawCount)
+        guard case .editorText(let releaseTarget, _, _, MOUSE_RELEASE, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected the gutter release to follow its text capture")
+            return
+        }
+        #expect(releaseTarget.rowID == gutterTarget.rowID)
 
         // The fourth (selected) row is pulled into the bottom of the three-row pane, not
         // painted below its clip. Compare flat cell backgrounds away from glyphs.

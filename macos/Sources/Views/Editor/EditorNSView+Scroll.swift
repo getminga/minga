@@ -517,9 +517,7 @@ extension EditorNSView {
             let content = target.flatMap { dispatcher.committedEditorSnapshot?.content(for: $0) }
             if let target {
                 if let content { reconcilePendingVerticalScroll(against: content) }
-                let pendingLines = pendingVerticalLineOffset(for: target, in: content)
-                let offsetY = CGFloat(pendingLines) * effectiveCellHeight + scrollAccumulator.pixelOffsetY
-                scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
+                projectTrackpadOffset(windowId: target, content: content)
             } else {
                 scrollPixelOffset.y = 0
             }
@@ -657,8 +655,14 @@ extension EditorNSView {
     private func applyVerticalTrackpadDelta(_ deltaY: CGFloat, row: Int16, col: Int16, mods: UInt8, targetContent: CommittedWindow?) {
         guard deltaY != 0 else { return }
         if let targetContent { reconcilePendingVerticalScroll(against: targetContent) }
-        let suppressLocalOffset = scrollTargetWindowId == nil || isSelectionDragActive
-        var pendingLines = scrollTargetWindowId.map { pendingVerticalLineOffset(for: $0, in: targetContent) } ?? 0
+        let selecting = isSelectionDragActive
+        if selecting {
+            holdTrackpadRestDuringSelection()
+        } else if let held = trackpadRestDuringSelection {
+            scrollAccumulator.pixelOffsetY = held.remainder
+            trackpadRestDuringSelection = nil
+        }
+        var pendingLines = selecting ? 0 : scrollTargetWindowId.map { pendingVerticalLineOffset(for: $0, in: targetContent) } ?? 0
         let previousY = CGFloat(pendingLines) * effectiveCellHeight + scrollAccumulator.pixelOffsetY
         let events = scrollAccumulator.accumulateVertical(deltaY: deltaY, cellHeight: effectiveCellHeight)
         if let windowId = scrollTargetWindowId {
@@ -668,7 +672,7 @@ extension EditorNSView {
                     windowId: windowId,
                     wireDelta: wireDelta,
                     in: targetContent,
-                    suppressLocalPrediction: suppressLocalOffset
+                    suppressLocalPrediction: selecting
                 )
                 pendingLines = pendingVerticalLineOffset(for: windowId, in: targetContent)
             }
@@ -678,7 +682,11 @@ extension EditorNSView {
                 sendWheelMouse(button, row: row, col: col, mods: mods)
             }
         }
-        guard !suppressLocalOffset, let targetContent, let scroll = targetContent.scrollPresentation,
+        if selecting {
+            clearElasticScroll()
+            return
+        }
+        guard scrollTargetWindowId != nil, let targetContent, let scroll = targetContent.scrollPresentation,
               !scroll.isWrapped || targetContent.wrappedResidentAnchor != nil else {
             // Windowed wrap has no exact visual rank or global bounds. Keep sending
             // whole rows, but don't park a fractional position that was never shown.
@@ -759,6 +767,16 @@ extension EditorNSView {
 
     private func discardTrackpadVerticalRemainder() {
         scrollTrackpadWindowId = nil
+        trackpadRestDuringSelection = nil
+        scrollAccumulator.snapVertical()
+    }
+
+    private func holdTrackpadRestDuringSelection() {
+        guard let windowId = scrollTrackpadWindowId, trackpadRestDuringSelection == nil else { return }
+        trackpadRestDuringSelection = TrackpadRestDuringSelection(
+            pending: pendingVerticalScrolls[windowId], remainder: scrollAccumulator.pixelOffsetY
+        )
+        // The rest is already on screen. Only new drag-time input earns more whole rows.
         scrollAccumulator.snapVertical()
     }
 
@@ -797,16 +815,19 @@ extension EditorNSView {
         }
         let seq = allocateVerticalScrollSeq()
         let committedRank = content?.residentAnchorRank ?? content?.presentationRowOrigin ?? 0
-        let existingLines = pendingVerticalLineOffset(for: windowId, in: content)
-        let shownRank = committedRank + existingLines
+        let isResident = content?.rowStoreMode.isResident == true
+        // Resident intents seek an absolute target, including earlier unacknowledged
+        // input even when selection keeps it out of the local presentation.
+        let existingLines = isResident || !suppressLocalPrediction ? pendingVerticalLineOffset(for: windowId, in: content) : 0
+        let requestedRank = committedRank + existingLines
         let requested = Int(wireDelta)
 
         let target: (line: UInt32, offset: UInt16, rowID: UInt64)?
-        if let content, content.rowStoreMode.isResident {
-            let maxRank = max(content.residentMaxTop ?? shownRank, shownRank)
-            let nextRank = min(max(shownRank + requested, 0), maxRank)
+        if let content, isResident {
+            let maxRank = max(content.residentMaxTop ?? requestedRank, requestedRank)
+            let nextRank = min(max(requestedRank + requested, 0), maxRank)
             target = content.scrollTarget(atVisibleRank: nextRank)
-        } else if let content, let resolved = content.scrollTarget(atVisibleRank: shownRank + requested) {
+        } else if let content, let resolved = content.scrollTarget(atVisibleRank: requestedRank + requested) {
             target = resolved
         } else {
             target = nil
@@ -828,7 +849,7 @@ extension EditorNSView {
         guard sent.wasAccepted else { return }
         verticalScrollDirections[windowId] = wireDelta > 0 ? 1 : -1
 
-        guard !suppressLocalPrediction || content?.rowStoreMode.isResident == true else {
+        guard !suppressLocalPrediction || isResident else {
             return
         }
         if let target {
@@ -881,22 +902,15 @@ extension EditorNSView {
     /// Reconciles `pendingVerticalScrolls[windowId]` against a committed frame using explicit BEAM `scrollAck`
     /// and splice-based line rebasing (`Scroll.tla` `Receive`), eliminating anchor-delta guessing.
     private func reconcilePendingVerticalScroll(against content: CommittedWindow) {
+        guard let pending = pendingVerticalScrolls[content.windowId] else { return }
+        pendingVerticalScrolls[content.windowId] = reconciledVerticalScroll(pending, against: content)
+    }
+
+    private func reconciledVerticalScroll(_ previous: PendingVerticalScroll, against content: CommittedWindow) -> PendingVerticalScroll? {
+        guard let scroll = content.scrollPresentation, scroll.scrollAck < previous.seq,
+              pendingMatches(previous, content: content) else { return nil }
         let windowId = content.windowId
-        guard let scroll = content.scrollPresentation else {
-            pendingVerticalScrolls.removeValue(forKey: windowId)
-            return
-        }
-        guard var pending = pendingVerticalScrolls[windowId] else { return }
-
-        if scroll.scrollAck >= pending.seq {
-            pendingVerticalScrolls.removeValue(forKey: windowId)
-            return
-        }
-
-        if !pendingMatches(pending, content: content) {
-            pendingVerticalScrolls.removeValue(forKey: windowId)
-            return
-        }
+        var pending = previous
 
         if scroll.bufferSequence != pending.bufferSequence {
             let maxLine: UInt32
@@ -925,23 +939,21 @@ extension EditorNSView {
             guard let resolved = content.residentClampedRank(
                 anchorLine: pending.anchorLine,
                 visualRowOffset: Int(pending.anchorOffset)
-            ) else {
-                pendingVerticalScrolls.removeValue(forKey: windowId)
-                return
-            }
+            ) else { return nil }
             pending.anchorOffset = resolved.clampedOffset
         } else if !pending.windowedFallbackBatches.isEmpty {
             pending.windowedFallbackBatches.removeAll { $0.seq <= scroll.scrollAck }
         }
 
-        pendingVerticalScrolls[windowId] = pending
+        return pending
     }
 
     private func pendingVerticalLineOffset(for windowId: UInt16, in content: CommittedWindow?) -> Int {
-        guard !isSelectionDragActive,
-              let pending = pendingVerticalScrolls[windowId],
-              let content,
-              pendingMatches(pending, content: content) else { return 0 }
+        verticalLineOffset(for: pendingVerticalScrolls[windowId], in: content)
+    }
+
+    private func verticalLineOffset(for pending: PendingVerticalScroll?, in content: CommittedWindow?) -> Int {
+        guard let pending, let content, pendingMatches(pending, content: content) else { return 0 }
         if content.rowStoreMode.isResident {
             guard let committedRank = content.residentAnchorRank,
                   let resolved = content.residentClampedRank(
@@ -982,6 +994,40 @@ extension EditorNSView {
         }
     }
 
+    private func projectTrackpadOffset(windowId: UInt16, content: CommittedWindow?) {
+        let ownsRest = scrollTrackpadWindowId == windowId
+        if ownsRest, var held = trackpadRestDuringSelection {
+            if let pending = held.pending, let content {
+                held.pending = reconciledVerticalScroll(pending, against: content)
+            }
+            let wholeRowsY = CGFloat(verticalLineOffset(for: held.pending, in: content)) * effectiveCellHeight
+            scrollPixelOffset.y = boundedScrollOffset(wholeRowsY + held.remainder, content: content)
+            if content?.rowStoreMode.isResident == true, scrollPixelOffset.y < wholeRowsY + held.remainder {
+                held.remainder = max(0, scrollPixelOffset.y - wholeRowsY)
+            }
+            if !isSelectionDragActive, scrollTargetWindowId == nil, held.pending == nil, pendingVerticalScrolls[windowId] == nil {
+                scrollAccumulator.pixelOffsetY = held.remainder
+                trackpadRestDuringSelection = nil
+                if held.remainder == 0 { scrollTrackpadWindowId = nil }
+            } else {
+                trackpadRestDuringSelection = held
+            }
+            return
+        }
+        let pendingLines = ownsRest || !isSelectionDragActive ? pendingVerticalLineOffset(for: windowId, in: content) : 0
+        let wholeRowsY = CGFloat(pendingLines) * effectiveCellHeight
+        let remainder = ownsRest ? scrollAccumulator.pixelOffsetY : 0
+        let offsetY = wholeRowsY + remainder
+        scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
+        if content?.rowStoreMode.isResident == true, remainder != 0, scrollPixelOffset.y < offsetY {
+            // A changed layout can move the edge under an otherwise valid remainder.
+            scrollAccumulator.pixelOffsetY = max(0, scrollPixelOffset.y - wholeRowsY)
+        }
+        if scrollTargetWindowId == nil, scrollAccumulator.pixelOffsetY == 0, pendingVerticalScrolls[windowId] == nil {
+            scrollTrackpadWindowId = nil
+        }
+    }
+
     /// Projects the trackpad rest and advances any actual scroll animation one frame.
     ///
     /// The MTKView is paused, so this self-retriggers `needsDisplay` while an animation runs,
@@ -991,18 +1037,7 @@ extension EditorNSView {
         if let windowId = scrollTrackpadWindowId ?? scrollTargetWindowId,
            let content = snapshot.content(for: windowId), content.scrollPresentation != nil {
             reconcilePendingVerticalScroll(against: content)
-            let pendingLines = pendingVerticalLineOffset(for: windowId, in: content)
-            let remainder = scrollTrackpadWindowId == windowId ? scrollAccumulator.pixelOffsetY : 0
-            let wholeRowsY = CGFloat(pendingLines) * effectiveCellHeight
-            let offsetY = wholeRowsY + remainder
-            scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
-            if content.rowStoreMode.isResident, remainder != 0, scrollPixelOffset.y < offsetY {
-                // A changed layout can move the edge under an otherwise valid remainder.
-                scrollAccumulator.pixelOffsetY = max(0, scrollPixelOffset.y - wholeRowsY)
-            }
-            if scrollTargetWindowId == nil, scrollAccumulator.pixelOffsetY == 0, pendingVerticalScrolls[windowId] == nil {
-                scrollTrackpadWindowId = nil
-            }
+            projectTrackpadOffset(windowId: windowId, content: content)
         }
         var keepAnimating = false
 
@@ -1410,13 +1445,15 @@ extension EditorNSView {
                 let wire = Int16(clamping: lineDelta)
                 let windowContent = dispatcher.committedEditorSnapshot?.content(for: windowID)
                 if let windowContent { reconcilePendingVerticalScroll(against: windowContent) }
-                if scrollTargetWindowId == nil {
-                    discardTrackpadVerticalRemainder()
-                }
-                if scrollSettleWindowId != windowID {
-                    scrollSettleAnimator.cancel()
-                    scrollSettleWindowId = nil
-                    scrollPixelOffset.y = 0
+                if isSelectionDragActive {
+                    holdTrackpadRestDuringSelection()
+                } else {
+                    if scrollTargetWindowId == nil { discardTrackpadVerticalRemainder() }
+                    if scrollSettleWindowId != windowID {
+                        scrollSettleAnimator.cancel()
+                        scrollSettleWindowId = nil
+                        scrollPixelOffset.y = 0
+                    }
                 }
                 let beforeLines = pendingVerticalLineOffset(for: windowID, in: windowContent)
                 sendAnchoredVerticalScrollIntent(
