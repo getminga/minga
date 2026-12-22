@@ -390,7 +390,9 @@ extension EditorNSView {
         clearGutterHover()
         setFoldCapsuleHover(nil)
         setInlineObjectHover(nil)
-        if trackpadGesture == nil, scrollHorizontalWindowId == nil { resetSmoothScrollState() }
+        if trackpadGesture == nil, scrollTrackpadWindowId == nil, scrollHorizontalWindowId == nil {
+            resetSmoothScrollState()
+        }
         super.mouseExited(with: event)
     }
 

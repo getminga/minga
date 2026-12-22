@@ -620,14 +620,17 @@ struct WrappedScrollFixture {
         )
     }
 
-    func semantics(rows: [GUIVisualRow], splices: [GUIResidentRowSplice] = []) -> GUIResidentSemanticsUpdate {
+    func semantics(
+        rows: [GUIVisualRow], splices: [GUIResidentRowSplice] = [],
+        cursor: GUIResidentCursor = GUIResidentCursor(eligible: true, row: 0, col: 0), selection: GUIResidentSelection? = nil
+    ) -> GUIResidentSemanticsUpdate {
         let seed = splices.isEmpty
         let count = UInt32(rows.count)
         return GUIResidentSemanticsUpdate(
             version: 1, mode: seed ? 0 : 1, windowId: 1, contentEpoch: 8,
             baseRevision: seed ? 0 : 1, revision: seed ? 1 : 2, targetRowRevision: seed ? 1 : 2,
             rowCount: count, firstRowId: rows.first?.rowId ?? 0, lastRowId: rows.last?.rowId ?? 0,
-            cursor: GUIResidentCursor(eligible: true, row: 0, col: 0), cursorline: nil, selection: nil,
+            cursor: cursor, cursorline: nil, selection: selection,
             tabWidth: 2, activeGuideCol: 0, guideCols: [], rowSplices: splices,
             guideReplacements: [GUIResidentGuideReplacement(start: 0, end: count, runs: [
                 GUIResidentGuideRun(start: 0, end: count, level: 0)

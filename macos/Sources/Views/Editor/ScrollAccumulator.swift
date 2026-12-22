@@ -79,7 +79,7 @@ package struct ScrollAccumulator {
         pixelOffsetX = 0
     }
 
-    /// Snap the vertical pixel offset to zero (call at end of gesture/momentum).
+    /// Drop the vertical remainder when the owning presentation or its bounds no longer allow it.
     package mutating func snapVertical() {
         pixelOffsetY = 0
     }

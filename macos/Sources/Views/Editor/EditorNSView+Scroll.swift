@@ -9,9 +9,11 @@ import MingaRustCore
 
 @MainActor
 extension EditorNSView {
-    func prepareLocalScrollPresentationForDraw(committedSnapshot: CommittedEditorSnapshot) -> LocalScrollPresentation? {
+    func prepareLocalScrollPresentationForDraw(
+        committedSnapshot: CommittedEditorSnapshot, now: CFTimeInterval = CACurrentMediaTime()
+    ) -> LocalScrollPresentation? {
         clearSmoothScrollStateIfTargetWindowMissing(in: committedSnapshot)
-        advancePresentationScrollAnimation(snapshot: committedSnapshot)
+        advancePresentationScrollAnimation(snapshot: committedSnapshot, now: now)
         advanceThumbDragPresentation(committedSnapshot: committedSnapshot)
         return localScrollPresentation
     }
@@ -423,6 +425,7 @@ extension EditorNSView {
         package let unconfirmedLines: Int
         package let lastConfirmedAnchorTop: UInt32?
         package let cellHeight: CGFloat
+        package let isAnimating: Bool
     }
 
     package func seedTrackpadReconciliationForTesting(windowId: UInt16, unconfirmedLines: Int, confirmedAnchorTop: UInt32, settling: Bool) {
@@ -477,9 +480,11 @@ extension EditorNSView {
         )
     }
 
-    package func prepareLocalScrollPresentationForTesting(committedSnapshot: CommittedEditorSnapshot) -> ScrollDrawSnapshot {
-        let presentation = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
-        let activeWindowId = presentation?.windowId ?? scrollTargetWindowId ?? scrollSettleWindowId ?? pendingVerticalScrolls.keys.first
+    package func prepareLocalScrollPresentationForTesting(
+        committedSnapshot: CommittedEditorSnapshot, now: CFTimeInterval = CACurrentMediaTime()
+    ) -> ScrollDrawSnapshot {
+        let presentation = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot, now: now)
+        let activeWindowId = presentation?.windowId ?? pendingVerticalScrolls.keys.first
         let content = activeWindowId.flatMap { committedSnapshot.content(for: $0) }
         let unconfirmed = activeWindowId.map { pendingVerticalLineOffset(for: $0, in: content) } ?? 0
         let anchorTop = content?.wrappedResidentAnchor.map { UInt32($0) } ?? content?.scrollPresentation?.anchorTop
@@ -487,7 +492,8 @@ extension EditorNSView {
             presentation: presentation,
             unconfirmedLines: unconfirmed,
             lastConfirmedAnchorTop: anchorTop,
-            cellHeight: effectiveCellHeight
+            cellHeight: effectiveCellHeight,
+            isAnimating: presentationIsAnimatingForDriver
         )
     }
 #endif
@@ -503,14 +509,17 @@ extension EditorNSView {
             let target = smoothScrollTargetWindowId(row: row, col: col)
             trackpadGesture = TrackpadGesture(windowId: target)
             scrollTargetWindowId = target
-            scrollAccumulator.reset()
-            scrollElasticOffsetY = 0
+            if target != scrollTrackpadWindowId || target == nil {
+                discardTrackpadVerticalRemainder()
+            }
+            scrollAccumulator.snapHorizontal()
             cancelScrollAnimations()
             let content = target.flatMap { dispatcher.committedEditorSnapshot?.content(for: $0) }
             if let target {
                 if let content { reconcilePendingVerticalScroll(against: content) }
                 let pendingLines = pendingVerticalLineOffset(for: target, in: content)
-                scrollPixelOffset.y = boundedScrollOffset(CGFloat(pendingLines) * effectiveCellHeight, content: content)
+                let offsetY = CGFloat(pendingLines) * effectiveCellHeight + scrollAccumulator.pixelOffsetY
+                scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
             } else {
                 scrollPixelOffset.y = 0
             }
@@ -526,7 +535,13 @@ extension EditorNSView {
             scrollTargetWindowId = gesture.windowId
             if gesture.fingersLifted, event.momentumPhase == .began || event.momentumPhase == .changed {
                 gesture.fingersLifted = false
-                cancelScrollAnimations()
+                if scrollElasticAnimator.isActive {
+                    scrollElasticAnimator.cancel()
+                    let limit = effectiveCellHeight * Self.scrollElasticLimitCells
+                    scrollElasticRawDistance = PresentationScrollAnimator.inverseRubberBandDistance(
+                        offset: abs(scrollElasticOffsetY), limit: limit
+                    ) * (scrollElasticOffsetY < 0 ? -1 : 1)
+                }
                 scrollHorizontalAnimator.cancel()
             }
         }
@@ -598,7 +613,7 @@ extension EditorNSView {
     private func finishHorizontalTrackpadGesture(windowId: UInt16?) {
         guard let windowId, windowId == scrollHorizontalWindowId else { return }
         let residual = scrollAccumulator.pixelOffsetX
-        scrollHorizontalAnimator.start(offset: residual, duration: scrollAnimateEnabled ? Self.scrollSettleDuration : 0)
+        scrollHorizontalAnimator.start(offset: residual, duration: scrollAnimateEnabled ? Self.horizontalScrollSettleDuration : 0)
         if !scrollHorizontalAnimator.isActive {
             scrollPixelOffset.x -= residual
         }
@@ -640,10 +655,12 @@ extension EditorNSView {
     }
 
     private func applyVerticalTrackpadDelta(_ deltaY: CGFloat, row: Int16, col: Int16, mods: UInt8, targetContent: CommittedWindow?) {
+        guard deltaY != 0 else { return }
         if let targetContent { reconcilePendingVerticalScroll(against: targetContent) }
         let suppressLocalOffset = scrollTargetWindowId == nil || isSelectionDragActive
-        let events = scrollAccumulator.accumulateVertical(deltaY: deltaY, cellHeight: effectiveCellHeight)
         var pendingLines = scrollTargetWindowId.map { pendingVerticalLineOffset(for: $0, in: targetContent) } ?? 0
+        let previousY = CGFloat(pendingLines) * effectiveCellHeight + scrollAccumulator.pixelOffsetY
+        let events = scrollAccumulator.accumulateVertical(deltaY: deltaY, cellHeight: effectiveCellHeight)
         if let windowId = scrollTargetWindowId {
             let wireDelta = Int16(clamping: events.reduce(0) { $0 + ($1 == .scrollDown ? 1 : -1) })
             if wireDelta != 0 {
@@ -661,20 +678,22 @@ extension EditorNSView {
                 sendWheelMouse(button, row: row, col: col, mods: mods)
             }
         }
-        let compensatedOffsetY = scrollAccumulator.pixelOffsetY + CGFloat(pendingLines) * effectiveCellHeight
-        if let targetContent, targetContent.scrollPresentation?.isWrapped == true {
-            if targetContent.wrappedResidentAnchor != nil, !suppressLocalOffset {
-                applyWrappedTrackpadOffset(
-                    compensatedOffsetY,
-                    content: targetContent, deltaY: deltaY
-                )
-            } else {
-                // The windowed payload has no exact visual rank or global bounds.
-                // Keep reporting intent but only present committed vertical movement.
-                scrollPixelOffset.y = 0
-            }
+        guard !suppressLocalOffset, let targetContent, let scroll = targetContent.scrollPresentation,
+              !scroll.isWrapped || targetContent.wrappedResidentAnchor != nil else {
+            // Windowed wrap has no exact visual rank or global bounds. Keep sending
+            // whole rows, but don't park a fractional position that was never shown.
+            scrollTrackpadWindowId = nil
+            scrollPixelOffset.y = 0
+            clearElasticScroll()
+            return
+        }
+        scrollTrackpadWindowId = targetContent.windowId
+        if let anchor = targetContent.residentAnchorRank, let maxTop = targetContent.residentMaxTop {
+            let height = effectiveCellHeight
+            let bounds = (-CGFloat(anchor) * height)...(CGFloat(max(maxTop - anchor, 0)) * height)
+            applyResidentTrackpadOffset(previousY - deltaY, in: bounds, pendingLines: pendingLines)
         } else {
-            let scroll = targetContent?.scrollPresentation
+            let compensatedOffsetY = scrollAccumulator.pixelOffsetY + CGFloat(pendingLines) * effectiveCellHeight
             let bounds = Self.presentationScrollBounds(for: targetContent, scrollPresentation: scroll)
             let translation = Self.presentationScrollTranslation(
                 scrollPresentation: scroll, scrollOffsetY: compensatedOffsetY,
@@ -682,53 +701,28 @@ extension EditorNSView {
                 payloadOverscanBefore: bounds.payloadBefore, payloadOverscanAfter: bounds.payloadAfter,
                 boundaryBefore: bounds.boundaryBefore, boundaryAfter: bounds.boundaryAfter
             )
-            applyPresentationTranslation(translation, content: targetContent, pendingLines: pendingLines, suppressLocalOffset: suppressLocalOffset)
+            applyPresentationTranslation(translation, content: targetContent, pendingLines: pendingLines)
         }
     }
 
-    /// Ends a smooth-scroll gesture. With animations enabled this eases the residual sub-line
-    /// offset and springs the rubber band back. Reduce Motion snaps the residual to the grid
-    /// while preserving unacknowledged `pendingVerticalScrolls` until BEAM `scrollAck` lands.
+    /// Only genuine overscroll moves after release. The pane retains its in-bounds
+    /// remainder while pending rows reconcile on the frames that carry their acknowledgements.
     private func finishSmoothScrollGesture() {
-        let activeWindowId = scrollTargetWindowId
-        let hasPending = activeWindowId.map { pendingVerticalScrolls[$0] != nil } ?? false
-        guard scrollAnimateEnabled || hasPending else {
-            scrollTargetWindowId = nil
-            scrollPixelOffset.y = 0
-            scrollElasticOffsetY = 0
-            cancelScrollAnimations()
-            return
-        }
-
-        var startedAnimation = false
-
-        // AC2: release at an overscrolled edge springs the elastic offset back to 0.
         if scrollElasticOffsetY != 0 {
             scrollElasticAnimator.start(offset: scrollElasticOffsetY, duration: Self.scrollElasticSpringBackDuration)
-            scrollElasticRawDistance = 0
-            scrollElasticWindowId = activeWindowId ?? scrollElasticWindowId
-            startedAnimation = true
+            if !scrollElasticAnimator.isActive { clearElasticScroll() }
         }
-
-        // AC1: ease the residual sub-line offset to the grid while pending vertical scroll
-        // reconciliation keeps the anchor easing forward (no back-then-forward stutter).
-        if let windowId = activeWindowId, hasPending || scrollAccumulator.pixelOffsetY != 0 {
-            let residual = scrollAnimateEnabled ? scrollAccumulator.pixelOffsetY : 0
-            let duration = scrollAnimateEnabled ? Self.scrollSettleDuration : 0
-            beginScrollSettle(windowId: windowId, residual: residual, duration: duration)
-            startedAnimation = true
-        }
-
-        // Release live-gesture-only state; the settle keeps reconciling via scrollSettleWindowId.
+        if scrollTrackpadWindowId == nil { scrollPixelOffset.y = 0 }
         scrollTargetWindowId = nil
+    }
 
-        if !startedAnimation {
-            scrollPixelOffset.y = 0
-            scrollElasticOffsetY = 0
-            scrollElasticRawDistance = 0
-            scrollSettleWindowId = nil
-            scrollElasticWindowId = nil
+    func stopScrollMotionForReduceMotion() {
+        guard scrollTrackpadWindowId != nil else {
+            resetSmoothScrollState()
+            return
         }
+        clearElasticScroll()
+        resetHorizontalScrollPresentation()
         needsDisplay = true
     }
 
@@ -750,18 +744,25 @@ extension EditorNSView {
         }
     }
 
-    /// Cancels in-flight presentation scroll animations without moving the offset.
-    /// Callers snap or reset the offset separately. Preserves unacknowledged pending targets
-    /// so a resuming momentum gesture stays continuous.
     private func cancelScrollAnimations() {
         scrollSettleAnimator.cancel()
-        scrollElasticAnimator.cancel()
         scrollSettleWindowId = nil
+        clearElasticScroll()
+    }
+
+    private func clearElasticScroll() {
+        scrollElasticAnimator.cancel()
         scrollElasticWindowId = nil
+        scrollElasticOffsetY = 0
         scrollElasticRawDistance = 0
     }
 
-    /// Begins the AC1/AC3 settle: decays `residual` px to the grid while the draw loop
+    private func discardTrackpadVerticalRemainder() {
+        scrollTrackpadWindowId = nil
+        scrollAccumulator.snapVertical()
+    }
+
+    /// Begins discrete-wheel easing: decays `residual` px to the grid while the draw loop
     /// reconciles pending vertical scrolls against `windowId`'s committed anchor.
     private func beginScrollSettle(windowId: UInt16, residual: CGFloat, duration: CFTimeInterval) {
         scrollSettleWindowId = windowId
@@ -961,42 +962,48 @@ extension EditorNSView {
         return Int(pending.anchorLine) - Int(anchorTop)
     }
 
-    /// Clamp the content at the visual EOF/top while keeping reachable movement
-    /// pending. Extraneous precise input belongs only to the elastic transform.
-    private func applyWrappedTrackpadOffset(_ requestedY: CGFloat, content: CommittedWindow, deltaY: CGFloat) {
-        let bounded = boundedScrollOffset(requestedY, content: content)
-        let excess = requestedY - bounded
-        scrollPixelOffset.y = bounded
-        guard deltaY != 0 else { return }
+    /// The requested position still includes motion the clamped whole-row target
+    /// could not accept. Keep that excess separate, never as carry into the next touch.
+    private func applyResidentTrackpadOffset(_ requestedY: CGFloat, in bounds: ClosedRange<CGFloat>, pendingLines: Int) {
+        let excess = requestedY - min(max(requestedY, bounds.lowerBound), bounds.upperBound)
         if excess != 0 {
             scrollAccumulator.snapVertical()
         }
+        let offsetY = CGFloat(pendingLines) * effectiveCellHeight + scrollAccumulator.pixelOffsetY
+        scrollPixelOffset.y = min(max(offsetY, bounds.lowerBound), bounds.upperBound)
         if excess != 0, scrollAnimateEnabled {
             scrollElasticRawDistance += excess
-            scrollElasticWindowId = scrollTargetWindowId
+            scrollElasticWindowId = scrollTrackpadWindowId
             scrollElasticOffsetY = PresentationScrollAnimator.rubberBandOffset(
                 rawDistance: scrollElasticRawDistance, limit: effectiveCellHeight * Self.scrollElasticLimitCells
             )
         } else {
-            scrollElasticRawDistance = 0
-            scrollElasticOffsetY = 0
-            scrollElasticWindowId = nil
+            clearElasticScroll()
         }
     }
 
-    /// Advances the settle and rubber-band spring-back animations one frame.
+    /// Projects the trackpad rest and advances any actual scroll animation one frame.
     ///
     /// The MTKView is paused, so this self-retriggers `needsDisplay` while an animation runs,
     /// mirroring the cursor animation's draw-loop self-retrigger. Discards always win: the state
     /// is cleared out from under this by `resetSmoothScrollState()` before it runs.
-    private func advancePresentationScrollAnimation(snapshot: CommittedEditorSnapshot) {
-        if let windowId = scrollTargetWindowId, let content = snapshot.content(for: windowId), content.scrollPresentation != nil {
+    private func advancePresentationScrollAnimation(snapshot: CommittedEditorSnapshot, now: CFTimeInterval) {
+        if let windowId = scrollTrackpadWindowId ?? scrollTargetWindowId,
+           let content = snapshot.content(for: windowId), content.scrollPresentation != nil {
             reconcilePendingVerticalScroll(against: content)
             let pendingLines = pendingVerticalLineOffset(for: windowId, in: content)
-            let offsetY = scrollAccumulator.pixelOffsetY + CGFloat(pendingLines) * effectiveCellHeight
+            let remainder = scrollTrackpadWindowId == windowId ? scrollAccumulator.pixelOffsetY : 0
+            let wholeRowsY = CGFloat(pendingLines) * effectiveCellHeight
+            let offsetY = wholeRowsY + remainder
             scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
+            if content.rowStoreMode.isResident, remainder != 0, scrollPixelOffset.y < offsetY {
+                // A changed layout can move the edge under an otherwise valid remainder.
+                scrollAccumulator.pixelOffsetY = max(0, scrollPixelOffset.y - wholeRowsY)
+            }
+            if scrollTargetWindowId == nil, scrollAccumulator.pixelOffsetY == 0, pendingVerticalScrolls[windowId] == nil {
+                scrollTrackpadWindowId = nil
+            }
         }
-        let now = CACurrentMediaTime()
         var keepAnimating = false
 
         reconcilePendingHorizontalPans(in: snapshot)
@@ -1024,7 +1031,7 @@ extension EditorNSView {
             let residual = scrollSettleAnimator.offset(now: now)
             let pendingLines = pendingVerticalLineOffset(for: windowId, in: content)
             let offsetY = residual + CGFloat(pendingLines) * effectiveCellHeight
-            scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
+            scrollPixelOffset.y = isSelectionDragActive ? 0 : boundedScrollOffset(offsetY, content: content)
             if scrollSettleAnimator.isActive {
                 keepAnimating = true
             } else if pendingVerticalScrolls[windowId] == nil {
@@ -1041,9 +1048,7 @@ extension EditorNSView {
             if scrollElasticAnimator.isActive {
                 keepAnimating = true
             } else {
-                scrollElasticOffsetY = 0
-                scrollElasticRawDistance = 0
-                scrollElasticWindowId = nil
+                clearElasticScroll()
             }
         }
 
@@ -1054,35 +1059,22 @@ extension EditorNSView {
 
     /// Projects a reconciled offset without repeating an input event's elastic pull.
     private func boundedScrollOffset(_ offsetY: CGFloat, content: CommittedWindow?) -> CGFloat {
-        guard !isSelectionDragActive else { return 0 }
         guard let content, let presentation = content.scrollPresentation else { return offsetY }
-        if presentation.isWrapped {
-            guard let anchor = content.wrappedResidentAnchor, let maxTop = content.residentMaxTop else { return 0 }
-            return min(max(offsetY, -CGFloat(anchor) * effectiveCellHeight), CGFloat(maxTop - anchor) * effectiveCellHeight)
-        }
         let bounds = Self.presentationScrollBounds(for: content, scrollPresentation: presentation)
-        let translation = Self.presentationScrollTranslation(
-            scrollPresentation: presentation, scrollOffsetY: offsetY, scrollDeltaY: -offsetY,
-            payloadOverscanBefore: bounds.payloadBefore, payloadOverscanAfter: bounds.payloadAfter,
-            boundaryBefore: bounds.boundaryBefore, boundaryAfter: bounds.boundaryAfter
-        )
-        guard case .content(let offset) = translation else { return 0 }
-        return min(max(offset, -CGFloat(bounds.payloadBefore) * effectiveCellHeight), CGFloat(bounds.payloadAfter) * effectiveCellHeight)
+        return min(max(offsetY, -CGFloat(bounds.payloadBefore) * effectiveCellHeight), CGFloat(bounds.payloadAfter) * effectiveCellHeight)
     }
 
     /// Applies the pure translation decision to the live presentation offset and rubber band.
     private func applyPresentationTranslation(
         _ translation: ScrollTranslation,
-        content: CommittedWindow?,
-        pendingLines: Int,
-        suppressLocalOffset: Bool
+        content: CommittedWindow,
+        pendingLines: Int
     ) {
         switch translation {
         case .content(let offsetY):
             // Scrolling within real content: no rubber band.
-            scrollElasticOffsetY = 0
-            scrollElasticRawDistance = 0
-            scrollPixelOffset.y = suppressLocalOffset ? 0 : boundedScrollOffset(offsetY, content: content)
+            clearElasticScroll()
+            scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
 
         case .elastic(let pullDelta):
             let limit = effectiveCellHeight * Self.scrollElasticLimitCells
@@ -1100,15 +1092,15 @@ extension EditorNSView {
                 scrollAccumulator.snapVertical()
             }
 
-            if scrollAnimateEnabled && !suppressLocalOffset {
+            if scrollAnimateEnabled {
                 scrollElasticRawDistance += pullDelta
+                scrollElasticWindowId = content.windowId
                 scrollElasticOffsetY = PresentationScrollAnimator.rubberBandOffset(rawDistance: scrollElasticRawDistance, limit: limit)
             } else {
-                scrollElasticOffsetY = 0
-                scrollElasticRawDistance = 0
+                clearElasticScroll()
             }
             let pendingOffsetY = CGFloat(pendingLines) * effectiveCellHeight
-            scrollPixelOffset.y = suppressLocalOffset ? 0 : boundedScrollOffset(pendingOffsetY, content: content)
+            scrollPixelOffset.y = boundedScrollOffset(pendingOffsetY, content: content)
         }
     }
 
@@ -1123,23 +1115,24 @@ extension EditorNSView {
         if let target = scrollIndicatorTarget, target.windowID == windowId, target.visualBasis != nil {
             scrollIndicatorTarget = nil
         }
-        if scrollTargetWindowId == windowId { scrollTargetWindowId = nil }
-        if scrollSettleWindowId == windowId { scrollSettleWindowId = nil }
-        if scrollElasticWindowId == windowId {
-            scrollElasticWindowId = nil
-            scrollElasticOffsetY = 0
-            scrollElasticRawDistance = 0
+        if scrollTargetWindowId == windowId || scrollTrackpadWindowId == windowId {
+            scrollTargetWindowId = nil
+            discardTrackpadVerticalRemainder()
+            scrollPixelOffset.y = 0
         }
+        if scrollSettleWindowId == windowId {
+            scrollSettleWindowId = nil
+            scrollSettleAnimator.cancel()
+            scrollPixelOffset.y = 0
+        }
+        if scrollElasticWindowId == windowId { clearElasticScroll() }
         if scrollHorizontalWindowId == windowId {
             resetHorizontalScrollPresentation()
         }
         if thumbDragSession?.windowId == windowId {
             thumbDragSession = nil
+            scrollPixelOffset.y = 0
         }
-        scrollAccumulator.snapVertical()
-        scrollSettleAnimator.cancel()
-        scrollElasticAnimator.cancel()
-        scrollPixelOffset.y = 0
         needsDisplay = true
     }
 
@@ -1147,9 +1140,8 @@ extension EditorNSView {
     /// NOT clear an in-flight thumb drag. Reset paths that must discard a held thumb drag
     /// call `cancelThumbDragWithFlush()` instead so its position is never dropped.
     func resetSmoothScrollState() {
-        scrollAccumulator.reset()
+        discardTrackpadVerticalRemainder()
         scrollPixelOffset = .zero
-        scrollElasticOffsetY = 0
         scrollTargetWindowId = nil
         trackpadGesture = nil
         resetHorizontalScrollPresentation()
@@ -1168,13 +1160,10 @@ extension EditorNSView {
     }
 
     private func clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: Set<UInt16>) {
-        // Covers the live gesture target, the thumb-drag pane, and the settle / elastic windows that
-        // outlive it: if any pane owning presentation state has closed, drop the offset and cancel
-        // its animation so a stale whole-cell offset can't linger after the animator finishes on a
-        // vanished pane.
+        // The transform must not outlive the pane that owns it.
         if Self.missingPresentationWindow(
-            candidateWindowIds: [scrollTargetWindowId, thumbDragSession?.windowId, scrollSettleWindowId,
-                                 scrollElasticWindowId, scrollHorizontalWindowId, trackpadGesture?.windowId],
+            candidateWindowIds: [scrollTargetWindowId, thumbDragSession?.windowId, scrollTrackpadWindowId,
+                                 scrollSettleWindowId, scrollElasticWindowId, scrollHorizontalWindowId, trackpadGesture?.windowId],
             availableWindowIds: availableWindowIds
         ) {
             // The thumb-drag pane vanished: drop the session (no flush; the window is gone).
@@ -1421,6 +1410,9 @@ extension EditorNSView {
                 let wire = Int16(clamping: lineDelta)
                 let windowContent = dispatcher.committedEditorSnapshot?.content(for: windowID)
                 if let windowContent { reconcilePendingVerticalScroll(against: windowContent) }
+                if scrollTargetWindowId == nil {
+                    discardTrackpadVerticalRemainder()
+                }
                 if scrollSettleWindowId != windowID {
                     scrollSettleAnimator.cancel()
                     scrollSettleWindowId = nil
@@ -1448,6 +1440,10 @@ extension EditorNSView {
         if let windowID = smoothScrollTargetWindowId(row: row, col: col) {
             guard let content = dispatcher.committedEditorSnapshot?.content(for: windowID),
                   let scroll = content.scrollPresentation, scroll.canPanHorizontally, !scroll.isWrapped else { return }
+            if let owner = scrollTrackpadWindowId, owner != windowID {
+                discardTrackpadVerticalRemainder()
+                scrollPixelOffset.y = 0
+            }
             scrollHorizontalAnimator.cancel()
             scrollAccumulator.snapHorizontal()
             applyHorizontalWheelDelta(CGFloat(columnDelta) * cellWidth, content: content, scroll: scroll)
@@ -1481,10 +1477,7 @@ extension EditorNSView {
 
         // A discrete tick supersedes an elastic rebound. Clear it before seeding the settle so a
         // rebound owned by another pane cannot be combined with this pane's presentation offset.
-        scrollElasticAnimator.cancel()
-        scrollElasticWindowId = nil
-        scrollElasticOffsetY = 0
-        scrollElasticRawDistance = 0
+        clearElasticScroll()
 
         // Extend any in-flight settle from its current position so rapid ticks accumulate smoothly.
         let residualNow = scrollAnimateEnabled ? scrollSettleAnimator.offset() : 0

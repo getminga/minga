@@ -552,11 +552,10 @@ package final class EditorNSView: MTKView {
                 self.scrollAnimationsReduceMotionDisabled = reduceMotion
                 if reduceMotion {
                     self.endFoldTransition()
-                    // Snap any in-flight presentation scroll animation straight to the grid. A
-                    // thumb drag held across the toggle is discarded with its final target flushed
-                    // so the dragged position is never silently dropped (Critical 2, policy b).
+                    // Flush a held thumb drag. Stop animations, but don't move the in-bounds
+                    // trackpad position merely because its edge spring can no longer animate.
                     self.cancelThumbDragWithFlush()
-                    self.resetSmoothScrollState()
+                    self.stopScrollMotionForReduceMotion()
                 }
                 if SystemBlinkTiming.blinkingDisabled {
                     self.stopCursorBlink()
@@ -579,18 +578,18 @@ package final class EditorNSView: MTKView {
     /// Raw accumulated overscroll pull (px) feeding the asymptotic rubber-band curve (AC2).
     var scrollElasticRawDistance: CGFloat = 0
 
-    /// Presentation-only decay of the residual sub-line offset toward the grid.
-    /// Drives the AC1 gesture-end settle and the AC3 eased discrete-wheel tick.
+    /// Presentation-only easing of discrete-wheel ticks.
     var scrollSettleAnimator = PresentationScrollAnimator()
 
     /// Presentation-only spring-back of the rubber-band elastic offset on release (AC2).
     var scrollElasticAnimator = PresentationScrollAnimator()
 
-    /// Window whose committed anchor the settle/discrete animation reconciles against.
-    /// Distinct from `scrollTargetWindowId`: it outlives the live gesture so the momentum-end
-    /// settle can keep unconfirmed-line compensation stable while the BEAM's anchor eases
-    /// forward, eliminating the back-then-forward stutter (AC1).
+    /// Window whose committed anchor the discrete-wheel animation reconciles against.
     var scrollSettleWindowId: UInt16?
+
+    /// Pane owning the precise vertical remainder in `scrollAccumulator`. It can outlive
+    /// finger lift, momentum, and acknowledgement of the whole rows. It never drives draws.
+    var scrollTrackpadWindowId: UInt16?
 
     /// Window whose rubber-band spring-back (AC2) is in flight. Like `scrollSettleWindowId`, it
     /// outlives the live gesture so the renderer keeps applying the elastic offset to that pane
@@ -619,14 +618,12 @@ package final class EditorNSView: MTKView {
     }
 
     /// The local scroll presentation for this frame or input event.
-    /// Decouples "which window shows the offset" from "a gesture is active": during a settle or
-    /// spring-back the gesture target is nil,
-    /// but the offset must still land on the settling/elastic pane.
+    /// The gesture target can be nil while a stationary remainder or an animation is visible.
     var localScrollPresentation: LocalScrollPresentation? {
         let presentation = Self.localScrollPresentation(
             targetWindowId: scrollTargetWindowId,
             thumbDragWindowId: thumbDragSession?.windowId,
-            settleWindowId: scrollSettleWindowId ?? scrollHorizontalWindowId,
+            settleWindowId: scrollSettleWindowId ?? scrollTrackpadWindowId ?? scrollHorizontalWindowId,
             elasticWindowId: scrollElasticWindowId,
             scrollPixelOffset: scrollPixelOffset,
             scrollElasticOffsetY: scrollElasticOffsetY
@@ -680,8 +677,8 @@ package final class EditorNSView: MTKView {
     /// accessibility check: Reduce Motion turns every animation into an instant snap.
     var scrollAnimateEnabled: Bool { !scrollAnimationsReduceMotionDisabled }
 
-    /// Gesture-end settle duration (AC1): roughly 80-120ms per the acceptance criteria.
-    static let scrollSettleDuration: CFTimeInterval = 0.10
+    /// Horizontal gesture-end settle duration.
+    static let horizontalScrollSettleDuration: CFTimeInterval = 0.10
     /// Rubber-band spring-back duration on release (AC2).
     static let scrollElasticSpringBackDuration: CFTimeInterval = 0.35
     /// Eased discrete-wheel tick duration (AC3).
@@ -689,7 +686,7 @@ package final class EditorNSView: MTKView {
     /// Rubber-band asymptote, in cells (AC2: about 3-4 cells of pull).
     static let scrollElasticLimitCells: CGFloat = 3.5
 
-    /// Window receiving the current fractional smooth-scroll offset.
+    /// Window receiving live trackpad input.
     /// Nil means the event location did not resolve to a scrollable editor window, so fractional offset is disabled instead of shifting every pane.
     var scrollTargetWindowId: UInt16?
 
@@ -708,7 +705,7 @@ package final class EditorNSView: MTKView {
     }
     var scrollIndicatorTarget: ScrollIndicatorTarget?
 
-    /// Input routing survives finger lift even when the live transform has started settling.
+    /// Input routing survives finger lift so momentum can continue in the same pane.
     struct TrackpadGesture {
         enum Axis { case undecided, vertical, horizontal }
 
@@ -1812,7 +1809,7 @@ package final class EditorNSView: MTKView {
         return dividers
     }
 
-    /// True while a local presentation animation still moves the drawn rows: a trackpad settle, an elastic edge spring-back, a horizontal settle or a fold opening or closing.
+    /// True while a discrete tick, elastic spring, horizontal settle or fold transition moves rows.
     var presentationIsAnimatingForDriver: Bool {
         scrollSettleAnimator.isActive || scrollElasticAnimator.isActive || scrollHorizontalAnimator.isActive
             || foldTransition != nil
