@@ -1569,6 +1569,7 @@ fn update_resync_state(
 }
 
 /// The window's content: the panes and bottom drawers above the modeline, the overlays over the panes, and the notice and protocol error over everything.
+#[allow(clippy::too_many_arguments)]
 fn layout(
     surfaces: &[Box<dyn Surface>],
     list_drawers: &[Rc<drawers::StructuredListDrawer>],
