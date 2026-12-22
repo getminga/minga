@@ -250,8 +250,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @spec add_transcript_focus_section([binary()], AgentChat.transcript_focus() | nil) :: [binary()]
   defp add_transcript_focus_section(sections, nil), do: sections
 
-  defp add_transcript_focus_section(sections, %{focused_entry_id: 0, rail_toggle_gen: 0}),
-    do: sections
+  defp add_transcript_focus_section(
+         sections,
+         %{focused_entry_id: 0, rail_toggle_gen: 0, scroll_gen: 0}
+       ),
+       do: sections
 
   defp add_transcript_focus_section(sections, focus) do
     payload =
@@ -259,13 +262,22 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
         focused_entry_id: focus.focused_entry_id,
         focused_block_index: band(focus.focused_block_index, 0xFFFF_FFFF),
         rail_toggle_entry_id: focus.rail_toggle_entry_id,
-        rail_toggle_gen: focus.rail_toggle_gen
+        rail_toggle_gen: focus.rail_toggle_gen,
+        scroll_cmd: scroll_cmd_byte(focus.scroll_cmd),
+        scroll_gen: focus.scroll_gen
       }
       |> Minga.Protocol.Encode.encode_gui_agent_chat_transcript_focus()
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_transcript_focus, payload) | sections]
   end
+
+  @spec scroll_cmd_byte(AgentChat.scroll_cmd()) :: 0..4
+  defp scroll_cmd_byte(:none), do: 0
+  defp scroll_cmd_byte(:page_down), do: 1
+  defp scroll_cmd_byte(:page_up), do: 2
+  defp scroll_cmd_byte(:bottom), do: 3
+  defp scroll_cmd_byte(:top), do: 4
 
   @spec add_pane_target_section([binary()], AgentChat.pane_target()) :: [binary()]
   defp add_pane_target_section(sections, nil), do: sections

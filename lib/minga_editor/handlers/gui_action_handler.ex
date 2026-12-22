@@ -87,6 +87,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
                 ] or
                   (is_tuple(action) and
                      (elem(action, 0) in [
+                        :chat_visible_anchor,
                         :pane_row_fit,
                         :agent_prompt_fit,
                         :picker_fit,
@@ -512,6 +513,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
       state,
       (&UIState.set_pinned(&1, true)).(state.workspace.agent_ui)
+    )
+  end
+
+  defp dispatch_action(state, {:chat_visible_anchor, entry_id}) do
+    MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+      state,
+      UIState.set_viewport_entry(state.workspace.agent_ui, entry_id)
     )
   end
 

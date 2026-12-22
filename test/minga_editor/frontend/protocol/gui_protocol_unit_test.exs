@@ -226,6 +226,16 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
     end
   end
 
+  describe "decode_gui_action for chat_visible_anchor (0x88)" do
+    test "decodes entry_id u32 and rejects wrong payload lengths" do
+      assert {:ok, {:chat_visible_anchor, 0}} == ProtocolGUI.decode_gui_action(0x88, <<0::32>>)
+      assert {:ok, {:chat_visible_anchor, 42}} == ProtocolGUI.decode_gui_action(0x88, <<42::32>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x88, <<>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x88, <<1::16>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x88, <<1::32, 0>>)
+    end
+  end
+
   describe "decode_gui_action for power and thermal state" do
     test "decodes low power and thermal tiers" do
       assert {:ok, {:power_thermal_state, false, :nominal}} ==

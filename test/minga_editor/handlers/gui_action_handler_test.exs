@@ -1060,6 +1060,31 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
       assert UIState.set_pinned(unpinned, true).panel.scroll.offset == 3
     end
+
+    test "chat_visible_anchor sets and clears viewport_entry_id", %{sidebar_registry: table} do
+      seeded =
+        base_state(table)
+        |> then(fn state ->
+          MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+            state,
+            %{
+              state.workspace.agent_ui
+              | panel: %{
+                  state.workspace.agent_ui.panel
+                  | scroll: Minga.Editing.set_pinned(Minga.Editing.Scroll.new(5), true)
+                }
+            }
+          )
+        end)
+
+      anchored = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 42})
+      assert anchored.workspace.agent_ui.panel.viewport_entry_id == 42
+      assert anchored.workspace.agent_ui.panel.scroll.pinned == false
+      assert anchored.workspace.agent_ui.panel.scroll.offset == 5
+
+      cleared = GuiActionHandler.dispatch(anchored, {:chat_visible_anchor, 0})
+      assert cleared.workspace.agent_ui.panel.viewport_entry_id == nil
+    end
   end
 
   @tag :tmp_dir

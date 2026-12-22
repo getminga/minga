@@ -163,7 +163,8 @@ version = "2.0.0"
 # protocol_version 119 (#5552) adds the local timestamp and reply footer to gui_agent_transcript_details, and gui_agent_chat section 0x19 with the conversation clock anchor and active Review shortcut.
 # protocol_version 120 (#6007) appends occurred_at_unix_ms (u64, 0 when absent) to agent_transcript_entry_details so frontends format relative gap dividers and exact hover times locally.
 # protocol_version 121 (#6008) adds gui_agent_chat section 0x1B (transcript_focus) carrying the BEAM-owned keyboard focus target in the conversation transcript plus a one-shot rail toggle signal.
-protocol_version = 121
+# protocol_version 122 (#6008) extends gui_agent_chat section 0x1B (transcript_focus) with scroll_cmd and scroll_gen and adds gui_action chat_visible_anchor (0x88) for transcript scroll sync.
+protocol_version = 122
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1876,6 +1877,12 @@ value = 0x86
 [[gui_actions]]
 name = "install_output_drawer_action"
 value = 0x87
+
+# Reports the stable transcript entry ID currently in view while scrolled away from bottom (#6008).
+# Payload: entry_id(u32); 0 clears the anchor, nonzero identifies the entry in view.
+[[gui_actions]]
+name = "chat_visible_anchor"
+value = 0x88
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
@@ -3913,8 +3920,9 @@ fields = [
   { name = "key", type = "string16" },
 ]
 
-# BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle signal.
+# BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle and scroll signals.
 # focused_block_index encodes -1 (whole entry or rail) as 0xFFFFFFFF (two's-complement i32) and 0..N as the 0-based code block index inside an assistant reply.
+# scroll_cmd encodes 0 = none, 1 = page_down, 2 = page_up, 3 = bottom, 4 = top.
 [[sections]]
 opcode = "gui_agent_chat"
 id = 0x1B
@@ -3924,6 +3932,8 @@ fields = [
   { name = "focused_block_index", type = "u32" },
   { name = "rail_toggle_entry_id", type = "u32" },
   { name = "rail_toggle_gen", type = "u32" },
+  { name = "scroll_cmd", type = "u8" },
+  { name = "scroll_gen", type = "u32" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

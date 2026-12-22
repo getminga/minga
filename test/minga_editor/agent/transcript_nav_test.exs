@@ -104,5 +104,75 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
       assert UIState.set_input_focused(ui, true).panel.focused_transcript_item == nil
       assert UIState.clear_transcript_focus(ui).panel.focused_transcript_item == nil
     end
+
+    test "trigger_scroll_command/2 increments scroll_gen and clears viewport_entry_id on bottom/top" do
+      ui =
+        %UIState{}
+        |> UIState.set_viewport_entry(42)
+        |> UIState.trigger_scroll_command(:page_down)
+
+      assert ui.panel.scroll_cmd == :page_down
+      assert ui.panel.scroll_gen == 1
+      assert ui.panel.viewport_entry_id == 42
+
+      ui = UIState.trigger_scroll_command(ui, :page_up)
+      assert ui.panel.scroll_cmd == :page_up
+      assert ui.panel.scroll_gen == 2
+      assert ui.panel.viewport_entry_id == 42
+
+      ui = UIState.trigger_scroll_command(ui, :bottom)
+      assert ui.panel.scroll_cmd == :bottom
+      assert ui.panel.scroll_gen == 3
+      assert ui.panel.viewport_entry_id == nil
+
+      ui =
+        ui
+        |> UIState.set_viewport_entry(17)
+        |> UIState.trigger_scroll_command(:top)
+
+      assert ui.panel.scroll_cmd == :top
+      assert ui.panel.scroll_gen == 4
+      assert ui.panel.viewport_entry_id == nil
+    end
+
+    test "set_viewport_entry/2 syncs offset when start_line exists, unpins without moving otherwise, and clears on 0, pin, scroll_to_bottom, and clear_display" do
+      ui = %UIState{}
+
+      # Unknown entry ID without a transcript index unpins without disturbing offset
+      seeded = %{
+        ui
+        | panel: %{
+            ui.panel
+            | scroll: Minga.Editing.set_pinned(Minga.Editing.Scroll.new(7), true)
+          }
+      }
+
+      unpinned = UIState.set_viewport_entry(seeded, 99)
+      assert unpinned.panel.viewport_entry_id == 99
+      assert unpinned.panel.scroll.pinned == false
+      assert unpinned.panel.scroll.offset == 7
+
+      # Entry ID with a real start line in TranscriptProjection syncs offset to that line
+      projection =
+        Minga.Test.TranscriptFixture.projection(
+          [{:user, "first\nsecond\nthird"}, {:assistant, "reply"}],
+          message_ids: [{1, nil}, {2, nil}]
+        )
+
+      expected_line = MingaEditor.Agent.UIState.TranscriptProjection.start_line(projection, 2)
+      assert is_integer(expected_line) and expected_line > 0
+
+      with_index = %{seeded | panel: %{seeded.panel | transcript: projection}}
+      synced = UIState.set_viewport_entry(with_index, 2)
+      assert synced.panel.viewport_entry_id == 2
+      assert synced.panel.scroll.pinned == false
+      assert synced.panel.scroll.offset == expected_line
+
+      assert UIState.set_viewport_entry(synced, 0).panel.viewport_entry_id == nil
+      assert UIState.set_pinned(synced, false).panel.viewport_entry_id == 2
+      assert UIState.set_pinned(synced, true).panel.viewport_entry_id == nil
+      assert UIState.scroll_to_bottom(synced).panel.viewport_entry_id == nil
+      assert UIState.clear_display(synced, 2).panel.viewport_entry_id == nil
+    end
   end
 end

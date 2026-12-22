@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.UIState do
   renderers read the focused UI value from the editor workspace.
   """
   alias MingaEditor.Agent.UIState.Panel
+  alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Agent.TranscriptNav
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.QueueSurface
@@ -531,10 +532,17 @@ defmodule MingaEditor.Agent.UIState do
     %{state | panel: %{panel | scroll: Minga.Editing.scroll_down(panel.scroll, amount)}}
   end
 
-  @doc "Pins chat to bottom. Delegates to `Minga.Editing.pin_to_bottom/1`."
+  @doc "Pins chat to bottom. Delegates to `Minga.Editing.pin_to_bottom/1` and clears the viewport entry anchor."
   @spec scroll_to_bottom(t()) :: t()
   def scroll_to_bottom(%__MODULE__{panel: panel} = state) do
-    %{state | panel: %{panel | scroll: Minga.Editing.pin_to_bottom(panel.scroll)}}
+    %{
+      state
+      | panel: %{
+          panel
+          | scroll: Minga.Editing.pin_to_bottom(panel.scroll),
+            viewport_entry_id: nil
+        }
+    }
   end
 
   @doc """
@@ -542,12 +550,58 @@ defmodule MingaEditor.Agent.UIState do
 
   Drives the BEAM-authoritative pin state from a frontend that owns its
   transcript scroll locally (#2654 pin intents). `pinned: true` re-follows the
-  bottom, `pinned: false` pauses auto-follow, both without disturbing the
-  concrete offset a round-trip frontend still relies on.
+  bottom and clears the viewport entry anchor, `pinned: false` pauses
+  auto-follow, both without disturbing the concrete offset a round-trip
+  frontend still relies on.
   """
   @spec set_pinned(t(), boolean()) :: t()
-  def set_pinned(%__MODULE__{panel: panel} = state, pinned) when is_boolean(pinned) do
-    %{state | panel: %{panel | scroll: Minga.Editing.set_pinned(panel.scroll, pinned)}}
+  def set_pinned(%__MODULE__{panel: panel} = state, true) do
+    %{
+      state
+      | panel: %{
+          panel
+          | scroll: Minga.Editing.set_pinned(panel.scroll, true),
+            viewport_entry_id: nil
+        }
+    }
+  end
+
+  def set_pinned(%__MODULE__{panel: panel} = state, false) do
+    %{state | panel: %{panel | scroll: Minga.Editing.set_pinned(panel.scroll, false)}}
+  end
+
+  @doc "Emits a one-shot transcript scroll command, incrementing `scroll_gen` and clearing `viewport_entry_id` on `:bottom` or `:top`."
+  @spec trigger_scroll_command(t(), :page_down | :page_up | :bottom | :top) :: t()
+  def trigger_scroll_command(%__MODULE__{panel: panel} = state, cmd)
+      when cmd in [:page_down, :page_up, :bottom, :top] do
+    viewport_entry_id = if cmd in [:bottom, :top], do: nil, else: panel.viewport_entry_id
+
+    %{
+      state
+      | panel: %{
+          panel
+          | scroll_cmd: cmd,
+            scroll_gen: panel.scroll_gen + 1,
+            viewport_entry_id: viewport_entry_id
+        }
+    }
+  end
+
+  @doc "Records the stable transcript entry ID currently in view while scrolled away from bottom; `0` clears the anchor."
+  @spec set_viewport_entry(t(), non_neg_integer()) :: t()
+  def set_viewport_entry(%__MODULE__{panel: panel} = state, 0) do
+    %{state | panel: %{panel | viewport_entry_id: nil}}
+  end
+
+  def set_viewport_entry(%__MODULE__{panel: panel} = state, entry_id)
+      when is_integer(entry_id) and entry_id > 0 do
+    scroll =
+      case TranscriptProjection.start_line(panel.transcript, entry_id) do
+        line when is_integer(line) -> Minga.Editing.Scroll.set_offset(panel.scroll, line)
+        nil -> Minga.Editing.Scroll.set_pinned(panel.scroll, false)
+      end
+
+    %{state | panel: %{panel | viewport_entry_id: entry_id, scroll: scroll}}
   end
 
   @doc "Scrolls to top. Delegates to `Minga.Editing.scroll_to_top/1`."
@@ -582,7 +636,7 @@ defmodule MingaEditor.Agent.UIState do
       |> Panel.set_display_start(message_count)
       |> Panel.set_scroll(Minga.Editing.new_scroll())
 
-    %{state | panel: panel}
+    %{state | panel: %{panel | viewport_entry_id: nil}}
   end
 
   # ── Model/provider config ──────────────────────────────────────────────────

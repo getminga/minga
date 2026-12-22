@@ -3057,6 +3057,8 @@ pub fn encode_gui_agent_chat_transcript_focus(value: &GuiAgentChatTranscriptFocu
     write_u32(out, value.focused_block_index);
     write_u32(out, value.rail_toggle_entry_id);
     write_u32(out, value.rail_toggle_gen);
+    out.push(value.scroll_cmd);
+    write_u32(out, value.scroll_gen);
     Ok(())
 }
 

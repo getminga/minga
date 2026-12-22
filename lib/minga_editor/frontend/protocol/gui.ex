@@ -100,6 +100,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x72       | agent_notification_open |
   | 0x76       | agent_queue_action      |
   | 0x7E       | hover_focus             |
+  | 0x88       | chat_visible_anchor     |
 
   """
 
@@ -188,6 +189,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_float_popup_dismiss Opcodes.gui_action_float_popup_dismiss()
   @gui_action_chat_scrolled_away_from_bottom Opcodes.gui_action_chat_scrolled_away_from_bottom()
   @gui_action_chat_returned_to_bottom Opcodes.gui_action_chat_returned_to_bottom()
+  @gui_action_chat_visible_anchor Opcodes.gui_action_chat_visible_anchor()
   @gui_action_picker_query_changed Opcodes.gui_action_picker_query_changed()
   @gui_action_picker_item_activate Opcodes.gui_action_picker_item_activate()
   @gui_action_picker_fit Opcodes.gui_action_picker_fit()
@@ -402,6 +404,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | :float_popup_dismiss
           | :chat_scrolled_away_from_bottom
           | :chat_returned_to_bottom
+          | {:chat_visible_anchor, non_neg_integer()}
           | {:agent_prompt_fit, pos_integer(), pos_integer(), pos_integer(), pos_integer()}
           | {:agent_prompt_scroll, pos_integer(), pos_integer(), integer()}
           | {:file_dialog_result, request_id :: non_neg_integer(),
@@ -1354,6 +1357,9 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_chat_returned_to_bottom, <<>>),
     do: {:ok, :chat_returned_to_bottom}
+
+  def decode_gui_action(@gui_action_chat_visible_anchor, <<entry_id::32>>),
+    do: {:ok, {:chat_visible_anchor, entry_id}}
 
   def decode_gui_action(
         @gui_action_file_dialog_result,
