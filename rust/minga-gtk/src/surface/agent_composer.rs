@@ -761,7 +761,7 @@ impl AgentComposer {
             .can_target(false)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-composer-placeholder", "minga-text-title"])
+            .css_classes(["minga-composer-placeholder", "monospace"])
             .build();
 
         let prompt_overlay = gtk::Overlay::builder()
@@ -1419,6 +1419,12 @@ impl AgentComposer {
         // Placeholder
         if chat.prompt.prompt.is_empty() {
             self.placeholder_label.set_label(placeholder_text(chat));
+            let margin_start = if chat.input_focused && !is_insert_mode(chat.prompt.vim_mode) {
+                (metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32
+            } else {
+                metrics::spacing::XS as i32
+            };
+            self.placeholder_label.set_margin_start(margin_start);
             self.placeholder_label.set_visible(true);
         } else {
             self.placeholder_label.set_visible(false);

@@ -23,14 +23,14 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
   }
 
   describe "stylize/2" do
-    test "plain text produces single run per line with default fg" do
+    test "plain text produces single run per line with inherited default fg" do
       text = "Hello world"
       result = MarkdownHighlight.stylize(text, @theme_syntax)
 
       assert Enum.count(result) == 1
       [{run_text, fg, bg, flags}] = hd(result)
       assert run_text == "Hello world"
-      assert fg == 0xBBC2CF
+      assert fg == 0
       assert bg == 0
       assert flags == 0
     end
@@ -51,7 +51,7 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert text == "bold text"
     end
 
-    test "header strips # markers and applies bold + keyword color" do
+    test "header strips # markers and applies bold with inherited primary fg" do
       text = "# My Header"
       result = MarkdownHighlight.stylize(text, @theme_syntax)
 
@@ -59,7 +59,7 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       [{header_text, fg, _bg, flags}] = hd(result)
       # Regex parser strips the # marker
       assert header_text == "My Header"
-      assert fg == 0x51AFEF
+      assert fg == 0
       assert Bitwise.band(flags, 0x01) != 0
     end
 
@@ -73,7 +73,7 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert code_run != nil
       {_, fg, bg, flags} = code_run
       assert fg == 0x98BE65
-      assert bg == 0x21242B
+      assert bg == 0
       assert Bitwise.band(flags, 0x10) != 0
     end
 
@@ -84,9 +84,9 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
       assert [line] = result
 
       assert [
-               {"Press ", 0xBBC2CF, 0, 0},
-               {"SPC a S h", 0x98BE65, 0x21242B, flags},
-               {" to inspect history", 0xBBC2CF, 0, 0}
+               {"Press ", 0, 0, 0},
+               {"SPC a S h", 0x98BE65, 0, flags},
+               {" to inspect history", 0, 0, 0}
              ] = line
 
       assert Bitwise.band(flags, 0x01) != 0
@@ -118,12 +118,12 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
         )
 
       assert [
-               {"2. ", 0x51AFEF, 0, 0x01},
+               {"2. ", 0, 0, 0x01},
                {"minga#6015", 0x61AFEF, 0, link_flags,
                 "https://github.com/getminga/minga/pull/6015"},
-               {" (", 0x51AFEF, 0, 0x01},
-               {"46774d1d7", 0x98BE65, 0x21242B, code_flags},
-               {")", 0x51AFEF, 0, 0x01}
+               {" (", 0, 0, 0x01},
+               {"46774d1d7", 0x98BE65, 0, code_flags},
+               {")", 0, 0, 0x01}
              ] = heading_line
 
       assert Bitwise.band(link_flags, 0x01) != 0
@@ -271,9 +271,9 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
 
       assert [
                [
-                 {"Press ", 0x51AFEF, 0, prefix_flags},
-                 {"SPC a S h", 0x98BE65, 0x21242B, code_flags},
-                 {" for history", 0x51AFEF, 0, suffix_flags}
+                 {"Press ", 0, 0, prefix_flags},
+                 {"SPC a S h", 0x98BE65, 0, code_flags},
+                 {" for history", 0, 0, suffix_flags}
                ]
              ] = heading.lines
 
@@ -300,11 +300,11 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
 
       assert [
                [
-                 {"2. ", 0x51AFEF, 0, 0x01},
+                 {"2. ", 0, 0, 0x01},
                  {"minga#6015", 0x61AFEF, 0, 0x0D, "https://github.com/getminga/minga/pull/6015"},
-                 {" (", 0x51AFEF, 0, 0x01},
-                 {"46774d1d7", 0x98BE65, 0x21242B, 0x11},
-                 {")", 0x51AFEF, 0, 0x01}
+                 {" (", 0, 0, 0x01},
+                 {"46774d1d7", 0x98BE65, 0, 0x11},
+                 {")", 0, 0, 0x01}
                ]
              ] = heading.lines
 
@@ -312,11 +312,11 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
 
       assert [
                [
-                 {"3. ", 0x51AFEF, 0, 0x01},
+                 {"3. ", 0, 0, 0x01},
                  {"minga#6009", 0x61AFEF, 0, 0x0D, "https://github.com/getminga/minga/pull/6009"},
-                 {" (", 0x51AFEF, 0, 0x01},
-                 {"1ff1a4171", 0x98BE65, 0x21242B, 0x11},
-                 {")", 0x51AFEF, 0, 0x01}
+                 {" (", 0, 0, 0x01},
+                 {"1ff1a4171", 0x98BE65, 0, 0x11},
+                 {")", 0, 0, 0x01}
                ]
              ] = bold_heading.lines
 
@@ -324,7 +324,7 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
 
       assert [
                [
-                 {"• ", 0xBBC2CF, 0, 0},
+                 {"• ", 0, 0, 0},
                  {"getminga/minga#6011", 0x61AFEF, 0, 0x0D,
                   "https://github.com/getminga/minga/pull/6011"}
                ]
@@ -334,8 +334,8 @@ defmodule MingaEditor.Agent.MarkdownHighlightTest do
 
       assert [
                [
-                 {"• ", 0xBBC2CF, 0, 0},
-                 {"protocol.ex", 0x61AFEF, 0x21242B, 0x1C, "https://example.com/protocol.ex"}
+                 {"• ", 0, 0, 0},
+                 {"protocol.ex", 0x61AFEF, 0, 0x1C, "https://example.com/protocol.ex"}
                ]
              ] = code_link_item.lines
     end

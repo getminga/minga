@@ -754,6 +754,7 @@ pub fn agent_composer() -> String {
     let action_sz = pitch;
     let action_r = action_sz / 2;
     let comp_row_h = pitch + xs;
+    let prose_size = conversation::PROSE_FONT_SIZE_PX;
     let raised_card = "mix(@minga_surface_raised, shade(@minga_surface, 1.35), 0.85)";
     format!(
         "
@@ -769,7 +770,7 @@ pub fn agent_composer() -> String {
 .minga-composer-capsule.minga-composer-focused:backdrop,
 .minga-composer-capsule.minga-composer-insert:backdrop {{ border-color: alpha(@minga_border, 0.25); }}
 .minga-composer-editor-wrap {{ margin: {pad10}px {pad14}px {xs}px {pad14}px; }}
-.minga-composer-placeholder {{ color: alpha(@minga_text_muted, 0.78); }}
+.minga-composer-placeholder {{ font-size: {prose_size}; color: alpha(@minga_text_muted, 0.78); }}
 .minga-composer-controls {{ padding: {pad5}px {lg}px; }}
 
 button.minga-composer-attach {{
@@ -1570,6 +1571,7 @@ button.minga-agent-rail-toggle-btn {{
 button.minga-agent-rail-toggle-btn:hover {{ background-color: alpha(@minga_text, 0.05); }}
 button.minga-agent-rail-toggle-btn:disabled {{ background-color: transparent; background-image: none; border: none; box-shadow: none; opacity: 1; }}
 .minga-agent-rail-title-idle {{ color: alpha(@minga_text, 0.80); }}
+.minga-agent-rail-title-done-folded {{ color: @minga_text_muted; font-weight: 400; }}
 .minga-agent-rail-body {{
   margin-left: {off5}px;
   padding: {rail_body_top}px 0 {rail_body_bot}px {xl}px;

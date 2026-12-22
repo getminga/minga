@@ -165,11 +165,12 @@ struct AgentActivityRailView: View {
                     acknowledgedAttentionIDs: attentionIDs
                 )
             } label: {
+                let isQuietFoldedDone = folded && info.state == .done
                 HStack(spacing: ConversationMetrics.stepMarkGap) {
                     headerMark(state: info.state)
                     Text(info.title)
-                        .font(Typography.font(.body, weight: .medium))
-                        .foregroundStyle(headerTitleColor(state: info.state))
+                        .font(Typography.font(.body, weight: isQuietFoldedDone ? .regular : .medium))
+                        .foregroundStyle(isQuietFoldedDone ? theme.agentMutedFg : headerTitleColor(state: info.state))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .contentTransition(.identity)

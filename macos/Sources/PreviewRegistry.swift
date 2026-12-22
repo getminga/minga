@@ -41,19 +41,28 @@ enum PreviewRegistry {
         .environment(\.agentPromptSurface, appState.editorNSView.map { AgentPromptSurface(editor: $0) })
     }
     /// Standalone chrome captures still mount and draw the production canonical prompt.
-    static func productionAgentChatView(state: AgentChatState, queue: Wire.AgentQueue? = nil, width: CGFloat, height: CGFloat) -> AnyView {
+    static func productionAgentChatView(
+        state: AgentChatState,
+        queue: Wire.AgentQueue? = nil,
+        width: CGFloat,
+        height: CGFloat,
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)]? = nil
+    ) -> AnyView {
         let appState = AppState()
         let encoder = PreviewFixtures.encoder()
         appState.encoder = encoder
         let chat = appState.gui.agentChatState
+        let resolvedSlots = themeSlots ?? PreviewFixtures.themeSlots
+        let resolvedTheme = ThemeColors()
+        resolvedTheme.applySlots(resolvedSlots)
         chat.update(
             visible: true, status: state.status, model: state.model, thinkingLevel: state.thinkingLevel,
             prompt: state.prompt, promptLineCount: state.promptLineCount,
             promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol,
             promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows,
-            promptCompletion: state.promptCompletion
+            promptCompletion: state.promptCompletion, promptFocused: state.promptFocused
         )
-        guard let editor = previewEditorNSView(appState: appState, encoder: encoder) else {
+        guard let editor = previewEditorNSView(appState: appState, encoder: encoder, themeSlots: resolvedSlots) else {
             return AnyView(previewFailureView(message: "Canonical agent prompt renderer is unavailable."))
         }
         chat.publishTranscript(state.messages, epoch: state.transcriptEpoch, truncated: state.transcriptTruncated)
@@ -74,9 +83,9 @@ enum PreviewRegistry {
             }
             .frame(width: width, height: height)
             // Match the production window surface behind transparent Metal pixels.
-            .background(appState.gui.themeColors.editorBg)
+            .background(resolvedTheme.editorBg)
             .environment(\.agentPromptSurface, AgentPromptSurface(editor: editor))
-            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.themeColors, resolvedTheme)
         )
     }
 
@@ -150,6 +159,10 @@ enum PreviewRegistry {
             agentChatEmptyQueuePreview()
         case "AgentChatStickyPrompt":
             agentChatStickyPromptPreview()
+        case "AgentChatMarkdownFrappe":
+            agentChatMarkdownFrappePreview()
+        case "AgentChatMarkdownLatte":
+            agentChatMarkdownLattePreview()
         case "PickerOverlay":
             pickerPreview()
         case "PickerModelRows":
@@ -374,7 +387,8 @@ enum PreviewRegistry {
     }
 
     static func previewEditorNSView(appState: AppState, encoder: OutboundActionEncoding,
-                                   showsFileTitle: Bool = true) -> EditorNSView? {
+                                   showsFileTitle: Bool = true,
+                                   themeSlots: [(UInt8, UInt8, UInt8, UInt8)]? = nil) -> EditorNSView? {
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
         let fontManager = FontManager(name: "Menlo", size: 13, scale: scale)
         guard let renderer = CoreTextMetalRenderer() else { return nil }
@@ -386,7 +400,7 @@ enum PreviewRegistry {
             applicationEffectSink: { _ in }
         )
         dispatcher.fontManager = fontManager
-        populateEditorFrame(dispatcher: dispatcher, guiState: appState.gui, showsFileTitle: showsFileTitle)
+        populateEditorFrame(dispatcher: dispatcher, guiState: appState.gui, showsFileTitle: showsFileTitle, themeSlots: themeSlots)
 
         guard dispatcher.committedEditorSnapshot != nil else {
             fputs("error: production preview editor keyframe was rejected\n", stderr)
@@ -402,9 +416,9 @@ enum PreviewRegistry {
         return nsView
     }
 
-    private static func populateEditorFrame(dispatcher: CommandDispatcher, guiState: GUIState, showsFileTitle: Bool) {
+    private static func populateEditorFrame(dispatcher: CommandDispatcher, guiState: GUIState, showsFileTitle: Bool, themeSlots: [(UInt8, UInt8, UInt8, UInt8)]? = nil) {
         if guiState.agentChatState.visible {
-            populatePromptFrame(dispatcher: dispatcher, state: guiState.agentChatState)
+            populatePromptFrame(dispatcher: dispatcher, state: guiState.agentChatState, themeSlots: themeSlots)
             return
         }
         let gutter = Wire.WindowGutter(
@@ -465,7 +479,8 @@ enum PreviewRegistry {
         )
     }
     /// Seeds the same reserved, source-backed semantic window used by the live composer.
-    private static func populatePromptFrame(dispatcher: CommandDispatcher, state: AgentChatState) {
+    private static func populatePromptFrame(dispatcher: CommandDispatcher, state: AgentChatState, themeSlots: [(UInt8, UInt8, UInt8, UInt8)]? = nil) {
+        let slots = themeSlots ?? previewThemeSlots()
         let gutter = Wire.WindowGutter(
             windowId: 65534, contentRow: 0, contentCol: 0, contentHeight: 1,
             isActive: true, contentWidth: 80, cursorLine: 0,
@@ -486,13 +501,16 @@ enum PreviewRegistry {
             accessibilityCursor: GUIAccessibilityCursor(row: 0, utf16: UInt32(state.prompt.utf16.count))
         )
         // The preview keeps its own chrome, so it installs its theme before its keyframe.
-        dispatcher.guiState.replaceTheme(slots: previewThemeSlots())
+        dispatcher.guiState.replaceTheme(slots: slots)
+        if let bg = slots.first(where: { $0.0 == GUI_COLOR_EDITOR_BG }) {
+            dispatcher.frameState.defaultBg = (UInt32(bg.1) << 16) | (UInt32(bg.2) << 8) | UInt32(bg.3)
+        }
         // The preview keeps its own chrome, so it sets the one-line chat this frame shows directly, as a committed chat with only these sections would.
         state.update(
             visible: true, status: state.status, model: state.model, thinkingLevel: state.thinkingLevel,
             prompt: state.prompt, promptLineCount: 1, promptCursorLine: 0,
             promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: 1,
-            promptCompletion: state.promptCompletion
+            promptCompletion: state.promptCompletion, promptFocused: state.promptFocused
         )
         state.setTitle("")
         state.setContextUsage(nil)
@@ -505,7 +523,7 @@ enum PreviewRegistry {
             .guiWindowContent(data: content),
             .guiGutter(data: gutter),
             .guiTextPresentation(windowID: 65534, presentationID: 1),
-        ])
+        ], themeSlots: slots)
     }
 
     /// Derives a committed pane geometry from a preview gutter so the snapshot
@@ -573,13 +591,13 @@ enum PreviewRegistry {
     }
 
     /// Delivers frame 1 holding `content` to a preview dispatcher as one packet, as the reader thread would: the core reads the frame, its theme and its window as wire bytes, and commits them.
-    private static func commitPreviewKeyframe(dispatcher: CommandDispatcher, _ content: [FrameCommand]) {
+    private static func commitPreviewKeyframe(dispatcher: CommandDispatcher, _ content: [FrameCommand], themeSlots: [(UInt8, UInt8, UInt8, UInt8)]? = nil) {
         guard let authority = dispatcher.frameAuthority as? PreviewFrameAuthority else {
             preconditionFailure("a preview editor dispatcher settles through PreviewFrameAuthority")
         }
         dispatcher.dispatch(authority.harness.packet(
             CoreFrameHarness.keyframe(frameSeq: 1, content),
-            theme: CoreFrameHarness.theme(previewThemeSlots())
+            theme: CoreFrameHarness.theme(themeSlots ?? previewThemeSlots())
         ))
         precondition(dispatcher.committedEditorSnapshot?.frameSeq == 1, "the core must commit the preview's editor keyframe")
     }

@@ -41,7 +41,7 @@ enum AgentInlineCode {
                 let codeText = String(text[afterOpen..<close])
                 var codeAttr = AttributedString(codeText)
                 codeAttr.font = codeFont
-                codeAttr.foregroundColor = color
+                codeAttr.foregroundColor = theme.roleColor(.done)
                 codeAttr.backgroundColor = theme.agentCodeBg
                 result += codeAttr
                 cursor = text.index(after: close)

@@ -8,7 +8,8 @@ enum PreviewSnapshotPolicy {
     private static let renderedWindowViews = fullShellViews.union([
         "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused",
         "AgentChatError", "AgentChatCompletion", "AgentChatSummary",
-        "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt"
+        "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt",
+        "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte"
     ])
     private static let eagerLayoutViews: Set<String> = ["GitStatusView", "FileTreeView", "FileTreeEmpty", "FileTreeError", "FileTreeDeep", "GitStatusClean", "GitStatusConflict", "GitStatusDense", "FileTreeRename"]
 
@@ -52,7 +53,7 @@ enum PreviewSnapshotPolicy {
         case "OutputDrawerNarrow": CGSize(width: 180, height: 250)
         case "SettingsView": CGSize(width: 600, height: 480)
         case "ObservatoryView": CGSize(width: 320, height: 640)
-        case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt": CGSize(width: 760, height: 600)
+        case "AgentChatView", "AgentChatStreaming", "AgentChatLiveThinking", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary", "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt", "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte": CGSize(width: 760, height: 600)
         case "PickerOverlay": CGSize(width: 600, height: 400)
         case "PickerModelRows": CGSize(width: 680, height: 900)
         case "PickerMixedScroll": CGSize(width: 680, height: 600)

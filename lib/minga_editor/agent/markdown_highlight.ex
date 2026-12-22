@@ -359,16 +359,16 @@ defmodule MingaEditor.Agent.MarkdownHighlight do
   # ── Theme color lookups ────────────────────────────────────────────────────
 
   @spec default_fg(map()) :: non_neg_integer()
-  defp default_fg(theme), do: theme_color(theme, "variable", 0xBBC2CF)
+  defp default_fg(_theme), do: 0
 
   @spec header_fg(map()) :: non_neg_integer()
-  defp header_fg(theme), do: theme_color(theme, "keyword", 0x51AFEF)
+  defp header_fg(_theme), do: 0
 
   @spec code_fg(map()) :: non_neg_integer()
   defp code_fg(theme), do: theme_color(theme, "string", 0x98BE65)
 
   @spec code_bg(map()) :: non_neg_integer()
-  defp code_bg(theme), do: theme_color(theme, "code_bg", 0x21242B)
+  defp code_bg(theme), do: theme_color(theme, "code_bg", 0)
 
   @spec comment_fg(map()) :: non_neg_integer()
   defp comment_fg(theme), do: theme_color(theme, "comment", 0x5B6268)

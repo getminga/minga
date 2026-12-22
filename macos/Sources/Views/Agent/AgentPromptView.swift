@@ -167,8 +167,9 @@ public struct AgentPromptView: View {
                     .overlay(alignment: .topLeading) {
                         if state.prompt.isEmpty {
                             Text(placeholderText)
-                                .font(Typography.font(.title))
+                                .font(Typography.relative(to: ConversationMetrics.proseFontSize, design: .monospaced))
                                 .foregroundStyle(theme.agentInputPlaceholder)
+                                .padding(.leading, state.promptFocused && !isInsertMode ? Spacing.md + Spacing.hairline : 0)
                                 .allowsHitTesting(false)
                         }
                     }

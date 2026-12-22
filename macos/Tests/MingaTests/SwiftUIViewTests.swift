@@ -3696,6 +3696,78 @@ struct BackgroundExtensionInstallChromeTests {
         state.hide()
         #expect(state.presentation == nil && state.lines.isEmpty)
     }
+
+    @Test("Markdown block spacing follows prose rhythm and collapses single-line spacers")
+    @MainActor func markdownBlockVerticalRhythm() {
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: nil, current: .paragraph) == 0)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .paragraph) == ConversationMetrics.paragraphGap)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .listItem, current: .listItem) == ConversationMetrics.listItemGap)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .listItem) == ConversationMetrics.listBeforeGap)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .listItem, current: .paragraph) == ConversationMetrics.listAfterGap)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .heading) == ConversationMetrics.headingBeforeGap)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .heading, current: .paragraph) == ConversationMetrics.headingAfterGap)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .codeBlock) == Spacing.md)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .blockquote) == Spacing.md)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .rule) == Spacing.md)
+
+        #expect(AgentConversationList.headingFontSize(for: 1) == Typography.Step.heading.rawValue)
+        #expect(AgentConversationList.headingFontSize(for: 2) == Typography.Step.toolbar.rawValue)
+        #expect(AgentConversationList.headingFontSize(for: 3) == Typography.Step.title.rawValue)
+
+        func block(_ id: UInt32, _ kind: Wire.AgentMarkdownBlockKind, height: UInt8 = 0) -> Wire.AgentMarkdownBlock {
+            Wire.AgentMarkdownBlock(
+                id: id, kind: kind, flags: 0, lines: [],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: height,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            )
+        }
+
+        let singleSpacer = AgentConversationList.layoutMarkdownBlocks([
+            block(1, .paragraph),
+            block(2, .spacer, height: 1),
+            block(3, .paragraph),
+        ])
+        #expect(singleSpacer.count == 2)
+        if case .block(let first, let firstTop) = singleSpacer[0],
+           case .block(let second, let secondTop) = singleSpacer[1] {
+            #expect(first.id == 1 && firstTop == 0)
+            #expect(second.id == 3 && secondTop == ConversationMetrics.paragraphGap)
+        } else {
+            Issue.record("Expected two laid-out paragraph blocks without a single-line spacer")
+        }
+
+        let multiSpacer = AgentConversationList.layoutMarkdownBlocks([
+            block(1, .paragraph),
+            block(2, .spacer, height: 3),
+            block(3, .paragraph),
+        ])
+        #expect(multiSpacer.count == 3)
+        if case .extraSpace(_, let height) = multiSpacer[1] {
+            #expect(height == CGFloat(2) * Spacing.sm)
+        } else {
+            Issue.record("Expected extra space for spacer with height > 1")
+        }
+    }
+
+    @Test("User prompt inline code colors backtick spans with done role on agentCodeBg")
+    @MainActor func agentInlineCodeUsesDoneRoleColor() {
+        let theme = ThemeColors()
+        theme.applySlots([
+            (ColorRole.done.rawValue, 0x38, 0x8E, 0x25),
+            (GUI_COLOR_AGENT_CODE_BG, 0xE6, 0xE9, 0xEF),
+        ])
+        let attributed = AgentInlineCode.attributedString(
+            "Check `MarkdownHighlight` now",
+            fontSize: ConversationMetrics.proseFontSize,
+            color: theme.agentTextFg,
+            theme: theme
+        )
+        let runs = Array(attributed.runs)
+        #expect(runs.count == 3)
+        #expect(String(attributed[runs[1].range].characters) == "MarkdownHighlight")
+        #expect(runs[1].foregroundColor == theme.roleColor(.done))
+        #expect(runs[1].backgroundColor == theme.agentCodeBg)
+    }
 }
 
 private extension AgentChatState {

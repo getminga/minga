@@ -8,6 +8,7 @@ use minga_wire::hand::agent_conversation::{
 };
 
 use crate::editor::columns::checked_text;
+use crate::style::Rgb;
 use crate::style::metrics::{self, TypeStep};
 
 const RUN_FLAG_BOLD: u8 = 0x01;
@@ -42,15 +43,17 @@ pub fn safe_link_url(raw: &str) -> Option<&str> {
 
 /// Builds Pango markup for one `StyledLine`.
 pub fn styled_line_markup(runs: &[StyledRun], monospaced: bool) -> (String, bool) {
-    styled_line_markup_with_softening(runs, monospaced, false)
+    styled_line_markup_with_softening(runs, monospaced, false, None)
 }
 
 /// Builds Pango markup for one `StyledLine`, optionally softening regular prose runs to 85% alpha
-/// so bold spans, headings, links, and inline code remain at 100% brightness.
+/// so bold spans, headings, links, and inline code remain at 100% brightness, and applying `code_bg`
+/// to inline code runs whose wire background is `0`.
 pub fn styled_line_markup_with_softening(
     runs: &[StyledRun],
     monospaced: bool,
     soften_prose: bool,
+    code_bg: Option<Rgb>,
 ) -> (String, bool) {
     let mut markup = String::new();
     let mut has_links = false;
@@ -92,6 +95,11 @@ pub fn styled_line_markup_with_softening(
             let g = (run.bg >> 8) & 0xFF;
             let b = run.bg & 0xFF;
             span.push_str(&format!(" background=\"#{r:02x}{g:02x}{b:02x}\""));
+        } else if is_code
+            && !monospaced
+            && let Some(bg) = code_bg
+        {
+            span.push_str(&format!(" background=\"{}\"", bg.to_hex()));
         }
         if is_bold {
             span.push_str(" weight=\"bold\"");
@@ -140,7 +148,7 @@ pub fn render_styled_line(
     monospaced: bool,
     allow_horizontal_scroll: bool,
 ) -> gtk::Widget {
-    render_styled_line_with_softening(line, step, monospaced, allow_horizontal_scroll, false)
+    render_styled_line_with_softening(line, step, monospaced, allow_horizontal_scroll, false, None)
 }
 
 fn render_styled_line_with_softening(
@@ -149,6 +157,7 @@ fn render_styled_line_with_softening(
     monospaced: bool,
     allow_horizontal_scroll: bool,
     soften_prose: bool,
+    code_bg: Option<Rgb>,
 ) -> gtk::Widget {
     let step_class = format!("minga-text-{}", step.name());
     let empty = line.runs.is_empty() || line.runs.iter().all(|r| r.text.is_empty());
@@ -169,7 +178,7 @@ fn render_styled_line_with_softening(
 
     let hscroll = allow_horizontal_scroll && should_scroll_horizontally(&line.runs);
     let (markup, has_links) =
-        styled_line_markup_with_softening(&line.runs, monospaced, soften_prose);
+        styled_line_markup_with_softening(&line.runs, monospaced, soften_prose, code_bg);
     let mut classes = vec![step_class.as_str()];
     if monospaced {
         classes.push("monospace");
@@ -220,20 +229,34 @@ pub fn render_styled_lines(
     monospaced: bool,
     allow_horizontal_scroll: bool,
 ) -> gtk::Box {
-    render_styled_lines_with_softening(lines, step, monospaced, allow_horizontal_scroll, false)
+    render_styled_lines_with_softening(
+        lines,
+        step,
+        monospaced,
+        allow_horizontal_scroll,
+        false,
+        None,
+    )
 }
 
-/// Renders a vertical stack of `StyledLine`s, optionally softening non-bold prose runs.
+/// Renders a vertical stack of `StyledLine`s, optionally softening non-bold prose runs and applying
+/// `code_bg` to inline code runs whose wire background is `0`.
 pub fn render_styled_lines_with_softening(
     lines: &[StyledLine],
     step: TypeStep,
     monospaced: bool,
     allow_horizontal_scroll: bool,
     soften_prose: bool,
+    code_bg: Option<Rgb>,
 ) -> gtk::Box {
+    let line_gap = if monospaced {
+        metrics::spacing::HAIRLINE as i32
+    } else {
+        metrics::conversation::PROSE_LINE_GAP_PX as i32
+    };
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(metrics::spacing::HAIRLINE as i32)
+        .spacing(line_gap)
         .hexpand(true)
         .build();
     for line in lines {
@@ -243,6 +266,7 @@ pub fn render_styled_lines_with_softening(
             monospaced,
             allow_horizontal_scroll,
             soften_prose,
+            code_bg,
         ));
     }
     vbox
@@ -279,27 +303,74 @@ pub fn extract_list_marker(line: &StyledLine, fallback: &str) -> (String, Styled
     (marker, StyledLine { runs })
 }
 
+/// Returns the vertical gap in pixels placed above `current` after `previous` (ignoring single-line spacers).
+pub fn markdown_block_top_spacing(
+    previous: Option<&MarkdownContent>,
+    current: &MarkdownContent,
+) -> i32 {
+    let Some(prev) = previous else {
+        return 0;
+    };
+    match (prev, current) {
+        (MarkdownContent::ListItem { .. }, MarkdownContent::ListItem { .. }) => {
+            metrics::conversation::LIST_ITEM_GAP_PX as i32
+        }
+        (_, MarkdownContent::Heading { .. }) => metrics::conversation::HEADING_BEFORE_GAP_PX as i32,
+        (MarkdownContent::Heading { .. }, _) => metrics::conversation::HEADING_AFTER_GAP_PX as i32,
+        (_, MarkdownContent::ListItem { .. }) => metrics::conversation::LIST_BEFORE_GAP_PX as i32,
+        (MarkdownContent::ListItem { .. }, _) => metrics::conversation::LIST_AFTER_GAP_PX as i32,
+        (
+            _,
+            MarkdownContent::CodeBlock { .. }
+            | MarkdownContent::Blockquote { .. }
+            | MarkdownContent::Rule,
+        ) => metrics::spacing::MD as i32,
+        _ => metrics::conversation::PARAGRAPH_GAP_PX as i32,
+    }
+}
+
 /// Renders BEAM-authored semantic `MarkdownBlock`s (`AgentChatView.assistantMarkdownBlock`).
-pub fn render_markdown_blocks(blocks: &[MarkdownBlock]) -> gtk::Box {
+pub fn render_markdown_blocks(blocks: &[MarkdownBlock], code_bg: Option<Rgb>) -> gtk::Box {
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(metrics::spacing::MD as i32)
+        .spacing(0)
         .hexpand(true)
         .build();
 
+    let mut previous: Option<&MarkdownContent> = None;
     for block in blocks {
-        let widget: gtk::Widget = match &block.content {
-            MarkdownContent::Paragraph { lines } => {
-                render_styled_lines_with_softening(lines, TypeStep::Title, false, true, true)
-                    .upcast()
+        if let MarkdownContent::Spacer { height } = &block.content {
+            if *height > 1 {
+                let px = i32::from(*height - 1) * metrics::spacing::SM as i32;
+                vbox.append(
+                    &gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .height_request(px)
+                        .build(),
+                );
             }
+            continue;
+        }
+
+        let top_spacing = markdown_block_top_spacing(previous, &block.content);
+        let widget: gtk::Widget = match &block.content {
+            MarkdownContent::Paragraph { lines } => render_styled_lines_with_softening(
+                lines,
+                TypeStep::Title,
+                false,
+                true,
+                true,
+                code_bg,
+            )
+            .upcast(),
             MarkdownContent::Heading { level, lines } => {
-                let step = if *level <= 1 {
-                    TypeStep::Heading
-                } else {
-                    TypeStep::Toolbar
+                let step = match *level {
+                    0 | 1 => TypeStep::Heading,
+                    2 => TypeStep::Toolbar,
+                    _ => TypeStep::Title,
                 };
-                render_styled_lines(lines, step, false, true).upcast()
+                render_styled_lines_with_softening(lines, step, false, true, false, code_bg)
+                    .upcast()
             }
             MarkdownContent::ListItem {
                 indent,
@@ -349,13 +420,20 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock]) -> gtk::Box {
                     false,
                     true,
                     true,
+                    code_bg,
                 );
                 row.append(&body);
                 row.upcast()
             }
             MarkdownContent::Blockquote { lines } => {
-                let quote =
-                    render_styled_lines_with_softening(lines, TypeStep::Title, false, true, true);
+                let quote = render_styled_lines_with_softening(
+                    lines,
+                    TypeStep::Title,
+                    false,
+                    true,
+                    true,
+                    code_bg,
+                );
                 quote.add_css_class("minga-agent-md-blockquote");
                 quote.upcast()
             }
@@ -365,14 +443,7 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock]) -> gtk::Box {
                 .css_classes(["minga-agent-md-rule"])
                 .build()
                 .upcast(),
-            MarkdownContent::Spacer { height } => {
-                let px = i32::from((*height).max(1)) * 6;
-                gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .height_request(px)
-                    .build()
-                    .upcast()
-            }
+            MarkdownContent::Spacer { .. } => unreachable!("handled above"),
             MarkdownContent::CodeBlock {
                 language,
                 label,
@@ -388,7 +459,11 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock]) -> gtk::Box {
             )
             .upcast(),
         };
+        if top_spacing > 0 {
+            widget.set_margin_top(top_spacing);
+        }
         vbox.append(&widget);
+        previous = Some(&block.content);
     }
 
     vbox
@@ -585,10 +660,130 @@ mod tests {
                 url: None,
             },
         ];
-        let (markup, _) = styled_line_markup_with_softening(&runs, false, true);
+        let (markup, _) =
+            styled_line_markup_with_softening(&runs, false, true, Some(Rgb(0x29, 0x2C, 0x3C)));
         assert!(markup.contains("<span fgalpha=\"85%\">plain </span>"));
         assert!(markup.contains("<span weight=\"bold\">bold</span>"));
-        assert!(markup.contains("<span font_family=\"monospace\">code</span>"));
+        assert!(
+            markup.contains("<span background=\"#292c3c\" font_family=\"monospace\">code</span>")
+        );
+        assert!(!markup.contains("foreground="));
         gtk::pango::parse_markup(&markup, '\0').expect("valid Pango markup");
+    }
+
+    #[test]
+    fn styled_line_markup_handles_heading_inheritance_and_code_bg_fallback() {
+        let heading = vec![StyledRun {
+            text: b"Summary".to_vec(),
+            fg: 0,
+            bg: 0,
+            flags: RUN_FLAG_BOLD,
+            url: None,
+        }];
+        let (heading_markup, _) =
+            styled_line_markup_with_softening(&heading, false, false, Some(Rgb(0xE6, 0xE9, 0xEF)));
+        assert_eq!(heading_markup, "<span weight=\"bold\">Summary</span>");
+        assert!(!heading_markup.contains("foreground="));
+
+        let explicit_bg = vec![StyledRun {
+            text: b"ok".to_vec(),
+            fg: 0x388E25,
+            bg: 0x112233,
+            flags: RUN_FLAG_CODE,
+            url: None,
+        }];
+        let (explicit_markup, _) = styled_line_markup_with_softening(
+            &explicit_bg,
+            false,
+            true,
+            Some(Rgb(0xE6, 0xE9, 0xEF)),
+        );
+        assert!(explicit_markup.contains("background=\"#112233\""));
+        assert!(!explicit_markup.contains("background=\"#e6e9ef\""));
+
+        let block_code = vec![StyledRun {
+            text: b"def ok, do: :ok".to_vec(),
+            fg: 0,
+            bg: 0,
+            flags: RUN_FLAG_CODE,
+            url: None,
+        }];
+        let (block_markup, _) = styled_line_markup_with_softening(
+            &block_code,
+            true,
+            false,
+            Some(Rgb(0xE6, 0xE9, 0xEF)),
+        );
+        assert!(!block_markup.contains("background="));
+    }
+
+    #[test]
+    fn markdown_block_top_spacing_matches_prose_rhythm() {
+        let paragraph = MarkdownContent::Paragraph { lines: Vec::new() };
+        let heading = MarkdownContent::Heading {
+            level: 2,
+            lines: Vec::new(),
+        };
+        let list_item = MarkdownContent::ListItem {
+            indent: 0,
+            ordered: false,
+            ordinal: 0,
+            lines: Vec::new(),
+        };
+        let code_block = MarkdownContent::CodeBlock {
+            language: Vec::new(),
+            label: Vec::new(),
+            target_path: Vec::new(),
+            capability_flags: 0,
+            lines: Vec::new(),
+        };
+        let blockquote = MarkdownContent::Blockquote { lines: Vec::new() };
+        let rule = MarkdownContent::Rule;
+
+        assert_eq!(markdown_block_top_spacing(None, &paragraph), 0);
+        assert_eq!(
+            markdown_block_top_spacing(Some(&paragraph), &paragraph),
+            metrics::conversation::PARAGRAPH_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&list_item), &list_item),
+            metrics::conversation::LIST_ITEM_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&paragraph), &list_item),
+            metrics::conversation::LIST_BEFORE_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&list_item), &paragraph),
+            metrics::conversation::LIST_AFTER_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&paragraph), &heading),
+            metrics::conversation::HEADING_BEFORE_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&heading), &paragraph),
+            metrics::conversation::HEADING_AFTER_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&list_item), &heading),
+            metrics::conversation::HEADING_BEFORE_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&heading), &list_item),
+            metrics::conversation::HEADING_AFTER_GAP_PX as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&paragraph), &code_block),
+            metrics::spacing::MD as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&paragraph), &blockquote),
+            metrics::spacing::MD as i32
+        );
+        assert_eq!(
+            markdown_block_top_spacing(Some(&paragraph), &rule),
+            metrics::spacing::MD as i32
+        );
     }
 }

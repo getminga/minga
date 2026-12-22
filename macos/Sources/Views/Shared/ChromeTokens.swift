@@ -158,6 +158,18 @@ public enum ConversationMetrics {
     )
     /// 0.85: regular prose foreground opacity so bold anchors and headings stand out at 100%.
     public static let proseOpacity: Double = 0.85
+    /// 10pt: vertical gap between adjacent prose paragraphs.
+    public static let paragraphGap: CGFloat = Spacing.md + Spacing.hairline
+    /// 4pt: vertical gap between adjacent list items.
+    public static let listItemGap: CGFloat = Spacing.xs
+    /// 8pt: vertical gap before a list.
+    public static let listBeforeGap: CGFloat = Spacing.md
+    /// 12pt: vertical gap after a list.
+    public static let listAfterGap: CGFloat = Spacing.lg
+    /// 12pt: vertical gap before a heading.
+    public static let headingBeforeGap: CGFloat = Spacing.lg
+    /// 6pt: vertical gap after a heading.
+    public static let headingAfterGap: CGFloat = Spacing.sm
     /// 16pt: hanging-indent base marker column width and nested indent step for list items.
     public static let listIndentStep: CGFloat = Spacing.xl
     /// 0.35: muted foreground opacity for bullet and ordinal list markers.

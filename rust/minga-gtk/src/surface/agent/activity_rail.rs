@@ -544,20 +544,27 @@ fn build_header_bar(
     };
     lead.append(&mark);
 
+    let is_quiet_folded_done = folded && info.state == SpineState::Done;
     let title_class = match info.state {
         SpineState::Working => "minga-agent-step-working",
         SpineState::Failed => "minga-agent-step-failed",
+        SpineState::Done if is_quiet_folded_done => "minga-agent-rail-title-done-folded",
         SpineState::Done | SpineState::Stopped | SpineState::NeedsYou | SpineState::Waiting => {
             "minga-agent-rail-title-idle"
         }
     };
+    let mut title_classes = vec!["minga-text-body"];
+    if !is_quiet_folded_done {
+        title_classes.push("minga-medium");
+    }
+    title_classes.push(title_class);
     let title_lbl = gtk::Label::builder()
         .label(&info.title)
         .xalign(0.0)
         .valign(gtk::Align::Center)
         .single_line_mode(true)
         .ellipsize(pango::EllipsizeMode::End)
-        .css_classes(["minga-text-body", "minga-medium", title_class])
+        .css_classes(title_classes)
         .build();
     lead.append(&title_lbl);
 

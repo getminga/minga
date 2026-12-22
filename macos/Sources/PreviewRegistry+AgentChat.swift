@@ -381,4 +381,240 @@ extension PreviewRegistry {
 
         return productionAgentChatView(state: state, width: 760, height: 600)
     }
+
+    // MARK: - AgentChatMarkdownFrappe / AgentChatMarkdownLatte
+
+    static func agentChatMarkdownFrappePreview() -> some View {
+        agentChatMarkdownPreview(
+            themeSlots: catppuccinFrappeSlots(),
+            codeFg: 0xA6D189,
+            keywordFg: 0xCA9EE6,
+            atomFg: 0xEF9F76
+        )
+    }
+
+    static func agentChatMarkdownLattePreview() -> some View {
+        agentChatMarkdownPreview(
+            themeSlots: catppuccinLatteSlots(),
+            codeFg: 0x40A02B,
+            keywordFg: 0x8839EF,
+            atomFg: 0xFE640B
+        )
+    }
+
+    private static func agentChatMarkdownPreview(
+        themeSlots: [(UInt8, UInt8, UInt8, UInt8)],
+        codeFg: UInt32,
+        keywordFg: UInt32,
+        atomFg: UInt32
+    ) -> some View {
+        func run(_ text: String, fg: UInt32 = 0, bold: Bool = false, code: Bool = false) -> Wire.StyledTextRun {
+            Wire.StyledTextRun(
+                text: text,
+                fgR: UInt8((fg >> 16) & 0xFF),
+                fgG: UInt8((fg >> 8) & 0xFF),
+                fgB: UInt8(fg & 0xFF),
+                bgR: 0,
+                bgG: 0,
+                bgB: 0,
+                bold: bold,
+                italic: false,
+                underline: false,
+                code: code,
+                linkURL: nil
+            )
+        }
+
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil,
+            promptFocused: true
+        )
+
+        let blocks: [Wire.AgentMarkdownBlock] = [
+            Wire.AgentMarkdownBlock(
+                id: 1, kind: .heading, flags: 0,
+                lines: [[run("Markdown polish summary", bold: true)]],
+                level: 2, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 2, kind: .paragraph, flags: 0,
+                lines: [[
+                    run("Prose inherits primary text via "),
+                    run("default_fg/1", fg: codeFg, code: true),
+                    run(" returning "),
+                    run("0", bold: true),
+                    run(", so "),
+                    run("Catppuccin", bold: true),
+                    run(" themes never borrow syntax variables."),
+                ]],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 3, kind: .spacer, flags: 0, lines: [],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 1,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 4, kind: .paragraph, flags: 0,
+                lines: [
+                    [
+                        run("Blank lines collapse to a "),
+                        run("single paragraph gap", bold: true),
+                        run(" while separate lines inside a paragraph share full reading leading."),
+                    ],
+                    [
+                        run("Inline spans like "),
+                        run("MarkdownHighlight.code_bg/1", fg: codeFg, code: true),
+                        run(" paint over the active theme surface."),
+                    ],
+                ],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 5, kind: .listItem, flags: 0,
+                lines: [[run("• "), run("Heading hierarchy", bold: true), run(": levels 1, 2, and 3 step cleanly down from 16 pt to 14 pt.")]],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 6, kind: .listItem, flags: 0,
+                lines: [[run("• "), run("Quiet activity rail", bold: true), run(": folded completed rails drop to regular weight and muted ink.")]],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 7, kind: .listItem, flags: 0,
+                lines: [[run("• "), run("Normal-mode composer", bold: true), run(": placeholder clears the block cursor cleanly.")]],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "", label: "", targetPath: "", capabilityFlags: 0
+            ),
+            Wire.AgentMarkdownBlock(
+                id: 8, kind: .codeBlock, flags: 0x01,
+                lines: [
+                    [run("defp ", fg: keywordFg, code: true), run("code_bg", code: true), run("(theme), ", code: true), run("do: ", fg: keywordFg, code: true), run("theme_color(theme, \"code_bg\", ", code: true), run("0", fg: atomFg, code: true), run(")", code: true)],
+                    [run("defp ", fg: keywordFg, code: true), run("header_fg", code: true), run("(_theme), ", code: true), run("do: ", fg: keywordFg, code: true), run("0", fg: atomFg, code: true)],
+                ],
+                level: 0, indent: 0, ordered: false, ordinal: 0, height: 0,
+                language: "elixir", label: "Elixir", targetPath: "lib/minga_editor/agent/markdown_highlight.ex", capabilityFlags: 0
+            ),
+        ]
+
+        state.seed(messages: [
+            .user(id: 1, text: "Check `MarkdownHighlight` colors and spacing in `AgentChatView`."),
+            .toolCall(
+                id: 2, name: "read_file", summary: "lib/minga_editor/agent/markdown_highlight.ex",
+                status: 1, isError: false, collapsed: true, autoApprovedScope: 1,
+                durationMs: 140, result: "ok", previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Read lib/minga_editor/agent/markdown_highlight.ex", state: 6)
+            ),
+            .toolCall(
+                id: 3, name: "edit_file", summary: "lib/minga_editor/agent/markdown_highlight.ex",
+                status: 1, isError: false, collapsed: true, autoApprovedScope: 1,
+                durationMs: 220, result: "ok", previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Edited lib/minga_editor/agent/markdown_highlight.ex", state: 6)
+            ),
+            .assistantMarkdown(id: 4, blocks: blocks),
+        ])
+
+        return productionAgentChatView(state: state, width: 760, height: 600, themeSlots: themeSlots)
+    }
+
+    private static func mergingPreviewSlots(_ overrides: [UInt8: UInt32]) -> [(UInt8, UInt8, UInt8, UInt8)] {
+        var merged: [UInt8: (UInt8, UInt8, UInt8)] = [:]
+        for (slot, r, g, b) in PreviewFixtures.themeSlots {
+            merged[slot] = (r, g, b)
+        }
+        for (slot, rgb) in overrides {
+            merged[slot] = (UInt8((rgb >> 16) & 0xFF), UInt8((rgb >> 8) & 0xFF), UInt8(rgb & 0xFF))
+        }
+        return merged.sorted { $0.key < $1.key }.map { slot, rgb in
+            (slot, rgb.0, rgb.1, rgb.2)
+        }
+    }
+
+    private static func catppuccinFrappeSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
+        mergingPreviewSlots([
+            ColorRole.you.rawValue: 0x8CAAEE,
+            ColorRole.minga.rawValue: 0xCA9EE6,
+            ColorRole.mingaShade.rawValue: 0x574F6E,
+            ColorRole.needsYou.rawValue: 0xEF9F76,
+            ColorRole.failure.rawValue: 0xF8ADB0,
+            ColorRole.done.rawValue: 0xA6D189,
+            ColorRole.warning.rawValue: 0xE5C890,
+            ColorRole.waiting.rawValue: 0x838BA7,
+            ColorRole.info.rawValue: 0x81C8BE,
+            ColorRole.group.rawValue: 0xBABBF1,
+            ColorRole.text.rawValue: 0xC6D0F5,
+            ColorRole.textMuted.rawValue: 0x949CBB,
+            ColorRole.surface.rawValue: 0x303446,
+            ColorRole.surfaceRaised.rawValue: 0x414559,
+            ColorRole.surfaceBar.rawValue: 0x292C3C,
+            ColorRole.border.rawValue: 0x838BA7,
+            ColorRole.focus.rawValue: 0x8CAAEE,
+            ColorRole.youShade.rawValue: 0x454F6D,
+            ColorRole.mingaKept.rawValue: 0xA484BE,
+            GUI_COLOR_EDITOR_BG: 0x303446, GUI_COLOR_EDITOR_FG: 0xC6D0F5,
+            GUI_COLOR_POPUP_BG: 0x292C3C, GUI_COLOR_POPUP_FG: 0xC6D0F5,
+            GUI_COLOR_POPUP_BORDER: 0x838BA7,
+            GUI_COLOR_MODELINE_BAR_BG: 0x292C3C, GUI_COLOR_MODELINE_BAR_FG: 0xC6D0F5,
+            GUI_COLOR_GUTTER_FG: 0x838BA7,
+            GUI_COLOR_ACCENT: 0x8CAAEE,
+            GUI_COLOR_AGENT_PANEL_BG: 0x303446, GUI_COLOR_AGENT_HEADER_BG: 0x292C3C,
+            GUI_COLOR_AGENT_HEADER_FG: 0x8CAAEE, GUI_COLOR_AGENT_INPUT_BORDER: 0x8CAAEE,
+            GUI_COLOR_AGENT_INPUT_BG: 0x303446, GUI_COLOR_AGENT_INPUT_PLACEHOLDER: 0x949CBB,
+            GUI_COLOR_AGENT_TEXT_FG: 0xC6D0F5, GUI_COLOR_AGENT_TOOL_BORDER: 0xE5C890,
+            GUI_COLOR_AGENT_TOOL_HEADER: 0xE5C890, GUI_COLOR_AGENT_CODE_BG: 0x292C3C,
+            GUI_COLOR_AGENT_CODE_BORDER: 0x626880,
+        ])
+    }
+
+    private static func catppuccinLatteSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
+        mergingPreviewSlots([
+            ColorRole.you.rawValue: 0x1E66F5,
+            ColorRole.minga.rawValue: 0x8839EF,
+            ColorRole.mingaShade.rawValue: 0xD5C3F4,
+            ColorRole.needsYou.rawValue: 0xD35400,
+            ColorRole.failure.rawValue: 0xA80F2F,
+            ColorRole.done.rawValue: 0x388E25,
+            ColorRole.warning.rawValue: 0x694104,
+            ColorRole.waiting.rawValue: 0x7C7F93,
+            ColorRole.info.rawValue: 0x179299,
+            ColorRole.group.rawValue: 0x1650C0,
+            ColorRole.text.rawValue: 0x4C4F69,
+            ColorRole.textMuted.rawValue: 0x5C5F77,
+            ColorRole.surface.rawValue: 0xEFF1F5,
+            ColorRole.surfaceRaised.rawValue: 0xCCD0DA,
+            ColorRole.surfaceBar.rawValue: 0xE6E9EF,
+            ColorRole.border.rawValue: 0x7C7F93,
+            ColorRole.focus.rawValue: 0x1E66F5,
+            ColorRole.youShade.rawValue: 0xBFD1F5,
+            ColorRole.mingaKept.rawValue: 0xA267F1,
+            GUI_COLOR_EDITOR_BG: 0xEFF1F5, GUI_COLOR_EDITOR_FG: 0x4C4F69,
+            GUI_COLOR_POPUP_BG: 0xE6E9EF, GUI_COLOR_POPUP_FG: 0x4C4F69,
+            GUI_COLOR_POPUP_BORDER: 0x7C7F93,
+            GUI_COLOR_MODELINE_BAR_BG: 0xE6E9EF, GUI_COLOR_MODELINE_BAR_FG: 0x4C4F69,
+            GUI_COLOR_GUTTER_FG: 0x7C7F93,
+            GUI_COLOR_ACCENT: 0x1E66F5,
+            GUI_COLOR_AGENT_PANEL_BG: 0xEFF1F5, GUI_COLOR_AGENT_HEADER_BG: 0xE6E9EF,
+            GUI_COLOR_AGENT_HEADER_FG: 0x1E66F5, GUI_COLOR_AGENT_INPUT_BORDER: 0x1E66F5,
+            GUI_COLOR_AGENT_INPUT_BG: 0xEFF1F5, GUI_COLOR_AGENT_INPUT_PLACEHOLDER: 0x5C5F77,
+            GUI_COLOR_AGENT_TEXT_FG: 0x4C4F69, GUI_COLOR_AGENT_TOOL_BORDER: 0xDF8E1D,
+            GUI_COLOR_AGENT_TOOL_HEADER: 0xDF8E1D, GUI_COLOR_AGENT_CODE_BG: 0xE6E9EF,
+            GUI_COLOR_AGENT_CODE_BORDER: 0xACB0BE,
+        ])
+    }
 }

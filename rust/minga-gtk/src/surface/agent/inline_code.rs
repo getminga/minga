@@ -57,7 +57,7 @@ fn find_closing_backtick(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// Applies `text` to `label`, styling any single-line `` `backtick` `` spans in monospace on `@minga_surface_bar`.
+/// Applies `text` to `label`, styling any single-line `` `backtick` `` spans in monospace `ColorRole::Done` on `@minga_surface_bar`.
 pub fn apply_inline_code(label: &gtk::Label, text: &str, roles: &RoleColors) {
     let (display, spans) = parse_inline_code(text);
     label.set_text(&display);
@@ -66,6 +66,7 @@ pub fn apply_inline_code(label: &gtk::Label, text: &str, roles: &RoleColors) {
         return;
     }
 
+    let fg = roles.get(ColorRole::Done);
     let bg = roles.get(ColorRole::SurfaceBar);
     let attrs = pango::AttrList::new();
     for (start, end) in spans {
@@ -84,6 +85,15 @@ pub fn apply_inline_code(label: &gtk::Label, text: &str, roles: &RoleColors) {
         scale.set_start_index(s);
         scale.set_end_index(e);
         attrs.insert(scale);
+
+        let mut fg_attr = pango::AttrColor::new_foreground(
+            u16::from(fg.0) * 257,
+            u16::from(fg.1) * 257,
+            u16::from(fg.2) * 257,
+        );
+        fg_attr.set_start_index(s);
+        fg_attr.set_end_index(e);
+        attrs.insert(fg_attr);
 
         let mut bg_attr = pango::AttrColor::new_background(
             u16::from(bg.0) * 257,

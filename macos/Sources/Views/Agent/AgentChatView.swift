@@ -937,7 +937,7 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func styledAssistantBlock(_ lines: [[Wire.StyledTextRun]]) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.hairline) {
+        VStack(alignment: .leading, spacing: ConversationMetrics.proseLineSpacing) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
                 styledLineView(runs, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
             }
@@ -945,11 +945,80 @@ struct AgentConversationList: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    enum MarkdownLayoutItem: Identifiable {
+        case block(Wire.AgentMarkdownBlock, topSpacing: CGFloat)
+        case extraSpace(id: String, height: CGFloat)
+
+        var id: String {
+            switch self {
+            case .block(let block, _): "block-\(block.id)"
+            case .extraSpace(let id, _): id
+            }
+        }
+    }
+
+    static func markdownBlockTopSpacing(
+        previous: Wire.AgentMarkdownBlockKind?,
+        current: Wire.AgentMarkdownBlockKind
+    ) -> CGFloat {
+        guard let previous else { return 0 }
+        switch (previous, current) {
+        case (.listItem, .listItem):
+            return ConversationMetrics.listItemGap
+        case (_, .heading):
+            return ConversationMetrics.headingBeforeGap
+        case (.heading, _):
+            return ConversationMetrics.headingAfterGap
+        case (_, .listItem):
+            return ConversationMetrics.listBeforeGap
+        case (.listItem, _):
+            return ConversationMetrics.listAfterGap
+        case (_, .codeBlock), (_, .blockquote), (_, .rule):
+            return Spacing.md
+        default:
+            return ConversationMetrics.paragraphGap
+        }
+    }
+
+    static func layoutMarkdownBlocks(_ blocks: [Wire.AgentMarkdownBlock]) -> [MarkdownLayoutItem] {
+        var items: [MarkdownLayoutItem] = []
+        items.reserveCapacity(blocks.count)
+        var previous: Wire.AgentMarkdownBlockKind?
+        for (index, block) in blocks.enumerated() {
+            if block.kind == .spacer {
+                let height = Int(block.height)
+                if height > 1 {
+                    items.append(.extraSpace(id: "spacer-\(block.id)-\(index)", height: CGFloat(height - 1) * Spacing.sm))
+                }
+                continue
+            }
+            let topSpacing = markdownBlockTopSpacing(previous: previous, current: block.kind)
+            items.append(.block(block, topSpacing: topSpacing))
+            previous = block.kind
+        }
+        return items
+    }
+
+    static func headingFontSize(for level: UInt8) -> CGFloat {
+        switch level {
+        case 0, 1: Typography.Step.heading.rawValue
+        case 2: Typography.Step.toolbar.rawValue
+        default: Typography.Step.title.rawValue
+        }
+    }
+
     @ViewBuilder
     private func assistantMarkdownBlock(_ blocks: [Wire.AgentMarkdownBlock]) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.md) {
-            ForEach(blocks) { block in
-                markdownBlockView(block)
+        let items = Self.layoutMarkdownBlocks(blocks)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
+                switch item {
+                case .block(let block, let topSpacing):
+                    markdownBlockView(block)
+                        .padding(.top, topSpacing)
+                case .extraSpace(_, let height):
+                    Spacer().frame(height: height)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -961,7 +1030,7 @@ struct AgentConversationList: View {
         case .paragraph:
             markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
         case .heading:
-            markdownLines(block.lines, baseFontSize: block.level == 1 ? Typography.Step.heading.rawValue : Typography.Step.toolbar.rawValue, monospaced: false, softenProse: false)
+            markdownLines(block.lines, baseFontSize: Self.headingFontSize(for: block.level), monospaced: false, softenProse: false)
         case .listItem:
             markdownListItemView(block)
         case .blockquote:
@@ -973,7 +1042,7 @@ struct AgentConversationList: View {
         case .rule:
             Rectangle().fill(theme.agentToolBorder.opacity(0.25)).frame(height: 1)
         case .spacer:
-            Spacer().frame(height: CGFloat(max(block.height, 1)) * 6)
+            EmptyView()
         case .codeBlock:
             agentCodeCard(block)
         }
@@ -1041,7 +1110,7 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func markdownLines(_ lines: [[Wire.StyledTextRun]], baseFontSize: CGFloat, monospaced: Bool, softenProse: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.hairline) {
+        VStack(alignment: .leading, spacing: monospaced ? Spacing.hairline : ConversationMetrics.proseLineSpacing) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
                 styledLineView(runs, baseFontSize: baseFontSize, monospaced: monospaced, softenProse: softenProse)
             }

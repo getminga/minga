@@ -195,6 +195,20 @@ pub mod conversation {
     pub const PROSE_LINE_HEIGHT_PX: &str = "21.5px";
     /// `ConversationMetrics.proseOpacity`: 0.85 regular prose opacity so bold and headings stay at 100%.
     pub const PROSE_OPACITY: f64 = 0.85;
+    /// `ConversationMetrics.proseLineSpacing`: 5 px gap between separate prose lines inside a paragraph.
+    pub const PROSE_LINE_GAP_PX: u32 = spacing::XS + spacing::PIXEL;
+    /// `ConversationMetrics.paragraphGap`: 10 px vertical gap between adjacent prose paragraphs.
+    pub const PARAGRAPH_GAP_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `ConversationMetrics.listItemGap`: 4 px vertical gap between adjacent list items.
+    pub const LIST_ITEM_GAP_PX: u32 = spacing::XS;
+    /// `ConversationMetrics.listBeforeGap`: 8 px vertical gap before a list.
+    pub const LIST_BEFORE_GAP_PX: u32 = spacing::MD;
+    /// `ConversationMetrics.listAfterGap`: 12 px vertical gap after a list.
+    pub const LIST_AFTER_GAP_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.headingBeforeGap`: 12 px vertical gap before a heading.
+    pub const HEADING_BEFORE_GAP_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.headingAfterGap`: 6 px vertical gap after a heading.
+    pub const HEADING_AFTER_GAP_PX: u32 = spacing::SM;
     /// `ConversationMetrics.listIndentStep`: 16 px hanging-indent marker column and nested indent step.
     pub const LIST_INDENT_STEP_PX: u32 = spacing::XL;
     /// `ConversationMetrics.listMarkerOpacity`: 0.35 muted bullet and ordinal marker opacity.
@@ -596,6 +610,12 @@ mod tests {
                 "static let proseOpacity: Double = {}\n",
                 conversation::PROSE_OPACITY
             ),
+            "static let paragraphGap: CGFloat = Spacing.md + Spacing.hairline\n".to_string(),
+            "static let listItemGap: CGFloat = Spacing.xs\n".to_string(),
+            "static let listBeforeGap: CGFloat = Spacing.md\n".to_string(),
+            "static let listAfterGap: CGFloat = Spacing.lg\n".to_string(),
+            "static let headingBeforeGap: CGFloat = Spacing.lg\n".to_string(),
+            "static let headingAfterGap: CGFloat = Spacing.sm\n".to_string(),
             format!(
                 "static let listMarkerOpacity: Double = {}\n",
                 conversation::LIST_MARKER_OPACITY
@@ -654,6 +674,19 @@ mod tests {
                 "ConversationMetrics has no `{line}`"
             );
         }
+        assert_eq!(
+            conversation::PROSE_LINE_GAP_PX,
+            spacing::XS + spacing::PIXEL
+        );
+        assert_eq!(
+            conversation::PARAGRAPH_GAP_PX,
+            spacing::MD + spacing::HAIRLINE
+        );
+        assert_eq!(conversation::LIST_ITEM_GAP_PX, spacing::XS);
+        assert_eq!(conversation::LIST_BEFORE_GAP_PX, spacing::MD);
+        assert_eq!(conversation::LIST_AFTER_GAP_PX, spacing::LG);
+        assert_eq!(conversation::HEADING_BEFORE_GAP_PX, spacing::LG);
+        assert_eq!(conversation::HEADING_AFTER_GAP_PX, spacing::SM);
     }
 
     #[test]
