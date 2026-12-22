@@ -93,8 +93,12 @@ impl SurfacePlacement for SurfaceKind {
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue | K::Extension => over(A::End, A::Fill),
-            K::DiagnosticsDrawer | K::QuickfixDrawer | K::Minibuffer => over(A::Fill, A::End),
-            K::TasksDrawer | K::OutputDrawer | K::InstallOutputDrawer => Placement::Drawer,
+            K::Minibuffer => over(A::Fill, A::End),
+            K::DiagnosticsDrawer
+            | K::QuickfixDrawer
+            | K::TasksDrawer
+            | K::OutputDrawer
+            | K::InstallOutputDrawer => Placement::Drawer,
             // Notifications supply a clamped rectangle to the overlay itself.
             K::Notifications => over(A::Fill, A::Fill),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
@@ -125,6 +129,8 @@ mod tests {
         // The stack is an overlay on the editor pane, which a split drawer ends, so an error card stands above an open
         // install output drawer and never covers its footer.
         for kind in [
+            SurfaceKind::DiagnosticsDrawer,
+            SurfaceKind::QuickfixDrawer,
             SurfaceKind::InstallOutputDrawer,
             SurfaceKind::OutputDrawer,
             SurfaceKind::TasksDrawer,

@@ -101,14 +101,10 @@ nonisolated public enum FrontendActionComposition {
         }
     }
 
-    public static func outbound(_ action: DiagnosticsDrawerView.Action) -> OutboundAction {
+    public static func outbound(_ action: StructuredListView.Action) -> OutboundAction {
         switch action {
-        case .close(let offer):
-            .diagnosticsDrawerAction(offer: offer, kind: 0, row: 0)
-        case .visit(let offer, let row):
-            .diagnosticsDrawerAction(offer: offer, kind: 1, row: row)
-        case .remedy(let offer, let action):
-            .diagnosticsDrawerAction(offer: offer, kind: diagnosticsRemedyKind(action), row: 0)
+        case .trigger(let surface, let offer, let actionID, let rowID):
+            .surfaceAction(surface: surface, offer: offer, actionID: actionID, rowID: rowID)
         }
     }
 
@@ -117,21 +113,6 @@ nonisolated public enum FrontendActionComposition {
         case .close(let offer): .installOutputDrawerAction(offer: offer, kind: 0, line: 0)
         case .retry(let offer): .installOutputDrawerAction(offer: offer, kind: 1, line: 0)
         case .select(let offer, let line): .installOutputDrawerAction(offer: offer, kind: 2, line: line)
-        }
-    }
-
-    public static func outbound(_ action: QuickfixDrawerView.Action) -> OutboundAction {
-        switch action {
-        case .close(let offer): .quickfixDrawerAction(offer: offer, kind: 0, row: 0)
-        case .visit(let offer, let row): .quickfixDrawerAction(offer: offer, kind: 1, row: row)
-        }
-    }
-
-    private static func diagnosticsRemedyKind(_ action: Wire.DiagnosticRecovery) -> UInt8 {
-        switch action {
-        case .check: 2
-        case .install: 3
-        case .info: 4
         }
     }
 

@@ -1,0 +1,171 @@
+defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.RenderModel.UI.{EmptyList, StructuredList}
+  alias Minga.RenderModel.UI.StructuredList.{Hint, Row}
+  alias MingaEditor.Quickfix
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
+  alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, QuickfixDrawer}
+
+  test "build_diagnostics returns hidden list for nil" do
+    assert StructuredListBuilder.build_diagnostics(nil, false) ==
+             StructuredList.hidden(:diagnostics)
+  end
+
+  test "build_diagnostics maps rows, tone/glyph flags, focus-dependent hints, and empty recovery" do
+    rows = [
+      {1, {0, 4}, :error, "undefined function", "elixir"},
+      {2, {3, 1}, :warning, "unused var", nil},
+      {3, {5, 0}, :info, "note", "credo"},
+      {4, {9, 2}, :hint, "style", ""}
+    ]
+
+    drawer =
+      DiagnosticsDrawer.new(
+        7,
+        {{1, 1}, self(), 1, "file:///a.ex", 1},
+        rows,
+        :no_server
+      )
+
+    focused = StructuredListBuilder.build_diagnostics(drawer, true)
+    assert focused.surface_id == :diagnostics
+    assert focused.placement == :drawer
+    assert focused.offer == 7
+    assert focused.focused? == true
+    assert focused.flags == 0x01
+    assert focused.selected_id == 1
+    assert focused.current_id == 0
+    assert focused.title == "Diagnostics"
+
+    assert focused.hints == [
+             %Hint{key: "j/k", label: "move"},
+             %Hint{key: "↩", label: "open"},
+             %Hint{
+               key: "q",
+               label: "close",
+               action_id: "close",
+               accessibility_label: "Close Diagnostics"
+             }
+           ]
+
+    assert focused.rows == [
+             %Row{
+               id: 1,
+               glyph: :error,
+               tone: :error,
+               flags: 0x0C,
+               title: "undefined function",
+               subtitle: "",
+               badge: "elixir",
+               meta: "1:5"
+             },
+             %Row{
+               id: 2,
+               glyph: :warning,
+               tone: :warning,
+               flags: 0x0C,
+               title: "unused var",
+               subtitle: "",
+               badge: "",
+               meta: "4:2"
+             },
+             %Row{
+               id: 3,
+               glyph: :info,
+               tone: :info,
+               flags: 0x00,
+               title: "note",
+               subtitle: "",
+               badge: "credo",
+               meta: "6:1"
+             },
+             %Row{
+               id: 4,
+               glyph: :hint,
+               tone: :hint,
+               flags: 0x00,
+               title: "style",
+               subtitle: "",
+               badge: "",
+               meta: "10:3"
+             }
+           ]
+
+    unfocused = StructuredListBuilder.build_diagnostics(drawer, false)
+
+    assert unfocused.hints == [
+             %Hint{
+               key: "q",
+               label: "close",
+               action_id: "close",
+               accessibility_label: "Close Diagnostics"
+             }
+           ]
+
+    empty_drawer =
+      DiagnosticsDrawer.new(
+        8,
+        {{1, 1}, self(), 1, "file:///a.ex", 2},
+        [],
+        {:reported, "a.ex", [:elixir_ls]}
+      )
+
+    empty_model = StructuredListBuilder.build_diagnostics(empty_drawer, true)
+    assert empty_model.selected_id == 0
+    assert empty_model.rows == []
+
+    assert %EmptyList{
+             title: "No problems reported.",
+             selected: 0,
+             actions: [
+               %EmptyList.Action{
+                 id: "lsp_restart",
+                 key: "r",
+                 label: "Restart language server"
+               },
+               %EmptyList.Action{id: "lsp_info", key: "", label: "Show what ran"}
+             ]
+           } = empty_model.empty
+  end
+
+  test "build_quickfix maps rows with glyph :none, accent/head-truncate flags, and current_id" do
+    assert StructuredListBuilder.build_quickfix(nil, %Quickfix{}, false) ==
+             StructuredList.hidden(:quickfix)
+
+    list =
+      Quickfix.replace(
+        :captured,
+        "grep",
+        [
+          {{"/tmp/lib/a.ex", {11, 3}, :file}, "def a, do: :ok"},
+          {{"/tmp/lib/b.ex", {4, 0}, :file}, "def b, do: :ok"}
+        ],
+        "/tmp"
+      )
+      |> Map.put(:current, 0)
+
+    drawer = QuickfixDrawer.new() |> QuickfixDrawer.move(list, :next)
+    model = StructuredListBuilder.build_quickfix(drawer, list, true)
+
+    assert model.surface_id == :quickfix
+    assert model.offer == list.id
+    assert model.focused? == true
+    assert model.flags == 0x06
+    assert model.selected_id == 2
+    assert model.current_id == 1
+    assert model.title == "Quickfix 2 · from grep"
+    assert model.empty == nil
+
+    assert Enum.map(model.rows, &{&1.id, &1.glyph, &1.tone, &1.flags, &1.title, &1.subtitle}) == [
+             {1, :none, :accent, 0x03, "lib/a.ex:12", "def a, do: :ok"},
+             {2, :none, :accent, 0x03, "lib/b.ex:5", "def b, do: :ok"}
+           ]
+
+    assert Enum.map(model.hints, &{&1.key, &1.action_id, &1.accessibility_label}) == [
+             {"↩", "", ""},
+             {"]q [q", "", ""},
+             {"q", "close", "Close Quickfix"}
+           ]
+  end
+end

@@ -89,8 +89,8 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     selected =
       Enum.reduce(~c"jkj", opened, fn key, state -> Router.route_key(state, key, 0) end)
 
-    before = FrameIntent.from_editor_state(selected).diagnostics_drawer
-    assert before.selected == elem(elem(before.rows, 1), 0)
+    before = diagnostics_list(selected)
+    assert before.selected_id == Enum.at(before.rows, 1).id
     assert {:handled, ^selected} = DrawerInput.handle_paste(selected, "ignored")
 
     prompt =
@@ -106,14 +106,14 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     assert {:picker, %{picker_ui: %{picker: %{query: "othermark"}}}} =
              typed.shell_runtime.state.modal
 
-    assert FrameIntent.from_editor_state(typed).diagnostics_drawer.selected == before.selected
+    assert diagnostics_list(typed).selected_id == before.selected_id
     assert Buffer.cursor(ctx.buffer) == {0, 0}
 
     picker = typed
     assert FocusOwner.derive(picker).surface == :picker
     assert picker.workspace.search.project_query == "othermark"
-    assert FrameIntent.from_editor_state(picker).diagnostics_drawer.offer == before.offer
-    assert FrameIntent.from_editor_state(picker).diagnostics_drawer.selected == before.selected
+    assert diagnostics_list(picker).offer == before.offer
+    assert diagnostics_list(picker).selected_id == before.selected_id
     assert Buffer.cursor(ctx.buffer) == {0, 0}
 
     restored = Router.route_key(picker, 27, 0)
@@ -129,7 +129,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     ])
 
     assert {:updated, refreshed} = DiagnosticsDrawerWorkflow.refresh(ctx.opened, ctx.uri)
-    assert FrameIntent.from_editor_state(refreshed).diagnostics_drawer.offer != ctx.offer
+    assert diagnostics_list(refreshed).offer != ctx.offer
     _unchanged = DiagnosticsDrawerWorkflow.click(refreshed, ctx.offer, {:visit, ctx.row})
     assert Buffer.cursor(ctx.buffer) == {0, 0}
   end
@@ -152,7 +152,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
 
     assert Buffer.cursor(ctx.buffer) == {0, 0}
     assert FocusOwner.derive(after_click).surface == :picker
-    assert FrameIntent.from_editor_state(after_click).diagnostics_drawer.offer == ctx.offer
+    assert diagnostics_list(after_click).offer == ctx.offer
   end
 
   test "a queued row click cannot leave the quit confirmation or move the cursor", ctx do
@@ -169,7 +169,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
 
     assert Buffer.cursor(ctx.buffer) == {0, 0}
     assert after_click.session.pending_quit == prompt
-    assert FrameIntent.from_editor_state(after_click).diagnostics_drawer.offer == ctx.offer
+    assert diagnostics_list(after_click).offer == ctx.offer
 
     canceled = Router.route_key(after_click, 27, 0)
     assert FocusOwner.derive(canceled).surface == :diagnostics
@@ -226,16 +226,17 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     frame = FrameIntent.from_editor_state(opened)
 
     assert frame.focus_owner.surface == :diagnostics
-    assert frame.diagnostics_drawer.empty.title == "This file is not checked."
-    assert frame.diagnostics_drawer.empty.why == "No language server checks this file."
+    diag = Enum.find(frame.structured_lists, &(&1.surface_id == :diagnostics))
+    assert diag.empty.title == "This file is not checked."
+    assert diag.empty.why == "No language server checks this file."
 
-    assert Enum.map(frame.diagnostics_drawer.empty.actions, &{&1.id, &1.key}) == [
+    assert Enum.map(diag.empty.actions, &{&1.id, &1.key}) == [
              {"tool_manage", ""},
              {"lsp_info", ""}
            ]
 
     moved = DiagnosticsDrawerWorkflow.move(opened, :next)
-    assert FrameIntent.from_editor_state(moved).diagnostics_drawer.empty.selected == 1
+    assert diagnostics_list(moved).empty.selected == 1
   end
 
   test "clean requires an empty report from each attached checker and expires on detach", ctx do
@@ -267,7 +268,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
 
     opened = DiagnosticsDrawerWorkflow.open(ctx.opened)
-    empty = FrameIntent.from_editor_state(opened).diagnostics_drawer.empty
+    empty = diagnostics_list(opened).empty
     assert empty.title == "This file is not checked."
     assert empty.why == "Waiting for a diagnostic report for this file."
     assert Enum.map(empty.actions, &{&1.id, &1.key}) == [{"lsp_restart", "r"}, {"lsp_info", ""}]
@@ -275,13 +276,13 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     Diagnostics.publish({:expert, checker}, ctx.uri, [])
     assert {:updated, partial} = DiagnosticsDrawerWorkflow.refresh(opened, ctx.uri)
 
-    assert FrameIntent.from_editor_state(partial).diagnostics_drawer.empty.title ==
+    assert diagnostics_list(partial).empty.title ==
              "This file is not checked."
 
     Diagnostics.publish({:credo, other}, ctx.uri, [])
     assert {:updated, reported} = DiagnosticsDrawerWorkflow.refresh(partial, ctx.uri)
     frame = FrameIntent.from_editor_state(reported)
-    drawer = frame.diagnostics_drawer
+    drawer = Enum.find(frame.structured_lists, &(&1.surface_id == :diagnostics))
     assert frame.status_bar_data.common.raw_diagnostic_counts == nil
     assert frame.status_bar_data.common.status.diagnostics.counts == {0, 0, 0, 0}
     assert drawer.empty.title == "No problems reported."
@@ -293,7 +294,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     Diagnostics.clear({:credo, other}, ctx.uri)
     assert {:updated, detached} = DiagnosticsDrawerWorkflow.refresh(reported, ctx.uri)
 
-    assert FrameIntent.from_editor_state(detached).diagnostics_drawer.empty.title ==
+    assert diagnostics_list(detached).empty.title ==
              "This file is not checked."
 
     assert DiagnosticsDrawerWorkflow.click(detached, drawer.offer, {:remedy, :lsp_restart}) ==
@@ -307,7 +308,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     opened = DiagnosticsDrawerWorkflow.open(ctx.opened)
 
     selected = fn state ->
-      FrameIntent.from_editor_state(state).diagnostics_drawer.empty.selected
+      diagnostics_list(state).empty.selected
     end
 
     assert selected.(opened) == 0
@@ -317,7 +318,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     assert selected.(Router.route_key(moved, 57_353, 0)) == 1
     assert selected.(Router.route_key(moved, 57_352, 0)) == 0
 
-    offer = FrameIntent.from_editor_state(opened).diagnostics_drawer.offer
+    offer = diagnostics_list(opened).offer
     clicked = DiagnosticsDrawerWorkflow.click(opened, offer, {:remedy, :lsp_info})
     returned = Router.route_key(moved, 13, 0)
     refute DiagnosticsDrawerWorkflow.focused?(clicked)
@@ -342,5 +343,12 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     DiagnosticsDrawerWorkflow.activate(ctx.opened, ctx.offer, ctx.row)
 
     assert Buffer.cursor(ctx.buffer) == {0, 0}
+  end
+
+  defp diagnostics_list(state) do
+    Enum.find(
+      FrameIntent.from_editor_state(state).structured_lists,
+      &(&1.surface_id == :diagnostics)
+    )
   end
 end

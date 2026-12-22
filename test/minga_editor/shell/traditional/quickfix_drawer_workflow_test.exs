@@ -46,15 +46,18 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     assert QuickfixDrawerWorkflow.focused?(ctx.shown)
     assert FocusOwner.derive(ctx.shown).surface == :quickfix
 
-    drawer = FrameIntent.from_editor_state(ctx.shown).quickfix_drawer
+    drawer = quickfix_list(ctx.shown)
     assert drawer.offer == ctx.list.id
     assert drawer.title == "Quickfix 3 · from Search project: two"
 
-    assert drawer.rows ==
-             {{"first.ex:2", "two"}, {"second.ex:2", "beta"}, {"first.ex:3", "three"}}
+    assert Enum.map(drawer.rows, &{&1.title, &1.subtitle}) == [
+             {"first.ex:2", "two"},
+             {"second.ex:2", "beta"},
+             {"first.ex:3", "three"}
+           ]
 
-    assert drawer.selected == 1
-    assert drawer.current == nil
+    assert drawer.selected_id == 1
+    assert drawer.current_id == 0
     assert drawer.focused?
   end
 
@@ -72,9 +75,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     assert jumped.interaction.quickfix.current == 1
     refute QuickfixDrawerWorkflow.focused?(jumped)
 
-    drawer = FrameIntent.from_editor_state(jumped).quickfix_drawer
+    drawer = quickfix_list(jumped)
     assert drawer.offer == ctx.list.id
-    assert drawer.current == 2
+    assert drawer.current_id == 2
     refute drawer.focused?
   end
 
@@ -87,9 +90,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     assert stepped.interaction.quickfix.current == 0
 
     stepped = QuickfixWorkflow.step(stepped, :next)
-    drawer = FrameIntent.from_editor_state(stepped).quickfix_drawer
-    assert drawer.selected == 2
-    assert drawer.current == 2
+    drawer = quickfix_list(stepped)
+    assert drawer.selected_id == 2
+    assert drawer.current_id == 2
   end
 
   test "q closes Tasks when a notification interrupts a quickfix chord", ctx do
@@ -118,18 +121,18 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     {:handled, stepped} = DrawerInput.handle_key(waiting, ?q, 0)
     assert Buffer.file_path(stepped.workspace.buffers.active) == ctx.second
 
-    drawer = FrameIntent.from_editor_state(stepped).quickfix_drawer
-    assert drawer.current == 2
-    assert drawer.selected == 2
+    drawer = quickfix_list(stepped)
+    assert drawer.current_id == 2
+    assert drawer.selected_id == 2
 
     refocused = MingaEditor.Commands.Movement.execute(stepped, :window_down)
     {:handled, waiting} = DrawerInput.handle_key(refocused, ?[, 0)
     {:handled, returned} = DrawerInput.handle_key(waiting, ?q, 0)
     assert Buffer.file_path(returned.workspace.buffers.active) == ctx.first
 
-    drawer = FrameIntent.from_editor_state(returned).quickfix_drawer
-    assert drawer.current == 1
-    assert drawer.selected == 1
+    drawer = quickfix_list(returned)
+    assert drawer.current_id == 1
+    assert drawer.selected_id == 1
 
     refocused = MingaEditor.Commands.Movement.execute(returned, :window_down)
     {:handled, reopened} = DrawerInput.handle_key(refocused, 13, 0)
@@ -144,9 +147,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     {:handled, moved_once} = DrawerInput.handle_key(refocused, ?j, 0)
     {:handled, manually_selected} = DrawerInput.handle_key(moved_once, ?j, 0)
 
-    drawer = FrameIntent.from_editor_state(manually_selected).quickfix_drawer
-    assert drawer.current == 1
-    assert drawer.selected == 3
+    drawer = quickfix_list(manually_selected)
+    assert drawer.current_id == 1
+    assert drawer.selected_id == 3
 
     blurred = %{
       manually_selected
@@ -161,9 +164,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     assert Buffer.file_path(stepped.workspace.buffers.active) == ctx.first
     assert Buffer.cursor(stepped.workspace.buffers.active) == {1, 1}
 
-    drawer = FrameIntent.from_editor_state(stepped).quickfix_drawer
-    assert drawer.current == 1
-    assert drawer.selected == 1
+    drawer = quickfix_list(stepped)
+    assert drawer.current_id == 1
+    assert drawer.selected_id == 1
 
     refocused = MingaEditor.Commands.Movement.execute(stepped, :window_down)
     {:handled, reopened} = DrawerInput.handle_key(refocused, 13, 0)
@@ -175,7 +178,7 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
 
     refute QuickfixDrawerWorkflow.focused?(closed)
     assert TraditionalState.quickfix_drawer(closed.shell_runtime.state) == nil
-    assert FrameIntent.from_editor_state(closed).quickfix_drawer.offer == 0
+    assert quickfix_list(closed).offer == 0
     assert closed.interaction.quickfix == ctx.list
 
     stepped = QuickfixWorkflow.step(closed, :next)
@@ -194,7 +197,7 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     assert stale == shown
 
     closed = QuickfixDrawerWorkflow.click(shown, replaced.id, :close)
-    assert FrameIntent.from_editor_state(closed).quickfix_drawer.offer == 0
+    assert quickfix_list(closed).offer == 0
   end
 
   test "successful direct visits clear a stale manual highlight", ctx do
@@ -208,9 +211,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     clicked = QuickfixDrawerWorkflow.click(clicked, ctx.list.id, {:visit, 0})
     assert Buffer.file_path(clicked.workspace.buffers.active) == ctx.first
 
-    drawer = FrameIntent.from_editor_state(clicked).quickfix_drawer
-    assert drawer.current == 1
-    assert drawer.selected == 1
+    drawer = quickfix_list(clicked)
+    assert drawer.current_id == 1
+    assert drawer.selected_id == 1
 
     refocused = MingaEditor.Commands.Movement.execute(clicked, :window_down)
     {:handled, reopened} = DrawerInput.handle_key(refocused, 13, 0)
@@ -226,14 +229,14 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     assert FocusOwner.derive(back).surface == :quickfix
 
     {:handled, closed} = DrawerInput.handle_key(back, ?q, 0)
-    assert FrameIntent.from_editor_state(closed).quickfix_drawer.offer == 0
+    assert quickfix_list(closed).offer == 0
   end
 
   test "an empty list closes a drawer that is showing, rather than showing no rows", ctx do
     empty = Quickfix.replace(:captured, "Nothing", [], nil)
     state = QuickfixDrawerWorkflow.show(ctx.shown, empty)
 
-    assert FrameIntent.from_editor_state(state).quickfix_drawer.offer == 0
+    assert quickfix_list(state).offer == 0
     refute QuickfixDrawerWorkflow.focused?(state)
     assert state.interaction.quickfix == empty
   end
@@ -243,9 +246,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     refocused = MingaEditor.Commands.Movement.execute(clicked, :window_down)
     {:handled, moved_once} = DrawerInput.handle_key(refocused, ?j, 0)
     {:handled, manually_selected} = DrawerInput.handle_key(moved_once, ?j, 0)
-    drawer = FrameIntent.from_editor_state(manually_selected).quickfix_drawer
-    assert drawer.current == 1
-    assert drawer.selected == 3
+    drawer = quickfix_list(manually_selected)
+    assert drawer.current_id == 1
+    assert drawer.selected_id == 3
 
     File.rm!(ctx.second)
     unavailable = QuickfixDrawerWorkflow.click(manually_selected, ctx.list.id, {:visit, 1})
@@ -253,7 +256,7 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
 
     restored_list = %{unavailable.interaction.quickfix | current: 0}
     restored = MingaEditor.State.put_quickfix(unavailable, restored_list)
-    assert FrameIntent.from_editor_state(restored).quickfix_drawer.selected == 3
+    assert quickfix_list(restored).selected_id == 3
 
     clicked = QuickfixDrawerWorkflow.click(ctx.shown, ctx.list.id, {:visit, 1})
     assert QuickfixDrawerWorkflow.focused?(clicked)
@@ -273,7 +276,14 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     empty = Quickfix.replace(:captured, "Nothing", [], nil)
     state = QuickfixDrawerWorkflow.close(ctx.shown) |> QuickfixDrawerWorkflow.show(empty)
 
-    assert FrameIntent.from_editor_state(state).quickfix_drawer.offer == 0
+    assert quickfix_list(state).offer == 0
     assert state.interaction.quickfix == empty
+  end
+
+  defp quickfix_list(state) do
+    Enum.find(
+      FrameIntent.from_editor_state(state).structured_lists,
+      &(&1.surface_id == :quickfix)
+    )
   end
 end

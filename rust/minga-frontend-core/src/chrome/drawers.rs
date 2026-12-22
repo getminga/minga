@@ -1,56 +1,35 @@
-//! The list drawers a frame leaves: diagnostics (`gui_diagnostics_drawer`, 0xB3), quickfix (`gui_quickfix_drawer`, 0xB5) and output (`gui_output_drawer`, 0xB4).
+//! The list drawers a frame leaves: structured list surfaces (`gui_structured_list`, 0xBB) and output (`gui_output_drawer`, 0xB4).
 //!
-//! Each drawer sends its rows once per offer and then only what changed, so a command with `replace_rows` 0 is applied to the drawer the chrome already holds, including one an earlier command in the same frame left. Diagnostics and quickfix always take the command's offer and metadata, so offer 0 hides them and a new offer opens them; they keep their rows only when the offer matches and otherwise hold none. The output drawer's rows are kept by [`super::OutputDrawer`], which the GTK frontend reads too; only its refusal lives here. The core refuses only rows whose ids break the order the protocol gives them.
+//! Each structured list surface sends its rows once per `(surface_id, offer)` and then only what changed, so a command with `replace_rows` 0 keeps the rows held for the same `(surface_id, offer)`. Offer 0 hides only that `surface_id`. The core refuses only rows whose ids are zero or fail to ascend (`docs/GUI_PROTOCOL.md`, 0xBB). The output drawer's rows are kept by [`super::OutputDrawer`], which the GTK frontend reads too; only its refusal lives here.
 
 use std::sync::Arc;
 
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::generated::messages::{
-    DiagnosticsDrawerRow, GuiDiagnosticsDrawer, GuiOutputDrawer, GuiQuickfixDrawer,
-    QuickfixDrawerRow,
-};
+use minga_wire::generated::messages::{GuiOutputDrawer, GuiStructuredList, StructuredListRow};
 
 const REFUSED: FrameRejectionReason = FrameRejectionReason::DecodeFailure;
 
-/// The committed diagnostics drawer: the last command that landed, its rows held apart so a metadata update shares them.
+/// One committed structured list surface: the last command that landed, its rows held apart so a metadata update shares them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DiagnosticsDrawerChrome {
-    /// The command as sent, less its rows, which are in `rows`. Offer 0 is the hidden drawer.
-    pub drawer: GuiDiagnosticsDrawer,
-    /// The rows of the offer: the last replacement's, kept by every metadata update since.
-    pub rows: Arc<Vec<DiagnosticsDrawerRow>>,
+pub struct StructuredListChrome {
+    /// The command as sent, less its rows, which are in `rows`. Offer 0 is the hidden surface.
+    pub drawer: GuiStructuredList,
+    /// The rows of the offer: the last replacement's, kept by every metadata update since for the same `(surface_id, offer)`.
+    pub rows: Arc<Vec<StructuredListRow>>,
 }
 
-impl DiagnosticsDrawerChrome {
-    /// Whether the drawer shows: offer 0 hides it.
+impl StructuredListChrome {
+    /// Whether the surface shows: offer 0 hides it.
     pub fn visible(&self) -> bool {
         self.drawer.offer != 0
     }
 }
 
-/// The committed quickfix drawer: the last command that landed, its rows held apart so a metadata update shares them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QuickfixDrawerChrome {
-    /// The command as sent, less its rows, which are in `rows`. Offer 0 is the hidden drawer.
-    pub drawer: GuiQuickfixDrawer,
-    /// The rows of the offer: the last replacement's, kept by every metadata update since. A row's id is its index plus one.
-    pub rows: Arc<Vec<QuickfixDrawerRow>>,
-}
-
-impl QuickfixDrawerChrome {
-    /// Whether the drawer shows: offer 0 hides it.
-    pub fn visible(&self) -> bool {
-        self.drawer.offer != 0
-    }
-}
-
-/// Refuses a diagnostics drawer whose row ids do not ascend (`docs/GUI_PROTOCOL.md`, 0xB3: "IDs increase in document order"); the frontend names rows by id. Every other value is accepted: `replace_rows` above 1 replaces, rows on a metadata update are ignored because the drawer keeps the rows it holds, and a severity outside 1 to 4 draws as a hint.
-pub(super) fn check_diagnostics_drawer(
-    drawer: &GuiDiagnosticsDrawer,
-) -> Result<(), FrameRejectionReason> {
+/// Refuses a structured list whose row ids are zero or do not strictly ascend (`docs/GUI_PROTOCOL.md`, 0xBB). Every other value is accepted: `replace_rows` above 1 replaces, rows on a metadata update are ignored, non-zero `focused` is treated as set, and unknown flag bits are ignored.
+pub(super) fn check_structured_list(list: &GuiStructuredList) -> Result<(), FrameRejectionReason> {
     let mut previous = 0;
-    for row in &drawer.rows {
-        if row.id <= previous {
+    for row in &list.rows {
+        if row.id == 0 || row.id <= previous {
             return Err(REFUSED);
         }
         previous = row.id;
@@ -70,73 +49,41 @@ pub(super) fn check_output_drawer(drawer: &GuiOutputDrawer) -> Result<(), FrameR
     Ok(())
 }
 
-/// The diagnostics drawer `drawer` leaves on top of `current`. The command always lands, so offer 0 hides the drawer and a new offer opens it whatever its replace flag (`docs/GUI_PROTOCOL.md`, 0xB3). A replacement installs its rows; otherwise the drawer keeps the rows it holds for the same offer, and has none for another offer. No drawer held is the hidden drawer, offer 0 with no rows.
-pub(super) fn stage_diagnostics_drawer(
-    current: Option<&Arc<DiagnosticsDrawerChrome>>,
-    drawer: &GuiDiagnosticsDrawer,
-) -> Option<Arc<DiagnosticsDrawerChrome>> {
-    let rows = if drawer.replace_rows != 0 {
-        Arc::new(drawer.rows.clone())
+/// The structured list `list` leaves on top of `current` for the same `surface_id`. Offer 0 hides the surface. A replacement installs its rows; otherwise the surface keeps the rows it holds for the same `(surface_id, offer)`, and holds none for another offer.
+pub(super) fn stage_structured_list(
+    current: Option<&Arc<StructuredListChrome>>,
+    list: &GuiStructuredList,
+) -> Option<Arc<StructuredListChrome>> {
+    let rows = if list.offer == 0 {
+        Arc::default()
+    } else if list.replace_rows != 0 {
+        Arc::new(list.rows.clone())
     } else {
         current
-            .filter(|held| held.drawer.offer == drawer.offer)
+            .filter(|held| {
+                held.drawer.surface_id == list.surface_id && held.drawer.offer == list.offer
+            })
             .map_or_else(Arc::default, |held| Arc::clone(&held.rows))
     };
-    Some(Arc::new(DiagnosticsDrawerChrome {
-        drawer: drawer.clone_without_rows(),
+    Some(Arc::new(StructuredListChrome {
+        drawer: clone_without_rows(list),
         rows,
     }))
 }
 
-/// The quickfix drawer `drawer` leaves on top of `current`, by the diagnostics drawer's rule.
-pub(super) fn stage_quickfix_drawer(
-    current: Option<&Arc<QuickfixDrawerChrome>>,
-    drawer: &GuiQuickfixDrawer,
-) -> Option<Arc<QuickfixDrawerChrome>> {
-    let rows = if drawer.replace_rows != 0 {
-        Arc::new(drawer.rows.clone())
-    } else {
-        current
-            .filter(|held| held.drawer.offer == drawer.offer)
-            .map_or_else(Arc::default, |held| Arc::clone(&held.rows))
-    };
-    Some(Arc::new(QuickfixDrawerChrome {
-        drawer: drawer.clone_without_rows(),
-        rows,
-    }))
-}
-
-/// A drawer command's fields without its rows, so holding the command does not copy the rows twice.
-trait CloneWithoutRows {
-    fn clone_without_rows(&self) -> Self;
-}
-
-impl CloneWithoutRows for GuiDiagnosticsDrawer {
-    fn clone_without_rows(&self) -> Self {
-        GuiDiagnosticsDrawer {
-            offer: self.offer,
-            focused: self.focused,
-            selected_id: self.selected_id,
-            title: self.title.clone(),
-            hints: self.hints.clone(),
-            empty: self.empty.clone(),
-            replace_rows: self.replace_rows,
-            rows: Vec::new(),
-        }
-    }
-}
-
-impl CloneWithoutRows for GuiQuickfixDrawer {
-    fn clone_without_rows(&self) -> Self {
-        GuiQuickfixDrawer {
-            offer: self.offer,
-            focused: self.focused,
-            selected_id: self.selected_id,
-            current_id: self.current_id,
-            title: self.title.clone(),
-            hints: self.hints.clone(),
-            replace_rows: self.replace_rows,
-            rows: Vec::new(),
-        }
+fn clone_without_rows(list: &GuiStructuredList) -> GuiStructuredList {
+    GuiStructuredList {
+        surface_id: list.surface_id,
+        placement: list.placement,
+        offer: list.offer,
+        focused: list.focused,
+        flags: list.flags,
+        selected_id: list.selected_id,
+        current_id: list.current_id,
+        title: list.title.clone(),
+        hints: list.hints.clone(),
+        empty: list.empty.clone(),
+        replace_rows: list.replace_rows,
+        rows: Vec::new(),
     }
 }

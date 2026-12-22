@@ -1043,6 +1043,12 @@ pub enum GuiAction {
         offer: u64,
         command: QuickfixDrawerCommand,
     },
+    SurfaceAction {
+        surface_id: u8,
+        offer: u64,
+        action_id: Vec<u8>,
+        row_id: u64,
+    },
     InstallOutputDrawerAction {
         offer: u64,
         command: InstallOutputDrawerCommand,
@@ -1167,6 +1173,7 @@ impl GuiAction {
             GuiAction::DiagnosticsDrawerAction { .. } => op::GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION,
             GuiAction::OutputDrawerAction { .. } => op::GUI_ACTION_OUTPUT_DRAWER_ACTION,
             GuiAction::QuickfixDrawerAction { .. } => op::GUI_ACTION_QUICKFIX_DRAWER_ACTION,
+            GuiAction::SurfaceAction { .. } => op::GUI_ACTION_SURFACE_ACTION,
             GuiAction::InstallOutputDrawerAction { .. } => {
                 op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION
             }
@@ -1685,6 +1692,17 @@ impl GuiAction {
                         write_u32(out, *row);
                     }
                 }
+            }
+            GuiAction::SurfaceAction {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+            } => {
+                out.push(*surface_id);
+                write_u64(out, *offer);
+                check!(write_string8(out, action_id));
+                write_u64(out, *row_id);
             }
             GuiAction::InstallOutputDrawerAction { offer, command } => {
                 write_u64(out, *offer);

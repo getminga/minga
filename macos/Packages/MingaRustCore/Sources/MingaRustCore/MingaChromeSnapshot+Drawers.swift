@@ -16,77 +16,56 @@ extension MingaChromeSnapshot {
         }
     }
 
-    // MARK: Diagnostics
+    // MARK: StructuredList
 
-    /// The last diagnostics drawer command that landed, without its rows, or `nil` when no frame since the last keyframe sent one. Offer 0 is the hidden drawer.
-    public var diagnosticsDrawer: MingaDiagnosticsDrawer? {
-        var raw = CMingaMacosCore.MingaDiagnosticsDrawer()
-        guard minga_chrome_snapshot_diagnostics_drawer(handle, &raw) else { return nil }
-        return MingaDiagnosticsDrawer(
-            offer: raw.offer, focused: raw.focused, selectedID: raw.selected_id, title: MingaText.string(raw.title),
-            hints: hints(raw.hint_count, minga_chrome_snapshot_diagnostics_drawer_hint),
-            empty: emptyList(minga_chrome_snapshot_diagnostics_drawer_empty, action: minga_chrome_snapshot_diagnostics_drawer_empty_action)
-                ?? MingaEmptyList(glyph: "", title: "", why: "", selected: 0, actions: []),
-            rowCount: raw.row_count
+    /// The last structured list command that landed for `surfaceID`, without its rows, or `nil` when none landed since the last keyframe.
+    public func structuredList(for surfaceID: UInt8) -> MingaStructuredList? {
+        var raw = CMingaMacosCore.MingaStructuredList()
+        guard minga_chrome_snapshot_structured_list(handle, surfaceID, &raw) else { return nil }
+        let hints = (0..<raw.hint_count).compactMap { index -> MingaStructuredListHint? in
+            var hint = CMingaMacosCore.MingaStructuredListHint()
+            guard minga_chrome_snapshot_structured_list_hint(handle, surfaceID, index, &hint) else { return nil }
+            return MingaStructuredListHint(
+                key: MingaText.string(hint.key),
+                label: MingaText.string(hint.label),
+                actionID: MingaText.string(hint.action_id),
+                accessibilityLabel: MingaText.string(hint.accessibility_label)
+            )
+        }
+        let empty = emptyList(
+            { snapshot, out in minga_chrome_snapshot_structured_list_empty(snapshot, surfaceID, out) },
+            action: { snapshot, index, out in minga_chrome_snapshot_structured_list_empty_action(snapshot, surfaceID, index, out) }
+        ) ?? MingaEmptyList(glyph: "", title: "", why: "", selected: 0, actions: [])
+        return MingaStructuredList(
+            surfaceID: raw.surface_id, placement: raw.placement, offer: raw.offer, focused: raw.focused,
+            flags: raw.flags, selectedID: raw.selected_id, currentID: raw.current_id,
+            title: MingaText.string(raw.title), hints: hints, empty: empty, rowCount: raw.row_count
         )
     }
 
-    /// The rows of the held diagnostics offer, in document order.
-    public var diagnosticsDrawerRows: [MingaDiagnosticsDrawerRow] {
-        var raw = CMingaMacosCore.MingaDiagnosticsDrawer()
-        guard minga_chrome_snapshot_diagnostics_drawer(handle, &raw) else { return [] }
+    /// The rows of the held structured list offer for `surfaceID`, in strictly ascending non-zero id order.
+    public func structuredListRows(for surfaceID: UInt8) -> [MingaStructuredListRow] {
+        var raw = CMingaMacosCore.MingaStructuredList()
+        guard minga_chrome_snapshot_structured_list(handle, surfaceID, &raw) else { return [] }
         return (0..<raw.row_count).compactMap { index in
-            var row = CMingaMacosCore.MingaDiagnosticsDrawerRow()
-            guard minga_chrome_snapshot_diagnostics_drawer_row(handle, index, &row) else { return nil }
-            return MingaDiagnosticsDrawerRow(
-                id: row.id, severity: row.severity, message: MingaText.string(row.message),
-                location: MingaText.string(row.location), producer: MingaText.string(row.producer)
+            var row = CMingaMacosCore.MingaStructuredListRow()
+            guard minga_chrome_snapshot_structured_list_row(handle, surfaceID, index, &row) else { return nil }
+            return MingaStructuredListRow(
+                id: row.id, glyph: row.glyph, tone: row.tone, flags: row.flags,
+                title: MingaText.string(row.title), subtitle: MingaText.string(row.subtitle),
+                badge: MingaText.string(row.badge), meta: MingaText.string(row.meta)
             )
         }
     }
 
-    /// Whether this snapshot holds the diagnostics drawer of the very command `previous` holds.
-    public func hasSameDiagnosticsDrawer(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_diagnostics_drawer(handle, previous?.handle)
+    /// Whether this snapshot holds the very structured list command `previous` holds for `surfaceID`.
+    public func hasSameStructuredList(for surfaceID: UInt8, as previous: MingaChromeSnapshot?) -> Bool {
+        minga_chrome_snapshot_same_structured_list(handle, previous?.handle, surfaceID)
     }
 
-    /// Whether this snapshot holds the very diagnostics rows `previous` holds: a metadata update since keeps them.
-    public func hasSameDiagnosticsDrawerRows(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_diagnostics_drawer_rows(handle, previous?.handle)
-    }
-
-    // MARK: Quickfix
-
-    /// The last quickfix drawer command that landed, without its rows, or `nil` when no frame since the last keyframe sent one. Offer 0 is the hidden drawer.
-    public var quickfixDrawer: MingaQuickfixDrawer? {
-        var raw = CMingaMacosCore.MingaQuickfixDrawer()
-        guard minga_chrome_snapshot_quickfix_drawer(handle, &raw) else { return nil }
-        return MingaQuickfixDrawer(
-            offer: raw.offer, focused: raw.focused, selectedID: raw.selected_id, currentID: raw.current_id,
-            title: MingaText.string(raw.title), hints: hints(raw.hint_count, minga_chrome_snapshot_quickfix_drawer_hint),
-            rowCount: raw.row_count
-        )
-    }
-
-    /// The rows of the held quickfix list, in order; a row's id is its index plus one.
-    public var quickfixDrawerRows: [MingaQuickfixDrawerRow] {
-        var raw = CMingaMacosCore.MingaQuickfixDrawer()
-        guard minga_chrome_snapshot_quickfix_drawer(handle, &raw) else { return [] }
-        return (0..<raw.row_count).compactMap { index in
-            var row = CMingaMacosCore.MingaQuickfixDrawerRow()
-            guard minga_chrome_snapshot_quickfix_drawer_row(handle, index, &row) else { return nil }
-            return MingaQuickfixDrawerRow(location: MingaText.string(row.location), text: MingaText.string(row.text))
-        }
-    }
-
-    /// Whether this snapshot holds the quickfix drawer of the very command `previous` holds.
-    public func hasSameQuickfixDrawer(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_quickfix_drawer(handle, previous?.handle)
-    }
-
-    /// Whether this snapshot holds the very quickfix rows `previous` holds: a metadata update since keeps them.
-    public func hasSameQuickfixDrawerRows(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_quickfix_drawer_rows(handle, previous?.handle)
+    /// Whether this snapshot holds the very structured list rows `previous` holds for `surfaceID`.
+    public func hasSameStructuredListRows(for surfaceID: UInt8, as previous: MingaChromeSnapshot?) -> Bool {
+        minga_chrome_snapshot_same_structured_list_rows(handle, previous?.handle, surfaceID)
     }
 
     // MARK: Output
@@ -161,41 +140,39 @@ extension MingaChromeSnapshot {
     }
 }
 
-/// The last diagnostics drawer command that landed, without its rows. `focused` is the wire byte; `empty` is empty when its title is.
-public struct MingaDiagnosticsDrawer: Sendable, Equatable {
+/// The last structured list command that landed for one surface, without its rows.
+public struct MingaStructuredList: Sendable, Equatable {
+    public let surfaceID: UInt8
+    public let placement: UInt8
     public let offer: UInt64
     public let focused: UInt8
+    public let flags: UInt8
     public let selectedID: UInt64
+    public let currentID: UInt64
     public let title: String
-    public let hints: [MingaTasksDrawerHint]
+    public let hints: [MingaStructuredListHint]
     public let empty: MingaEmptyList
     public let rowCount: Int
 }
 
-/// One diagnostic. `severity` is 1 error to 4 hint.
-public struct MingaDiagnosticsDrawerRow: Sendable, Equatable {
+/// One header hint on a structured list surface.
+public struct MingaStructuredListHint: Sendable, Equatable {
+    public let key: String
+    public let label: String
+    public let actionID: String
+    public let accessibilityLabel: String
+}
+
+/// One row of a structured list surface, ordered by strictly ascending non-zero id.
+public struct MingaStructuredListRow: Sendable, Equatable {
     public let id: UInt64
-    public let severity: UInt8
-    public let message: String
-    public let location: String
-    public let producer: String
-}
-
-/// The last quickfix drawer command that landed, without its rows. `focused` is the wire byte.
-public struct MingaQuickfixDrawer: Sendable, Equatable {
-    public let offer: UInt64
-    public let focused: UInt8
-    public let selectedID: UInt32
-    public let currentID: UInt32
+    public let glyph: UInt8
+    public let tone: UInt8
+    public let flags: UInt8
     public let title: String
-    public let hints: [MingaTasksDrawerHint]
-    public let rowCount: Int
-}
-
-/// One quickfix entry.
-public struct MingaQuickfixDrawerRow: Sendable, Equatable {
-    public let location: String
-    public let text: String
+    public let subtitle: String
+    public let badge: String
+    public let meta: String
 }
 
 /// The visible output drawer's presentation.

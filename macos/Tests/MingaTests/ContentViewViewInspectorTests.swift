@@ -51,12 +51,12 @@ extension ContentViewTests {
             fixture.completions.complete(offset + 1)
             try #require(dispatcher.visibleEditorSnapshot?.frameSeq == frame)
         }
-        func keyframe(_ frame: UInt32, panes: [GUIWindowContent], diagnostics: Wire.DiagnosticsDrawer = .hidden) {
+        func keyframe(_ frame: UInt32, panes: [GUIWindowContent], diagnostics: Wire.StructuredList = .hidden(surface: .diagnostics)) {
             let content = panes.flatMap { pane -> [FrameCommand] in
                 [.guiWindowContent(data: pane), .guiTextPresentation(windowID: pane.windowId, presentationID: UInt64(frame))]
             }
             harness.send(CoreFrameHarness.keyframe(frameSeq: frame, content), to: dispatcher,
-                         coreOnly: CoreFrameHarness.diagnosticsDrawer(diagnostics))
+                         coreOnly: CoreFrameHarness.structuredList(diagnostics))
         }
         func click(_ point: NSPoint) throws {
             for kind: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
@@ -73,15 +73,15 @@ extension ContentViewTests {
 
         let api = identity("api", focused: true)
         let web = identity("web", focused: false)
-        let diagnostics = Wire.DiagnosticsDrawer(
-            offer: 71, focused: true, selectedID: 1, title: "Diagnostics",
-            hints: [], empty: nil,
-            rows: [.init(id: 1, severity: 1, message: "Unused variable", location: "1:1", producer: "test")]
+        let diagnostics = Wire.StructuredList(
+            surface: .diagnostics, offer: 71, focused: true, flags: [.requiresFocusForHitTesting],
+            selectedID: 1, currentID: 0, title: "Diagnostics", hints: [], empty: nil,
+            rows: [.init(id: 1, glyph: .error, tone: .error, flags: [.tinted, .edgeMark], title: "Unused variable", badge: "test", meta: "1:1")]
         )
         keyframe(1, panes: [try pane(1, col: 0, file: api), try pane(2, col: 25, file: web)], diagnostics: diagnostics)
         try displayFrame(1)
         #expect(dispatcher.guiState.focusedFileIdentity == api)
-        #expect(dispatcher.guiState.diagnosticsDrawerState.drawer == diagnostics)
+        #expect(dispatcher.guiState.diagnosticsDrawerState.list == diagnostics)
         try titleIsVisible()
 
         let documentPoint = NSPoint(x: view.cellWidth * 27, y: PaneHeaderMetrics.height + view.cellHeight / 2)
@@ -112,19 +112,19 @@ extension ContentViewTests {
         // The frame spans two packets, so the focus-only rows delta is staged but not committed after the first.
         harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)] + focusDelta, to: dispatcher)
         #expect(dispatcher.guiState.focusedFileIdentity == api)
-        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(
-            Wire.DiagnosticsDrawer(
-                offer: diagnostics.offer, focused: false, selectedID: diagnostics.selectedID,
-                title: diagnostics.title, hints: [], empty: nil, rows: []
+        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, coreOnly: CoreFrameHarness.structuredList(
+            Wire.StructuredList(
+                surface: .diagnostics, offer: diagnostics.offer, focused: false, flags: [.requiresFocusForHitTesting],
+                selectedID: diagnostics.selectedID, currentID: 0, title: diagnostics.title, hints: [], empty: nil, rows: []
             ),
             replaceRows: false
         ))
         #expect(dispatcher.guiState.focusedFileIdentity == focusedWeb)
         try displayFrame(2)
         #expect(dispatcher.guiState.splitPaneHeaderState.headers.first(where: { $0.id == 2 })?.fileIdentity.isFocused == true)
-        #expect(dispatcher.guiState.diagnosticsDrawerState.drawer.offer == diagnostics.offer)
-        #expect(dispatcher.guiState.diagnosticsDrawerState.drawer.rows == diagnostics.rows)
-        #expect(!dispatcher.guiState.diagnosticsDrawerState.drawer.focused)
+        #expect(dispatcher.guiState.diagnosticsDrawerState.list.offer == diagnostics.offer)
+        #expect(dispatcher.guiState.diagnosticsDrawerState.list.rows == diagnostics.rows)
+        #expect(!dispatcher.guiState.diagnosticsDrawerState.list.focused)
         try click(documentPoint)
         #expect(textPressTargets(spy).map(\.rowID) == [20])
 

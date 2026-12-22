@@ -265,8 +265,9 @@ defmodule Minga.Test.Storyboard.Model do
     do: Enum.any?(surfaces, &(&1 in @transient and not resting?(model, &1)))
 
   @spec resting?(t(), surface()) :: boolean()
-  defp resting?(%__MODULE__{ui: %{quickfix_drawer: %{focused?: false}}}, :quickfix_drawer),
-    do: true
+  defp resting?(%__MODULE__{ui: %{structured_lists: lists}}, :quickfix_drawer)
+       when is_list(lists),
+       do: match?(%{focused?: false}, Enum.find(lists, &(&1.surface_id == :quickfix)))
 
   defp resting?(%__MODULE__{}, _surface), do: false
 
@@ -333,8 +334,8 @@ defmodule Minga.Test.Storyboard.Model do
       empty_state: visible?(ui.empty_state),
       edit_timeline: visible?(ui.edit_timeline),
       tasks_drawer: visible?(ui.tasks_drawer),
-      diagnostics_drawer: match?(%{offer: offer} when offer > 0, ui.diagnostics_drawer),
-      quickfix_drawer: match?(%{offer: offer} when offer > 0, ui.quickfix_drawer),
+      diagnostics_drawer: structured_list_open?(ui.structured_lists, :diagnostics),
+      quickfix_drawer: structured_list_open?(ui.structured_lists, :quickfix),
       install_output_drawer: match?(%{offer: offer} when offer > 0, ui.install_output_drawer),
       output_drawer: match?(%{offer: offer} when offer > 0, ui.output_drawer),
       observatory: visible?(ui.observatory),
@@ -347,6 +348,13 @@ defmodule Minga.Test.Storyboard.Model do
   @spec visible?(term()) :: boolean()
   defp visible?(%{visible?: true}), do: true
   defp visible?(_part), do: false
+
+  @spec structured_list_open?(term(), atom()) :: boolean()
+  defp structured_list_open?(lists, surface_id) when is_list(lists) do
+    match?(%{offer: offer} when offer > 0, Enum.find(lists, &(&1.surface_id == surface_id)))
+  end
+
+  defp structured_list_open?(_lists, _surface_id), do: false
 
   @spec visible_field(term(), atom()) :: String.t() | nil
   defp visible_field(%{visible?: true} = part, field), do: Map.get(part, field)

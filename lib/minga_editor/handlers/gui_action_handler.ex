@@ -311,14 +311,47 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
-  defp dispatch_action(state, {:diagnostics_drawer_action, offer, action}),
-    do: DiagnosticsDrawerWorkflow.click(state, offer, action)
-
-  defp dispatch_action(state, {:quickfix_drawer_action, offer, action}),
-    do: MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(state, offer, action)
-
   defp dispatch_action(state, {:install_output_drawer_action, offer, action}),
     do: MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.click(state, offer, action)
+
+  defp dispatch_action(state, {:surface_action, 0, offer, action_id, row_id}) do
+    case {action_id, row_id} do
+      {"close", 0} ->
+        DiagnosticsDrawerWorkflow.click(state, offer, :close)
+
+      {"visit", row} when row > 0 ->
+        DiagnosticsDrawerWorkflow.click(state, offer, {:visit, row})
+
+      {"lsp_restart", 0} ->
+        DiagnosticsDrawerWorkflow.click(state, offer, {:remedy, :lsp_restart})
+
+      {"lsp_info", 0} ->
+        DiagnosticsDrawerWorkflow.click(state, offer, {:remedy, :lsp_info})
+
+      {"tool_manage", 0} ->
+        DiagnosticsDrawerWorkflow.click(state, offer, {:remedy, :tool_manage})
+
+      _unknown ->
+        state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 1, offer, action_id, row_id}) do
+    case {action_id, row_id} do
+      {"close", 0} ->
+        MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(state, offer, :close)
+
+      {"visit", row} when row > 0 ->
+        MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(
+          state,
+          offer,
+          {:visit, row - 1}
+        )
+
+      _unknown ->
+        state
+    end
+  end
 
   defp dispatch_action(
          state,

@@ -833,6 +833,12 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
                 other => panic!("unknown quickfix drawer Kind {other}"),
             },
         },
+        "surface_action" => GuiAction::SurfaceAction {
+            surface_id: u8_of(v, "SurfaceID"),
+            offer: uint(v, "Offer"),
+            action_id: bytes(v, "ActionID"),
+            row_id: uint(v, "RowID"),
+        },
         "hover_focus" => GuiAction::HoverFocus {
             offer_id: uint(v, "OfferID"),
         },

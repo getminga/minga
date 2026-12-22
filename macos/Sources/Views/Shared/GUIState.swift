@@ -265,10 +265,10 @@ public final class GUIState {
     public let taskReviewPaneState = TaskReviewPaneState()
 
     /// The Diagnostics drawer's committed offer and resident rows.
-    public let diagnosticsDrawerState = DiagnosticsDrawerState()
+    public let diagnosticsDrawerState = StructuredListState(surface: .diagnostics)
 
     /// The quickfix drawer's committed list and resident rows.
-    public let quickfixDrawerState = QuickfixDrawerState()
+    public let quickfixDrawerState = StructuredListState(surface: .quickfix)
 
     /// The Show output drawer's committed run and resident lines.
     public let installOutputDrawerState = InstallOutputDrawerState()
@@ -325,8 +325,8 @@ public final class ShellHostInput {
     public let extensionPanelState: ExtensionPanelState
     public let searchState: SearchState
     public let tasksDrawerState: TasksDrawerState
-    public let diagnosticsDrawerState: DiagnosticsDrawerState
-    public let quickfixDrawerState: QuickfixDrawerState
+    public let diagnosticsDrawerState: StructuredListState
+    public let quickfixDrawerState: StructuredListState
     public let installOutputDrawerState: InstallOutputDrawerState
     public let pickerState: PickerState
 
@@ -343,7 +343,7 @@ public final class ShellHostInput {
         minibufferState: MinibufferState,
         editTimelineState: EditTimelineState, extensionPanelState: ExtensionPanelState,
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
-        diagnosticsDrawerState: DiagnosticsDrawerState, quickfixDrawerState: QuickfixDrawerState,
+        diagnosticsDrawerState: StructuredListState, quickfixDrawerState: StructuredListState,
         installOutputDrawerState: InstallOutputDrawerState,
         pickerState: PickerState
     ) {

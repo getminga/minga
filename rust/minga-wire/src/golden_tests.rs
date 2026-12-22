@@ -31,10 +31,6 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.install_output_drawer_action.retry",
     "gui_action.install_output_drawer_action.select",
     "gui_action.install_output_drawer_action.select_limits",
-    "gui_action.surface_action.close",
-    "gui_action.surface_action.quickfix_visit_limits",
-    "gui_action.surface_action.remedy",
-    "gui_action.surface_action.visit",
     // END NOT_ENCODED_YET
 ];
 

@@ -221,14 +221,15 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
         case .tasksDrawerAction(let rowID, let action, _, _):
             guard !action.isEmpty else { return .invalidPayload("Tasks actions need a verb") }
             return oversizedString(rowID, limit: Int(UInt8.max)) ?? oversizedString(action, limit: Int(UInt8.max))
-        case .diagnosticsDrawerAction(let offer, let kind, let row):
-            guard offer != 0, kind <= 4, (kind == 1) == (row != 0) else {
-                return .invalidPayload("Diagnostics actions need a displayed offer and visits need a row")
+        case .surfaceAction(_, let offer, let actionID, let rowID):
+            guard offer != 0, !actionID.isEmpty, actionID.utf8.count <= Int(UInt8.max) else {
+                return .invalidPayload("Surface actions need a displayed offer and a 1..255 byte action id")
             }
-            return nil
-        case .quickfixDrawerAction(let offer, let kind, let row):
-            guard offer != 0, kind <= 1, (kind == 1) == (row != 0) else {
-                return .invalidPayload("Quickfix actions need a displayed list and visits need a row")
+            if ["close", "lsp_restart", "lsp_info", "tool_manage"].contains(actionID), rowID != 0 {
+                return .invalidPayload("Close and remedy surface actions must carry row id 0")
+            }
+            if actionID == "visit", rowID == 0 {
+                return .invalidPayload("Visit surface actions need a non-zero row id")
             }
             return nil
         case .installOutputDrawerAction(let offer, let kind, let line):
