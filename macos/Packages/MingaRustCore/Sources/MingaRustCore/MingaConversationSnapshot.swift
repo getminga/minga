@@ -57,7 +57,9 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             focusedEntryID: raw.focused_entry_id,
             focusedBlockIndex: raw.focused_block_index,
             railToggleEntryID: raw.rail_toggle_entry_id,
-            railToggleGen: raw.rail_toggle_gen
+            railToggleGen: raw.rail_toggle_gen,
+            scrollCmd: raw.scroll_cmd,
+            scrollGen: raw.scroll_gen
         )
     }
 
@@ -176,6 +178,10 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let railToggleEntryID: UInt32
     /// Monotonic generation of the one-shot activity rail toggle signal; 0 for none (section 0x1B).
     public let railToggleGen: UInt32
+    /// One-shot transcript scroll command (0 none, 1 page_down, 2 page_up, 3 bottom, 4 top; section 0x1B).
+    public let scrollCmd: UInt8
+    /// Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B).
+    public let scrollGen: UInt32
 
     /// The chat a fresh session starts with.
     static let hidden = MingaAgentChat(
@@ -185,7 +191,7 @@ public struct MingaAgentChat: Sendable, Equatable {
         queueTarget: nil, lifecycle: nil, composerHints: [], continueTarget: nil, title: "", contextUsage: nil,
         pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: "",
         sessionStartedAtUnixMs: 0, replyReviewKey: "",
-        focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0
+        focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0
     )
 }
 

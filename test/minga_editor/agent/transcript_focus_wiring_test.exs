@@ -255,5 +255,127 @@ defmodule MingaEditor.Agent.TranscriptFocusWiringTest do
       opened = AgentCommands.scope_open_code_block(nav)
       assert BufferProcess.content(opened.workspace.buffers.active) == ":visible"
     end
+
+    test "after Esc at bottom, a newly arrived reply with a code block advances focus so open_code_block targets it" do
+      base_messages = [
+        {:user, "Question"},
+        {:assistant, "Initial reply:\n```elixir\n:old\n```"}
+      ]
+
+      state = make_state(messages: base_messages, input_focused: true, visible: true)
+      {:handled, nav} = ScopedInputHelpers.walk_surface_handlers(state, 27, 0)
+      assert nav.workspace.agent_ui.panel.scroll.pinned
+      base_projection = nav.workspace.agent_ui.panel.transcript
+
+      grown_messages = [
+        {:user, "Question"},
+        {:assistant, "Initial reply:\n```elixir\n:old\n```"},
+        {:assistant, "Updated reply:\n```elixir\n:fresh\n```"}
+      ]
+
+      grown =
+        TranscriptFixture.projection(grown_messages, message_ids: [{1, nil}, {2, nil}, {3, nil}])
+        |> Map.put(:generation, base_projection.generation)
+
+      updated_panel = Panel.install_transcript(nav.workspace.agent_ui.panel, grown, :keep)
+
+      after_stream =
+        Workflow.install_agent_ui(
+          nav,
+          UIState.replace_panel(nav.workspace.agent_ui, updated_panel)
+        )
+
+      assert after_stream.workspace.agent_ui.panel.focused_transcript_item == {3, 0}
+      opened = AgentCommands.scope_open_code_block(after_stream)
+      assert BufferProcess.content(opened.workspace.buffers.active) == ":fresh"
+    end
+
+    test "GuiActionHandler chat_scrolled_away_from_bottom + chat_visible_anchor targets exact code block in a 172-line 4-block reply" do
+      alias MingaEditor.Handlers.GuiActionHandler
+
+      filler = fn label ->
+        Enum.map_join(1..30, "\n", fn i -> "#{label} prose line #{i}" end)
+      end
+
+      long_reply =
+        Enum.join(
+          [
+            filler.("intro"),
+            "```elixir\n:block_zero\n```",
+            filler.("between1"),
+            "```elixir\n:block_one\n```",
+            filler.("between2"),
+            "```elixir\n:block_two\n```",
+            filler.("between3"),
+            "```elixir\n:block_three\n```",
+            filler.("outro")
+          ],
+          "\n"
+        )
+
+      messages = [
+        {:user, "Write a long guide"},
+        {:assistant, long_reply},
+        {:user, "Follow up"},
+        {:assistant, "Final short answer:\n```elixir\n:final\n```"}
+      ]
+
+      state = make_state(messages: messages, input_focused: true, visible: true)
+      epoch = TranscriptProjection.presentation_epoch(state.workspace.agent_ui.panel.transcript)
+
+      [{user_id, -1, :user}, {reply_id, -1, :reply} | _rest] =
+        TranscriptNav.items(state.workspace.agent_ui.panel.transcript)
+
+      assert user_id > 0
+
+      scrolled =
+        state
+        |> GuiActionHandler.dispatch(:chat_scrolled_away_from_bottom)
+        |> GuiActionHandler.dispatch({:chat_visible_anchor, epoch, reply_id, 2})
+
+      refute scrolled.workspace.agent_ui.panel.scroll.pinned
+      assert scrolled.workspace.agent_ui.panel.viewport_anchor == {reply_id, 2}
+
+      {:handled, nav} = ScopedInputHelpers.walk_surface_handlers(scrolled, 27, 0)
+      assert nav.workspace.agent_ui.panel.focused_transcript_item == {reply_id, 2}
+
+      opened = AgentCommands.scope_open_code_block(nav)
+      assert BufferProcess.content(opened.workspace.buffers.active) == ":block_two"
+
+      # Stepping forward with j moves from block 2 to block 3 of the same reply.
+      {:handled, stepped} = AgentNav.handle_key(nav, ?j, 0)
+      assert stepped.workspace.agent_ui.panel.focused_transcript_item == {reply_id, 3}
+
+      opened_next = AgentCommands.scope_open_code_block(stepped)
+      assert BufferProcess.content(opened_next.workspace.buffers.active) == ":block_three"
+    end
+
+    test "scroll_gen increments on Ctrl+d, Ctrl+u, G, and gg even when focused_transcript_item is unchanged" do
+      state = make_state(input_focused: true, visible: true)
+      {:handled, nav} = ScopedInputHelpers.walk_surface_handlers(state, 27, 0)
+      focused_at_bottom = nav.workspace.agent_ui.panel.focused_transcript_item
+      assert nav.workspace.agent_ui.panel.scroll_gen == 0
+
+      # Wheel up (unpin), then press G: focus stays on the same item, yet scroll_gen advances with :bottom.
+      wheeled =
+        Workflow.install_agent_ui(nav, UIState.set_pinned(nav.workspace.agent_ui, false))
+
+      {:handled, after_g} = AgentNav.handle_key(wheeled, ?G, 0)
+      assert after_g.workspace.agent_ui.panel.focused_transcript_item == focused_at_bottom
+      assert after_g.workspace.agent_ui.panel.scroll_cmd == :bottom
+      assert after_g.workspace.agent_ui.panel.scroll_gen == 1
+
+      {:handled, after_d} = AgentNav.handle_key(after_g, ?d, @ctrl)
+      assert after_d.workspace.agent_ui.panel.scroll_cmd == :page_down
+      assert after_d.workspace.agent_ui.panel.scroll_gen == 2
+
+      {:handled, after_u} = AgentNav.handle_key(after_d, ?u, @ctrl)
+      assert after_u.workspace.agent_ui.panel.scroll_cmd == :page_up
+      assert after_u.workspace.agent_ui.panel.scroll_gen == 3
+
+      after_gg = AgentCommands.scope_focus_first_item(after_u)
+      assert after_gg.workspace.agent_ui.panel.scroll_cmd == :top
+      assert after_gg.workspace.agent_ui.panel.scroll_gen == 4
+    end
   end
 end

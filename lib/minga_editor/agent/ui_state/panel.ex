@@ -13,8 +13,9 @@ defmodule MingaEditor.Agent.UIState.Panel do
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Credentials
   alias Minga.Editing.Scroll
-  alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Agent.PromptViewport
+  alias MingaEditor.Agent.TranscriptNav
+  alias MingaEditor.Agent.UIState.TranscriptProjection
 
   @typedoc "A collapsed paste block. Stores the original text and whether the block is currently expanded for editing."
   @type paste_block :: %{text: String.t(), expanded: boolean()}
@@ -440,7 +441,29 @@ defmodule MingaEditor.Agent.UIState.Panel do
         offset -> Scroll.set_offset(panel.scroll, offset)
       end
 
-    %{panel | transcript: projection, scroll: scroll}
+    epoch_changed? =
+      TranscriptProjection.presentation_epoch(panel.transcript) !=
+        TranscriptProjection.presentation_epoch(projection)
+
+    {viewport_anchor, focused_transcript_item} =
+      cond do
+        epoch_changed? ->
+          {nil, nil}
+
+        scroll.pinned and panel.focused_transcript_item != nil ->
+          {panel.viewport_anchor, TranscriptNav.last(TranscriptNav.items(projection))}
+
+        true ->
+          {panel.viewport_anchor, panel.focused_transcript_item}
+      end
+
+    %{
+      panel
+      | transcript: projection,
+        scroll: scroll,
+        viewport_anchor: viewport_anchor,
+        focused_transcript_item: focused_transcript_item
+    }
   end
 
   @spec clear_transcript_cache(t()) :: t()

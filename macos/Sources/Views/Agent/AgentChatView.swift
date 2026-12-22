@@ -199,6 +199,7 @@ public struct AgentChatView: View {
         case startRemedy(AgentStartRemedy.Kind)
         case chatScrolledAwayFromBottom
         case chatReturnedToBottom
+        case chatVisibleAnchor(epoch: UInt32, entryID: UInt32, blockIndex: Int32)
         /// Accepts the composer completion row the BEAM named with this id, as Enter does.
         case acceptPromptCompletion(id: String)
     }
@@ -414,6 +415,22 @@ struct AgentConversationList: View {
         let blockIndex: Int32
     }
 
+    private struct ReportedAnchor: Equatable {
+        let epoch: UInt32
+        let entryID: UInt32
+        let blockIndex: Int32
+    }
+
+    private struct NavigableItemFramesKey: PreferenceKey {
+        static let defaultValue: [AgentTranscriptSegmentation.NavigableItemFrame] = []
+        static func reduce(
+            value: inout [AgentTranscriptSegmentation.NavigableItemFrame],
+            nextValue: () -> [AgentTranscriptSegmentation.NavigableItemFrame]
+        ) {
+            value.append(contentsOf: nextValue())
+        }
+    }
+
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionPaused) private var motionPaused
@@ -425,7 +442,11 @@ struct AgentConversationList: View {
     @State private var activePromptLastMaxY: CGFloat?
     @State private var isTranscriptOverflowing: Bool = false
     @State private var scrollOffsetY: CGFloat = 0
+    @State private var scrollContentHeight: CGFloat = 0
     @State private var transcriptViewportHeight: CGFloat = 0
+    @State private var navigableItemFrames: [AgentTranscriptSegmentation.NavigableItemFrame] = []
+    @State private var anchorDebounceTask: Task<Void, Never>?
+    @State private var lastReportedAnchor: ReportedAnchor?
     @State private var hoveredUserID: AgentTranscriptSegment.ID?
     @State private var hoveredReplySegments: [AgentTranscriptSegment.ID: AgentTranscriptSegment.ID] = [:]
     /// Whether auto-scroll should follow streaming output.
@@ -486,6 +507,59 @@ struct AgentConversationList: View {
             .onChange(of: state.railToggleGen, initial: true) {
                 state.applyPendingRailToggle(in: segmentation.segments, messages: messages)
             }
+            .onChange(of: state.scrollGen, initial: true) {
+                guard let cmd = state.consumePendingScrollCommand() else { return }
+                let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
+                switch cmd {
+                case .pageDown:
+                    let delta = (transcriptViewportHeight * 0.5).rounded()
+                    guard delta > 0 else { return }
+                    let maxY = max(0, scrollContentHeight - transcriptViewportHeight)
+                    let nextY = min(maxY, max(0, scrollOffsetY + delta))
+                    guard abs(nextY - scrollOffsetY) >= 0.5 else { return }
+                    setScrolledUp(true)
+                    withAnimation(animation) {
+                        position.scrollTo(y: nextY)
+                    }
+                    scheduleDebouncedAnchorReport()
+                case .pageUp:
+                    let delta = (transcriptViewportHeight * 0.5).rounded()
+                    guard delta > 0 else { return }
+                    let nextY = max(0, scrollOffsetY - delta)
+                    guard abs(nextY - scrollOffsetY) >= 0.5 else { return }
+                    setScrolledUp(true)
+                    withAnimation(animation) {
+                        position.scrollTo(y: nextY)
+                    }
+                    scheduleDebouncedAnchorReport()
+                case .bottom:
+                    setScrolledUp(false)
+                    scrollToBottom()
+                case .top:
+                    setScrolledUp(true)
+                    withAnimation(animation) {
+                        position.scrollTo(edge: .top)
+                    }
+                    scheduleDebouncedAnchorReport()
+                }
+            }
+            .onChange(of: state.transcriptEpoch) { _, _ in
+                cancelPendingAnchorReport()
+                lastReportedAnchor = nil
+                navigableItemFrames = []
+            }
+            .onChange(of: state.visible) { _, visible in
+                if !visible {
+                    cancelPendingAnchorReport()
+                    lastReportedAnchor = nil
+                }
+            }
+            .onDisappear {
+                cancelPendingAnchorReport()
+            }
+            .onPreferenceChange(NavigableItemFramesKey.self) { frames in
+                navigableItemFrames = frames
+            }
             .onChange(of: focusedTarget) { _, target in
                 guard target.entryID > 0 else { return }
                 let decision = AgentTranscriptSegmentation.focusScrollDecision(
@@ -526,6 +600,7 @@ struct AgentConversationList: View {
             } action: { old, new in
                 transcriptViewportHeight = new.visibleHeight
                 scrollOffsetY = new.offsetY
+                scrollContentHeight = new.contentHeight
                 isTranscriptOverflowing = new.contentHeight > new.visibleHeight + Spacing.xl
                 // Output that outruns the view is not a scroll, so it never shows the pill or tells the BEAM that you scrolled away.
                 switch TranscriptFollow.decide(following: shouldAutoScroll, turnActive: state.hasActiveTurn, from: old, to: new) {
@@ -533,7 +608,11 @@ struct AgentConversationList: View {
                     setScrolledUp(false)
                     if catchUp { scrollToBottom() }
                 case .holding:
+                    let wasScrolledUp = userHasScrolledUp
                     setScrolledUp(true)
+                    if wasScrolledUp {
+                        scheduleDebouncedAnchorReport()
+                    }
                 }
             }
             .onChange(of: segmentation.activeUserID) { _, _ in
@@ -687,6 +766,12 @@ struct AgentConversationList: View {
                     AgentHoverMetaPill(occurredAtUnixMs: segment.occurredAtUnixMs, usage: nil)
                 }
             }
+            .background {
+                if case .message(let offset) = segment.kind,
+                   let id = UInt32(exactly: messages[offset].id), id > 0 {
+                    navigableFrameReporter(entryID: id, blockIndex: -1)
+                }
+            }
             .onHover { hovering in
                 if hovering {
                     hoveredUserID = segment.id
@@ -787,6 +872,9 @@ struct AgentConversationList: View {
                         .fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                }
+                if let target = segmentNavigableTarget(segment, messages: messages) {
+                    navigableFrameReporter(entryID: target.entryID, blockIndex: -1)
                 }
             }
             .overlay(alignment: .leading) {
@@ -1213,6 +1301,11 @@ struct AgentConversationList: View {
                 parentOccurredAtUnixMs: parentOccurredAtUnixMs,
                 parentUsage: parentUsage
             )
+            .background {
+                if let id = UInt32(exactly: entryID), id > 0, let codeIdx = codeBlockIndex {
+                    navigableFrameReporter(entryID: id, blockIndex: Int32(codeIdx))
+                }
+            }
             .id(codeBlockIndex.map { "code-\(entryID)-\($0)" } ?? "code-\(entryID)-unknown")
         }
     }
@@ -1517,9 +1610,89 @@ struct AgentConversationList: View {
         userHasScrolledUp = scrolledUp
         if scrolledUp {
             sendAction?(.chatScrolledAwayFromBottom)
+            reportVisibleAnchorNow()
         } else {
+            cancelPendingAnchorReport()
+            lastReportedAnchor = nil
             sendAction?(.chatReturnedToBottom)
         }
+    }
+
+    private func cancelPendingAnchorReport() {
+        anchorDebounceTask?.cancel()
+        anchorDebounceTask = nil
+    }
+
+    private func scheduleDebouncedAnchorReport() {
+        cancelPendingAnchorReport()
+        let capturedEpoch = state.transcriptEpoch
+        anchorDebounceTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, userHasScrolledUp, state.visible, state.transcriptEpoch == capturedEpoch else {
+                return
+            }
+            anchorDebounceTask = nil
+            reportVisibleAnchorNow()
+        }
+    }
+
+    private func reportVisibleAnchorNow() {
+        guard userHasScrolledUp, state.visible else { return }
+        guard let anchor = AgentTranscriptSegmentation.selectCenterNavigableItem(
+            frames: navigableItemFrames,
+            viewportHeight: transcriptViewportHeight
+        ) else {
+            return
+        }
+        let report = ReportedAnchor(
+            epoch: state.transcriptEpoch,
+            entryID: anchor.entryID,
+            blockIndex: anchor.blockIndex
+        )
+        guard report != lastReportedAnchor else { return }
+        lastReportedAnchor = report
+        sendAction?(.chatVisibleAnchor(epoch: report.epoch, entryID: report.entryID, blockIndex: report.blockIndex))
+    }
+
+    private func segmentNavigableTarget(
+        _ segment: AgentTranscriptSegment,
+        messages: AgentTranscriptMessages
+    ) -> (entryID: UInt32, blockIndex: Int32)? {
+        switch segment.kind {
+        case .rail(let range, _, _):
+            guard let first = range.first, let id = UInt32(exactly: messages[first].id), id > 0 else { return nil }
+            return (id, -1)
+        case .message(let offset):
+            let msg = messages[offset]
+            guard let id = UInt32(exactly: msg.id), id > 0 else { return nil }
+            switch msg {
+            case .assistant, .assistantMarkdown:
+                return (id, -1)
+            default:
+                return nil
+            }
+        case .milestoneGroup, .timeDivider, .workingPlaceholder:
+            return nil
+        }
+    }
+
+    private func navigableFrameReporter(entryID: UInt32, blockIndex: Int32) -> some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .named("transcriptScroll"))
+            Color.clear.preference(
+                key: NavigableItemFramesKey.self,
+                value: [
+                    AgentTranscriptSegmentation.NavigableItemFrame(
+                        entryID: entryID,
+                        blockIndex: blockIndex,
+                        minY: frame.minY,
+                        maxY: frame.maxY
+                    ),
+                ]
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var toolCallAction: ViewActionHandler<AgentToolCallCard.Action>? {
@@ -1895,6 +2068,44 @@ enum AgentTranscriptSegmentation {
         case keepFollowing
         case resumeFollowAndScrollToBottom
         case pauseFollowAndCenter
+    }
+
+    struct NavigableItemFrame: Equatable, Sendable {
+        let entryID: UInt32
+        let blockIndex: Int32
+        let minY: CGFloat
+        let maxY: CGFloat
+    }
+
+    /// Selects the navigable transcript item intersecting the vertical center of the viewport,
+    /// preferring a fenced code block card over its enclosing assistant reply, and falling back
+    /// to the nearest navigable item when the center lands on a gap or divider (`docs/GUI_PROTOCOL.md`).
+    nonisolated static func selectCenterNavigableItem(
+        frames: [NavigableItemFrame],
+        viewportHeight: CGFloat
+    ) -> (entryID: UInt32, blockIndex: Int32)? {
+        guard !frames.isEmpty, viewportHeight > 0 else { return nil }
+        let centerY = viewportHeight * 0.5
+        let intersecting = frames.filter { $0.minY <= centerY && centerY <= $0.maxY }
+        if let codeBlock = intersecting.first(where: { $0.blockIndex >= 0 }) {
+            return (codeBlock.entryID, codeBlock.blockIndex)
+        }
+        if let whole = intersecting.first {
+            return (whole.entryID, whole.blockIndex)
+        }
+        let nearest = frames.min { lhs, rhs in
+            let ld = distanceToCenter(lhs, centerY: centerY)
+            let rd = distanceToCenter(rhs, centerY: centerY)
+            if ld != rd { return ld < rd }
+            return lhs.blockIndex > rhs.blockIndex
+        }
+        return nearest.map { ($0.entryID, $0.blockIndex) }
+    }
+
+    private nonisolated static func distanceToCenter(_ frame: NavigableItemFrame, centerY: CGFloat) -> CGFloat {
+        if centerY < frame.minY { return frame.minY - centerY }
+        if centerY > frame.maxY { return centerY - frame.maxY }
+        return 0
     }
 
     /// Returns the last navigable item matching `TranscriptNav.last/1`.

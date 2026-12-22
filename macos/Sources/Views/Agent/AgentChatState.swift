@@ -233,6 +233,14 @@ public final class AgentChatState {
 
     // ── Transcript keyboard focus (section 0x1B) ──
 
+    /// One-shot transcript scroll commands delivered in section 0x1B (`docs/GUI_PROTOCOL.md`).
+    enum TranscriptScrollCommand: UInt8, Equatable, Sendable {
+        case pageDown = 1
+        case pageUp = 2
+        case bottom = 3
+        case top = 4
+    }
+
     /// Stable entry id holding transcript keyboard focus (0 when none).
     public private(set) var focusedEntryID: UInt32 = 0
     /// Focused fenced code block index (-1 for whole entry or activity rail).
@@ -241,19 +249,41 @@ public final class AgentChatState {
     public private(set) var railToggleEntryID: UInt32 = 0
     /// Monotonically increasing generation for the one-shot rail toggle signal (0 when none).
     public private(set) var railToggleGen: UInt32 = 0
+    /// One-shot transcript scroll command byte (0 none, 1 page_down, 2 page_up, 3 bottom, 4 top).
+    public private(set) var scrollCmd: UInt8 = 0
+    /// Monotonically increasing generation for the one-shot transcript scroll command (0 when none).
+    public private(set) var scrollGen: UInt32 = 0
     /// Per-conversation baseline for `railToggleGen` (`docs/GUI_PROTOCOL.md` section 0x1B). Reset to nil on epoch change and hide.
     private var lastRailToggleGen: UInt32?
+    /// Per-conversation baseline for `scrollGen` (`docs/GUI_PROTOCOL.md` section 0x1B). Reset to nil on epoch change and hide.
+    private var lastScrollGen: UInt32?
 
     public func setTranscriptFocus(
         entryID: UInt32,
         blockIndex: Int32,
         railToggleEntryID: UInt32,
-        railToggleGen: UInt32
+        railToggleGen: UInt32,
+        scrollCmd: UInt8 = 0,
+        scrollGen: UInt32 = 0
     ) {
         if focusedEntryID != entryID { focusedEntryID = entryID }
         if focusedBlockIndex != blockIndex { focusedBlockIndex = blockIndex }
         if self.railToggleEntryID != railToggleEntryID { self.railToggleEntryID = railToggleEntryID }
         if self.railToggleGen != railToggleGen { self.railToggleGen = railToggleGen }
+        if self.scrollCmd != scrollCmd { self.scrollCmd = scrollCmd }
+        if self.scrollGen != scrollGen { self.scrollGen = scrollGen }
+    }
+
+    /// Consumes a one-shot transcript scroll command once per strictly increasing generation after establishing a baseline for the current conversation.
+    /// Returns the command to execute, or nil for baseline establishment, non-increasing generations, or unknown/none command bytes.
+    func consumePendingScrollCommand() -> TranscriptScrollCommand? {
+        guard let baseline = lastScrollGen else {
+            lastScrollGen = scrollGen
+            return nil
+        }
+        guard scrollGen > baseline else { return nil }
+        lastScrollGen = scrollGen
+        return TranscriptScrollCommand(rawValue: scrollCmd)
     }
 
     /// Consumes a one-shot rail toggle signal once per strictly increasing generation after establishing a baseline for the current conversation.
@@ -486,6 +516,7 @@ public final class AgentChatState {
         if epoch != transcriptEpoch {
             railChoicesByID.removeAll()
             lastRailToggleGen = nil
+            lastScrollGen = nil
         }
         self.messages = messages
         transcriptEpoch = epoch
@@ -497,7 +528,8 @@ public final class AgentChatState {
         visible = false
         railChoicesByID.removeAll()
         lastRailToggleGen = nil
-        setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0)
+        lastScrollGen = nil
+        setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0)
         setTitle("")
         setContextUsage(nil)
         setPendingModelChange("")

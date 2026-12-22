@@ -248,4 +248,94 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
                {reply_id, -1}
     end
   end
+
+  describe "resolve_anchor/3" do
+    test "resolves exact target, maps rail members to rail anchor, falls back to whole entry, else nil" do
+      entries = [
+        {1, {:user, "Prompt"}},
+        {2, {:thinking, "Thinking", true, 100}},
+        {3, tool("t1")},
+        {4, {:assistant, "Intro\n```elixir\n:one\n```\n```elixir\n:two\n```"}}
+      ]
+
+      items = TranscriptNav.items(entries)
+
+      assert TranscriptNav.resolve_anchor(items, entries, {4, 1}) == {4, 1}
+      assert TranscriptNav.resolve_anchor(items, entries, {3, -1}) == {2, -1}
+      assert TranscriptNav.resolve_anchor(items, entries, {2, -1}) == {2, -1}
+      assert TranscriptNav.resolve_anchor(items, entries, {4, 9}) == {4, -1}
+      assert TranscriptNav.resolve_anchor(items, entries, {99, 0}) == nil
+      assert TranscriptNav.resolve_anchor(items, entries, nil) == nil
+    end
+  end
+
+  describe "Panel.install_transcript/3" do
+    test "epoch change clears viewport_anchor and focused_transcript_item, while in-epoch revision preserves viewport_anchor" do
+      alias MingaEditor.Agent.UIState.Panel
+
+      proj_v1 =
+        TranscriptFixture.projection([{:user, "One"}, {:assistant, "Two"}],
+          message_ids: [{1, nil}, {2, nil}]
+        )
+
+      proj_v1_rev =
+        TranscriptFixture.projection(
+          [{:user, "One"}, {:assistant, "Two"}, {:assistant, "Three"}],
+          message_ids: [{1, nil}, {2, nil}, {3, nil}]
+        )
+        |> Map.put(:generation, proj_v1.generation)
+
+      proj_v2 =
+        TranscriptFixture.projection([{:user, "Fresh"}], message_ids: [{10, nil}])
+        |> Map.put(:generation, make_ref())
+
+      assert TranscriptProjection.presentation_epoch(proj_v2) !=
+               TranscriptProjection.presentation_epoch(proj_v1)
+
+      panel =
+        Panel.new()
+        |> Panel.install_transcript(proj_v1, :follow)
+        |> Map.put(:viewport_anchor, {2, -1})
+        |> Map.put(:focused_transcript_item, {2, -1})
+
+      same_epoch = Panel.install_transcript(panel, proj_v1_rev, :keep)
+      assert same_epoch.viewport_anchor == {2, -1}
+      assert same_epoch.focused_transcript_item == {3, -1}
+
+      new_epoch = Panel.install_transcript(same_epoch, proj_v2, :keep)
+      assert new_epoch.viewport_anchor == nil
+      assert new_epoch.focused_transcript_item == nil
+    end
+
+    test "unpinned focus stays frozen when new messages arrive in the same epoch" do
+      alias MingaEditor.Agent.UIState.Panel
+
+      proj_v1 =
+        TranscriptFixture.projection([{:user, "One"}, {:assistant, "Two"}],
+          message_ids: [{1, nil}, {2, nil}]
+        )
+
+      proj_v1_rev =
+        TranscriptFixture.projection(
+          [
+            {:user, "One"},
+            {:assistant, "Two"},
+            {:assistant, "Three:\n```elixir\n:new\n```"}
+          ],
+          message_ids: [{1, nil}, {2, nil}, {3, nil}]
+        )
+        |> Map.put(:generation, proj_v1.generation)
+
+      panel =
+        Panel.new()
+        |> Panel.install_transcript(proj_v1, :follow)
+        |> Map.put(:scroll, Scroll.set_pinned(Scroll.new(0), false))
+        |> Map.put(:focused_transcript_item, {1, -1})
+        |> Map.put(:viewport_anchor, {1, -1})
+
+      updated = Panel.install_transcript(panel, proj_v1_rev, :keep)
+      assert updated.focused_transcript_item == {1, -1}
+      assert updated.viewport_anchor == {1, -1}
+    end
+  end
 end

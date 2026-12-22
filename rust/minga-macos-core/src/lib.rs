@@ -4526,8 +4526,10 @@ mod ffi_tests {
                     held.focused_block_index,
                     held.rail_toggle_entry_id,
                     held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
                 ),
-                (0, -1, 0, 0)
+                (0, -1, 0, 0, 0, 0)
             );
             minga_conversation_snapshot_free(snapshot);
             minga_core_free(handle);
@@ -4542,6 +4544,8 @@ mod ffi_tests {
             body_entry.extend_from_slice(&12u32.to_be_bytes());
             body_entry.extend_from_slice(&u32::MAX.to_be_bytes());
             body_entry.extend_from_slice(&0u32.to_be_bytes());
+            body_entry.extend_from_slice(&0u32.to_be_bytes());
+            body_entry.push(0);
             body_entry.extend_from_slice(&0u32.to_be_bytes());
 
             let handle = minga_core_new();
@@ -4564,8 +4568,10 @@ mod ffi_tests {
                     held.focused_block_index,
                     held.rail_toggle_entry_id,
                     held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
                 ),
-                (12, -1, 0, 0)
+                (12, -1, 0, 0, 0, 0)
             );
             minga_conversation_snapshot_free(snapshot);
 
@@ -4574,6 +4580,8 @@ mod ffi_tests {
             body_block.extend_from_slice(&2u32.to_be_bytes());
             body_block.extend_from_slice(&17u32.to_be_bytes());
             body_block.extend_from_slice(&3u32.to_be_bytes());
+            body_block.push(2);
+            body_block.extend_from_slice(&7u32.to_be_bytes());
             let chat = gui_agent_chat_cmd(&[(0x01, vec![1, 2]), (0x1B, body_block)]);
             let packet = packet4(&delta_with(2, 1, &chat));
             assert!(minga_core_feed_bytes(
@@ -4591,8 +4599,10 @@ mod ffi_tests {
                     held.focused_block_index,
                     held.rail_toggle_entry_id,
                     held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
                 ),
-                (42, 2, 17, 3)
+                (42, 2, 17, 3, 2, 7)
             );
             minga_conversation_snapshot_free(snapshot);
 
@@ -4616,8 +4626,10 @@ mod ffi_tests {
                     held.focused_block_index,
                     held.rail_toggle_entry_id,
                     held.rail_toggle_gen,
+                    held.scroll_cmd,
+                    held.scroll_gen,
                 ),
-                (0, -1, 0, 0)
+                (0, -1, 0, 0, 0, 0)
             );
             minga_conversation_snapshot_free(snapshot);
             minga_core_free(handle);

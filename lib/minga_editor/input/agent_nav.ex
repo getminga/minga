@@ -104,11 +104,19 @@ defmodule MingaEditor.Input.AgentNav do
       |> unpin_agent_chat_window()
     else
       seed =
-        ui.panel.focused_transcript_item ||
-          if(ui.panel.scroll.pinned,
-            do: nil,
-            else: TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
-          )
+        cond do
+          ui.panel.focused_transcript_item != nil ->
+            ui.panel.focused_transcript_item
+
+          ui.panel.scroll.pinned ->
+            nil
+
+          ui.panel.viewport_anchor != nil ->
+            TranscriptNav.resolve_anchor(items, ui.panel.transcript, ui.panel.viewport_anchor)
+
+          true ->
+            TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+        end
 
       next = TranscriptNav.step(items, seed, direction)
       updated_ui = ui |> UIState.focus_transcript_item(next) |> sync_scroll_to_item(next)
@@ -128,18 +136,26 @@ defmodule MingaEditor.Input.AgentNav do
       ui
       |> UIState.focus_latest_transcript_item(items)
       |> UIState.scroll_to_bottom()
+      |> UIState.trigger_scroll_command(:bottom)
 
     state
     |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(updated_ui)
     |> unpin_agent_chat_window()
   end
 
-  @spec page_chat(EditorState.t(), (UIState.t() -> UIState.t())) :: EditorState.t()
-  defp page_chat(state, fun) do
+  @spec page_chat(EditorState.t(), :page_down | :page_up) :: EditorState.t()
+  defp page_chat(state, cmd) do
+    scroll_fun =
+      case cmd do
+        :page_down -> &UIState.scroll_down(&1, 10)
+        :page_up -> &UIState.scroll_up(&1, 10)
+      end
+
     updated_ui =
       state.workspace.agent_ui
-      |> fun.()
+      |> scroll_fun.()
       |> UIState.clear_transcript_focus()
+      |> UIState.trigger_scroll_command(cmd)
 
     state
     |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(updated_ui)
@@ -157,15 +173,15 @@ defmodule MingaEditor.Input.AgentNav do
   defp sync_scroll_to_item(ui, nil), do: ui
 
   @spec chat_nav_command(non_neg_integer(), non_neg_integer()) ::
-          {:step, :next | :prev} | :bottom | {:page, (UIState.t() -> UIState.t())} | :passthrough
+          {:step, :next | :prev} | :bottom | {:page, :page_down | :page_up} | :passthrough
   defp chat_nav_command(?j, 0), do: {:step, :next}
   defp chat_nav_command(?k, 0), do: {:step, :prev}
 
   defp chat_nav_command(?d, mods) when band(mods, @ctrl) != 0,
-    do: {:page, &UIState.scroll_down(&1, 10)}
+    do: {:page, :page_down}
 
   defp chat_nav_command(?u, mods) when band(mods, @ctrl) != 0,
-    do: {:page, &UIState.scroll_up(&1, 10)}
+    do: {:page, :page_up}
 
   defp chat_nav_command(?G, 0), do: :bottom
   defp chat_nav_command(_cp, _mods), do: :passthrough

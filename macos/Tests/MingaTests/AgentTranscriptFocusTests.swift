@@ -130,4 +130,81 @@ struct AgentTranscriptFocusTests {
             ) == .pauseFollowAndCenter
         )
     }
+
+    @Test("scrollGen establishes baseline, coalesces jumps to one execution, and resets on epoch change and hide")
+    @MainActor func scrollCommandBaselineCoalescingAndReset() {
+        let state = AgentChatState(visible: true, model: "test-model")
+        let messages = Self.sampleMessages()
+        state.publishTranscript(AgentTranscriptMessages(entries: messages), epoch: 1, truncated: false)
+
+        // First observation establishes baseline without scrolling.
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 1, scrollGen: 4)
+        #expect(state.consumePendingScrollCommand() == nil)
+
+        // Equal or lower generation does not execute.
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 1, scrollGen: 4)
+        #expect(state.consumePendingScrollCommand() == nil)
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 2, scrollGen: 3)
+        #expect(state.consumePendingScrollCommand() == nil)
+
+        // Coalesced jump (gen + 2) executes the latest command once and advances baseline.
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 3, scrollGen: 6)
+        #expect(state.consumePendingScrollCommand() == .bottom)
+        #expect(state.consumePendingScrollCommand() == nil)
+
+        // Unknown / none command byte advances baseline without executing.
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 7)
+        #expect(state.consumePendingScrollCommand() == nil)
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 99, scrollGen: 8)
+        #expect(state.consumePendingScrollCommand() == nil)
+
+        // Epoch change resets baseline: next observation (even gen 20) only establishes baseline.
+        state.publishTranscript(AgentTranscriptMessages(entries: messages), epoch: 2, truncated: false)
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 4, scrollGen: 20)
+        #expect(state.consumePendingScrollCommand() == nil)
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 4, scrollGen: 21)
+        #expect(state.consumePendingScrollCommand() == .top)
+
+        // hide() clears scrollCmd, scrollGen, and baseline.
+        state.hide()
+        #expect(state.scrollCmd == 0)
+        #expect(state.scrollGen == 0)
+        state.setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 2, scrollGen: 5)
+        #expect(state.consumePendingScrollCommand() == nil)
+    }
+
+    @Test("Center item selection prefers a fenced code block inside a long reply and falls back to nearest item on gaps")
+    func centerNavigableItemSelection() {
+        let frames: [AgentTranscriptSegmentation.NavigableItemFrame] = [
+            .init(entryID: 1, blockIndex: -1, minY: -200, maxY: -120),
+            .init(entryID: 2, blockIndex: -1, minY: -80, maxY: 320),
+            .init(entryID: 2, blockIndex: 0, minY: 60, maxY: 140),
+            .init(entryID: 2, blockIndex: 1, minY: 220, maxY: 300),
+        ]
+        // Viewport height 200 -> centerY 100 intersects reply 2 and code block 0; prefers code block 0.
+        let codeHit = AgentTranscriptSegmentation.selectCenterNavigableItem(frames: frames, viewportHeight: 200)
+        #expect(codeHit?.entryID == 2)
+        #expect(codeHit?.blockIndex == 0)
+
+        // Viewport height 360 -> centerY 180 intersects only reply 2 prose between code blocks.
+        let proseHit = AgentTranscriptSegmentation.selectCenterNavigableItem(frames: frames, viewportHeight: 360)
+        #expect(proseHit?.entryID == 2)
+        #expect(proseHit?.blockIndex == -1)
+
+        // Center lands in gap between entry 3 (maxY 40) and entry 4 (minY 120): pick nearest.
+        let gapFrames: [AgentTranscriptSegmentation.NavigableItemFrame] = [
+            .init(entryID: 3, blockIndex: -1, minY: 0, maxY: 40),
+            .init(entryID: 4, blockIndex: -1, minY: 120, maxY: 200),
+        ]
+        let nearTop = AgentTranscriptSegmentation.selectCenterNavigableItem(frames: gapFrames, viewportHeight: 140)
+        #expect(nearTop?.entryID == 3)
+        #expect(nearTop?.blockIndex == -1)
+
+        let nearBottom = AgentTranscriptSegmentation.selectCenterNavigableItem(frames: gapFrames, viewportHeight: 180)
+        #expect(nearBottom?.entryID == 4)
+        #expect(nearBottom?.blockIndex == -1)
+
+        #expect(AgentTranscriptSegmentation.selectCenterNavigableItem(frames: [], viewportHeight: 200) == nil)
+        #expect(AgentTranscriptSegmentation.selectCenterNavigableItem(frames: frames, viewportHeight: 0) == nil)
+    }
 }

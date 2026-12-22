@@ -325,6 +325,8 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM)
         case .chatReturnedToBottom:
             return .guiAction(GUI_ACTION_CHAT_RETURNED_TO_BOTTOM)
+        case .chatVisibleAnchor(let epoch, let entryID, let blockIndex):
+            return .guiAction(GUI_ACTION_CHAT_VISIBLE_ANCHOR, i32s: [blockIndex], u32s: [epoch, entryID])
         case .scrollToLine(let windowID, let generation, let line):
             return .guiAction(GUI_ACTION_SCROLL_TO_LINE, u16s: [windowID], u32s: [line], u64s: [generation])
         case .scrollToVisualRank(let windowID, let presentationID, let rank):

@@ -72,6 +72,10 @@ pub struct Chat {
     pub rail_toggle_entry_id: u32,
     /// Section 0x1B: monotonically increasing generation for the one-shot rail toggle signal (0 for none).
     pub rail_toggle_gen: u32,
+    /// Section 0x1B: one-shot transcript scroll command (0 none, 1 page_down, 2 page_up, 3 bottom, 4 top).
+    pub scroll_cmd: u8,
+    /// Section 0x1B: monotonically increasing generation for the one-shot transcript scroll command (0 for none).
+    pub scroll_gen: u32,
 }
 
 impl Default for Chat {
@@ -112,6 +116,8 @@ impl Default for Chat {
             focused_block_index: -1,
             rail_toggle_entry_id: 0,
             rail_toggle_gen: 0,
+            scroll_cmd: 0,
+            scroll_gen: 0,
         }
     }
 }
@@ -186,6 +192,8 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
             chat.focused_block_index = focus.focused_block_index as i32;
             chat.rail_toggle_entry_id = focus.rail_toggle_entry_id;
             chat.rail_toggle_gen = focus.rail_toggle_gen;
+            chat.scroll_cmd = focus.scroll_cmd;
+            chat.scroll_gen = focus.scroll_gen;
         }
     }
 }

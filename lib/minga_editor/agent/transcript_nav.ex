@@ -198,6 +198,52 @@ defmodule MingaEditor.Agent.TranscriptNav do
     end
   end
 
+  @doc "Resolves a reported `{entry_id, block_index}` viewport anchor against `items` and `entries`: prefers exact match, maps activity-rail member entries to `{rail_anchor_id, -1}`, then falls back to whole entry `{entry_id, -1}`, else nil."
+  @spec resolve_anchor([item()], TranscriptProjection.t() | [raw_entry()], target() | nil) ::
+          target() | nil
+  def resolve_anchor(_items, _entries, nil), do: nil
+  def resolve_anchor([], _entries, _anchor), do: nil
+
+  def resolve_anchor(items, %TranscriptProjection{} = projection, anchor) do
+    resolve_anchor(items, TranscriptProjection.presentation(projection), anchor)
+  end
+
+  def resolve_anchor(items, entries, {entry_id, block_index})
+      when is_list(items) and is_list(entries) and is_integer(entry_id) and
+             is_integer(block_index) do
+    find_target(items, entry_id, block_index) ||
+      find_rail_anchor(items, entries, entry_id) ||
+      find_target(items, entry_id, -1)
+  end
+
+  @spec find_rail_anchor([item()], [raw_entry()], pos_integer()) :: target() | nil
+  defp find_rail_anchor(items, entries, target_entry_id) do
+    entries
+    |> find_rail_anchor_id(target_entry_id, nil)
+    |> case do
+      nil -> nil
+      anchor_id -> find_target(items, anchor_id, -1)
+    end
+  end
+
+  @spec find_rail_anchor_id([raw_entry()], pos_integer(), pos_integer() | nil) ::
+          pos_integer() | nil
+  defp find_rail_anchor_id([], _target_entry_id, _rail_id), do: nil
+
+  defp find_rail_anchor_id([entry | rest], target_entry_id, rail_id) do
+    {id, msg} = unwrap_entry(entry)
+
+    if is_integer(id) and id > 0 and rail_activity?(msg) do
+      anchor_id = rail_id || id
+
+      if id == target_entry_id,
+        do: anchor_id,
+        else: find_rail_anchor_id(rest, target_entry_id, anchor_id)
+    else
+      find_rail_anchor_id(rest, target_entry_id, nil)
+    end
+  end
+
   @doc "Resolves a visible transcript entry by stable id."
   @spec resolve_entry(TranscriptProjection.t() | [raw_entry()], pos_integer()) ::
           {pos_integer(), term()} | nil

@@ -2089,7 +2089,18 @@ defmodule MingaEditor.Commands.Agent do
     state =
       update_agent_ui(state, fn ui ->
         items = TranscriptNav.items(ui.panel.transcript)
-        target = TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+
+        target =
+          cond do
+            ui.panel.scroll.pinned ->
+              TranscriptNav.last(items)
+
+            ui.panel.viewport_anchor != nil ->
+              TranscriptNav.resolve_anchor(items, ui.panel.transcript, ui.panel.viewport_anchor)
+
+            true ->
+              TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+          end
 
         ui
         |> PromptBuffer.set_input_focused(false)
@@ -2105,7 +2116,11 @@ defmodule MingaEditor.Commands.Agent do
   def scope_focus_first_item(state) do
     update_agent_ui(state, fn ui ->
       first = ui.panel.transcript |> TranscriptNav.items() |> TranscriptNav.first()
-      ui |> UIState.focus_transcript_item(first) |> scroll_to_first_item(first)
+
+      ui
+      |> UIState.focus_transcript_item(first)
+      |> scroll_to_first_item(first)
+      |> UIState.trigger_scroll_command(:top)
     end)
   end
 

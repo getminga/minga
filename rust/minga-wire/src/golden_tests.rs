@@ -24,9 +24,6 @@ pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[];
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
-    "gui_action.chat_visible_anchor.clear",
-    "gui_action.chat_visible_anchor.typical",
-    "gui_action.chat_visible_anchor.whole_entry",
     "gui_action.install_output_drawer_action.close",
     "gui_action.install_output_drawer_action.retry",
     "gui_action.install_output_drawer_action.select",

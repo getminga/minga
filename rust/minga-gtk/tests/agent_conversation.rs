@@ -2040,6 +2040,8 @@ fn child() {
                         focused_block_index: u32::MAX,
                         rail_toggle_entry_id: 0,
                         rail_toggle_gen: 0,
+                        scroll_cmd: 0,
+                        scroll_gen: 0,
                     }),
                 ],
             })],
@@ -2059,12 +2061,13 @@ fn child() {
             "focusing user prompt must reuse the live turn widget"
         );
         assert!(you_turn_after.has_css_class("minga-agent-item-focused"));
-        let you_focus_meta: gtk::Label = find_descendant(&you_turn_after, |l: &gtk::Label| {
-            l.css_classes()
-                .iter()
-                .any(|c| c == "minga-agent-focus-meta")
-        })
-        .expect("you focus metadata label exists");
+        let you_focus_meta: gtk::Label =
+            find_descendant(you_turn_after.upcast_ref(), |l: &gtk::Label| {
+                l.css_classes()
+                    .iter()
+                    .any(|c| c == "minga-agent-focus-meta")
+            })
+            .expect("you focus metadata label exists");
         assert!(you_focus_meta.is_visible());
         assert_eq!(
             you_focus_meta.accessible_role(),
@@ -2090,6 +2093,8 @@ fn child() {
                         focused_block_index: u32::MAX,
                         rail_toggle_entry_id: 0,
                         rail_toggle_gen: 0,
+                        scroll_cmd: 0,
+                        scroll_gen: 0,
                     }),
                 ],
             })],
@@ -2117,12 +2122,13 @@ fn child() {
             .expect("first item still exists");
         assert_eq!(first_item_before, first_item_after);
         assert!(first_item_after.has_css_class("minga-agent-reply-focused"));
-        let minga_focus_meta: gtk::Label = find_descendant(&minga_turn_after, |l: &gtk::Label| {
-            l.css_classes()
-                .iter()
-                .any(|c| c == "minga-agent-focus-meta")
-        })
-        .expect("minga focus metadata label exists");
+        let minga_focus_meta: gtk::Label =
+            find_descendant(minga_turn_after.upcast_ref(), |l: &gtk::Label| {
+                l.css_classes()
+                    .iter()
+                    .any(|c| c == "minga-agent-focus-meta")
+            })
+            .expect("minga focus metadata label exists");
         assert!(minga_focus_meta.is_visible());
         assert!(
             minga_focus_meta

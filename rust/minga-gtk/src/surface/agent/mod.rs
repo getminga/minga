@@ -728,6 +728,8 @@ impl AgentChatSurface {
             chat.focused_block_index,
             chat.rail_toggle_entry_id,
             chat.rail_toggle_gen,
+            chat.scroll_cmd,
+            chat.scroll_gen,
         );
 
         self.question.set_question(chat.question.as_ref(), None);

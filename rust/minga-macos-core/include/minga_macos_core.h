@@ -1815,6 +1815,10 @@ typedef struct MingaAgentChat {
     uint32_t rail_toggle_entry_id;
     /** Monotonic generation of the one-shot activity rail toggle signal; 0 for none (section 0x1B). */
     uint32_t rail_toggle_gen;
+    /** One-shot transcript scroll command (0 none, 1 page_down, 2 page_up, 3 bottom, 4 top; section 0x1B). */
+    uint8_t scroll_cmd;
+    /** Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B). */
+    uint32_t scroll_gen;
 } MingaAgentChat;
 
 /** The prompt's completion popup; `kind` is 0 an `@` mention, 1 a slash command. */

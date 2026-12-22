@@ -1606,7 +1606,9 @@ extension CommandDispatcher {
                 entryID: chat.focusedEntryID,
                 blockIndex: chat.focusedBlockIndex,
                 railToggleEntryID: chat.railToggleEntryID,
-                railToggleGen: chat.railToggleGen
+                railToggleGen: chat.railToggleGen,
+                scrollCmd: chat.scrollCmd,
+                scrollGen: chat.scrollGen
             )
         } else {
             state.hide()
@@ -1652,6 +1654,8 @@ struct AgentChatProjection: Sendable {
     let focusedBlockIndex: Int32
     let railToggleEntryID: UInt32
     let railToggleGen: UInt32
+    let scrollCmd: UInt8
+    let scrollGen: UInt32
 
     /// The chat `conversation` holds, or nil while it is hidden. The pane target is the one `chrome` holds for the same command; a window id of 0 names none.
     nonisolated static func projected(from conversation: MingaConversationSnapshot, chrome: MingaChromeSnapshot?) -> AgentChatProjection? {
@@ -1687,7 +1691,9 @@ struct AgentChatProjection: Sendable {
             focusedEntryID: chat.focusedEntryID,
             focusedBlockIndex: chat.focusedBlockIndex,
             railToggleEntryID: chat.railToggleEntryID,
-            railToggleGen: chat.railToggleGen
+            railToggleGen: chat.railToggleGen,
+            scrollCmd: chat.scrollCmd,
+            scrollGen: chat.scrollGen
         )
     }
 }

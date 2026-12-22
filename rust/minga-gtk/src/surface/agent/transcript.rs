@@ -39,6 +39,8 @@ pub const BOTTOM_SLACK: f64 = 50.0;
 pub const SCROLL_EPSILON: f64 = 1.0;
 /// Follow-output pill fade duration (`AgentChatView.swift:323`).
 pub const PILL_FADE_MS: u32 = 200;
+/// Debounce window before emitting a settled `chat_visible_anchor` while unpinned.
+pub const ANCHOR_DEBOUNCE_MS: u64 = 120;
 /// Scroll-to-bottom ease-out duration (`AgentChatView.swift:794`).
 pub const SCROLL_DURATION_US: i64 = 150_000;
 /// How many of its newest lines live thinking displays (`AgentChatView.liveThinkingLines`).
@@ -236,6 +238,111 @@ pub fn next_rail_toggle_target(
     } else {
         None
     }
+}
+
+/// One-shot transcript scroll commands delivered in section `0x1B` (`docs/GUI_PROTOCOL.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollCommand {
+    PageDown = 1,
+    PageUp = 2,
+    Bottom = 3,
+    Top = 4,
+}
+
+impl ScrollCommand {
+    #[must_use]
+    pub fn from_wire(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::PageDown),
+            2 => Some(Self::PageUp),
+            3 => Some(Self::Bottom),
+            4 => Some(Self::Top),
+            _ => None,
+        }
+    }
+}
+
+/// Tracks the per-conversation `scroll_gen` baseline (`docs/GUI_PROTOCOL.md` section 0x1B).
+/// The first observed generation establishes the baseline and returns `None`; strictly
+/// increasing generations return the latest `ScrollCommand` once and advance the baseline.
+pub fn next_scroll_command(
+    baseline: &mut Option<u32>,
+    scroll_gen: u32,
+    scroll_cmd: u8,
+) -> Option<ScrollCommand> {
+    let Some(prev) = *baseline else {
+        *baseline = Some(scroll_gen);
+        return None;
+    };
+    if scroll_gen > prev {
+        *baseline = Some(scroll_gen);
+        ScrollCommand::from_wire(scroll_cmd)
+    } else {
+        None
+    }
+}
+
+/// Vertical bounds of one navigable transcript item relative to the transcript list box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavigableItemBounds {
+    pub entry_id: u32,
+    pub block_index: i32,
+    pub top_y: f64,
+    pub bottom_y: f64,
+}
+
+impl NavigableItemBounds {
+    fn distance_to(self, center_y: f64) -> f64 {
+        if center_y < self.top_y {
+            self.top_y - center_y
+        } else if center_y > self.bottom_y {
+            center_y - self.bottom_y
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Selects the navigable transcript item intersecting the vertical center of the viewport,
+/// preferring a fenced code block card over its enclosing reply, and falling back to the
+/// nearest navigable item when the center lands on a gap or divider (`docs/GUI_PROTOCOL.md`).
+#[must_use]
+pub fn select_center_navigable_item(
+    items: &[NavigableItemBounds],
+    viewport_top: f64,
+    viewport_height: f64,
+) -> Option<(u32, i32)> {
+    if items.is_empty() || viewport_height <= 0.0 {
+        return None;
+    }
+    let center_y = viewport_top + viewport_height * 0.5;
+    if let Some(code_block) = items
+        .iter()
+        .find(|item| item.block_index >= 0 && item.top_y <= center_y && center_y <= item.bottom_y)
+    {
+        return Some((code_block.entry_id, code_block.block_index));
+    }
+    if let Some(whole) = items
+        .iter()
+        .find(|item| item.top_y <= center_y && center_y <= item.bottom_y)
+    {
+        return Some((whole.entry_id, whole.block_index));
+    }
+    items
+        .iter()
+        .min_by(|lhs, rhs| {
+            let ld = lhs.distance_to(center_y);
+            let rd = rhs.distance_to(center_y);
+            ld.total_cmp(&rd)
+                .then_with(|| rhs.block_index.cmp(&lhs.block_index))
+        })
+        .map(|item| (item.entry_id, item.block_index))
+}
+
+/// Cancels a pending debounced anchor report when the epoch changes or auto-follow resumes.
+#[cfg(test)]
+fn should_emit_debounced_anchor(expected_gen: u64, current_gen: u64, is_following: bool) -> bool {
+    expected_gen == current_gen && !is_following
 }
 
 /// Transcript item currently holding keyboard focus (section 0x1B).
@@ -1181,6 +1288,10 @@ pub struct TranscriptView {
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
     reference_now_unix_ms: Rc<Cell<Option<u64>>>,
     last_rail_toggle_gen: Cell<Option<u32>>,
+    last_scroll_gen: Cell<Option<u32>>,
+    anchor_debounce_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    anchor_generation: Rc<Cell<u64>>,
+    last_reported_anchor: Cell<Option<(u32, u32, i32)>>,
     focus_state: Cell<TranscriptFocusState>,
     last_scrolled_focus: Cell<TranscriptFocusState>,
 }
@@ -1353,6 +1464,10 @@ impl TranscriptView {
             pill_hide_timer: Rc::new(RefCell::new(None)),
             reference_now_unix_ms: Rc::new(Cell::new(None)),
             last_rail_toggle_gen: Cell::new(None),
+            last_scroll_gen: Cell::new(None),
+            anchor_debounce_timer: Rc::new(RefCell::new(None)),
+            anchor_generation: Rc::new(Cell::new(0)),
+            last_reported_anchor: Cell::new(None),
             focus_state: Cell::new(TranscriptFocusState::default()),
             last_scrolled_focus: Cell::new(TranscriptFocusState::default()),
         });
@@ -1608,6 +1723,8 @@ impl TranscriptView {
             FollowDecision::Holding => {
                 if was_following {
                     self.set_following(false);
+                } else {
+                    self.schedule_debounced_anchor_report();
                 }
             }
         }
@@ -1632,6 +1749,8 @@ impl TranscriptView {
             FollowDecision::Holding => {
                 if was_following {
                     self.set_following(false);
+                } else {
+                    self.schedule_debounced_anchor_report();
                 }
             }
         }
@@ -1661,10 +1780,191 @@ impl TranscriptView {
         }
         self.update_follow_pill(!following);
         if following {
+            self.cancel_pending_anchor_report();
+            self.last_reported_anchor.set(None);
             self.sink.action(GuiAction::ChatReturnedToBottom);
         } else {
             self.sink.action(GuiAction::ChatScrolledAwayFromBottom);
+            self.report_visible_anchor_now();
         }
+    }
+
+    fn cancel_pending_anchor_report(&self) {
+        self.anchor_generation
+            .set(self.anchor_generation.get().wrapping_add(1));
+        if let Some(timer) = self.anchor_debounce_timer.borrow_mut().take() {
+            timer.remove();
+        }
+    }
+
+    fn schedule_debounced_anchor_report(self: &Rc<Self>) {
+        if self.is_following() {
+            return;
+        }
+        self.cancel_pending_anchor_report();
+        let expected_gen = self.anchor_generation.get();
+        let weak = Rc::downgrade(self);
+        let timer_slot = Rc::clone(&self.anchor_debounce_timer);
+        let id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(ANCHOR_DEBOUNCE_MS),
+            move || {
+                *timer_slot.borrow_mut() = None;
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                if view.anchor_generation.get() != expected_gen || view.is_following() {
+                    return;
+                }
+                view.report_visible_anchor_now();
+            },
+        );
+        *self.anchor_debounce_timer.borrow_mut() = Some(id);
+    }
+
+    fn report_visible_anchor_now(&self) {
+        if self.is_following() {
+            return;
+        }
+        let Some(epoch) = self
+            .last_transcript
+            .borrow()
+            .as_ref()
+            .map(HeldTranscript::epoch)
+        else {
+            return;
+        };
+        let vadj = self.scroller.vadjustment();
+        let viewport_height = vadj.page_size();
+        if viewport_height <= 0.0 {
+            return;
+        }
+        let bounds = self.collect_navigable_item_bounds();
+        let Some((entry_id, block_index)) =
+            select_center_navigable_item(&bounds, vadj.value(), viewport_height)
+        else {
+            return;
+        };
+        let report = (epoch, entry_id, block_index);
+        if self.last_reported_anchor.get() == Some(report) {
+            return;
+        }
+        self.last_reported_anchor.set(Some(report));
+        self.sink.action(GuiAction::ChatVisibleAnchor {
+            epoch,
+            entry_id,
+            block_index,
+        });
+    }
+
+    fn collect_navigable_item_bounds(&self) -> Vec<NavigableItemBounds> {
+        let origin = graphene::Point::new(0.0, 0.0);
+        let rendered = self.rendered_turns.borrow();
+        let mut bounds = Vec::new();
+        for turn in rendered.iter() {
+            if turn.speaker == Speaker::You
+                && let Some(entry_id) = turn.user_entry_id
+                && entry_id > 0
+                && let Some(pt) = turn.wrapper.compute_point(&self.list_box, &origin)
+            {
+                let top_y = f64::from(pt.y());
+                let h = f64::from(turn.wrapper.height()).max(0.0);
+                bounds.push(NavigableItemBounds {
+                    entry_id,
+                    block_index: -1,
+                    top_y,
+                    bottom_y: top_y + h,
+                });
+            } else if turn.speaker == Speaker::Minga {
+                for item in &turn.items {
+                    match &item.snapshot.item {
+                        DisplayItem::ActivityRail { id, .. } if *id > 0 => {
+                            if let Some(pt) = item.widget.compute_point(&self.list_box, &origin) {
+                                let top_y = f64::from(pt.y());
+                                let h = f64::from(item.widget.height()).max(0.0);
+                                bounds.push(NavigableItemBounds {
+                                    entry_id: *id,
+                                    block_index: -1,
+                                    top_y,
+                                    bottom_y: top_y + h,
+                                });
+                            }
+                        }
+                        DisplayItem::Single { msg, .. } if msg.id > 0 => match &msg.body {
+                            MessageBody::Assistant { .. }
+                            | MessageBody::AssistantMarkdown { .. }
+                            | MessageBody::StyledAssistant { .. } => {
+                                if let Some(pt) = item.widget.compute_point(&self.list_box, &origin)
+                                {
+                                    let top_y = f64::from(pt.y());
+                                    let h = f64::from(item.widget.height()).max(0.0);
+                                    bounds.push(NavigableItemBounds {
+                                        entry_id: msg.id,
+                                        block_index: -1,
+                                        top_y,
+                                        bottom_y: top_y + h,
+                                    });
+                                }
+                                let mut code_cards = Vec::new();
+                                collect_descendants_with_class(
+                                    &item.widget,
+                                    "minga-agent-code-card",
+                                    &mut code_cards,
+                                );
+                                for (idx, card) in code_cards.into_iter().enumerate() {
+                                    if let Ok(block_index) = i32::try_from(idx)
+                                        && let Some(pt) =
+                                            card.compute_point(&self.list_box, &origin)
+                                    {
+                                        let top_y = f64::from(pt.y());
+                                        let h = f64::from(card.height()).max(0.0);
+                                        bounds.push(NavigableItemBounds {
+                                            entry_id: msg.id,
+                                            block_index,
+                                            top_y,
+                                            bottom_y: top_y + h,
+                                        });
+                                    }
+                                }
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        bounds
+    }
+
+    fn scroll_to_offset_now(&self, target: f64) {
+        let vadj = self.scroller.vadjustment();
+        let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+        let clamped = target.clamp(0.0, max_val);
+        let mut state = self.follow.borrow_mut();
+        if let Some(tick) = state.scroll_anim_tick.take() {
+            tick.remove();
+        }
+        state.programmatic_scroll = true;
+        drop(state);
+        vadj.set_value(clamped);
+        self.follow.borrow_mut().programmatic_scroll = false;
+    }
+
+    fn scroll_by_half_page(self: &Rc<Self>, direction: f64) {
+        let vadj = self.scroller.vadjustment();
+        let page = vadj.page_size();
+        if page <= 0.0 {
+            return;
+        }
+        let max_val = (vadj.upper() - page).max(0.0);
+        let current = vadj.value();
+        let target = (current + page * 0.5 * direction).clamp(0.0, max_val);
+        if (target - current).abs() < 0.5 {
+            return;
+        }
+        self.set_following(false);
+        self.scroll_to_offset_now(target);
+        self.schedule_debounced_anchor_report();
     }
 
     fn update_follow_pill(&self, show: bool) {
@@ -1818,6 +2118,9 @@ impl TranscriptView {
             self.rail_states.borrow_mut().clear();
             self.rail_scroll_states.borrow_mut().clear();
             self.last_rail_toggle_gen.set(None);
+            self.last_scroll_gen.set(None);
+            self.cancel_pending_anchor_report();
+            self.last_reported_anchor.set(None);
             self.last_scrolled_focus
                 .set(TranscriptFocusState::default());
             {
@@ -2079,15 +2382,18 @@ impl TranscriptView {
     }
 
     /// Applies section `0x1B` (`transcript_focus`) in place: updates the per-conversation
-    /// `rail_toggle_gen` baseline, toggles the target rail on strictly increasing generations,
-    /// updates focus classes/metadata/hints without rebuilding live turn widgets, and scrolls
-    /// a newly focused item into view (pausing auto-follow).
+    /// `rail_toggle_gen` and `scroll_gen` baselines, toggles the target rail or executes the
+    /// latest one-shot scroll command on strictly increasing generations, updates focus
+    /// classes/metadata/hints without rebuilding live turn widgets, and scrolls a newly focused
+    /// item into view (pausing auto-follow).
     pub fn apply_transcript_focus(
         self: &Rc<Self>,
         focused_entry_id: u32,
         focused_block_index: i32,
         rail_toggle_entry_id: u32,
         rail_toggle_gen: u32,
+        scroll_cmd: u8,
+        scroll_gen: u32,
     ) {
         let mut baseline = self.last_rail_toggle_gen.get();
         let toggle_target =
@@ -2107,6 +2413,10 @@ impl TranscriptView {
             }
         }
 
+        let mut scroll_baseline = self.last_scroll_gen.get();
+        let pending_scroll = next_scroll_command(&mut scroll_baseline, scroll_gen, scroll_cmd);
+        self.last_scroll_gen.set(scroll_baseline);
+
         let next_focus = TranscriptFocusState {
             entry_id: focused_entry_id,
             block_index: focused_block_index,
@@ -2114,7 +2424,22 @@ impl TranscriptView {
         self.focus_state.set(next_focus);
         self.apply_focus_in_place(next_focus);
 
-        if next_focus.entry_id == 0 {
+        if let Some(cmd) = pending_scroll {
+            match cmd {
+                ScrollCommand::PageDown => self.scroll_by_half_page(1.0),
+                ScrollCommand::PageUp => self.scroll_by_half_page(-1.0),
+                ScrollCommand::Bottom => {
+                    self.set_following(true);
+                    self.scroll_to_bottom_now();
+                }
+                ScrollCommand::Top => {
+                    self.set_following(false);
+                    self.scroll_to_offset_now(0.0);
+                    self.schedule_debounced_anchor_report();
+                }
+            }
+            self.last_scrolled_focus.set(next_focus);
+        } else if next_focus.entry_id == 0 {
             self.last_scrolled_focus
                 .set(TranscriptFocusState::default());
         } else if next_focus != self.last_scrolled_focus.get() {
@@ -2731,6 +3056,9 @@ impl TranscriptView {
         self.rail_states.borrow_mut().clear();
         self.rail_scroll_states.borrow_mut().clear();
         self.last_rail_toggle_gen.set(None);
+        self.last_scroll_gen.set(None);
+        self.cancel_pending_anchor_report();
+        self.last_reported_anchor.set(None);
         self.focus_state.set(TranscriptFocusState::default());
         self.last_scrolled_focus
             .set(TranscriptFocusState::default());
@@ -3667,5 +3995,97 @@ mod tests {
         let text = "```elixir\n:one\n```\n```elixir\n:two\n```";
         assert_eq!(count_fenced_code_blocks(text), 2);
         assert_eq!(count_fenced_code_blocks("plain reply"), 0);
+    }
+
+    #[test]
+    fn scroll_command_baseline_coalescing_and_reset() {
+        let mut baseline = None;
+        // First observed value establishes baseline without scrolling.
+        assert_eq!(next_scroll_command(&mut baseline, 4, 1), None);
+        assert_eq!(baseline, Some(4));
+        // Equal or lower generation does not execute.
+        assert_eq!(next_scroll_command(&mut baseline, 4, 1), None);
+        assert_eq!(next_scroll_command(&mut baseline, 3, 2), None);
+        // Coalesced jump (gen + 2) executes the latest command once and advances baseline.
+        assert_eq!(
+            next_scroll_command(&mut baseline, 6, 3),
+            Some(ScrollCommand::Bottom)
+        );
+        assert_eq!(baseline, Some(6));
+        assert_eq!(next_scroll_command(&mut baseline, 6, 3), None);
+        // Unknown or none command byte advances baseline without executing.
+        assert_eq!(next_scroll_command(&mut baseline, 7, 0), None);
+        assert_eq!(baseline, Some(7));
+        assert_eq!(next_scroll_command(&mut baseline, 8, 99), None);
+        assert_eq!(baseline, Some(8));
+        // Resetting baseline on epoch change makes the next observation a baseline again.
+        baseline = None;
+        assert_eq!(next_scroll_command(&mut baseline, 20, 4), None);
+        assert_eq!(baseline, Some(20));
+        assert_eq!(
+            next_scroll_command(&mut baseline, 21, 4),
+            Some(ScrollCommand::Top)
+        );
+    }
+
+    #[test]
+    fn select_center_navigable_item_prefers_code_block_over_reply_and_handles_gaps() {
+        let items = [
+            NavigableItemBounds {
+                entry_id: 1,
+                block_index: -1,
+                top_y: 0.0,
+                bottom_y: 80.0,
+            },
+            NavigableItemBounds {
+                entry_id: 2,
+                block_index: -1,
+                top_y: 120.0,
+                bottom_y: 520.0,
+            },
+            NavigableItemBounds {
+                entry_id: 2,
+                block_index: 0,
+                top_y: 180.0,
+                bottom_y: 260.0,
+            },
+            NavigableItemBounds {
+                entry_id: 2,
+                block_index: 1,
+                top_y: 340.0,
+                bottom_y: 440.0,
+            },
+        ];
+        // Center at 220 intersects both reply 2 and code block 0; prefer code block 0.
+        assert_eq!(
+            select_center_navigable_item(&items, 120.0, 200.0),
+            Some((2, 0))
+        );
+        // Center at 300 intersects only reply 2 (between code blocks).
+        assert_eq!(
+            select_center_navigable_item(&items, 200.0, 200.0),
+            Some((2, -1))
+        );
+        // Center at 100 lands in gap between entry 1 (max 80) and entry 2 (min 120); tie prefers nearest.
+        assert_eq!(
+            select_center_navigable_item(&items, 0.0, 190.0),
+            Some((1, -1))
+        );
+        assert_eq!(
+            select_center_navigable_item(&items, 10.0, 200.0),
+            Some((2, -1))
+        );
+        // Empty items or zero height returns None.
+        assert_eq!(select_center_navigable_item(&[], 0.0, 200.0), None);
+        assert_eq!(select_center_navigable_item(&items, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn debounced_anchor_cancels_on_epoch_change_or_return_to_bottom() {
+        assert!(should_emit_debounced_anchor(5, 5, false));
+        // Epoch change or clear bumped generation.
+        assert!(!should_emit_debounced_anchor(5, 6, false));
+        // Returned to bottom before timer fired.
+        assert!(!should_emit_debounced_anchor(5, 5, true));
     }
 }

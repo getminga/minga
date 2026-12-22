@@ -56,6 +56,10 @@ pub struct MingaAgentChat {
     pub rail_toggle_entry_id: u32,
     /// Monotonic generation of the one-shot activity rail toggle signal; 0 for none (section 0x1B).
     pub rail_toggle_gen: u32,
+    /// One-shot transcript scroll command (0 none, 1 page_down, 2 page_up, 3 bottom, 4 top; section 0x1B).
+    pub scroll_cmd: u8,
+    /// Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B).
+    pub scroll_gen: u32,
 }
 
 impl Default for MingaAgentChat {
@@ -88,6 +92,8 @@ impl Default for MingaAgentChat {
             focused_block_index: -1,
             rail_toggle_entry_id: 0,
             rail_toggle_gen: 0,
+            scroll_cmd: 0,
+            scroll_gen: 0,
         }
     }
 }
@@ -316,6 +322,8 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat(
                 focused_block_index: chat.focused_block_index,
                 rail_toggle_entry_id: chat.rail_toggle_entry_id,
                 rail_toggle_gen: chat.rail_toggle_gen,
+                scroll_cmd: chat.scroll_cmd,
+                scroll_gen: chat.scroll_gen,
             })
         })
     }

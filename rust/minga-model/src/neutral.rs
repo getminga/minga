@@ -117,6 +117,8 @@ fn chat(chat: &Chat) -> neutral::Chat {
         focused_block_index: _,
         rail_toggle_entry_id: _,
         rail_toggle_gen: _,
+        scroll_cmd: _,
+        scroll_gen: _,
     } = chat.clone();
     neutral::Chat {
         visible,
