@@ -538,6 +538,22 @@ fn write_array_u32_row(out: &mut Vec<u8>, items: &[Row]) -> Result<(), TooLarge>
     Ok(())
 }
 
+fn write_array_u32_structured_list_row(out: &mut Vec<u8>, items: &[StructuredListRow]) -> Result<(), TooLarge> {
+    match write_count_u32(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_structured_list_row(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u32_task_review_fold(out: &mut Vec<u8>, items: &[TaskReviewFold]) -> Result<(), TooLarge> {
     match write_count_u32(out, items.len()) {
         Ok(()) => {}
@@ -786,6 +802,22 @@ fn write_array_u8_notification_card_action(out: &mut Vec<u8>, items: &[Notificat
     let mut index = 0;
     while index < items.len() {
         match encode_notification_card_action(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_structured_list_hint(out: &mut Vec<u8>, items: &[StructuredListHint]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_structured_list_hint(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1907,6 +1939,52 @@ pub fn encode_install_output_hint(value: &InstallOutputHint, out: &mut Vec<u8>) 
 pub fn encode_install_output_line(value: &InstallOutputLine, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u32(out, value.id);
     match write_string16(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `StructuredListHint`.
+pub fn encode_structured_list_hint(value: &StructuredListHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.action_id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.accessibility_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `StructuredListRow`.
+pub fn encode_structured_list_row(value: &StructuredListRow, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.id);
+    out.push(value.glyph.to_wire());
+    out.push(value.tone.to_wire());
+    out.push(value.flags);
+    match write_string32(out, &value.title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string32(out, &value.subtitle) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string32(out, &value.badge) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.meta) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -3384,6 +3462,35 @@ pub fn encode_gui_install_output_drawer(value: &GuiInstallOutputDrawer, out: &mu
     out.push(value.replace_lines);
     write_u32(out, value.first_retained_id);
     match write_array_u32_install_output_line(out, &value.lines) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiStructuredList`.
+pub fn encode_gui_structured_list(value: &GuiStructuredList, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.surface_id.to_wire());
+    out.push(value.placement.to_wire());
+    write_u64(out, value.offer);
+    out.push(value.focused);
+    out.push(value.flags);
+    write_u64(out, value.selected_id);
+    write_u64(out, value.current_id);
+    match write_string16(out, &value.title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_structured_list_hint(out, &value.hints) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_empty_list(&value.empty, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.replace_rows);
+    match write_array_u32_structured_list_row(out, &value.rows) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

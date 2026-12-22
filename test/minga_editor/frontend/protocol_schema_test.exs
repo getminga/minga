@@ -214,7 +214,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_drop_result: 0xB7,
       gui_which_key_panel: 0xB8,
       gui_agent_transcript_details: 0xB9,
-      gui_install_output_drawer: 0xBA
+      gui_install_output_drawer: 0xBA,
+      gui_structured_list: 0xBB
     )
   end
 
@@ -312,7 +313,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       inline_object_action: 0x85,
       pane_row_fit: 0x86,
       install_output_drawer_action: 0x87,
-      chat_visible_anchor: 0x88
+      chat_visible_anchor: 0x88,
+      surface_action: 0x89
     )
   end
 

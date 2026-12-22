@@ -250,6 +250,33 @@ defmodule Minga.Protocol.Encode do
   def encode_install_output_action(:select), do: 2
   def encode_install_output_action(_), do: 0
 
+  @spec encode_structured_list_surface(atom()) :: non_neg_integer()
+  def encode_structured_list_surface(:diagnostics), do: 0
+  def encode_structured_list_surface(:quickfix), do: 1
+  def encode_structured_list_surface(_), do: 0
+
+  @spec encode_structured_list_placement(atom()) :: non_neg_integer()
+  def encode_structured_list_placement(:drawer), do: 0
+  def encode_structured_list_placement(_), do: 0
+
+  @spec encode_structured_list_tone(atom()) :: non_neg_integer()
+  def encode_structured_list_tone(:none), do: 0
+  def encode_structured_list_tone(:accent), do: 1
+  def encode_structured_list_tone(:error), do: 2
+  def encode_structured_list_tone(:warning), do: 3
+  def encode_structured_list_tone(:info), do: 4
+  def encode_structured_list_tone(:hint), do: 5
+  def encode_structured_list_tone(_), do: 0
+
+  @spec encode_structured_list_glyph(atom()) :: non_neg_integer()
+  def encode_structured_list_glyph(:none), do: 0
+  def encode_structured_list_glyph(:error), do: 1
+  def encode_structured_list_glyph(:warning), do: 2
+  def encode_structured_list_glyph(:info), do: 3
+  def encode_structured_list_glyph(:hint), do: 4
+  def encode_structured_list_glyph(:current_arrow), do: 5
+  def encode_structured_list_glyph(_), do: 0
+
   @spec encode_agent_queue_action(atom()) :: non_neg_integer()
   def encode_agent_queue_action(:select), do: 0
   def encode_agent_queue_action(:remove), do: 1
@@ -952,6 +979,36 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> validate_uint!(command, [:id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :id)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :text)),
+    ]
+  end
+
+  @spec encode_structured_list_hint(map()) :: iodata()
+  def encode_structured_list_hint(model), do: encode_structured_list_hint(model, :structured_list_hint, [])
+
+  @spec encode_structured_list_hint(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_structured_list_hint(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :key)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:action_id | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :action_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:accessibility_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :accessibility_label)),
+    ]
+  end
+
+  @spec encode_structured_list_row(map()) :: iodata()
+  def encode_structured_list_row(model), do: encode_structured_list_row(model, :structured_list_row, [])
+
+  @spec encode_structured_list_row(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_structured_list_row(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :id)),
+      (fn value -> validate_uint!(command, [:glyph | path], value, 255); <<value::8>> end).(encode_structured_list_glyph(Map.fetch!(model, :glyph))),
+      (fn value -> validate_uint!(command, [:tone | path], value, 255); <<value::8>> end).(encode_structured_list_tone(Map.fetch!(model, :tone))),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :title)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:subtitle | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :subtitle)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:badge | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :badge)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:meta | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :meta)),
     ]
   end
 
@@ -2540,6 +2597,27 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:replace_lines | path], value, 255); <<value::8>> end).(Map.fetch!(model, :replace_lines)),
       (fn value -> validate_uint!(command, [:first_retained_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :first_retained_id)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:lines | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_install_output_line(value, command, [index | [:lines | path]]) end)] end).(Map.fetch!(model, :lines)),
+    ]
+  end
+
+  @spec encode_gui_structured_list(map()) :: iodata()
+  def encode_gui_structured_list(model), do: encode_gui_structured_list(model, :gui_structured_list, [])
+
+  @spec encode_gui_structured_list(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_structured_list(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:surface_id | path], value, 255); <<value::8>> end).(encode_structured_list_surface(Map.fetch!(model, :surface_id))),
+      (fn value -> validate_uint!(command, [:placement | path], value, 255); <<value::8>> end).(encode_structured_list_placement(Map.fetch!(model, :placement))),
+      (fn value -> validate_uint!(command, [:offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :offer)),
+      (fn value -> validate_uint!(command, [:focused | path], value, 255); <<value::8>> end).(Map.fetch!(model, :focused)),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> validate_uint!(command, [:selected_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :selected_id)),
+      (fn value -> validate_uint!(command, [:current_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :current_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :title)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:hints | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_structured_list_hint(value, command, [index | [:hints | path]]) end)] end).(Map.fetch!(model, :hints)),
+      encode_empty_list(Map.fetch!(model, :empty), command, [:empty | path]),
+      (fn value -> validate_uint!(command, [:replace_rows | path], value, 255); <<value::8>> end).(Map.fetch!(model, :replace_rows)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:rows | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_structured_list_row(value, command, [index | [:rows | path]]) end)] end).(Map.fetch!(model, :rows)),
     ]
   end
 

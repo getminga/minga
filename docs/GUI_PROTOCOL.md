@@ -84,6 +84,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xB7 | gui_drop_result | The BEAM's answer to one `drop_files` action: what happened to the drop and the sentence a screen reader speaks. |
 | 0xB8 | gui_which_key_panel | Schema-described which-key panel (`len32`) with BEAM-authored semantic icon names per entry, emitted alongside legacy `gui_which_key` (`0x72`). |
 | 0xBA | gui_install_output_drawer | One extension's installer output in a bottom drawer: its stage, its footer hints and its lines, appended by id while the install runs. |
+| 0xBB | gui_structured_list | Shared resident structured list surface for drawers such as Diagnostics and Quickfix, with header hints, optional empty state and resident rows retained per offer. |
 
 ### 0xA3 — gui_extension_runtime
 
@@ -734,6 +735,33 @@ Otherwise the text is the bytes the installer wrote and may not be valid UTF-8; 
 **Not a text buffer.** The drawer is not a text buffer. `y` copies the selected line through the BEAM's clipboard path, as other copies do. There is no search. Frontends turn native text selection off in the drawer.
 
 The macOS and Linux GTK frontends draw this drawer; there is no terminal placement, because the Go TUI was removed in #5639. A frontend that does not draw the drawer skips the command by its `len32` framing and goes on decoding the rest of the frame; the schema's `consumers` and `skip` entries say which frontends draw it.
+
+### 0xBB `gui_structured_list`
+
+`gui_structured_list` (`len32`) is the shared resident list surface introduced for Diagnostics and Quickfix drawers (#6045, #6046). The BEAM owns all titles, row text, glyphs, tones, flags, header hints, empty-state remedies, selection and current markers; frontends lay the surface out natively according to the "Drawer", "List row" and "Empty state" anatomy in `docs/design/anatomy.md`.
+
+The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, with fields generated from `docs/protocol_schema.toml`: `surface_id(u8, structured_list_surface) + placement(u8, structured_list_placement) + offer(u64) + focused(u8) + flags(u8) + selected_id(u64) + current_id(u64) + title(string16) + hints(u8 count of structured_list_hint) + empty(empty_list) + replace_rows(u8) + rows(u32 count of structured_list_row)`.
+
+**Enums.**
+- `structured_list_surface`: `0` `diagnostics`, `1` `quickfix`.
+- `structured_list_placement`: `0` `drawer`.
+- `structured_list_tone`: `0` `none`, `1` `accent`, `2` `error`, `3` `warning`, `4` `info`, `5` `hint`.
+- `structured_list_glyph`: `0` `none`, `1` `error`, `2` `warning`, `3` `info`, `4` `hint`, `5` `current_arrow`.
+
+**Surface flags.** Bit 0 (`0x01`) `requires_focus_for_hit_testing` blocks pointer clicks on the drawer while `focused == 0` (Diagnostics uses this; Quickfix stays clickable after a jump). Bit 1 (`0x02`) `selection_only_when_focused` shows the selection edge and highlight only while `focused == 1`. Bit 2 (`0x04`) `show_current_arrow` makes `current_id` the sole authority for the leading current-entry arrow on every row (ignoring `row.glyph`), so stepping `current_id` on a `replace_rows == 0` update never leaves a stale arrow on an older retained row.
+
+**Hints.** Each `structured_list_hint` is `key(string8) + label(string16) + action_id(string8) + accessibility_label(string16)`. When `action_id` is empty the pill is a passive keyboard hint; when `action_id` is non-empty (such as `"close"`), clicking it emits `surface_action` with that `action_id` and `row_id = 0`. `accessibility_label` overrides the spoken button name when non-empty (for example `"Close Diagnostics"` or `"Close Quickfix"`).
+
+**Rows and retention.** Each `structured_list_row` is `id(u64) + glyph(u8, structured_list_glyph) + tone(u8, structured_list_tone) + flags(u8) + title(string32) + subtitle(string32) + badge(string32) + meta(string16)`. Row flags are bit 0 (`0x01`) `title_accent`, bit 1 (`0x02`) `title_truncate_head`, bit 2 (`0x04`) `tinted` and bit 3 (`0x08`) `edge_mark`.
+
+- Each `surface_id` retains and hides independently; `offer == 0` hides only the surface identified by `surface_id` (for example, hiding `diagnostics` leaves `quickfix` untouched). A hidden command carries `replace_rows = 1`, empty `rows` and `hints`, blank `empty`, and zeroed `focused`, `selected_id` and `current_id`.
+- For a new offer or every keyframe, the BEAM sets `replace_rows = 1` and sends the complete row list in strictly ascending non-zero `id` order.
+- For subsequent metadata-only updates (focus, selection, current entry, title, hints or empty state) within the same `(surface_id, offer)`, the BEAM sets `replace_rows = 0` and sends no rows; the frontend retains its previously committed rows for that `(surface_id, offer)`. If `replace_rows == 0` arrives for a different `(surface_id, offer)` or before any rows are resident, the frontend holds no rows; any rows attached to a `replace_rows == 0` command are ignored.
+- Non-zero values in `focused` and `replace_rows` are treated as set; unknown bits in surface and row `flags` are ignored.
+- A command whose rows are out of order or carry `id == 0` (any row `id == 0` or `id <= previous_id`) is malformed and rejects the frame with `frame_rejected` (`decode_failure`, `retryable_recovery`).
+- `selected_id == 0` and `current_id == 0` mean none. An `empty_list` whose `title` is empty means no empty state is shown.
+
+**Actions.** Controls emit the `surface_action` GUI action (`0x89`). This opcode is inert during the spec step: Swift skips `0xBB` by its `len32` framing and the Rust wire crate decodes it with the generated decoder. There is no Go TUI placement because the Go TUI was removed in #5639.
 
 ### 0xAC: gui_tasks_drawer
 
@@ -1583,6 +1611,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x84 | drop_files | drop_id(4) + target(1) + target fields + path_count(2) + paths(string16 each) | Files dropped on the frontend. `drop_id` is the frontend's own number for the drop, which `gui_drop_result` (`0xB7`) echoes. Target `0` is a text position, followed by window_id(2) + presentation_id(8) + row_index(4) + row_id(8) + utf16_offset(4), as `editor_text_event` names one; target `1` is the agent transcript, with no further fields, and attaches at the composer's cursor. The BEAM decides what the drop means: images attach to the composer, other files open or are refused, and it answers with `gui_drop_result` (protocol version 98). |
 | 0x85 | inline_object_action | object_id(4) + action(1) [ + window_id(2) + presentation_id(8) + row_index(4) + row_id(8) + utf16_offset(4) ] | Act on an inline object a row drew, named by its `object_id`. Action `0` opens the object, `1` removes it, `2` shows its Act menu and `3` moves it to the text position that follows, named as `editor_text_event` names one; only a move carries the position. The terminal sends `0` for a left click on an object's columns in the composer, `2` for a right click, and `3` when a left press on an object is released on other composer text. The BEAM ignores an object id its draft no longer has (protocol version 98). |
 | 0x88 | chat_visible_anchor | epoch(u32) + entry_id(u32) + block_index(u32) | Report the navigable transcript item (prompt card, activity rail, assistant reply prose, or individual fenced code block) intersecting the vertical center of the transcript viewport, falling back to the nearest navigable item if the center lands on a gap or divider. `epoch` is the `0x86 gui_agent_transcript` presentation epoch displayed by the frontend. `entry_id == 0` clears the anchor without moving scroll; nonzero stores `{entry_id, block_index}`, unpins auto-follow, and syncs the BEAM scroll offset when that entry has a start line. `block_index` is encoded as a two's-complement 32-bit signed integer inside `u32` (`0xFFFFFFFF` = `-1` whole entry or rail, `0..0x7FFFFFFF` = 0-based fenced code block). Frontends send it whenever scrolling leaves the bottom and once scrolling settles while unpinned, including after executing `page_down` (`1`) or `page_up` (`2`), and must cancel any pending debounced anchor report when switching conversations (epoch change) or returning to bottom. The BEAM rejects any anchor whose `epoch` does not match the active `TranscriptProjection.presentation_epoch/1`. |
+| 0x89 | surface_action | surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) | Semantic intent from a shared UI surface (`gui_structured_list`, `0xBB`). `surface_id` is a `structured_list_surface` byte (`0` diagnostics, `1` quickfix). Well-known `action_id` values are `"close"`, `"lsp_restart"`, `"lsp_info"` and `"tool_manage"` (each requires `row_id == 0`), and `"visit"` (requires `row_id > 0`). Payloads with `offer == 0`, an empty `action_id`, a non-zero `row_id` on `"close"`, `"lsp_restart"`, `"lsp_info"` or `"tool_manage"`, or `row_id == 0` on `"visit"` are malformed. Unknown non-empty `action_id` values (including invalid UTF-8) decode and are dropped by the BEAM handler. The BEAM validates `surface_id` and `offer` against the currently displayed surface and drops stale or unknown actions. |
 
 Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
 
