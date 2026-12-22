@@ -1,6 +1,6 @@
 //! Whether motion is reduced.
 //!
-//! On Linux, Reduce Motion is GTK's `gtk-enable-animations` setting (`rust/AGENTS.md`, rule 5). A surface asks [`reduce_motion`] when it starts to move and does not cache the answer; [`watch_reduce_motion`] is for the few that must react while something is already moving.
+//! On Linux, Reduce Motion is GTK's `gtk-enable-animations` setting (`rust/AGENTS.md`, rule 4). A surface asks [`reduce_motion`] when it starts to move and does not cache the answer; [`watch_reduce_motion`] is for the few that must react while something is already moving.
 
 use gtk::glib::SignalHandlerId;
 use gtk4 as gtk;

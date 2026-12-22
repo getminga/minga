@@ -2,7 +2,7 @@
 //!
 //! The BEAM starts this binary as its frontend, with its own stdin and stdout as the port (`docs/PROTOCOL.md`). Once the window knows how many rows and columns fit, the shell opens the connection with `ready`, and from then on:
 //!
-//! - **Frames.** The reader thread decodes each transaction and wakes the main loop, which hands it to `Model::handle_checked` with [`Chrome::stage`] as the check, so the model and the chrome publish together or not at all, and queues the status the model returns. Only then do the frame's effects run and the surfaces present the published model (`rust/AGENTS.md`, standing rule 7).
+//! - **Frames.** The reader thread decodes each transaction and wakes the main loop, which hands it to `Model::handle_checked` with [`Chrome::stage`] as the check, so the model and the chrome publish together or not at all, and queues the status the model returns. Only then do the frame's effects run and the surfaces present the published model (`rust/AGENTS.md`, standing rule 6).
 //! - **Input.** Keys, input method text and pointer input go out through the surfaces' [`IntentSink`]; `ready`, `resize`, frame statuses and the quit handshake are sent here.
 //! - **Ending.** When the BEAM ends the input, or sends `renderer_shutdown`, the app exits, as the macOS app does; the BEAM's frontend manager starts a new frontend if the editor is still running. A `protocol_error` stops decoding and covers the window with the error.
 
