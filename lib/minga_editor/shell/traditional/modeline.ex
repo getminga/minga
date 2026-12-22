@@ -569,7 +569,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   @spec conversation_title_segment(context()) :: [Segment.t()]
   defp conversation_title_segment(ctx) do
-    name = String.trim(ctx.data.file_name || "")
+    name = String.trim(ctx.data.file_name)
 
     if name == "" do
       []
