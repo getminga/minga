@@ -1165,10 +1165,7 @@ defmodule MingaEditor.Commands.Movement do
         SubagentPeekWorkflow.close(state)
 
       %Window{content: {:agent_chat, id}} when is_binary(id) ->
-        MingaEditor.Agent.ConversationWorkflow.close_visible(state)
-
-      %Window{id: parent, content: {:agent_chat, _conversation_id}} ->
-        state |> SubagentPeekWorkflow.close_for_parent(parent) |> remove_active_window()
+        MingaEditor.Agent.ConversationWorkflow.close_conversation(state, id)
 
       %Window{id: parent} ->
         if TaskReviewWorkflow.focused(state) do

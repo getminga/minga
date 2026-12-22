@@ -1387,34 +1387,135 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp switch_to_buffer(state, idx), do: MingaEditor.BufferActivation.activate(state, idx)
 
+  @typep cycle_target :: {:buffer, pid()} | {:conversation, MingaEditor.State.Conversation.id()}
+
   @spec next_buffer(state()) :: state()
-  defp next_buffer(%{workspace: %{buffers: %{active: active, list: buffers}}} = state) do
+  defp next_buffer(%{workspace: %{buffers: %{list: buffers}}} = state) do
     buffers
-    |> buffer_cycle_order(state)
-    |> cycle_buffer_from_active(state, active, 1)
+    |> cycle_entries(state)
+    |> cycle_from_active(state, current_cycle_target(state), 1)
   end
 
   defp next_buffer(state), do: state
 
   @spec prev_buffer(state()) :: state()
-  defp prev_buffer(%{workspace: %{buffers: %{active: active, list: buffers}}} = state) do
+  defp prev_buffer(%{workspace: %{buffers: %{list: buffers}}} = state) do
     buffers
-    |> buffer_cycle_order(state)
-    |> cycle_buffer_from_active(state, active, -1)
+    |> cycle_entries(state)
+    |> cycle_from_active(state, current_cycle_target(state), -1)
   end
 
   defp prev_buffer(state), do: state
 
-  # Cycles through the current tab's buffer list plus active buffers from dedicated file tabs.
-  # Dedicated targets switch tab focus; inline targets switch in-place inside the current tab.
-  @spec cycle_buffer_from_active([pid()], state(), pid() | nil, 1 | -1) :: state()
-  defp cycle_buffer_from_active([_, _ | _] = buffers, state, active, step) do
-    active_index = Enum.find_index(buffers, &(&1 == active)) || 0
-    target_index = rem(active_index + step + length(buffers), length(buffers))
-    cycle_buffer_in_tab(state, Enum.at(buffers, target_index))
+  @spec current_cycle_target(state()) :: cycle_target() | nil
+  defp current_cycle_target(state) do
+    case MingaEditor.State.Conversations.focused_id(state) do
+      id when is_binary(id) ->
+        {:conversation, id}
+
+      nil ->
+        case state.workspace.buffers.active do
+          pid when is_pid(pid) -> {:buffer, pid}
+          _none -> nil
+        end
+    end
   end
 
-  defp cycle_buffer_from_active(_buffers, state, _active, _step), do: state
+  @spec cycle_entries([pid()], state()) :: [cycle_target()]
+  defp cycle_entries(buffers, state) do
+    buffer_entries =
+      buffers
+      |> buffer_cycle_order(state)
+      |> Enum.map(&{:buffer, &1})
+
+    conversation_entries =
+      state.conversations
+      |> Map.values()
+      |> Enum.sort_by(& &1.opened_order)
+      |> Enum.map(&{:conversation, &1.id})
+
+    buffer_entries ++ conversation_entries
+  end
+
+  # Cycles through open buffers (current tab plus dedicated file tabs) and open conversations.
+  # Dedicated buffer targets switch tab focus; inline targets switch in-place; conversations open or focus their pane.
+  # Resting views such as `*home*` (where neither a buffer nor a conversation is focused) leave hidden files alone.
+  @spec cycle_from_active([cycle_target()], state(), cycle_target() | nil, 1 | -1) :: state()
+  defp cycle_from_active(_entries, state, nil, _step), do: state
+
+  defp cycle_from_active([_, _ | _] = entries, state, current, step) do
+    active_index = Enum.find_index(entries, &(&1 == current)) || 0
+    target_index = rem(active_index + step + length(entries), length(entries))
+    activate_cycle_target(state, Enum.at(entries, target_index))
+  end
+
+  defp cycle_from_active(_entries, state, _current, _step), do: state
+
+  @spec activate_cycle_target(state(), cycle_target()) :: state()
+  defp activate_cycle_target(state, {:conversation, id}),
+    do: MingaEditor.State.Conversations.open_in_split(state, id)
+
+  defp activate_cycle_target(state, {:buffer, target_buf}) do
+    case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
+      %MingaEditor.Window{content: {:agent_chat, id}} when is_binary(id) ->
+        focus_buffer_from_conversation(state, id, target_buf)
+
+      %MingaEditor.Window{content: {:subagent_peek, {parent, _identity}}} ->
+        focus_buffer_from_peek(state, parent, target_buf)
+
+      _ordinary ->
+        cycle_buffer_in_tab(state, target_buf)
+    end
+  end
+
+  @spec focus_buffer_from_conversation(state(), MingaEditor.State.Conversation.id(), pid()) ::
+          state()
+  defp focus_buffer_from_conversation(state, conversation_id, target_buf) do
+    case MingaEditor.State.Windows.find_by_buffer(state.workspace.windows, target_buf) do
+      {window_id, _window} ->
+        MingaEditor.WindowFocus.focus(state, window_id)
+
+      nil ->
+        focused = MingaEditor.Agent.ConversationWorkflow.focus_source(state, conversation_id)
+
+        if ordinary_window_active?(focused),
+          do: cycle_buffer_in_tab(focused, target_buf),
+          else: focused
+    end
+  end
+
+  @spec focus_buffer_from_peek(state(), MingaEditor.Window.id(), pid()) :: state()
+  defp focus_buffer_from_peek(state, parent, target_buf) do
+    case MingaEditor.State.Windows.find_by_buffer(state.workspace.windows, target_buf) do
+      {window_id, _window} ->
+        MingaEditor.WindowFocus.focus(state, window_id)
+
+      nil ->
+        case MingaEditor.State.Conversations.window_id(state.workspace.windows, parent) do
+          id when is_binary(id) ->
+            focus_buffer_from_conversation(state, id, target_buf)
+
+          nil ->
+            case MingaEditor.State.Windows.first_ordinary(state.workspace.windows) do
+              nil ->
+                state
+
+              ordinary ->
+                state
+                |> MingaEditor.WindowFocus.focus(ordinary)
+                |> cycle_buffer_in_tab(target_buf)
+            end
+        end
+    end
+  end
+
+  @spec ordinary_window_active?(state()) :: boolean()
+  defp ordinary_window_active?(state) do
+    case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
+      %MingaEditor.Window{} = window -> MingaEditor.State.Windows.ordinary?(window)
+      nil -> false
+    end
+  end
 
   @spec buffer_cycle_order([pid()], state()) :: [pid()]
   defp buffer_cycle_order(buffers, %{shell_runtime: %{state: %{tab_bar: %TabBar{} = tb}}}) do
@@ -1516,19 +1617,24 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec kill_active_listed_tab(state(), kill_intent()) :: state()
   defp kill_active_listed_tab(%{workspace: %{windows: windows}} = state, intent) do
     case MingaEditor.State.Windows.active_struct(windows) do
-      %{content: {:agent_chat, _}} -> MingaEditor.Agent.ConversationWorkflow.close_visible(state)
-      %{content: {:subagent_peek, _}} -> MingaEditor.Agent.SubagentPeekWorkflow.close(state)
-      _ordinary -> remove_current_buffer(state, intent)
+      %{content: {:agent_chat, id}} when is_binary(id) ->
+        MingaEditor.Agent.ConversationWorkflow.close_conversation(state, id)
+
+      %{content: {:subagent_peek, _}} ->
+        MingaEditor.Agent.SubagentPeekWorkflow.close(state)
+
+      _ordinary ->
+        remove_current_buffer(state, intent)
     end
   end
 
   @spec remove_current_buffer(state(), kill_intent()) :: state()
   defp remove_current_buffer(
-         %{workspace: %{buffers: %{list: [_ | _] = buffers, active_index: idx} = bs}} = state,
+         %{workspace: %{buffers: %{active: buf, list: [_ | _] = buffers, active_index: idx} = bs}} =
+           state,
          intent
-       ) do
-    buf = Enum.at(buffers, idx)
-
+       )
+       when is_pid(buf) do
     case kill_decision(buf, intent) do
       :persistent ->
         clear_persistent_buffer(state, buffers, idx, bs, buf)
@@ -2046,9 +2152,14 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec close_pane_or_quit(state()) :: state()
   defp close_pane_or_quit(%{workspace: %{windows: windows}} = state) do
     case MingaEditor.State.Windows.active_struct(windows) do
-      %{content: {:agent_chat, _}} -> MingaEditor.Agent.ConversationWorkflow.close_visible(state)
-      %{content: {:subagent_peek, _}} -> MingaEditor.Agent.SubagentPeekWorkflow.close(state)
-      _ordinary -> close_ordinary_pane_or_quit(state)
+      %{content: {:agent_chat, id}} when is_binary(id) ->
+        MingaEditor.Agent.ConversationWorkflow.close_conversation(state, id)
+
+      %{content: {:subagent_peek, _}} ->
+        MingaEditor.Agent.SubagentPeekWorkflow.close(state)
+
+      _ordinary ->
+        close_ordinary_pane_or_quit(state)
     end
   end
 
@@ -2120,6 +2231,20 @@ defmodule MingaEditor.Commands.BufferManagement do
           :persistent -> {state, kept}
         end
       end)
+
+    state =
+      if is_nil(active) do
+        %{
+          state
+          | workspace:
+              MingaEditor.Session.State.set_buffers(
+                state.workspace,
+                Buffers.set_active_override(state.workspace.buffers, nil)
+              )
+        }
+      else
+        state
+      end
 
     Minga.Log.info(:editor, "Closed other buffers")
 
@@ -2723,14 +2848,12 @@ defmodule MingaEditor.Commands.BufferManagement do
     state
   end
 
-  @spec close_source(pid() | nil) :: {String.t(), String.t() | nil}
+  @spec close_source(pid()) :: {String.t(), String.t() | nil}
   defp close_source(buffer) when is_pid(buffer) do
     {Helpers.buffer_display_name(buffer), Buffer.file_path(buffer)}
   catch
     :exit, _reason -> {"[unknown]", nil}
   end
-
-  defp close_source(nil), do: {"[unknown]", nil}
 
   @doc "Shows project Home when the last file buffer closes."
   @spec restore_after_last_buffer(state()) :: state()
@@ -3579,6 +3702,61 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec switch_or_add_buffer(state(), pid()) :: state()
   defp switch_or_add_buffer(state, buffer_pid) do
+    case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
+      %Window{content: {:agent_chat, id}} when is_binary(id) ->
+        show_buffer_from_conversation(state, id, buffer_pid)
+
+      %Window{content: {:subagent_peek, {parent, _identity}}} ->
+        show_buffer_from_peek(state, parent, buffer_pid)
+
+      _ordinary ->
+        switch_or_add_buffer_in_active_pane(state, buffer_pid)
+    end
+  end
+
+  @spec show_buffer_from_conversation(state(), MingaEditor.State.Conversation.id(), pid()) ::
+          state()
+  defp show_buffer_from_conversation(state, conversation_id, buffer_pid) do
+    case MingaEditor.State.Windows.find_by_buffer(state.workspace.windows, buffer_pid) do
+      {window_id, _window} ->
+        MingaEditor.WindowFocus.focus(state, window_id)
+
+      nil ->
+        focused = MingaEditor.Agent.ConversationWorkflow.focus_source(state, conversation_id)
+
+        if ordinary_window_active?(focused),
+          do: switch_or_add_buffer_in_active_pane(focused, buffer_pid),
+          else: focused
+    end
+  end
+
+  @spec show_buffer_from_peek(state(), MingaEditor.Window.id(), pid()) :: state()
+  defp show_buffer_from_peek(state, parent, buffer_pid) do
+    case MingaEditor.State.Windows.find_by_buffer(state.workspace.windows, buffer_pid) do
+      {window_id, _window} ->
+        MingaEditor.WindowFocus.focus(state, window_id)
+
+      nil ->
+        case MingaEditor.State.Conversations.window_id(state.workspace.windows, parent) do
+          id when is_binary(id) ->
+            show_buffer_from_conversation(state, id, buffer_pid)
+
+          nil ->
+            case MingaEditor.State.Windows.first_ordinary(state.workspace.windows) do
+              nil ->
+                state
+
+              ordinary ->
+                state
+                |> MingaEditor.WindowFocus.focus(ordinary)
+                |> switch_or_add_buffer_in_active_pane(buffer_pid)
+            end
+        end
+    end
+  end
+
+  @spec switch_or_add_buffer_in_active_pane(state(), pid()) :: state()
+  defp switch_or_add_buffer_in_active_pane(state, buffer_pid) do
     idx = Enum.find_index(state.workspace.buffers.list, &(&1 == buffer_pid))
 
     case idx do
@@ -3608,8 +3786,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   command(:reload, "Reload file from disk", requires_buffer: true)
   command(:quit, "Close window or quit", requires_buffer: false)
   command(:force_quit, "Force close window or quit", requires_buffer: false)
-  command(:kill_other_buffers, "Close the other buffers", requires_buffer: true)
-  command(:kill_all_buffers, "Close all buffers", requires_buffer: true)
+  command(:kill_other_buffers, "Close the other buffers", requires_buffer: false)
+  command(:kill_all_buffers, "Close all buffers", requires_buffer: false)
   command(:quit_all, "Quit the editor", requires_buffer: false)
   command(:force_quit_all, "Force quit the editor", requires_buffer: false)
   command(:abort_quit, "Abort and quit with error exit code", requires_buffer: false)
@@ -3617,11 +3795,11 @@ defmodule MingaEditor.Commands.BufferManagement do
   command(:quit_prompt_discard, "Quit prompt: discard and quit", requires_buffer: false)
   command(:quit_prompt_cancel, "Quit prompt: cancel", requires_buffer: false)
   command(:buffer_list, "Switch buffer", requires_buffer: false)
-  command(:buffer_list_all, "Switch buffer (all)", requires_buffer: true)
-  command(:buffer_next, "Next buffer", requires_buffer: true)
-  command(:buffer_prev, "Previous buffer", requires_buffer: true)
-  command(:kill_buffer, "Kill current buffer", requires_buffer: true)
-  command(:force_kill_buffer, "Force kill current buffer", requires_buffer: true)
+  command(:buffer_list_all, "Switch buffer (all)", requires_buffer: false)
+  command(:buffer_next, "Next buffer", requires_buffer: false)
+  command(:buffer_prev, "Previous buffer", requires_buffer: false)
+  command(:kill_buffer, "Kill current buffer", requires_buffer: false)
+  command(:force_kill_buffer, "Force kill current buffer", requires_buffer: false)
 
   command(:quickfix_next, "Next quickfix location",
     execute: &MingaEditor.QuickfixWorkflow.step(&1, :next)

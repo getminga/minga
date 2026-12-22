@@ -185,17 +185,17 @@ defmodule MingaEditor.Commands.Extensions do
     end
   end
 
-  command(:extension_list, "List extensions", requires_buffer: true, execute: &list/1)
+  command(:extension_list, "List extensions", requires_buffer: false, execute: &list/1)
 
   command(:extension_browse_documented, "Browse documented extensions",
-    requires_buffer: true,
+    requires_buffer: false,
     execute: &browse_documented/1
   )
 
   command(:extension_update_all, "Check all extension updates",
-    requires_buffer: true,
+    requires_buffer: false,
     execute: &update_all/1
   )
 
-  command(:extension_update, "Update extension", requires_buffer: true, execute: &update/1)
+  command(:extension_update, "Update extension", requires_buffer: false, execute: &update/1)
 end
