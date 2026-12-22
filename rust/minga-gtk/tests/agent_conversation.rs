@@ -37,8 +37,8 @@ use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
 use minga_wire::generated::messages::{
     AgentTranscriptEntryDetails, GuiAgentChatContinueTarget, GuiAgentChatConversationTitle,
-    GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentTranscriptDetails, GuiSurfaceLayout, Rect,
-    SurfacePlacement,
+    GuiAgentChatHeader, GuiAgentChatPaneLabel, GuiAgentChatTranscriptFocus,
+    GuiAgentTranscriptDetails, GuiSurfaceLayout, Rect, SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody,
@@ -2007,11 +2007,159 @@ fn child() {
         );
     }
 
+    // ── 6b. Transcript focus updates in place without rebuilding live turn widgets ────────
+    {
+        let you_turn_before: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes().iter().any(|c| c == "minga-agent-turn-you")
+        })
+        .expect("you turn exists before focus");
+        let minga_turn_before: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-turn-minga")
+        })
+        .expect("minga turn exists before focus");
+        let first_item_before = minga_turn_before
+            .first_child()
+            .expect("first item exists before focus");
+
+        // Focus user prompt 501.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            15,
+            &frappe.roles,
+            vec![Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                        focused_entry_id: 501,
+                        focused_block_index: u32::MAX,
+                        rail_toggle_entry_id: 0,
+                        rail_toggle_gen: 0,
+                    }),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let you_turn_after: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes().iter().any(|c| c == "minga-agent-turn-you")
+        })
+        .expect("you turn still exists");
+        assert_eq!(
+            you_turn_before, you_turn_after,
+            "focusing user prompt must reuse the live turn widget"
+        );
+        assert!(you_turn_after.has_css_class("minga-agent-item-focused"));
+        let you_focus_meta: gtk::Label = find_descendant(&you_turn_after, |l: &gtk::Label| {
+            l.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-focus-meta")
+        })
+        .expect("you focus metadata label exists");
+        assert!(you_focus_meta.is_visible());
+        assert_eq!(
+            you_focus_meta.accessible_role(),
+            gtk::AccessibleRole::Presentation
+        );
+        assert!(you_focus_meta.label().as_str().contains("Y copy"));
+        assert!(you_focus_meta.label().as_str().contains("i compose"));
+
+        // Move focus to Minga reply 502.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            16,
+            &frappe.roles,
+            vec![Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                        focused_entry_id: 502,
+                        focused_block_index: u32::MAX,
+                        rail_toggle_entry_id: 0,
+                        rail_toggle_gen: 0,
+                    }),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(!you_turn_after.has_css_class("minga-agent-item-focused"));
+        assert!(!you_focus_meta.is_visible());
+        let minga_turn_after: gtk::Box = find_descendant(&widget, |b: &gtk::Box| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-turn-minga")
+        })
+        .expect("minga turn still exists");
+        assert_eq!(
+            minga_turn_before, minga_turn_after,
+            "focusing minga reply must reuse the live turn widget"
+        );
+        let first_item_after = minga_turn_after
+            .first_child()
+            .expect("first item still exists");
+        assert_eq!(first_item_before, first_item_after);
+        assert!(first_item_after.has_css_class("minga-agent-reply-focused"));
+        let minga_focus_meta: gtk::Label = find_descendant(&minga_turn_after, |l: &gtk::Label| {
+            l.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-focus-meta")
+        })
+        .expect("minga focus metadata label exists");
+        assert!(minga_focus_meta.is_visible());
+        assert!(
+            minga_focus_meta
+                .label()
+                .as_str()
+                .contains("\u{2191} 571,654 \u{2193} 2,458 \u{00b7} $0.045")
+        );
+        assert!(minga_focus_meta.label().as_str().contains("Y copy"));
+
+        // Clear focus (back to composer).
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            17,
+            &frappe.roles,
+            vec![Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 0,
+                })],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        assert!(!first_item_after.has_css_class("minga-agent-reply-focused"));
+        assert!(!minga_focus_meta.is_visible());
+    }
+
     // ── 7. Hide surface cleanly ───────────────────────────────────────────────────────────
     publish_frame(
         &mut model,
         &mut chrome,
-        15,
+        18,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {

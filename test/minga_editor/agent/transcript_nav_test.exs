@@ -9,7 +9,7 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
   defp tool(id, name \\ "read_file"), do: {:tool_call, ToolCall.new(id, name, %{})}
 
   describe "items/1" do
-    test "groups consecutive thinking and tool calls into one rail and skips usage and system entries" do
+    test "groups consecutive thinking and tool calls into one rail and flushes rail on usage and system entries" do
       entries = [
         {1, {:user, "Hello"}},
         {2, {:thinking, "Let me check", true, 500}},
@@ -26,6 +26,7 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
       assert TranscriptNav.items(entries) == [
                {1, -1, :user},
                {2, -1, :rail},
+               {5, -1, :rail},
                {6, -1, :reply},
                {6, 0, :code_block},
                {6, 1, :code_block},
@@ -92,6 +93,19 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
 
       assert ui.panel.focused_transcript_item == {5, -1}
       assert ui.panel.rail_toggle_gen == 1
+    end
+
+    test "trigger_rail_toggle/2 increments rail_toggle_gen for the target rail" do
+      ui =
+        %UIState{}
+        |> UIState.trigger_rail_toggle(7)
+
+      assert ui.panel.rail_toggle_entry_id == 7
+      assert ui.panel.rail_toggle_gen == 1
+
+      ui = UIState.trigger_rail_toggle(ui, 9)
+      assert ui.panel.rail_toggle_entry_id == 9
+      assert ui.panel.rail_toggle_gen == 2
     end
 
     test "blur_transcript/1 and set_input_focused/2 clear focused_transcript_item" do

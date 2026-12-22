@@ -25,7 +25,9 @@ defmodule MingaEditor.Input.AgentNav do
 
   import Bitwise
 
+  alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.State, as: EditorState
 
   @ctrl MingaEditor.Input.mod_ctrl()
@@ -57,7 +59,9 @@ defmodule MingaEditor.Input.AgentNav do
           MingaEditor.Input.Handler.result()
   def handle_chat_nav(state, cp, mods) do
     case chat_nav_command(cp, mods) do
-      {:scroll, fun} -> {:handled, scroll_chat(state, fun)}
+      {:step, direction} -> {:handled, step_transcript_item(state, direction)}
+      :bottom -> {:handled, jump_to_bottom(state)}
+      {:page, fun} -> {:handled, page_chat(state, fun)}
       :passthrough -> {:passthrough, state}
     end
   end
@@ -70,7 +74,9 @@ defmodule MingaEditor.Input.AgentNav do
     case chat_nav_command(cp, mods) do
       # Visual and insert input belong to the mode FSM.
       _command when binding_state not in [:normal, :cua] -> {:passthrough, state}
-      {:scroll, fun} -> {:handled, scroll_chat(state, fun)}
+      {:step, direction} -> {:handled, step_transcript_item(state, direction)}
+      :bottom -> {:handled, jump_to_bottom(state)}
+      {:page, fun} -> {:handled, page_chat(state, fun)}
       :passthrough -> unclaimed_key(state, binding_state, {cp, mods})
     end
   end
@@ -84,25 +90,84 @@ defmodule MingaEditor.Input.AgentNav do
   # not edit the file behind it. Cmd+S still saves through the macOS menu.
   defp unclaimed_key(state, _binding_state, _key), do: {:handled, state}
 
-  @spec scroll_chat(EditorState.t(), (UIState.t() -> UIState.t())) :: EditorState.t()
-  defp scroll_chat(state, fun) do
+  @spec step_transcript_item(EditorState.t(), :next | :prev) :: EditorState.t()
+  defp step_transcript_item(state, direction) do
+    ui = state.workspace.agent_ui
+    items = TranscriptNav.items(ui.panel.transcript)
+
+    if items == [] do
+      scroll_fun =
+        if direction == :next, do: &UIState.scroll_down(&1, 1), else: &UIState.scroll_up(&1, 1)
+
+      state
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(scroll_fun.(ui))
+      |> unpin_agent_chat_window()
+    else
+      seed =
+        ui.panel.focused_transcript_item ||
+          if(ui.panel.scroll.pinned,
+            do: nil,
+            else: TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+          )
+
+      next = TranscriptNav.step(items, seed, direction)
+      updated_ui = ui |> UIState.focus_transcript_item(next) |> sync_scroll_to_item(next)
+
+      state
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(updated_ui)
+      |> unpin_agent_chat_window()
+    end
+  end
+
+  @spec jump_to_bottom(EditorState.t()) :: EditorState.t()
+  defp jump_to_bottom(state) do
+    ui = state.workspace.agent_ui
+    items = TranscriptNav.items(ui.panel.transcript)
+
+    updated_ui =
+      ui
+      |> UIState.focus_latest_transcript_item(items)
+      |> UIState.scroll_to_bottom()
+
     state
-    |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(fun.(state.workspace.agent_ui))
+    |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(updated_ui)
     |> unpin_agent_chat_window()
   end
 
+  @spec page_chat(EditorState.t(), (UIState.t() -> UIState.t())) :: EditorState.t()
+  defp page_chat(state, fun) do
+    updated_ui =
+      state.workspace.agent_ui
+      |> fun.()
+      |> UIState.clear_transcript_focus()
+
+    state
+    |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(updated_ui)
+    |> unpin_agent_chat_window()
+  end
+
+  @spec sync_scroll_to_item(UIState.t(), TranscriptNav.target() | nil) :: UIState.t()
+  defp sync_scroll_to_item(ui, {entry_id, _block_index}) do
+    case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
+      line when is_integer(line) -> UIState.set_scroll(ui, line)
+      nil -> ui
+    end
+  end
+
+  defp sync_scroll_to_item(ui, nil), do: ui
+
   @spec chat_nav_command(non_neg_integer(), non_neg_integer()) ::
-          {:scroll, (UIState.t() -> UIState.t())} | :passthrough
-  defp chat_nav_command(?j, 0), do: {:scroll, &UIState.scroll_down(&1, 1)}
-  defp chat_nav_command(?k, 0), do: {:scroll, &UIState.scroll_up(&1, 1)}
+          {:step, :next | :prev} | :bottom | {:page, (UIState.t() -> UIState.t())} | :passthrough
+  defp chat_nav_command(?j, 0), do: {:step, :next}
+  defp chat_nav_command(?k, 0), do: {:step, :prev}
 
   defp chat_nav_command(?d, mods) when band(mods, @ctrl) != 0,
-    do: {:scroll, &UIState.scroll_down(&1, 10)}
+    do: {:page, &UIState.scroll_down(&1, 10)}
 
   defp chat_nav_command(?u, mods) when band(mods, @ctrl) != 0,
-    do: {:scroll, &UIState.scroll_up(&1, 10)}
+    do: {:page, &UIState.scroll_up(&1, 10)}
 
-  defp chat_nav_command(?G, 0), do: {:scroll, &UIState.scroll_to_bottom/1}
+  defp chat_nav_command(?G, 0), do: :bottom
   defp chat_nav_command(_cp, _mods), do: :passthrough
 
   @spec unpin_agent_chat_window(EditorState.t()) :: EditorState.t()

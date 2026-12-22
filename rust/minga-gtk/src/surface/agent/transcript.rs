@@ -189,6 +189,71 @@ pub fn format_hover_metadata(occurred_at_unix_ms: u64, usage: Option<Usage>) -> 
     }
 }
 
+/// Formats the metadata and contextual shortcut strip revealed while a transcript item holds keyboard focus.
+#[must_use]
+pub fn format_focus_metadata_line(
+    occurred_at_unix_ms: u64,
+    usage: Option<Usage>,
+    keys: &[&str],
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(meta) = format_hover_metadata(occurred_at_unix_ms, usage) {
+        parts.push(meta);
+    }
+    for key in keys {
+        if !key.is_empty() {
+            parts.push((*key).to_string());
+        }
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// Inline contextual shortcut hint for a focused activity rail.
+#[must_use]
+pub fn rail_focus_hint_text(folded: bool) -> &'static str {
+    if folded {
+        "\u{21a9} / za expand"
+    } else {
+        "\u{21a9} / za fold"
+    }
+}
+
+/// Tracks the per-conversation `rail_toggle_gen` baseline (`docs/GUI_PROTOCOL.md` section 0x1B).
+/// The first observed generation establishes the baseline and returns `None`; only strictly
+/// increasing generations with a non-zero `entry_id` return `Some(entry_id)`.
+pub fn next_rail_toggle_target(
+    baseline: &mut Option<u32>,
+    toggle_gen: u32,
+    entry_id: u32,
+) -> Option<u32> {
+    let Some(prev) = *baseline else {
+        *baseline = Some(toggle_gen);
+        return None;
+    };
+    if toggle_gen > prev {
+        *baseline = Some(toggle_gen);
+        (entry_id > 0).then_some(entry_id)
+    } else {
+        None
+    }
+}
+
+/// Transcript item currently holding keyboard focus (section 0x1B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranscriptFocusState {
+    pub entry_id: u32,
+    pub block_index: i32,
+}
+
+impl Default for TranscriptFocusState {
+    fn default() -> Self {
+        Self {
+            entry_id: 0,
+            block_index: -1,
+        }
+    }
+}
+
 fn add_usage(lhs: Usage, rhs: Usage) -> Usage {
     Usage {
         input: lhs.input.saturating_add(rhs.input),
@@ -1062,6 +1127,7 @@ struct RenderedTurn {
     hover_pill: Option<gtk::Label>,
     hover_meta_text: Rc<RefCell<String>>,
     hover_active: Rc<Cell<bool>>,
+    focus_meta_label: Option<gtk::Label>,
     header_widget: Option<gtk::Widget>,
     items: Vec<RenderedItem>,
 }
@@ -1114,6 +1180,9 @@ pub struct TranscriptView {
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
     reference_now_unix_ms: Rc<Cell<Option<u64>>>,
+    last_rail_toggle_gen: Cell<Option<u32>>,
+    focus_state: Cell<TranscriptFocusState>,
+    last_scrolled_focus: Cell<TranscriptFocusState>,
 }
 
 impl TranscriptView {
@@ -1283,6 +1352,9 @@ impl TranscriptView {
             pending_catch_up: Rc::new(Cell::new(false)),
             pill_hide_timer: Rc::new(RefCell::new(None)),
             reference_now_unix_ms: Rc::new(Cell::new(None)),
+            last_rail_toggle_gen: Cell::new(None),
+            focus_state: Cell::new(TranscriptFocusState::default()),
+            last_scrolled_focus: Cell::new(TranscriptFocusState::default()),
         });
 
         let _ = view.self_weak.set(Rc::downgrade(&view));
@@ -1745,6 +1817,9 @@ impl TranscriptView {
         if epoch_changed {
             self.rail_states.borrow_mut().clear();
             self.rail_scroll_states.borrow_mut().clear();
+            self.last_rail_toggle_gen.set(None);
+            self.last_scrolled_focus
+                .set(TranscriptFocusState::default());
             {
                 let mut state = self.follow.borrow_mut();
                 state.following = true;
@@ -1999,7 +2074,241 @@ impl TranscriptView {
             }
         }
         drop(rendered);
+        self.apply_focus_in_place(self.focus_state.get());
         self.update_sticky_bar();
+    }
+
+    /// Applies section `0x1B` (`transcript_focus`) in place: updates the per-conversation
+    /// `rail_toggle_gen` baseline, toggles the target rail on strictly increasing generations,
+    /// updates focus classes/metadata/hints without rebuilding live turn widgets, and scrolls
+    /// a newly focused item into view (pausing auto-follow).
+    pub fn apply_transcript_focus(
+        self: &Rc<Self>,
+        focused_entry_id: u32,
+        focused_block_index: i32,
+        rail_toggle_entry_id: u32,
+        rail_toggle_gen: u32,
+    ) {
+        let mut baseline = self.last_rail_toggle_gen.get();
+        let toggle_target =
+            next_rail_toggle_target(&mut baseline, rail_toggle_gen, rail_toggle_entry_id);
+        self.last_rail_toggle_gen.set(baseline);
+
+        if let Some(target_rail_id) = toggle_target {
+            let toggle_info = self.find_rail_toggle_info(target_rail_id);
+            if let Some((folded, attention_ids)) = toggle_info {
+                self.handle_rail_action(
+                    target_rail_id,
+                    RailUiAction::ToggleFold {
+                        folded: !folded,
+                        acknowledged_attention_ids: attention_ids,
+                    },
+                );
+            }
+        }
+
+        let next_focus = TranscriptFocusState {
+            entry_id: focused_entry_id,
+            block_index: focused_block_index,
+        };
+        self.focus_state.set(next_focus);
+        self.apply_focus_in_place(next_focus);
+
+        if next_focus.entry_id == 0 {
+            self.last_scrolled_focus
+                .set(TranscriptFocusState::default());
+        } else if next_focus != self.last_scrolled_focus.get() {
+            self.last_scrolled_focus.set(next_focus);
+            self.set_following(false);
+            self.scroll_to_focused_item(next_focus);
+        }
+    }
+
+    fn find_rail_toggle_info(&self, target_rail_id: u32) -> Option<(bool, Vec<u32>)> {
+        let rendered = self.rendered_turns.borrow();
+        for turn in rendered.iter() {
+            for item in &turn.items {
+                if let DisplayItem::ActivityRail {
+                    id,
+                    entries,
+                    is_active_phase,
+                    followed_by_prose,
+                } = &item.snapshot.item
+                    && *id == target_rail_id
+                {
+                    let analysis =
+                        RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
+                    return Some((
+                        item.snapshot.rail_folded,
+                        analysis.attention_entry_ids.clone(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    fn apply_focus_in_place(&self, focus: TranscriptFocusState) {
+        let rendered = self.rendered_turns.borrow();
+        for turn in rendered.iter() {
+            let mut turn_has_whole_focus = false;
+            let mut turn_focus_text = String::new();
+
+            if turn.speaker == Speaker::You {
+                let user_focused = focus.entry_id > 0
+                    && focus.block_index == -1
+                    && turn.user_entry_id == Some(focus.entry_id);
+                set_css_class(&turn.container, "minga-agent-item-focused", user_focused);
+                if user_focused {
+                    turn_has_whole_focus = true;
+                    turn_focus_text = format_focus_metadata_line(
+                        turn.occurred_at_unix_ms,
+                        None,
+                        &["Y copy", "i compose"],
+                    );
+                }
+            } else if turn.speaker == Speaker::Minga {
+                for item in &turn.items {
+                    match &item.snapshot.item {
+                        DisplayItem::ActivityRail { id, .. } => {
+                            let rail_focused = focus.entry_id > 0
+                                && focus.block_index == -1
+                                && *id == focus.entry_id;
+                            set_css_class(&item.widget, "minga-agent-item-focused", rail_focused);
+                            if let Some(hint) = find_descendant_with_class(
+                                &item.widget,
+                                "minga-agent-rail-focus-hint",
+                            )
+                            .and_then(|w| w.downcast::<gtk::Label>().ok())
+                            {
+                                hint.set_label(rail_focus_hint_text(item.snapshot.rail_folded));
+                                hint.set_visible(rail_focused);
+                            }
+                        }
+                        DisplayItem::Single { msg, .. } => {
+                            let is_msg_match = focus.entry_id > 0 && msg.id == focus.entry_id;
+                            let reply_focused = is_msg_match && focus.block_index == -1;
+                            set_css_class(&item.widget, "minga-agent-reply-focused", reply_focused);
+                            if reply_focused {
+                                turn_has_whole_focus = true;
+                                let has_code = message_has_code_blocks(&msg.body);
+                                let keys: &[&str] = if has_code {
+                                    &["Y copy", "y copy code", "i compose"]
+                                } else {
+                                    &["Y copy", "i compose"]
+                                };
+                                turn_focus_text = format_focus_metadata_line(
+                                    turn.occurred_at_unix_ms,
+                                    turn.usage,
+                                    keys,
+                                );
+                            }
+
+                            let mut code_cards = Vec::new();
+                            collect_descendants_with_class(
+                                &item.widget,
+                                "minga-agent-code-card",
+                                &mut code_cards,
+                            );
+                            for (idx, card) in code_cards.into_iter().enumerate() {
+                                let code_focused = is_msg_match
+                                    && focus.block_index >= 0
+                                    && usize::try_from(focus.block_index).ok() == Some(idx);
+                                set_css_class(&card, "minga-agent-item-focused", code_focused);
+                                if let Some(meta) =
+                                    find_descendant_with_class(&card, "minga-agent-focus-meta")
+                                        .and_then(|w| w.downcast::<gtk::Label>().ok())
+                                {
+                                    if code_focused {
+                                        let text = format_focus_metadata_line(
+                                            turn.occurred_at_unix_ms,
+                                            turn.usage,
+                                            &[
+                                                "y copy code",
+                                                "ga apply",
+                                                "Y copy reply",
+                                                "i compose",
+                                            ],
+                                        );
+                                        meta.set_label(&text);
+                                        meta.set_visible(!text.is_empty());
+                                    } else {
+                                        meta.set_visible(false);
+                                    }
+                                }
+                            }
+                        }
+                        DisplayItem::MilestoneGroup { .. }
+                        | DisplayItem::TimeDivider { .. }
+                        | DisplayItem::WorkingPlaceholder => {}
+                    }
+                }
+            }
+
+            if let Some(ref meta_lbl) = turn.focus_meta_label {
+                if turn_has_whole_focus && !turn_focus_text.is_empty() {
+                    meta_lbl.set_label(&turn_focus_text);
+                    meta_lbl.set_visible(true);
+                } else {
+                    meta_lbl.set_visible(false);
+                }
+            }
+        }
+    }
+
+    fn scroll_to_focused_item(&self, focus: TranscriptFocusState) {
+        let target_widget = self.find_focused_widget(focus);
+        let Some(widget) = target_widget else {
+            return;
+        };
+        let origin = graphene::Point::new(0.0, 0.0);
+        if let Some(pt) = widget.compute_point(&self.list_box, &origin) {
+            let vadj = self.scroller.vadjustment();
+            let page = vadj.page_size();
+            let max_val = (vadj.upper() - page).max(0.0);
+            let h = f64::from(widget.height());
+            let center_pad = ((page - h) * 0.5).max(0.0);
+            let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
+            let mut state = self.follow.borrow_mut();
+            state.programmatic_scroll = true;
+            drop(state);
+            vadj.set_value(target);
+            self.follow.borrow_mut().programmatic_scroll = false;
+        }
+    }
+
+    fn find_focused_widget(&self, focus: TranscriptFocusState) -> Option<gtk::Widget> {
+        let rendered = self.rendered_turns.borrow();
+        for turn in rendered.iter() {
+            if turn.speaker == Speaker::You && turn.user_entry_id == Some(focus.entry_id) {
+                return Some(turn.wrapper.clone());
+            }
+            for item in &turn.items {
+                match &item.snapshot.item {
+                    DisplayItem::ActivityRail { id, .. } if *id == focus.entry_id => {
+                        return Some(item.widget.clone());
+                    }
+                    DisplayItem::Single { msg, .. } if msg.id == focus.entry_id => {
+                        if focus.block_index >= 0 {
+                            let mut code_cards = Vec::new();
+                            collect_descendants_with_class(
+                                &item.widget,
+                                "minga-agent-code-card",
+                                &mut code_cards,
+                            );
+                            if let Ok(idx) = usize::try_from(focus.block_index)
+                                && let Some(card) = code_cards.get(idx)
+                            {
+                                return Some(card.clone());
+                            }
+                        }
+                        return Some(item.widget.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     fn reconcile_turn_items(
@@ -2046,7 +2355,11 @@ impl TranscriptView {
                     widget: new_widget,
                 };
             } else {
-                turn.container.append(&new_widget);
+                if let Some(ref meta) = turn.focus_meta_label {
+                    new_widget.insert_before(&turn.container, Some(meta));
+                } else {
+                    turn.container.append(&new_widget);
+                }
                 turn.items.push(RenderedItem {
                     snapshot: snap,
                     widget: new_widget,
@@ -2092,6 +2405,7 @@ impl TranscriptView {
                 hover_pill: None,
                 hover_meta_text: Rc::new(RefCell::new(String::new())),
                 hover_active: Rc::new(Cell::new(false)),
+                focus_meta_label: None,
                 header_widget: None,
                 items: rendered_items,
             };
@@ -2118,6 +2432,17 @@ impl TranscriptView {
                 widget,
             });
         }
+
+        let focus_meta_label = gtk::Label::builder()
+            .label("")
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-agent-focus-meta"])
+            .build();
+        container.append(&focus_meta_label);
 
         let hover_usage = if speaker == Speaker::Minga {
             usage
@@ -2180,6 +2505,7 @@ impl TranscriptView {
             hover_pill: Some(pill),
             hover_meta_text,
             hover_active,
+            focus_meta_label: Some(focus_meta_label),
             header_widget: None,
             items: rendered_items,
         }
@@ -2350,6 +2676,10 @@ impl TranscriptView {
         *self.last_transcript.borrow_mut() = None;
         self.rail_states.borrow_mut().clear();
         self.rail_scroll_states.borrow_mut().clear();
+        self.last_rail_toggle_gen.set(None);
+        self.focus_state.set(TranscriptFocusState::default());
+        self.last_scrolled_focus
+            .set(TranscriptFocusState::default());
         *self.active_user.borrow_mut() = None;
         self.sticky_wrap.set_visible(false);
         let mut rendered = self.rendered_turns.borrow_mut();
@@ -2374,6 +2704,54 @@ impl TranscriptView {
 
     pub fn list_box(&self) -> &gtk::Box {
         &self.list_box
+    }
+}
+
+fn set_css_class(widget: &impl IsA<gtk::Widget>, class: &str, active: bool) {
+    if active {
+        if !widget.has_css_class(class) {
+            widget.add_css_class(class);
+        }
+    } else if widget.has_css_class(class) {
+        widget.remove_css_class(class);
+    }
+}
+
+fn find_descendant_with_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+    if root.has_css_class(class) {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_descendant_with_class(&c, class) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn collect_descendants_with_class(root: &gtk::Widget, class: &str, out: &mut Vec<gtk::Widget>) {
+    if root.has_css_class(class) {
+        out.push(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        collect_descendants_with_class(&c, class, out);
+        child = c.next_sibling();
+    }
+}
+
+fn message_has_code_blocks(body: &MessageBody) -> bool {
+    match body {
+        MessageBody::AssistantMarkdown { blocks } => blocks.iter().any(|b| {
+            matches!(
+                b.content,
+                minga_wire::hand::agent_conversation::MarkdownContent::CodeBlock { .. }
+            )
+        }),
+        MessageBody::Assistant { text } => checked_text(text).contains("```"),
+        _ => false,
     }
 }
 
@@ -3172,5 +3550,38 @@ mod tests {
         assert!(!should_schedule_divider_refresh(true, None));
         assert!(!should_schedule_divider_refresh(false, Some(1_000)));
         assert!(!should_schedule_divider_refresh(true, Some(1_000)));
+    }
+
+    #[test]
+    fn rail_toggle_baseline_and_focus_metadata_formatting() {
+        let mut baseline = None;
+        // First observed value only establishes the baseline and never toggles.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 3, 17), None);
+        assert_eq!(baseline, Some(3));
+        // Repeated or lower generation never toggles.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 3, 17), None);
+        assert_eq!(next_rail_toggle_target(&mut baseline, 2, 17), None);
+        // Strictly increasing generation toggles non-zero target rail.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 4, 17), Some(17));
+        assert_eq!(baseline, Some(4));
+        // Zero entry id advances baseline without toggling.
+        assert_eq!(next_rail_toggle_target(&mut baseline, 5, 0), None);
+        assert_eq!(baseline, Some(5));
+
+        assert_eq!(rail_focus_hint_text(true), "\u{21a9} / za expand");
+        assert_eq!(rail_focus_hint_text(false), "\u{21a9} / za fold");
+
+        let usage = Usage {
+            input: 1200,
+            output: 345,
+            cache_read: 0,
+            cache_write: 0,
+            cost_micros: 0,
+        };
+        let line = format_focus_metadata_line(0, Some(usage), &["Y copy", "i compose"]);
+        assert_eq!(
+            line,
+            "\u{2191} 1,200 \u{2193} 345 \u{00b7} Y copy \u{00b7} i compose"
+        );
     }
 }

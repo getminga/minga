@@ -27,6 +27,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TurnRequest
   alias MingaEditor.Agent.Transcript
+  alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
@@ -1782,9 +1783,23 @@ defmodule MingaEditor.Commands.Agent do
 
   # ── Copy ───────────────────────────────────────────────────────────────────
 
-  @doc "Copies the code block at the cursor to the clipboard."
+  @doc "Copies the focused code block (or the code block at scroll when no item is focused) to the clipboard."
   @spec scope_copy_code_block(state()) :: state()
   def scope_copy_code_block(state) do
+    case state.workspace.agent_ui.panel.focused_transcript_item do
+      nil ->
+        copy_code_block_at_scroll(state)
+
+      {entry_id, block_index} ->
+        case focused_code_block(state.workspace.agent_ui.panel, entry_id, block_index) do
+          {:ok, _msg, _text, block, _idx} -> copy_to_clipboard(state, block.content, "code block")
+          :none -> state
+        end
+    end
+  end
+
+  @spec copy_code_block_at_scroll(state()) :: state()
+  defp copy_code_block_at_scroll(state) do
     case scroll_context(state) do
       nil ->
         state
@@ -1802,20 +1817,46 @@ defmodule MingaEditor.Commands.Agent do
     end
   end
 
-  @doc "Copies the full message at the cursor to the clipboard."
+  @doc "Copies the focused message (or the message at scroll when no item is focused) to the clipboard."
   @spec scope_copy_message(state()) :: state()
   def scope_copy_message(state) do
-    case scroll_context(state) do
-      nil -> state
-      {_id, msg, _offset, _type} -> copy_to_clipboard(state, Message.text(msg), "message")
+    case state.workspace.agent_ui.panel.focused_transcript_item do
+      nil ->
+        case scroll_context(state) do
+          nil -> state
+          {_id, msg, _offset, _type} -> copy_to_clipboard(state, Message.text(msg), "message")
+        end
+
+      {entry_id, _block_index} ->
+        case TranscriptNav.resolve_entry(state.workspace.agent_ui.panel.transcript, entry_id) do
+          {^entry_id, msg} -> copy_to_clipboard(state, Message.text(msg), "message")
+          nil -> state
+        end
     end
   end
 
   # ── Open code block ────────────────────────────────────────────────────────
 
-  @doc "Opens the code block at the cursor in an editor buffer."
+  @doc "Opens the focused code block (or the code block at scroll when no item is focused) in an editor buffer."
   @spec scope_open_code_block(state()) :: state()
   def scope_open_code_block(state) do
+    case state.workspace.agent_ui.panel.focused_transcript_item do
+      nil ->
+        open_code_block_at_scroll(state)
+
+      {entry_id, block_index} ->
+        case focused_code_block(state.workspace.agent_ui.panel, entry_id, block_index) do
+          {:ok, _msg, _text, block, _idx} ->
+            AgentSession.open_code_block(state, block.language, block.content)
+
+          :none ->
+            state
+        end
+    end
+  end
+
+  @spec open_code_block_at_scroll(state()) :: state()
+  defp open_code_block_at_scroll(state) do
     case scroll_context(state) do
       nil ->
         state
@@ -1841,14 +1882,46 @@ defmodule MingaEditor.Commands.Agent do
 
   # ── Apply code block ───────────────────────────────────────────────────────
 
-  @doc "Compares the code block with an existing file or creates an absent target."
+  @doc "Compares the focused code block (or the code block at scroll) with an existing file or creates an absent target."
   @spec scope_apply_code_block(state()) :: state()
   def scope_apply_code_block(state) do
     with id when is_binary(id) <- Conversations.focused_id(state),
          {:ok, %{ui: %{panel: panel}}} <- Conversations.fetch(state, id) do
-      apply_selected_code_block(state, scroll_context(panel))
+      apply_code_block_for_panel(state, panel)
     else
       _unavailable -> state
+    end
+  end
+
+  @spec apply_code_block_for_panel(state(), Panel.t()) :: state()
+  defp apply_code_block_for_panel(state, %Panel{focused_transcript_item: nil} = panel),
+    do: apply_selected_code_block(state, scroll_context(panel))
+
+  defp apply_code_block_for_panel(
+         state,
+         %Panel{focused_transcript_item: {entry_id, block_index}} = panel
+       ) do
+    case focused_code_block(panel, entry_id, block_index) do
+      {:ok, _msg, text, block, idx} -> apply_code_block(state, text, block, idx)
+      :none -> state
+    end
+  end
+
+  @spec focused_code_block(Panel.t(), pos_integer(), integer()) ::
+          {:ok, term(), String.t(), Markdown.code_block(), non_neg_integer()} | :none
+  defp focused_code_block(panel, entry_id, block_index) do
+    case TranscriptNav.resolve_entry(panel.transcript, entry_id) do
+      {^entry_id, {:assistant, text} = msg} when is_binary(text) ->
+        blocks = Markdown.extract_code_blocks(text)
+        idx = if block_index >= 0, do: block_index, else: 0
+
+        case Enum.at(blocks, idx) do
+          nil -> :none
+          block -> {:ok, msg, text, block, idx}
+        end
+
+      _other ->
+        :none
     end
   end
 
@@ -1951,12 +2024,11 @@ defmodule MingaEditor.Commands.Agent do
 
   # ── Pin message ────────────────────────────────────────────────────────────
 
-  @doc "Toggles the pinned state of the message at the cursor."
+  @doc "Toggles the pinned state of the focused message (or the message at scroll when no item is focused)."
   @spec scope_pin_message(state()) :: state()
   def scope_pin_message(state) do
-    with session when is_pid(session) <-
-           MingaEditor.State.Conversations.session(state),
-         {id, msg, _offset, _line_type} <- scroll_context(state),
+    with session when is_pid(session) <- MingaEditor.State.Conversations.session(state),
+         {id, msg} <- pinnable_message(state),
          false <- synthetic_display_message?(msg) do
       Session.toggle_pin(session, id)
     end
@@ -1964,6 +2036,22 @@ defmodule MingaEditor.Commands.Agent do
     state
   catch
     :exit, _ -> state
+  end
+
+  @spec pinnable_message(state()) :: {pos_integer(), term()} | nil
+  defp pinnable_message(state) do
+    panel = state.workspace.agent_ui.panel
+
+    case panel.focused_transcript_item do
+      nil ->
+        case scroll_context(state) do
+          {id, msg, _offset, _line_type} -> {id, msg}
+          nil -> nil
+        end
+
+      {entry_id, _block_index} ->
+        TranscriptNav.resolve_entry(panel.transcript, entry_id)
+    end
   end
 
   @spec synthetic_display_message?(term()) :: boolean()
@@ -1993,6 +2081,70 @@ defmodule MingaEditor.Commands.Agent do
       end)
 
     %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
+  end
+
+  @doc "Leaves the composer into transcript navigation, focusing the latest item when pinned or the item currently in view when scrolled up."
+  @spec scope_enter_transcript_nav(state()) :: state()
+  def scope_enter_transcript_nav(state) do
+    state =
+      update_agent_ui(state, fn ui ->
+        items = TranscriptNav.items(ui.panel.transcript)
+        target = TranscriptNav.item_at_scroll(ui.panel.transcript, items, ui.panel.scroll)
+
+        ui
+        |> PromptBuffer.set_input_focused(false)
+        |> UIState.clear_prefix()
+        |> UIState.focus_transcript_item(target)
+      end)
+
+    %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
+  end
+
+  @doc "Focuses the first navigable transcript item and syncs scroll to it."
+  @spec scope_focus_first_item(state()) :: state()
+  def scope_focus_first_item(state) do
+    update_agent_ui(state, fn ui ->
+      first = ui.panel.transcript |> TranscriptNav.items() |> TranscriptNav.first()
+      ui |> UIState.focus_transcript_item(first) |> scroll_to_first_item(first)
+    end)
+  end
+
+  @spec scroll_to_first_item(UIState.t(), TranscriptNav.target() | nil) :: UIState.t()
+  defp scroll_to_first_item(ui, nil), do: UIState.scroll_to_top(ui)
+
+  defp scroll_to_first_item(ui, {entry_id, _block_index}) do
+    case TranscriptProjection.start_line(ui.panel.transcript, entry_id) do
+      line when is_integer(line) and line > 0 -> UIState.set_scroll(ui, line)
+      _top -> UIState.scroll_to_top(ui)
+    end
+  end
+
+  @doc "Toggles the focused activity rail via the one-shot rail toggle signal; no-op on non-rail items."
+  @spec scope_toggle_focused_rail(state()) :: state()
+  def scope_toggle_focused_rail(state) do
+    update_agent_ui(state, fn ui ->
+      items = TranscriptNav.items(ui.panel.transcript)
+      UIState.toggle_focused_rail(ui, items)
+    end)
+  end
+
+  @doc "Toggles the focused activity rail, or focuses the composer for all other items."
+  @spec scope_activate_focused(state()) :: state()
+  def scope_activate_focused(state) do
+    ui = state.workspace.agent_ui
+    items = TranscriptNav.items(ui.panel.transcript)
+
+    case ui.panel.focused_transcript_item do
+      {entry_id, -1} = target ->
+        if TranscriptNav.kind_for(items, target) == :rail do
+          update_agent_ui(state, &UIState.trigger_rail_toggle(&1, entry_id))
+        else
+          scope_focus_input(state)
+        end
+
+      _other ->
+        scope_focus_input(state)
+    end
   end
 
   @doc "Unfocuses the input field and closes the agent split pane."
@@ -2155,7 +2307,7 @@ defmodule MingaEditor.Commands.Agent do
   @spec dismiss_agent_input_or_return(state()) :: state()
   defp dismiss_agent_input_or_return(state) do
     if state.workspace.agent_ui.panel.input_focused do
-      scope_unfocus_input(state)
+      scope_enter_transcript_nav(state)
     else
       return_to_editor(state)
     end
@@ -2497,6 +2649,9 @@ defmodule MingaEditor.Commands.Agent do
   # via the `scope` field, so individual command functions no
   # longer need internal guards.
   @scoped_agent_commands [
+    {:agent_nav_top, "Focus first transcript item", :scope_focus_first_item},
+    {:agent_toggle_focused_rail, "Toggle focused activity rail", :scope_toggle_focused_rail},
+    {:agent_activate_focused, "Activate focused item or focus input", :scope_activate_focused},
     {:agent_toggle_all_collapse, "Toggle all collapsible agent blocks",
      :scope_toggle_all_collapse},
     {:agent_copy_code_block, "Copy code block", :scope_copy_code_block},

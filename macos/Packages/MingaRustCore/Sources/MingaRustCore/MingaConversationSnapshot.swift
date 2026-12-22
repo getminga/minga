@@ -53,7 +53,11 @@ public final class MingaConversationSnapshot: @unchecked Sendable {
             paneLabel: raw.pane_label, modelPill: MingaText.display(raw.model_pill),
             stopKeyHint: MingaText.display(raw.stop_key_hint),
             sessionStartedAtUnixMs: raw.session_started_at_unix_ms,
-            replyReviewKey: MingaText.display(raw.reply_review_key)
+            replyReviewKey: MingaText.display(raw.reply_review_key),
+            focusedEntryID: raw.focused_entry_id,
+            focusedBlockIndex: raw.focused_block_index,
+            railToggleEntryID: raw.rail_toggle_entry_id,
+            railToggleGen: raw.rail_toggle_gen
         )
     }
 
@@ -164,6 +168,14 @@ public struct MingaAgentChat: Sendable, Equatable {
     public let sessionStartedAtUnixMs: UInt64
     /// The active Review shortcut, empty when no shortcut reaches Review (section 0x19). Display text: the shell shows it and never sends it back.
     public let replyReviewKey: String
+    /// Stable entry id holding transcript keyboard focus; 0 for none (section 0x1B).
+    public let focusedEntryID: UInt32
+    /// Focused fenced code block index (-1 for whole entry or activity rail; section 0x1B).
+    public let focusedBlockIndex: Int32
+    /// Entry id of the activity rail targeted by the one-shot toggle signal; 0 for none (section 0x1B).
+    public let railToggleEntryID: UInt32
+    /// Monotonic generation of the one-shot activity rail toggle signal; 0 for none (section 0x1B).
+    public let railToggleGen: UInt32
 
     /// The chat a fresh session starts with.
     static let hidden = MingaAgentChat(
@@ -172,7 +184,8 @@ public struct MingaAgentChat: Sendable, Equatable {
         draftAttachmentCount: 0, draftAttachmentOffer: 0, question: nil, stopTarget: nil, promptPresentation: 0,
         queueTarget: nil, lifecycle: nil, composerHints: [], continueTarget: nil, title: "", contextUsage: nil,
         pendingModelChange: "", thinkingOptions: [], paneLabel: 0, modelPill: "", stopKeyHint: "",
-        sessionStartedAtUnixMs: 0, replyReviewKey: ""
+        sessionStartedAtUnixMs: 0, replyReviewKey: "",
+        focusedEntryID: 0, focusedBlockIndex: -1, railToggleEntryID: 0, railToggleGen: 0
     )
 }
 

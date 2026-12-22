@@ -113,6 +113,10 @@ fn chat(chat: &Chat) -> neutral::Chat {
         stop_key_hint: _,
         session_started_at_unix_ms: _,
         reply_review_key: _,
+        focused_entry_id: _,
+        focused_block_index: _,
+        rail_toggle_entry_id: _,
+        rail_toggle_gen: _,
     } = chat.clone();
     neutral::Chat {
         visible,

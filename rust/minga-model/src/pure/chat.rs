@@ -64,6 +64,14 @@ pub struct Chat {
     pub session_started_at_unix_ms: u64,
     /// The last section 0x19's Review shortcut, held as sent. Absent or empty: no shortcut reaches Review.
     pub reply_review_key: Vec<u8>,
+    /// Section 0x1B: stable entry id holding transcript keyboard focus (0 for none).
+    pub focused_entry_id: u32,
+    /// Section 0x1B: focused fenced code block index, decoded from wire two's-complement `u32` (-1 for whole entry/rail).
+    pub focused_block_index: i32,
+    /// Section 0x1B: entry id of the activity rail targeted by the one-shot toggle signal (0 for none).
+    pub rail_toggle_entry_id: u32,
+    /// Section 0x1B: monotonically increasing generation for the one-shot rail toggle signal (0 for none).
+    pub rail_toggle_gen: u32,
 }
 
 impl Default for Chat {
@@ -100,6 +108,10 @@ impl Default for Chat {
             stop_key_hint: Vec::new(),
             session_started_at_unix_ms: 0,
             reply_review_key: Vec::new(),
+            focused_entry_id: 0,
+            focused_block_index: -1,
+            rail_toggle_entry_id: 0,
+            rail_toggle_gen: 0,
         }
     }
 }
@@ -169,5 +181,11 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
             chat.reply_review_key = reply.review_key.clone();
         }
         AgentChatSection::StopKeyHint(hint) => chat.stop_key_hint = hint.key.clone(),
+        AgentChatSection::TranscriptFocus(focus) => {
+            chat.focused_entry_id = focus.focused_entry_id;
+            chat.focused_block_index = focus.focused_block_index as i32;
+            chat.rail_toggle_entry_id = focus.rail_toggle_entry_id;
+            chat.rail_toggle_gen = focus.rail_toggle_gen;
+        }
     }
 }

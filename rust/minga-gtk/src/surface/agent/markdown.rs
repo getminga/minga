@@ -540,6 +540,17 @@ fn render_code_card(
         .build();
     card.append(&scroller);
 
+    let focus_meta = gtk::Label::builder()
+        .label("")
+        .xalign(0.0)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .visible(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-agent-focus-meta"])
+        .build();
+    card.append(&focus_meta);
+
     let accessible = format!(
         "Code block, {title_str}, {} lines, {}",
         lines.len(),

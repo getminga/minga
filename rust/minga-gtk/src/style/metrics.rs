@@ -256,6 +256,12 @@ pub mod conversation {
     pub const HOVER_META_PILL_OPACITY: f64 = 0.92;
     /// `ConversationMetrics.hoverMetaBorderOpacity`: 0.35 hairline border opacity for the hover-only timestamp and usage pill.
     pub const HOVER_META_BORDER_OPACITY: f64 = 0.35;
+    /// `ConversationMetrics.focusBarWidth`: 2 px leading focus accent bar width on keyboard-focused transcript items.
+    pub const FOCUS_BAR_WIDTH_PX: u32 = spacing::HAIRLINE;
+    /// `ConversationMetrics.focusWashOpacity`: 0.06 subtle focus wash opacity behind keyboard-focused transcript items.
+    pub const FOCUS_WASH_OPACITY: f64 = 0.06;
+    /// `ConversationMetrics.focusBorderOpacity`: 0.65 focus border opacity on keyboard-focused user prompt cards.
+    pub const FOCUS_BORDER_OPACITY: f64 = 0.65;
 }
 
 /// Act menu overlay measurements (`macos/Sources/Views/Overlays/ActMenuOverlay.swift`).
@@ -667,6 +673,15 @@ mod tests {
             format!(
                 "static let milestoneMaxLength: Int = {}\n",
                 conversation::MILESTONE_MAX_LENGTH
+            ),
+            "static let focusBarWidth: CGFloat = Spacing.hairline\n".to_string(),
+            format!(
+                "static let focusWashOpacity: Double = {}\n",
+                conversation::FOCUS_WASH_OPACITY
+            ),
+            format!(
+                "static let focusBorderOpacity: Double = {}\n",
+                conversation::FOCUS_BORDER_OPACITY
             ),
         ] {
             assert!(

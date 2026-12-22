@@ -4,7 +4,7 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
   Matches the visual segmentation used by the native frontends (`AgentChatView.swift` and `rust/minga-gtk/src/surface/agent/transcript.rs`):
 
-  - `{:usage, _}` entries are skipped without breaking an activity rail (they fold onto the closing reply).
+  - `{:usage, _}` entries flush any open activity rail and are skipped, matching macOS `AgentChatView.swift` and GTK `rust/minga-gtk/src/surface/agent/transcript.rs`.
   - Consecutive `{:thinking, ...}` and `{:tool_call, _}` (or `{:styled_tool_call, _, _}`) entries collapse into a single `:rail` item anchored at the first entry's stable id.
   - `{:user, ...}` entries become standalone `:user` items.
   - `{:assistant, text}` entries become a `:reply` item followed by one `:code_block` item per fenced code block returned by `MingaAgent.Markdown.extract_code_blocks/1` (0-based `block_index`).
@@ -92,6 +92,95 @@ defmodule MingaEditor.Agent.TranscriptNav do
     end)
   end
 
+  @doc "Resolves the navigable item visible at `scroll`, falling back to `last(items)` when pinned or when line offsets are unavailable."
+  @spec item_at_scroll(TranscriptProjection.t(), [item()], Minga.Editing.Scroll.t()) ::
+          target() | nil
+  def item_at_scroll(_projection, [], _scroll), do: nil
+  def item_at_scroll(_projection, items, %{pinned: true}), do: last(items)
+
+  def item_at_scroll(%TranscriptProjection{} = projection, items, scroll) do
+    case TranscriptProjection.line_count(projection) do
+      0 ->
+        last(items)
+
+      total ->
+        target_line = Minga.Editing.resolve_scroll(scroll, total, 1)
+
+        exact_item_at_line(projection, items, target_line) ||
+          enclosing_item_at_line(projection, items, target_line) ||
+          last(items)
+    end
+  end
+
+  @spec exact_item_at_line(TranscriptProjection.t(), [item()], non_neg_integer()) ::
+          target() | nil
+  defp exact_item_at_line(projection, items, target_line) do
+    case TranscriptProjection.line_at(projection, target_line) do
+      {id, {:assistant, text}, local_offset, :code} when is_binary(text) ->
+        block_idx = code_block_index_at_offset({:assistant, text}, local_offset)
+        find_target(items, id, block_idx)
+
+      {id, _msg, _offset, _type} ->
+        find_target(items, id, -1)
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec find_target([item()], pos_integer(), integer()) :: target() | nil
+  defp find_target(items, entry_id, block_idx) do
+    if Enum.any?(items, fn {id, blk, _kind} -> id == entry_id and blk == block_idx end),
+      do: {entry_id, block_idx}
+  end
+
+  @spec enclosing_item_at_line(TranscriptProjection.t(), [item()], non_neg_integer()) ::
+          target() | nil
+  defp enclosing_item_at_line(projection, items, target_line) do
+    projection
+    |> locate_items(items)
+    |> pick_enclosing_item(target_line)
+  end
+
+  @spec locate_items(TranscriptProjection.t(), [item()]) ::
+          [{non_neg_integer(), pos_integer(), integer()}]
+  defp locate_items(projection, items) do
+    Enum.flat_map(items, fn {id, block, _kind} ->
+      case TranscriptProjection.start_line(projection, id) do
+        line when is_integer(line) -> [{line, id, block}]
+        nil -> []
+      end
+    end)
+  end
+
+  @spec pick_enclosing_item([{non_neg_integer(), pos_integer(), integer()}], non_neg_integer()) ::
+          target() | nil
+  defp pick_enclosing_item([], _target_line), do: nil
+
+  defp pick_enclosing_item([{first_line, first_id, first_block} | _rest] = located, target_line) do
+    case Enum.filter(located, fn {line, _id, _blk} -> line <= target_line end) do
+      [] when first_line > target_line -> {first_id, first_block}
+      [] -> nil
+      matches -> matches |> List.last() |> then(fn {_line, id, blk} -> {id, blk} end)
+    end
+  end
+
+  @spec code_block_index_at_offset(MingaAgent.Message.t(), non_neg_integer()) :: non_neg_integer()
+  defp code_block_index_at_offset(message, offset) do
+    profile = MingaEditor.Agent.Transcript.line_profile(message)
+
+    {block, _in_code?} =
+      Enum.reduce(0..offset, {0, false}, fn local_line, {block, in_code?} ->
+        case MingaEditor.Agent.Transcript.line_type_at(profile, local_line) do
+          :code -> {block, true}
+          _other when in_code? -> {block + 1, false}
+          _other -> {block, false}
+        end
+      end)
+
+    block
+  end
+
   @doc "Resolves a visible transcript entry by stable id."
   @spec resolve_entry(TranscriptProjection.t() | [raw_entry()], pos_integer()) ::
           {pos_integer(), term()} | nil
@@ -114,7 +203,7 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
   @spec accumulate(pos_integer(), term(), [item()], pos_integer() | nil) ::
           {[item()], pos_integer() | nil}
-  defp accumulate(_id, {:usage, _usage}, acc, rail_id), do: {acc, rail_id}
+  defp accumulate(_id, {:usage, _usage}, acc, rail_id), do: {flush_rail(acc, rail_id), nil}
 
   defp accumulate(id, msg, acc, rail_id) when is_integer(id) and id > 0 do
     cond do

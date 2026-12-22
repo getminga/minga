@@ -293,6 +293,12 @@ public enum ConversationMetrics {
     public static let hoverMetaPillOpacity: Double = 0.92
     /// 0.35: hairline border opacity for the hover-only timestamp and token metadata pill.
     public static let hoverMetaBorderOpacity: Double = 0.35
+    /// 2pt: leading focus accent bar width on keyboard-focused replies, activity rails, and code blocks.
+    public static let focusBarWidth: CGFloat = Spacing.hairline
+    /// 0.06: subtle focus wash opacity behind keyboard-focused transcript items.
+    public static let focusWashOpacity: Double = 0.06
+    /// 0.65: focus border opacity on keyboard-focused user prompt cards.
+    public static let focusBorderOpacity: Double = 0.65
 
     private static func lineSpacing(for font: NSFont, lineHeight: CGFloat) -> CGFloat {
         max(0, lineHeight - (font.ascender - font.descender + font.leading))

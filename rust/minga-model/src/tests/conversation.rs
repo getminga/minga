@@ -11,7 +11,8 @@ use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     AgentTranscriptEntryDetails, GuiAgentChatModelPill, GuiAgentChatPaneLabel,
     GuiAgentChatPendingModelChange, GuiAgentChatReplyChrome, GuiAgentChatStopKeyHint,
-    GuiAgentChatThinkingOptions, GuiAgentTranscriptDetails, ThinkingOption,
+    GuiAgentChatThinkingOptions, GuiAgentChatTranscriptFocus, GuiAgentTranscriptDetails,
+    ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
 use minga_wire::hand::gui_agent_chat::{
@@ -574,6 +575,65 @@ fn the_stop_key_hint_is_held_as_sent_and_the_last_one_wins() {
             .stop_key_hint
             .is_empty()
     );
+}
+
+/// Section 0x1B (transcript_focus) decodes focused_block_index as two's-complement i32 (0xFFFFFFFF -> -1), defaults to (0, -1, 0, 0) when omitted, and clears when a subsequent chat omits 0x1B.
+#[test]
+fn transcript_focus_defaults_decodes_signed_block_index_and_clears_when_omitted() {
+    let mut model = model_with_transcript();
+    let held = |m: &Model| {
+        let chat = m.committed().conversation().chat();
+        (
+            chat.focused_entry_id,
+            chat.focused_block_index,
+            chat.rail_toggle_entry_id,
+            chat.rail_toggle_gen,
+        )
+    };
+    assert_eq!(held(&model), (0, -1, 0, 0));
+
+    // Whole entry or activity rail: wire 0xFFFFFFFF -> -1.
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                    focused_entry_id: 12,
+                    focused_block_index: u32::MAX,
+                    rail_toggle_entry_id: 0,
+                    rail_toggle_gen: 0,
+                }),
+            ])],
+        ),
+    ));
+    assert_eq!(held(&model), (12, -1, 0, 0));
+
+    // Code block index >= 0 plus rail toggle signal.
+    applied(apply(
+        &mut model,
+        &delta(
+            3,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::TranscriptFocus(GuiAgentChatTranscriptFocus {
+                    focused_entry_id: 42,
+                    focused_block_index: 2,
+                    rail_toggle_entry_id: 17,
+                    rail_toggle_gen: 3,
+                }),
+            ])],
+        ),
+    ));
+    assert_eq!(held(&model), (42, 2, 17, 3));
+
+    // Subsequent chat omitting 0x1B clears all four fields to defaults.
+    applied(apply(
+        &mut model,
+        &delta(4, vec![chat_command(vec![visible_header(1)])]),
+    ));
+    assert_eq!(held(&model), (0, -1, 0, 0));
 }
 
 fn detail(id: u32, filename: &[u8], stop_key: &[u8]) -> AgentTranscriptEntryDetails {

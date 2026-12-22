@@ -230,6 +230,65 @@ public final class AgentChatState {
     public func setModelPill(_ label: String) {
         if modelPill != label { modelPill = label }
     }
+
+    // ── Transcript keyboard focus (section 0x1B) ──
+
+    /// Stable entry id holding transcript keyboard focus (0 when none).
+    public private(set) var focusedEntryID: UInt32 = 0
+    /// Focused fenced code block index (-1 for whole entry or activity rail).
+    public private(set) var focusedBlockIndex: Int32 = -1
+    /// Entry id of the activity rail targeted by the one-shot toggle signal (0 when none).
+    public private(set) var railToggleEntryID: UInt32 = 0
+    /// Monotonically increasing generation for the one-shot rail toggle signal (0 when none).
+    public private(set) var railToggleGen: UInt32 = 0
+    /// Per-conversation baseline for `railToggleGen` (`docs/GUI_PROTOCOL.md` section 0x1B). Reset to nil on epoch change and hide.
+    private var lastRailToggleGen: UInt32?
+
+    public func setTranscriptFocus(
+        entryID: UInt32,
+        blockIndex: Int32,
+        railToggleEntryID: UInt32,
+        railToggleGen: UInt32
+    ) {
+        if focusedEntryID != entryID { focusedEntryID = entryID }
+        if focusedBlockIndex != blockIndex { focusedBlockIndex = blockIndex }
+        if self.railToggleEntryID != railToggleEntryID { self.railToggleEntryID = railToggleEntryID }
+        if self.railToggleGen != railToggleGen { self.railToggleGen = railToggleGen }
+    }
+
+    /// Consumes a one-shot rail toggle signal once per strictly increasing generation after establishing a baseline for the current conversation.
+    /// Returns true if a rail fold state was toggled.
+    @discardableResult
+    func applyPendingRailToggle(in segments: [AgentTranscriptSegment], messages: AgentTranscriptMessages) -> Bool {
+        guard let baseline = lastRailToggleGen else {
+            lastRailToggleGen = railToggleGen
+            return false
+        }
+        guard railToggleGen > baseline else { return false }
+        lastRailToggleGen = railToggleGen
+        guard railToggleEntryID > 0 else { return false }
+
+        let targetID = Int(railToggleEntryID)
+        for segment in segments {
+            guard case .rail(let firstMessageID) = segment.id,
+                  firstMessageID == targetID,
+                  case .rail(let range, let isActivePhase, _) = segment.kind else { continue }
+
+            let entries = Array(messages[range])
+            let currentChoices = railChoices(firstMessageID: firstMessageID)
+            let foldState = AgentActivityRailView.resolveFoldState(entries: entries, choices: currentChoices)
+            let isWorking = isActivePhase || entries.contains { AgentActivityRailView.spineState(of: $0) == .working }
+            let attentionIDs = AgentActivityRailView.attentionEntryIDs(in: entries)
+            setRailFolded(
+                !foldState.folded,
+                firstMessageID: firstMessageID,
+                isWorking: isWorking,
+                acknowledgedAttentionIDs: attentionIDs
+            )
+            return true
+        }
+        return false
+    }
     public private(set) var conversationRect: GUICellRect?
 
     public func placeConversation(_ rect: GUICellRect?) {
@@ -426,6 +485,7 @@ public final class AgentChatState {
     public func publishTranscript(_ messages: AgentTranscriptMessages, epoch: UInt32, truncated: Bool) {
         if epoch != transcriptEpoch {
             railChoicesByID.removeAll()
+            lastRailToggleGen = nil
         }
         self.messages = messages
         transcriptEpoch = epoch
@@ -436,6 +496,8 @@ public final class AgentChatState {
     public func hide() {
         visible = false
         railChoicesByID.removeAll()
+        lastRailToggleGen = nil
+        setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0)
         setTitle("")
         setContextUsage(nil)
         setPendingModelChange("")

@@ -425,6 +425,7 @@ fn chat_section_values(section: &AgentChatSection) -> (u8, ChatSectionPayload) {
         AgentChatSection::PaneTarget(_) => (0x18, ChatSectionPayload::Other),
         AgentChatSection::ReplyChrome(_) => (0x19, ChatSectionPayload::Other),
         AgentChatSection::StopKeyHint(_) => (0x1A, ChatSectionPayload::Other),
+        AgentChatSection::TranscriptFocus(_) => (0x1B, ChatSectionPayload::Other),
     }
 }
 

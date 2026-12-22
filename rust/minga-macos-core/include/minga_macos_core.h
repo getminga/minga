@@ -1807,6 +1807,14 @@ typedef struct MingaAgentChat {
     uint64_t session_started_at_unix_ms;
     /** The active Review shortcut, as sent; empty for none (section 0x19). */
     MingaBytes reply_review_key;
+    /** Stable entry id holding transcript keyboard focus; 0 for none (section 0x1B). */
+    uint32_t focused_entry_id;
+    /** Focused fenced code block index (-1 for whole entry or activity rail; section 0x1B). */
+    int32_t focused_block_index;
+    /** Entry id of the activity rail targeted by the one-shot toggle signal; 0 for none (section 0x1B). */
+    uint32_t rail_toggle_entry_id;
+    /** Monotonic generation of the one-shot activity rail toggle signal; 0 for none (section 0x1B). */
+    uint32_t rail_toggle_gen;
 } MingaAgentChat;
 
 /** The prompt's completion popup; `kind` is 0 an `@` mention, 1 a slash command. */
