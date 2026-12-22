@@ -63,6 +63,8 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
     assert %{"m a" => "alternate_file", "m t t" => "test_file"} = filetype_commands(ctx)
 
     :ok = MingaEditor.open_file(ctx.editor, text)
+    buffer = active_buffer(ctx)
+    on_exit(fn -> DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, buffer) end)
 
     assert filetype_commands(ctx) == %{
              "m t a" => "test_all",
@@ -70,7 +72,6 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
              "m t r" => "test_rerun"
            }
 
-    buffer = active_buffer(ctx)
     :ok = Buffer.set_filetype(buffer, :elixir)
     # The buffer publishes its deferred invalidation before answering this barrier.
     Call.state(buffer)
