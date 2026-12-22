@@ -2422,11 +2422,13 @@ extension ContentViewTests {
         #expect(fixture.completions.completions.count == 3)
     }
 
-    @Test("a local trackpad change presents before the BEAM echoes it")
+    @Test("a local trackpad change presents before its echo and stays put without another draw on release")
     func trackpadRedrawsWithoutCommit() throws {
         let fixture = try makeNativeViewFixture()
         defer { fixture.window.contentView = nil }
         let view = fixture.view
+        view.setCursorAnimationEnabled(false)
+        view.scrollerStyleDidChange(alwaysShowsScrollbar: true)
         _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
         view.draw(view.bounds)
         try fixture.completions.completePresentation(0)
@@ -2439,5 +2441,15 @@ extension ContentViewTests {
         let presented = try #require(fixture.dispatcher.visibleEditorPresentation)
         #expect(presented.snapshot.frameSeq == 1)
         #expect((presented.localTransform?.offset.y ?? 0) > 0)
+
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point, deltaY: 0, phase: .ended))
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 4)
+        view.invalidateLocalPresentation()
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform == presented.localTransform)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 6)
     }
 }
