@@ -1657,9 +1657,9 @@ extension ContentViewTests {
     func missingDrawableObservationRecoversOnce(missingAgain: Bool) async throws {
         let clock = ManualClock()
         var handoffs: [CAMetalDrawable] = []
-        let fixture = try makeNativeViewFixture { factories in
+        let fixture = try makeNativeViewFixture(configure: { factories in
             factories.present = { handoffs.append($0) }
-        }
+        })
         defer { fixture.window.contentView = nil }
         let view = fixture.view
         view.presentationObservationClock = clock
@@ -1716,9 +1716,9 @@ extension ContentViewTests {
     func retiredDrawableObservationIsInert() async throws {
         let clock = ManualClock()
         var handoffs: [CAMetalDrawable] = []
-        let fixture = try makeNativeViewFixture { factories in
+        let fixture = try makeNativeViewFixture(configure: { factories in
             factories.present = { handoffs.append($0) }
-        }
+        })
         defer { fixture.window.contentView = nil }
         let view = fixture.view
         view.presentationObservationClock = clock
@@ -1765,6 +1765,77 @@ extension ContentViewTests {
         #expect(view.presentationObservationTaskForTesting == nil)
         drawAtNextPresentationBoundary(view)
         #expect(fixture.completions.completions.count == 2)
+    }
+
+    @Test("an authoritative thumb reset consumes the obsolete pointer tail but never the next text gesture",
+          arguments: [false, true])
+    func authoritativeThumbResetRetiresPress(lostMouseUp: Bool) async throws {
+        let clock = ManualClock()
+        let spy = SpyEncoder()
+        weak var editor: EditorNSView?
+        var resetWindows: [UInt16] = []
+        let fixture = try makeNativeViewFixture(encoder: spy, applicationEffectSink: { effect in
+            guard case .scrollPresentationReset(let windowID) = effect else { return }
+            resetWindows.append(windowID)
+            editor?.resetScrollPresentation(windowId: windowID)
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        editor = view
+        view.setCursorAnimationEnabled(false)
+        view.scrollerStyleDidChange(alwaysShowsScrollbar: true)
+        view.thumbDragClock = clock
+        var held = true
+        view.thumbDragButtonIsHeld = { held }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+
+        func pointer(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            let point = view.convert(NSPoint(x: x, y: y), to: nil)
+            return try #require(mouseEvent(type: type, locationInWindow: point, windowNumber: fixture.window.windowNumber))
+        }
+        let trackX = view.bounds.width - 5
+        view.mouseDown(with: try pointer(.leftMouseDown, x: trackX, y: view.bounds.height * 0.2))
+        view.mouseDragged(with: try pointer(.leftMouseDragged, x: trackX, y: view.bounds.height * 0.5))
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        try #require((fixture.dispatcher.visibleEditorPresentation?.localTransform?.offset.y ?? 0) > 0)
+        let watch = try #require(view.thumbDragWatchTaskForTesting)
+        await clock.waitForSleepers(1)
+        let resetsBefore = resetWindows.count
+
+        // This sends the production application reset effect while the old button is still held.
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 4, scrollSeq: 1)
+        try #require(Array(resetWindows.dropFirst(resetsBefore)) == [1])
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.activeSurface?.content.scrollPresentation?.anchorTop == 4)
+        #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform == nil)
+
+        let actionStart = spy.actions.count
+        view.mouseDragged(with: try pointer(.leftMouseDragged, x: trackX, y: view.bounds.height * 0.7))
+        held = false
+        if !lostMouseUp {
+            view.mouseUp(with: try pointer(.leftMouseUp, x: trackX, y: view.bounds.height * 0.7))
+        }
+        clock.advance(by: .seconds(1))
+        await watch.value
+
+        let rowY = 2.5 * view.cellHeight
+        view.mouseDown(with: try pointer(.leftMouseDown, x: 2 * view.cellWidth, y: rowY))
+        view.mouseDragged(with: try pointer(.leftMouseDragged, x: 8 * view.cellWidth, y: rowY))
+        view.mouseUp(with: try pointer(.leftMouseUp, x: 8 * view.cellWidth, y: rowY))
+
+        let sent = spy.actions.dropFirst(actionStart)
+        #expect(!sent.contains { if case .scrollToLine = $0 { true } else { false } })
+        let pointerPhases = sent.compactMap { action -> UInt8? in
+            switch action {
+            case .mouse(_, _, _, _, let phase, _), .editorText(_, _, _, let phase, _, _, _, _, _): phase
+            default: nil
+            }
+        }
+        #expect(pointerPhases == [MOUSE_PRESS, MOUSE_DRAG, MOUSE_RELEASE])
     }
 
     enum ThumbReleaseSettlement: CaseIterable {
@@ -1918,7 +1989,7 @@ extension ContentViewTests {
           arguments: ViewRefusal.allCases)
     func redrawAfterRefusal(_ refusal: ViewRefusal) async throws {
         var refuse = false
-        let fixture = try makeNativeViewFixture { factories in
+        let fixture = try makeNativeViewFixture(configure: { factories in
             let present = factories.present
             factories.preSubmit = { _ in
                 if refuse && refusal == .submission { throw InjectedSubmissionFailure.failed }
@@ -1927,7 +1998,7 @@ extension ContentViewTests {
                 if refuse && refusal == .handoff { throw InjectedSubmissionFailure.failed }
                 try present(drawable)
             }
-        }
+        })
         defer { fixture.window.contentView = nil }
         let view = fixture.view
         _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
@@ -2251,10 +2322,10 @@ extension ContentViewTests {
         let spy = SpyEncoder()
         let realGPU = QueuedCompletionCoordinator()
         var drawable: CAMetalDrawable?
-        let fixture = try makeNativeViewFixture(encoder: spy) { factories in
+        let fixture = try makeNativeViewFixture(encoder: spy, configure: { factories in
             factories.observeCompletion = { realGPU.observeCompletion($0, $1) }
             factories.present = { drawable = $0; $0.present() }
-        }
+        })
         defer { fixture.window.contentView = nil }
         let view = fixture.view
         view.setCursorAnimationEnabled(false)

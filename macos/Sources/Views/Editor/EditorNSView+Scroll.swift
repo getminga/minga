@@ -101,8 +101,7 @@ extension EditorNSView {
               let snapshot = editorPresentationSnapshot,
               let surface = scrollIndicatorSurface(for: target, in: snapshot),
               let metrics = scrollTrackMetrics(for: surface) else {
-            scrollIndicatorTarget = nil
-            discardThumbDragPresentation()
+            discardCapturedScrollIndicator()
             return
         }
         let position = scrollTrackTarget(atY: y, metrics: metrics, content: surface.content)
@@ -138,6 +137,22 @@ extension EditorNSView {
         guard var session = thumbDragSession else { return }
         if let intent = session.cancelWithFlush() { sendScrollIndicatorIntent(intent) }
         discardThumbDragPresentation()
+    }
+
+    /// The old drag and release still belong to the scrollbar, never to editor text.
+    /// A fresh mouseDown clears the tail marker and starts a new route.
+    private func retireHeldScrollIndicatorPress() {
+        guard isDraggingScrollIndicator else { return }
+        isDraggingScrollIndicator = false
+        scrollIndicatorDragOffset = nil
+        leftMousePressActive = false
+        consumeLeftGestureTail = true
+    }
+
+    private func discardCapturedScrollIndicator(requestDraw: Bool = true) {
+        retireHeldScrollIndicatorPress()
+        scrollIndicatorTarget = nil
+        discardThumbDragPresentation(requestDraw: requestDraw)
     }
 
     private func discardThumbDragPresentation(requestDraw: Bool = true) {
@@ -201,8 +216,7 @@ extension EditorNSView {
 
         if let intent = outcome.intent, committed != nil { sendScrollIndicatorIntent(intent) }
         if outcome.finished {
-            if committed == nil || !isDraggingScrollIndicator { scrollIndicatorTarget = nil }
-            discardThumbDragPresentation(requestDraw: false)
+            discardCapturedScrollIndicator(requestDraw: false)
         } else {
             thumbDragSession = session
             let rowPitch = cellHeight * CGFloat(committedSnapshot.frameState.lineSpacing)
@@ -241,10 +255,7 @@ extension EditorNSView {
         switch session.phase {
         case .dragging:
             guard !thumbDragButtonIsHeld() else { return }
-            isDraggingScrollIndicator = false
-            scrollIndicatorDragOffset = nil
-            leftMousePressActive = false
-            consumeLeftGestureTail = true
+            retireHeldScrollIndicatorPress()
             endThumbDragPresentation()
         case .reconciling:
             if let snapshot = dispatcher.committedEditorSnapshot { reconcileThumbDragOutsideDraw(snapshot) }
@@ -1167,8 +1178,8 @@ extension EditorNSView {
         if trackpadGesture?.windowId == windowId, trackpadGesture?.fingersLifted == true {
             trackpadGesture = nil
         }
-        if let target = scrollIndicatorTarget, target.windowID == windowId, target.visualBasis != nil {
-            scrollIndicatorTarget = nil
+        if scrollIndicatorTarget?.windowID == windowId || thumbDragSession?.windowId == windowId {
+            discardCapturedScrollIndicator(requestDraw: false)
         }
         if scrollTargetWindowId == windowId { scrollTargetWindowId = nil }
         if scrollSettleWindowId == windowId { scrollSettleWindowId = nil }
@@ -1179,9 +1190,6 @@ extension EditorNSView {
         }
         if scrollHorizontalWindowId == windowId {
             resetHorizontalScrollPresentation()
-        }
-        if thumbDragSession?.windowId == windowId {
-            thumbDragSession = nil
         }
         scrollAccumulator.snapVertical()
         scrollSettleAnimator.cancel()
@@ -1221,16 +1229,14 @@ extension EditorNSView {
         // its animation so a stale whole-cell offset can't linger after the animator finishes on a
         // vanished pane.
         if Self.missingPresentationWindow(
-            candidateWindowIds: [scrollTargetWindowId, thumbDragSession?.windowId, scrollSettleWindowId,
-                                 scrollElasticWindowId, scrollHorizontalWindowId, trackpadGesture?.windowId],
+            candidateWindowIds: [scrollTargetWindowId, scrollIndicatorTarget?.windowID, thumbDragSession?.windowId,
+                                 scrollSettleWindowId, scrollElasticWindowId, scrollHorizontalWindowId, trackpadGesture?.windowId],
             availableWindowIds: availableWindowIds
         ) {
-            // The thumb-drag pane vanished: drop the session (no flush; the window is gone).
-            if let target = scrollIndicatorTarget, !availableWindowIds.contains(target.windowID) {
-                scrollIndicatorTarget = nil
-            }
             resetSmoothScrollState(requestDraw: requestDraw)
-            thumbDragSession = nil
+            if thumbDragSession != nil || scrollIndicatorTarget.map({ !availableWindowIds.contains($0.windowID) }) == true {
+                discardCapturedScrollIndicator(requestDraw: false)
+            }
         }
     }
 

@@ -6,7 +6,7 @@ import os
 
 private let focusLogger = Logger(subsystem: PortLogger.subsystem, category: "Focus")
 
-/// Owns AppKit focus reclamation and overlay key-routing lifetime for one editor view.
+/// Owns AppKit focus reclamation and window input observation for one editor view.
 @MainActor
 package final class EditorFocusPolicy: EditorFocusControlling {
     private static let maximumLoggedFirstResponderEvents = 32
@@ -22,7 +22,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var windowUpdateTask: Task<Void, Never>?
     private var applicationActivationTask: Task<Void, Never>?
     private var deferredReclaimTask: Task<Void, Never>?
-    private var agentKeyMonitor: Any?
+    private var windowEventMonitor: Any?
     private var nativeModalDepth = 0
     private var presentationFocusRequested = false
     private var firstResponderEventCount = 0
@@ -122,18 +122,18 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         return true
     }
 
-    deinit {
+    isolated deinit {
         firstResponderTask?.cancel()
         firstResponderTask = nil
         windowUpdateTask?.cancel()
         applicationActivationTask?.cancel()
         deferredReclaimTask?.cancel()
+        removeWindowEventMonitor()
     }
 
     /// Attaches the policy to the editor's current window and installs its focus hooks.
     package func attach(to window: NSWindow) {
         guard attachedWindow !== window else {
-            reconcileAgentKeyMonitor()
             applyDecodedOwner()
             return
         }
@@ -165,7 +165,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
                 self.applicationDidBecomeActive()
             }
         }
-        reconcileAgentKeyMonitor()
+        installWindowEventMonitor()
         scheduleDeferredReclaim()
     }
 
@@ -180,7 +180,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         applicationActivationTask = nil
         deferredReclaimTask?.cancel()
         deferredReclaimTask = nil
-        removeAgentKeyMonitor()
+        removeWindowEventMonitor()
         attachedWindow = nil
         presentationFocusRequested = false
     }
@@ -243,7 +243,6 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     package func agentOverlayVisibilityDidChange(_ visible: Bool) {
         guard agentOverlayVisible != visible else { return }
         agentOverlayVisible = visible
-        reconcileAgentKeyMonitor()
         applyDecodedOwner()
         if !visible {
             scheduleDeferredReclaim()
@@ -524,23 +523,33 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         )
     }
 
-    private func reconcileAgentKeyMonitor() {
-        guard agentOverlayVisible, attachedWindow != nil else {
-            removeAgentKeyMonitor()
-            return
-        }
-        guard agentKeyMonitor == nil else { return }
-
-        agentKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+    private func installWindowEventMonitor() {
+        guard let editorView = editorView as? EditorNSView else { return }
+        windowEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .keyDown, .keyUp, .flagsChanged,
+            .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
+            .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel,
+        ]) { [weak self, weak editorView] event in
             guard let self else { return event }
-            return self.routeAgentOverlayEvent(event)
+            switch event.type {
+            case .keyDown, .keyUp, .flagsChanged:
+                return self.routeAgentOverlayEvent(event)
+            default:
+                // Native chrome shares this window but does not call the editor's mouse handlers.
+                // Fence real pointer input before either surface can emit unsequenced work.
+                if let window = self.attachedWindow, event.window === window, editorView?.window === window,
+                   event.type != .scrollWheel || event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+                    editorView?.retireEarlyKeyOffer()
+                }
+                return event
+            }
         }
     }
 
-    private func removeAgentKeyMonitor() {
-        guard let agentKeyMonitor else { return }
-        NSEvent.removeMonitor(agentKeyMonitor)
-        self.agentKeyMonitor = nil
+    private func removeWindowEventMonitor() {
+        guard let windowEventMonitor else { return }
+        NSEvent.removeMonitor(windowEventMonitor)
+        self.windowEventMonitor = nil
     }
 }
 

@@ -1566,6 +1566,7 @@ struct ContentViewTests {
         orderWindowFront: Bool = false,
         encoder: OutboundActionEncoding = ClosureOutboundActionEncoder { _ in .accepted },
         harness: CoreFrameHarness? = nil,
+        applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink = { _ in },
         configure: (inout NativeRenderFactories) -> Void = { _ in }
     ) throws -> NativeViewFixture {
         let device = try #require(MTLCreateSystemDefaultDevice())
@@ -1580,7 +1581,7 @@ struct ContentViewTests {
         configure(&factories)
 
         let gui = GUIState()
-        let dispatcher = (harness ?? CoreFrameHarness()).makeDispatcher(guiState: gui)
+        let dispatcher = (harness ?? CoreFrameHarness()).makeDispatcher(guiState: gui, applicationEffectSink: applicationEffectSink)
         let view = try makeEditorNSView(
             gui: gui,
             dispatcher: dispatcher,

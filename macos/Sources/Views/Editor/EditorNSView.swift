@@ -270,7 +270,6 @@ package final class EditorNSView: MTKView {
 
     /// Window currently registered for key/resign notifications.
     private weak var observedWindow: NSWindow?
-    private var windowPointerMonitor: Any?
 
     /// Chat chrome leaves a transparent aperture over this same input/render surface.
     var agentChatVisible: Bool { focusPolicy.agentOverlayVisible }
@@ -462,7 +461,6 @@ package final class EditorNSView: MTKView {
     required init(coder: NSCoder) { fatalError("Not implemented") }
 
     isolated deinit {
-        if let windowPointerMonitor { NSEvent.removeMonitor(windowPointerMonitor) }
         redrawDisplayLink?.invalidate()
         if case .retry(let task) = redrawWakeup { task.cancel() }
         presentationObservationTask?.cancel()
@@ -1534,18 +1532,6 @@ package final class EditorNSView: MTKView {
 
         removeWindowObservers()
         observedWindow = window
-        // SwiftUI chrome shares this window but does not enter the editor's mouse handlers.
-        // Observe actual AppKit pointer input before either surface can emit unsequenced work.
-        windowPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: [
-            .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
-            .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel,
-        ]) { [weak self] event in
-            guard let self, self.pendingKeyEcho != nil, event.window === self.window else { return event }
-            if event.type != .scrollWheel || event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
-                self.retireEarlyKeyOffer()
-            }
-            return event
-        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -1615,10 +1601,6 @@ package final class EditorNSView: MTKView {
 
     /// Removes key-window notifications from the previously observed window.
     private func removeWindowObservers() {
-        if let windowPointerMonitor {
-            NSEvent.removeMonitor(windowPointerMonitor)
-            self.windowPointerMonitor = nil
-        }
         guard let observedWindow else { return }
         NotificationCenter.default.removeObserver(
             self,
