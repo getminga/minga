@@ -228,6 +228,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case findPasteboardSearch(text: String, direction: UInt8)
     case chatScrolledAwayFromBottom
     case chatReturnedToBottom
+    case chatVisibleAnchor(epoch: UInt32, entryID: UInt32, blockIndex: Int32)
     case scrollToLine(windowID: UInt16, generation: UInt64, line: UInt32)
     case scrollToVisualRank(windowID: UInt16, presentationID: UInt64, rank: UInt32)
     case foldToggleAtLine(windowID: UInt16, generation: UInt64, bufferLine: UInt32)

@@ -4308,6 +4308,22 @@ extension CoreCommittedStateTests {
         expectText(chat.stopKeyHint, object(expected["StopKeyHint"])?["Key"], "\(label) stop key hint")
         expectText(chat.replyReviewKey, object(expected["ReplyChrome"])?["ReviewKey"], "\(label) review key")
         #expect(UInt64(chat.sessionStartedAtUnixMs) == (object(expected["ReplyChrome"]).map { number($0["SessionStartedAtUnixMs"]) } ?? 0), "\(label) clock anchor")
+        if let focus = object(expected["TranscriptFocus"]) {
+            #expect(UInt64(chat.focusedEntryID) == number(focus["FocusedEntryID"]), "\(label) focused entry id")
+            let rawBlock = UInt32(truncatingIfNeeded: number(focus["FocusedBlockIndex"]))
+            #expect(chat.focusedBlockIndex == Int32(bitPattern: rawBlock), "\(label) focused block index")
+            #expect(UInt64(chat.railToggleEntryID) == number(focus["RailToggleEntryID"]), "\(label) rail toggle entry id")
+            #expect(UInt64(chat.railToggleGen) == number(focus["RailToggleGen"]), "\(label) rail toggle gen")
+            #expect(UInt64(chat.scrollCmd) == number(focus["ScrollCmd"]), "\(label) scroll cmd")
+            #expect(UInt64(chat.scrollGen) == number(focus["ScrollGen"]), "\(label) scroll gen")
+        } else {
+            #expect(chat.focusedEntryID == 0, "\(label) default focused entry id")
+            #expect(chat.focusedBlockIndex == -1, "\(label) default focused block index")
+            #expect(chat.railToggleEntryID == 0, "\(label) default rail toggle entry id")
+            #expect(chat.railToggleGen == 0, "\(label) default rail toggle gen")
+            #expect(chat.scrollCmd == 0, "\(label) default scroll cmd")
+            #expect(chat.scrollGen == 0, "\(label) default scroll gen")
+        }
         if let target = object(expected["PaneTarget"]) {
             #expect(chrome.agentPaneTarget.map { [UInt64($0.windowID), $0.generation] }
                 == [number(target["WindowID"]), number(target["Generation"])], "\(label) pane target")
@@ -4450,6 +4466,63 @@ extension CoreCommittedStateTests {
             == Array(repeating: shown, count: 5))
         #expect(candidate.id == "", "a candidate id is an identity and reads as empty")
         #expect(chat.stopTarget?.requestID == "request-1")
+    }
+
+    @Test("Suite 3k: transcript_focus decodes signed block index, defaults when omitted, and clears on subsequent frame")
+    func agentChatTranscriptFocus() throws {
+        func u32Bytes(_ value: UInt32) -> Data {
+            var out = Data()
+            Self.appendU32(&out, value)
+            return out
+        }
+        let cmdWithFocus: (UInt32, UInt32, UInt32, UInt32, UInt8, UInt32) -> Data = { entry, block, railEntry, railGen, scrollCmd, scrollGen in
+            var body = u32Bytes(entry) + u32Bytes(block) + u32Bytes(railEntry) + u32Bytes(railGen)
+            body.append(scrollCmd)
+            body.append(u32Bytes(scrollGen))
+            var out = Data([OP_GUI_AGENT_CHAT, 2, 0x01, 0, 2, 1, 0, 0x1B])
+            Self.appendU16(&out, UInt16(body.count))
+            out.append(body)
+            return out
+        }
+
+        var rust = MingaCoreSession()
+        let f1 = rust.feedData(Self.packet4(Self.overlayKeyframe([cmdWithFocus(12, UInt32.max, 0, 0, 0, 0)])))
+        #expect(f1.ok && f1.framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let chat1 = rust.conversationSnapshot().chat
+        #expect(chat1.focusedEntryID == 12)
+        #expect(chat1.focusedBlockIndex == -1)
+        #expect(chat1.railToggleEntryID == 0)
+        #expect(chat1.railToggleGen == 0)
+        #expect(chat1.scrollCmd == 0)
+        #expect(chat1.scrollGen == 0)
+
+        var delta2 = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        delta2.append(cmdWithFocus(42, 2, 17, 3, 1, 5))
+        delta2.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
+        let f2 = rust.feedData(Self.packet4(delta2))
+        #expect(f2.ok && f2.framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let chat2 = rust.conversationSnapshot().chat
+        #expect(chat2.focusedEntryID == 42)
+        #expect(chat2.focusedBlockIndex == 2)
+        #expect(chat2.railToggleEntryID == 17)
+        #expect(chat2.railToggleGen == 3)
+        #expect(chat2.scrollCmd == 1)
+        #expect(chat2.scrollGen == 5)
+
+        var delta3 = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 2, generation: 1)
+        delta3.append(Self.agentChatCmd(visible: true))
+        delta3.append(Self.commitFrameCmd(frameSeq: 3, inputSeq: 0))
+        let f3 = rust.feedData(Self.packet4(delta3))
+        #expect(f3.ok && f3.framesCommitted == 1)
+        let chat3 = rust.conversationSnapshot().chat
+        #expect(chat3.focusedEntryID == 0)
+        #expect(chat3.focusedBlockIndex == -1)
+        #expect(chat3.railToggleEntryID == 0)
+        #expect(chat3.railToggleGen == 0)
+        #expect(chat3.scrollCmd == 0)
+        #expect(chat3.scrollGen == 0)
     }
 }
 

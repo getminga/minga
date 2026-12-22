@@ -69,9 +69,9 @@ defmodule Minga.Keymap.ScopeTest do
       assert {:prefix, _node} = Scope.resolve_key(:agent, :normal, {?g, 0})
     end
 
-    test "gg resolves to move_to_document_start via prefix walk" do
+    test "gg resolves to agent_nav_top via prefix walk" do
       {:prefix, g_node} = Scope.resolve_key(:agent, :normal, {?g, 0})
-      assert {:command, :move_to_document_start} = Scope.resolve_key_in_node(g_node, {?g, 0})
+      assert {:command, :agent_nav_top} = Scope.resolve_key_in_node(g_node, {?g, 0})
     end
 
     test "gf selects completed step sources only in transcript Normal" do
@@ -91,14 +91,19 @@ defmodule Minga.Keymap.ScopeTest do
       assert {:prefix, _node} = Scope.resolve_key(:agent, :normal, {?z, 0})
     end
 
-    test "zA resolves to agent_toggle_all_collapse and stale fold keys are absent" do
+    test "za toggles focused rail, zA toggles all collapse, and stale fold keys are absent" do
       {:prefix, z_node} = Scope.resolve_key(:agent, :normal, {?z, 0})
 
+      assert {:command, :agent_toggle_focused_rail} = Scope.resolve_key_in_node(z_node, {?a, 0})
       assert {:command, :agent_toggle_all_collapse} = Scope.resolve_key_in_node(z_node, {?A, 0})
 
-      for key <- [?a, ?o, ?c, ?M, ?R] do
+      for key <- [?o, ?c, ?M, ?R] do
         assert :not_found = Scope.resolve_key_in_node(z_node, {key, 0})
       end
+    end
+
+    test "RET resolves to agent_activate_focused in normal mode" do
+      assert {:command, :agent_activate_focused} = Scope.resolve_key(:agent, :normal, {13, 0})
     end
 
     test "o is not a built-in agent collapse alias" do
@@ -244,7 +249,7 @@ defmodule Minga.Keymap.ScopeTest do
       end
     end
 
-    test "agent chat help advertises only the all-toggle collapse binding" do
+    test "agent chat help advertises focused-rail toggle and all-toggle collapse bindings" do
       groups = Scope.help_groups(:agent, :chat)
 
       {"Fold / Collapse", fold_bindings} =
@@ -252,7 +257,10 @@ defmodule Minga.Keymap.ScopeTest do
 
       all_bindings = Enum.flat_map(groups, fn {_category, bindings} -> bindings end)
 
-      assert [{"zA", "Toggle all collapsible blocks"}] = fold_bindings
+      assert [
+               {"za / Enter", "Toggle focused activity rail"},
+               {"zA", "Toggle all collapsible blocks"}
+             ] = fold_bindings
 
       removed_descriptions = [
         "Toggle collapse " <> "at cursor",

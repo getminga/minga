@@ -199,6 +199,7 @@ public struct AgentChatView: View {
         case startRemedy(AgentStartRemedy.Kind)
         case chatScrolledAwayFromBottom
         case chatReturnedToBottom
+        case chatVisibleAnchor(epoch: UInt32, entryID: UInt32, blockIndex: Int32)
         /// Accepts the composer completion row the BEAM named with this id, as Enter does.
         case acceptPromptCompletion(id: String)
     }
@@ -409,6 +410,22 @@ struct AgentConversationList: View {
         let peekSteps: [Wire.SubagentPeek.Step]?
     }
 
+    private struct ReportedAnchor: Equatable {
+        let epoch: UInt32
+        let entryID: UInt32
+        let blockIndex: Int32
+    }
+
+    private struct NavigableItemFramesKey: PreferenceKey {
+        static let defaultValue: [AgentTranscriptSegmentation.NavigableItemFrame] = []
+        static func reduce(
+            value: inout [AgentTranscriptSegmentation.NavigableItemFrame],
+            nextValue: () -> [AgentTranscriptSegmentation.NavigableItemFrame]
+        ) {
+            value.append(contentsOf: nextValue())
+        }
+    }
+
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionPaused) private var motionPaused
@@ -420,7 +437,12 @@ struct AgentConversationList: View {
     @State private var activePromptLastMaxY: CGFloat?
     @State private var isTranscriptOverflowing: Bool = false
     @State private var scrollOffsetY: CGFloat = 0
+    @State private var scrollContentHeight: CGFloat = 0
     @State private var transcriptViewportHeight: CGFloat = 0
+    @State private var navigableItemFrames: [AgentTranscriptSegmentation.NavigableItemFrame] = []
+    @State private var anchorDebounceTask: Task<Void, Never>?
+    @State private var lastReportedAnchor: ReportedAnchor?
+    @State private var scrollHandledFocusTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget?
     @State private var hoveredUserID: AgentTranscriptSegment.ID?
     @State private var hoveredReplySegments: [AgentTranscriptSegment.ID: AgentTranscriptSegment.ID] = [:]
     /// Whether auto-scroll should follow streaming output.
@@ -437,8 +459,13 @@ struct AgentConversationList: View {
             showWorkingTail: showWorkingTail
         )
         let liveRailID = segmentation.segments.last.flatMap { $0.isLiveActivity ? $0.id : nil }
+        let focusedTarget = AgentTranscriptSegmentation.FocusedTranscriptTarget(
+            entryID: state.focusedEntryID,
+            blockIndex: state.focusedBlockIndex
+        )
 
         ZStack {
+            ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 // Rows meet without spacing: each segment adds the gap its turn placement asks for, so one reply's rows form one box.
                 LazyVStack(spacing: 0) {
@@ -450,7 +477,8 @@ struct AgentConversationList: View {
                         segmentRow(
                             segment,
                             messages: messages,
-                            activeUserID: segmentation.activeUserID
+                            activeUserID: segmentation.activeUserID,
+                            focusedTarget: focusedTarget
                         )
                         .id(segment.id)
                         .transition(segment.isLiveActivity && !animationsDisabled ? .opacity : .identity)
@@ -473,6 +501,102 @@ struct AgentConversationList: View {
                 peekSteps: peekState?.metadata.steps
             ), initial: true) {
                 state.reconcileRailChoices(in: segmentation.segments, messages: messages)
+                state.applyPendingRailToggle(in: segmentation.segments, messages: messages)
+            }
+            .onChange(of: state.pendingRailToggleRevision, initial: true) {
+                state.applyPendingRailToggle(in: segmentation.segments, messages: messages)
+            }
+            .onChange(of: state.pendingScrollCommandRevision, initial: true) {
+                guard let cmd = state.consumePendingScrollCommand() else { return }
+                let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
+                switch cmd {
+                case .pageDown:
+                    let delta = (transcriptViewportHeight * 0.5).rounded()
+                    guard delta > 0 else { return }
+                    let maxY = max(0, scrollContentHeight - transcriptViewportHeight)
+                    let nextY = min(maxY, max(0, scrollOffsetY + delta))
+                    guard abs(nextY - scrollOffsetY) >= 0.5 else { return }
+                    setScrolledUp(true)
+                    withAnimation(animation) {
+                        position.scrollTo(y: nextY)
+                    }
+                    scheduleDebouncedAnchorReport()
+                case .pageUp:
+                    let delta = (transcriptViewportHeight * 0.5).rounded()
+                    guard delta > 0 else { return }
+                    let nextY = max(0, scrollOffsetY - delta)
+                    guard abs(nextY - scrollOffsetY) >= 0.5 else { return }
+                    setScrolledUp(true)
+                    withAnimation(animation) {
+                        position.scrollTo(y: nextY)
+                    }
+                    scheduleDebouncedAnchorReport()
+                case .bottom:
+                    scrollHandledFocusTarget = focusedTarget.entryID > 0 ? focusedTarget : nil
+                    setScrolledUp(false)
+                    scrollToBottom()
+                case .top:
+                    scrollHandledFocusTarget = focusedTarget.entryID > 0 ? focusedTarget : nil
+                    setScrolledUp(true)
+                    withAnimation(animation) {
+                        position.scrollTo(edge: .top)
+                    }
+                    scheduleDebouncedAnchorReport()
+                }
+            }
+            .onChange(of: state.transcriptEpoch) { _, _ in
+                cancelPendingAnchorReport()
+                lastReportedAnchor = nil
+                scrollHandledFocusTarget = nil
+                navigableItemFrames = []
+            }
+            .onChange(of: state.visible) { _, visible in
+                if !visible {
+                    cancelPendingAnchorReport()
+                    lastReportedAnchor = nil
+                    scrollHandledFocusTarget = nil
+                }
+            }
+            .onDisappear {
+                cancelPendingAnchorReport()
+            }
+            .onPreferenceChange(NavigableItemFramesKey.self) { frames in
+                navigableItemFrames = frames
+            }
+            .onChange(of: focusedTarget) { _, target in
+                guard !AgentTranscriptSegmentation.shouldSkipFocusScroll(
+                    target: target,
+                    handledByScrollCommand: &scrollHandledFocusTarget
+                ) else {
+                    return
+                }
+                let decision = AgentTranscriptSegmentation.focusScrollDecision(
+                    entryID: target.entryID,
+                    blockIndex: target.blockIndex,
+                    following: shouldAutoScroll,
+                    in: segmentation.segments,
+                    messages: messages
+                )
+                switch decision {
+                case .keepFollowing:
+                    return
+                case .resumeFollowAndScrollToBottom:
+                    setScrolledUp(false)
+                    scrollToBottom()
+                case .pauseFollowAndCenter:
+                    setScrolledUp(true)
+                    let targetInt = Int(target.entryID)
+                    let segmentID: AgentTranscriptSegment.ID = segmentation.segments.contains(where: { $0.id == .rail(targetInt) })
+                        ? .rail(targetInt)
+                        : .message(targetInt)
+                    let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
+                    withAnimation(animation) {
+                        position.scrollTo(id: segmentID, anchor: .center)
+                        if target.blockIndex >= 0 {
+                            proxy.scrollTo("code-\(target.entryID)-\(target.blockIndex)", anchor: .center)
+                        }
+                    }
+                }
             }
             .onScrollGeometryChange(for: TranscriptScrollGeometry.self) { geometry in
                 TranscriptScrollGeometry(
@@ -484,6 +608,7 @@ struct AgentConversationList: View {
             } action: { old, new in
                 transcriptViewportHeight = new.visibleHeight
                 scrollOffsetY = new.offsetY
+                scrollContentHeight = new.contentHeight
                 isTranscriptOverflowing = new.contentHeight > new.visibleHeight + Spacing.xl
                 // Output that outruns the view is not a scroll, so it never shows the pill or tells the BEAM that you scrolled away.
                 switch TranscriptFollow.decide(following: shouldAutoScroll, turnActive: state.hasActiveTurn, from: old, to: new) {
@@ -491,7 +616,11 @@ struct AgentConversationList: View {
                     setScrolledUp(false)
                     if catchUp { scrollToBottom() }
                 case .holding:
+                    let wasScrolledUp = userHasScrolledUp
                     setScrolledUp(true)
+                    if wasScrolledUp {
+                        scheduleDebouncedAnchorReport()
+                    }
                 }
             }
             .onChange(of: segmentation.activeUserID) { _, _ in
@@ -510,6 +639,7 @@ struct AgentConversationList: View {
                 if shouldAutoScroll && (state.hasActiveTurn || followStreamingRevisions) {
                     scrollToBottom()
                 }
+            }
             }
 
             if let activeUserID = segmentation.activeUserID,
@@ -580,7 +710,8 @@ struct AgentConversationList: View {
     private func segmentRow(
         _ segment: AgentTranscriptSegment,
         messages: AgentTranscriptMessages,
-        activeUserID: Int?
+        activeUserID: Int?,
+        focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget
     ) -> some View {
         let placement = segment.placement
         if placement.speaker == .system {
@@ -593,12 +724,25 @@ struct AgentConversationList: View {
                 occurredAtUnixMs: segment.occurredAtUnixMs,
                 usage: nil
             ).joined(separator: " · ")
+            let isUserFocused: Bool = {
+                guard case .message(let offset) = segment.kind else { return false }
+                return focusedTarget.entryID > 0
+                    && focusedTarget.blockIndex == -1
+                    && Int(focusedTarget.entryID) == messages[offset].id
+            }()
             let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
-                    messageView(messages[offset], index: offset)
+                    messageView(messages[offset], index: offset, focusedTarget: focusedTarget, segment: segment)
                 default:
                     EmptyView()
+                }
+                if isUserFocused {
+                    AgentFocusedMetaStrip(
+                        occurredAtUnixMs: segment.occurredAtUnixMs,
+                        usage: nil,
+                        keys: ["Y copy", "i compose"]
+                    )
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -609,13 +753,31 @@ struct AgentConversationList: View {
                 let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
                 let borderOpacity = theme.isLightSurface ? ConversationMetrics.userCardBorderOpacityLight : ConversationMetrics.userCardBorderOpacity
                 shape.fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
-                    .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(borderOpacity), lineWidth: Spacing.pixel))
+                    .overlay {
+                        if isUserFocused {
+                            shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                        }
+                    }
+                    .overlay(
+                        shape.strokeBorder(
+                            isUserFocused
+                                ? theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity)
+                                : theme.roleColor(.border).opacity(borderOpacity),
+                            lineWidth: Spacing.pixel
+                        )
+                    )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
             .overlay(alignment: .bottomTrailing) {
-                if hoveredUserID == segment.id, segment.occurredAtUnixMs > 0 {
+                if !isUserFocused, hoveredUserID == segment.id, segment.occurredAtUnixMs > 0 {
                     AgentHoverMetaPill(occurredAtUnixMs: segment.occurredAtUnixMs, usage: nil)
+                }
+            }
+            .background {
+                if case .message(let offset) = segment.kind,
+                   let id = UInt32(exactly: messages[offset].id), id > 0 {
+                    navigableFrameReporter(entryID: id, blockIndex: -1)
                 }
             }
             .onHover { hovering in
@@ -655,18 +817,32 @@ struct AgentConversationList: View {
                 occurredAtUnixMs: segment.occurredAtUnixMs,
                 usage: segment.usage
             ).joined(separator: " · ")
+            let isReplyFocused: Bool = {
+                guard case .message(let offset) = segment.kind else { return false }
+                return focusedTarget.entryID > 0
+                    && focusedTarget.blockIndex == -1
+                    && Int(focusedTarget.entryID) == messages[offset].id
+            }()
+            let replyHasCode: Bool = {
+                guard isReplyFocused, case .message(let offset) = segment.kind else { return false }
+                return Self.messageHasCodeBlocks(messages[offset])
+            }()
             VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
-                    messageView(messages[offset], index: offset)
+                    messageView(messages[offset], index: offset, focusedTarget: focusedTarget, segment: segment)
                 case .rail(let range, let isActivePhase, let followedByProse):
                     let railEntries = range.map { messages[$0] }
+                    let isRailFocused = focusedTarget.entryID > 0
+                        && focusedTarget.blockIndex == -1
+                        && railEntries.first.map { Int(focusedTarget.entryID) == $0.id } == true
                     AgentActivityRailView(
                         entries: railEntries,
                         state: state,
                         isActivePhase: isActivePhase,
                         followedByProse: followedByProse,
                         canStop: state.stopTarget?.keyHint != nil,
+                        isFocused: isRailFocused,
                         sendAction: toolCallAction
                     )
                 case .milestoneGroup(_, let labels):
@@ -682,16 +858,45 @@ struct AgentConversationList: View {
                         sendAction: nil
                     )
                 }
+                if isReplyFocused {
+                    AgentFocusedMetaStrip(
+                        occurredAtUnixMs: segment.occurredAtUnixMs,
+                        usage: segment.usage,
+                        keys: replyHasCode ? ["Y copy", "y copy code", "i compose"] : ["Y copy", "i compose"]
+                    )
+                }
                 if let footer = segment.footer {
                     AgentReplyFooterView(footer: footer, state: state, sendAction: sendAction)
                         .padding(.top, Spacing.xs)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, isReplyFocused ? Spacing.sm : 0)
             .padding(.top, placement.opens ? placement.gap.height : Spacing.xs)
             .padding(.bottom, placement.closes ? Spacing.xs : 0)
+            .background {
+                if isReplyFocused {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                if let target = segmentNavigableTarget(segment, messages: messages) {
+                    navigableFrameReporter(entryID: target.entryID, blockIndex: -1)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if isReplyFocused {
+                    Rectangle()
+                        .fill(theme.roleColor(.focus))
+                        .frame(width: ConversationMetrics.focusBarWidth)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
-                if placement.closes,
+                if !isReplyFocused,
+                   placement.closes,
                    let groupID = segment.replyGroupID,
                    hoveredReplySegments.values.contains(groupID),
                    segment.occurredAtUnixMs > 0 || segment.usage != nil {
@@ -793,11 +998,16 @@ struct AgentConversationList: View {
     static let mingaFill = 0.035
 
     @ViewBuilder
-    private func messageView(_ msg: ChatMessageEntry, index: Int) -> some View {
+    private func messageView(
+        _ msg: ChatMessageEntry,
+        index: Int,
+        focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget,
+        segment: AgentTranscriptSegment
+    ) -> some View {
         if let peekState, let step = peekState.stepsByEntryID[msg.id] {
             startedStep(step, state: peekState, window: peekState.metadata.parentWindowID, message: msg)
         } else {
-            standardMessageView(msg, index: index)
+            standardMessageView(msg, index: index, focusedTarget: focusedTarget, segment: segment)
         }
     }
 
@@ -837,7 +1047,12 @@ struct AgentConversationList: View {
     }
 
     @ViewBuilder
-    private func standardMessageView(_ msg: ChatMessageEntry, index: Int) -> some View {
+    private func standardMessageView(
+        _ msg: ChatMessageEntry,
+        index: Int,
+        focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget,
+        segment: AgentTranscriptSegment
+    ) -> some View {
         switch msg {
         case .user(_, let text):
             userMessage(text)
@@ -847,8 +1062,19 @@ struct AgentConversationList: View {
             assistantMessage { assistantBlock(text) }
         case .styledAssistant(_, let lines):
             assistantMessage { styledAssistantBlock(lines) }
-        case .assistantMarkdown(_, let blocks):
-            assistantMessage { assistantMarkdownBlock(blocks) }
+        case .assistantMarkdown(let id, let blocks):
+            let focusedBlockIdx = (focusedTarget.entryID > 0 && Int(focusedTarget.entryID) == id && focusedTarget.blockIndex >= 0)
+                ? Int(focusedTarget.blockIndex)
+                : nil
+            assistantMessage {
+                assistantMarkdownBlock(
+                    entryID: id,
+                    blocks: blocks,
+                    focusedCodeBlockIndex: focusedBlockIdx,
+                    parentOccurredAtUnixMs: segment.occurredAtUnixMs,
+                    parentUsage: segment.usage
+                )
+            }
         case .thinking(let id, let text, let collapsed, let durationMs):
             // Thinking is live while it is the newest untimed row of a running turn and has not folded yet.
             thinkingBlock(
@@ -1008,14 +1234,40 @@ struct AgentConversationList: View {
     }
 
     @ViewBuilder
-    private func assistantMarkdownBlock(_ blocks: [Wire.AgentMarkdownBlock]) -> some View {
+    private func assistantMarkdownBlock(
+        entryID: Int,
+        blocks: [Wire.AgentMarkdownBlock],
+        focusedCodeBlockIndex: Int?,
+        parentOccurredAtUnixMs: UInt64,
+        parentUsage: AgentTurnUsage?
+    ) -> some View {
         let items = Self.layoutMarkdownBlocks(blocks)
+        let codeBlockIndices: [Int: Int] = {
+            var map: [Int: Int] = [:]
+            var codeIdx = 0
+            for (offset, item) in items.enumerated() {
+                if case .block(let block, _) = item, block.kind == .codeBlock {
+                    map[offset] = codeIdx
+                    codeIdx += 1
+                }
+            }
+            return map
+        }()
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(items) { item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
                 switch item {
                 case .block(let block, let topSpacing):
-                    markdownBlockView(block)
-                        .padding(.top, topSpacing)
+                    let codeIdx = codeBlockIndices[offset]
+                    let isFocusedCode = codeIdx != nil && codeIdx == focusedCodeBlockIndex
+                    markdownBlockView(
+                        block,
+                        entryID: entryID,
+                        codeBlockIndex: codeIdx,
+                        isFocusedCode: isFocusedCode,
+                        parentOccurredAtUnixMs: parentOccurredAtUnixMs,
+                        parentUsage: parentUsage
+                    )
+                    .padding(.top, topSpacing)
                 case .extraSpace(_, let height):
                     Spacer().frame(height: height)
                 }
@@ -1025,7 +1277,14 @@ struct AgentConversationList: View {
     }
 
     @ViewBuilder
-    private func markdownBlockView(_ block: Wire.AgentMarkdownBlock) -> some View {
+    private func markdownBlockView(
+        _ block: Wire.AgentMarkdownBlock,
+        entryID: Int,
+        codeBlockIndex: Int?,
+        isFocusedCode: Bool,
+        parentOccurredAtUnixMs: UInt64,
+        parentUsage: AgentTurnUsage?
+    ) -> some View {
         switch block.kind {
         case .paragraph:
             markdownLines(block.lines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
@@ -1044,7 +1303,18 @@ struct AgentConversationList: View {
         case .spacer:
             EmptyView()
         case .codeBlock:
-            agentCodeCard(block)
+            agentCodeCard(
+                block,
+                isFocused: isFocusedCode,
+                parentOccurredAtUnixMs: parentOccurredAtUnixMs,
+                parentUsage: parentUsage
+            )
+            .background {
+                if let id = UInt32(exactly: entryID), id > 0, let codeIdx = codeBlockIndex {
+                    navigableFrameReporter(entryID: id, blockIndex: Int32(codeIdx))
+                }
+            }
+            .id(codeBlockIndex.map { "code-\(entryID)-\($0)" } ?? "code-\(entryID)-unknown")
         }
     }
 
@@ -1118,7 +1388,13 @@ struct AgentConversationList: View {
     }
 
     @ViewBuilder
-    private func agentCodeCard(_ block: Wire.AgentMarkdownBlock) -> some View {
+    private func agentCodeCard(
+        _ block: Wire.AgentMarkdownBlock,
+        isFocused: Bool = false,
+        parentOccurredAtUnixMs: UInt64 = 0,
+        parentUsage: AgentTurnUsage? = nil
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.lg)
         VStack(alignment: .leading, spacing: Spacing.sm) {
             HStack(spacing: Spacing.sm) {
                 Text(block.label.isEmpty ? "Code" : block.label)
@@ -1146,13 +1422,56 @@ struct AgentConversationList: View {
                 }
                 .padding(.vertical, Spacing.hairline)
             }
+
+            if isFocused {
+                AgentFocusedMetaStrip(
+                    occurredAtUnixMs: parentOccurredAtUnixMs,
+                    usage: parentUsage,
+                    keys: ["y copy code", "ga apply", "Y copy reply", "i compose"]
+                )
+            }
         }
         .padding(Spacing.md)
-        .background(RoundedRectangle(cornerRadius: Radius.lg).fill(theme.agentCodeBg))
-        .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(theme.agentCodeBorder.opacity(0.35), lineWidth: 1))
+        .background {
+            shape.fill(theme.agentCodeBg)
+                .overlay {
+                    if isFocused {
+                        shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                    }
+                }
+        }
+        .overlay(
+            shape.strokeBorder(
+                isFocused
+                    ? theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity)
+                    : theme.agentCodeBorder.opacity(0.35),
+                lineWidth: Spacing.pixel
+            )
+        )
+        .overlay(alignment: .leading) {
+            if isFocused {
+                Rectangle()
+                    .fill(theme.roleColor(.focus))
+                    .frame(width: ConversationMetrics.focusBarWidth)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .clipShape(shape)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(codeBlockAccessibilityLabel(block))
         .accessibilityHint("Horizontally scrolls code content.")
+    }
+
+    private static func messageHasCodeBlocks(_ message: ChatMessageEntry) -> Bool {
+        switch message {
+        case .assistantMarkdown(_, let blocks):
+            return blocks.contains { $0.kind == .codeBlock }
+        case .assistant(_, let text):
+            return text.contains("```")
+        default:
+            return false
+        }
     }
 
     private func codeBlockAccessibilityLabel(_ block: Wire.AgentMarkdownBlock) -> String {
@@ -1299,9 +1618,89 @@ struct AgentConversationList: View {
         userHasScrolledUp = scrolledUp
         if scrolledUp {
             sendAction?(.chatScrolledAwayFromBottom)
+            reportVisibleAnchorNow()
         } else {
+            cancelPendingAnchorReport()
+            lastReportedAnchor = nil
             sendAction?(.chatReturnedToBottom)
         }
+    }
+
+    private func cancelPendingAnchorReport() {
+        anchorDebounceTask?.cancel()
+        anchorDebounceTask = nil
+    }
+
+    private func scheduleDebouncedAnchorReport() {
+        cancelPendingAnchorReport()
+        let capturedEpoch = state.transcriptEpoch
+        anchorDebounceTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, userHasScrolledUp, state.visible, state.transcriptEpoch == capturedEpoch else {
+                return
+            }
+            anchorDebounceTask = nil
+            reportVisibleAnchorNow()
+        }
+    }
+
+    private func reportVisibleAnchorNow() {
+        guard userHasScrolledUp, state.visible else { return }
+        guard let anchor = AgentTranscriptSegmentation.selectCenterNavigableItem(
+            frames: navigableItemFrames,
+            viewportHeight: transcriptViewportHeight
+        ) else {
+            return
+        }
+        let report = ReportedAnchor(
+            epoch: state.transcriptEpoch,
+            entryID: anchor.entryID,
+            blockIndex: anchor.blockIndex
+        )
+        guard report != lastReportedAnchor else { return }
+        lastReportedAnchor = report
+        sendAction?(.chatVisibleAnchor(epoch: report.epoch, entryID: report.entryID, blockIndex: report.blockIndex))
+    }
+
+    private func segmentNavigableTarget(
+        _ segment: AgentTranscriptSegment,
+        messages: AgentTranscriptMessages
+    ) -> (entryID: UInt32, blockIndex: Int32)? {
+        switch segment.kind {
+        case .rail(let range, _, _):
+            guard let first = range.first, let id = UInt32(exactly: messages[first].id), id > 0 else { return nil }
+            return (id, -1)
+        case .message(let offset):
+            let msg = messages[offset]
+            guard let id = UInt32(exactly: msg.id), id > 0 else { return nil }
+            switch msg {
+            case .assistant, .assistantMarkdown:
+                return (id, -1)
+            default:
+                return nil
+            }
+        case .milestoneGroup, .timeDivider, .workingPlaceholder:
+            return nil
+        }
+    }
+
+    private func navigableFrameReporter(entryID: UInt32, blockIndex: Int32) -> some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .named("transcriptScroll"))
+            Color.clear.preference(
+                key: NavigableItemFramesKey.self,
+                value: [
+                    AgentTranscriptSegmentation.NavigableItemFrame(
+                        entryID: entryID,
+                        blockIndex: blockIndex,
+                        minY: frame.minY,
+                        maxY: frame.maxY
+                    ),
+                ]
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var toolCallAction: ViewActionHandler<AgentToolCallCard.Action>? {
@@ -1412,6 +1811,29 @@ private struct AgentHoverMetaPill: View {
                 .overlay(Capsule().strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.hoverMetaBorderOpacity), lineWidth: Spacing.pixel))
                 .padding(.trailing, Spacing.xs)
                 .padding(.bottom, Spacing.xs)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct AgentFocusedMetaStrip: View {
+    let occurredAtUnixMs: UInt64
+    let usage: AgentTurnUsage?
+    let keys: [String]
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        let meta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
+        let combined = (meta + keys).joined(separator: " · ")
+        if !combined.isEmpty {
+            Text(combined)
+                .font(Typography.font(.caption, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.top, Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -1648,6 +2070,140 @@ enum AgentTranscriptSegmentation {
         let segments: [AgentTranscriptSegment]
         let activeUserID: Int?
         let activeUserText: String?
+    }
+
+    enum FocusScrollDecision: Equatable {
+        case keepFollowing
+        case resumeFollowAndScrollToBottom
+        case pauseFollowAndCenter
+    }
+
+    struct FocusedTranscriptTarget: Equatable, Sendable {
+        let entryID: UInt32
+        let blockIndex: Int32
+    }
+
+    /// Skips focus-driven scrolling when the target is empty or was already handled by a scroll command
+    /// (such as `gg` / `G`) in the same commit, clearing the marker once consumed.
+    nonisolated static func shouldSkipFocusScroll(
+        target: FocusedTranscriptTarget,
+        handledByScrollCommand: inout FocusedTranscriptTarget?
+    ) -> Bool {
+        guard target.entryID > 0 else {
+            handledByScrollCommand = nil
+            return true
+        }
+        if handledByScrollCommand == target {
+            handledByScrollCommand = nil
+            return true
+        }
+        handledByScrollCommand = nil
+        return false
+    }
+
+    struct NavigableItemFrame: Equatable, Sendable {
+        let entryID: UInt32
+        let blockIndex: Int32
+        let minY: CGFloat
+        let maxY: CGFloat
+    }
+
+    /// Selects the navigable transcript item intersecting the vertical center of the viewport,
+    /// preferring a fenced code block card over its enclosing assistant reply, and falling back
+    /// to the nearest navigable item when the center lands on a gap or divider (`docs/GUI_PROTOCOL.md`).
+    nonisolated static func selectCenterNavigableItem(
+        frames: [NavigableItemFrame],
+        viewportHeight: CGFloat
+    ) -> (entryID: UInt32, blockIndex: Int32)? {
+        guard !frames.isEmpty, viewportHeight > 0 else { return nil }
+        let centerY = viewportHeight * 0.5
+        let intersecting = frames.filter { $0.minY <= centerY && centerY <= $0.maxY }
+        if let codeBlock = intersecting.first(where: { $0.blockIndex >= 0 }) {
+            return (codeBlock.entryID, codeBlock.blockIndex)
+        }
+        if let whole = intersecting.first {
+            return (whole.entryID, whole.blockIndex)
+        }
+        let nearest = frames.min { lhs, rhs in
+            let ld = distanceToCenter(lhs, centerY: centerY)
+            let rd = distanceToCenter(rhs, centerY: centerY)
+            if ld != rd { return ld < rd }
+            return lhs.blockIndex > rhs.blockIndex
+        }
+        return nearest.map { ($0.entryID, $0.blockIndex) }
+    }
+
+    private nonisolated static func distanceToCenter(_ frame: NavigableItemFrame, centerY: CGFloat) -> CGFloat {
+        if centerY < frame.minY { return frame.minY - centerY }
+        if centerY > frame.maxY { return centerY - frame.maxY }
+        return 0
+    }
+
+    /// Returns the last navigable item matching `TranscriptNav.last/1`.
+    @MainActor
+    static func latestNavigableTarget(
+        in segments: [AgentTranscriptSegment],
+        messages: AgentTranscriptMessages
+    ) -> (entryID: UInt32, blockIndex: Int32)? {
+        for segment in segments.reversed() {
+            switch segment.kind {
+            case .rail(let range, _, _):
+                if let first = range.first, let id = UInt32(exactly: messages[first].id), id > 0 {
+                    return (id, -1)
+                }
+            case .message(let offset):
+                let msg = messages[offset]
+                guard let id = UInt32(exactly: msg.id), id > 0 else { continue }
+                switch msg {
+                case .user, .sentNow:
+                    return (id, -1)
+                case .assistant(_, let text):
+                    let count = countFencedCodeBlocks(in: text)
+                    return (id, count > 0 ? Int32(count - 1) : -1)
+                case .assistantMarkdown(_, let blocks):
+                    let count = blocks.reduce(0) { $0 + ($1.kind == .codeBlock ? 1 : 0) }
+                    return (id, count > 0 ? Int32(count - 1) : -1)
+                default:
+                    continue
+                }
+            case .milestoneGroup, .timeDivider, .workingPlaceholder:
+                continue
+            }
+        }
+        return nil
+    }
+
+    /// Decides whether focusing `(entryID, blockIndex)` preserves/resumes auto-follow or pauses and centers.
+    @MainActor
+    static func focusScrollDecision(
+        entryID: UInt32,
+        blockIndex: Int32,
+        following: Bool,
+        in segments: [AgentTranscriptSegment],
+        messages: AgentTranscriptMessages
+    ) -> FocusScrollDecision {
+        if let latest = latestNavigableTarget(in: segments, messages: messages),
+           latest.entryID == entryID && latest.blockIndex == blockIndex {
+            return following ? .keepFollowing : .resumeFollowAndScrollToBottom
+        }
+        return .pauseFollowAndCenter
+    }
+
+    private static func countFencedCodeBlocks(in text: String) -> Int {
+        var count = 0
+        var open = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if trimmed.hasPrefix("```") {
+                if open {
+                    open = false
+                } else {
+                    open = true
+                    count += 1
+                }
+            }
+        }
+        return count
     }
 
     private struct RawSegment {

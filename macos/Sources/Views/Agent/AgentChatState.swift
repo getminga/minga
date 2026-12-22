@@ -230,6 +230,116 @@ public final class AgentChatState {
     public func setModelPill(_ label: String) {
         if modelPill != label { modelPill = label }
     }
+
+    // ── Transcript keyboard focus (section 0x1B) ──
+
+    /// One-shot transcript scroll commands delivered in section 0x1B (`docs/GUI_PROTOCOL.md`).
+    enum TranscriptScrollCommand: UInt8, Equatable, Sendable {
+        case pageDown = 1
+        case pageUp = 2
+        case bottom = 3
+        case top = 4
+    }
+
+    /// Stable entry id holding transcript keyboard focus (0 when none).
+    public private(set) var focusedEntryID: UInt32 = 0
+    /// Focused fenced code block index (-1 for whole entry or activity rail).
+    public private(set) var focusedBlockIndex: Int32 = -1
+    /// Entry id of the activity rail targeted by the one-shot toggle signal (0 when none).
+    public private(set) var railToggleEntryID: UInt32 = 0
+    /// Monotonically increasing generation for the one-shot rail toggle signal (0 when none).
+    public private(set) var railToggleGen: UInt32 = 0
+    /// One-shot transcript scroll command byte (0 none, 1 page_down, 2 page_up, 3 bottom, 4 top).
+    public private(set) var scrollCmd: UInt8 = 0
+    /// Monotonically increasing generation for the one-shot transcript scroll command (0 when none).
+    public private(set) var scrollGen: UInt32 = 0
+    /// Per-conversation baseline for `railToggleGen` (`docs/GUI_PROTOCOL.md` section 0x1B). Reset to nil on epoch change and hide.
+    private var lastRailToggleGen: UInt32?
+    /// Per-conversation baseline for `scrollGen` (`docs/GUI_PROTOCOL.md` section 0x1B). Reset to nil on epoch change and hide.
+    private var lastScrollGen: UInt32?
+    /// Pending one-shot activity rail toggle entry id latched inside `setTranscriptFocus(...)`.
+    private var pendingRailToggleEntryID: UInt32 = 0
+    /// Monotonic local revision bumped whenever a new rail toggle is latched so views always fire after epoch resets.
+    public private(set) var pendingRailToggleRevision: UInt64 = 0
+    /// Pending one-shot transcript scroll command latched inside `setTranscriptFocus(...)`.
+    private var pendingScrollCommand: TranscriptScrollCommand?
+    /// Monotonic local revision bumped whenever a new scroll command is latched so views always fire after epoch resets.
+    public private(set) var pendingScrollCommandRevision: UInt64 = 0
+
+    public func setTranscriptFocus(
+        entryID: UInt32,
+        blockIndex: Int32,
+        railToggleEntryID: UInt32,
+        railToggleGen: UInt32,
+        scrollCmd: UInt8 = 0,
+        scrollGen: UInt32 = 0
+    ) {
+        if focusedEntryID != entryID { focusedEntryID = entryID }
+        if focusedBlockIndex != blockIndex { focusedBlockIndex = blockIndex }
+        if self.railToggleEntryID != railToggleEntryID { self.railToggleEntryID = railToggleEntryID }
+        if self.railToggleGen != railToggleGen { self.railToggleGen = railToggleGen }
+        if self.scrollCmd != scrollCmd { self.scrollCmd = scrollCmd }
+        if self.scrollGen != scrollGen { self.scrollGen = scrollGen }
+
+        if let baseline = lastRailToggleGen {
+            if railToggleGen > baseline {
+                lastRailToggleGen = railToggleGen
+                if railToggleEntryID > 0 {
+                    pendingRailToggleEntryID = railToggleEntryID
+                    pendingRailToggleRevision &+= 1
+                }
+            }
+        } else {
+            lastRailToggleGen = railToggleGen
+        }
+
+        if let baseline = lastScrollGen {
+            if scrollGen > baseline {
+                lastScrollGen = scrollGen
+                if let command = TranscriptScrollCommand(rawValue: scrollCmd) {
+                    pendingScrollCommand = command
+                    pendingScrollCommandRevision &+= 1
+                }
+            }
+        } else {
+            lastScrollGen = scrollGen
+        }
+    }
+
+    /// Consumes the latest latched one-shot transcript scroll command, if any.
+    func consumePendingScrollCommand() -> TranscriptScrollCommand? {
+        guard let command = pendingScrollCommand else { return nil }
+        pendingScrollCommand = nil
+        return command
+    }
+
+    /// Consumes the latest latched one-shot rail toggle signal, if any.
+    /// Returns true if a rail fold state was toggled.
+    @discardableResult
+    func applyPendingRailToggle(in segments: [AgentTranscriptSegment], messages: AgentTranscriptMessages) -> Bool {
+        guard pendingRailToggleEntryID > 0 else { return false }
+        let targetID = Int(pendingRailToggleEntryID)
+        pendingRailToggleEntryID = 0
+        for segment in segments {
+            guard case .rail(let firstMessageID) = segment.id,
+                  firstMessageID == targetID,
+                  case .rail(let range, let isActivePhase, _) = segment.kind else { continue }
+
+            let entries = Array(messages[range])
+            let currentChoices = railChoices(firstMessageID: firstMessageID)
+            let foldState = AgentActivityRailView.resolveFoldState(entries: entries, choices: currentChoices)
+            let isWorking = isActivePhase || entries.contains { AgentActivityRailView.spineState(of: $0) == .working }
+            let attentionIDs = AgentActivityRailView.attentionEntryIDs(in: entries)
+            setRailFolded(
+                !foldState.folded,
+                firstMessageID: firstMessageID,
+                isWorking: isWorking,
+                acknowledgedAttentionIDs: attentionIDs
+            )
+            return true
+        }
+        return false
+    }
     public private(set) var conversationRect: GUICellRect?
 
     public func placeConversation(_ rect: GUICellRect?) {
@@ -426,6 +536,10 @@ public final class AgentChatState {
     public func publishTranscript(_ messages: AgentTranscriptMessages, epoch: UInt32, truncated: Bool) {
         if epoch != transcriptEpoch {
             railChoicesByID.removeAll()
+            lastRailToggleGen = nil
+            lastScrollGen = nil
+            pendingRailToggleEntryID = 0
+            pendingScrollCommand = nil
         }
         self.messages = messages
         transcriptEpoch = epoch
@@ -436,6 +550,11 @@ public final class AgentChatState {
     public func hide() {
         visible = false
         railChoicesByID.removeAll()
+        setTranscriptFocus(entryID: 0, blockIndex: -1, railToggleEntryID: 0, railToggleGen: 0, scrollCmd: 0, scrollGen: 0)
+        lastRailToggleGen = nil
+        lastScrollGen = nil
+        pendingRailToggleEntryID = 0
+        pendingScrollCommand = nil
         setTitle("")
         setContextUsage(nil)
         setPendingModelChange("")

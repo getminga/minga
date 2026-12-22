@@ -10,6 +10,7 @@ struct AgentActivityRailView: View {
     let isActivePhase: Bool
     let followedByProse: Bool
     var canStop = false
+    var isFocused = false
     let sendAction: ViewActionHandler<AgentToolCallCard.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -146,6 +147,24 @@ struct AgentActivityRailView: View {
                     .animation(animation, value: liveThinkingEntry?.id)
             }
         }
+        .padding(.leading, isFocused ? Spacing.sm : 0)
+        .background {
+            if isFocused {
+                RoundedRectangle(cornerRadius: Radius.sm)
+                    .fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if isFocused {
+                Rectangle()
+                    .fill(theme.roleColor(.focus))
+                    .frame(width: ConversationMetrics.focusBarWidth)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     // MARK: - Header
@@ -190,6 +209,14 @@ struct AgentActivityRailView: View {
             .pointingHandCursor(isEnabled: !entries.isEmpty)
             .accessibilityLabel(info.title)
             .accessibilityHint(entries.isEmpty ? "" : (folded ? "Expands activity steps" : "Folds activity steps"))
+
+            if isFocused && !entries.isEmpty {
+                Text(folded ? "↩ / za expand" : "↩ / za fold")
+                    .font(Typography.font(.caption, design: .monospaced))
+                    .foregroundStyle(theme.roleColor(.focus))
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
 
             if folded, info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
                let step = Self.toolStep(of: runningToolEntry),

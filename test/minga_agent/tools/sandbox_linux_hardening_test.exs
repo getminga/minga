@@ -99,6 +99,16 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
     end
   end
 
+  # Reads until the command exits, because the shell can write one error line in several pieces.
+  defp port_output(port, output \\ "") do
+    receive do
+      {^port, {:data, data}} -> port_output(port, output <> data)
+      {^port, {:exit_status, status}} -> {output, status}
+    after
+      wait_timeout() -> flunk("the command never exited, output so far: #{inspect(output)}")
+    end
+  end
+
   defp git!(dir, args) do
     {output, 0} =
       System.cmd(
@@ -346,12 +356,10 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       assert config in SandboxPlaceholders.sweep()
       File.write!(Path.join(ctx.workspace, "go"), "")
-      assert_receive {^port, {:data, output}}
+      {output, status} = port_output(port)
 
-      assert output =~ "Read-only file system" or output =~ failed("rc") or
-               output =~ "Is a directory"
-
-      assert_receive {^port, {:exit_status, 0}}
+      assert output =~ failed("rc")
+      assert status == 0
 
       wait_until(fn -> not File.exists?(config) end)
     end

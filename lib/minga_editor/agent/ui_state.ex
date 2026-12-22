@@ -762,6 +762,12 @@ defmodule MingaEditor.Agent.UIState do
 
   # ── Transcript keyboard focus ────────────────────────────────────────────────
 
+  @doc "Focuses an explicit navigable transcript item target, or clears focus when nil."
+  @spec focus_transcript_item(t(), TranscriptNav.target() | nil) :: t()
+  def focus_transcript_item(%__MODULE__{panel: panel} = state, target) do
+    %{state | panel: %{panel | focused_transcript_item: target}}
+  end
+
   @doc "Focuses the last navigable transcript item, or clears focus if none exist."
   @spec focus_latest_transcript_item(t(), [TranscriptNav.item()]) :: t()
   def focus_latest_transcript_item(%__MODULE__{panel: panel} = state, items)
@@ -792,20 +798,27 @@ defmodule MingaEditor.Agent.UIState do
   def clear_transcript_focus(%__MODULE__{panel: panel} = state),
     do: %{state | panel: %{panel | focused_transcript_item: nil}}
 
+  @doc "Emits a one-shot expand/collapse signal for the activity rail anchored at `entry_id`."
+  @spec trigger_rail_toggle(t(), pos_integer()) :: t()
+  def trigger_rail_toggle(%__MODULE__{panel: panel} = state, entry_id)
+      when is_integer(entry_id) and entry_id > 0 do
+    %{
+      state
+      | panel: %{
+          panel
+          | rail_toggle_entry_id: entry_id,
+            rail_toggle_gen: panel.rail_toggle_gen + 1
+        }
+    }
+  end
+
   @doc "Emits a one-shot rail toggle signal when the focused transcript item is an activity rail; no-op otherwise."
   @spec toggle_focused_rail(t(), [TranscriptNav.item()]) :: t()
   def toggle_focused_rail(%__MODULE__{panel: panel} = state, items) when is_list(items) do
     case panel.focused_transcript_item do
       {entry_id, -1} = target ->
         if TranscriptNav.kind_for(items, target) == :rail do
-          %{
-            state
-            | panel: %{
-                panel
-                | rail_toggle_entry_id: entry_id,
-                  rail_toggle_gen: panel.rail_toggle_gen + 1
-              }
-          }
+          trigger_rail_toggle(state, entry_id)
         else
           state
         end

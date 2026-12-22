@@ -405,7 +405,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,
              .agentToolToggle,
              .spaceLeaderGesture, .chatScrolledAwayFromBottom,
-             .chatReturnedToBottom, .scrollToLine, .scrollToVisualRank, .foldToggleAtLine, .focusWindow,
+             .chatReturnedToBottom, .chatVisibleAnchor, .scrollToLine, .scrollToVisualRank, .foldToggleAtLine, .focusWindow,
              .configQuery, .fontSizeAdjust, .searchFocus, .searchNext, .agentStartRemedy,
              .searchPrevious, .searchDismiss, .agentNotificationOpen:
             return nil

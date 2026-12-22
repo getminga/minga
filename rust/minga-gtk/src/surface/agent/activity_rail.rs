@@ -602,6 +602,22 @@ fn build_header_bar(
     toggle_btn.update_property(&[gtk::accessible::Property::Label(&info.title)]);
     header.append(&toggle_btn);
 
+    if can_toggle {
+        let hint_lbl = gtk::Label::builder()
+            .label(if folded {
+                "\u{21a9} / za expand"
+            } else {
+                "\u{21a9} / za fold"
+            })
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-agent-rail-focus-hint"])
+            .build();
+        header.append(&hint_lbl);
+    }
+
     if !info.trailing.is_empty() {
         let trailing_lbl = gtk::Label::builder()
             .label(&info.trailing)

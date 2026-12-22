@@ -48,6 +48,18 @@ pub struct MingaAgentChat {
     pub session_started_at_unix_ms: u64,
     /// The active Review shortcut, as sent; empty for none (section 0x19).
     pub reply_review_key: MingaBytes,
+    /// Stable entry id holding transcript keyboard focus; 0 for none (section 0x1B).
+    pub focused_entry_id: u32,
+    /// Focused fenced code block index (-1 for whole entry or activity rail; section 0x1B).
+    pub focused_block_index: i32,
+    /// Entry id of the activity rail targeted by the one-shot toggle signal; 0 for none (section 0x1B).
+    pub rail_toggle_entry_id: u32,
+    /// Monotonic generation of the one-shot activity rail toggle signal; 0 for none (section 0x1B).
+    pub rail_toggle_gen: u32,
+    /// One-shot transcript scroll command (0 none, 1 page_down, 2 page_up, 3 bottom, 4 top; section 0x1B).
+    pub scroll_cmd: u8,
+    /// Monotonic generation of the one-shot transcript scroll command; 0 for none (section 0x1B).
+    pub scroll_gen: u32,
 }
 
 impl Default for MingaAgentChat {
@@ -76,6 +88,12 @@ impl Default for MingaAgentChat {
             stop_key_hint: NO_BYTES,
             session_started_at_unix_ms: 0,
             reply_review_key: NO_BYTES,
+            focused_entry_id: 0,
+            focused_block_index: -1,
+            rail_toggle_entry_id: 0,
+            rail_toggle_gen: 0,
+            scroll_cmd: 0,
+            scroll_gen: 0,
         }
     }
 }
@@ -300,6 +318,12 @@ pub unsafe extern "C" fn minga_conversation_snapshot_chat(
                 stop_key_hint: bytes(&chat.stop_key_hint),
                 session_started_at_unix_ms: chat.session_started_at_unix_ms,
                 reply_review_key: bytes(&chat.reply_review_key),
+                focused_entry_id: chat.focused_entry_id,
+                focused_block_index: chat.focused_block_index,
+                rail_toggle_entry_id: chat.rail_toggle_entry_id,
+                rail_toggle_gen: chat.rail_toggle_gen,
+                scroll_cmd: chat.scroll_cmd,
+                scroll_gen: chat.scroll_gen,
             })
         })
     }

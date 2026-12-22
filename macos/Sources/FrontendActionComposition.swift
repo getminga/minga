@@ -42,6 +42,8 @@ nonisolated public enum FrontendActionComposition {
         case .startRemedy(let kind): .agentStartRemedy(kind)
         case .chatScrolledAwayFromBottom: .chatScrolledAwayFromBottom
         case .chatReturnedToBottom: .chatReturnedToBottom
+        case .chatVisibleAnchor(let epoch, let entryID, let blockIndex):
+            .chatVisibleAnchor(epoch: epoch, entryID: entryID, blockIndex: blockIndex)
         case .acceptPromptCompletion(let id):
             .semanticItemActivate(surface: .agentPromptCompletion, intent: 1, generation: 0, itemID: Data(id.utf8))
         }

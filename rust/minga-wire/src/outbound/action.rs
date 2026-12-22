@@ -909,6 +909,11 @@ pub enum GuiAction {
     },
     ChatScrolledAwayFromBottom,
     ChatReturnedToBottom,
+    ChatVisibleAnchor {
+        epoch: u32,
+        entry_id: u32,
+        block_index: i32,
+    },
     PickerQueryChanged {
         generation: u32,
         edit_seq: u32,
@@ -1142,6 +1147,7 @@ impl GuiAction {
             GuiAction::EmptyStateActivate { .. } => op::GUI_ACTION_EMPTY_STATE_ACTIVATE,
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
             GuiAction::ChatReturnedToBottom => op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM,
+            GuiAction::ChatVisibleAnchor { .. } => op::GUI_ACTION_CHAT_VISIBLE_ANCHOR,
             GuiAction::PickerQueryChanged { .. } => op::GUI_ACTION_PICKER_QUERY_CHANGED,
             GuiAction::PickerItemActivate { .. } => op::GUI_ACTION_PICKER_ITEM_ACTIVATE,
             GuiAction::SearchFocus { .. } => op::GUI_ACTION_SEARCH_FOCUS,
@@ -1210,6 +1216,15 @@ impl GuiAction {
             | GuiAction::FloatPopupDismiss
             | GuiAction::ChatScrolledAwayFromBottom
             | GuiAction::ChatReturnedToBottom => {}
+            GuiAction::ChatVisibleAnchor {
+                epoch,
+                entry_id,
+                block_index,
+            } => {
+                write_u32(out, *epoch);
+                write_u32(out, *entry_id);
+                write_u32(out, *block_index as u32);
+            }
             GuiAction::AgentToolToggle { message_id } => write_u32(out, *message_id),
             GuiAction::ExecuteCommand { name } => check!(write_string16(out, name)),
             GuiAction::GitStageFile(file)
