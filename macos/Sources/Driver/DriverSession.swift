@@ -657,7 +657,10 @@ package final class DriverSession {
                 drainedAt = now
             }
             let visible = dispatcher.visibleEditorPresentation
-            let presented = visible != nil && visible?.snapshot.frameSeq == seq
+            let committed = dispatcher.committedEditorSnapshot
+            // A barrier or modeline-only publication may settle without replacing the editor snapshot.
+            let presented = visible != nil && visible?.snapshot.generation == committed?.generation
+                && visible?.snapshot.frameSeq == committed?.frameSeq
             let settled = presented && !editor.presentationIsAnimatingForDriver
                 && (visible?.localTransform?.offset ?? .zero) == editor.interactionSnapshot.scrollOffset
             settledPolls = settled ? settledPolls + 1 : 0
@@ -679,7 +682,6 @@ package final class DriverSession {
                 }
                 throw Failure.timeout("waitFrame timed out: \(state)")
             }
-            if !settled { editor.renderFrame() }
             try await Task.sleep(for: .milliseconds(8))
         }
     }

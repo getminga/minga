@@ -269,6 +269,7 @@ struct DriverHandlerTests {
         let window: NSWindow
         let spy: SpyEncoder
         let controller: DriverController
+        let completions: NativeCompletionQueue
     }
 
     /// A 200-line resident store with the BEAM's viewport at `anchorTop`.
@@ -302,23 +303,40 @@ struct DriverHandlerTests {
         )
     }
 
-    /// Commits a keyframe echoing `inputSeq` and promotes it as the presented frame.
+    /// Commits a keyframe echoing `inputSeq`; the displayed frame changes only on native completion.
     private func commit(_ editor: EditorNSView, frame: UInt32, inputSeq: UInt32 = 0) throws {
         let dispatcher = editor.dispatcher
         dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) })
         dispatcher.deliver(.guiWindowContent(data: try content(anchorTop: 50)))
         dispatcher.deliver(.commitFrame(frameSeq: frame, seq: inputSeq))
-        let snapshot = try #require(dispatcher.committedEditorSnapshot)
-        dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: nil)
+        try #require(dispatcher.committedEditorSnapshot?.frameSeq == frame)
     }
 
     private func mount() throws -> Mounted {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
-        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fontManager))
+        let completions = NativeCompletionQueue()
+        var factories = offscreenNativeTestFactories()
+        factories.observeCompletion = { _, completion in completions.append(completion) }
+        let renderer = try #require(makeOffscreenRenderer(factories: factories, fontManager: fontManager))
         let dispatcher = CoreFrameHarness().makeDispatcher(cols: Self.cols, rows: Self.rows, guiState: GUIState())
         let spy = SpyEncoder()
-        let editor = EditorNSView(encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: fontManager)
+        let editor = EditorNSView(
+            encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: fontManager,
+            makeRedrawDisplayLink: { _, _, _ in nil }
+        )
+        editor.enableSetNeedsDisplay = false
+        editor.presentsWhileOccluded = true
+        editor.setCursorBlinkEnabled(false)
+        editor.drawableProvider = { [weak editor] in
+            guard let editor,
+                  let texture = OffscreenReadback.makeDrawableTexture(
+                    device: renderer.device,
+                    width: Int(editor.drawableSize.width.rounded(.up)),
+                    height: Int(editor.drawableSize.height.rounded(.up))
+                  ) else { return nil }
+            return ReadbackDrawable(texture: texture)
+        }
         let size = NSSize(width: editor.cellWidth * CGFloat(Self.cols), height: editor.cellHeight * CGFloat(Self.rows))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -327,9 +345,11 @@ struct DriverHandlerTests {
         window.orderFrontRegardless()
         window.makeFirstResponder(editor)
         try commit(editor, frame: 1)
-        editor.draw(editor.bounds)
+        drawAtNextPresentationBoundary(editor)
+        try completions.completePresentation(0)
+        try #require(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
         let controller = DriverController(session: DriverSession(editor: editor, quit: {}, observedPanelDirectory: { _ in nil }))
-        return Mounted(editor: editor, window: window, spy: spy, controller: controller)
+        return Mounted(editor: editor, window: window, spy: spy, controller: controller, completions: completions)
     }
 
     private func reply(_ text: String) throws -> [String: Any] {
@@ -385,8 +405,9 @@ struct DriverHandlerTests {
         #expect(presses == [[0x75, 0x02], [27, 0]])
     }
 
-    @Test("waitFrame sends an input barrier and returns once a presented frame echoes it")
-    func waitFrameDrains() async throws {
+    @Test("waitFrame accepts an input barrier echo even when the editor keeps its existing presented snapshot",
+          arguments: [false, true])
+    func waitFrameDrains(editorChanged: Bool) async throws {
         let mounted = try mount()
         defer { mounted.window.close() }
         let pending = Task { await mounted.controller.handle(line: #"{"action":"waitFrame","quietMs":0,"timeoutMs":5000}"#) }
@@ -400,7 +421,17 @@ struct DriverHandlerTests {
             }.first
         }
         let sequence = try #require(barrier)
-        try commit(mounted.editor, frame: 2, inputSeq: sequence)
+        if editorChanged {
+            let index = mounted.completions.completions.count
+            try commit(mounted.editor, frame: 2, inputSeq: sequence)
+            drawAtNextPresentationBoundary(mounted.editor)
+            try mounted.completions.completePresentation(index)
+        } else {
+            let dispatcher = mounted.editor.dispatcher
+            dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+            dispatcher.deliver(.commitFrame(frameSeq: 2, seq: sequence))
+            #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
+        }
         let answer = try reply(await pending.value)
         #expect(answer["ok"] as? Bool == true)
         #expect(answer["frameSeq"] as? Int == 2 && answer["inputSeq"] as? Int == Int(sequence))

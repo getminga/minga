@@ -5,9 +5,8 @@ import QuartzCore
 ///
 /// Bundles the drag's gate (`windowId`, fixed at drag start), the drag target, the per-frame
 /// throttle bookkeeping, the release-time scroll-authority baselines, and the reconcile watchdog
-/// into one value with a single clear path. `EditorNSView` owns an optional session and translates
-/// its per-frame `Outcome` into encoder sends, the presentation offset, and redraw scheduling; the
-/// session is free of AppKit / Metal / protocol IO so the whole state machine is unit-testable.
+/// into one value with a single clear path. `EditorNSView` owns the gesture and applies each
+/// `Outcome` as an intent or presentation offset; the session does not own redraw scheduling.
 ///
 /// **Gate policy.** `windowId` and the coordinate space are fixed when the drag starts
 /// (see `EditorNSView.beginScrollIndicatorDrag`). The view supplies either logical lines or
@@ -48,8 +47,6 @@ package struct ThumbDragSession {
         package var offsetLines: Int64
         /// The session is done: the owner drops it and zeroes the offset.
         package var finished: Bool
-        /// The owner should schedule another frame.
-        package var needsRedraw: Bool
     }
 
     package enum Phase: Equatable {
@@ -77,6 +74,8 @@ package struct ThumbDragSession {
     private var prevAnchorTop: UInt32 = 0
     private var releaseOffsetSign: Int = 0
     private var lastProgressTime: CFTimeInterval = 0
+
+    var watchdogExpiresAt: CFTimeInterval { lastProgressTime + Self.watchdogDeadline }
 
     /// While the button is held the drag owns scroll presentation: the owner ignores concurrent
     /// wheel input so the two do not fight over the offset. A post-release reconcile does not (the
@@ -136,30 +135,24 @@ package struct ThumbDragSession {
         takeIntent()
     }
 
-    /// Advances one frame. `buttonHeld` guards a lost mouseUp (button physically up, no event): a
-    /// gesture stuck in `.dragging` with the button released is treated as a release this frame so
-    /// the reconcile and watchdog can run.
-    package mutating func advance(committed: Committed?, now: CFTimeInterval, buttonHeld: Bool) -> Outcome {
+    /// Reconciles against the newest commit. In a held drag, also takes the latest throttled target.
+    package mutating func advance(committed: Committed?, now: CFTimeInterval) -> Outcome {
         if phase == .dragging {
-            if !buttonHeld {
-                let intent = release(committed: committed, now: now)
-                return reconcileOutcome(committed: committed, now: now, pendingIntent: intent)
-            }
             let intent = takeIntent()
             guard let c = committed else {
                 // Presentation vanished mid-drag: finish rather than leak the gate. The last sent
                 // target (flushed above) preserves position on the round-trip path.
-                return Outcome(intent: intent, offsetLines: 0, finished: true, needsRedraw: true)
+                return Outcome(intent: intent, offsetLines: 0, finished: true)
             }
-            return Outcome(intent: intent, offsetLines: Int64(targetLine) - Int64(c.anchorTop), finished: false, needsRedraw: true)
+            return Outcome(intent: intent, offsetLines: Int64(targetLine) - Int64(c.anchorTop), finished: false)
         }
-        return reconcileOutcome(committed: committed, now: now, pendingIntent: nil)
+        return reconcileOutcome(committed: committed, now: now)
     }
 
-    private mutating func reconcileOutcome(committed: Committed?, now: CFTimeInterval, pendingIntent: UInt32?) -> Outcome {
+    private mutating func reconcileOutcome(committed: Committed?, now: CFTimeInterval) -> Outcome {
         guard let c = committed else {
             // Presentation gone for a still-open drag: clear instead of leaking (Critical 1c).
-            return Outcome(intent: pendingIntent, offsetLines: 0, finished: true, needsRedraw: true)
+            return Outcome(intent: nil, offsetLines: 0, finished: true)
         }
         if Self.authoritativeInterrupt(
             baselineScrollSeq: baselineScrollSeq, nextScrollSeq: c.scrollSeq,
@@ -167,7 +160,7 @@ package struct ThumbDragSession {
             baselineLayoutGeneration: baselineLayoutGeneration, nextLayoutGeneration: c.layoutGeneration,
             previousAnchorTop: prevAnchorTop, nextAnchorTop: c.anchorTop, targetLine: targetLine
         ) {
-            return Outcome(intent: pendingIntent, offsetLines: 0, finished: true, needsRedraw: true)
+            return Outcome(intent: nil, offsetLines: 0, finished: true)
         }
         if Self.madeProgress(previousAnchorTop: prevAnchorTop, nextAnchorTop: c.anchorTop, targetLine: targetLine) {
             lastProgressTime = now
@@ -175,12 +168,12 @@ package struct ThumbDragSession {
         prevAnchorTop = c.anchorTop
         let offsetLines = Int64(targetLine) - Int64(c.anchorTop)
         if Self.reconciled(offsetLines: offsetLines, releaseSign: releaseOffsetSign) {
-            return Outcome(intent: pendingIntent, offsetLines: 0, finished: true, needsRedraw: false)
+            return Outcome(intent: nil, offsetLines: 0, finished: true)
         }
-        if Self.watchdogExpired(now: now, lastProgress: lastProgressTime, deadline: Self.watchdogDeadline) {
-            return Outcome(intent: pendingIntent, offsetLines: 0, finished: true, needsRedraw: true)
+        if now >= watchdogExpiresAt {
+            return Outcome(intent: nil, offsetLines: 0, finished: true)
         }
-        return Outcome(intent: pendingIntent, offsetLines: offsetLines, finished: false, needsRedraw: true)
+        return Outcome(intent: nil, offsetLines: offsetLines, finished: false)
     }
 
     // MARK: - Pure decision helpers
@@ -229,10 +222,5 @@ package struct ThumbDragSession {
         let step = Int64(nextAnchorTop) - Int64(previousAnchorTop)
         if step == 0 || toTarget == 0 { return false }
         return (step > 0) == (toTarget > 0)
-    }
-
-    /// Whether the reconcile watchdog deadline has elapsed since the last progress. Pure.
-    package nonisolated static func watchdogExpired(now: CFTimeInterval, lastProgress: CFTimeInterval, deadline: CFTimeInterval) -> Bool {
-        now - lastProgress > deadline
     }
 }

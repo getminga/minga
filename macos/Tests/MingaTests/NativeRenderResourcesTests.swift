@@ -1,3 +1,4 @@
+import AppKit
 import MingaCore
 import CoreText
 import Metal
@@ -26,6 +27,11 @@ private final class NativeTestDrawable: NSObject, CAMetalDrawable {
 }
 
 private enum InjectedSubmissionFailure: Error { case failed }
+
+/// Lives above the editor and consumes presses without forwarding them to the editor responder.
+private final class TestChromePressView: NSView {
+    override func mouseDown(with event: NSEvent) {}
+}
 
 /// Zero-gutter pane geometry so `render(frameState:windowContents:)` fixtures can
 /// build a committed snapshot without seeding removed `FrameState` gutter fields
@@ -262,6 +268,33 @@ struct NativeRenderResourcesTests {
         #expect(demand.atlasSlots == 65_536)
         #expect(demand.lineInstances == 65_536)
         #expect(demand.lineBufferBytes == 65_536 * MemoryLayout<LineGPU>.stride)
+    }
+
+    @Test("each frame slot absorbs edit demand without copying its existing atlas")
+    @MainActor func atlasSpendsHeadroomBeforeGrowing() throws {
+        let atlas = LineTextureAtlas(device: try #require(MTLCreateSystemDefaultDevice()), slotHeight: 16)
+        for slot in 0..<LineTextureAtlas.textureGenerationCount {
+            let initial = atlas.makeCandidate(texturePoolSlot: slot)
+            try initial.ensureCapacity(maxSlots: 64, width: 64, spareSlots: 32).get()
+            let edited = atlas.makeCandidate(texturePoolSlot: slot)
+            try edited.ensureCapacity(maxSlots: 70, width: 64, spareSlots: 32).get()
+            #expect(edited.texture === initial.texture)
+            try edited.ensureCapacity(maxSlots: 97, width: 64, spareSlots: 32).get()
+            #expect(edited.slotCount >= 97)
+            #expect(edited.texture !== initial.texture)
+        }
+    }
+
+    @Test("optional atlas headroom respects byte and height limits without masking genuine overflow")
+    @MainActor func atlasHeadroomFitsBudget() throws {
+        let atlas = LineTextureAtlas(device: try #require(MTLCreateSystemDefaultDevice()), slotHeight: 16, policy: policy)
+        try atlas.ensureCapacity(maxSlots: 3, width: 64, spareSlots: 32).get()
+        #expect(atlas.slotCount == 4)
+        try atlas.ensureCapacity(maxSlots: 4, width: 64, spareSlots: 32).get()
+        #expect(throws: NativePresentationFailure.self) {
+            try atlas.ensureCapacity(maxSlots: 5, width: 64, spareSlots: 32).get()
+        }
+        #expect(atlas.slotCount == 4)
     }
 
     @Test("atlas texture factory refusal preserves allocator index and cache")
@@ -1139,7 +1172,6 @@ struct NativeRenderResourcesTests {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
         renderer.setupRenderers(fontManager: fontManager)
         renderer.onPresentationCapacityAvailable = { capacityAvailableCalls += 1 }
-        renderer.onDrawableCapacityDeferred = { deferrals += 1 }
         // Like CAMetalLayer.nextDrawable(): a new drawable per call, which the caller holds until it presents.
         let provider: @MainActor () -> CAMetalDrawable? = {
             guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
@@ -1150,9 +1182,9 @@ struct NativeRenderResourcesTests {
         }
         func render(_ sequence: UInt32) -> NativeRenderSubmissionOutcome {
             renderer.render(
-                frameState: FrameState(cols: 4, rows: 4), fontManager: fontManager,
-                drawableProvider: provider, viewportSize: CGSize(width: 64, height: 64),
-                contentScale: 1, presentationInputSeq: sequence
+                snapshot: rendererSnapshot(frameSeq: sequence, frameState: FrameState(cols: 4, rows: 4), windowContents: [:]),
+                fontManager: fontManager, drawableProvider: provider, viewportSize: CGSize(width: 64, height: 64),
+                contentScale: 1, presentationInputSeq: sequence, onPresentationFailed: { deferrals += 1 }
             )
         }
 
@@ -1252,8 +1284,8 @@ struct NativeRenderResourcesTests {
         #expect(renderer.lastCompletedPresentationGeneration == 1)
     }
 
-    @Test("late older renderer completion cannot replace newer resources")
-    @MainActor func rendererCompletionOrdering() {
+    @Test("late older renderer completion releases its slot without replacing newer resources")
+    @MainActor func rendererCompletionOrdering() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm_srgb, width: 64, height: 64, mipmapped: false
@@ -1271,29 +1303,34 @@ struct NativeRenderResourcesTests {
         let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
         renderer.setupRenderers(fontManager: fontManager)
         let drawable = NativeTestDrawable(texture: texture)
+        var olderDrawableRequests = 0
 
         renderer.render(
             frameState: FrameState(cols: 4, rows: 4), fontManager: fontManager,
-            drawableProvider: { drawable }, viewportSize: CGSize(width: 64, height: 64),
-            contentScale: 1, presentationInputSeq: 320
+            drawableProvider: {
+                olderDrawableRequests += 1
+                return drawable
+            },
+            viewportSize: CGSize(width: 64, height: 64), contentScale: 1, presentationInputSeq: 320
         )
         renderer.render(
             frameState: FrameState(cols: 5, rows: 4), fontManager: fontManager,
             drawableProvider: { drawable }, viewportSize: CGSize(width: 64, height: 64),
             contentScale: 1, presentationInputSeq: 321
         )
-        #expect(completions.count == 2)
+        try #require(completions.count == 2)
 
         completions[1](true, Int(MTLCommandBufferStatus.completed.rawValue))
-        #expect(completions.count == 3)
+        try #require(completions.count == 3)
         completions[2](true, Int(MTLCommandBufferStatus.completed.rawValue))
         let newer = renderer.activeResourceSnapshot()
         #expect(renderer.lastCompletedPresentationGeneration == 2)
         #expect(presentCalls == 1)
 
         completions[0](true, Int(MTLCommandBufferStatus.completed.rawValue))
-        #expect(completions.count == 4)
-        completions[3](true, Int(MTLCommandBufferStatus.completed.rawValue))
+        #expect(olderDrawableRequests == 0)
+        #expect(completions.count == 3, "The older offscreen completion must not queue a copy")
+        #expect(renderer.inFlightPresentationCount == 0)
         #expect(renderer.activeResourceSnapshot() == newer)
         #expect(renderer.lastCompletedPresentationGeneration == 2)
         #expect(presentCalls == 1)
@@ -1472,5 +1509,997 @@ struct NativeRenderResourcesTests {
                 deviceTextureHeight: 128, deviceMaxBufferLength: 8_192
             )
         }
+    }
+}
+
+// Use the view's real AppKit draw override and production admission, with explicit display ticks
+// and a controlled Metal completion order. These traces do not require a foreground window.
+extension ContentViewTests {
+    private func pressKey(_ fixture: NativeViewFixture, spy: SpyEncoder, escape: Bool = false) throws -> UInt32 {
+        let characters = escape ? "\u{1B}" : "\u{F701}"
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: escape ? [] : [.function, .numericPad], timestamp: 0,
+            windowNumber: fixture.window.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: escape ? 53 : 125
+        ))
+        let start = spy.actions.count
+        fixture.view.keyDown(with: event)
+        let inputs = spy.actions.dropFirst(start).compactMap { action -> UInt32? in
+            guard case .keyPress(_, _, let sequence, _) = action else { return nil }
+            return sequence
+        }
+        return try #require(inputs.first)
+    }
+
+    @Test("a key echo reveals the clipped cursor row without moving a fully visible cursor", arguments: [UInt32(0), 10])
+    func keyRevealsClippedTrackpadRow(anchor: UInt32) throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        fixture.window.controlledKeyWindow = true
+        let initial = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: anchor, cursorRow: 2)
+        fixture.dispatcher.promoteVisibleEditorSnapshot(initial)
+        let point = view.convert(NSPoint(x: view.cellWidth * 8, y: view.cellHeight * 6), to: nil)
+        let distance: CGFloat = anchor == 0 ? 9 : view.cellHeight - 1
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point, deltaY: -distance, phase: .began))
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point, deltaY: 0, phase: .ended))
+        try #require(view.prepareLocalScrollPresentationForTesting(committedSnapshot: initial).presentation?.offset.y == distance)
+
+        let first = try pressKey(fixture, spy: spy)
+        let middle = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: anchor, inputSeq: first, cursorRow: 1)
+        #expect(view.prepareLocalScrollPresentationForTesting(committedSnapshot: middle).presentation?.offset.y == distance)
+        let second = try pressKey(fixture, spy: spy)
+        let top = try commitScrollFrame(fixture.dispatcher, frameSeq: 3, anchorTop: anchor, inputSeq: second, cursorRow: 0)
+        #expect(view.prepareLocalScrollPresentationForTesting(committedSnapshot: top).presentation == nil)
+    }
+
+    @Test("only the newest accepted key can draw early, once, through the ordinary draw owner")
+    func earlyKeyEcho() throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        fixture.window.controlledKeyWindow = true
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        view.presentationBoundaryReached()
+
+        let first = try pressKey(fixture, spy: spy)
+        let second = try pressKey(fixture, spy: spy)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11, inputSeq: first)
+        #expect(fixture.completions.completions.count == 2)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 3, anchorTop: 12, inputSeq: second)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+        view.draw(view.bounds)
+        #expect(fixture.completions.completions.count == 4)
+
+        let third = try pressKey(fixture, spy: spy)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 4, anchorTop: 13, inputSeq: third)
+        view.draw(view.bounds)
+        #expect(fixture.completions.completions.count == 4)
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 4)
+
+        // A later pointer update still carries the same sequence, even across a tick.
+        view.presentationBoundaryReached()
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 5, anchorTop: 14, inputSeq: third)
+        #expect(fixture.completions.completions.count == 6)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(6)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 5)
+    }
+
+    enum ChromeEchoInterleave: CaseIterable {
+        case splitKey, pressBeforeEcho, pressAfterEcho, dragAfterKeyDuringPress
+    }
+
+    @Test("Which-key retires no key echo by itself, but a real selection gesture makes that echo ineligible",
+          arguments: ChromeEchoInterleave.allCases)
+    func pointerCannotInheritChromeOnlyKey(_ interleave: ChromeEchoInterleave) throws {
+        let harness = CoreFrameHarness()
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy, harness: harness)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.setCursorAnimationEnabled(false)
+        fixture.window.controlledKeyWindow = true
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        view.presentationBoundaryReached()
+
+        func whichKey(_ model: Wire.WhichKey, frame: UInt32, input: UInt32 = 0) {
+            harness.send([.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1),
+                          .commitFrame(frameSeq: frame, seq: input)],
+                         to: fixture.dispatcher, coreOnly: CoreFrameHarness.whichKey(model))
+        }
+        whichKey(.init(visible: true, path: "SPC", breadcrumb: [], entries: []), frame: 2)
+        try #require(fixture.dispatcher.guiState.whichKeyState.visible)
+
+        func pointer(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            try #require(mouseEvent(type: type, locationInWindow: view.convert(
+                NSPoint(x: x * view.cellWidth, y: 2.5 * view.cellHeight), to: nil
+            ), windowNumber: fixture.window.windowNumber))
+        }
+        if interleave == .dragAfterKeyDuringPress {
+            view.mouseDown(with: try pointer(.leftMouseDown, x: 2))
+        }
+
+        let escape = try pressKey(fixture, spy: spy, escape: true)
+        if interleave == .pressBeforeEcho {
+            view.mouseDown(with: try pointer(.leftMouseDown, x: 2))
+        }
+        whichKey(.hidden, frame: 3, input: escape)
+        #expect(!fixture.dispatcher.guiState.whichKeyState.visible)
+        #expect(fixture.dispatcher.committedEditorSnapshot?.frameSeq == 1)
+        #expect(fixture.completions.completions.count == 2)
+
+        if interleave == .pressAfterEcho {
+            view.mouseDown(with: try pointer(.leftMouseDown, x: 2))
+        }
+        if interleave != .splitKey {
+            let isDrag = interleave != .pressBeforeEcho
+            if isDrag { view.mouseDragged(with: try pointer(.leftMouseDragged, x: 14)) }
+            let phase = isDrag ? MOUSE_DRAG : MOUSE_PRESS
+            try #require(spy.actions.contains {
+                switch $0 {
+                case .mouse(_, _, _, _, phase, _), .editorText(_, _, _, phase, _, _, _, _, _): true
+                default: false
+                }
+            })
+        }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 4, anchorTop: 10, inputSeq: escape, cursorCol: 2)
+        if interleave == .splitKey {
+            #expect(fixture.completions.completions.count == 3)
+        } else {
+            #expect(fixture.completions.completions.count == 2)
+        }
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 4)
+    }
+
+    @Test("AppKit pointer ingress also retires a pending key on a click aimed at native window chrome")
+    func chromePointerCannotInheritKey() throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        fixture.window.controlledKeyWindow = true
+        view.setCursorAnimationEnabled(false)
+        let nativeChrome = TestChromePressView(frame: NSRect(x: 10, y: 10, width: 50, height: 30))
+        view.addSubview(nativeChrome)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        view.presentationBoundaryReached()
+
+        let sent = try pressKey(fixture, spy: spy, escape: true)
+        let point = NSPoint(x: nativeChrome.frame.midX, y: nativeChrome.frame.midY)
+        let location = view.convert(point, to: nil)
+        try #require(view.hitTest(view.superview?.convert(location, from: nil) ?? location) === nativeChrome)
+        let event = try #require(mouseEvent(type: .leftMouseDown, locationInWindow: location,
+                                          windowNumber: fixture.window.windowNumber))
+        let before = spy.actions.count
+        NSApp.sendEvent(event)
+        // This offscreen window is not frontmost. Whether AppKit delivers to its responder
+        // or drops on the way, it must not take the editor's mouse route to retire the key.
+        #expect(!spy.actions.dropFirst(before).contains {
+            switch $0 {
+            case .mouse, .editorText: true
+            default: false
+            }
+        })
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11, inputSeq: sent)
+        #expect(fixture.completions.completions.count == 2)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+    }
+
+    @Test("a single unobserved handoff requests a fresh exposure without promoting or spinning",
+          arguments: [false, true])
+    func missingDrawableObservationRecoversOnce(missingAgain: Bool) async throws {
+        let clock = ManualClock()
+        var handoffs: [CAMetalDrawable] = []
+        let fixture = try makeNativeViewFixture(configure: { factories in
+            factories.present = { handoffs.append($0) }
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.presentationObservationClock = clock
+        view.setCursorAnimationEnabled(false)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        try #require(handoffs.count == 1)
+        #expect(fixture.dispatcher.visibleEditorSnapshot == nil)
+
+        let timeout = try #require(view.presentationObservationTaskForTesting)
+        await clock.waitForSleepers(1)
+        clock.advance(by: .seconds(1))
+        await timeout.value
+        #expect(fixture.dispatcher.visibleEditorSnapshot == nil)
+        view.draw(view.bounds)
+        #expect(fixture.completions.completions.count == 2)
+
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        try #require(handoffs.count == 2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot == nil)
+        #expect(view.presentationObservationTaskForTesting == nil)
+
+        if !missingAgain { handoffs[1].present() }
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == (missingAgain ? nil : 1))
+        // A newer commit and real callback retire either missing handler. Neither delayed
+        // receipt can replace the newly observed frame nor manufacture any future work.
+        for _ in 0..<3 { drawAtNextPresentationBoundary(view) }
+        #expect(fixture.completions.completions.count == 4)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 12)
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        try #require(handoffs.count == 3)
+        let newer = try #require(view.presentationObservationTaskForTesting)
+        if missingAgain {
+            // A delayed real receipt may truthfully report old pixels before the newer
+            // handoff is observed, but it cannot cancel that handoff's deadline.
+            handoffs[0].present()
+            #expect(view.presentationObservationTaskForTesting != nil)
+        }
+        handoffs[2].present()
+        await newer.value
+        handoffs[0].present()
+        handoffs[1].present()
+        #expect(view.presentationObservationTaskForTesting == nil)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+        clock.advance(by: .seconds(1))
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 6)
+    }
+
+    @Test("a suspended or superseded observation cannot cancel recovery for the replacement exposure")
+    func retiredDrawableObservationIsInert() async throws {
+        let clock = ManualClock()
+        var handoffs: [CAMetalDrawable] = []
+        let fixture = try makeNativeViewFixture(configure: { factories in
+            factories.present = { handoffs.append($0) }
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.presentationObservationClock = clock
+        view.setCursorAnimationEnabled(false)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        let superseded = try #require(view.presentationObservationTaskForTesting)
+        await clock.waitForSleepers(1)
+
+        view.isHidden = true
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 12)
+        view.isHidden = false
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        let replacement = try #require(view.presentationObservationTaskForTesting)
+        await superseded.value
+        try #require(handoffs.count == 2)
+        handoffs[0].present()
+        #expect(fixture.dispatcher.visibleEditorSnapshot == nil)
+
+        await clock.waitForSleepers(1)
+        clock.advance(by: .seconds(1))
+        await replacement.value
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        try #require(handoffs.count == 3)
+        handoffs[2].present()
+        handoffs[1].present()
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 6)
+    }
+
+    @Test("a synchronous presented handler, even with a zero timestamp, needs no recovery")
+    func synchronousDrawableObservationIsInert() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        #expect(view.presentationObservationTaskForTesting == nil)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 2)
+    }
+
+    @Test("an authoritative thumb reset consumes the obsolete pointer tail but never the next text gesture",
+          arguments: [false, true])
+    func authoritativeThumbResetRetiresPress(lostMouseUp: Bool) async throws {
+        let clock = ManualClock()
+        let spy = SpyEncoder()
+        weak var editor: EditorNSView?
+        var resetWindows: [UInt16] = []
+        let fixture = try makeNativeViewFixture(encoder: spy, applicationEffectSink: { effect in
+            guard case .scrollPresentationReset(let windowID) = effect else { return }
+            resetWindows.append(windowID)
+            editor?.resetScrollPresentation(windowId: windowID)
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        editor = view
+        view.setCursorAnimationEnabled(false)
+        view.scrollerStyleDidChange(alwaysShowsScrollbar: true)
+        view.thumbDragClock = clock
+        var held = true
+        view.thumbDragButtonIsHeld = { held }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+
+        func pointer(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            let point = view.convert(NSPoint(x: x, y: y), to: nil)
+            return try #require(mouseEvent(type: type, locationInWindow: point, windowNumber: fixture.window.windowNumber))
+        }
+        let trackX = view.bounds.width - 5
+        view.mouseDown(with: try pointer(.leftMouseDown, x: trackX, y: view.bounds.height * 0.2))
+        view.mouseDragged(with: try pointer(.leftMouseDragged, x: trackX, y: view.bounds.height * 0.5))
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        try #require((fixture.dispatcher.visibleEditorPresentation?.localTransform?.offset.y ?? 0) > 0)
+        let watch = try #require(view.thumbDragWatchTaskForTesting)
+        await clock.waitForSleepers(1)
+        let resetsBefore = resetWindows.count
+
+        // This sends the production application reset effect while the old button is still held.
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 4, scrollSeq: 1)
+        try #require(Array(resetWindows.dropFirst(resetsBefore)) == [1])
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.activeSurface?.content.scrollPresentation?.anchorTop == 4)
+        #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform == nil)
+
+        let actionStart = spy.actions.count
+        view.mouseDragged(with: try pointer(.leftMouseDragged, x: trackX, y: view.bounds.height * 0.7))
+        held = false
+        if !lostMouseUp {
+            view.mouseUp(with: try pointer(.leftMouseUp, x: trackX, y: view.bounds.height * 0.7))
+        }
+        clock.advance(by: .seconds(1))
+        await watch.value
+
+        let rowY = 2.5 * view.cellHeight
+        view.mouseDown(with: try pointer(.leftMouseDown, x: 2 * view.cellWidth, y: rowY))
+        view.mouseDragged(with: try pointer(.leftMouseDragged, x: 8 * view.cellWidth, y: rowY))
+        view.mouseUp(with: try pointer(.leftMouseUp, x: 8 * view.cellWidth, y: rowY))
+
+        let sent = spy.actions.dropFirst(actionStart)
+        #expect(!sent.contains { if case .scrollToLine = $0 { true } else { false } })
+        let pointerPhases = sent.compactMap { action -> UInt8? in
+            switch action {
+            case .mouse(_, _, _, _, let phase, _), .editorText(_, _, _, let phase, _, _, _, _, _): phase
+            default: nil
+            }
+        }
+        #expect(pointerPhases == [MOUSE_PRESS, MOUSE_DRAG, MOUSE_RELEASE])
+    }
+
+    enum ThumbReleaseSettlement: CaseIterable {
+        case echo, watchdog, authoritativeJump
+    }
+
+    @Test("a held thumb and unfinished release stop drawing while their monitor observes release and reconciliation",
+          arguments: ThumbReleaseSettlement.allCases)
+    func stationaryThumbStopsDrawing(_ settlement: ThumbReleaseSettlement) async throws {
+        let clock = ManualClock()
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.setCursorAnimationEnabled(false)
+        view.scrollerStyleDidChange(alwaysShowsScrollbar: true)
+        view.thumbDragClock = clock
+        var now: CFTimeInterval = 0
+        var held = true
+        view.thumbDragNow = { now }
+        view.thumbDragButtonIsHeld = { held }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+
+        func mouse(_ type: NSEvent.EventType, fraction: CGFloat) throws -> NSEvent {
+            let point = NSPoint(x: view.bounds.width - 5, y: view.bounds.height * fraction)
+            return try #require(mouseEvent(type: type, locationInWindow: view.convert(point, to: nil),
+                                          windowNumber: fixture.window.windowNumber))
+        }
+        func targets() -> [UInt32] {
+            spy.actions.compactMap { if case .scrollToLine(_, _, let line) = $0 { line } else { nil } }
+        }
+        func advanceMonitor(by duration: Duration, now next: CFTimeInterval) async {
+            await clock.waitForSleepers(1)
+            now = next
+            clock.advance(by: duration)
+        }
+
+        view.mouseDown(with: try mouse(.leftMouseDown, fraction: 0.2))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, fraction: 0.5))
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        let heldTarget = try #require(targets().last)
+        #expect(heldTarget > 10)
+        let heldTransform = try #require(fixture.dispatcher.visibleEditorPresentation?.localTransform)
+        await advanceMonitor(by: .milliseconds(100), now: 0.1)
+        await clock.waitForSleepers(1)
+        drawAtNextPresentationBoundary(view)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 4)
+        #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform == heldTransform)
+        #expect(targets().last == heldTarget)
+
+        // The final movement has not drawn. The mouseUp is lost, but the monitor must still flush its last intent.
+        view.mouseDragged(with: try mouse(.leftMouseDragged, fraction: 0.65))
+        let watch = try #require(view.thumbDragWatchTaskForTesting)
+        if settlement == .authoritativeJump {
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 8, scrollSeq: 1)
+            view.mouseUp(with: try mouse(.leftMouseUp, fraction: 0.65))
+            await watch.value
+        } else {
+            held = false
+            await advanceMonitor(by: .milliseconds(100), now: 0.2)
+            await clock.waitForSleepers(1)
+            #expect(view.interactionSnapshot.consumesLeftGestureTail)
+        }
+        let finalTarget = try #require(targets().last)
+        #expect(finalTarget > heldTarget)
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        if settlement == .authoritativeJump {
+            #expect(fixture.dispatcher.visibleEditorSnapshot?.activeSurface?.content.scrollPresentation?.anchorTop == 8)
+            #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform == nil)
+            drawAtNextPresentationBoundary(view)
+            #expect(fixture.completions.completions.count == 6)
+            return
+        }
+        let releaseOffset = try #require(fixture.dispatcher.visibleEditorPresentation?.localTransform?.offset.y)
+        #expect(releaseOffset == CGFloat(finalTarget - 10) * view.cellHeight)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 6)
+
+        if settlement == .echo {
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: finalTarget - 1)
+            drawAtNextPresentationBoundary(view)
+            try fixture.completions.completePresentation(6)
+            #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform?.offset.y == view.cellHeight)
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 3, anchorTop: finalTarget)
+            drawAtNextPresentationBoundary(view)
+            try fixture.completions.completePresentation(8)
+        } else {
+            await advanceMonitor(by: .seconds(1), now: 1.2)
+            await watch.value
+            drawAtNextPresentationBoundary(view)
+            try fixture.completions.completePresentation(6)
+        }
+        #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform == nil)
+        #expect(view.thumbDragWatchTaskForTesting == nil)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == (settlement == .echo ? 10 : 8))
+    }
+
+    @Test("a rejected key or a previous connection cannot make an unrelated frame draw early", arguments: [false, true])
+    func ineligibleKeyEcho(reconnect: Bool) throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: ClosureOutboundActionEncoder { action in
+            spy.send(action)
+            if case .keyPress = action, !reconnect { return .rejected(.disconnected) }
+            return .accepted
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        fixture.window.controlledKeyWindow = true
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        let sent = try pressKey(fixture, spy: spy)
+        if reconnect { view.replaceConnection(encoder: spy) }
+        view.presentationBoundaryReached()
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11, inputSeq: sent)
+        #expect(fixture.completions.completions.count == 2)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+    }
+
+    @Test("commits coalesce at draw, and duplicate callbacks cannot redraw an owned revision")
+    func coalescedSnapshotAndDuplicateCallbacks() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        fixture.view.draw(fixture.view.bounds) // Eligible before the first boundary.
+        fixture.view.draw(fixture.view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        try fixture.completions.completePresentation(0)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+
+        for _ in 0..<3 { drawAtNextPresentationBoundary(fixture.view) }
+        #expect(fixture.completions.completions.count == 2)
+        #expect(fixture.completions.presentationCount == 1)
+    }
+
+    enum ViewRefusal: CaseIterable {
+        case submission, offscreen, drawable, copy, handoff
+    }
+
+    @Test("a refused attempt restores demand without another commit and survives an early retry callback",
+          arguments: ViewRefusal.allCases)
+    func redrawAfterRefusal(_ refusal: ViewRefusal) async throws {
+        var refuse = false
+        let fixture = try makeNativeViewFixture(configure: { factories in
+            let present = factories.present
+            factories.preSubmit = { _ in
+                if refuse && refusal == .submission { throw InjectedSubmissionFailure.failed }
+            }
+            factories.present = { drawable in
+                if refuse && refusal == .handoff { throw InjectedSubmissionFailure.failed }
+                try present(drawable)
+            }
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        let provider = view.drawableProvider
+        if refusal == .drawable { view.drawableProvider = { nil } }
+        refuse = true
+        drawAtNextPresentationBoundary(view)
+        if refusal != .submission { try #require(fixture.completions.completions.count == 3) }
+        switch refusal {
+        case .submission:
+            #expect(fixture.completions.completions.count == 2)
+        case .offscreen:
+            fixture.completions.fail(2)
+        case .drawable:
+            fixture.completions.complete(2)
+            view.drawableProvider = provider
+        case .copy, .handoff:
+            fixture.completions.complete(2)
+            try #require(fixture.completions.completions.count == 4)
+            if refusal == .copy { fixture.completions.fail(3) }
+            else { fixture.completions.complete(3) }
+        }
+        refuse = false
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        try await #require(view.pendingRedrawRetryForTesting).value
+
+        let next = fixture.completions.completions.count
+        view.draw(view.bounds) // Delivery spends the AppKit invalidation, not the pending work.
+        #expect(fixture.completions.completions.count == next)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == next + 1)
+        try fixture.completions.completePresentation(next)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == next + 2)
+    }
+
+    @Test("native pressure retains the latest revision, not one draw per queued input")
+    func viewResolvesNativePressure() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+
+        for frame in UInt32(1)...3 {
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: frame, anchorTop: 10)
+            drawAtNextPresentationBoundary(view)
+        }
+        try #require(fixture.completions.completions.count == 3)
+        try #require(view.inFlightNativePresentationCountForTesting == 3)
+
+        for frame in UInt32(4)...6 {
+            let input = fixture.dispatcher.latency.stamp()
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: frame, anchorTop: frame + 7, inputSeq: input)
+            drawAtNextPresentationBoundary(view)
+            #expect(fixture.completions.completions.count == 3)
+            #expect(fixture.dispatcher.capturePresentationInputSeq() == input)
+        }
+
+        fixture.completions.fail(0)
+        try await #require(view.pendingRedrawRetryForTesting).value
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 4)
+        #expect(fixture.dispatcher.capturePresentationInputSeq() == 0)
+        try fixture.completions.completePresentation(3)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 6)
+
+        fixture.completions.fail(1)
+        fixture.completions.fail(2)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 5)
+        #expect(view.inFlightNativePresentationCountForTesting == 0)
+    }
+
+    @Test("drawable credit refusal restores the newest demand without waiting for fresh input")
+    func drawablePressureRedrawsLatest() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        for frame in UInt32(1)...3 {
+            _ = try commitScrollFrame(fixture.dispatcher, frameSeq: frame, anchorTop: 10)
+            drawAtNextPresentationBoundary(view)
+        }
+        try #require(fixture.completions.completions.count == 3)
+
+        fixture.completions.complete(0)
+        fixture.completions.complete(1)
+        try #require(fixture.completions.completions.count == 5)
+        fixture.completions.complete(2)
+        #expect(fixture.completions.completions.count == 5, "No third drawable credit is available")
+        fixture.completions.complete(3)
+        try await #require(view.pendingRedrawRetryForTesting).value
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 6)
+        try fixture.completions.completePresentation(5)
+        fixture.completions.complete(4)
+
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+        #expect(view.inFlightNativePresentationCountForTesting == 0)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 7)
+    }
+
+    @Test("persistent refusal parks after one retry and a later real change can recover")
+    func permanentRefusalDoesNotSpin() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        let provider = view.drawableProvider
+        view.drawableProvider = { nil }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        fixture.completions.complete(0)
+        try await #require(view.pendingRedrawRetryForTesting).value
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 2)
+        fixture.completions.complete(1)
+
+        #expect(view.pendingRedrawRetryForTesting == nil)
+        for _ in 0..<3 { drawAtNextPresentationBoundary(view) }
+        #expect(fixture.completions.completions.count == 2)
+
+        view.drawableProvider = provider
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+    }
+
+    @Test("a refused superseded attempt cannot rearm an already presented revision")
+    func supersededRefusalIsInert() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        fixture.view.draw(fixture.view.bounds)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(fixture.view)
+        try fixture.completions.completePresentation(1)
+
+        fixture.completions.fail(0)
+        #expect(fixture.view.pendingRedrawRetryForTesting == nil)
+        drawAtNextPresentationBoundary(fixture.view)
+        #expect(fixture.completions.completions.count == 3)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+    }
+
+    enum ExposureTransition: CaseIterable {
+        case hidden, occluded, detached, sleep
+    }
+
+    @Test("suspension fences a queued copy and exposure presents the latest snapshot once",
+          arguments: ExposureTransition.allCases)
+    func exposureRetiresOldCopy(_ transition: ExposureTransition) throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        func occlude(_ occluded: Bool) {
+            fixture.window.controlledOcclusionState = occluded ? [] : .visible
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: fixture.window)
+        }
+
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 3)
+        fixture.completions.complete(2)
+        try #require(fixture.completions.completions.count == 4)
+
+        switch transition {
+        case .hidden: view.isHidden = true
+        case .occluded: occlude(true)
+        case .detached: fixture.window.contentView = nil
+        case .sleep: view.pauseForScreenSleep()
+        }
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 3, anchorTop: 12)
+        drawAtNextPresentationBoundary(view)
+        fixture.completions.complete(3)
+        #expect(fixture.completions.completions.count == 4)
+        #expect(fixture.completions.presentationCount == 1)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+
+        switch transition {
+        case .hidden: view.isHidden = false
+        case .occluded: occlude(false)
+        case .detached: fixture.window.contentView = view
+        case .sleep: view.resumeAfterScreenWake()
+        }
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+
+        occlude(false) // A repeated availability callback isn't a second exposure.
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 6)
+
+        // A genuine exposure alone repaints even though the same snapshot is already visible.
+        view.isHidden = true
+        view.isHidden = false
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(6)
+        #expect(fixture.completions.presentationCount == 3)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 3)
+    }
+
+    @Test("a cancelled retry cannot consume its replacement across reconnect")
+    func cancelledRetryCannotEraseReplacement() async throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        fixture.completions.complete(0) // Leave a copy outstanding on the retired connection.
+        try #require(fixture.completions.completions.count == 2)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 3)
+        fixture.completions.fail(2)
+        let retiredRetry = try #require(view.pendingRedrawRetryForTesting)
+
+        view.invalidateConnection()
+        fixture.dispatcher.replaceConnection(with: 2)
+        view.installConnectionEncoder(ClosureOutboundActionEncoder { _ in .accepted })
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 33)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 4)
+        fixture.completions.fail(3)
+        let activeRetry = try #require(view.pendingRedrawRetryForTesting)
+        fixture.completions.complete(1)
+        #expect(fixture.completions.presentationCount == 0)
+
+        await retiredRetry.value
+        await activeRetry.value
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.activeSurface?.content.scrollPresentation?.anchorTop == 33)
+    }
+
+    @Test("a real geometry change fences old pixels and repaints the same committed revision",
+          arguments: [false, true])
+    func geometryRepaintsWithoutEditorCommit(scaleChange: Bool) throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+        fixture.completions.complete(0)
+        try #require(fixture.completions.completions.count == 2)
+
+        if scaleChange {
+            view.displayConfigurationChanged(newScale: fixture.window.backingScaleFactor + 1, sendDimensions: false)
+        } else {
+            view.setFrameSize(NSSize(width: view.frame.width - 1, height: view.frame.height))
+            view.drawableSize = CGSize(width: view.drawableSize.width - 1, height: view.drawableSize.height)
+        }
+        fixture.completions.complete(1)
+        #expect(fixture.completions.presentationCount == 0)
+
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 4)
+    }
+
+    @Test("ordinary insert callbacks are inert until commit, while marked updates and clears draw locally",
+          arguments: [false, true])
+    func imeRedrawIsMarkedOnly(searchClosed: Bool) throws {
+        let spy = SpyEncoder()
+        let fixture = try makeNativeViewFixture(encoder: spy)
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        let gui = fixture.dispatcher.guiState
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+        // Search keeps the editor responder. Supply its committed focus owner as the app does;
+        // a composition with no owner is correctly rejected even while search chrome is visible.
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+        gui.minibufferState.mode = .searchForward
+        gui.minibufferState.visible = true
+
+        let replacement = NSRange(location: NSNotFound, length: 0)
+        view.insertText("a", replacementRange: replacement)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 2)
+        #expect(spy.keyPressCalls.last?.codepoint == 0x61)
+
+        func markAccent() {
+            view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: replacement)
+        }
+        markAccent()
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        #expect(view.hasMarkedText())
+
+        markAccent()
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 4)
+
+        if searchClosed { gui.minibufferState.visible = false }
+        view.insertText("é", replacementRange: replacement)
+        #expect(!view.hasMarkedText())
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        #expect(spy.keyPressCalls.map(\.codepoint) == (searchClosed ? [0x61] : [0x61, 0xE9]))
+    }
+
+    @Test("preedit ink updates and clears at the actual caret without escaping its pane or reaching BEAM",
+          arguments: [CGFloat(1), CGFloat(2)])
+    func imePreeditDrawsPixels(scale: CGFloat) async throws {
+        let spy = SpyEncoder()
+        let realGPU = QueuedCompletionCoordinator()
+        var drawable: CAMetalDrawable?
+        let fixture = try makeNativeViewFixture(encoder: spy, configure: { factories in
+            factories.observeCompletion = { realGPU.observeCompletion($0, $1) }
+            factories.present = { drawable = $0; $0.present() }
+        })
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.setCursorAnimationEnabled(false)
+        view.scrollerStyleDidChange(alwaysShowsScrollbar: true)
+        view.displayConfigurationChanged(newScale: scale, sendDimensions: false)
+        _ = view.fontManager.setPrimaryFont(view.fontManager.configuration.withScale(scale))
+        view.coreTextRenderer.setupRenderers(fontManager: view.fontManager)
+        let queue = try #require(view.coreTextRenderer.device.makeCommandQueue())
+        let paneCols: UInt16 = 32
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10, paneCols: paneCols,
+                                  cursorRow: 3, cursorCol: paneCols - 5, cursorShape: .beam)
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        func drawImage() async throws -> ReadbackImage {
+            drawable = nil
+            drawAtNextPresentationBoundary(view)
+            try #require(view.inFlightNativePresentationCountForTesting == 1)
+            await realGPU.waitForPending(1)
+            realGPU.flushFirst()
+            try #require(view.inFlightNativePresentationCountForTesting == 1)
+            await realGPU.waitForPending(1)
+            realGPU.flushFirst()
+            let texture = try #require(drawable?.texture)
+            return try #require(await OffscreenReadback.read(texture: texture, queue: queue))
+        }
+
+        let baseline = try await drawImage()
+        // The committed caret is in otherwise empty columns on the fourth row.
+        let x = Int((CGFloat(paneCols - 5) * view.cellWidth * scale).rounded())
+        let y = Int((3 * view.cellHeight * scale).rounded())
+        let rowBottom = Int(ceil(4 * view.cellHeight * scale))
+        let paneRight = Int(ceil(CGFloat(paneCols) * view.cellWidth * scale))
+        try #require(x + 2 < paneRight && rowBottom < baseline.height && paneRight < baseline.width)
+
+        let noReplacement = NSRange(location: NSNotFound, length: 0)
+        func mark(_ text: String) {
+            view.setMarkedText(text, selectedRange: NSRange(location: 1, length: 2), replacementRange: noReplacement)
+        }
+        mark("漢字漢字漢字漢字")
+        let first = try await drawImage()
+        mark("iiiiiiiiii")
+        let second = try await drawImage()
+        #expect(view.hasMarkedText())
+
+        func changedPixels(_ a: ReadbackImage, _ b: ReadbackImage, xRange: Range<Int>, yRange: Range<Int>) -> Int {
+            yRange.reduce(0) { count, py in
+                count + xRange.count(where: { px in a.pixel(x: px, y: py) != b.pixel(x: px, y: py) })
+            }
+        }
+        let glyphStart = x + Int(ceil(view.cellWidth * scale))
+        #expect(changedPixels(baseline, first, xRange: glyphStart..<paneRight, yRange: y..<rowBottom) > 10)
+        #expect(changedPixels(first, second, xRange: glyphStart..<paneRight, yRange: y..<rowBottom) > 10)
+        #expect(changedPixels(baseline, first, xRange: paneRight..<baseline.width, yRange: y..<rowBottom) == 0)
+        #expect(changedPixels(baseline, first, xRange: 0..<x, yRange: y..<rowBottom) == 0)
+        #expect(changedPixels(baseline, first, xRange: x..<paneRight, yRange: rowBottom..<baseline.height) == 0)
+
+        mark("")
+        let cleared = try await drawImage()
+        #expect(!view.hasMarkedText())
+        #expect(changedPixels(baseline, cleared, xRange: 0..<baseline.width, yRange: 0..<baseline.height) == 0)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 1)
+        #expect(!spy.actions.contains { action in
+            switch action {
+            case .keyPress, .textCommit: true
+            default: false
+            }
+        })
+    }
+
+    @Test("duplicate Agent visibility changes cannot retire the replacement during its drawable copy")
+    func duplicateAgentVisibilityIsInert() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.setAgentChatVisible(true)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try #require(fixture.completions.completions.count == 1)
+
+        view.setAgentChatVisible(false)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 2, anchorTop: 11)
+        drawAtNextPresentationBoundary(view)
+        try #require(fixture.completions.completions.count == 2)
+        view.setAgentChatVisible(false)
+        fixture.completions.complete(1)
+        try #require(fixture.completions.completions.count == 3)
+        view.setAgentChatVisible(false)
+        fixture.completions.complete(2)
+
+        fixture.completions.complete(0)
+        #expect(fixture.completions.presentationCount == 1)
+        #expect(fixture.dispatcher.visibleEditorSnapshot?.frameSeq == 2)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 3)
+    }
+
+    @Test("a local trackpad change presents before its echo and stays put without another draw on release")
+    func trackpadRedrawsWithoutCommit() throws {
+        let fixture = try makeNativeViewFixture()
+        defer { fixture.window.contentView = nil }
+        let view = fixture.view
+        view.setCursorAnimationEnabled(false)
+        view.scrollerStyleDidChange(alwaysShowsScrollbar: true)
+        _ = try commitScrollFrame(fixture.dispatcher, frameSeq: 1, anchorTop: 10)
+        view.draw(view.bounds)
+        try fixture.completions.completePresentation(0)
+
+        let point = view.convert(NSPoint(x: view.cellWidth * 8, y: view.cellHeight * 6), to: nil)
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point,
+                                                 deltaY: -view.cellHeight / 2, phase: .began))
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(2)
+        let presented = try #require(fixture.dispatcher.visibleEditorPresentation)
+        #expect(presented.snapshot.frameSeq == 1)
+        #expect((presented.localTransform?.offset.y ?? 0) > 0)
+
+        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: point, deltaY: 0, phase: .ended))
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 4)
+        view.invalidateLocalPresentation()
+        drawAtNextPresentationBoundary(view)
+        try fixture.completions.completePresentation(4)
+        #expect(fixture.dispatcher.visibleEditorPresentation?.localTransform == presented.localTransform)
+        drawAtNextPresentationBoundary(view)
+        #expect(fixture.completions.completions.count == 6)
     }
 }

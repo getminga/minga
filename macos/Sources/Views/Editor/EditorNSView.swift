@@ -1,9 +1,8 @@
 /// MTKView subclass that handles Metal rendering and keyboard/mouse input.
 ///
 /// This is the core editor surface. It receives raw key events and translates
-/// them to protocol encoder calls. Rendering is event-driven: BEAM frame
-/// updates and scroll events call `setNeedsDisplay(_:)`, and MTKView's
-/// built-in display link coalesces them into one GPU frame per vsync.
+/// them to protocol encoder calls. AppKit delivers draw opportunities; only
+/// the view's redraw owner can take one for a committed or local change.
 ///
 /// Wrapped by EditorView (NSViewRepresentable) for use in SwiftUI.
 
@@ -22,8 +21,7 @@ enum DividerCursorState: Equatable {
     case horizontal
 }
 
-/// The main editor view. Uses MTKView's built-in display link for
-/// vsync-driven rendering with automatic frame coalescing.
+/// The main editor view, with event-driven Metal presentation.
 package final class EditorNSView: MTKView {
     package var encoder: OutboundActionEncoding
 
@@ -191,16 +189,60 @@ package final class EditorNSView: MTKView {
     /// but the Metal surface must not schedule GPU work until screens wake.
     var isScreenAsleep = false
 
-    /// One coalesced request to redraw the latest committed snapshot after native
-    /// presentation capacity becomes available. It deliberately retains no
-    /// snapshot, drawable, encoder, or input correlation.
-    package private(set) var hasPendingCapacityRedraw = false
-    package private(set) var capacityRetryScheduleCount = 0
-    /// Draws that requested the next cursor animation step. Redraw-loop tests read this because AppKit does not report `needsDisplay` reliably outside its display cycle.
-    package private(set) var cursorAnimationRedrawRequestCount = 0
-    private var pendingCapacityRedrawStartedAt: CFTimeInterval?
-    private var capacityRetryTask: Task<Void, Never>?
+    private enum RedrawDemand {
+        case clean
+        case requested
+        case waitingForCapacity(since: CFTimeInterval)
+        case parkedAfterFailure
+    }
+
+    private enum RedrawWakeup {
+        case none
+        case appKit
+        case drawing
+        case retry(Task<Void, Never>)
+        case boundary
+    }
+
+    /// The revision names the current committed snapshot plus local presentation, not an attempt.
+    /// Wakeups never capture either; draw selects the latest state when it takes a turn.
+    private var redrawRevision: UInt64 = 0
+    private var redrawDemand = RedrawDemand.clean
+    private var redrawWakeup = RedrawWakeup.none
+    private var retriedRefusal = false
+    private var drewThisInterval = false
+    /// The core repeats the last processed input on later frames, including pointer updates.
+    /// Only the first editor commit echoing the latest accepted key can use an early turn.
+    /// A chrome-only commit is not evidence the key is done, but intervening input is.
+    private var pendingKeyEcho: UInt32?
+    private var observedRedrawRevision: UInt64?
+    private var presentationObservationTask: Task<Void, Never>?
+    private var canRecoverMissingObservation = true
+    package var presentationObservationClock: any Clock<Duration> = ContinuousClock()
+    private var presentationAvailable = false
     private var presentationAvailabilityEpoch: UInt64 = 0
+    private var presentationScale: CGFloat?
+    private var redrawDisplayLink: CADisplayLink?
+
+    /// A manual display host may supply its own boundary through `presentationBoundaryReached()`.
+    package typealias RedrawDisplayLinkFactory = @MainActor (NSWindow, NSObject, Selector) -> CADisplayLink?
+    private let makeRedrawDisplayLink: RedrawDisplayLinkFactory?
+
+    @MainActor
+    private final class RedrawBoundaryTarget: NSObject {
+        weak var view: EditorNSView?
+
+        init(view: EditorNSView) { self.view = view }
+
+        @objc func tick(_ link: CADisplayLink) {
+            guard let view else {
+                link.invalidate()
+                return
+            }
+            guard link === view.redrawDisplayLink else { return }
+            view.presentationBoundaryReached()
+        }
+    }
 
     /// Multiplier applied to system cursor blink timing under thermal or low-power pressure. A value of 0 keeps the cursor solid.
     var cursorBlinkMultiplier: UInt64 = 1
@@ -252,8 +294,7 @@ package final class EditorNSView: MTKView {
         agentPromptPlacement = placement
         layer?.isOpaque = placement == nil && !agentChatVisible
         lastPromptFit = nil
-        presentationAvailabilityEpoch &+= 1
-        renderFrame()
+        invalidatePresentationGeometry()
     }
 
     private func reportAgentPromptFit(snapshot: CommittedEditorSnapshot) {
@@ -383,15 +424,16 @@ package final class EditorNSView: MTKView {
 
     package init(encoder: OutboundActionEncoding, dispatcher: CommandDispatcher,
          coreTextRenderer: CoreTextMetalRenderer, fontManager: FontManager,
-         reduceMotionEnabled: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+         reduceMotionEnabled: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+         makeRedrawDisplayLink: RedrawDisplayLinkFactory? = nil) {
         self.encoder = encoder
         self.dispatcher = dispatcher
         self.coreTextRenderer = coreTextRenderer
         self.fontManager = fontManager
+        self.makeRedrawDisplayLink = makeRedrawDisplayLink
         super.init(frame: .zero, device: coreTextRenderer.device)
 
-        // Event-driven rendering: MTKView only calls draw() when we set
-        // needsDisplay = true. No continuous 60fps loop burning GPU cycles.
+        // AppKit draws on invalidation; do not run MTKView's continuous draw loop.
         isPaused = true
         enableSetNeedsDisplay = true
 
@@ -407,16 +449,24 @@ package final class EditorNSView: MTKView {
             dispatcher?.nativePresentationFailed(frame: frame, outcome: outcome)
         }
         coreTextRenderer.onPresentationCapacityAvailable = { [weak self] in
-            self?.schedulePendingCapacityRedraw()
+            self?.presentationCapacityAvailable()
         }
-        coreTextRenderer.onDrawableCapacityDeferred = { [weak self] in
-            self?.retainPendingCapacityRedraw()
+        dispatcher.onFrameReady = { [weak self] in
+            self?.committedPresentationChanged()
         }
         scrollAnimationsReduceMotionDisabled = reduceMotionEnabled
     }
 
     @available(*, unavailable)
     required init(coder: NSCoder) { fatalError("Not implemented") }
+
+    isolated deinit {
+        redrawDisplayLink?.invalidate()
+        if case .retry(let task) = redrawWakeup { task.cancel() }
+        presentationObservationTask?.cancel()
+        thumbDragWatchTask?.cancel()
+        blinkTask?.cancel()
+    }
 
     /// Cleans up blink timer and accessibility observer.
     /// Called from viewDidMoveToWindow when window is nil (view removed).
@@ -429,9 +479,7 @@ package final class EditorNSView: MTKView {
 
     /// Cleans up window-bound observers and monitors.
     private func cleanupWindowResources() {
-        invalidatePresentationAvailability()
-        cancelPendingCapacityRedraw()
-        dispatcher.discardPendingPresentation(reason: .hidden)
+        suspendPresentation(reason: .hidden)
         cleanupBlinkResources()
         cancelThumbDragWithFlush()
         resetSmoothScrollState()
@@ -440,8 +488,6 @@ package final class EditorNSView: MTKView {
         setFoldCapsuleHover(nil)
         scrollerStyleTask?.cancel()
         scrollerStyleTask = nil
-        scrollFadeTask?.cancel()
-        scrollFadeTask = nil
         scrollIndicatorDragOffset = nil
         scrollIndicatorTarget = nil
         isDraggingScrollIndicator = false
@@ -466,11 +512,9 @@ package final class EditorNSView: MTKView {
     /// Resets the cursor to visible and restarts the blink cycle.
     /// Called on keystrokes, cursor movement, and focus gain.
     func resetCursorBlink() {
-        blinkTask?.cancel()
-        cursorBlinkVisible = true
+        stopCursorBlink()
 
-        guard !isScreenAsleep else { return }
-        guard cursorBlinkEnabled else { return }
+        guard presentationAvailable, window?.isKeyWindow == true, cursorBlinkEnabled else { return }
 
         // Don't blink when Accessibility > Reduce Motion is on.
         guard !SystemBlinkTiming.blinkingDisabled else { return }
@@ -487,14 +531,19 @@ package final class EditorNSView: MTKView {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: timing.onDuration)
                 guard !Task.isCancelled else { break }
-                self?.cursorBlinkVisible = false
-                self?.needsDisplay = true
+                self?.setCursorBlinkVisible(false)
                 try? await Task.sleep(nanoseconds: timing.offDuration)
                 guard !Task.isCancelled else { break }
-                self?.cursorBlinkVisible = true
-                self?.needsDisplay = true
+                self?.setCursorBlinkVisible(true)
             }
         }
+    }
+
+    /// Applies the committed cursor motion setting without re-invalidating an unchanged value.
+    package func setCursorAnimationEnabled(_ enabled: Bool) {
+        guard coreTextRenderer.cursorAnimateConfigEnabled != enabled else { return }
+        coreTextRenderer.setCursorAnimateConfigEnabled(enabled)
+        invalidateLocalPresentation()
     }
 
     /// Enables or disables editor cursor blinking from Minga config.
@@ -511,32 +560,38 @@ package final class EditorNSView: MTKView {
     /// Called on focus loss and when the cursor is hidden (minibuffer active).
     func stopCursorBlink() {
         blinkTask?.cancel()
-        cursorBlinkVisible = true
-        guard !isScreenAsleep else { return }
-        needsDisplay = true
+        blinkTask = nil
+        setCursorBlinkVisible(true)
+    }
+
+    private func setCursorBlinkVisible(_ visible: Bool) {
+        guard cursorBlinkVisible != visible else { return }
+        cursorBlinkVisible = visible
+        if let snapshot = dispatcher.committedEditorSnapshot,
+           snapshot.activeSurface?.content.cursorVisible == true ||
+           (agentPromptPlacement != nil && snapshot.content(for: 65534)?.cursorVisible == true) {
+            invalidateLocalPresentation()
+        }
     }
 
     /// Pauses Metal rendering and cursor blinking while the screens are asleep.
     package func pauseForScreenSleep() {
         isScreenAsleep = true
-        dispatcher.discardPendingPresentation(reason: .screenSleep)
-        blinkTask?.cancel()
-        cursorBlinkVisible = true
+        refreshPresentationAvailability()
     }
 
-    /// Resumes Metal rendering after screen wake and forces one fresh frame.
+    /// Resumes Metal rendering after screen wake and exposes the latest frame.
     package func resumeAfterScreenWake() {
         isScreenAsleep = false
-        resetCursorBlink()
-        renderFrame()
+        refreshPresentationAvailability()
     }
 
     /// Applies the current macOS low power and thermal policy to cursor blinking.
     package func applyPowerThermalPolicy(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) {
         let policy = PowerThermalPolicy.policy(lowPowerMode: lowPowerMode, thermalState: thermalState)
+        guard cursorBlinkMultiplier != policy.cursorBlinkMultiplier else { return }
         cursorBlinkMultiplier = policy.cursorBlinkMultiplier
         resetCursorBlink()
-        renderFrame()
     }
 
     /// Starts observing Accessibility display option changes so the blink
@@ -549,14 +604,16 @@ package final class EditorNSView: MTKView {
                 guard let self else { return }
                 let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 self.coreTextRenderer.setCursorAnimationReduceMotionDisabled(reduceMotion)
-                self.scrollAnimationsReduceMotionDisabled = reduceMotion
+                if self.scrollAnimationsReduceMotionDisabled != reduceMotion {
+                    self.scrollAnimationsReduceMotionDisabled = reduceMotion
+                    self.invalidateLocalPresentation()
+                }
                 if reduceMotion {
                     self.endFoldTransition()
-                    // Snap any in-flight presentation scroll animation straight to the grid. A
-                    // thumb drag held across the toggle is discarded with its final target flushed
-                    // so the dragged position is never silently dropped (Critical 2, policy b).
+                    // Flush a held thumb drag. Stop animations, but don't move the in-bounds
+                    // trackpad position merely because its edge spring can no longer animate.
                     self.cancelThumbDragWithFlush()
-                    self.resetSmoothScrollState()
+                    self.stopScrollMotionForReduceMotion()
                 }
                 if SystemBlinkTiming.blinkingDisabled {
                     self.stopCursorBlink()
@@ -579,18 +636,53 @@ package final class EditorNSView: MTKView {
     /// Raw accumulated overscroll pull (px) feeding the asymptotic rubber-band curve (AC2).
     var scrollElasticRawDistance: CGFloat = 0
 
-    /// Presentation-only decay of the residual sub-line offset toward the grid.
-    /// Drives the AC1 gesture-end settle and the AC3 eased discrete-wheel tick.
+    /// Presentation-only easing of discrete-wheel ticks.
     var scrollSettleAnimator = PresentationScrollAnimator()
 
     /// Presentation-only spring-back of the rubber-band elastic offset on release (AC2).
     var scrollElasticAnimator = PresentationScrollAnimator()
 
-    /// Window whose committed anchor the settle/discrete animation reconciles against.
-    /// Distinct from `scrollTargetWindowId`: it outlives the live gesture so the momentum-end
-    /// settle can keep unconfirmed-line compensation stable while the BEAM's anchor eases
-    /// forward, eliminating the back-then-forward stutter (AC1).
+    /// Window whose committed anchor the discrete-wheel animation reconciles against.
     var scrollSettleWindowId: UInt16?
+
+    /// Pane owning the precise vertical remainder in `scrollAccumulator`. It can outlive
+    /// finger lift, momentum, and acknowledgement of the whole rows. It never drives draws.
+    var scrollTrackpadWindowId: UInt16?
+
+    /// The visible remainder while selection-time precise input accumulates separately.
+    var trackpadRemainderDuringSelection: CGFloat?
+
+    /// Contiguous runs of accepted rows that were not predicted during selection. Both
+    /// endpoints use the owning pane's normal row identities and acknowledgement fences.
+    struct HiddenTrackpadRows {
+        var before: PendingVerticalScroll?
+        var through: PendingVerticalScroll
+        let entryFraction: CGFloat
+        var visibleMotion: ClampedTrackpadMotion?
+    }
+    var hiddenTrackpadRows: [UInt16: [HiddenTrackpadRows]] = [:]
+
+    /// Composition of the visible samples after one hidden run, in resident rows.
+    /// Translating and clamping again translates both endpoints of the previous clamp.
+    struct ClampedTrackpadMotion {
+        private var delta: CGFloat = 0
+        private var bounds: ClosedRange<CGFloat>
+
+        init(bounds: ClosedRange<CGFloat>) {
+            self.bounds = bounds
+        }
+
+        mutating func advance(by rows: CGFloat, in limits: ClosedRange<CGFloat>) {
+            delta += rows
+            let lower = min(max(bounds.lowerBound + rows, limits.lowerBound), limits.upperBound)
+            let upper = min(max(bounds.upperBound + rows, limits.lowerBound), limits.upperBound)
+            bounds = lower...upper
+        }
+
+        func applied(to rank: CGFloat) -> CGFloat {
+            min(max(rank + delta, bounds.lowerBound), bounds.upperBound)
+        }
+    }
 
     /// Window whose rubber-band spring-back (AC2) is in flight. Like `scrollSettleWindowId`, it
     /// outlives the live gesture so the renderer keeps applying the elastic offset to that pane
@@ -619,14 +711,12 @@ package final class EditorNSView: MTKView {
     }
 
     /// The local scroll presentation for this frame or input event.
-    /// Decouples "which window shows the offset" from "a gesture is active": during a settle or
-    /// spring-back the gesture target is nil,
-    /// but the offset must still land on the settling/elastic pane.
+    /// The gesture target can be nil while a stationary remainder or an animation is visible.
     var localScrollPresentation: LocalScrollPresentation? {
         let presentation = Self.localScrollPresentation(
             targetWindowId: scrollTargetWindowId,
             thumbDragWindowId: thumbDragSession?.windowId,
-            settleWindowId: scrollSettleWindowId ?? scrollHorizontalWindowId,
+            settleWindowId: scrollSettleWindowId ?? scrollTrackpadWindowId ?? scrollHorizontalWindowId,
             elasticWindowId: scrollElasticWindowId,
             scrollPixelOffset: scrollPixelOffset,
             scrollElasticOffsetY: scrollElasticOffsetY
@@ -680,8 +770,8 @@ package final class EditorNSView: MTKView {
     /// accessibility check: Reduce Motion turns every animation into an instant snap.
     var scrollAnimateEnabled: Bool { !scrollAnimationsReduceMotionDisabled }
 
-    /// Gesture-end settle duration (AC1): roughly 80-120ms per the acceptance criteria.
-    static let scrollSettleDuration: CFTimeInterval = 0.10
+    /// Horizontal gesture-end settle duration.
+    static let horizontalScrollSettleDuration: CFTimeInterval = 0.10
     /// Rubber-band spring-back duration on release (AC2).
     static let scrollElasticSpringBackDuration: CFTimeInterval = 0.35
     /// Eased discrete-wheel tick duration (AC3).
@@ -689,7 +779,7 @@ package final class EditorNSView: MTKView {
     /// Rubber-band asymptote, in cells (AC2: about 3-4 cells of pull).
     static let scrollElasticLimitCells: CGFloat = 3.5
 
-    /// Window receiving the current fractional smooth-scroll offset.
+    /// Window receiving live trackpad input.
     /// Nil means the event location did not resolve to a scrollable editor window, so fractional offset is disabled instead of shifting every pane.
     var scrollTargetWindowId: UInt16?
 
@@ -700,6 +790,10 @@ package final class EditorNSView: MTKView {
     /// keep the round-trip `sendScrollToLine` path (`thumbDragSession` stays nil). It outlives the
     /// button-held phase until the BEAM's echo-marked commit reaches the target or an authoritative interrupt or watchdog fires.
     var thumbDragSession: ThumbDragSession?
+    var thumbDragWatchTask: Task<Void, Never>?
+    package var thumbDragClock: any Clock<Duration> = ContinuousClock()
+    package var thumbDragNow: @MainActor () -> CFTimeInterval = { CACurrentMediaTime() }
+    package var thumbDragButtonIsHeld: @MainActor () -> Bool = { NSEvent.pressedMouseButtons & 0x1 != 0 }
     /// The pane and coordinate basis at press, not the lease (which follows the display).
     struct ScrollIndicatorTarget {
         let windowID: UInt16
@@ -708,7 +802,7 @@ package final class EditorNSView: MTKView {
     }
     var scrollIndicatorTarget: ScrollIndicatorTarget?
 
-    /// Input routing survives finger lift even when the live transform has started settling.
+    /// Input routing survives finger lift so momentum can continue in the same pane.
     struct TrackpadGesture {
         enum Axis { case undecided, vertical, horizontal }
 
@@ -779,19 +873,127 @@ package final class EditorNSView: MTKView {
     /// Signed wheel direction (+1 down, -1 up, 0 neutral) per window for `NoBackstep`.
     var verticalScrollDirections: [UInt16: Int] = [:]
 
-    /// Schedule a render on the next vsync. Multiple calls between vsyncs
-    /// are coalesced by MTKView into a single draw() call.
-    package func renderFrame() {
-        guard !isScreenAsleep else { return }
+    func noteAcceptedKeyForEarlyPresentation(_ sequence: UInt32) {
+        pendingKeyEcho = sequence
+    }
+
+    func retireEarlyKeyOffer() {
+        pendingKeyEcho = nil
+    }
+
+    private func committedPresentationChanged() {
+        let echoesKey = pendingKeyEcho == dispatcher.lastCommittedInputSeq
+        if echoesKey {
+            pendingKeyEcho = nil
+            revealCursorAtTrackpadRest()
+        }
+        if let reason = presentationPreflightDiscardReason() {
+            if presentationAvailable { suspendPresentation(reason: reason) }
+            else if window != nil { discardPresentationSample(reason) }
+            // An unattached view may be waiting for its first exposure. Its committed editor
+            // frame can still present when mounted, so don't terminate its presentation evidence.
+            invalidateLocalPresentation()
+        } else if presentationAvailable {
+            invalidateLocalPresentation()
+            // Take the posted request now if eligible. AppKit can still deliver its callback, but it cannot spend this turn twice.
+            if echoesKey, !drewThisInterval, !inLiveResize, window?.isKeyWindow == true {
+                drawPendingPresentation()
+            }
+        } else {
+            // A first commit can arrive before AppKit delivers its initial exposure notification.
+            exposePresentation()
+        }
+    }
+
+    /// Records a change to discardable editor presentation without asking the BEAM for a frame.
+    package func invalidateLocalPresentation() {
+        invalidatePresentation(recoverMissingObservation: true)
+    }
+
+    private func invalidatePresentation(recoverMissingObservation: Bool) {
+        cancelPresentationObservation()
+        canRecoverMissingObservation = recoverMissingObservation
+        redrawRevision &+= 1
+        retriedRefusal = false
+        // A newer revision replaces the work, not the credit the renderer owes us.
+        if case .waitingForCapacity = redrawDemand { return }
+        redrawDemand = .requested
+        if case .retry = redrawWakeup { cancelRedrawWakeup() }
+        postDrawIfRequested()
+    }
+
+    /// Handoff frees native capacity, but only Core Animation can confirm visibility.
+    /// If the final handoff goes unobserved, request one fresh exposure of the surface.
+    private func watchForPresentationObservation(revision: UInt64) {
+        guard revision == redrawRevision, revision != observedRedrawRevision,
+              canRecoverMissingObservation, case .clean = redrawDemand else { return }
+        let clock = presentationObservationClock
+        presentationObservationTask = Task { @MainActor [weak self] in
+            do { try await clock.sleep(for: .milliseconds(150)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.presentationObservationTask = nil
+            guard self.presentationPreflightDiscardReason() == nil else { return }
+            self.invalidatePresentation(recoverMissingObservation: false)
+        }
+    }
+
+    private func cancelPresentationObservation() {
+        presentationObservationTask?.cancel()
+        presentationObservationTask = nil
+    }
+
+    private func postDrawIfRequested() {
+        guard presentationAvailable, dispatcher.committedEditorSnapshot != nil,
+              case .requested = redrawDemand, case .none = redrawWakeup else { return }
+        redrawWakeup = .appKit
         needsDisplay = true
+    }
+
+    private func cancelRedrawWakeup() {
+        if case .retry(let task) = redrawWakeup { task.cancel() }
+        redrawWakeup = .none
+    }
+
+    private func armRedrawBoundary() {
+        if redrawDisplayLink == nil, let window {
+            let target = RedrawBoundaryTarget(view: self)
+            let selector = #selector(RedrawBoundaryTarget.tick(_:))
+            if let makeRedrawDisplayLink {
+                redrawDisplayLink = makeRedrawDisplayLink(window, target, selector)
+            } else {
+#if DEBUG
+                // NSWindow's link pauses when the window is covered; driven windows still present.
+                if presentsWhileOccluded, let screen = window.screen {
+                    redrawDisplayLink = screen.displayLink(target: target, selector: selector)
+                } else {
+                    redrawDisplayLink = window.displayLink(target: target, selector: selector)
+                }
+#else
+                redrawDisplayLink = window.displayLink(target: target, selector: selector)
+#endif
+            }
+            redrawDisplayLink?.add(to: .main, forMode: .common)
+        }
+        redrawDisplayLink?.isPaused = false
+    }
+
+    /// Returns the spent permission at the next display tick. AppKit still owns the draw.
+    package func presentationBoundaryReached() {
+        redrawDisplayLink?.isPaused = true
+        guard presentationAvailable else { return }
+        drewThisInterval = false
+        if case .boundary = redrawWakeup {
+            redrawWakeup = .none
+            postDrawIfRequested()
+        }
     }
 
     /// Discards every local interaction tied to the replaced BEAM and disables input.
     package func invalidateConnection() {
-        invalidatePresentationAvailability()
-        cancelPendingCapacityRedraw()
         self.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
         inputEnabled = false
+        pendingKeyEcho = nil
+        suspendPresentation(reason: .hidden)
         readySent = false
         pendingReadyEpoch = nil
         inputConnectionGeneration &+= 1
@@ -841,6 +1043,7 @@ package final class EditorNSView: MTKView {
     package func installConnectionEncoder(_ encoder: OutboundActionEncoding) {
         self.encoder = encoder
         inputEnabled = true
+        refreshPresentationAvailability()
     }
 
     /// Atomically replaces the input connection for callers that already own a valid encoder.
@@ -853,25 +1056,46 @@ package final class EditorNSView: MTKView {
     var lastAccessibilityCursorRow: UInt16 = 0
     var lastAccessibilityCursorCol: UInt16 = 0
 
-    /// Called by MTKView's display link at vsync when needsDisplay is true.
+    /// AppKit may deliver an invalidation more than once, or before the next eligible interval.
     package override func draw(_ dirtyRect: NSRect) {
-        // Reject known non-presentable states before claiming an input sequence.
-        // The renderer acquires a drawable only after its offscreen candidate completes.
-        if let reason = presentationPreflightDiscardReason() {
-            handlePresentationPreflightFailure(reason)
-            return
-        }
-        let scale = Float(window?.backingScaleFactor ?? 2.0)
+        drawPendingPresentation()
+    }
 
-        guard let committedSnapshot = dispatcher.committedEditorSnapshot else {
-            dispatcher.discardPendingPresentation(reason: .hidden)
+    private func drawPendingPresentation() {
+        guard case .appKit = redrawWakeup else { return }
+        redrawWakeup = .none
+        if let reason = presentationPreflightDiscardReason() {
+            if presentationAvailable { suspendPresentation(reason: reason) }
             return
         }
+        guard presentationAvailable, case .requested = redrawDemand,
+              let committedSnapshot = dispatcher.committedEditorSnapshot else { return }
+        guard !drewThisInterval else {
+            redrawWakeup = .boundary
+            armRedrawBoundary()
+            return
+        }
+
+        // A single tick returns permission even if this draw drains the demand, so the next
+        // isolated edit after idle doesn't have to wait an extra refresh. The link then parks.
+        drewThisInterval = true
+        armRedrawBoundary()
+        redrawWakeup = .drawing
+        redrawDemand = .clean
+        defer {
+            // Do not set needsDisplay inside AppKit's draw. It may clear the flag on return.
+            if case .drawing = redrawWakeup {
+                if case .requested = redrawDemand { redrawWakeup = .boundary }
+                else { redrawWakeup = .none }
+            }
+        }
+        let revision = redrawRevision
+        let scale = Float(presentationScale ?? window?.backingScaleFactor ?? 2.0)
         reportAgentPromptFit(snapshot: committedSnapshot)
         reportPaneRowFits(snapshot: committedSnapshot)
         let promptPlacement = agentPromptPlacement
 
-        let localScrollPresentation = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
+        let (localScrollPresentation, scrollAnimating) = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
         let foldMotion = advanceFoldTransition(snapshot: committedSnapshot, localScroll: localScrollPresentation)
         if !isDraggingScrollIndicator {
             let metrics = committedSnapshot.activeSurface.flatMap {
@@ -884,7 +1108,7 @@ package final class EditorNSView: MTKView {
             let top = metrics.flatMap { $0.canScroll ? $0.displayedTop : nil }
             if top != lastViewportTopForScroll {
                 lastViewportTopForScroll = top
-                if top != nil { flashScrollIndicator() }
+                if top != nil { flashScrollIndicator(requestDraw: false) }
             }
         }
         let validGutterHoverWindowId = gutterHoverWindowId.flatMap { windowId in
@@ -928,6 +1152,7 @@ package final class EditorNSView: MTKView {
             inlineObjectHover: inlineObjectState.hover,
             inlineObjectOpacity: inlineObjectOpacity,
             promptPlacement: promptPlacement,
+            markedText: markedEditorText,
             presentationInputSeq: presentationInputSeq,
             latencyRecorder: dispatcher.latency,
             connectionID: connectionID,
@@ -935,13 +1160,23 @@ package final class EditorNSView: MTKView {
                 guard let self, let dispatcher else { return false }
                 return dispatcher.isCurrentConnection(connectionID) &&
                     self.presentationAvailabilityEpoch == presentationAvailabilityEpoch &&
-                    self.presentationPreflightDiscardReason() == nil
+                    self.presentationAvailable && self.presentationPreflightDiscardReason() == nil
+            },
+            onPresentationFailed: { [weak self] in
+                self?.presentationRefused(revision: revision)
             },
             onAttemptFinished: { [weak dispatcher] in
                 guard let dispatcher, dispatcher.isCurrentConnection(connectionID) else { return }
                 dispatcher.textPresentationLeases.finishAttempt(textAttempt)
             },
+            onPresented: { [weak self] _ in
+                self?.watchForPresentationObservation(revision: revision)
+            },
             onInteractionPresented: { [weak self, localScrollPresentation] snapshot, textLayout, geometry in
+                if let self, revision == self.redrawRevision {
+                    self.observedRedrawRevision = revision
+                    self.cancelPresentationObservation()
+                }
                 self?.promotePresentedSnapshot(
                     snapshot,
                     localScrollPresentation: localScrollPresentation,
@@ -951,84 +1186,80 @@ package final class EditorNSView: MTKView {
                 )
             }
         )
-        handleSubmissionOutcome(submissionOutcome, presentationInputSeq: presentationInputSeq)
-        if coreTextRenderer.cursorAnimationGeneration != cursorAnimationGeneration {
-            resetCursorBlink()
-        }
-        // Only a submitted frame advances the cursor animation. A deferred attempt retries through the capacity redraw, and a failed attempt must not re-run every vsync.
-        if coreTextRenderer.cursorAnimating, submissionOutcome == .submitted {
-            cursorAnimationRedrawRequestCount += 1
-            needsDisplay = true
-        }
-        // A fold in motion draws its next step on the next vsync, until it reaches its final state.
-        if foldTransition != nil, submissionOutcome == .submitted {
-            needsDisplay = true
-        }
-        // A capsule fading in draws its next step on the next vsync.
-        if inlineObjectState.fade.isAnimating, submissionOutcome == .submitted {
-            needsDisplay = true
+        switch submissionOutcome {
+        case .submitted:
+            dispatcher.acknowledgePresentationSubmission(inputSeq: presentationInputSeq)
+            if coreTextRenderer.cursorAnimationGeneration != cursorAnimationGeneration { resetCursorBlink() }
+            if scrollAnimating || coreTextRenderer.cursorAnimating || foldTransition != nil || inlineObjectState.fade.isAnimating {
+                invalidateLocalPresentation()
+            }
+        case .deferredCapacity:
+            cancelRedrawWakeup()
+            redrawDemand = .waitingForCapacity(since: CACurrentMediaTime())
+        case .failed:
+            if case .clean = redrawDemand, case .drawing = redrawWakeup {
+                redrawWakeup = .none
+                presentationRefused(revision: revision)
+            }
         }
         os_signpost(.event, log: renderLog, name: "DrawComplete")
     }
 
-    private func handleSubmissionOutcome(
-        _ outcome: NativeRenderSubmissionOutcome,
-        presentationInputSeq: UInt32
-    ) {
-        switch outcome {
-        case .submitted:
-            dispatcher.acknowledgePresentationSubmission(inputSeq: presentationInputSeq)
-            cancelPendingCapacityRedraw()
-        case .deferredCapacity:
-            retainPendingCapacityRedraw()
-        case .failed:
-            cancelPendingCapacityRedraw()
+    private func presentationRefused(revision: UInt64) {
+        guard revision == redrawRevision, case .clean = redrawDemand else { return }
+        if retriedRefusal {
+            // An isolated refusal heals on the next turn. A persistently unavailable surface
+            // keeps its debt without ticking forever; fresh capacity, exposure or a change rearms it.
+            redrawDemand = .parkedAfterFailure
+        } else {
+            retriedRefusal = true
+            redrawDemand = .requested
+            scheduleRedrawRetry()
         }
     }
 
-    private func retainPendingCapacityRedraw() {
-        guard !hasPendingCapacityRedraw else { return }
-        hasPendingCapacityRedraw = true
-        pendingCapacityRedrawStartedAt = CACurrentMediaTime()
+    private func presentationCapacityAvailable() {
+        switch redrawDemand {
+        case .waitingForCapacity(let since):
+            redrawDemand = .requested
+            scheduleRedrawRetry(capacityWaitStartedAt: since)
+        case .parkedAfterFailure:
+            redrawDemand = .requested
+            scheduleRedrawRetry()
+        case .clean, .requested:
+            break
+        }
     }
 
-    private func schedulePendingCapacityRedraw() {
-        guard hasPendingCapacityRedraw, capacityRetryTask == nil else { return }
-        if let reason = presentationPreflightDiscardReason() {
-            if reason != .occluded { cancelPendingCapacityRedraw() }
-            return
-        }
+    private func scheduleRedrawRetry(capacityWaitStartedAt: CFTimeInterval? = nil) {
+        guard presentationAvailable, case .none = redrawWakeup else { return }
         let connectionID = dispatcher.connectionID
-        capacityRetryTask = Task { @MainActor [weak self] in
+        redrawWakeup = .retry(Task { @MainActor [weak self] in
             await Task.yield()
-            guard let self else { return }
-            self.capacityRetryTask = nil
-            guard self.hasPendingCapacityRedraw,
-                  self.dispatcher.isCurrentConnection(connectionID),
-                  self.presentationPreflightDiscardReason() == nil else { return }
-            let waitMilliseconds = self.pendingCapacityRedrawStartedAt.map {
-                (CACurrentMediaTime() - $0) * 1_000
-            } ?? 0
-            os_signpost(.event, log: renderLog, name: "DeferredNativeRedraw",
-                        "main_actor_wait_ms=%{public}.3f pending_redraw_count=1", waitMilliseconds)
-            self.capacityRetryScheduleCount += 1
-            self.renderFrame()
-        }
+            // Cancellation revokes wakeup ownership even if the continuation is already queued.
+            guard !Task.isCancelled, let self else { return }
+            self.redrawWakeup = .none
+            guard self.dispatcher.isCurrentConnection(connectionID) else { return }
+            if let since = capacityWaitStartedAt {
+                os_signpost(.event, log: renderLog, name: "DeferredNativeRedraw",
+                            "main_actor_wait_ms=%{public}.3f pending_redraw_count=1", (CACurrentMediaTime() - since) * 1_000)
+            }
+            self.postDrawIfRequested()
+        })
     }
 
-    private func cancelPendingCapacityRedraw() {
-        capacityRetryTask?.cancel()
-        capacityRetryTask = nil
-        hasPendingCapacityRedraw = false
-        pendingCapacityRedrawStartedAt = nil
-    }
-
-    private func invalidatePresentationAvailability() {
+    private func invalidatePresentationGeometry() {
         presentationAvailabilityEpoch &+= 1
+        invalidateLocalPresentation()
     }
 
-    package var hasCapacityRetryTaskForTesting: Bool { capacityRetryTask != nil }
     package var inFlightNativePresentationCountForTesting: Int { coreTextRenderer.inFlightPresentationCount }
+    package var presentationObservationTaskForTesting: Task<Void, Never>? { presentationObservationTask }
+    package var thumbDragWatchTaskForTesting: Task<Void, Never>? { thumbDragWatchTask }
+    package var pendingRedrawRetryForTesting: Task<Void, Never>? {
+        if case .retry(let task) = redrawWakeup { return task }
+        return nil
+    }
 
     private func promotePresentedSnapshot(
         _ snapshot: CommittedEditorSnapshot,
@@ -1051,9 +1282,10 @@ package final class EditorNSView: MTKView {
         // A capsule the presented frame no longer draws there (opened at once, edited away) is no longer hovered.
         if let hovered = hoveredFoldCapsule, !geometry.foldCapsules.contains(hovered) { setFoldCapsuleHover(nil) }
         reconcileInlineObjects(with: geometry)
+        let epoch = presentationAvailabilityEpoch
         Task { @MainActor [weak self] in
             await Task.yield()
-            guard let self else { return }
+            guard let self, self.presentationAvailabilityEpoch == epoch else { return }
             self.dispatcher.resolvePresentedOperation(
                 snapshot: snapshot,
                 focusReady: self.focusPolicy.presentationFocusReady(),
@@ -1086,7 +1318,7 @@ package final class EditorNSView: MTKView {
         }
         foldWatchedContents = watched
         // A slide drops hover: the capsule under the pointer is moving or gone.
-        if active != nil, foldTransition == nil { setFoldCapsuleHover(nil) }
+        if active != nil, foldTransition == nil { setFoldCapsuleHover(nil, requestDraw: false) }
         foldTransition = active
         guard let active else { return nil }
         return active.frame(at: now)
@@ -1121,7 +1353,7 @@ package final class EditorNSView: MTKView {
     func endFoldTransition() {
         guard foldTransition != nil else { return }
         foldTransition = nil
-        renderFrame()
+        invalidateLocalPresentation()
     }
 
     private func currentGridDimensions() -> GridDimensions {
@@ -1178,10 +1410,8 @@ package final class EditorNSView: MTKView {
     /// Resizes the grid from the manager-owned metrics and requests a fresh frame.
     package func fontConfigurationChanged(metricsChanged: Bool) {
         dispatcher.refreshConversationPaneGeometry()
-        guard metricsChanged else {
-            renderFrame()
-            return
-        }
+        invalidatePresentationGeometry()
+        guard metricsChanged else { return }
 
         let newCellW = fontManager.cellWidth
         let newCellH = CGFloat(fontManager.cellHeight)
@@ -1192,9 +1422,6 @@ package final class EditorNSView: MTKView {
         if gridChanged(grid) {
             sendResize(grid)
         }
-
-        // Force a full re-render.
-        renderFrame()
     }
 
     // MARK: - Window lifecycle
@@ -1236,7 +1463,7 @@ package final class EditorNSView: MTKView {
         updateTrackingArea()
         observeScrollerStyle()
         observeAccessibilityChanges()
-        resetCursorBlink()
+        refreshPresentationAvailability()
     }
 
     package override func viewDidChangeBackingProperties() {
@@ -1247,25 +1474,28 @@ package final class EditorNSView: MTKView {
 
     package override func viewDidHide() {
         super.viewDidHide()
-        invalidatePresentationAvailability()
-        cancelPendingCapacityRedraw()
-        dispatcher.discardPendingPresentation(reason: .hidden)
+        refreshPresentationAvailability()
+    }
+
+    package override func viewDidUnhide() {
+        super.viewDidUnhide()
+        refreshPresentationAvailability()
     }
 
     /// Applies a live display configuration update to the Metal surface.
     package func displayConfigurationChanged(newScale: CGFloat, forceResizeEvent: Bool = false, sendDimensions: Bool = true) {
-        updateMetalBackingScale(newScale)
+        if presentationScale != newScale {
+            presentationScale = newScale
+            updateMetalBackingScale(newScale)
+            invalidatePresentationGeometry()
+        }
         let scaleChanged = abs(fontManager.scale - newScale) > 0.001
 
         if sendDimensions && (scaleChanged || forceResizeEvent) {
             sendCurrentGridSize(reason: "Display configuration changed")
         }
 
-        if scaleChanged {
-            onScaleFactorChanged?(newScale)
-        } else if forceResizeEvent {
-            renderFrame()
-        }
+        if scaleChanged { onScaleFactorChanged?(newScale) }
     }
 
     /// Updates CAMetalLayer and drawable sizing to match the current display scale.
@@ -1286,16 +1516,19 @@ package final class EditorNSView: MTKView {
 
     /// Re-announces `ready` tagged with the probe's `epoch` after the BEAM restarts over surviving pipes.
     package func respondToResetProbe(epoch: UInt32) {
+        pendingKeyEcho = nil
         readySent = false
         pendingReadyEpoch = epoch
         horizontalPanSequence = 0
         pendingHorizontalPans.removeAll()
         lastTextHover = nil
-        cancelPendingCapacityRedraw()
+        cancelRedrawWakeup()
+        redrawDemand = .clean
         cancelResizeFlushTask()
         foldTransition = nil
         foldWatchedContents = [:]
         hardResetSmoothScroll()
+        invalidatePresentationGeometry()
         sendCurrentGridSize(reason: "Reset probe \(epoch)")
     }
 
@@ -1373,10 +1606,18 @@ package final class EditorNSView: MTKView {
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(windowDidMove),
-            name: NSWindow.didMoveNotification,
+            selector: #selector(windowPresentationAvailabilityDidChange),
+            name: NSWindow.didDeminiaturizeNotification,
             object: window
         )
+#if DEBUG
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(drivenWindowDidChangeScreen),
+            name: NSWindow.didChangeScreenNotification,
+            object: window
+        )
+#endif
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(applicationActiveStateDidChange),
@@ -1426,7 +1667,10 @@ package final class EditorNSView: MTKView {
             name: NSWindow.didMiniaturizeNotification,
             object: observedWindow
         )
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didMoveNotification, object: observedWindow)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didDeminiaturizeNotification, object: observedWindow)
+#if DEBUG
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: observedWindow)
+#endif
         NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: NSApp)
         NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: NSApp)
         onFullScreenChanged?(false)
@@ -1450,7 +1694,14 @@ package final class EditorNSView: MTKView {
         focusPolicy.swiftUIUpdateDidOccur()
     }
 
-    @objc private func windowDidMove(_ notification: Notification) {}
+#if DEBUG
+    @objc private func drivenWindowDidChangeScreen(_ notification: Notification) {
+        guard presentsWhileOccluded else { return }
+        redrawDisplayLink?.invalidate()
+        redrawDisplayLink = nil
+        if presentationAvailable && drewThisInterval { armRedrawBoundary() }
+    }
+#endif
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
         focusPolicy.windowDidBecomeKey()
@@ -1468,6 +1719,7 @@ package final class EditorNSView: MTKView {
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
+        pendingKeyEcho = nil
         refreshAccessibilityNativeFocus()
         stopCursorBlink()
         applySpaceLeader(spaceLeader.cancel())
@@ -1478,25 +1730,50 @@ package final class EditorNSView: MTKView {
     }
 
     @objc private func windowPresentationAvailabilityDidChange(_ notification: Notification) {
+        refreshPresentationAvailability()
+    }
+
+    private func refreshPresentationAvailability() {
         if let reason = presentationPreflightDiscardReason() {
-            handlePresentationPreflightFailure(reason)
-        } else {
-            renderFrame()
+            if presentationAvailable { suspendPresentation(reason: reason) }
+        } else if !presentationAvailable {
+            exposePresentation()
         }
     }
 
-    private func handlePresentationPreflightFailure(_ reason: LatencyRecorder.DiscardReason) {
-        invalidatePresentationAvailability()
-        if reason == .occluded {
-            dispatcher.deferOccludedPresentation()
-        } else {
-            cancelPendingCapacityRedraw()
-            dispatcher.discardPendingPresentation(reason: reason)
-        }
+    private func exposePresentation() {
+        presentationAvailable = true
+        // Suspension stops the fade without changing its last value. Don't carry
+        // that frozen overlay opacity into a fresh exposure.
+        if !alwaysShowScrollbar, scrollFadeTask == nil { coreTextRenderer.scrollIndicatorAlpha = 0 }
+        invalidateLocalPresentation()
+        resetCursorBlink()
+        armThumbDragWatch()
+    }
+
+    private func suspendPresentation(reason: LatencyRecorder.DiscardReason) {
+        presentationAvailable = false
+        presentationAvailabilityEpoch &+= 1
+        cancelRedrawWakeup()
+        cancelPresentationObservation()
+        cancelThumbDragWatch()
+        redrawDisplayLink?.invalidate()
+        redrawDisplayLink = nil
+        redrawDemand = .requested
+        stopCursorBlink()
+        scrollFadeTask?.cancel()
+        scrollFadeTask = nil
+        discardPresentationSample(reason)
+    }
+
+    private func discardPresentationSample(_ reason: LatencyRecorder.DiscardReason) {
+        if reason == .occluded { dispatcher.deferOccludedPresentation() }
+        else { dispatcher.discardPendingPresentation(reason: reason) }
     }
 
     private func presentationPreflightDiscardReason() -> LatencyRecorder.DiscardReason? {
-        let hidden = isHiddenOrHasHiddenAncestor || window?.isVisible == false || window?.isMiniaturized == true
+        let hidden = !inputEnabled || window == nil || isHiddenOrHasHiddenAncestor ||
+            window?.isVisible == false || window?.isMiniaturized == true
         var occluded = window.map { !$0.occlusionState.contains(.visible) } ?? false
 #if DEBUG
         // A driven instance (#4656) draws while other windows cover it, so a capture never waits on the screen.
@@ -1528,8 +1805,14 @@ package final class EditorNSView: MTKView {
     }
 
     package override func setFrameSize(_ newSize: NSSize) {
+        let sizeChanged = frame.size != newSize
         super.setFrameSize(newSize)
-        endFoldTransition()
+        if sizeChanged {
+            endFoldTransition()
+            // Draw the last committed layout cropped to the new drawable even if
+            // the grid dimensions did not change or the BEAM has not echoed yet.
+            invalidatePresentationGeometry()
+        }
 
         guard inputEnabled, newSize.width > 0, newSize.height > 0 else { return }
 
@@ -1606,8 +1889,7 @@ package final class EditorNSView: MTKView {
 
     /// Observes one live-resize frame through the pure bookkeeping state machine and runs the
     /// resulting side effect: flush now (max-wait cap), (re)schedule the trailing flush, or
-    /// cancel a pending flush when the drag returns to the committed size. Always repaints the
-    /// crop afterward.
+    /// cancel a pending flush when the drag returns to the committed size.
     private func handleLiveResize(to grid: GridDimensions) {
         let live = LiveResizeBookkeeping.Grid(cols: grid.cols, rows: grid.rows)
         let committed = LiveResizeBookkeeping.Grid(cols: dispatcher.frameState.cols, rows: dispatcher.frameState.rows)
@@ -1625,12 +1907,6 @@ package final class EditorNSView: MTKView {
         case .noop:
             break
         }
-
-        // Repaint so the crop tracks the live drawable size and the background fill reaches the
-        // freshly grown edge (no blank band). The drawable auto-tracks the view because
-        // `MTKView.autoResizeDrawable` defaults to true (never set false here); if that ever
-        // changes, the crop would sample-stretch instead of crop and this must set drawableSize.
-        renderFrame()
     }
 
     /// Schedules a single trailing flush at an absolute `CACurrentMediaTime` deadline,
@@ -1748,8 +2024,7 @@ package final class EditorNSView: MTKView {
             lastPaneRowFits.removeAll(keepingCapacity: true)
             promptScrollAccumulator.reset()
         }
-        presentationAvailabilityEpoch &+= 1
-        renderFrame()
+        invalidatePresentationGeometry()
     }
 
     /// Scroll accumulator for smooth trackpad scrolling. Extracted into a
@@ -1812,7 +2087,7 @@ package final class EditorNSView: MTKView {
         return dividers
     }
 
-    /// True while a local presentation animation still moves the drawn rows: a trackpad settle, an elastic edge spring-back, a horizontal settle or a fold opening or closing.
+    /// True while a discrete tick, elastic spring, horizontal settle or fold transition moves rows.
     var presentationIsAnimatingForDriver: Bool {
         scrollSettleAnimator.isActive || scrollElasticAnimator.isActive || scrollHorizontalAnimator.isActive
             || foldTransition != nil

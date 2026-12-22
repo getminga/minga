@@ -684,8 +684,8 @@ struct KeyboardInputTests {
         #expect(view.hasMarkedText() == false)
     }
 
-    @Test("ordinary keys, repeats and multi-scalar commits wait for the editor frame without cancelling pending draws")
-    @MainActor func ordinaryTextPreservesInvalidation() throws {
+    @Test("ordinary keys and repeats stay ordered with multi-scalar text commits")
+    @MainActor func ordinaryTextStaysOrdered() throws {
         let spy = SpyEncoder()
         let (view, window, _) = try #require(makeRequiredWindowedView(spy: spy))
         defer {
@@ -694,37 +694,27 @@ struct KeyboardInputTests {
         }
         view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 0))
         try #require(window.makeFirstResponder(view))
-        let layer = try #require(view.layer)
-        window.displayIfNeeded()
-        CATransaction.flush()
-        try #require(!layer.needsDisplay())
-
         for repeating in [false, true] {
             let event = try #require(keyEvent(
                 keyCode: 14, characters: "e", charactersIgnoringModifiers: "e",
                 isRepeat: repeating, windowNumber: window.windowNumber
             ))
             window.sendEvent(event)
-            #expect(!layer.needsDisplay())
         }
         #expect(spy.keyPressCalls.map(\.codepoint) == [0x65, 0x65])
 
         let replacement = NSRange(location: NSNotFound, length: 0)
         let before = spy.actions.count
         view.insertText("日本", replacementRange: replacement)
-        #expect(!layer.needsDisplay())
         #expect(Array(spy.actions.dropFirst(before)) == [.textCommit("日本", origin: .ordered)])
         #expect(spy.keyPressCalls.count == 2)
 
-        view.needsDisplay = true
-        try #require(layer.needsDisplay())
         view.insertText("a", replacementRange: replacement)
-        #expect(layer.needsDisplay())
         #expect(spy.keyPressCalls.map(\.codepoint) == [0x65, 0x65, 0x61])
     }
 
-    @Test("clearing an accent redraws before any editor reply, even if search closed", arguments: [false, true])
-    @MainActor func markedTextClearInvalidates(searchClosed: Bool) throws {
+    @Test("committing an accent clears it even after its search target closes", arguments: [false, true])
+    @MainActor func markedTextClearsAfterSearch(searchClosed: Bool) throws {
         let spy = SpyEncoder()
         let gui = GUIState()
         let (view, window, _) = try #require(makeRequiredWindowedView(spy: spy, guiState: gui))
@@ -736,22 +726,14 @@ struct KeyboardInputTests {
         gui.minibufferState.mode = .searchForward
         gui.minibufferState.visible = true
         let replacement = NSRange(location: NSNotFound, length: 0)
-        let layer = try #require(view.layer)
-        window.displayIfNeeded()
-        CATransaction.flush()
-        try #require(!layer.needsDisplay())
         view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: replacement)
-        #expect(layer.needsDisplay())
         // A closed prompt changes the commit target without changing AppKit responders.
         if searchClosed { gui.minibufferState.visible = false }
-        CATransaction.flush()
         try #require(view.hasMarkedText())
-        try #require(!layer.needsDisplay())
 
         let before = spy.actions.count
         view.insertText("é", replacementRange: replacement)
         #expect(!view.hasMarkedText())
-        #expect(layer.needsDisplay())
         if searchClosed {
             #expect(spy.actions.count == before)
         } else {

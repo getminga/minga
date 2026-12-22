@@ -483,12 +483,6 @@ struct ThumbDragPresentationTests {
         #expect(!ThumbDragSession.madeProgress(previousAnchorTop: 55, nextAnchorTop: 55, targetLine: 100))
         #expect(!ThumbDragSession.madeProgress(previousAnchorTop: 100, nextAnchorTop: 100, targetLine: 100))
     }
-
-    @Test("watchdog expiry is a simple deadline since last progress")
-    func watchdogDeadline() {
-        #expect(!ThumbDragSession.watchdogExpired(now: 1.0, lastProgress: 0.8, deadline: 0.5))
-        #expect(ThumbDragSession.watchdogExpired(now: 1.4, lastProgress: 0.8, deadline: 0.5))
-    }
 }
 
 @Suite("Thumb-drag session state machine (issue #2665)")
@@ -527,7 +521,7 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         // Many ordinary frames arrive; the session keeps its gate and tracks the offset.
         for anchor: UInt32 in [40, 50, 60] {
-            let out = s.advance(committed: committed(anchorTop: anchor), now: 0, buttonHeld: true)
+            let out = s.advance(committed: committed(anchorTop: anchor), now: 0)
             #expect(!out.finished)
             #expect(out.offsetLines == Int64(100) - Int64(anchor))
         }
@@ -538,7 +532,7 @@ struct ThumbDragSessionTests {
     func residencyLostMidDragFinishes() {
         var s = ThumbDragSession(windowId: 1, targetLine: 100)
         _ = s.takeIntent()
-        let out = s.advance(committed: nil, now: 0, buttonHeld: true)
+        let out = s.advance(committed: nil, now: 0)
         #expect(out.finished)
         #expect(out.offsetLines == 0)
     }
@@ -549,7 +543,7 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         // A seq bump / backward anchor jump mid-hold would interrupt a reconcile, but during the
         // live drag the offset keeps tracking (interrupt only runs post-release).
-        let out = s.advance(committed: committed(anchorTop: 20, scrollSeq: 99), now: 0, buttonHeld: true)
+        let out = s.advance(committed: committed(anchorTop: 20, scrollSeq: 99), now: 0)
         #expect(!out.finished)
         #expect(out.offsetLines == 80)
         #expect(s.phase == .dragging)
@@ -570,27 +564,13 @@ struct ThumbDragSessionTests {
         // Release with the committed anchor still lagging at 40.
         #expect(s.release(committed: committed(anchorTop: 40), now: 0) == nil)
         // Echo commits step the anchor toward the target; the offset drains and never finishes early.
-        let f1 = s.advance(committed: committed(anchorTop: 70), now: 0.01, buttonHeld: false)
+        let f1 = s.advance(committed: committed(anchorTop: 70), now: 0.01)
         #expect(!f1.finished)
         #expect(f1.offsetLines == 30)
         // The final echo lands exactly on the target: offset 0, finished, no settle-jump.
-        let f2 = s.advance(committed: committed(anchorTop: 100), now: 0.02, buttonHeld: false)
+        let f2 = s.advance(committed: committed(anchorTop: 100), now: 0.02)
         #expect(f2.finished)
         #expect(f2.offsetLines == 0)
-    }
-
-    @Test("lost mouseUp: a button-up frame in the dragging phase releases and reconciles")
-    func lostMouseUpReleasesAndReconciles() {
-        var s = ThumbDragSession(windowId: 1, targetLine: 100)
-        _ = s.takeIntent()
-        // No mouseUp arrived, but the button is physically up: advance treats it as a release.
-        let out = s.advance(committed: committed(anchorTop: 40), now: 0, buttonHeld: false)
-        #expect(s.phase == .reconciling)
-        #expect(!out.finished)
-        #expect(out.offsetLines == 60)
-        // The anchor then reaches the target and the reconcile lands.
-        let done = s.advance(committed: committed(anchorTop: 100), now: 0.01, buttonHeld: false)
-        #expect(done.finished)
     }
 
     @Test("reconcile watchdog clears a stranded drag when no progress arrives (dropped final flush)")
@@ -599,10 +579,10 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         _ = s.release(committed: committed(anchorTop: 40), now: 0)
         // The final flush was dropped (disconnected port / backpressure): the anchor never moves.
-        let within = s.advance(committed: committed(anchorTop: 40), now: 0.1, buttonHeld: false)
+        let within = s.advance(committed: committed(anchorTop: 40), now: 0.1)
         #expect(!within.finished)
         // After the watchdog deadline with no progress, the drag clears so the gate cannot stay open.
-        let expired = s.advance(committed: committed(anchorTop: 40), now: ThumbDragSession.watchdogDeadline + 0.1, buttonHeld: false)
+        let expired = s.advance(committed: committed(anchorTop: 40), now: ThumbDragSession.watchdogDeadline + 0.1)
         #expect(expired.finished)
         #expect(expired.offsetLines == 0)
     }
@@ -613,7 +593,7 @@ struct ThumbDragSessionTests {
         _ = s.takeIntent()
         _ = s.release(committed: committed(anchorTop: 40, scrollSeq: 5), now: 0)
         // A seq bump lands mid-reconcile: finish now so the BEAM's discard wins.
-        let out = s.advance(committed: committed(anchorTop: 55, scrollSeq: 6), now: 0.01, buttonHeld: false)
+        let out = s.advance(committed: committed(anchorTop: 55, scrollSeq: 6), now: 0.01)
         #expect(out.finished)
         #expect(out.offsetLines == 0)
     }

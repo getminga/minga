@@ -34,11 +34,13 @@ package enum AtlasKey: Hashable {
     case lineAnnotation(windowId: UInt16, row: UInt16, subIndex: UInt16)
     case inlineObjectIcon(windowId: UInt16, icon: UInt64)
     case inlineObjectLabel(windowId: UInt16, objectId: UInt32, onCursor: Bool)
+    case markedText(windowId: UInt16)
 
     var windowId: UInt16 {
         switch self {
         case .bufferRow(let id, _), .gutterText(let id, _), .gutterTwist(let id, _, _),
-             .lineAnnotation(let id, _, _), .inlineObjectIcon(let id, _), .inlineObjectLabel(let id, _, _):
+             .lineAnnotation(let id, _, _), .inlineObjectIcon(let id, _), .inlineObjectLabel(let id, _, _),
+             .markedText(let id):
             id
         }
     }

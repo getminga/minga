@@ -54,6 +54,17 @@ package struct ScrollAccumulator {
         return events
     }
 
+    /// Counts wire rows from the accepted resident target, not the displayed
+    /// viewport. Outward motion at its edge must not accumulate as reversal debt.
+    mutating func accumulateBoundedVertical(deltaY: CGFloat, cellHeight: CGFloat, before: Int, after: Int) -> Int16 {
+        let offset = pixelOffsetY - deltaY
+        let bounded = min(max(offset, -CGFloat(before) * cellHeight), CGFloat(after) * cellHeight)
+        let rows = floor(bounded / cellHeight)
+        let wire = Int16(clamping: Int(rows))
+        pixelOffsetY = rows == CGFloat(wire) ? bounded - rows * cellHeight : 0
+        return wire
+    }
+
     /// AppKit positive X moves the content right; positive viewport motion moves it left.
     /// Keep only the accepted sub-cell residual at a viewport edge or after i16 saturation.
     package mutating func accumulateHorizontal(
@@ -79,7 +90,7 @@ package struct ScrollAccumulator {
         pixelOffsetX = 0
     }
 
-    /// Snap the vertical pixel offset to zero (call at end of gesture/momentum).
+    /// Drop the vertical remainder when the owning presentation or its bounds no longer allow it.
     package mutating func snapVertical() {
         pixelOffsetY = 0
     }

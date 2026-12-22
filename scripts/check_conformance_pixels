@@ -141,8 +141,8 @@ def mutate(root, kind):
         # #3397's inverse consumes the visible snapshot instead of this draw's captured committed echo.
         # This is not a fabricated Metal state.
         source = replace_once(source,
-            "        advancePresentationScrollAnimation(snapshot: committedSnapshot)",
-            "        if let visible = editorPresentationSnapshot {\n            advancePresentationScrollAnimation(snapshot: visible)\n        }")
+            "let scrolling = advancePresentationScrollAnimation(snapshot: committedSnapshot, now: now)",
+            "let scrolling = editorPresentationSnapshot.map { advancePresentationScrollAnimation(snapshot: $0, now: now) } ?? false")
     path.write_text(source)
 
 

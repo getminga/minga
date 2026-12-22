@@ -72,7 +72,8 @@ struct StoryboardScrollTests {
             dispatcher: dispatcher,
             coreTextRenderer: renderer,
             fontManager: fontManager,
-            reduceMotionEnabled: false
+            reduceMotionEnabled: false,
+            makeRedrawDisplayLink: { _, _, _ in nil }
         )
         view.editorInput = gui.editorInput
         view.frame = NSRect(x: 0, y: 0, width: view.cellWidth * CGFloat(Self.cols), height: view.cellHeight * CGFloat(Self.rows))
@@ -149,7 +150,7 @@ struct StoryboardScrollTests {
     /// anchor plus the local offset the draw applied.
     private func presentedTop(_ editor: EditorNSView, _ dispatcher: CommandDispatcher, snapshot: CommittedEditorSnapshot) -> Double {
         dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: nil)
-        editor.draw(editor.bounds)
+        drawAtNextPresentationBoundary(editor)
         let anchor = Double(snapshot.content(for: 1)?.scrollPresentation?.anchorTop ?? 0)
         return anchor + Double(editor.interactionSnapshot.scrollOffset.y / editor.cellHeight)
     }
@@ -161,7 +162,7 @@ struct StoryboardScrollTests {
         }
     }
 
-    private func setUp() throws -> (CommandDispatcher, EditorNSView, SpyEncoder, CommittedEditorSnapshot) {
+    private func setUp() throws -> (CommandDispatcher, EditorNSView, SpyEncoder, CommittedEditorSnapshot, NSWindow) {
         let gui = GUIState()
         var resetHandler: ((UInt16) -> Void)?
         let dispatcher = CoreFrameHarness().makeDispatcher(
@@ -173,11 +174,12 @@ struct StoryboardScrollTests {
         )
         let spy = SpyEncoder()
         let editor = try makeEditor(dispatcher: dispatcher, gui: gui, encoder: spy)
+        let window = mountForManualPresentation(editor)
         resetHandler = { [weak editor] windowID in editor?.resetScrollPresentation(windowId: windowID) }
         let initial = try commit(dispatcher, frame: 1, anchorTop: Self.startTop, scrollSeq: 5)
         dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: nil)
-        editor.draw(editor.bounds)
-        return (dispatcher, editor, spy, initial)
+        drawAtNextPresentationBoundary(editor)
+        return (dispatcher, editor, spy, initial, window)
     }
 
     @Test("the fixture is the storyboard's 408-line start file")
@@ -187,7 +189,8 @@ struct StoryboardScrollTests {
 
     @Test("a trackpad scroll reports its lines and keeps its view through the BEAM's echo")
     func scrollSurvivesTheEcho() throws {
-        let (dispatcher, editor, spy, initial) = try setUp()
+        let (dispatcher, editor, spy, initial, window) = try setUp()
+        defer { window.contentView = nil }
         scroll(editor, lines: 10)
         #expect(scrolledLines(spy) == 10)
         let shown = presentedTop(editor, dispatcher, snapshot: initial)
@@ -200,7 +203,8 @@ struct StoryboardScrollTests {
 
     @Test("a trackpad scroll to the end stops where the BEAM stops, so the echo does not move the view")
     func scrollStopsAtTheBeamBottom() throws {
-        let (dispatcher, editor, spy, initial) = try setUp()
+        let (dispatcher, editor, spy, initial, window) = try setUp()
+        defer { window.contentView = nil }
         scroll(editor, lines: 300)
         let shown = presentedTop(editor, dispatcher, snapshot: initial)
         #expect(shown <= Double(Self.beamBottom) + 0.01, "the editor shows line \(shown) at the top, past the BEAM's bottom window at line \(Self.beamBottom)")

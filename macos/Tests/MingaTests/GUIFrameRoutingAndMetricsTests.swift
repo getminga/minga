@@ -52,6 +52,28 @@ struct GUIFrameRoutingTests {
         #expect(afterOverlay === original)
     }
 
+    @Test("Which-key transitions publish without borrowing an editor draw")
+    @MainActor func whichKeyPublishesIndependently() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher)
+        try #require(dispatcher.committedEditorSnapshot?.frameSeq == 1)
+        var editorRequests = 0
+        dispatcher.onFrameReady = { editorRequests += 1 }
+
+        let whichKey = Wire.WhichKey(visible: true, path: "SPC", breadcrumb: [.init(key: "SPC", path: "SPC")],
+                                     entries: [.init(kind: 0, key: "f", label: "Find file", icon: "file")])
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.whichKey(whichKey))
+        #expect(gui.whichKeyState.visible)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+                     coreOnly: CoreFrameHarness.whichKey(.hidden))
+        #expect(!gui.whichKeyState.visible)
+        #expect(editorRequests == 0)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
+    }
+
     @Test("semantic impact maps what the core reports a frame changed to the regions it redraws")
     func semanticImpact() throws {
         let cases: [(String, MingaFrameFacts, GUIFrameImpact)] = [

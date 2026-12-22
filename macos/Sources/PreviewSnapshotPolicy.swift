@@ -97,14 +97,11 @@ enum PreviewSnapshotPolicy {
         return eagerLayoutViews.contains(viewName)
     }
 
-    /// Waits until a static fixture's frame is presented, asking for another draw before each poll.
-    ///
-    /// A fixture commits one frame and nothing follows it. Core Animation does not always report a lone drawable as presented when its window has only just become visible, and the editor publishes a presentation only from that report. The running app is repaired by its next frame, so the fixture has to supply one. Returns false when the timeout passes or the task is cancelled.
+    /// Observes the fixture's normal asynchronous presentation without manufacturing redraw demand.
     @MainActor
     static func waitForPresentation(
         timeout: Duration,
         pollInterval: Duration = .milliseconds(16),
-        requestFrame: @MainActor () -> Void,
         isPresented: @MainActor () -> Bool
     ) async -> Bool {
         let clock = ContinuousClock()
@@ -112,7 +109,6 @@ enum PreviewSnapshotPolicy {
         while !Task.isCancelled {
             if isPresented() { return true }
             guard clock.now < deadline else { return false }
-            requestFrame()
             do {
                 try await clock.sleep(until: min(deadline, clock.now.advanced(by: pollInterval)))
             } catch {

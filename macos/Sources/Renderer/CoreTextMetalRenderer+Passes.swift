@@ -259,19 +259,28 @@ extension CoreTextMetalRenderer {
                 let hScrollPx = Float(scrollLeftInt) * cellW * scale
 
                 // Selection overlay quads (drawn before text).
-                let integralLocalRowOffset = Int(floor(presentationScrollOffsetPx.y / (displayCellH * scale)))
+                let integralLocalRowOffset = Int(floor(presentationScrollOffsetPx.y / rowPitchPx))
+                let fractionalOffsetPx = presentationScrollOffsetPx.y - Float(integralLocalRowOffset) * rowPitchPx
+                let selectionRows = committedVisibleRows + (motion?.bodyRows ?? 0)
+                // A fractional translation exposes part of one extra resident row. Project
+                // its selection too; appendSelectionQuads clips it at the same edge as text.
+                let residentSelectionRows = selectionRows + (fractionalOffsetPx > 0 && motion == nil ? 1 : 0)
                 let residentSelection = preparedSurface.surface.residentSemantics.flatMap {
-                    CoreTextMetalRenderer.projectedSelection($0.selection, hiddenRows: content.hiddenRows, visibleStart: visibleSlice.originRank + integralLocalRowOffset, visibleRows: committedVisibleRows + (motion?.bodyRows ?? 0))
+                    CoreTextMetalRenderer.projectedSelection(
+                        $0.selection, hiddenRows: content.hiddenRows,
+                        visibleStart: visibleSlice.originRank + integralLocalRowOffset,
+                        visibleRows: residentSelectionRows
+                    )
                 }
                 if let selection = residentSelection ?? content.selection.map(SelectionSlice.init),
                    preparedSurface.surface.residentSemantics != nil || content.accessibilitySelectionRanges.isEmpty || selection.type == .line {
-                    let selectionRowOffset = residentSelection == nil ? scrollableWindowRowOffset : windowRowOffset - (presentationScrollOffsetPx.y - Float(integralLocalRowOffset) * displayCellH * scale)
+                    let selectionRowOffset = residentSelection == nil ? scrollableWindowRowOffset : windowRowOffset - fractionalOffsetPx
                     appendSelectionQuads(
                         selection: selection,
                         rowOffset: selectionRowOffset,
                         colOffset: contentColOffset - scrollableWindowColOffset,
                         scrollLeft: scrollLeftInt,
-                        visibleRows: committedVisibleRows + (motion?.bodyRows ?? 0),
+                        visibleRows: residentSelection == nil ? selectionRows : residentSelectionRows,
                         cellW: cellW, cellH: displayCellH, scale: scale,
                         clipRight: contentRightPx,
                         clipLeft: contentColOffset,
@@ -945,6 +954,71 @@ extension CoreTextMetalRenderer {
                             writeOffset: &quadWriteOffset,
                             encoder: encoder, uniforms: &uniforms)
         }
+    }
+
+    /// Paints the native preedit without shifting any committed glyphs or touching text hit tests.
+    func encodeMarkedText(
+        _ marked: MarkedEditorText, at caret: RenderCursor, in ctx: RenderPassEncodingContext,
+        background: SIMD3<Float>, textYOffset: Float, uniforms: inout CTUniformsGPU,
+        metrics: inout FrameMetrics
+    ) {
+        guard let surface = ctx.cursorSurface else { return }
+        let offset = Self.presentationScrollOffset(
+            scrollLeft: surface.content.scrollLeft,
+            scrollOffsetPx: Self.smoothScrollOffset(for: caret.windowId, targetWindowId: ctx.scrollTargetWindowId,
+                                                   scrollOffsetPx: ctx.smoothScrollOffsetPx)
+        )
+        let horizontal = Self.textHorizontalBounds(
+            geometry: surface.paneGeometry, gutter: surface.renderGutter, frameCols: ctx.frameState.cols,
+            cellW: ctx.cellW, scale: ctx.scale, gutterLeftMarginPx: ctx.caretGutterLeftMarginPx,
+            gutterPaddingPx: ctx.caretGutterPaddingPx, viewportWidth: Float(ctx.sourceClipExtentPx.width)
+        )
+        guard let vertical = Self.paneVerticalBounds(
+            surface: surface, frameState: ctx.frameState, metadata: ctx.metadata,
+            cellW: ctx.cellW, displayCellH: ctx.displayCellH, scale: ctx.scale, viewportSize: ctx.sourceClipExtentPx
+        ) else { return }
+        let x = Self.snapToPixel(caret.x - offset.x)
+        let y = Self.snapToPixel(caret.y - offset.y + ctx.cursorFoldShiftPx)
+        let bottom = min(vertical.bottom, ctx.cursorFoldClipBottomPx - offset.y)
+        guard x < horizontal.x + horizontal.width,
+              let row = Self.clipVerticalQuad(y: y, height: ctx.displayCellH * ctx.scale, top: vertical.top, bottom: bottom),
+              let entry = ctx.candidateWindowRenderer.renderMarkedText(marked, atlas: ctx.candidateAtlas, metrics: &metrics),
+              let texture = ctx.candidateAtlas.texture else { return }
+
+        let width = Float(entry.pixelWidth)
+        let height = Float(entry.pixelHeight)
+        let glyphY = Self.snapToPixel(y + textYOffset)
+        let uv = ctx.candidateAtlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
+        guard var glyph = Self.clippedHorizontalLineGPU(
+            x: x, y: glyphY, width: width, height: height, uvOrigin: uv.0, uvSize: uv.1,
+            clipLeft: horizontal.x, clipRight: horizontal.x + horizontal.width
+        ), let ink = Self.clipVerticalQuad(y: glyphY, height: height, top: vertical.top, bottom: bottom) else { return }
+
+        var paper = QuadGPU()
+        paper.position = SIMD2<Float>(glyph.position.x, row.y)
+        paper.size = SIMD2<Float>(glyph.size.x, row.height)
+        paper.color = background
+        glyph.position.y = ink.y
+        glyph.size.y = ink.height
+        glyph.uvOrigin.y += glyph.uvSize.y * (ink.y - glyphY) / height
+        glyph.uvSize.y *= ink.height / height
+        if let transform = ctx.caretTransform {
+            Self.placePromptQuad(&paper, transform: transform, scale: ctx.scale)
+            Self.placePromptLine(&glyph, transform: transform, scale: ctx.scale)
+        }
+
+        let encoder = ctx.encoder
+        var params = BgParamsGPU(scale: ctx.scale)
+        encoder.setRenderPipelineState(bgPipeline)
+        encoder.setVertexBytes(&paper, length: MemoryLayout<QuadGPU>.stride, index: 0)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<CTUniformsGPU>.size, index: 1)
+        encoder.setFragmentBytes(&params, length: MemoryLayout<BgParamsGPU>.size, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
+
+        encoder.setRenderPipelineState(linePipeline)
+        encoder.setVertexBytes(&glyph, length: MemoryLayout<LineGPU>.stride, index: 0)
+        encoder.setFragmentTexture(texture, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
     }
 
     func encodeCursorAndChromePasses(

@@ -4090,9 +4090,9 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.lastCommittedFrameSeq == 1)
     }
 
-    @Test("onFrameReady fires only at commit, not on staged commands")
+    @Test("an editor wakeup follows committed snapshots, not staged commands or a modeline-only publication")
     @MainActor func frameReadyFiresAtCommit() throws {
-        let (dispatcher, _) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         var readyCount = 0
         dispatcher.onFrameReady = { readyCount += 1 }
 
@@ -4101,6 +4101,13 @@ struct CommandDispatcherStagingTests {
         #expect(readyCount == 0)
 
         dispatcher.deliver(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(readyCount == 1)
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.statusBar(status()))
+        #expect(gui.statusBarState.filename == "Commit.swift")
+        #expect(dispatcher.lastCommittedFrameSeq == 2)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
         #expect(readyCount == 1)
     }
 
@@ -5924,15 +5931,72 @@ struct CommandDispatcherPresentationSampleTests {
 
     @MainActor
     private func commit(_ dispatcher: CommandDispatcher, frameSeq: UInt32,
-                        baseFrameSeq: UInt32, inputSeq: UInt32) {
+                        baseFrameSeq: UInt32, inputSeq: UInt32, editorChanges: Bool = true) {
         dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1))
         if frameSeq == 1 {
             dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         }
+        if editorChanges {
+            dispatcher.deliver(.guiLineSpacing(spacing: 1 + Float(frameSeq) / 10))
+        } else {
+            dispatcher.deliver(.setTitle("Chrome \(frameSeq)"))
+        }
         dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: inputSeq))
     }
 
-    @Test("a newer semantic frame discards the unsubmitted sample as superseded")
+    @Test("chrome commits keep the pending editor input and never loan their echo to a local draw")
+    @MainActor func chromeCommitKeepsPendingEditorInput() {
+        let dispatcher = makeDispatcher()
+        let editor = dispatcher.latency.stamp()
+        let chrome = dispatcher.latency.stamp()
+        commit(dispatcher, frameSeq: 1, baseFrameSeq: 0, inputSeq: editor)
+        commit(dispatcher, frameSeq: 2, baseFrameSeq: 1, inputSeq: chrome, editorChanges: false)
+
+        #expect(dispatcher.capturePresentationInputSeq() == editor)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
+        #expect(dispatcher.latency.snapshot().apply.count == 2)
+        #expect(dispatcher.latency.snapshot().discardCounts.isEmpty)
+
+        dispatcher.latency.markSubmitted(seq: editor)
+        dispatcher.acknowledgePresentationSubmission(inputSeq: editor)
+        commit(dispatcher, frameSeq: 3, baseFrameSeq: 2, inputSeq: 0, editorChanges: false)
+        #expect(dispatcher.capturePresentationInputSeq() == 0)
+
+        let next = dispatcher.latency.stamp()
+        commit(dispatcher, frameSeq: 4, baseFrameSeq: 3, inputSeq: next)
+        dispatcher.latency.markPresented(seq: editor)
+        let stats = dispatcher.latency.snapshot()
+        #expect(dispatcher.capturePresentationInputSeq() == next)
+        #expect(stats.apply.count == 3)
+        #expect(stats.present.count == 1)
+        #expect(stats.discardCounts == [.noEditorPresentation: 1])
+    }
+
+    @Test("a chrome-first echo can later reach Metal and repeated echoes cannot retire it in flight")
+    @MainActor func chromeFirstEchoCanStillPresent() {
+        let dispatcher = makeDispatcher()
+        commit(dispatcher, frameSeq: 1, baseFrameSeq: 0, inputSeq: 0)
+        let echoed = dispatcher.latency.stamp()
+        commit(dispatcher, frameSeq: 2, baseFrameSeq: 1, inputSeq: echoed, editorChanges: false)
+        #expect(dispatcher.capturePresentationInputSeq() == 0)
+
+        commit(dispatcher, frameSeq: 3, baseFrameSeq: 2, inputSeq: echoed)
+        #expect(dispatcher.capturePresentationInputSeq() == echoed)
+        dispatcher.latency.markSubmitted(seq: echoed)
+        dispatcher.acknowledgePresentationSubmission(inputSeq: echoed)
+
+        commit(dispatcher, frameSeq: 4, baseFrameSeq: 3, inputSeq: echoed, editorChanges: false)
+        let next = dispatcher.latency.stamp()
+        commit(dispatcher, frameSeq: 5, baseFrameSeq: 4, inputSeq: next, editorChanges: false)
+        #expect(dispatcher.capturePresentationInputSeq() == 0)
+        dispatcher.latency.markPresented(seq: echoed)
+        let stats = dispatcher.latency.snapshot()
+        #expect(stats.apply.count == 2)
+        #expect(stats.present.count == 1)
+        #expect(stats.discardCounts.isEmpty)
+    }
+
+    @Test("a newer editor revision discards the unsubmitted editor sample as superseded")
     @MainActor func supersededSampleIsDiscarded() throws {
         let dispatcher = makeDispatcher()
         let first = dispatcher.latency.stamp()

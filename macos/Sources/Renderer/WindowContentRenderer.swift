@@ -354,6 +354,35 @@ package final class WindowContentRenderer {
                                 contentHash: 0, atlas: atlas, metrics: &metrics)
     }
 
+    func renderMarkedText(_ marked: MarkedEditorText, atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+        var hash = Hasher()
+        hash.combine(marked.text)
+        hash.combine(marked.selectedRange)
+        hash.combine(defaultFgRGB)
+        guard let lookup = atlas.lookupOrReserve(key: .markedText(windowId: marked.windowID),
+                                                 contentHash: hash.finalize()) else { return nil }
+        switch lookup {
+        case .hit(let entry):
+            metrics.otherTexturesReused += 1
+            return entry
+        case .reserved(let reservation):
+            let value = NSMutableAttributedString(string: marked.text, attributes: [
+                .font: fontManager.primary.ctFont,
+                .foregroundColor: nsColor(from: defaultFgRGB),
+                .ligature: fontManager.primary.ligaturesEnabled ? 2 : 0,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ])
+            let selection = marked.selectedRange
+            if (0..<value.length).contains(selection.location), selection.length > 0 {
+                value.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue,
+                                   range: NSRange(location: selection.location, length: min(selection.length, value.length - selection.location)))
+            }
+            return rasterizeSimpleLineToAtlas(CTLineCreateWithAttributedString(value),
+                                              maxPixelWidth: maxLinePixelWidth,
+                                              reservation: reservation, atlas: atlas, metrics: &metrics)
+        }
+    }
+
     private func renderSimpleText(_ text: String, fg: UInt32, face: GutterRaster.Face = .regular,
                                   key: AtlasKey, contentHash: Int,
                                   atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {

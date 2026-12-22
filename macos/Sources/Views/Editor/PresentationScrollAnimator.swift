@@ -5,14 +5,14 @@ import QuartzCore
 ///
 /// The editor's MTKView is paused (`enableSetNeedsDisplay`), so nothing redraws on its own.
 /// This animator decays a pixel offset toward the line grid (0) over a short duration and the
-/// owner self-retriggers `setNeedsDisplay` while `isActive` is true, mirroring the ~35ms cursor
+/// owner requests another presentation step while `isActive` is true, mirroring the ~35ms cursor
 /// animation in `CoreTextMetalRenderer`. It is intentionally free of AppKit/NSView dependencies
 /// so the easing and rubber-band math can be unit tested.
 ///
-/// All three gesture-boundary polish animations (settle at gesture end, rubber-band spring-back,
-/// eased discrete-wheel ticks) are the same shape: an offset that eases to exactly 0 (the grid).
+/// Horizontal gesture settle, rubber-band spring-back and eased discrete-wheel ticks
+/// share one shape: a transient offset that eases to exactly 0.
 /// The animation is purely visual and discardable: it never changes what scroll intent the BEAM
-/// sees, and it always terminates on the grid.
+/// sees, and its decay never changes the underlying scroll position.
 package struct PresentationScrollAnimator {
     /// True while an animation is in flight. The owner keeps redrawing while this holds.
     package private(set) var isActive = false

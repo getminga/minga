@@ -11,7 +11,7 @@ extension ContentViewTests {
     func splitFileLabelFocusAndCollapse() throws {
         let spy = SpyEncoder()
         let harness = CoreFrameHarness()
-        let fixture = try makeNativeSaturationFixture(encoder: spy, harness: harness)
+        let fixture = try makeNativeViewFixture(orderWindowFront: true, encoder: spy, harness: harness)
         let dispatcher = fixture.dispatcher
         let view = fixture.view
         defer {
@@ -44,7 +44,7 @@ extension ContentViewTests {
         }
         func displayFrame(_ frame: UInt32) throws {
             let offset = fixture.completions.completions.count
-            view.draw(view.bounds)
+            drawAtNextPresentationBoundary(view)
             try #require(fixture.completions.completions.count == offset + 1)
             fixture.completions.complete(offset)
             try #require(fixture.completions.completions.count == offset + 2)

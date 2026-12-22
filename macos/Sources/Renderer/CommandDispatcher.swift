@@ -92,8 +92,7 @@ package final class CommandDispatcher {
     /// Font manager for per-span font family support.
     package var fontManager: FontManager?
 
-    /// Called after each frame the core applied is published.
-    /// The renderer hooks into this to trigger a GPU frame.
+    /// Called after publication of a new committed editor snapshot, not a chrome-only frame.
     package var onFrameReady: (() -> Void)?
 
     /// Called after each `commit_frame` command so recovery logic knows the
@@ -149,8 +148,10 @@ package final class CommandDispatcher {
     /// Correlates exact presentation postconditions without depending on telemetry.
     package let operationReadiness = OperationReadinessTracker()
 
-    /// Input sequence attached to the newest applied frame awaiting a draw.
+    /// Input sequence attached to the newest committed editor snapshot awaiting a draw.
     private var pendingPresentationInputSeq: UInt32 = 0
+    /// A chrome-only echo may precede an editor commit with the same input. It never owns a Metal draw.
+    private var chromeOnlyInputSeq: UInt32 = 0
 
     /// The newest complete committed editor snapshot available for Metal submission.
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
@@ -472,6 +473,7 @@ package final class CommandDispatcher {
         }
         lastDocumentEdited = false
         pendingPresentationInputSeq = 0
+        chromeOnlyInputSeq = 0
         textPresentationLeases.replaceConnection()
         committedEditorSnapshot = nil
         published = .initial()
@@ -654,18 +656,34 @@ package final class CommandDispatcher {
         VisibleTrace.record(.apply(generation: settlement.generation, frame: frameSeq, input: inputSeq,
                                    mode: guiState.statusBarState.modeName, drawer: guiState.whichKeyState.visible))
 #endif
-        if pendingPresentationInputSeq != 0, pendingPresentationInputSeq != inputSeq {
-            latency.discard(seq: pendingPresentationInputSeq, reason: .superseded)
-        }
-        latency.markApplied(seq: inputSeq)
-        pendingPresentationInputSeq = inputSeq
+        let publishesEditor = publication.panes != nil
+        trackPresentationInput(inputSeq, publishesEditor: publishesEditor)
         onTransactionResult?(.applied(generation: settlement.generation, frameSeq: frameSeq))
         if let firstRender = onFirstRender {
             firstRender()
             onFirstRender = nil
         }
         onFramePresented?()
-        onFrameReady?()
+        if publishesEditor { onFrameReady?() }
+    }
+
+    private func trackPresentationInput(_ inputSeq: UInt32, publishesEditor: Bool) {
+        latency.markApplied(seq: inputSeq)
+        // The core echoes the latest processed input. A different nonzero echo closes the previous
+        // chrome-only candidate; zero merely means this commit carries no correlation.
+        if chromeOnlyInputSeq != 0, inputSeq != 0, inputSeq != chromeOnlyInputSeq {
+            latency.finishWithoutEditorPresentation(seq: chromeOnlyInputSeq)
+            chromeOnlyInputSeq = 0
+        }
+        if publishesEditor {
+            if pendingPresentationInputSeq != 0, pendingPresentationInputSeq != inputSeq {
+                latency.discard(seq: pendingPresentationInputSeq, reason: .superseded)
+            }
+            pendingPresentationInputSeq = inputSeq
+            if chromeOnlyInputSeq == inputSeq { chromeOnlyInputSeq = 0 }
+        } else if inputSeq != pendingPresentationInputSeq, inputSeq != 0 {
+            chromeOnlyInputSeq = inputSeq
+        }
     }
 
     /// The sole committed-GUI publication boundary: assigns what `publication` prepared. `deliversExtensionRuntime` says the frame's effects, which run right after it, hand messages to extension runtimes; the window overlay those runtimes draw in counts as changed by the frame.

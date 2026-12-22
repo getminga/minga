@@ -142,8 +142,8 @@ import Testing
         #expect(large.surface.content.selection?.startRow == 0)
         #expect(large.surface.content.lineAnnotations[0].row == 0)
 
-        let smallDemand = CoreTextMetalRenderer.atlasSlotDemand(frameState: frame, preparedSurfaces: [small])
-        let largeDemand = CoreTextMetalRenderer.atlasSlotDemand(frameState: frame, preparedSurfaces: [large])
+        let smallDemand = CoreTextMetalRenderer.atlasSlotDemand(preparedSurfaces: [small])
+        let largeDemand = CoreTextMetalRenderer.atlasSlotDemand(preparedSurfaces: [large])
         #expect(smallDemand == largeDemand)
         #expect(largeDemand < 200)
 
@@ -204,7 +204,7 @@ import Testing
         RendererSignposts.recordVisibleSlice(RendererSignposts.rowSlice(for: prepared), in: &metrics)
 
         let demand = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frame, preparedSurfaces: [PreparedPresentedSurface(surface: surface, prepared: prepared)]
+            preparedSurfaces: [PreparedPresentedSurface(surface: surface, prepared: prepared)]
         )
 
         #expect(prepared.rows.count == 44)
@@ -493,8 +493,8 @@ import Testing
         #expect(CoreTextMetalRenderer.projectedSelection(semantics.selection, hiddenRows: .empty, visibleStart: 3, visibleRows: 3)?.startRow == 1)
         #expect(CoreTextMetalRenderer.resolveCursor(preparedSurfaces: [presented], activeWindowId: 1, cellW: 8, displayCellH: 20, scale: 1, gutterLeftMarginPx: 0, gutterPaddingPx: 0)?.y == 80)
         #expect(CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: FrameState(cols: 12, rows: 3), preparedSurfaces: [presented]
-        ) == presented.slice.rows.count + semanticRow.annotations.count + 32)
+            preparedSurfaces: [presented]
+        ) == presented.slice.rows.count + semanticRow.annotations.count)
     }
 
     private func content(
@@ -556,6 +556,7 @@ import Testing
 struct WrappedScrollFixture {
     var groups = [3, 1, 4]
     var fittedRows: UInt16 = 3
+    var gutterColumns: UInt16 = 0
 
     var rows: [GUIVisualRow] {
         var result: [GUIVisualRow] = []
@@ -574,14 +575,15 @@ struct WrappedScrollFixture {
 
     func geometry(top: UInt32, continuation: UInt16, totalVisualRows: UInt32? = nil) -> GUIPaneGeometry {
         let rect = GUICellRect(row: 0, col: 0, width: 80, height: fittedRows)
+        let text = GUICellRect(row: 0, col: gutterColumns, width: 80 - gutterColumns, height: fittedRows)
         return GUIPaneGeometry(
-            windowId: 1, totalRect: rect, contentRect: rect, textRect: rect,
-            gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: fittedRows), clipRect: rect,
+            windowId: 1, totalRect: rect, contentRect: rect, textRect: text,
+            gutterRect: GUICellRect(row: 0, col: 0, width: gutterColumns, height: fittedRows), clipRect: rect,
             viewport: GUIViewportSummary(
                 top: top, left: 0, rows: fittedRows, cols: 80, totalLines: UInt32(groups.count),
                 visualRowOffset: UInt32(continuation), totalVisualRows: totalVisualRows ?? UInt32(groups.reduce(0, +))
             ),
-            gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            gutterMetrics: GUIGutterMetrics(lineNumberWidth: gutterColumns, signColWidth: 0), hitRegions: []
         )
     }
 
@@ -620,14 +622,17 @@ struct WrappedScrollFixture {
         )
     }
 
-    func semantics(rows: [GUIVisualRow], splices: [GUIResidentRowSplice] = []) -> GUIResidentSemanticsUpdate {
+    func semantics(
+        rows: [GUIVisualRow], splices: [GUIResidentRowSplice] = [],
+        cursor: GUIResidentCursor = GUIResidentCursor(eligible: true, row: 0, col: 0), selection: GUIResidentSelection? = nil
+    ) -> GUIResidentSemanticsUpdate {
         let seed = splices.isEmpty
         let count = UInt32(rows.count)
         return GUIResidentSemanticsUpdate(
             version: 1, mode: seed ? 0 : 1, windowId: 1, contentEpoch: 8,
             baseRevision: seed ? 0 : 1, revision: seed ? 1 : 2, targetRowRevision: seed ? 1 : 2,
             rowCount: count, firstRowId: rows.first?.rowId ?? 0, lastRowId: rows.last?.rowId ?? 0,
-            cursor: GUIResidentCursor(eligible: true, row: 0, col: 0), cursorline: nil, selection: nil,
+            cursor: cursor, cursorline: nil, selection: selection,
             tabWidth: 2, activeGuideCol: 0, guideCols: [], rowSplices: splices,
             guideReplacements: [GUIResidentGuideReplacement(start: 0, end: count, runs: [
                 GUIResidentGuideRun(start: 0, end: count, level: 0)
