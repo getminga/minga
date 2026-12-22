@@ -2309,11 +2309,22 @@ impl TranscriptView {
                 false,
                 true,
                 true,
+                Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                ),
             )
             .upcast(),
-            MessageBody::AssistantMarkdown { blocks } => {
-                markdown::render_markdown_blocks(blocks).upcast()
-            }
+            MessageBody::AssistantMarkdown { blocks } => markdown::render_markdown_blocks(
+                blocks,
+                Some(
+                    self.roles
+                        .borrow()
+                        .get(minga_model::design_tokens::ColorRole::SurfaceBar),
+                ),
+            )
+            .upcast(),
             MessageBody::ApprovalToolCall(card) => {
                 if let Some(hook) = self.approval_hook.borrow().as_ref() {
                     hook(msg.id, card, actions_enabled, &self.sink)
