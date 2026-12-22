@@ -914,10 +914,7 @@ extension CoreTextMetalRenderer {
         }
     }
 
-    package nonisolated static func atlasSlotDemand(
-        frameState: FrameState,
-        preparedSurfaces: [PreparedPresentedSurface]
-    ) -> Int {
+    package nonisolated static func atlasSlotDemand(preparedSurfaces: [PreparedPresentedSurface]) -> Int {
         let rowTextures = preparedSurfaces.reduce(0) { total, pane in
             // Each capsule can have its own label. Icons share a slot per
             // pane and style: photo, photo under the cursor, and the one
@@ -947,9 +944,7 @@ extension CoreTextMetalRenderer {
             return total + gutterTextureDemand(surface.renderGutter, authorship: surface.authorship, slice: preparedSurface.slice)
         }
 
-        let demand = rowTextures + lineAnnotations + gutterTextures
-        let slack = max(Int(frameState.rows), 32)
-        return max(demand + slack, 1)
+        return max(rowTextures + lineAnnotations + gutterTextures, 1)
     }
 
     package nonisolated static func gutterTextureDemand(

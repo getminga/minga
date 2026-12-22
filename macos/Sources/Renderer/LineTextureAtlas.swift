@@ -180,13 +180,22 @@ package final class LineTextureAtlas {
     /// Grow the atlas if needed. A replacement texture and allocator are built
     /// first; allocation refusal leaves the active texture/cache untouched.
     @discardableResult
-    package func ensureCapacity(maxSlots: Int, width: Int, frameSequence: UInt32 = 0) -> Result<Void, NativePresentationFailure> {
+    package func ensureCapacity(maxSlots: Int, width: Int, spareSlots: Int = 0, frameSequence: UInt32 = 0) -> Result<Void, NativePresentationFailure> {
         guard maxSlots > 0, width > 0 else { return .success(()) }
-        let requestedSlots = max(maxSlots, allocator.capacity)
+        guard maxSlots > allocator.capacity || width > atlasWidth else { return .success(()) }
         let requestedWidth = max(width, atlasWidth)
-        let needsRealloc = requestedSlots > allocator.capacity || requestedWidth > atlasWidth
-        guard needsRealloc else { return .success(()) }
+        var requestedSlots = max(maxSlots, allocator.capacity)
         do {
+            // Spend existing headroom before growing. Optional space must never reject a frame that fits.
+            if spareSlots > 0 {
+                let limit = try NativeRenderDemand.maximumAtlasSlots(
+                    textureWidth: requestedWidth, slotHeight: slotHeight, policy: policy,
+                    deviceTextureHeight: nativeDeviceTextureDimensionLimit(device), frameSequence: frameSequence
+                )
+                if limit > maxSlots {
+                    requestedSlots = max(requestedSlots, maxSlots + min(spareSlots, limit - maxSlots))
+                }
+            }
             _ = try NativeRenderDemand.checked(
                 textureWidth: requestedWidth, slotHeight: slotHeight, atlasSlots: requestedSlots,
                 lineInstances: 0, lineStride: MemoryLayout<LineGPU>.stride,

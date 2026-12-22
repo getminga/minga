@@ -142,8 +142,8 @@ import Testing
         #expect(large.surface.content.selection?.startRow == 0)
         #expect(large.surface.content.lineAnnotations[0].row == 0)
 
-        let smallDemand = CoreTextMetalRenderer.atlasSlotDemand(frameState: frame, preparedSurfaces: [small])
-        let largeDemand = CoreTextMetalRenderer.atlasSlotDemand(frameState: frame, preparedSurfaces: [large])
+        let smallDemand = CoreTextMetalRenderer.atlasSlotDemand(preparedSurfaces: [small])
+        let largeDemand = CoreTextMetalRenderer.atlasSlotDemand(preparedSurfaces: [large])
         #expect(smallDemand == largeDemand)
         #expect(largeDemand < 200)
 
@@ -204,7 +204,7 @@ import Testing
         RendererSignposts.recordVisibleSlice(RendererSignposts.rowSlice(for: prepared), in: &metrics)
 
         let demand = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frame, preparedSurfaces: [PreparedPresentedSurface(surface: surface, prepared: prepared)]
+            preparedSurfaces: [PreparedPresentedSurface(surface: surface, prepared: prepared)]
         )
 
         #expect(prepared.rows.count == 44)
@@ -493,8 +493,8 @@ import Testing
         #expect(CoreTextMetalRenderer.projectedSelection(semantics.selection, hiddenRows: .empty, visibleStart: 3, visibleRows: 3)?.startRow == 1)
         #expect(CoreTextMetalRenderer.resolveCursor(preparedSurfaces: [presented], activeWindowId: 1, cellW: 8, displayCellH: 20, scale: 1, gutterLeftMarginPx: 0, gutterPaddingPx: 0)?.y == 80)
         #expect(CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: FrameState(cols: 12, rows: 3), preparedSurfaces: [presented]
-        ) == presented.slice.rows.count + semanticRow.annotations.count + 32)
+            preparedSurfaces: [presented]
+        ) == presented.slice.rows.count + semanticRow.annotations.count)
     }
 
     private func content(

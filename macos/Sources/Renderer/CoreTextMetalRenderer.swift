@@ -624,12 +624,11 @@ package final class CoreTextMetalRenderer {
         let candidateAtlas = activeAtlas.makeCandidate(texturePoolSlot: nativeFrameSlot)
         factories.observeCandidateObjects(3)
         // A fold in motion may also draw the closed header row its committed content no longer holds.
-        let neededSlots = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frameState, preparedSurfaces: preparedSurfaces
-        ) + (foldMotion == nil ? 0 : 1) + (markedText == nil ? 0 : 1)
+        let neededSlots = Self.atlasSlotDemand(preparedSurfaces: preparedSurfaces)
+            + (foldMotion == nil ? 0 : 1) + (markedText == nil ? 0 : 1)
         let atlasPixelWidth = Int(ceil(CGFloat(frameState.cols) * CGFloat(cellW) * CGFloat(scale)))
         switch candidateAtlas.ensureCapacity(maxSlots: neededSlots, width: atlasPixelWidth,
-                                             frameSequence: presentationInputSeq) {
+                                             spareSlots: max(Int(frameState.rows), 32), frameSequence: presentationInputSeq) {
         case .success:
             break
         case .failure(let failure):

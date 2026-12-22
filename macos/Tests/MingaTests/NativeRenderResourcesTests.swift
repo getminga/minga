@@ -270,6 +270,33 @@ struct NativeRenderResourcesTests {
         #expect(demand.lineBufferBytes == 65_536 * MemoryLayout<LineGPU>.stride)
     }
 
+    @Test("each frame slot absorbs edit demand without copying its existing atlas")
+    @MainActor func atlasSpendsHeadroomBeforeGrowing() throws {
+        let atlas = LineTextureAtlas(device: try #require(MTLCreateSystemDefaultDevice()), slotHeight: 16)
+        for slot in 0..<LineTextureAtlas.textureGenerationCount {
+            let initial = atlas.makeCandidate(texturePoolSlot: slot)
+            try initial.ensureCapacity(maxSlots: 64, width: 64, spareSlots: 32).get()
+            let edited = atlas.makeCandidate(texturePoolSlot: slot)
+            try edited.ensureCapacity(maxSlots: 70, width: 64, spareSlots: 32).get()
+            #expect(edited.texture === initial.texture)
+            try edited.ensureCapacity(maxSlots: 97, width: 64, spareSlots: 32).get()
+            #expect(edited.slotCount >= 97)
+            #expect(edited.texture !== initial.texture)
+        }
+    }
+
+    @Test("optional atlas headroom respects byte and height limits without masking genuine overflow")
+    @MainActor func atlasHeadroomFitsBudget() throws {
+        let atlas = LineTextureAtlas(device: try #require(MTLCreateSystemDefaultDevice()), slotHeight: 16, policy: policy)
+        try atlas.ensureCapacity(maxSlots: 3, width: 64, spareSlots: 32).get()
+        #expect(atlas.slotCount == 4)
+        try atlas.ensureCapacity(maxSlots: 4, width: 64, spareSlots: 32).get()
+        #expect(throws: NativePresentationFailure.self) {
+            try atlas.ensureCapacity(maxSlots: 5, width: 64, spareSlots: 32).get()
+        }
+        #expect(atlas.slotCount == 4)
+    }
+
     @Test("atlas texture factory refusal preserves allocator index and cache")
     @MainActor func atlasTextureRefusalIsAtomic() {
         guard let device = MTLCreateSystemDefaultDevice() else { return }

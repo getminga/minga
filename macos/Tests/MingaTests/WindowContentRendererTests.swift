@@ -484,12 +484,11 @@ struct DisplayColumnMappingTests {
         #expect(chrome.separators.map(\.x) == [84, 724])
 
         let demand = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frameState,
             preparedSurfaces: [preparedSurface(leftSurface), preparedSurface(rightSurface)]
         )
 
-        // Two rows, an inline annotation, two line numbers and one text sign, plus slack.
-        #expect(demand == 2 + 1 + 2 + 1 + 32)
+        // Two rows, an inline annotation, two line numbers and one text sign.
+        #expect(demand == 2 + 1 + 2 + 1)
     }
 
     @Test("Horizontal split panes meet at the 1 px Metal divider")
@@ -611,12 +610,10 @@ struct DisplayColumnMappingTests {
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
             documentHighlights: [], paneGeometry: geometry
         )
-        let frameState = FrameState(cols: 80, rows: 40)
         let gutter = Wire.WindowGutter(windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 40, isActive: true, contentWidth: 80, cursorLine: 0, lineNumberStyle: .none, lineNumberWidth: 0, signColWidth: 0, entries: [])
         let presentedSurface = surface(content: content, gutter: gutter, totalLines: 5_000)
 
         let demand = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frameState,
             preparedSurfaces: [preparedSurface(presentedSurface)]
         )
 
