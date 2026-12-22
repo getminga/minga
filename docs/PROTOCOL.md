@@ -86,6 +86,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB6` | gui_task_review | variable | Commit a mounted Review pane's semantic document and exact decision offer; see [GUI protocol](GUI_PROTOCOL.md#0xb6-gui_task_review) |
 | `0xB7` | gui_drop_result | variable | Answer one `drop_files` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
 | `0xBA` | gui_install_output_drawer | variable | Commit one extension's install output drawer: its stage, hints and lines appended by id; see [GUI protocol](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) |
+| `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix) with hints, optional empty state and rows retained per offer; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
 
 ### BEAM → Frontend (Config Commands)
 

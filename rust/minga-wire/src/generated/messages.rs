@@ -488,6 +488,28 @@ pub struct InstallOutputLine {
     pub text: Vec<u8>,
 }
 
+/// The `structured_list_hint` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructuredListHint {
+    pub key: Vec<u8>,
+    pub label: Vec<u8>,
+    pub action_id: Vec<u8>,
+    pub accessibility_label: Vec<u8>,
+}
+
+/// The `structured_list_row` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructuredListRow {
+    pub id: u64,
+    pub glyph: StructuredListGlyph,
+    pub tone: StructuredListTone,
+    pub flags: u8,
+    pub title: Vec<u8>,
+    pub subtitle: Vec<u8>,
+    pub badge: Vec<u8>,
+    pub meta: Vec<u8>,
+}
+
 /// The `agent_queue_hint` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentQueueHint {
@@ -1390,6 +1412,23 @@ pub struct GuiInstallOutputDrawer {
     pub replace_lines: u8,
     pub first_retained_id: u32,
     pub lines: Vec<InstallOutputLine>,
+}
+
+/// The `gui_structured_list` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiStructuredList {
+    pub surface_id: StructuredListSurface,
+    pub placement: StructuredListPlacement,
+    pub offer: u64,
+    pub focused: u8,
+    pub flags: u8,
+    pub selected_id: u64,
+    pub current_id: u64,
+    pub title: Vec<u8>,
+    pub hints: Vec<StructuredListHint>,
+    pub empty: EmptyList,
+    pub replace_rows: u8,
+    pub rows: Vec<StructuredListRow>,
 }
 
 /// The `gui_task_review` command.

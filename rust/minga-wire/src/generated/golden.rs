@@ -502,6 +502,28 @@ pub fn golden_install_output_line(value: &InstallOutputLine) -> GoldenValue {
     ])
 }
 
+pub fn golden_structured_list_hint(value: &StructuredListHint) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("ActionID", GoldenValue::Bytes(value.action_id.clone())),
+        ("AccessibilityLabel", GoldenValue::Bytes(value.accessibility_label.clone())),
+    ])
+}
+
+pub fn golden_structured_list_row(value: &StructuredListRow) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Int(value.id)),
+        ("Glyph", GoldenValue::Int(u64::from(value.glyph.to_wire()))),
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("Subtitle", GoldenValue::Bytes(value.subtitle.clone())),
+        ("Badge", GoldenValue::Bytes(value.badge.clone())),
+        ("Meta", GoldenValue::Bytes(value.meta.clone())),
+    ])
+}
+
 pub fn golden_agent_queue_hint(value: &AgentQueueHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Action", GoldenValue::Int(u64::from(value.action.to_wire()))),
@@ -1406,6 +1428,23 @@ pub fn golden_gui_install_output_drawer(value: &GuiInstallOutputDrawer) -> Golde
     ])
 }
 
+pub fn golden_gui_structured_list(value: &GuiStructuredList) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("SurfaceID", GoldenValue::Int(u64::from(value.surface_id.to_wire()))),
+        ("Placement", GoldenValue::Int(u64::from(value.placement.to_wire()))),
+        ("Offer", GoldenValue::Int(value.offer)),
+        ("Focused", GoldenValue::Int(u64::from(value.focused))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("SelectedID", GoldenValue::Int(value.selected_id)),
+        ("CurrentID", GoldenValue::Int(value.current_id)),
+        ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("Hints", GoldenValue::List(value.hints.iter().map(golden_structured_list_hint).collect())),
+        ("Empty", golden_empty_list(&value.empty)),
+        ("ReplaceRows", GoldenValue::Int(u64::from(value.replace_rows))),
+        ("Rows", GoldenValue::List(value.rows.iter().map(golden_structured_list_row).collect())),
+    ])
+}
+
 pub fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1701,6 +1740,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiStatusBarRecording" => decode_gui_status_bar_recording(&mut cursor).map(|v| golden_gui_status_bar_recording(&v)),
         "GuiStatusBarReview" => decode_gui_status_bar_review(&mut cursor).map(|v| golden_gui_status_bar_review(&v)),
         "GuiStatusBarSelection" => decode_gui_status_bar_selection(&mut cursor).map(|v| golden_gui_status_bar_selection(&v)),
+        "GuiStructuredListFields" => decode_gui_structured_list(&mut cursor).map(|v| golden_gui_structured_list(&v)),
         "GuiSubagentPeekFields" => decode_gui_subagent_peek(&mut cursor).map(|v| golden_gui_subagent_peek(&v)),
         "GuiSurfaceLayoutPlacements" => decode_gui_surface_layout_placements(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_surface_placement).collect())),
         "GuiTaskReviewFields" => decode_gui_task_review(&mut cursor).map(|v| golden_gui_task_review(&v)),
@@ -2687,6 +2727,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_status_bar_selection(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiStructuredListFields" => Some(match decode_gui_structured_list(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_structured_list(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_structured_list(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

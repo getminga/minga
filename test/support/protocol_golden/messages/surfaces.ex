@@ -75,6 +75,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       output_drawer_fixtures() ++
       quickfix_drawer_fixtures() ++
       install_output_drawer_fixtures() ++
+      structured_list_fixtures() ++
       task_review_fixtures()
   end
 
@@ -1556,6 +1557,172 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         "gui_install_output_drawer",
         label,
         Schema.command_fields("gui_install_output_drawer", value)
+      )
+    end
+  end
+
+  # ── gui_structured_list ───────────────────────────────────────────────────
+
+  defp structured_list_fixtures do
+    diagnostics_hints = [
+      %{key: "j/k", label: "move", action_id: "", accessibility_label: ""},
+      %{key: "↩", label: "open", action_id: "", accessibility_label: ""},
+      %{key: "q", label: "close", action_id: "close", accessibility_label: "Close Diagnostics"}
+    ]
+
+    quickfix_hints = [
+      %{key: "↩", label: "jump", action_id: "", accessibility_label: ""},
+      %{key: "]q [q", label: "next / prev", action_id: "", accessibility_label: ""},
+      %{key: "q", label: "close", action_id: "close", accessibility_label: "Close Quickfix"}
+    ]
+
+    diagnostic_rows = [
+      %{
+        id: 1,
+        glyph: 1,
+        tone: 2,
+        flags: 0x0C,
+        title: "undefined function café/0",
+        subtitle: "",
+        badge: "elixir",
+        meta: "1:5"
+      },
+      %{
+        id: 2,
+        glyph: 2,
+        tone: 3,
+        flags: 0x0C,
+        title: @invalid_utf8,
+        subtitle: "",
+        badge: "",
+        meta: "10:1"
+      },
+      %{
+        id: 3,
+        glyph: 3,
+        tone: 4,
+        flags: 0x00,
+        title: "info",
+        subtitle: "",
+        badge: "credo",
+        meta: "11:2"
+      },
+      %{
+        id: 0xFFFF_FFFF_FFFF_FFFF,
+        glyph: 4,
+        tone: 5,
+        flags: 0x00,
+        title: "hint λ",
+        subtitle: "",
+        badge: "",
+        meta: "65536:65535"
+      }
+    ]
+
+    quickfix_rows = [
+      %{
+        id: 1,
+        glyph: 0,
+        tone: 1,
+        flags: 0x03,
+        title: "lib/foo.ex:12:4",
+        subtitle: "def run(arg), do: arg",
+        badge: "",
+        meta: ""
+      },
+      %{
+        id: 2,
+        glyph: 0,
+        tone: 1,
+        flags: 0x03,
+        title: "lib/λ.ex:99:1",
+        subtitle: "café match",
+        badge: "",
+        meta: ""
+      }
+    ]
+
+    for {label, value} <- [
+          {"hidden",
+           %{
+             surface_id: 0,
+             placement: 0,
+             offer: 0,
+             focused: 0,
+             flags: 0,
+             selected_id: 0,
+             current_id: 0,
+             title: "",
+             hints: [],
+             empty: blank_empty(),
+             replace_rows: 1,
+             rows: []
+           }},
+          {"diagnostics_rows",
+           %{
+             surface_id: 0,
+             placement: 0,
+             offer: 0x1_0000_0001,
+             focused: 1,
+             flags: 0x01,
+             selected_id: 2,
+             current_id: 0,
+             title: "Diagnostics",
+             hints: diagnostics_hints,
+             empty: blank_empty(),
+             replace_rows: 1,
+             rows: diagnostic_rows
+           }},
+          {"diagnostics_empty",
+           %{
+             surface_id: 0,
+             placement: 0,
+             offer: 7,
+             focused: 1,
+             flags: 0x01,
+             selected_id: 0,
+             current_id: 0,
+             title: "Diagnostics",
+             hints: diagnostics_hints,
+             empty: empty_value(empty_list()),
+             replace_rows: 1,
+             rows: []
+           }},
+          {"quickfix_rows",
+           %{
+             surface_id: 1,
+             placement: 0,
+             offer: 42,
+             focused: 0,
+             flags: 0x06,
+             selected_id: 2,
+             current_id: 1,
+             title: "Quickfix 2 · from grep",
+             hints: quickfix_hints,
+             empty: blank_empty(),
+             replace_rows: 1,
+             rows: quickfix_rows
+           }},
+          {"metadata_update",
+           %{
+             surface_id: 1,
+             placement: 0,
+             offer: 42,
+             focused: 1,
+             flags: 0x06,
+             selected_id: 2,
+             current_id: 2,
+             title: "Quickfix 2 · from grep",
+             hints: quickfix_hints,
+             empty: blank_empty(),
+             replace_rows: 0,
+             rows: []
+           }}
+        ] do
+      Messages.documented_inbound(
+        "gui_structured_list",
+        label,
+        Schema.command_fields("gui_structured_list", value)
       )
     end
   end

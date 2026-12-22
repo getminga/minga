@@ -205,6 +205,62 @@ fn read_picker_status_tone(cursor: &mut Cursor<'_>) -> Result<PickerStatusTone, 
     }
 }
 
+fn read_structured_list_glyph(cursor: &mut Cursor<'_>) -> Result<StructuredListGlyph, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match StructuredListGlyph::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_structured_list_placement(cursor: &mut Cursor<'_>) -> Result<StructuredListPlacement, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match StructuredListPlacement::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_structured_list_surface(cursor: &mut Cursor<'_>) -> Result<StructuredListSurface, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match StructuredListSurface::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_structured_list_tone(cursor: &mut Cursor<'_>) -> Result<StructuredListTone, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match StructuredListTone::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_task_review_field_role(cursor: &mut Cursor<'_>) -> Result<TaskReviewFieldRole, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -893,6 +949,26 @@ fn read_array_u32_row(cursor: &mut Cursor<'_>) -> Result<Vec<Row>, ErrorKind> {
     Ok(items)
 }
 
+fn read_array_u32_structured_list_row(cursor: &mut Cursor<'_>) -> Result<Vec<StructuredListRow>, ErrorKind> {
+    let count = match cursor.read_u32() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 25 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_structured_list_row(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u32_task_review_fold(cursor: &mut Cursor<'_>) -> Result<Vec<TaskReviewFold>, ErrorKind> {
     let count = match cursor.read_u32() {
         Ok(v) => v as usize,
@@ -1205,6 +1281,26 @@ fn read_array_u8_notification_card_action(cursor: &mut Cursor<'_>) -> Result<Vec
     let mut index = 0;
     while index < count {
         match decode_notification_card_action(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_structured_list_hint(cursor: &mut Cursor<'_>) -> Result<Vec<StructuredListHint>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 6 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_structured_list_hint(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -2908,6 +3004,78 @@ pub fn decode_install_output_line(cursor: &mut Cursor<'_>) -> Result<InstallOutp
     Ok(InstallOutputLine {
         id: f_id,
         text: f_text,
+    })
+}
+
+/// Decodes one `StructuredListHint`.
+pub fn decode_structured_list_hint(cursor: &mut Cursor<'_>) -> Result<StructuredListHint, ErrorKind> {
+    let f_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_action_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_accessibility_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(StructuredListHint {
+        key: f_key,
+        label: f_label,
+        action_id: f_action_id,
+        accessibility_label: f_accessibility_label,
+    })
+}
+
+/// Decodes one `StructuredListRow`.
+pub fn decode_structured_list_row(cursor: &mut Cursor<'_>) -> Result<StructuredListRow, ErrorKind> {
+    let f_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_glyph = match read_structured_list_glyph(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tone = match read_structured_list_tone(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_title = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_subtitle = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_badge = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_meta = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(StructuredListRow {
+        id: f_id,
+        glyph: f_glyph,
+        tone: f_tone,
+        flags: f_flags,
+        title: f_title,
+        subtitle: f_subtitle,
+        badge: f_badge,
+        meta: f_meta,
     })
 }
 
@@ -5698,6 +5866,72 @@ pub fn decode_gui_install_output_drawer(cursor: &mut Cursor<'_>) -> Result<GuiIn
         replace_lines: f_replace_lines,
         first_retained_id: f_first_retained_id,
         lines: f_lines,
+    })
+}
+
+/// Decodes one `GuiStructuredList`.
+pub fn decode_gui_structured_list(cursor: &mut Cursor<'_>) -> Result<GuiStructuredList, ErrorKind> {
+    let f_surface_id = match read_structured_list_surface(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_placement = match read_structured_list_placement(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_focused = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_current_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_hints = match read_array_u8_structured_list_hint(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_empty = match decode_empty_list(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_replace_rows = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_rows = match read_array_u32_structured_list_row(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiStructuredList {
+        surface_id: f_surface_id,
+        placement: f_placement,
+        offer: f_offer,
+        focused: f_focused,
+        flags: f_flags,
+        selected_id: f_selected_id,
+        current_id: f_current_id,
+        title: f_title,
+        hints: f_hints,
+        empty: f_empty,
+        replace_rows: f_replace_rows,
+        rows: f_rows,
     })
 }
 

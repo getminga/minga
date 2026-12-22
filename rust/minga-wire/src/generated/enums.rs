@@ -1010,6 +1010,135 @@ impl InstallOutputAction {
     }
 }
 
+/// The `structured_list_surface` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StructuredListSurface {
+    #[default]
+    Diagnostics,
+    Quickfix,
+}
+
+impl StructuredListSurface {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<StructuredListSurface> {
+        match raw {
+            0 => Some(StructuredListSurface::Diagnostics),
+            1 => Some(StructuredListSurface::Quickfix),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            StructuredListSurface::Diagnostics => 0,
+            StructuredListSurface::Quickfix => 1,
+        }
+    }
+}
+
+/// The `structured_list_placement` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StructuredListPlacement {
+    #[default]
+    Drawer,
+}
+
+impl StructuredListPlacement {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<StructuredListPlacement> {
+        match raw {
+            0 => Some(StructuredListPlacement::Drawer),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            StructuredListPlacement::Drawer => 0,
+        }
+    }
+}
+
+/// The `structured_list_tone` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StructuredListTone {
+    #[default]
+    None,
+    Accent,
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
+impl StructuredListTone {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<StructuredListTone> {
+        match raw {
+            0 => Some(StructuredListTone::None),
+            1 => Some(StructuredListTone::Accent),
+            2 => Some(StructuredListTone::Error),
+            3 => Some(StructuredListTone::Warning),
+            4 => Some(StructuredListTone::Info),
+            5 => Some(StructuredListTone::Hint),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            StructuredListTone::None => 0,
+            StructuredListTone::Accent => 1,
+            StructuredListTone::Error => 2,
+            StructuredListTone::Warning => 3,
+            StructuredListTone::Info => 4,
+            StructuredListTone::Hint => 5,
+        }
+    }
+}
+
+/// The `structured_list_glyph` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StructuredListGlyph {
+    #[default]
+    None,
+    Error,
+    Warning,
+    Info,
+    Hint,
+    CurrentArrow,
+}
+
+impl StructuredListGlyph {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<StructuredListGlyph> {
+        match raw {
+            0 => Some(StructuredListGlyph::None),
+            1 => Some(StructuredListGlyph::Error),
+            2 => Some(StructuredListGlyph::Warning),
+            3 => Some(StructuredListGlyph::Info),
+            4 => Some(StructuredListGlyph::Hint),
+            5 => Some(StructuredListGlyph::CurrentArrow),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            StructuredListGlyph::None => 0,
+            StructuredListGlyph::Error => 1,
+            StructuredListGlyph::Warning => 2,
+            StructuredListGlyph::Info => 3,
+            StructuredListGlyph::Hint => 4,
+            StructuredListGlyph::CurrentArrow => 5,
+        }
+    }
+}
+
 /// The `agent_queue_action` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentQueueAction {

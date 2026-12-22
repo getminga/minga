@@ -31,6 +31,10 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.install_output_drawer_action.retry",
     "gui_action.install_output_drawer_action.select",
     "gui_action.install_output_drawer_action.select_limits",
+    "gui_action.surface_action.close",
+    "gui_action.surface_action.quickfix_visit_limits",
+    "gui_action.surface_action.remedy",
+    "gui_action.surface_action.visit",
     // END NOT_ENCODED_YET
 ];
 
@@ -117,6 +121,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiOutputDrawer(m) => Some(golden::golden_gui_output_drawer(m)),
         Command::GuiQuickfixDrawer(m) => Some(golden::golden_gui_quickfix_drawer(m)),
         Command::GuiInstallOutputDrawer(m) => Some(golden::golden_gui_install_output_drawer(m)),
+        Command::GuiStructuredList(m) => Some(golden::golden_gui_structured_list(m)),
         Command::GuiTaskReview(m) => Some(golden::golden_gui_task_review(m)),
         Command::GuiPicker(m) => Some(golden::golden_gui_picker(m)),
         Command::GuiGutter(m) => Some(golden::golden_gui_gutter(m)),
