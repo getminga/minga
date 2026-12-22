@@ -83,7 +83,8 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
           hints: Enum.map(model.hints, &hint/1),
           empty: EmptyListWire.to_wire(model.empty),
           replace_rows: if(replace_rows?, do: 1, else: 0),
-          rows: if(replace_rows?, do: Enum.map(model.rows, &row/1), else: [])
+          rows:
+            if(replace_rows?, do: model |> StructuredList.rows() |> Enum.map(&row/1), else: [])
         }
       end
 

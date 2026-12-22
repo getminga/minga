@@ -173,6 +173,68 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert decode_rows(qf_rows) == [{1, 0, 1, 0x03, "a.ex:1"}]
   end
 
+  test "materializes resident tuple sources only when replace_rows is set" do
+    diag_tuple = {
+      {1, {0, 4}, :error, "boom", "expert"},
+      {2, {3, 1}, :warning, "unused", nil}
+    }
+
+    diag = %StructuredList{
+      surface_id: :diagnostics,
+      placement: :drawer,
+      offer: 4,
+      focused?: true,
+      flags: 0x01,
+      selected_id: 1,
+      current_id: 0,
+      title: "",
+      hints: [],
+      empty: nil,
+      rows: {:diagnostics, diag_tuple}
+    }
+
+    {[diag_cmd], caches} = StructuredListEncoder.encode([diag], Caches.new())
+
+    assert <<0, 0, 4::64, 1, 0x01, 1::64, 0::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 1, 2::32,
+             diag_rows::binary>> = decode_envelope(diag_cmd)
+
+    assert decode_rows(diag_rows) == [
+             {1, 1, 2, 0x0C, "boom"},
+             {2, 2, 3, 0x0C, "unused"}
+           ]
+
+    # Metadata-only update emits replace_rows = 0 with empty rows payload.
+    {[meta_cmd], caches} =
+      StructuredListEncoder.encode([%{diag | selected_id: 2}], caches)
+
+    assert <<0, 0, 4::64, 1, 0x01, 2::64, 0::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 0, 0::32>> =
+             decode_envelope(meta_cmd)
+
+    qf = %StructuredList{
+      surface_id: :quickfix,
+      placement: :drawer,
+      offer: 6,
+      focused?: true,
+      flags: 0x06,
+      selected_id: 1,
+      current_id: 1,
+      title: "",
+      hints: [],
+      empty: nil,
+      rows: {:quickfix, {{"lib/a.ex:1", "first"}, {"lib/b.ex:2", "second"}}}
+    }
+
+    {[qf_cmd], _caches} = StructuredListEncoder.encode([qf], caches)
+
+    assert <<1, 0, 6::64, 1, 0x06, 1::64, 1::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 1, 2::32,
+             qf_rows::binary>> = decode_envelope(qf_cmd)
+
+    assert decode_rows(qf_rows) == [
+             {1, 0, 1, 0x03, "lib/a.ex:1"},
+             {2, 0, 1, 0x03, "lib/b.ex:2"}
+           ]
+  end
+
   defp decode_rows(<<>>), do: []
 
   defp decode_rows(

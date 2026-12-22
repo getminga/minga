@@ -123,7 +123,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
               assert drawer.title =~ ~r/^Quickfix 2 · from /
               assert drawer.selected_id == 1
 
-              assert drawer.rows |> Enum.map(& &1.title) |> Enum.sort() ==
+              assert drawer
+                     |> Minga.RenderModel.UI.StructuredList.rows()
+                     |> Enum.map(& &1.title)
+                     |> Enum.sort() ==
                        ["lib/retry_one.ex:1", "lib/retry_two.ex:1"]
 
               assert_focus(model, :quickfix)

@@ -3035,6 +3035,14 @@ fn structured_list_drawer() -> String {
 }}
 .minga-structured-list-title {{ font-size: {emphasis}px; font-weight: 600; }}
 .minga-structured-list-body {{ padding: {sm}px 0; }}
+.minga-structured-list-view {{ padding: {sm}px 0; border-spacing: 0 {row_gap}px; }}
+.minga-structured-list-view > row,
+.minga-structured-list-view > row:hover {{
+  padding: 0;
+  min-height: 0;
+  border-radius: 0;
+  background-color: transparent;
+}}
 .minga-structured-list-pill, button.minga-structured-list-pill {{
   min-height: {pill_height}px;
   padding: 0 {pill_side}px;
@@ -3089,6 +3097,7 @@ button.minga-structured-list-row.minga-structured-list-edge.minga-structured-lis
 ",
         header_height = drawer::HEADER_HEIGHT_PX,
         header_fill = drawer::FILL_HEADER,
+        row_gap = drawer::ROW_GAP_PX,
         row_height = drawer::ROW_HEIGHT_PX,
         row_fill = drawer::FILL_ROW,
         selected_fill = drawer::FILL_SELECTED,

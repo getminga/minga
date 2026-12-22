@@ -50,7 +50,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
     assert drawer.offer == ctx.list.id
     assert drawer.title == "Quickfix 3 · from Search project: two"
 
-    assert Enum.map(drawer.rows, &{&1.title, &1.subtitle}) == [
+    assert drawer
+           |> Minga.RenderModel.UI.StructuredList.rows()
+           |> Enum.map(&{&1.title, &1.subtitle}) == [
              {"first.ex:2", "two"},
              {"second.ex:2", "beta"},
              {"first.ex:3", "three"}

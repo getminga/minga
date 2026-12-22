@@ -140,7 +140,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
             fn model ->
               drawer = diagnostics_drawer(model)
               assert drawer.focused?
-              rows = drawer.rows
+              rows = Minga.RenderModel.UI.StructuredList.rows(drawer)
               assert length(rows) == 10
               [first | _] = rows
               assert drawer.selected_id == first.id
@@ -305,8 +305,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   @spec diagnostics_listing?(Model.t()) :: boolean()
   defp diagnostics_listing?(model) do
     case diagnostics_drawer(model) do
-      %{offer: offer, rows: rows} -> offer > 0 and rows != []
-      _ -> false
+      %{offer: offer} = drawer ->
+        offer > 0 and Minga.RenderModel.UI.StructuredList.row_count(drawer) > 0
+
+      _ ->
+        false
     end
   end
 

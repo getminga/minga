@@ -49,7 +49,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
              }
            ]
 
-    assert focused.rows == [
+    assert {:diagnostics, raw_rows} = focused.rows
+    assert is_tuple(raw_rows) and tuple_size(raw_rows) == 4
+    assert StructuredList.row_count(focused) == 4
+
+    assert StructuredList.rows(focused) == [
              %Row{
                id: 1,
                glyph: :error,
@@ -113,7 +117,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
 
     empty_model = StructuredListBuilder.build_diagnostics(empty_drawer, true)
     assert empty_model.selected_id == 0
-    assert empty_model.rows == []
+    assert StructuredList.row_count(empty_model) == 0
+    assert StructuredList.rows(empty_model) == []
 
     assert %EmptyList{
              title: "No problems reported.",
@@ -157,7 +162,13 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     assert model.title == "Quickfix 2 · from grep"
     assert model.empty == nil
 
-    assert Enum.map(model.rows, &{&1.id, &1.glyph, &1.tone, &1.flags, &1.title, &1.subtitle}) == [
+    assert {:quickfix, qf_tuple} = model.rows
+    assert is_tuple(qf_tuple) and tuple_size(qf_tuple) == 2
+    assert StructuredList.row_count(model) == 2
+
+    assert model
+           |> StructuredList.rows()
+           |> Enum.map(&{&1.id, &1.glyph, &1.tone, &1.flags, &1.title, &1.subtitle}) == [
              {1, :none, :accent, 0x03, "lib/a.ex:12", "def a, do: :ok"},
              {2, :none, :accent, 0x03, "lib/b.ex:5", "def b, do: :ok"}
            ]

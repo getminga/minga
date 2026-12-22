@@ -90,7 +90,10 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
       Enum.reduce(~c"jkj", opened, fn key, state -> Router.route_key(state, key, 0) end)
 
     before = diagnostics_list(selected)
-    assert before.selected_id == Enum.at(before.rows, 1).id
+
+    assert before.selected_id ==
+             before |> Minga.RenderModel.UI.StructuredList.rows() |> Enum.at(1) |> Map.fetch!(:id)
+
     assert {:handled, ^selected} = DrawerInput.handle_paste(selected, "ignored")
 
     prompt =
