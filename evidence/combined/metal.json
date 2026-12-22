@@ -1,0 +1,131 @@
+{
+  "allocationCountAfterWarmup" : 0,
+  "attemptedFrameCount" : 240,
+  "capacityRecovery" : [
+    {
+      "deferredAttemptCPUP50Ms" : 0.000917,
+      "deferredAttemptCPUP95Ms" : 0.00125,
+      "deferredAttemptCPUP99Ms" : 0.001458,
+      "deferredAttemptCount" : 30,
+      "mainActorWaitP50Ms" : 20.820541,
+      "mainActorWaitP95Ms" : 21.033041,
+      "mainActorWaitP99Ms" : 21.042917,
+      "maximumPendingRedrawCount" : 1,
+      "refreshRateHz" : 60,
+      "retryScheduleCount" : 30,
+      "revision" : "unknown",
+      "slotMissCount" : 30,
+      "submittedRetryCount" : 30
+    },
+    {
+      "deferredAttemptCPUP50Ms" : 0.000917,
+      "deferredAttemptCPUP95Ms" : 0.001292,
+      "deferredAttemptCPUP99Ms" : 0.001417,
+      "deferredAttemptCount" : 30,
+      "mainActorWaitP50Ms" : 10.3715,
+      "mainActorWaitP95Ms" : 10.605833,
+      "mainActorWaitP99Ms" : 10.709,
+      "maximumPendingRedrawCount" : 1,
+      "refreshRateHz" : 120,
+      "retryScheduleCount" : 30,
+      "revision" : "unknown",
+      "slotMissCount" : 30,
+      "submittedRetryCount" : 30
+    }
+  ],
+  "completionWallP50Ms" : 0.768708,
+  "completionWallP95Ms" : 1.6905,
+  "copyCompletedFrameCount" : 240,
+  "drawCPUP50Ms" : 0.06904099999999999,
+  "drawCPUP95Ms" : 0.095459,
+  "drawCPUP99Ms" : 0.10566700000000001,
+  "failedOrDiscardedFrameCount" : 0,
+  "freezePublicationP50Ms" : 0.006333,
+  "freezePublicationP95Ms" : 0.010208,
+  "gpuP50Ms" : 0.35462493542581797,
+  "gpuP95Ms" : 0.9180833585560322,
+  "maximumAllocatedBytesPerFrame" : 0,
+  "maximumInFlightGenerations" : 1,
+  "transcriptAccounting" : [
+    {
+      "compilerFlags" : [
+        "-O",
+        "-DMINGA_SNAPSHOT_RENDERER"
+      ],
+      "entriesBuilt" : 0,
+      "fixture" : "empty",
+      "measuredFrameCount" : 120,
+      "messageCount" : 0,
+      "revision" : "unknown",
+      "stageCPUP50Ms" : 0.004916,
+      "stageCPUP95Ms" : 0.005583,
+      "stageCPUP99Ms" : 0.006709,
+      "transcriptCommandBytes" : 16,
+      "transcriptPublications" : 0
+    },
+    {
+      "compilerFlags" : [
+        "-O",
+        "-DMINGA_SNAPSHOT_RENDERER"
+      ],
+      "entriesBuilt" : 0,
+      "fixture" : "short-100",
+      "measuredFrameCount" : 120,
+      "messageCount" : 100,
+      "revision" : "unknown",
+      "stageCPUP50Ms" : 0.004875,
+      "stageCPUP95Ms" : 0.009541,
+      "stageCPUP99Ms" : 0.014125,
+      "transcriptCommandBytes" : 21382,
+      "transcriptPublications" : 0
+    },
+    {
+      "compilerFlags" : [
+        "-O",
+        "-DMINGA_SNAPSHOT_RENDERER"
+      ],
+      "entriesBuilt" : 0,
+      "fixture" : "medium-1000",
+      "measuredFrameCount" : 120,
+      "messageCount" : 1000,
+      "revision" : "unknown",
+      "stageCPUP50Ms" : 0.004708,
+      "stageCPUP95Ms" : 0.005458,
+      "stageCPUP99Ms" : 0.008375,
+      "transcriptCommandBytes" : 213082,
+      "transcriptPublications" : 0
+    },
+    {
+      "compilerFlags" : [
+        "-O",
+        "-DMINGA_SNAPSHOT_RENDERER"
+      ],
+      "entriesBuilt" : 0,
+      "fixture" : "long-10000",
+      "measuredFrameCount" : 120,
+      "messageCount" : 10000,
+      "revision" : "unknown",
+      "stageCPUP50Ms" : 0.004833,
+      "stageCPUP95Ms" : 0.00975,
+      "stageCPUP99Ms" : 0.014125,
+      "transcriptCommandBytes" : 2130676,
+      "transcriptPublications" : 0
+    },
+    {
+      "compilerFlags" : [
+        "-O",
+        "-DMINGA_SNAPSHOT_RENDERER"
+      ],
+      "entriesBuilt" : 0,
+      "fixture" : "near-8mib-cap",
+      "measuredFrameCount" : 120,
+      "messageCount" : 8192,
+      "revision" : "unknown",
+      "stageCPUP50Ms" : 0.00475,
+      "stageCPUP95Ms" : 0.005916,
+      "stageCPUP99Ms" : 0.01075,
+      "transcriptCommandBytes" : 8299106,
+      "transcriptPublications" : 0
+    }
+  ]
+}

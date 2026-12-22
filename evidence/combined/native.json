@@ -1,0 +1,36 @@
+{
+  "commit": "c6ee81869b7f3f546ab3ffceed742226b83f49ca",
+  "actions": {
+    "swift-package": {
+      "totalTestCount": 68,
+      "failedTests": 0,
+      "skippedTests": null
+    },
+    "rust-core-package": {
+      "totalTestCount": 54,
+      "failedTests": 0,
+      "skippedTests": null
+    },
+    "ordinary": {
+      "totalTestCount": 1855,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    "focus-policy": {
+      "totalTestCount": 14,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    "focus-replay": {
+      "totalTestCount": 5,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    "approval-geometry": {
+      "totalTestCount": null,
+      "failedTests": null,
+      "skippedTests": null
+    }
+  },
+  "pixel_increment_seconds": 0.03246683406177908
+}

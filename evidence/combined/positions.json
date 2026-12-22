@@ -1,0 +1,75 @@
+{
+  "commit": "251eef7064c4c7fac902e42fa5c69038a157ef45",
+  "pointerSequence": "18pt vertical gesture, click, drag, Escape",
+  "rowHeightPt": 20.4,
+  "unit": "topRank, active pane first",
+  "cases": {
+    "plain": {
+      "start": [
+        84
+      ],
+      "rest": [
+        84.882
+      ],
+      "clicked": [
+        84.882
+      ],
+      "dragged": [
+        84.882
+      ],
+      "normal": [
+        84.882
+      ],
+      "top": [
+        0
+      ],
+      "overscroll": [
+        0
+      ],
+      "bottom": [
+        169
+      ],
+      "last": [
+        171.01
+      ]
+    },
+    "split": {
+      "positioned": [
+        168,
+        0
+      ],
+      "rest": [
+        168.882,
+        0
+      ],
+      "clicked": [
+        168.882,
+        0
+      ],
+      "dragged": [
+        168.882,
+        0
+      ],
+      "normal": [
+        168.882,
+        0
+      ],
+      "top": [
+        0,
+        0
+      ],
+      "overscroll": [
+        0,
+        0
+      ],
+      "bottom": [
+        371,
+        0
+      ],
+      "last": [
+        373.01,
+        0
+      ]
+    }
+  }
+}
