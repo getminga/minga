@@ -311,7 +311,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       drop_files: 0x84,
       inline_object_action: 0x85,
       pane_row_fit: 0x86,
-      install_output_drawer_action: 0x87
+      install_output_drawer_action: 0x87,
+      chat_visible_anchor: 0x88
     )
   end
 

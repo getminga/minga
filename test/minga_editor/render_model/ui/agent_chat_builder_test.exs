@@ -1926,7 +1926,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         | input_focused: false,
           focused_transcript_item: {10, 1},
           rail_toggle_entry_id: 4,
-          rail_toggle_gen: 2
+          rail_toggle_gen: 2,
+          scroll_cmd: :page_down,
+          scroll_gen: 5
       }
 
       # Active transcript focus
@@ -1936,17 +1938,21 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                focused_entry_id: 10,
                focused_block_index: 1,
                rail_toggle_entry_id: 4,
-               rail_toggle_gen: 2
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
              }
 
-      # Suppressed while composer holds focus (still carries rail toggle signal)
+      # Suppressed while composer holds focus (still carries rail toggle and scroll signals)
       composer = context(session, %{base_panel | input_focused: true}) |> AgentChatBuilder.build()
 
       assert composer.transcript_focus == %{
                focused_entry_id: 0,
                focused_block_index: -1,
                rail_toggle_entry_id: 4,
-               rail_toggle_gen: 2
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
              }
 
       # Suppressed while a question card is pending
@@ -1965,7 +1971,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                focused_entry_id: 0,
                focused_block_index: -1,
                rail_toggle_entry_id: 4,
-               rail_toggle_gen: 2
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
              }
 
       # Suppressed while queue surface is focused
@@ -1982,7 +1990,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                focused_entry_id: 0,
                focused_block_index: -1,
                rail_toggle_entry_id: 4,
-               rail_toggle_gen: 2
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
              }
 
       # Suppressed while an approval card is waiting
@@ -2005,7 +2015,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                focused_entry_id: 0,
                focused_block_index: -1,
                rail_toggle_entry_id: 4,
-               rail_toggle_gen: 2
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
              }
 
       # Suppressed when focus_owner surface is not :agent
@@ -2016,15 +2028,41 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                focused_entry_id: 0,
                focused_block_index: -1,
                rail_toggle_entry_id: 4,
-               rail_toggle_gen: 2
+               rail_toggle_gen: 2,
+               scroll_cmd: :page_down,
+               scroll_gen: 5
              }
 
-      # Returns nil when unfocused and no rail toggle has occurred
+      # Still emits transcript_focus when only scroll_gen is nonzero
+      scroll_only_panel = %{
+        base_panel
+        | input_focused: true,
+          focused_transcript_item: nil,
+          rail_toggle_entry_id: 0,
+          rail_toggle_gen: 0,
+          scroll_cmd: :bottom,
+          scroll_gen: 3
+      }
+
+      assert context(session, scroll_only_panel)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:transcript_focus) == %{
+               focused_entry_id: 0,
+               focused_block_index: -1,
+               rail_toggle_entry_id: 0,
+               rail_toggle_gen: 0,
+               scroll_cmd: :bottom,
+               scroll_gen: 3
+             }
+
+      # Returns nil when unfocused and no rail toggle or scroll command has occurred
       idle_panel = %{
         base_panel
         | focused_transcript_item: nil,
           rail_toggle_entry_id: 0,
-          rail_toggle_gen: 0
+          rail_toggle_gen: 0,
+          scroll_cmd: :none,
+          scroll_gen: 0
       }
 
       assert context(session, idle_panel)

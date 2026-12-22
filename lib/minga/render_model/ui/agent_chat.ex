@@ -146,8 +146,11 @@ defmodule Minga.RenderModel.UI.AgentChat do
           | {:failed, String.t(), StartRemedy.t() | nil}
           | :unavailable
 
+  @typedoc "One-shot transcript scroll command carried in `transcript_focus`."
+  @type scroll_cmd :: :none | :page_down | :page_up | :bottom | :top
+
   @typedoc """
-  BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle signal.
+  BEAM-owned keyboard focus target in the conversation transcript plus one-shot rail toggle and scroll signals.
 
   `focused_entry_id == 0` means no transcript item holds focus; `focused_block_index == -1` selects the whole entry or rail, and `>= 0` selects that 0-based fenced code block inside an assistant reply.
   """
@@ -155,7 +158,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
           focused_entry_id: non_neg_integer(),
           focused_block_index: integer(),
           rail_toggle_entry_id: non_neg_integer(),
-          rail_toggle_gen: non_neg_integer()
+          rail_toggle_gen: non_neg_integer(),
+          scroll_cmd: scroll_cmd(),
+          scroll_gen: non_neg_integer()
         }
 
   @type t :: %__MODULE__{

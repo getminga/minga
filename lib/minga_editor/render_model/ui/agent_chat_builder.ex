@@ -593,9 +593,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       ctx.intent.frame.focus_owner.surface == :agent
   end
 
-  # Keeps focus blue exclusive: suppresses the transcript focus target whenever the composer,
-  # a pending question card, the queue surface, or an active approval card owns keys, or when
-  # the agent chat pane is not the focused surface. Still carries rail_toggle_* when gen > 0.
+  # Keeps focus blue exclusive: suppresses the focus target while another surface or card owns keys.
+  # Still carries rail_toggle_* and scroll_* when their generations are nonzero.
   @spec build_transcript_focus(
           Context.t(),
           UIState.t(),
@@ -619,12 +618,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         _suppressed -> {0, -1}
       end
 
-    if entry_id > 0 or panel.rail_toggle_gen > 0 do
+    if entry_id > 0 or panel.rail_toggle_gen > 0 or panel.scroll_gen > 0 do
       %{
         focused_entry_id: entry_id,
         focused_block_index: block_index,
         rail_toggle_entry_id: panel.rail_toggle_entry_id,
-        rail_toggle_gen: panel.rail_toggle_gen
+        rail_toggle_gen: panel.rail_toggle_gen,
+        scroll_cmd: panel.scroll_cmd,
+        scroll_gen: panel.scroll_gen
       }
     end
   end

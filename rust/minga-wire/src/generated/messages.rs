@@ -1184,6 +1184,8 @@ pub struct GuiAgentChatTranscriptFocus {
     pub focused_block_index: u32,
     pub rail_toggle_entry_id: u32,
     pub rail_toggle_gen: u32,
+    pub scroll_cmd: u8,
+    pub scroll_gen: u32,
 }
 
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.

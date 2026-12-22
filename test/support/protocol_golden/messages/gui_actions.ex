@@ -68,6 +68,24 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {:agent_tool_toggle, 0xFFFF_FFFF}
         ),
         a(
+          "chat_visible_anchor",
+          "typical",
+          record(epoch: u32(7), entry_id: u32(42), block_index: u32(3)),
+          {:chat_visible_anchor, 7, 42, 3}
+        ),
+        a(
+          "chat_visible_anchor",
+          "whole_entry",
+          record(epoch: u32(7), entry_id: u32(42), block_index: u32(0xFFFF_FFFF)),
+          {:chat_visible_anchor, 7, 42, -1}
+        ),
+        a(
+          "chat_visible_anchor",
+          "clear",
+          record(epoch: u32(7), entry_id: u32(0), block_index: u32(0xFFFF_FFFF)),
+          {:chat_visible_anchor, 7, 0, -1}
+        ),
+        a(
           "execute_command",
           "typical",
           record(name: str16("buffer_next")),

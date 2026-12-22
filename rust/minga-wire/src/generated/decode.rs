@@ -5024,11 +5024,21 @@ pub fn decode_gui_agent_chat_transcript_focus(cursor: &mut Cursor<'_>) -> Result
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_scroll_cmd = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_scroll_gen = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiAgentChatTranscriptFocus {
         focused_entry_id: f_focused_entry_id,
         focused_block_index: f_focused_block_index,
         rail_toggle_entry_id: f_rail_toggle_entry_id,
         rail_toggle_gen: f_rail_toggle_gen,
+        scroll_cmd: f_scroll_cmd,
+        scroll_gen: f_scroll_gen,
     })
 }
 

@@ -271,48 +271,73 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(working), 0x1A) == nil
     end
 
-    test "the transcript focus section encodes focus target and rail toggle, and omits when empty" do
+    test "the transcript focus section encodes focus target, rail toggle, and scroll command, and omits when empty" do
       code_block_focus = %{
         focused_entry_id: 42,
         focused_block_index: 1,
         rail_toggle_entry_id: 17,
-        rail_toggle_gen: 3
+        rail_toggle_gen: 3,
+        scroll_cmd: :page_up,
+        scroll_gen: 5
       }
 
       assert section!(
                encode(%AgentChat{visible?: true, transcript_focus: code_block_focus}),
                0x1B
              ) ==
-               <<42::32, 1::32, 17::32, 3::32>>
+               <<42::32, 1::32, 17::32, 3::32, 2::8, 5::32>>
 
       entry_focus = %{
         focused_entry_id: 7,
         focused_block_index: -1,
         rail_toggle_entry_id: 0,
-        rail_toggle_gen: 0
+        rail_toggle_gen: 0,
+        scroll_cmd: :none,
+        scroll_gen: 0
       }
 
       assert section!(encode(%AgentChat{visible?: true, transcript_focus: entry_focus}), 0x1B) ==
-               <<7::32, 0xFFFF_FFFF::32, 0::32, 0::32>>
+               <<7::32, 0xFFFF_FFFF::32, 0::32, 0::32, 0::8, 0::32>>
 
       rail_toggle_only = %{
         focused_entry_id: 0,
         focused_block_index: -1,
         rail_toggle_entry_id: 17,
-        rail_toggle_gen: 2
+        rail_toggle_gen: 2,
+        scroll_cmd: :none,
+        scroll_gen: 0
       }
 
       assert section!(
                encode(%AgentChat{visible?: true, transcript_focus: rail_toggle_only}),
                0x1B
              ) ==
-               <<0::32, 0xFFFF_FFFF::32, 17::32, 2::32>>
+               <<0::32, 0xFFFF_FFFF::32, 17::32, 2::32, 0::8, 0::32>>
+
+      for {cmd, byte} <- [page_down: 1, page_up: 2, bottom: 3, top: 4] do
+        scroll_only = %{
+          focused_entry_id: 0,
+          focused_block_index: -1,
+          rail_toggle_entry_id: 0,
+          rail_toggle_gen: 0,
+          scroll_cmd: cmd,
+          scroll_gen: 9
+        }
+
+        assert section!(
+                 encode(%AgentChat{visible?: true, transcript_focus: scroll_only}),
+                 0x1B
+               ) ==
+                 <<0::32, 0xFFFF_FFFF::32, 0::32, 0::32, byte::8, 9::32>>
+      end
 
       empty_focus = %{
         focused_entry_id: 0,
         focused_block_index: -1,
         rail_toggle_entry_id: 0,
-        rail_toggle_gen: 0
+        rail_toggle_gen: 0,
+        scroll_cmd: :none,
+        scroll_gen: 0
       }
 
       assert section!(encode(%AgentChat{visible?: true, transcript_focus: empty_focus}), 0x1B) ==

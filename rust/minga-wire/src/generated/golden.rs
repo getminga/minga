@@ -1197,6 +1197,8 @@ pub fn golden_gui_agent_chat_transcript_focus(value: &GuiAgentChatTranscriptFocu
         ("FocusedBlockIndex", GoldenValue::Int(u64::from(value.focused_block_index))),
         ("RailToggleEntryID", GoldenValue::Int(u64::from(value.rail_toggle_entry_id))),
         ("RailToggleGen", GoldenValue::Int(u64::from(value.rail_toggle_gen))),
+        ("ScrollCmd", GoldenValue::Int(u64::from(value.scroll_cmd))),
+        ("ScrollGen", GoldenValue::Int(u64::from(value.scroll_gen))),
     ])
 }
 

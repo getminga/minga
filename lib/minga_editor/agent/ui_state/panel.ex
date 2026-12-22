@@ -32,6 +32,9 @@ defmodule MingaEditor.Agent.UIState.Panel do
           input_active: boolean()
         }
 
+  @typedoc "A one-shot transcript scroll command emitted via section 0x1B."
+  @type scroll_cmd :: :none | :page_down | :page_up | :bottom | :top
+
   @typedoc "Prompt editing and chat display state."
   @type t :: %__MODULE__{
           visible: boolean(),
@@ -51,6 +54,9 @@ defmodule MingaEditor.Agent.UIState.Panel do
           focused_transcript_item: {pos_integer(), integer()} | nil,
           rail_toggle_entry_id: non_neg_integer(),
           rail_toggle_gen: non_neg_integer(),
+          scroll_cmd: scroll_cmd(),
+          scroll_gen: non_neg_integer(),
+          viewport_anchor: {pos_integer(), integer()} | nil,
           pending_prefix: Minga.Keymap.Bindings.Node.t() | nil,
           help_visible: boolean(),
           context_estimate: non_neg_integer(),
@@ -85,6 +91,9 @@ defmodule MingaEditor.Agent.UIState.Panel do
             focused_transcript_item: nil,
             rail_toggle_entry_id: 0,
             rail_toggle_gen: 0,
+            scroll_cmd: :none,
+            scroll_gen: 0,
+            viewport_anchor: nil,
             pending_prefix: nil,
             help_visible: false,
             context_estimate: 0,

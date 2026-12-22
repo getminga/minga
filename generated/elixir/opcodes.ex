@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 121
+  def protocol_version, do: 122
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -485,5 +485,7 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_pane_row_fit, do: 0x86
   @spec gui_action_install_output_drawer_action() :: non_neg_integer()
   def gui_action_install_output_drawer_action, do: 0x87
+  @spec gui_action_chat_visible_anchor() :: non_neg_integer()
+  def gui_action_chat_visible_anchor, do: 0x88
 
 end

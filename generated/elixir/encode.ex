@@ -2242,6 +2242,8 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:focused_block_index | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :focused_block_index)),
       (fn value -> validate_uint!(command, [:rail_toggle_entry_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :rail_toggle_entry_id)),
       (fn value -> validate_uint!(command, [:rail_toggle_gen | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :rail_toggle_gen)),
+      (fn value -> validate_uint!(command, [:scroll_cmd | path], value, 255); <<value::8>> end).(Map.fetch!(model, :scroll_cmd)),
+      (fn value -> validate_uint!(command, [:scroll_gen | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :scroll_gen)),
     ]
   end
 

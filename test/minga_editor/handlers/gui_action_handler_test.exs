@@ -1060,6 +1060,37 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
       assert UIState.set_pinned(unpinned, true).panel.scroll.offset == 3
     end
+
+    test "chat_visible_anchor sets and clears viewport_anchor for matching epoch and ignores stale epochs",
+         %{sidebar_registry: table} do
+      seeded =
+        base_state(table)
+        |> then(fn state ->
+          MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+            state,
+            %{
+              state.workspace.agent_ui
+              | panel: %{
+                  state.workspace.agent_ui.panel
+                  | scroll: Minga.Editing.set_pinned(Minga.Editing.Scroll.new(5), true)
+                }
+            }
+          )
+        end)
+
+      stale = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 999, 42, 3})
+      assert stale.workspace.agent_ui.panel.viewport_anchor == nil
+      assert stale.workspace.agent_ui.panel.scroll.pinned == true
+      assert stale.workspace.agent_ui.panel.scroll.offset == 5
+
+      anchored = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 0, 42, 3})
+      assert anchored.workspace.agent_ui.panel.viewport_anchor == {42, 3}
+      assert anchored.workspace.agent_ui.panel.scroll.pinned == false
+      assert anchored.workspace.agent_ui.panel.scroll.offset == 5
+
+      cleared = GuiActionHandler.dispatch(anchored, {:chat_visible_anchor, 0, 0, -1})
+      assert cleared.workspace.agent_ui.panel.viewport_anchor == nil
+    end
   end
 
   @tag :tmp_dir

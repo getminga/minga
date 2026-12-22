@@ -144,7 +144,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
         focused_entry_id: 42,
         focused_block_index: 1,
         rail_toggle_entry_id: 17,
-        rail_toggle_gen: 3
+        rail_toggle_gen: 3,
+        scroll_cmd: :page_up,
+        scroll_gen: 5
       },
       continue_target: {"session-1", "request-0"},
       session_started_at_unix_ms: 1_765_432_100_123,
@@ -242,15 +244,27 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       |> maybe(m.stop_key_hint != nil, fn -> s.("stop_key_hint", %{key: m.stop_key_hint}) end)
       |> maybe(
         m.transcript_focus != nil and
-          (m.transcript_focus.focused_entry_id > 0 or m.transcript_focus.rail_toggle_gen > 0),
+          (m.transcript_focus.focused_entry_id > 0 or m.transcript_focus.rail_toggle_gen > 0 or
+             m.transcript_focus.scroll_gen > 0),
         fn ->
           tf = m.transcript_focus
+
+          scroll_cmd =
+            case tf.scroll_cmd do
+              :none -> 0
+              :page_down -> 1
+              :page_up -> 2
+              :bottom -> 3
+              :top -> 4
+            end
 
           s.("transcript_focus", %{
             focused_entry_id: tf.focused_entry_id,
             focused_block_index: band(tf.focused_block_index, 0xFFFF_FFFF),
             rail_toggle_entry_id: tf.rail_toggle_entry_id,
-            rail_toggle_gen: tf.rail_toggle_gen
+            rail_toggle_gen: tf.rail_toggle_gen,
+            scroll_cmd: scroll_cmd,
+            scroll_gen: tf.scroll_gen
           })
         end
       )
