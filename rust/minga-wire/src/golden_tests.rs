@@ -26,6 +26,7 @@ const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
     "gui_action.chat_visible_anchor.clear",
     "gui_action.chat_visible_anchor.typical",
+    "gui_action.chat_visible_anchor.whole_entry",
     "gui_action.install_output_drawer_action.close",
     "gui_action.install_output_drawer_action.retry",
     "gui_action.install_output_drawer_action.select",

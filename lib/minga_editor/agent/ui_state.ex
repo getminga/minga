@@ -532,7 +532,7 @@ defmodule MingaEditor.Agent.UIState do
     %{state | panel: %{panel | scroll: Minga.Editing.scroll_down(panel.scroll, amount)}}
   end
 
-  @doc "Pins chat to bottom. Delegates to `Minga.Editing.pin_to_bottom/1` and clears the viewport entry anchor."
+  @doc "Pins chat to bottom. Delegates to `Minga.Editing.pin_to_bottom/1` and clears the viewport anchor."
   @spec scroll_to_bottom(t()) :: t()
   def scroll_to_bottom(%__MODULE__{panel: panel} = state) do
     %{
@@ -540,7 +540,7 @@ defmodule MingaEditor.Agent.UIState do
       | panel: %{
           panel
           | scroll: Minga.Editing.pin_to_bottom(panel.scroll),
-            viewport_entry_id: nil
+            viewport_anchor: nil
         }
     }
   end
@@ -550,7 +550,7 @@ defmodule MingaEditor.Agent.UIState do
 
   Drives the BEAM-authoritative pin state from a frontend that owns its
   transcript scroll locally (#2654 pin intents). `pinned: true` re-follows the
-  bottom and clears the viewport entry anchor, `pinned: false` pauses
+  bottom and clears the viewport anchor, `pinned: false` pauses
   auto-follow, both without disturbing the concrete offset a round-trip
   frontend still relies on.
   """
@@ -561,7 +561,7 @@ defmodule MingaEditor.Agent.UIState do
       | panel: %{
           panel
           | scroll: Minga.Editing.set_pinned(panel.scroll, true),
-            viewport_entry_id: nil
+            viewport_anchor: nil
         }
     }
   end
@@ -570,11 +570,11 @@ defmodule MingaEditor.Agent.UIState do
     %{state | panel: %{panel | scroll: Minga.Editing.set_pinned(panel.scroll, false)}}
   end
 
-  @doc "Emits a one-shot transcript scroll command, incrementing `scroll_gen` and clearing `viewport_entry_id` on `:bottom` or `:top`."
+  @doc "Emits a one-shot transcript scroll command, incrementing `scroll_gen` and clearing `viewport_anchor` on `:bottom` or `:top`."
   @spec trigger_scroll_command(t(), :page_down | :page_up | :bottom | :top) :: t()
   def trigger_scroll_command(%__MODULE__{panel: panel} = state, cmd)
       when cmd in [:page_down, :page_up, :bottom, :top] do
-    viewport_entry_id = if cmd in [:bottom, :top], do: nil, else: panel.viewport_entry_id
+    viewport_anchor = if cmd in [:bottom, :top], do: nil, else: panel.viewport_anchor
 
     %{
       state
@@ -582,26 +582,34 @@ defmodule MingaEditor.Agent.UIState do
           panel
           | scroll_cmd: cmd,
             scroll_gen: panel.scroll_gen + 1,
-            viewport_entry_id: viewport_entry_id
+            viewport_anchor: viewport_anchor
         }
     }
   end
 
-  @doc "Records the stable transcript entry ID currently in view while scrolled away from bottom; `0` clears the anchor."
-  @spec set_viewport_entry(t(), non_neg_integer()) :: t()
-  def set_viewport_entry(%__MODULE__{panel: panel} = state, 0) do
-    %{state | panel: %{panel | viewport_entry_id: nil}}
-  end
+  @doc "Records the stable transcript entry and code block currently in view for the active epoch; `entry_id == 0` clears the anchor and mismatched epochs are ignored."
+  @spec set_viewport_anchor(t(), non_neg_integer(), non_neg_integer(), integer()) :: t()
+  def set_viewport_anchor(%__MODULE__{panel: panel} = state, epoch, entry_id, block_index)
+      when is_integer(epoch) and epoch >= 0 and is_integer(entry_id) and entry_id >= 0 and
+             is_integer(block_index) and block_index >= -1 do
+    current_epoch = TranscriptProjection.presentation_epoch(panel.transcript)
 
-  def set_viewport_entry(%__MODULE__{panel: panel} = state, entry_id)
-      when is_integer(entry_id) and entry_id > 0 do
-    scroll =
-      case TranscriptProjection.start_line(panel.transcript, entry_id) do
-        line when is_integer(line) -> Minga.Editing.Scroll.set_offset(panel.scroll, line)
-        nil -> Minga.Editing.Scroll.set_pinned(panel.scroll, false)
-      end
+    cond do
+      epoch != current_epoch ->
+        state
 
-    %{state | panel: %{panel | viewport_entry_id: entry_id, scroll: scroll}}
+      entry_id == 0 ->
+        %{state | panel: %{panel | viewport_anchor: nil}}
+
+      true ->
+        scroll =
+          case TranscriptProjection.start_line(panel.transcript, entry_id) do
+            line when is_integer(line) -> Minga.Editing.Scroll.set_offset(panel.scroll, line)
+            nil -> Minga.Editing.Scroll.set_pinned(panel.scroll, false)
+          end
+
+        %{state | panel: %{panel | viewport_anchor: {entry_id, block_index}, scroll: scroll}}
+    end
   end
 
   @doc "Scrolls to top. Delegates to `Minga.Editing.scroll_to_top/1`."
@@ -636,7 +644,7 @@ defmodule MingaEditor.Agent.UIState do
       |> Panel.set_display_start(message_count)
       |> Panel.set_scroll(Minga.Editing.new_scroll())
 
-    %{state | panel: %{panel | viewport_entry_id: nil}}
+    %{state | panel: %{panel | viewport_anchor: nil}}
   end
 
   # ── Model/provider config ──────────────────────────────────────────────────

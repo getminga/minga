@@ -404,7 +404,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | :float_popup_dismiss
           | :chat_scrolled_away_from_bottom
           | :chat_returned_to_bottom
-          | {:chat_visible_anchor, non_neg_integer()}
+          | {:chat_visible_anchor, epoch :: non_neg_integer(), entry_id :: non_neg_integer(),
+             block_index :: integer()}
           | {:agent_prompt_fit, pos_integer(), pos_integer(), pos_integer(), pos_integer()}
           | {:agent_prompt_scroll, pos_integer(), pos_integer(), integer()}
           | {:file_dialog_result, request_id :: non_neg_integer(),
@@ -1358,8 +1359,12 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_chat_returned_to_bottom, <<>>),
     do: {:ok, :chat_returned_to_bottom}
 
-  def decode_gui_action(@gui_action_chat_visible_anchor, <<entry_id::32>>),
-    do: {:ok, {:chat_visible_anchor, entry_id}}
+  def decode_gui_action(
+        @gui_action_chat_visible_anchor,
+        <<epoch::32, entry_id::32, block_index::32-signed>>
+      )
+      when block_index >= -1,
+      do: {:ok, {:chat_visible_anchor, epoch, entry_id, block_index}}
 
   def decode_gui_action(
         @gui_action_file_dialog_result,

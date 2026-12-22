@@ -1878,8 +1878,8 @@ value = 0x86
 name = "install_output_drawer_action"
 value = 0x87
 
-# Reports the stable transcript entry ID currently in view while scrolled away from bottom (#6008).
-# Payload: entry_id(u32); 0 clears the anchor, nonzero identifies the entry in view.
+# Reports the stable transcript entry and optional code block currently in view while scrolled away from bottom (#6008).
+# Payload: epoch(u32) + entry_id(u32) + block_index(u32). epoch is the 0x86 gui_agent_transcript presentation epoch displayed by the frontend; entry_id == 0 clears the anchor; block_index is encoded as a two's-complement 32-bit signed integer inside u32 (0xFFFFFFFF = -1 whole entry or rail, 0..0x7FFFFFFF = 0-based fenced code block inside an assistant reply).
 [[gui_actions]]
 name = "chat_visible_anchor"
 value = 0x88

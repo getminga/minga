@@ -516,10 +516,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
-  defp dispatch_action(state, {:chat_visible_anchor, entry_id}) do
+  defp dispatch_action(state, {:chat_visible_anchor, epoch, entry_id, block_index}) do
     MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
       state,
-      UIState.set_viewport_entry(state.workspace.agent_ui, entry_id)
+      UIState.set_viewport_anchor(state.workspace.agent_ui, epoch, entry_id, block_index)
     )
   end
 

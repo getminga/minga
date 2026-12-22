@@ -227,12 +227,20 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
   end
 
   describe "decode_gui_action for chat_visible_anchor (0x88)" do
-    test "decodes entry_id u32 and rejects wrong payload lengths" do
-      assert {:ok, {:chat_visible_anchor, 0}} == ProtocolGUI.decode_gui_action(0x88, <<0::32>>)
-      assert {:ok, {:chat_visible_anchor, 42}} == ProtocolGUI.decode_gui_action(0x88, <<42::32>>)
+    test "decodes epoch, entry_id, and signed block_index and rejects malformed payloads" do
+      assert {:ok, {:chat_visible_anchor, 7, 42, 3}} ==
+               ProtocolGUI.decode_gui_action(0x88, <<7::32, 42::32, 3::32>>)
+
+      assert {:ok, {:chat_visible_anchor, 7, 42, -1}} ==
+               ProtocolGUI.decode_gui_action(0x88, <<7::32, 42::32, 0xFFFF_FFFF::32>>)
+
+      assert {:ok, {:chat_visible_anchor, 7, 0, -1}} ==
+               ProtocolGUI.decode_gui_action(0x88, <<7::32, 0::32, 0xFFFF_FFFF::32>>)
+
+      assert :error == ProtocolGUI.decode_gui_action(0x88, <<7::32, 42::32, -2::32-signed>>)
       assert :error == ProtocolGUI.decode_gui_action(0x88, <<>>)
-      assert :error == ProtocolGUI.decode_gui_action(0x88, <<1::16>>)
-      assert :error == ProtocolGUI.decode_gui_action(0x88, <<1::32, 0>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x88, <<42::32>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x88, <<7::32, 42::32, 3::32, 0>>)
     end
   end
 

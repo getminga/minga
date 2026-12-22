@@ -70,14 +70,20 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         a(
           "chat_visible_anchor",
           "typical",
-          record(entry_id: u32(42)),
-          {:chat_visible_anchor, 42}
+          record(epoch: u32(7), entry_id: u32(42), block_index: u32(3)),
+          {:chat_visible_anchor, 7, 42, 3}
+        ),
+        a(
+          "chat_visible_anchor",
+          "whole_entry",
+          record(epoch: u32(7), entry_id: u32(42), block_index: u32(0xFFFF_FFFF)),
+          {:chat_visible_anchor, 7, 42, -1}
         ),
         a(
           "chat_visible_anchor",
           "clear",
-          record(entry_id: u32(0)),
-          {:chat_visible_anchor, 0}
+          record(epoch: u32(7), entry_id: u32(0), block_index: u32(0xFFFF_FFFF)),
+          {:chat_visible_anchor, 7, 0, -1}
         ),
         a(
           "execute_command",

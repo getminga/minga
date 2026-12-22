@@ -1061,7 +1061,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       assert UIState.set_pinned(unpinned, true).panel.scroll.offset == 3
     end
 
-    test "chat_visible_anchor sets and clears viewport_entry_id", %{sidebar_registry: table} do
+    test "chat_visible_anchor sets and clears viewport_anchor for matching epoch and ignores stale epochs",
+         %{sidebar_registry: table} do
       seeded =
         base_state(table)
         |> then(fn state ->
@@ -1077,13 +1078,18 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
           )
         end)
 
-      anchored = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 42})
-      assert anchored.workspace.agent_ui.panel.viewport_entry_id == 42
+      stale = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 999, 42, 3})
+      assert stale.workspace.agent_ui.panel.viewport_anchor == nil
+      assert stale.workspace.agent_ui.panel.scroll.pinned == true
+      assert stale.workspace.agent_ui.panel.scroll.offset == 5
+
+      anchored = GuiActionHandler.dispatch(seeded, {:chat_visible_anchor, 0, 42, 3})
+      assert anchored.workspace.agent_ui.panel.viewport_anchor == {42, 3}
       assert anchored.workspace.agent_ui.panel.scroll.pinned == false
       assert anchored.workspace.agent_ui.panel.scroll.offset == 5
 
-      cleared = GuiActionHandler.dispatch(anchored, {:chat_visible_anchor, 0})
-      assert cleared.workspace.agent_ui.panel.viewport_entry_id == nil
+      cleared = GuiActionHandler.dispatch(anchored, {:chat_visible_anchor, 0, 0, -1})
+      assert cleared.workspace.agent_ui.panel.viewport_anchor == nil
     end
   end
 

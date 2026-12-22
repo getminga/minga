@@ -105,40 +105,39 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
       assert UIState.clear_transcript_focus(ui).panel.focused_transcript_item == nil
     end
 
-    test "trigger_scroll_command/2 increments scroll_gen and clears viewport_entry_id on bottom/top" do
+    test "trigger_scroll_command/2 increments scroll_gen and clears viewport_anchor on bottom/top" do
       ui =
         %UIState{}
-        |> UIState.set_viewport_entry(42)
+        |> UIState.set_viewport_anchor(0, 42, 1)
         |> UIState.trigger_scroll_command(:page_down)
 
       assert ui.panel.scroll_cmd == :page_down
       assert ui.panel.scroll_gen == 1
-      assert ui.panel.viewport_entry_id == 42
+      assert ui.panel.viewport_anchor == {42, 1}
 
       ui = UIState.trigger_scroll_command(ui, :page_up)
       assert ui.panel.scroll_cmd == :page_up
       assert ui.panel.scroll_gen == 2
-      assert ui.panel.viewport_entry_id == 42
+      assert ui.panel.viewport_anchor == {42, 1}
 
       ui = UIState.trigger_scroll_command(ui, :bottom)
       assert ui.panel.scroll_cmd == :bottom
       assert ui.panel.scroll_gen == 3
-      assert ui.panel.viewport_entry_id == nil
+      assert ui.panel.viewport_anchor == nil
 
       ui =
         ui
-        |> UIState.set_viewport_entry(17)
+        |> UIState.set_viewport_anchor(0, 17, -1)
         |> UIState.trigger_scroll_command(:top)
 
       assert ui.panel.scroll_cmd == :top
       assert ui.panel.scroll_gen == 4
-      assert ui.panel.viewport_entry_id == nil
+      assert ui.panel.viewport_anchor == nil
     end
 
-    test "set_viewport_entry/2 syncs offset when start_line exists, unpins without moving otherwise, and clears on 0, pin, scroll_to_bottom, and clear_display" do
+    test "set_viewport_anchor/4 fences by epoch, stores {entry_id, block_index}, syncs offset when start_line exists, and clears on 0, pin, scroll_to_bottom, and clear_display" do
       ui = %UIState{}
 
-      # Unknown entry ID without a transcript index unpins without disturbing offset
       seeded = %{
         ui
         | panel: %{
@@ -147,8 +146,15 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
           }
       }
 
-      unpinned = UIState.set_viewport_entry(seeded, 99)
-      assert unpinned.panel.viewport_entry_id == 99
+      # Mismatched epoch leaves a pinned conversation pinned with nil anchor and unchanged offset
+      stale = UIState.set_viewport_anchor(seeded, 999, 42, 3)
+      assert stale.panel.viewport_anchor == nil
+      assert stale.panel.scroll.pinned == true
+      assert stale.panel.scroll.offset == 7
+
+      # Matching epoch without a transcript index unpins without disturbing offset
+      unpinned = UIState.set_viewport_anchor(seeded, 0, 99, -1)
+      assert unpinned.panel.viewport_anchor == {99, -1}
       assert unpinned.panel.scroll.pinned == false
       assert unpinned.panel.scroll.offset == 7
 
@@ -159,20 +165,31 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
           message_ids: [{1, nil}, {2, nil}]
         )
 
+      epoch = MingaEditor.Agent.UIState.TranscriptProjection.presentation_epoch(projection)
       expected_line = MingaEditor.Agent.UIState.TranscriptProjection.start_line(projection, 2)
       assert is_integer(expected_line) and expected_line > 0
 
       with_index = %{seeded | panel: %{seeded.panel | transcript: projection}}
-      synced = UIState.set_viewport_entry(with_index, 2)
-      assert synced.panel.viewport_entry_id == 2
+
+      # Old epoch (0) is rejected after projection install
+      assert UIState.set_viewport_anchor(with_index, 0, 2, 0).panel.viewport_anchor == nil
+      assert UIState.set_viewport_anchor(with_index, 0, 2, 0).panel.scroll.pinned == true
+      assert UIState.set_viewport_anchor(with_index, 0, 2, 0).panel.scroll.offset == 7
+
+      synced = UIState.set_viewport_anchor(with_index, epoch, 2, 3)
+      assert synced.panel.viewport_anchor == {2, 3}
       assert synced.panel.scroll.pinned == false
       assert synced.panel.scroll.offset == expected_line
 
-      assert UIState.set_viewport_entry(synced, 0).panel.viewport_entry_id == nil
-      assert UIState.set_pinned(synced, false).panel.viewport_entry_id == 2
-      assert UIState.set_pinned(synced, true).panel.viewport_entry_id == nil
-      assert UIState.scroll_to_bottom(synced).panel.viewport_entry_id == nil
-      assert UIState.clear_display(synced, 2).panel.viewport_entry_id == nil
+      assert UIState.set_viewport_anchor(synced, epoch, 0, -1).panel.viewport_anchor == nil
+
+      assert UIState.set_viewport_anchor(synced, epoch, 0, -1).panel.scroll.offset ==
+               expected_line
+
+      assert UIState.set_pinned(synced, false).panel.viewport_anchor == {2, 3}
+      assert UIState.set_pinned(synced, true).panel.viewport_anchor == nil
+      assert UIState.scroll_to_bottom(synced).panel.viewport_anchor == nil
+      assert UIState.clear_display(synced, 2).panel.viewport_anchor == nil
     end
   end
 end
