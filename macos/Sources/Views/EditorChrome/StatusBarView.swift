@@ -7,7 +7,7 @@ import SwiftUI
 import MingaProtocol
 
 /// Core Animation's implicit transaction belongs to the main thread, not to one window.
-@MainActor private enum ModelineFlush {
+private enum ModelineFlush {
     private static var queued = false
 
     static func request() {
