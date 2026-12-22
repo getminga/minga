@@ -3699,6 +3699,61 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec switch_or_add_buffer(state(), pid()) :: state()
   defp switch_or_add_buffer(state, buffer_pid) do
+    case MingaEditor.State.Windows.active_struct(state.workspace.windows) do
+      %Window{content: {:agent_chat, id}} when is_binary(id) ->
+        show_buffer_from_conversation(state, id, buffer_pid)
+
+      %Window{content: {:subagent_peek, {parent, _identity}}} ->
+        show_buffer_from_peek(state, parent, buffer_pid)
+
+      _ordinary ->
+        switch_or_add_buffer_in_active_pane(state, buffer_pid)
+    end
+  end
+
+  @spec show_buffer_from_conversation(state(), MingaEditor.State.Conversation.id(), pid()) ::
+          state()
+  defp show_buffer_from_conversation(state, conversation_id, buffer_pid) do
+    case MingaEditor.State.Windows.find_by_buffer(state.workspace.windows, buffer_pid) do
+      {window_id, _window} ->
+        MingaEditor.WindowFocus.focus(state, window_id)
+
+      nil ->
+        focused = MingaEditor.Agent.ConversationWorkflow.focus_source(state, conversation_id)
+
+        if ordinary_window_active?(focused),
+          do: switch_or_add_buffer_in_active_pane(focused, buffer_pid),
+          else: focused
+    end
+  end
+
+  @spec show_buffer_from_peek(state(), MingaEditor.Window.id(), pid()) :: state()
+  defp show_buffer_from_peek(state, parent, buffer_pid) do
+    case MingaEditor.State.Windows.find_by_buffer(state.workspace.windows, buffer_pid) do
+      {window_id, _window} ->
+        MingaEditor.WindowFocus.focus(state, window_id)
+
+      nil ->
+        case MingaEditor.State.Conversations.window_id(state.workspace.windows, parent) do
+          id when is_binary(id) ->
+            show_buffer_from_conversation(state, id, buffer_pid)
+
+          nil ->
+            case MingaEditor.State.Windows.first_ordinary(state.workspace.windows) do
+              nil ->
+                state
+
+              ordinary ->
+                state
+                |> MingaEditor.WindowFocus.focus(ordinary)
+                |> switch_or_add_buffer_in_active_pane(buffer_pid)
+            end
+        end
+    end
+  end
+
+  @spec switch_or_add_buffer_in_active_pane(state(), pid()) :: state()
+  defp switch_or_add_buffer_in_active_pane(state, buffer_pid) do
     idx = Enum.find_index(state.workspace.buffers.list, &(&1 == buffer_pid))
 
     case idx do

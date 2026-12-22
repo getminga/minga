@@ -195,7 +195,12 @@ defmodule Minga.Keymap.Defaults do
     # ── Toggle ────────────────────────────────────────────────────────────────
     {~k(t l), :cycle_line_numbers, "Toggle line numbers"},
     {~k(t i), :toggle_invisible, "Toggle invisible chars"},
-    {~k(t w), :toggle_wrap, "Toggle word wrap"}
+    {~k(t w), :toggle_wrap, "Toggle word wrap"},
+
+    # ── Filetype fallback (SPC m t): project-wide test commands when no filetype trie is active
+    {~k(m t a), :test_all, "Test all"},
+    {~k(m t r), :test_rerun, "Rerun last test"},
+    {~k(m t o), :test_output, "Show test output"}
   ]
 
   # Group labels shown in which-key. They read like leaves: Title Case, never a
@@ -222,7 +227,8 @@ defmodule Minga.Keymap.Defaults do
     {~k(a x), "Context"},
     {~k(a S), "Agent"},
     {~k(t), "Toggles"},
-    {~k(m), "Filetype"}
+    {~k(m), "Filetype"},
+    {~k(m t), "Test"}
   ]
 
   # Which-key sections, by the prefix they belong to (formatted, without the

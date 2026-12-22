@@ -46,9 +46,9 @@ Press `SPC` in Normal mode. These sequences also work from the agent view, the f
 | Keys | Action |
 |------|--------|
 | `SPC b b` | Switch buffer |
-| `SPC b B` | Switch buffer, including hidden ones |
-| `SPC b n` | Next buffer |
-| `SPC b p` | Previous buffer |
+| `SPC b B` | Switch buffer, including hidden ones and open conversations |
+| `SPC b n` | Next buffer or open conversation |
+| `SPC b p` | Previous buffer or open conversation |
 | `SPC b N` | New buffer |
 | `SPC b d` | Close the buffer |
 | `SPC b X` | Close the buffer and drop unsaved changes |

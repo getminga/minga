@@ -414,6 +414,33 @@ defmodule MingaEditor.Input.ScopedEditorAgentTest do
       assert cycled.workspace.windows.active == 1
     end
 
+    test "SPC m t r and SPC m t o resolve and execute from an agent chat pane", %{state: state} do
+      assert state.workspace.buffers.active == nil
+
+      after_rerun = walk_keys(state, [{?\s, 0}, {?m, 0}, {?t, 0}, {?r, 0}])
+      assert after_rerun.shell_runtime.state.notice.message == "No previous test command"
+
+      after_output = walk_keys(state, [{?\s, 0}, {?m, 0}, {?t, 0}, {?o, 0}])
+      assert after_output.shell_runtime.state.notice.message == "No test output"
+    end
+
+    test "opening *test* special buffer from an agent chat pane shows it in a visible ordinary window",
+         %{state: state} do
+      {:ok, test_buf} =
+        Minga.Buffer.Process.start_link(content: "1 test, 0 failures", buffer_name: "*test*")
+
+      opened =
+        MingaEditor.Commands.BufferManagement.execute(
+          state,
+          {:open_special_buffer, "*test*", test_buf}
+        )
+
+      active_window = MingaEditor.State.Windows.active_struct(opened.workspace.windows)
+      assert opened.workspace.keymap_scope == :editor
+      assert opened.workspace.buffers.active == test_buf
+      assert active_window.content == {:buffer, test_buf}
+    end
+
     test "ESC leaves prompt focus without clearing prompt text before returning", %{state: state} do
       state = focus_prompt(state, "keep this")
       conversation = Conversations.focused_id(state)
