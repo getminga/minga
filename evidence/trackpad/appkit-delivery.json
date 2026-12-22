@@ -1,0 +1,126 @@
+{
+  "direct": [
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": 0,
+      "momentum": 0,
+      "offset": 0,
+      "ok": true,
+      "phase": 1,
+      "x": 395
+    },
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": -9,
+      "momentum": 0,
+      "offset": 9,
+      "ok": true,
+      "phase": 4,
+      "x": 395
+    },
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": 0,
+      "momentum": 0,
+      "offset": 9,
+      "ok": true,
+      "phase": 8,
+      "x": 395
+    },
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": -5,
+      "momentum": 1,
+      "offset": 14,
+      "ok": true,
+      "phase": 0,
+      "x": 395
+    },
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": -4,
+      "momentum": 4,
+      "offset": 18,
+      "ok": true,
+      "phase": 0,
+      "x": 395
+    },
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": 0,
+      "momentum": 8,
+      "offset": 18,
+      "ok": true,
+      "phase": 0,
+      "x": 395
+    }
+  ],
+  "window": [
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": 0,
+      "momentum": 0,
+      "offset": 0,
+      "ok": true,
+      "phase": 1,
+      "x": 151
+    },
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": -9,
+      "momentum": 0,
+      "offset": 9,
+      "ok": true,
+      "phase": 4,
+      "x": 151
+    },
+    {
+      "action": "wheel",
+      "delivered": 1,
+      "dy": 0,
+      "momentum": 0,
+      "offset": 9,
+      "ok": true,
+      "phase": 8,
+      "x": 151
+    },
+    {
+      "action": "wheel",
+      "delivered": 0,
+      "dy": -5,
+      "momentum": 1,
+      "offset": 9,
+      "ok": true,
+      "phase": 0,
+      "x": 151
+    },
+    {
+      "action": "wheel",
+      "delivered": 0,
+      "dy": -4,
+      "momentum": 4,
+      "offset": 9,
+      "ok": true,
+      "phase": 0,
+      "x": 151
+    },
+    {
+      "action": "wheel",
+      "delivered": 0,
+      "dy": 0,
+      "momentum": 8,
+      "offset": 9,
+      "ok": true,
+      "phase": 0,
+      "x": 151
+    }
+  ]
+}

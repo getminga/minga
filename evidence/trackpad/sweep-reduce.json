@@ -1,0 +1,2300 @@
+{
+  "commit": "a5001a30952fb46fb944c1dec335307f536d0edf",
+  "reduceMotion": true,
+  "scale": 2,
+  "rowHeight": 20.40000081062317,
+  "bands": [
+    "gutter",
+    "text"
+  ],
+  "cases": [
+    {
+      "points": 9,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.44,
+      "expectedBackingPixels": 18,
+      "peak": [
+        18,
+        18
+      ],
+      "rest": [
+        18,
+        18
+      ],
+      "touch": [
+        18,
+        18
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 18,
+      "fromPoints": 9,
+      "momentum": false,
+      "changedMedianMs": 11.46,
+      "expectedBackingPixels": 54,
+      "peak": [
+        54,
+        54
+      ],
+      "rest": [
+        54,
+        54
+      ],
+      "touch": [
+        54,
+        54
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -18,
+      "fromPoints": 27,
+      "momentum": false,
+      "changedMedianMs": 11.39,
+      "expectedBackingPixels": 18,
+      "peak": [
+        18,
+        18
+      ],
+      "rest": [
+        18,
+        18
+      ],
+      "touch": [
+        18,
+        18
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -9,
+      "fromPoints": 9,
+      "momentum": false,
+      "changedMedianMs": 11.39,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 9,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.4,
+      "expectedBackingPixels": 18,
+      "peak": [
+        18,
+        18
+      ],
+      "rest": [
+        18,
+        18
+      ],
+      "touch": [
+        18,
+        18
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -9,
+      "fromPoints": 9,
+      "momentum": false,
+      "changedMedianMs": 11.18,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -9,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.42,
+      "expectedBackingPixels": -18,
+      "peak": [
+        -18,
+        -18
+      ],
+      "rest": [
+        -18,
+        -18
+      ],
+      "touch": [
+        -18,
+        -18
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 9,
+      "fromPoints": -9,
+      "momentum": false,
+      "changedMedianMs": 11.26,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 18,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.42,
+      "expectedBackingPixels": 36,
+      "peak": [
+        36,
+        36
+      ],
+      "rest": [
+        36,
+        36
+      ],
+      "touch": [
+        36,
+        36
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -18,
+      "fromPoints": 18,
+      "momentum": false,
+      "changedMedianMs": 11.22,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -18,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.36,
+      "expectedBackingPixels": -36,
+      "peak": [
+        -36,
+        -36
+      ],
+      "rest": [
+        -36,
+        -36
+      ],
+      "touch": [
+        -36,
+        -36
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 18,
+      "fromPoints": -18,
+      "momentum": false,
+      "changedMedianMs": 11.42,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 20,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.56,
+      "expectedBackingPixels": 40,
+      "peak": [
+        40,
+        40
+      ],
+      "rest": [
+        40,
+        40
+      ],
+      "touch": [
+        40,
+        40
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -20,
+      "fromPoints": 20,
+      "momentum": false,
+      "changedMedianMs": 11.2,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -20,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.55,
+      "expectedBackingPixels": -40,
+      "peak": [
+        -40,
+        -40
+      ],
+      "rest": [
+        -40,
+        -40
+      ],
+      "touch": [
+        -40,
+        -40
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 20,
+      "fromPoints": -20,
+      "momentum": false,
+      "changedMedianMs": 11.48,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 21,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.2,
+      "expectedBackingPixels": 42,
+      "peak": [
+        42,
+        42
+      ],
+      "rest": [
+        42,
+        42
+      ],
+      "touch": [
+        42,
+        42
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -21,
+      "fromPoints": 21,
+      "momentum": false,
+      "changedMedianMs": 11.48,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -21,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.42,
+      "expectedBackingPixels": -42,
+      "peak": [
+        -42,
+        -42
+      ],
+      "rest": [
+        -42,
+        -42
+      ],
+      "touch": [
+        -42,
+        -42
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 21,
+      "fromPoints": -21,
+      "momentum": false,
+      "changedMedianMs": 11.4,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 40,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.23,
+      "expectedBackingPixels": 80,
+      "peak": [
+        80,
+        80
+      ],
+      "rest": [
+        80,
+        80
+      ],
+      "touch": [
+        80,
+        80
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -40,
+      "fromPoints": 40,
+      "momentum": false,
+      "changedMedianMs": 11.3,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -40,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.4,
+      "expectedBackingPixels": -80,
+      "peak": [
+        -80,
+        -80
+      ],
+      "rest": [
+        -80,
+        -80
+      ],
+      "touch": [
+        -80,
+        -80
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 40,
+      "fromPoints": -40,
+      "momentum": false,
+      "changedMedianMs": 11.44,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 41,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.39,
+      "expectedBackingPixels": 82,
+      "peak": [
+        82,
+        82
+      ],
+      "rest": [
+        82,
+        82
+      ],
+      "touch": [
+        82,
+        82
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -41,
+      "fromPoints": 41,
+      "momentum": false,
+      "changedMedianMs": 11.29,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -41,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.46,
+      "expectedBackingPixels": -82,
+      "peak": [
+        -82,
+        -82
+      ],
+      "rest": [
+        -82,
+        -82
+      ],
+      "touch": [
+        -82,
+        -82
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 41,
+      "fromPoints": -41,
+      "momentum": false,
+      "changedMedianMs": 11.54,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 60,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.42,
+      "expectedBackingPixels": 120,
+      "peak": [
+        120,
+        120
+      ],
+      "rest": [
+        120,
+        120
+      ],
+      "touch": [
+        120,
+        120
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -60,
+      "fromPoints": 60,
+      "momentum": false,
+      "changedMedianMs": 11.26,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -60,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.2,
+      "expectedBackingPixels": -120,
+      "peak": [
+        -120,
+        -120
+      ],
+      "rest": [
+        -120,
+        -120
+      ],
+      "touch": [
+        -120,
+        -120
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 60,
+      "fromPoints": -60,
+      "momentum": false,
+      "changedMedianMs": 11.29,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 61,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.18,
+      "expectedBackingPixels": 122,
+      "peak": [
+        122,
+        122
+      ],
+      "rest": [
+        122,
+        122
+      ],
+      "touch": [
+        122,
+        122
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -61,
+      "fromPoints": 61,
+      "momentum": false,
+      "changedMedianMs": 11.54,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -61,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.23,
+      "expectedBackingPixels": -122,
+      "peak": [
+        -122,
+        -122
+      ],
+      "rest": [
+        -122,
+        -122
+      ],
+      "touch": [
+        -122,
+        -122
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 61,
+      "fromPoints": -61,
+      "momentum": false,
+      "changedMedianMs": 11.22,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 62,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.23,
+      "expectedBackingPixels": 124,
+      "peak": [
+        124,
+        124
+      ],
+      "rest": [
+        124,
+        124
+      ],
+      "touch": [
+        124,
+        124
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -62,
+      "fromPoints": 62,
+      "momentum": false,
+      "changedMedianMs": 11.2,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -62,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.34,
+      "expectedBackingPixels": -124,
+      "peak": [
+        -124,
+        -124
+      ],
+      "rest": [
+        -124,
+        -124
+      ],
+      "touch": [
+        -124,
+        -124
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 62,
+      "fromPoints": -62,
+      "momentum": false,
+      "changedMedianMs": 11.48,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 80,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.53,
+      "expectedBackingPixels": 160,
+      "peak": [
+        160,
+        160
+      ],
+      "rest": [
+        160,
+        160
+      ],
+      "touch": [
+        160,
+        160
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -80,
+      "fromPoints": 80,
+      "momentum": false,
+      "changedMedianMs": 11.31,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -80,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.32,
+      "expectedBackingPixels": -160,
+      "peak": [
+        -160,
+        -160
+      ],
+      "rest": [
+        -160,
+        -160
+      ],
+      "touch": [
+        -160,
+        -160
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 80,
+      "fromPoints": -80,
+      "momentum": false,
+      "changedMedianMs": 11.22,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 82,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.56,
+      "expectedBackingPixels": 164,
+      "peak": [
+        164,
+        164
+      ],
+      "rest": [
+        164,
+        164
+      ],
+      "touch": [
+        164,
+        164
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -82,
+      "fromPoints": 82,
+      "momentum": false,
+      "changedMedianMs": 11.46,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -82,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.48,
+      "expectedBackingPixels": -164,
+      "peak": [
+        -164,
+        -164
+      ],
+      "rest": [
+        -164,
+        -164
+      ],
+      "touch": [
+        -164,
+        -164
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 82,
+      "fromPoints": -82,
+      "momentum": false,
+      "changedMedianMs": 11.52,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 100,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.42,
+      "expectedBackingPixels": 200,
+      "peak": [
+        200,
+        200
+      ],
+      "rest": [
+        200,
+        200
+      ],
+      "touch": [
+        200,
+        200
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -100,
+      "fromPoints": 100,
+      "momentum": false,
+      "changedMedianMs": 11.36,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -100,
+      "fromPoints": 0,
+      "momentum": false,
+      "changedMedianMs": 11.33,
+      "expectedBackingPixels": -200,
+      "peak": [
+        -200,
+        -200
+      ],
+      "rest": [
+        -200,
+        -200
+      ],
+      "touch": [
+        -200,
+        -200
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 100,
+      "fromPoints": -100,
+      "momentum": false,
+      "changedMedianMs": 11.51,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 9,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.51,
+      "expectedBackingPixels": 18,
+      "peak": [
+        12,
+        12
+      ],
+      "rest": [
+        12,
+        12
+      ],
+      "touch": [
+        12,
+        12
+      ],
+      "maxRestAndTouchErrorPx": 6,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 18,
+      "fromPoints": 9,
+      "momentum": true,
+      "changedMedianMs": 11.29,
+      "expectedBackingPixels": 54,
+      "peak": [
+        34,
+        34
+      ],
+      "rest": [
+        34,
+        34
+      ],
+      "touch": [
+        34,
+        34
+      ],
+      "maxRestAndTouchErrorPx": 20,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -18,
+      "fromPoints": 27,
+      "momentum": true,
+      "changedMedianMs": 11.36,
+      "expectedBackingPixels": 18,
+      "peak": [
+        12,
+        12
+      ],
+      "rest": [
+        12,
+        12
+      ],
+      "touch": [
+        12,
+        12
+      ],
+      "maxRestAndTouchErrorPx": 6,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -9,
+      "fromPoints": 9,
+      "momentum": true,
+      "changedMedianMs": 11.52,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 9,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.24,
+      "expectedBackingPixels": 18,
+      "peak": [
+        12,
+        12
+      ],
+      "rest": [
+        12,
+        12
+      ],
+      "touch": [
+        12,
+        12
+      ],
+      "maxRestAndTouchErrorPx": 6,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -9,
+      "fromPoints": 9,
+      "momentum": true,
+      "changedMedianMs": 11.38,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -9,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.43,
+      "expectedBackingPixels": -18,
+      "peak": [
+        -12,
+        -12
+      ],
+      "rest": [
+        -12,
+        -12
+      ],
+      "touch": [
+        -12,
+        -12
+      ],
+      "maxRestAndTouchErrorPx": 6,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 9,
+      "fromPoints": -9,
+      "momentum": true,
+      "changedMedianMs": 11.26,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 18,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.5,
+      "expectedBackingPixels": 36,
+      "peak": [
+        22,
+        22
+      ],
+      "rest": [
+        22,
+        22
+      ],
+      "touch": [
+        22,
+        22
+      ],
+      "maxRestAndTouchErrorPx": 14,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -18,
+      "fromPoints": 18,
+      "momentum": true,
+      "changedMedianMs": 11.42,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -18,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.41,
+      "expectedBackingPixels": -36,
+      "peak": [
+        -22,
+        -22
+      ],
+      "rest": [
+        -22,
+        -22
+      ],
+      "touch": [
+        -22,
+        -22
+      ],
+      "maxRestAndTouchErrorPx": 14,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 18,
+      "fromPoints": -18,
+      "momentum": true,
+      "changedMedianMs": 11.49,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 20,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.47,
+      "expectedBackingPixels": 40,
+      "peak": [
+        24,
+        24
+      ],
+      "rest": [
+        24,
+        24
+      ],
+      "touch": [
+        24,
+        24
+      ],
+      "maxRestAndTouchErrorPx": 16,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -20,
+      "fromPoints": 20,
+      "momentum": true,
+      "changedMedianMs": 11.52,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -20,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.21,
+      "expectedBackingPixels": -40,
+      "peak": [
+        -24,
+        -24
+      ],
+      "rest": [
+        -24,
+        -24
+      ],
+      "touch": [
+        -24,
+        -24
+      ],
+      "maxRestAndTouchErrorPx": 16,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 20,
+      "fromPoints": -20,
+      "momentum": true,
+      "changedMedianMs": 11.47,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 21,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.52,
+      "expectedBackingPixels": 42,
+      "peak": [
+        26,
+        26
+      ],
+      "rest": [
+        26,
+        26
+      ],
+      "touch": [
+        26,
+        26
+      ],
+      "maxRestAndTouchErrorPx": 16,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -21,
+      "fromPoints": 21,
+      "momentum": true,
+      "changedMedianMs": 11.26,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -21,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.26,
+      "expectedBackingPixels": -42,
+      "peak": [
+        -26,
+        -26
+      ],
+      "rest": [
+        -26,
+        -26
+      ],
+      "touch": [
+        -26,
+        -26
+      ],
+      "maxRestAndTouchErrorPx": 16,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 21,
+      "fromPoints": -21,
+      "momentum": true,
+      "changedMedianMs": 11.4,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 40,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.5,
+      "expectedBackingPixels": 80,
+      "peak": [
+        50,
+        50
+      ],
+      "rest": [
+        50,
+        50
+      ],
+      "touch": [
+        50,
+        50
+      ],
+      "maxRestAndTouchErrorPx": 30,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -40,
+      "fromPoints": 40,
+      "momentum": true,
+      "changedMedianMs": 11.59,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -40,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.26,
+      "expectedBackingPixels": -80,
+      "peak": [
+        -50,
+        -50
+      ],
+      "rest": [
+        -50,
+        -50
+      ],
+      "touch": [
+        -50,
+        -50
+      ],
+      "maxRestAndTouchErrorPx": 30,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 40,
+      "fromPoints": -40,
+      "momentum": true,
+      "changedMedianMs": 11.21,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 41,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.43,
+      "expectedBackingPixels": 82,
+      "peak": [
+        52,
+        52
+      ],
+      "rest": [
+        52,
+        52
+      ],
+      "touch": [
+        52,
+        52
+      ],
+      "maxRestAndTouchErrorPx": 30,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -41,
+      "fromPoints": 41,
+      "momentum": true,
+      "changedMedianMs": 11.45,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -41,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.4,
+      "expectedBackingPixels": -82,
+      "peak": [
+        -52,
+        -52
+      ],
+      "rest": [
+        -52,
+        -52
+      ],
+      "touch": [
+        -52,
+        -52
+      ],
+      "maxRestAndTouchErrorPx": 30,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 41,
+      "fromPoints": -41,
+      "momentum": true,
+      "changedMedianMs": 11.39,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 60,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.22,
+      "expectedBackingPixels": 120,
+      "peak": [
+        76,
+        76
+      ],
+      "rest": [
+        76,
+        76
+      ],
+      "touch": [
+        76,
+        76
+      ],
+      "maxRestAndTouchErrorPx": 44,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -60,
+      "fromPoints": 60,
+      "momentum": true,
+      "changedMedianMs": 11.39,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -60,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.16,
+      "expectedBackingPixels": -120,
+      "peak": [
+        -76,
+        -76
+      ],
+      "rest": [
+        -76,
+        -76
+      ],
+      "touch": [
+        -76,
+        -76
+      ],
+      "maxRestAndTouchErrorPx": 44,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 60,
+      "fromPoints": -60,
+      "momentum": true,
+      "changedMedianMs": 11.35,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 61,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.23,
+      "expectedBackingPixels": 122,
+      "peak": [
+        76,
+        76
+      ],
+      "rest": [
+        76,
+        76
+      ],
+      "touch": [
+        76,
+        76
+      ],
+      "maxRestAndTouchErrorPx": 46,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -61,
+      "fromPoints": 61,
+      "momentum": true,
+      "changedMedianMs": 11.45,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -61,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.44,
+      "expectedBackingPixels": -122,
+      "peak": [
+        -76,
+        -76
+      ],
+      "rest": [
+        -76,
+        -76
+      ],
+      "touch": [
+        -76,
+        -76
+      ],
+      "maxRestAndTouchErrorPx": 46,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 61,
+      "fromPoints": -61,
+      "momentum": true,
+      "changedMedianMs": 11.39,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 62,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.48,
+      "expectedBackingPixels": 124,
+      "peak": [
+        78,
+        78
+      ],
+      "rest": [
+        78,
+        78
+      ],
+      "touch": [
+        78,
+        78
+      ],
+      "maxRestAndTouchErrorPx": 46,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -62,
+      "fromPoints": 62,
+      "momentum": true,
+      "changedMedianMs": 11.44,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -62,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.32,
+      "expectedBackingPixels": -124,
+      "peak": [
+        -78,
+        -78
+      ],
+      "rest": [
+        -78,
+        -78
+      ],
+      "touch": [
+        -78,
+        -78
+      ],
+      "maxRestAndTouchErrorPx": 46,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 62,
+      "fromPoints": -62,
+      "momentum": true,
+      "changedMedianMs": 11.35,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 80,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.3,
+      "expectedBackingPixels": 160,
+      "peak": [
+        100,
+        100
+      ],
+      "rest": [
+        100,
+        100
+      ],
+      "touch": [
+        100,
+        100
+      ],
+      "maxRestAndTouchErrorPx": 60,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -80,
+      "fromPoints": 80,
+      "momentum": true,
+      "changedMedianMs": 11.31,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -80,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.17,
+      "expectedBackingPixels": -160,
+      "peak": [
+        -100,
+        -100
+      ],
+      "rest": [
+        -100,
+        -100
+      ],
+      "touch": [
+        -100,
+        -100
+      ],
+      "maxRestAndTouchErrorPx": 60,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 80,
+      "fromPoints": -80,
+      "momentum": true,
+      "changedMedianMs": 11.46,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 82,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.52,
+      "expectedBackingPixels": 164,
+      "peak": [
+        102,
+        102
+      ],
+      "rest": [
+        102,
+        102
+      ],
+      "touch": [
+        102,
+        102
+      ],
+      "maxRestAndTouchErrorPx": 62,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -82,
+      "fromPoints": 82,
+      "momentum": true,
+      "changedMedianMs": 11.37,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -82,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.46,
+      "expectedBackingPixels": -164,
+      "peak": [
+        -102,
+        -102
+      ],
+      "rest": [
+        -102,
+        -102
+      ],
+      "touch": [
+        -102,
+        -102
+      ],
+      "maxRestAndTouchErrorPx": 62,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 82,
+      "fromPoints": -82,
+      "momentum": true,
+      "changedMedianMs": 11.54,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 100,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.21,
+      "expectedBackingPixels": 200,
+      "peak": [
+        124,
+        124
+      ],
+      "rest": [
+        124,
+        124
+      ],
+      "touch": [
+        124,
+        124
+      ],
+      "maxRestAndTouchErrorPx": 76,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -100,
+      "fromPoints": 100,
+      "momentum": true,
+      "changedMedianMs": 11.22,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": -100,
+      "fromPoints": 0,
+      "momentum": true,
+      "changedMedianMs": 11.22,
+      "expectedBackingPixels": -200,
+      "peak": [
+        -124,
+        -124
+      ],
+      "rest": [
+        -124,
+        -124
+      ],
+      "touch": [
+        -124,
+        -124
+      ],
+      "maxRestAndTouchErrorPx": 76,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    },
+    {
+      "points": 100,
+      "fromPoints": -100,
+      "momentum": true,
+      "changedMedianMs": 11.37,
+      "expectedBackingPixels": 0,
+      "peak": [
+        0,
+        0
+      ],
+      "rest": [
+        0,
+        0
+      ],
+      "touch": [
+        0,
+        0
+      ],
+      "maxRestAndTouchErrorPx": 0,
+      "maxBandMismatchPx": 0,
+      "maxBackstepPx": 0
+    }
+  ]
+}

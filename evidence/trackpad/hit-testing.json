@@ -1,0 +1,115 @@
+{
+  "commit": "a5001a30952fb46fb944c1dec335307f536d0edf",
+  "sourceLineBase": 0,
+  "positions": [
+    "initial",
+    "rest",
+    "clicked",
+    "dragged",
+    "escape",
+    "top",
+    "overscroll"
+  ],
+  "cases": [
+    {
+      "kind": "single",
+      "tops": [
+        84,
+        84.882,
+        84.882,
+        84.882,
+        84.882,
+        0,
+        0
+      ]
+    },
+    {
+      "kind": "wrapped",
+      "tops": [
+        126,
+        126.882,
+        126.882,
+        126.882,
+        126.882,
+        0,
+        0
+      ]
+    },
+    {
+      "kind": "split",
+      "tops": [
+        168,
+        168.882,
+        168.882,
+        168.882,
+        168.882,
+        0,
+        0
+      ]
+    }
+  ],
+  "targets": {
+    "trailing-gutter": {
+      "cursor": {
+        "col": 0,
+        "row": 25,
+        "visible": false
+      },
+      "rank": 90,
+      "row": {
+        "line": 115,
+        "text": "115 one two three four five six seven eight nine ten"
+      }
+    },
+    "trailing-text": {
+      "cursor": {
+        "col": 0,
+        "row": 25,
+        "visible": false
+      },
+      "rank": 90,
+      "row": {
+        "line": 115,
+        "text": "115 one two three four five six seven eight nine ten"
+      }
+    },
+    "hit-ink": {
+      "cursor": {
+        "col": 2,
+        "row": 25,
+        "visible": false
+      },
+      "rank": 90,
+      "row": {
+        "line": 115,
+        "text": "115 one two three four five six seven eight nine ten"
+      }
+    },
+    "continuation-wrap": {
+      "cursor": {
+        "col": 0,
+        "row": 5,
+        "visible": false
+      },
+      "rank": 126.882,
+      "row": {
+        "kind": "wrapContinuation",
+        "line": 87,
+        "text": "word word word"
+      }
+    },
+    "continuation-split": {
+      "cursor": {
+        "col": 0,
+        "row": 7,
+        "visible": false
+      },
+      "rank": 168.882,
+      "row": {
+        "kind": "wrapContinuation",
+        "line": 87,
+        "text": "ten"
+      }
+    }
+  }
+}

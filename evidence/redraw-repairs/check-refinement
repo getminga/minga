@@ -1,0 +1,24 @@
+#!/bin/bash
+set -eu
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+module=$1
+property=$2
+shift 2
+jar=${XDG_CACHE_HOME:-$HOME/.cache}/minga/tla/tla2tools-1.7.4.jar
+for defect in none "$@"; do
+    cfg=$dir/one.cfg
+    printf 'CONSTANT Defect = "%s"\nSPECIFICATION Spec\nINVARIANT Exact\nPROPERTY %s\nCHECK_DEADLOCK FALSE\n' "$defect" "$property" > "$cfg"
+    output=$module-$defect.log
+    if java -cp "$jar" tlc2.TLC -workers 2 -metadir "$dir/meta" -lncheck final -config "$cfg" "$module.tla" > "$output" 2>&1; then
+        test "$defect" = none || { echo "$module accepted $defect"; exit 1; }
+        grep 'distinct states found' "$output" | tail -1
+    else
+        if [[ "$defect" != none ]] && grep -Fq 'Invariant Exact is violated' "$output"; then
+            echo "Rejected $defect: Exact"
+        else
+            tail -30 "$output"
+            exit 1
+        fi
+    fi
+done
