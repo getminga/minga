@@ -2118,10 +2118,63 @@ impl TranscriptView {
             self.last_scrolled_focus
                 .set(TranscriptFocusState::default());
         } else if next_focus != self.last_scrolled_focus.get() {
-            self.last_scrolled_focus.set(next_focus);
-            self.set_following(false);
-            self.scroll_to_focused_item(next_focus);
+            if self.is_latest_focus_target(next_focus) {
+                if self.is_following() {
+                    self.last_scrolled_focus.set(next_focus);
+                } else {
+                    self.set_following(true);
+                    self.scroll_to_bottom_now();
+                    if self.scroller.vadjustment().upper() > 0.0 {
+                        self.last_scrolled_focus.set(next_focus);
+                    }
+                }
+            } else {
+                self.set_following(false);
+                if self.scroll_to_focused_item(next_focus) {
+                    self.last_scrolled_focus.set(next_focus);
+                }
+            }
         }
+    }
+
+    fn is_latest_focus_target(&self, focus: TranscriptFocusState) -> bool {
+        let rendered = self.rendered_turns.borrow();
+        let latest = rendered.iter().rev().find_map(|turn| {
+            turn.items
+                .iter()
+                .rev()
+                .find_map(|item| match &item.snapshot.item {
+                    DisplayItem::ActivityRail { id, .. } if *id > 0 => Some(TranscriptFocusState {
+                        entry_id: *id,
+                        block_index: -1,
+                    }),
+                    DisplayItem::Single { msg, .. } if msg.id > 0 => match &msg.body {
+                        MessageBody::User { .. } | MessageBody::UserSentNow { .. } => {
+                            Some(TranscriptFocusState {
+                                entry_id: msg.id,
+                                block_index: -1,
+                            })
+                        }
+                        MessageBody::Assistant { .. }
+                        | MessageBody::AssistantMarkdown { .. }
+                        | MessageBody::StyledAssistant { .. } => {
+                            let count = count_code_blocks_in_body(&msg.body);
+                            let block_index = if count > 0 {
+                                i32::try_from(count - 1).unwrap_or(-1)
+                            } else {
+                                -1
+                            };
+                            Some(TranscriptFocusState {
+                                entry_id: msg.id,
+                                block_index,
+                            })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        });
+        latest == Some(focus)
     }
 
     fn find_rail_toggle_info(&self, target_rail_id: u32) -> Option<(bool, Vec<u32>)> {
@@ -2256,25 +2309,26 @@ impl TranscriptView {
         }
     }
 
-    fn scroll_to_focused_item(&self, focus: TranscriptFocusState) {
-        let target_widget = self.find_focused_widget(focus);
-        let Some(widget) = target_widget else {
-            return;
+    fn scroll_to_focused_item(&self, focus: TranscriptFocusState) -> bool {
+        let Some(widget) = self.find_focused_widget(focus) else {
+            return false;
         };
         let origin = graphene::Point::new(0.0, 0.0);
-        if let Some(pt) = widget.compute_point(&self.list_box, &origin) {
-            let vadj = self.scroller.vadjustment();
-            let page = vadj.page_size();
-            let max_val = (vadj.upper() - page).max(0.0);
-            let h = f64::from(widget.height());
-            let center_pad = ((page - h) * 0.5).max(0.0);
-            let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
-            let mut state = self.follow.borrow_mut();
-            state.programmatic_scroll = true;
-            drop(state);
-            vadj.set_value(target);
-            self.follow.borrow_mut().programmatic_scroll = false;
-        }
+        let Some(pt) = widget.compute_point(&self.list_box, &origin) else {
+            return false;
+        };
+        let vadj = self.scroller.vadjustment();
+        let page = vadj.page_size();
+        let max_val = (vadj.upper() - page).max(0.0);
+        let h = f64::from(widget.height());
+        let center_pad = ((page - h) * 0.5).max(0.0);
+        let target = (f64::from(pt.y()) - center_pad).clamp(0.0, max_val);
+        let mut state = self.follow.borrow_mut();
+        state.programmatic_scroll = true;
+        drop(state);
+        vadj.set_value(target);
+        self.follow.borrow_mut().programmatic_scroll = false;
+        true
     }
 
     fn find_focused_widget(&self, focus: TranscriptFocusState) -> Option<gtk::Widget> {
@@ -2742,17 +2796,40 @@ fn collect_descendants_with_class(root: &gtk::Widget, class: &str, out: &mut Vec
     }
 }
 
-fn message_has_code_blocks(body: &MessageBody) -> bool {
-    match body {
-        MessageBody::AssistantMarkdown { blocks } => blocks.iter().any(|b| {
-            matches!(
-                b.content,
-                minga_wire::hand::agent_conversation::MarkdownContent::CodeBlock { .. }
-            )
-        }),
-        MessageBody::Assistant { text } => checked_text(text).contains("```"),
-        _ => false,
+fn count_fenced_code_blocks(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut open = false;
+    for line in text.split('\n') {
+        if line.trim_start().starts_with("```") {
+            if open {
+                open = false;
+            } else {
+                open = true;
+                count += 1;
+            }
+        }
     }
+    count
+}
+
+fn count_code_blocks_in_body(body: &MessageBody) -> usize {
+    match body {
+        MessageBody::AssistantMarkdown { blocks } => blocks
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b.content,
+                    minga_wire::hand::agent_conversation::MarkdownContent::CodeBlock { .. }
+                )
+            })
+            .count(),
+        MessageBody::Assistant { text } => count_fenced_code_blocks(&checked_text(text)),
+        _ => 0,
+    }
+}
+
+fn message_has_code_blocks(body: &MessageBody) -> bool {
+    count_code_blocks_in_body(body) > 0
 }
 
 fn find_rail_toggle_button(root: &gtk::Widget) -> Option<gtk::Button> {
@@ -3583,5 +3660,12 @@ mod tests {
             line,
             "\u{2191} 1,200 \u{2193} 345 \u{00b7} Y copy \u{00b7} i compose"
         );
+    }
+
+    #[test]
+    fn count_fenced_code_blocks_handles_adjacent_blocks() {
+        let text = "```elixir\n:one\n```\n```elixir\n:two\n```";
+        assert_eq!(count_fenced_code_blocks(text), 2);
+        assert_eq!(count_fenced_code_blocks("plain reply"), 0);
     }
 }

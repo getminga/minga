@@ -488,16 +488,31 @@ struct AgentConversationList: View {
             }
             .onChange(of: focusedTarget) { _, target in
                 guard target.entryID > 0 else { return }
-                setScrolledUp(true)
-                let targetInt = Int(target.entryID)
-                let segmentID: AgentTranscriptSegment.ID = segmentation.segments.contains(where: { $0.id == .rail(targetInt) })
-                    ? .rail(targetInt)
-                    : .message(targetInt)
-                let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
-                withAnimation(animation) {
-                    position.scrollTo(id: segmentID, anchor: .center)
-                    if target.blockIndex >= 0 {
-                        proxy.scrollTo("code-\(target.entryID)-\(target.blockIndex)", anchor: .center)
+                let decision = AgentTranscriptSegmentation.focusScrollDecision(
+                    entryID: target.entryID,
+                    blockIndex: target.blockIndex,
+                    following: shouldAutoScroll,
+                    in: segmentation.segments,
+                    messages: messages
+                )
+                switch decision {
+                case .keepFollowing:
+                    return
+                case .resumeFollowAndScrollToBottom:
+                    setScrolledUp(false)
+                    scrollToBottom()
+                case .pauseFollowAndCenter:
+                    setScrolledUp(true)
+                    let targetInt = Int(target.entryID)
+                    let segmentID: AgentTranscriptSegment.ID = segmentation.segments.contains(where: { $0.id == .rail(targetInt) })
+                        ? .rail(targetInt)
+                        : .message(targetInt)
+                    let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
+                    withAnimation(animation) {
+                        position.scrollTo(id: segmentID, anchor: .center)
+                        if target.blockIndex >= 0 {
+                            proxy.scrollTo("code-\(target.entryID)-\(target.blockIndex)", anchor: .center)
+                        }
                     }
                 }
             }
@@ -1874,6 +1889,79 @@ enum AgentTranscriptSegmentation {
         let segments: [AgentTranscriptSegment]
         let activeUserID: Int?
         let activeUserText: String?
+    }
+
+    enum FocusScrollDecision: Equatable {
+        case keepFollowing
+        case resumeFollowAndScrollToBottom
+        case pauseFollowAndCenter
+    }
+
+    /// Returns the last navigable item matching `TranscriptNav.last/1`.
+    @MainActor
+    static func latestNavigableTarget(
+        in segments: [AgentTranscriptSegment],
+        messages: AgentTranscriptMessages
+    ) -> (entryID: UInt32, blockIndex: Int32)? {
+        for segment in segments.reversed() {
+            switch segment.kind {
+            case .rail(let range, _, _):
+                if let first = range.first, let id = UInt32(exactly: messages[first].id), id > 0 {
+                    return (id, -1)
+                }
+            case .message(let offset):
+                let msg = messages[offset]
+                guard let id = UInt32(exactly: msg.id), id > 0 else { continue }
+                switch msg {
+                case .user, .sentNow:
+                    return (id, -1)
+                case .assistant(_, let text):
+                    let count = countFencedCodeBlocks(in: text)
+                    return (id, count > 0 ? Int32(count - 1) : -1)
+                case .assistantMarkdown(_, let blocks):
+                    let count = blocks.reduce(0) { $0 + ($1.kind == .codeBlock ? 1 : 0) }
+                    return (id, count > 0 ? Int32(count - 1) : -1)
+                default:
+                    continue
+                }
+            case .milestoneGroup, .timeDivider, .workingPlaceholder:
+                continue
+            }
+        }
+        return nil
+    }
+
+    /// Decides whether focusing `(entryID, blockIndex)` preserves/resumes auto-follow or pauses and centers.
+    @MainActor
+    static func focusScrollDecision(
+        entryID: UInt32,
+        blockIndex: Int32,
+        following: Bool,
+        in segments: [AgentTranscriptSegment],
+        messages: AgentTranscriptMessages
+    ) -> FocusScrollDecision {
+        if let latest = latestNavigableTarget(in: segments, messages: messages),
+           latest.entryID == entryID && latest.blockIndex == blockIndex {
+            return following ? .keepFollowing : .resumeFollowAndScrollToBottom
+        }
+        return .pauseFollowAndCenter
+    }
+
+    private static func countFencedCodeBlocks(in text: String) -> Int {
+        var count = 0
+        var open = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if trimmed.hasPrefix("```") {
+                if open {
+                    open = false
+                } else {
+                    open = true
+                    count += 1
+                }
+            }
+        }
+        return count
     }
 
     private struct RawSegment {

@@ -94,4 +94,40 @@ struct AgentTranscriptFocusTests {
         #expect(state.railToggleEntryID == 0)
         #expect(state.railToggleGen == 0)
     }
+
+    @Test("Focusing the latest navigable item keeps or resumes auto-follow instead of pausing it")
+    @MainActor func latestItemFocusPreservesOrResumesAutoFollow() {
+        let messages: [ChatMessageEntry] = [
+            .user(id: 1, text: "Check"),
+            .assistant(id: 2, text: "Two blocks:\n```elixir\n:one\n```\n```elixir\n:two\n```"),
+        ]
+        let transcript = AgentTranscriptMessages(entries: messages)
+        let seg = AgentTranscriptSegmentation.build(transcript, peekState: nil, showWorkingTail: false)
+
+        let latest = AgentTranscriptSegmentation.latestNavigableTarget(in: seg.segments, messages: transcript)
+        #expect(latest?.entryID == 2)
+        #expect(latest?.blockIndex == 1)
+
+        #expect(
+            AgentTranscriptSegmentation.focusScrollDecision(
+                entryID: 2, blockIndex: 1, following: true, in: seg.segments, messages: transcript
+            ) == .keepFollowing
+        )
+        #expect(
+            AgentTranscriptSegmentation.focusScrollDecision(
+                entryID: 2, blockIndex: 1, following: false, in: seg.segments, messages: transcript
+            ) == .resumeFollowAndScrollToBottom
+        )
+        // Earlier item (or earlier block of latest reply) pauses auto-follow and centers.
+        #expect(
+            AgentTranscriptSegmentation.focusScrollDecision(
+                entryID: 2, blockIndex: 0, following: true, in: seg.segments, messages: transcript
+            ) == .pauseFollowAndCenter
+        )
+        #expect(
+            AgentTranscriptSegmentation.focusScrollDecision(
+                entryID: 1, blockIndex: -1, following: true, in: seg.segments, messages: transcript
+            ) == .pauseFollowAndCenter
+        )
+    }
 }

@@ -1,10 +1,13 @@
 defmodule MingaEditor.Agent.TranscriptNavTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Editing.Scroll
+  alias Minga.Test.TranscriptFixture
   alias MingaAgent.ToolCall
   alias MingaAgent.TurnUsage
   alias MingaEditor.Agent.TranscriptNav
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Agent.UIState.TranscriptProjection
 
   defp tool(id, name \\ "read_file"), do: {:tool_call, ToolCall.new(id, name, %{})}
 
@@ -204,6 +207,45 @@ defmodule MingaEditor.Agent.TranscriptNavTest do
       assert UIState.set_pinned(synced, true).panel.viewport_anchor == nil
       assert UIState.scroll_to_bottom(synced).panel.viewport_anchor == nil
       assert UIState.clear_display(synced, 2).panel.viewport_anchor == nil
+    end
+  end
+
+  describe "item_at_scroll/3" do
+    test "resolves directly adjacent fenced code blocks without a blank line to distinct indices" do
+      text = "```elixir\n:first\n```\n```elixir\n:second\n```"
+      projection = TranscriptFixture.projection([{:assistant, text}])
+      items = TranscriptNav.items(projection)
+
+      assert [{reply_id, -1, :reply}, {reply_id, 0, :code_block}, {reply_id, 1, :code_block}] =
+               items
+
+      assert TranscriptNav.item_at_scroll(projection, items, Scroll.new(0)) == {reply_id, 0}
+      assert TranscriptNav.item_at_scroll(projection, items, Scroll.new(1)) == {reply_id, 0}
+      assert TranscriptNav.item_at_scroll(projection, items, Scroll.new(2)) == {reply_id, 0}
+      assert TranscriptNav.item_at_scroll(projection, items, Scroll.new(3)) == {reply_id, 1}
+      assert TranscriptNav.item_at_scroll(projection, items, Scroll.new(4)) == {reply_id, 1}
+      assert TranscriptNav.item_at_scroll(projection, items, Scroll.new(5)) == {reply_id, 1}
+    end
+
+    test "picks the reply item rather than its last code block when items share the same start line" do
+      text = "Intro\n```elixir\n:first\n```\nMiddle\n```elixir\n:second\n```"
+
+      projection =
+        TranscriptFixture.projection([
+          {:assistant, text},
+          {:system, "Trailing notice", :info}
+        ])
+
+      items = TranscriptNav.items(projection)
+
+      assert [{reply_id, -1, :reply}, {reply_id, 0, :code_block}, {reply_id, 1, :code_block}] =
+               items
+
+      notice_line = TranscriptProjection.start_line(projection, 2)
+      assert is_integer(notice_line)
+
+      assert TranscriptNav.item_at_scroll(projection, items, Scroll.new(notice_line)) ==
+               {reply_id, -1}
     end
   end
 end

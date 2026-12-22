@@ -117,7 +117,7 @@ defmodule MingaEditor.Agent.TranscriptNav do
   defp exact_item_at_line(projection, items, target_line) do
     case TranscriptProjection.line_at(projection, target_line) do
       {id, {:assistant, text}, local_offset, :code} when is_binary(text) ->
-        block_idx = code_block_index_at_offset({:assistant, text}, local_offset)
+        block_idx = code_block_index_at_offset(text, local_offset)
         find_target(items, id, block_idx)
 
       {id, _msg, _offset, _type} ->
@@ -159,26 +159,43 @@ defmodule MingaEditor.Agent.TranscriptNav do
 
   defp pick_enclosing_item([{first_line, first_id, first_block} | _rest] = located, target_line) do
     case Enum.filter(located, fn {line, _id, _blk} -> line <= target_line end) do
-      [] when first_line > target_line -> {first_id, first_block}
-      [] -> nil
-      matches -> matches |> List.last() |> then(fn {_line, id, blk} -> {id, blk} end)
+      [] when first_line > target_line ->
+        {first_id, first_block}
+
+      [] ->
+        nil
+
+      matches ->
+        {max_line, _id, _blk} = Enum.max_by(matches, &elem(&1, 0))
+        {_line, id, blk} = Enum.find(matches, fn {line, _id, _blk} -> line == max_line end)
+        {id, blk}
     end
   end
 
-  @spec code_block_index_at_offset(MingaAgent.Message.t(), non_neg_integer()) :: non_neg_integer()
-  defp code_block_index_at_offset(message, offset) do
-    profile = MingaEditor.Agent.Transcript.line_profile(message)
+  @spec code_block_index_at_offset(String.t(), non_neg_integer()) :: non_neg_integer()
+  defp code_block_index_at_offset(text, offset) do
+    text
+    |> :binary.split("\n", [:global])
+    |> Enum.take(offset + 1)
+    |> walk_code_block_fences(0, false)
+  end
 
-    {block, _in_code?} =
-      Enum.reduce(0..offset, {0, false}, fn local_line, {block, in_code?} ->
-        case MingaEditor.Agent.Transcript.line_type_at(profile, local_line) do
-          :code -> {block, true}
-          _other when in_code? -> {block + 1, false}
-          _other -> {block, false}
-        end
-      end)
+  @spec walk_code_block_fences([String.t()], non_neg_integer(), boolean()) :: non_neg_integer()
+  defp walk_code_block_fences([], block_idx, _open?), do: block_idx
 
-    block
+  defp walk_code_block_fences([line], block_idx, _open?) do
+    _ = line
+    block_idx
+  end
+
+  defp walk_code_block_fences([line | rest], block_idx, open?) do
+    if String.starts_with?(String.trim_leading(line), "```") do
+      if open?,
+        do: walk_code_block_fences(rest, block_idx + 1, false),
+        else: walk_code_block_fences(rest, block_idx, true)
+    else
+      walk_code_block_fences(rest, block_idx, open?)
+    end
   end
 
   @doc "Resolves a visible transcript entry by stable id."
