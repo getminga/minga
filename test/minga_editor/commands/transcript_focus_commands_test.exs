@@ -12,7 +12,6 @@ defmodule MingaEditor.Commands.TranscriptFocusCommandsTest do
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Input.AgentNav
-  alias MingaEditor.Input.Scoped
   alias MingaEditor.Shell.Traditional.Workflow
 
   setup [:set_mox_global, :verify_on_exit!]
@@ -67,7 +66,8 @@ defmodule MingaEditor.Commands.TranscriptFocusCommandsTest do
 
     panel = %{
       state.workspace.agent_ui.panel
-      | transcript: projection,
+      | visible: Keyword.get(opts, :visible, true),
+        transcript: projection,
         input_focused: Keyword.get(opts, :input_focused, false),
         focused_transcript_item: Keyword.get(opts, :focused_item, nil)
     }
@@ -84,10 +84,11 @@ defmodule MingaEditor.Commands.TranscriptFocusCommandsTest do
         {4, {:assistant, "Answer\n```elixir\n:first\n```\nand\n```elixir\n:second\n```"}}
       ]
 
-      state = state_with_messages(messages, input_focused: true)
+      state = state_with_messages(messages, input_focused: true, visible: true)
 
-      # Esc from composer Normal mode enters transcript nav at the latest item (code block 1).
-      {:handled, nav_state} = Scoped.handle_key(state, 27, 0)
+      # Esc from composer Normal mode through the full surface handler chain (where AgentPanel runs before Scoped)
+      # enters transcript nav at the latest item (code block 1).
+      {:handled, nav_state} = ScopedInputHelpers.walk_surface_handlers(state, 27, 0)
       refute nav_state.workspace.agent_ui.panel.input_focused
       assert nav_state.workspace.agent_ui.panel.focused_transcript_item == {4, 1}
 
