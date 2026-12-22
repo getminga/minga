@@ -836,11 +836,11 @@ struct StatusBarViewViewTests {
     private var boardLeft: [Wire.StatusBarSegment] {
         [
             segment(0, "NORMAL", kind: "mode", label: "Normal mode"),
-            segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", state: .needsYou, key: "SPC a l", label: "1 agent needs you"),
-            segment(2, "chrome_state.ex ●", kind: "filename", command: "buffer_list", key: "SPC ,", label: "lib/minga_editor/chrome_state.ex, unsaved", icon: "file", detail: "lib/minga_editor"),
-            segment(3, "Minga's edit 1 of 2", kind: "change", compact: "edit 1 of 2", label: "Minga's edit 1 of 2", icon: "minga_edit"),
-            segment(4, "main", kind: "git", drop: 4, label: "Branch main, 11 changed lines", icon: "branch"),
-            segment(5, "Minga working 2/3", kind: "minga", command: "toggle_agent_split", drop: 5, compact: "2/3", state: .working, key: "SPC a v", label: "Minga is working, step 2 of 3"),
+            segment(1, "chrome_state.ex ●", kind: "filename", command: "buffer_list", key: "SPC ,", label: "lib/minga_editor/chrome_state.ex, unsaved", icon: "file", detail: "lib/minga_editor"),
+            segment(2, "Minga's edit 1 of 2", kind: "change", compact: "edit 1 of 2", label: "Minga's edit 1 of 2", icon: "minga_edit"),
+            segment(3, "main", kind: "git", drop: 4, label: "Branch main, 11 changed lines", icon: "branch"),
+            segment(4, "1 needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a l", label: "1 agent needs you"),
+            segment(5, "1 working", kind: "minga", command: "toggle_agent_split", drop: 5, compact: "1", state: .working, key: "SPC a v", label: "1 agent working"),
             segment(6, "1", kind: "errors", command: "diagnostics_list", key: "SPC c x", label: "1 error", icon: "error"),
             segment(7, "2", kind: "warnings", command: "diagnostics_list", drop: 6, key: "SPC c x", label: "2 warnings", icon: "warning")
         ]
@@ -897,8 +897,9 @@ struct StatusBarViewViewTests {
         #expect(StatusBarView.sideInset == 16)
         #expect(ModelineMetrics.primaryStep.rawValue == 13)
         #expect(ModelineMetrics.detailStep.rawValue == 12)
-        #expect(ModelineMetrics.isPrimary(boardLeft[2]))
+        #expect(ModelineMetrics.isPrimary(boardLeft[1]))
         #expect(!ModelineMetrics.isPrimary(boardLeft[4]))
+        #expect(!ModelineMetrics.isPrimary(boardLeft[3]))
     }
 
     @Test("Every item but the mode badge and the position draws an icon; the compact form drops the folder")
@@ -906,7 +907,7 @@ struct StatusBarViewViewTests {
         for item in boardLeft + boardRight {
             #expect(ModelineSegmentView.hasMark(item) == !(item.kind == "mode" || item.kind == "position"), "\(item.kind)")
         }
-        let file = boardLeft[2]
+        let file = boardLeft[1]
         #expect(ModelineMetrics.width(file, compact: false) > ModelineMetrics.width(file, compact: true))
     }
 
@@ -915,7 +916,7 @@ struct StatusBarViewViewTests {
         let state = statusBarState(leftSegments: boardLeft, rightSegments: boardRight)
         let sut = StatusBarView(state: state, sendAction: nil)
         let fitted = sut.fittedSegments(width: 2000)
-        #expect(fitted.kinds == ["mode", "needs_you", "filename", "change", "git", "minga", "errors", "warnings", "filetype", "position"])
+        #expect(fitted.kinds == ["mode", "filename", "change", "git", "needs_you", "minga", "errors", "warnings", "filetype", "position"])
 
         // ViewInspector does not lay out the GeometryReader, so draw each kept segment as the row does at this width.
         var strings: [String] = []
@@ -923,7 +924,7 @@ struct StatusBarViewViewTests {
             let view = ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: .normal, barHeight: 24, sendAction: nil)
             strings += try view.environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         }
-        for words in ["NORMAL", "Needs you", "chrome_state.ex ●", "lib/minga_editor", "Minga's edit 1 of 2", "main", "Minga working 2/3", "Elixir", "Ln 240, Col 31"] {
+        for words in ["NORMAL", "1 needs you", "chrome_state.ex ●", "lib/minga_editor", "Minga's edit 1 of 2", "main", "1 working", "Elixir", "Ln 240, Col 31"] {
             #expect(strings.contains(words), "missing \(words)")
         }
     }
@@ -1020,31 +1021,37 @@ struct StatusBarViewViewTests {
         #expect(noGit.left.first { $0.segment.kind == "minga" }?.compact == false)
 
         let tiny = ModelineFit.fit(segments, leftCount: boardLeft.count, width: 10, gap: 8, measure: width)
-        #expect(tiny.kinds == ["mode", "needs_you", "filename", "change", "minga", "errors"])
+        #expect(tiny.kinds == ["mode", "filename", "change", "needs_you", "minga", "errors"])
         #expect(tiny.left.first { $0.segment.kind == "minga" }?.compact == true)
     }
 
-    @Test("Measured compact modeline keeps every editing fact and the exact command; overflow keeps whole chips")
+    @Test("Measured compact modeline keeps every editing fact and the exact command; overflow keeps whole chips and preserves needs_you")
     @MainActor func richModelineFits() {
         var left = boardLeft
-        left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a l", label: "1 agent needs you")
-        left[2] = segment(2, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved", icon: "file", detail: "lib/minga/search")
+        left[1] = segment(1, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved", icon: "file", detail: "lib/minga/search")
+        left[4] = segment(4, "1 needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a l", label: "1 agent needs you")
         left.append(segment(8, "config: defaults", kind: "problem", command: "open_config", icon: "problem"))
         let state = statusBarState(leftSegments: left, rightSegments: boardRight)
         let view = StatusBarView(state: state, sendAction: nil)
         // 600 pt is the narrow-window width at which the compact forms fit a full editing modeline (docs/design/surfaces.md).
         let fitted = view.fittedSegments(width: 600)
         #expect(fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) <= 600 - 2 * StatusBarView.sideInset)
-        #expect(fitted.kinds == ["mode", "needs_you", "filename", "change", "minga", "errors", "problem"])
-        #expect(fitted.left.first { $0.segment.kind == "filename" }?.segment == left[2])
+        #expect(fitted.kinds == ["mode", "filename", "change", "needs_you", "minga", "errors", "problem"])
+        #expect(fitted.left.first { $0.segment.kind == "filename" }?.segment == left[1])
         #expect(fitted.left.first { $0.segment.kind == "minga" }?.compact == true)
         let tiny = view.fittedSegments(width: 160)
         let budget = 160 - 2 * StatusBarView.sideInset - Spacing.md - ModelineMetrics.textWidth("More ›")
         let visible = tiny.prefix(width: budget, gap: Spacing.md, measure: ModelineMetrics.width)
-        #expect(visible.kinds == Array(tiny.kinds.prefix(visible.kinds.count)))
         #expect(visible.kinds.count < tiny.kinds.count)
         #expect(visible.width(gap: Spacing.md, measure: ModelineMetrics.width) <= budget)
         #expect(visible.left.first?.segment == left[0])
+
+        // Even when filename overflows before needs_you, mode and needs_you survive in left-to-right order.
+        let narrow = view.fittedSegments(width: 220)
+        let narrowBudget = 220 - 2 * StatusBarView.sideInset - Spacing.md - ModelineMetrics.textWidth("More ›")
+        let narrowVisible = narrow.prefix(width: narrowBudget, gap: Spacing.md, measure: ModelineMetrics.width)
+        #expect(narrowVisible.width(gap: Spacing.md, measure: ModelineMetrics.width) <= narrowBudget)
+        #expect(narrowVisible.kinds == ["mode", "needs_you"])
     }
 
     @Test("More opens Inspect modeline even with an overlong identity and pending keys")
@@ -1071,7 +1078,7 @@ struct StatusBarViewViewTests {
     @MainActor func modelineNoticeOverflow() throws {
         let spy = SpyEncoder()
         var left = boardLeft
-        left[2] = segment(2, String(repeating: "x", count: 90), kind: "filename", command: "buffer_list")
+        left[1] = segment(1, String(repeating: "x", count: 90), kind: "filename", command: "buffer_list")
         let action = Wire.EmptyListAction(id: "notice_action:1:search_project", key: "SPC s p", label: "search the project")
         let state = StatusBarState()
         state.announce = { _ in }
@@ -1079,7 +1086,8 @@ struct StatusBarViewViewTests {
         let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
         let compact = sut.rowFit(width: 480)
         #expect(compact.moreTarget == "inspect_modeline")
-        #expect(compact.segments.kinds.starts(with: ["mode", "needs_you"]))
+        #expect(compact.segments.kinds.contains("mode"))
+        #expect(compact.segments.kinds.contains("needs_you"))
         #expect(compact.echo >= ModelineMetrics.textWidth("Actions…") + 2 * Spacing.md)
         let tiny = sut.rowFit(width: 160)
         #expect(tiny.moreTarget == "inspect_modeline_notice:" + action.id)

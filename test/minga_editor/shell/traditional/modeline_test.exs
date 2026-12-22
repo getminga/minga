@@ -5,7 +5,6 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
   alias Minga.Config.ModelineSegments
   alias Minga.Config.Options
-  alias Minga.Design.Tokens
   alias Minga.Mode
   alias Minga.RenderModel.UI.StatusBar.Segment
   alias MingaEditor.Shell.Traditional.Modeline
@@ -47,11 +46,11 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
   @theme Theme.get!(Theme.default())
 
   describe "order" do
-    test "segments follow the design: mode, needs-you, file, change, git, Minga, diagnostics, filetype, position" do
+    test "segments follow the design: mode, file, change, git, needs-you, Minga, diagnostics, filetype, position" do
       %{left: left, right: right} = Modeline.gui_segments(@full_data, @theme)
 
       assert Enum.map(left, & &1.id) ==
-               [:mode, :needs_you, :filename, :change, :git, :minga, :errors, :warnings]
+               [:mode, :filename, :change, :git, :needs_you, :minga, :errors, :warnings]
 
       assert Enum.map(right, & &1.id) == [:filetype, :position]
     end
@@ -88,7 +87,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
     test "segments carry words without padding; the frontends own the gaps" do
       assert segment_text(segments(@full_data)) ==
-               "NORMAL Needs you retry.ex ● Minga's edit 1 of 2 main Minga working 2/3 1 2 Elixir Ln 240, Col 31"
+               "NORMAL retry.ex ● Minga's edit 1 of 2 main 1 needs you 1 working 1 2 Elixir Ln 240, Col 31"
     end
 
     test "the filetype is plain modeline text, not the success green that means done" do
@@ -122,14 +121,14 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
       never = for s <- segments(data), s.drop == 0, do: s.id
 
-      assert never == [:mode, :needs_you, :filename, :change, :problem, :problem, :problem]
+      assert never == [:mode, :filename, :change, :needs_you, :problem, :problem, :problem]
 
       assert segment(%{data | lsp_status: :ready}, :errors).drop == 0
     end
 
-    test "Minga's words shrink to its state mark and step count instead of dropping" do
-      assert segment(@full_data, :minga).compact == "2/3"
-      assert segment(Map.delete(@full_data, :minga_progress), :minga).compact == ""
+    test "Minga's words shrink to its state mark and count instead of dropping" do
+      assert segment(@full_data, :minga).compact == "1"
+      assert segment(Map.delete(@full_data, :minga_progress), :minga).compact == "1"
     end
 
     test "optional and custom segments give way first" do
@@ -167,57 +166,103 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
   end
 
   describe "Minga's state" do
-    test "every Agent status speaks as its token state, in the state's colour role" do
-      for status <- Tokens.agent_statuses() do
+    test "every active Agent status speaks as a counted token state, in the state's colour role" do
+      for {status, expected_state, expected_text} <- [
+            {:thinking, :working, "1 working"},
+            {:tool_executing, :working, "1 working"},
+            {:error, :failed, "1 failed"}
+          ] do
         data = Map.put(@base_data, :agent_status, status)
-
-        case Tokens.agent_status_state(status) do
-          nil ->
-            refute :minga in ids(data)
-
-          state ->
-            minga = segment(data, :minga)
-            assert minga.state == state
-            assert minga.fg == Theme.state_color(@theme, state)
-
-            # Needs-you is said by its own segment, so Minga's shows only its mark and name.
-            if state == :needs_you do
-              assert {minga.text, minga.label} == {"Minga", "Minga is waiting for you"}
-            else
-              assert minga.text == "Minga " <> String.downcase(Tokens.state_word(state))
-              assert minga.label == Tokens.state(state).accessibility_label
-            end
-        end
+        minga = segment(data, :minga)
+        assert minga.state == expected_state
+        assert minga.text == expected_text
+        assert minga.fg == Theme.state_color(@theme, expected_state)
       end
+
+      # Settled/idle statuses with zero unreviewed edits stay quiet in the resting bar.
+      for status <- [:idle, :done, :stopped] do
+        refute :minga in ids(Map.put(@base_data, :agent_status, status))
+      end
+
+      # Needs-you speaks once in the :needs_you segment, never duplicated in :minga.
+      refute :minga in ids(Map.put(@base_data, :agent_status, :approval_waiting))
     end
 
-    test "while Minga works in a file it says where: here, or the file it is editing" do
-      here = Map.merge(@full_data, %{minga_file: "/p/lib/retry.ex", minga_here?: true})
-      assert segment(here, :minga).text == "Minga here 2/3"
-      assert segment(here, :minga).label == "Minga is working, in this file, step 2 of 3"
-      assert segment(here, :minga).compact == "2/3"
+    test "agent working chip omits file locations from the bar and names goals in its tooltip" do
+      summary = %{
+        needs_you_count: 1,
+        working_count: 3,
+        working_agents: [
+          %{id: "c1", title: "Fix retry loop", file: "retry.ex", focused?: false},
+          %{id: "c2", title: "Migrate ACP", file: "provider.ex", focused?: false},
+          %{id: "c3", title: "Update docs", file: nil, focused?: false}
+        ],
+        failed_count: 0,
+        waiting_count: 0,
+        focused_id: nil,
+        focused_title: nil
+      }
 
-      elsewhere = Map.merge(@full_data, %{minga_file: "/p/lib/retry.ex", minga_here?: false})
-      assert segment(elsewhere, :minga).text == "Minga editing retry.ex 2/3"
+      data = Map.merge(@full_data, %{session_agents: summary, unreviewed_count: 2})
+      minga = segment(data, :minga)
+      assert minga.text == "3 working"
+      assert minga.compact == "3"
+      assert minga.target == :agent_tasks
+      assert minga.key == "SPC a l"
+      assert minga.label =~ "3 agents working"
+      assert minga.label =~ "Fix retry loop (editing retry.ex)"
+      assert minga.label =~ "Migrate ACP (editing provider.ex)"
+      assert minga.label =~ "2 files to review"
+      assert segment(data, :needs_you).text == "1 needs you"
 
-      assert segment(elsewhere, :minga).label ==
-               "Minga is working, editing /p/lib/retry.ex, step 2 of 3"
+      # Focused conversation title sits in :filename without a file icon, and working chip opens Agents drawer.
+      chat_data =
+        Map.merge(@base_data, %{
+          file_name: "Fix retry loop",
+          conversation_focus?: true,
+          session_agents: %{
+            summary
+            | working_count: 1,
+              working_agents: [%{id: "c1", title: "Fix retry loop", file: nil, focused?: true}]
+          }
+        })
 
-      # Only the working state says where; needs-you is said once, by its own segment, so Minga's says only "Minga".
-      waiting = Map.merge(elsewhere, %{agent_status: :approval_waiting, needs_you_count: 1})
-      minga = segment(waiting, :minga)
-      assert {minga.text, minga.state, minga.compact} == {"Minga 2/3", :needs_you, "2/3"}
-      assert minga.label == "Minga is waiting for you, step 2 of 3"
-      assert minga.key == "SPC a v"
-      assert segment(waiting, :needs_you).text == "Needs you"
+      assert %Segment{text: "Fix retry loop", icon: nil, target: nil} =
+               segment(chat_data, :filename)
 
-      spoken =
-        waiting
-        |> Modeline.gui_segments(@theme)
-        |> then(&(&1.left ++ &1.right))
-        |> Enum.filter(&(&1.text =~ ~r/needs you/i))
+      assert %Segment{text: "1 working", target: :agent_tasks, key: "SPC a l"} =
+               segment(chat_data, :minga)
 
-      assert Enum.map(spoken, & &1.id) == [:needs_you]
+      assert segment(chat_data, :minga).label =~ "Fix retry loop (this conversation)"
+
+      # Custom agent_status_command attaches to the first chip in the cluster across waiting, failed, and to-review too.
+      waiting_custom =
+        Map.merge(@base_data, %{
+          agent_status_command: "sonnet | retry",
+          session_agents: %{summary | working_count: 0, working_agents: [], waiting_count: 1}
+        })
+
+      assert %Segment{text: "1 waiting sonnet | retry", state: :waiting} =
+               segment(waiting_custom, :minga)
+
+      failed_custom =
+        Map.merge(@base_data, %{
+          agent_status_command: "sonnet | err",
+          session_agents: %{summary | working_count: 0, working_agents: [], failed_count: 1}
+        })
+
+      assert %Segment{text: "1 failed sonnet | err", state: :failed} =
+               segment(failed_custom, :minga)
+
+      review_custom =
+        Map.merge(@base_data, %{
+          agent_status_command: "sonnet | idle",
+          unreviewed_count: 2,
+          session_agents: %{summary | needs_you_count: 0, working_count: 0, working_agents: []}
+        })
+
+      assert %Segment{text: "2 to review sonnet | idle", state: :done} =
+               segment(review_custom, :minga)
     end
 
     test "Minga's words are regular weight, like the file name; its colour role carries the emphasis" do
@@ -225,42 +270,24 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       assert segment(@full_data, :filename).style == []
     end
 
-    test "the step through Minga's plan follows the words and the label" do
-      minga = segment(@full_data, :minga)
-      assert minga.text == "Minga working 2/3"
-      assert minga.label == "Minga is working, step 2 of 3"
-    end
-
-    test "a completed task shows project files still awaiting review alongside another task's needs-you" do
-      data =
+    test "idle agents stay quiet unless unreviewed files remain, and needs-you suppresses to-review" do
+      with_needs_you =
         Map.merge(@base_data, %{agent_status: :done, unreviewed_count: 2, needs_you_count: 1})
 
-      assert segment(data, :minga).text == "Minga done 2 to review"
-      assert segment(data, :minga).label =~ "2 files to review"
-      assert segment(data, :needs_you).text == "Needs you"
-      assert segment(%{data | unreviewed_count: 0}, :minga).text == "Minga done"
+      assert segment(with_needs_you, :needs_you).text == "1 needs you"
+      refute :minga in ids(with_needs_you)
+
+      only_review = Map.merge(@base_data, %{agent_status: :done, unreviewed_count: 2})
+      assert segment(only_review, :minga).text == "2 to review"
+      assert segment(only_review, :minga).compact == "2"
+      assert segment(only_review, :minga).target == :task_review
+      assert segment(only_review, :minga).label =~ "2 files to review"
+
+      settled = Map.merge(@base_data, %{agent_status: :done, unreviewed_count: 0})
+      refute :minga in ids(settled)
     end
 
-    test "a stopped task reports known review changes without attributing project files to that task" do
-      data = Map.merge(@base_data, %{agent_status: :stopped, unreviewed_count: 2})
-      assert segment(data, :minga).text == "Minga stopped · 2 files to review in project"
-      assert segment(data, :minga).label =~ "2 files to review in this project"
-
-      assert segment(Map.put(data, :review, {:stopped, 1, :review}), :minga).text ==
-               "Minga stopped · 1 to review"
-
-      assert segment(%{data | unreviewed_count: 0}, :minga).text == "Minga stopped"
-    end
-
-    test "the stopped modeline names the retained queue from the same conversation" do
-      data = Map.merge(@base_data, %{agent_status: :stopped, minga_queued_count: 2})
-      assert segment(data, :minga).text == "Minga stopped · 2 queued, kept"
-      assert segment(data, :minga).label =~ "2 queued, kept"
-      assert segment(%{data | minga_queued_count: 0}, :minga).text == "Minga stopped"
-      assert segment(%{data | agent_status: :thinking}, :minga).text == "Minga working · 2 queued"
-    end
-
-    test "the focused Review names the special pane and its selected task even when the agent is idle" do
+    test "focused Review shows pending change count when idle and stays quiet once all changes are decided" do
       data =
         Map.merge(@base_data, %{
           file_name: "*minga-review*",
@@ -269,29 +296,29 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
           review: {:done, 2, :review},
           unreviewed_count: 5,
           git_branch: "main",
-          needs_you_count: 1
+          needs_you_count: 0
         })
 
-      assert ids(data) == [:mode, :needs_you, :filename, :git, :minga, :position]
-      assert segment(data, :minga).text == "Minga done 2 to review"
+      assert ids(data) == [:mode, :filename, :git, :minga, :position]
+      assert segment(data, :minga).text == "2 to review"
       assert segment(data, :minga).label =~ "2 changes to review"
-      assert segment(%{data | review: {:done, 0, :review}}, :minga).text == "Minga done"
+      refute :minga in ids(%{data | review: {:done, 0, :review}})
       assert :filetype in ids(%{data | review: {:done, 2, :source}, filetype: :elixir})
 
       native =
         Map.merge(data, %{
           file_name: "chrome_state.ex",
           filetype: :elixir,
-          change_position: {1, 2}
+          change_position: {1, 2},
+          needs_you_count: 1
         })
 
       assert ids(native) == [
                :mode,
-               :needs_you,
                :filename,
                :change,
                :git,
-               :minga,
+               :needs_you,
                :filetype,
                :position
              ]
@@ -301,9 +328,9 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       assert segment(native, :change).target == nil
     end
 
-    test "the user's status command text follows the state, or stands alone without one" do
+    test "the user's status command text follows the working state, or stands alone when idle" do
       data = Map.merge(@base_data, %{agent_status: :thinking, agent_status_command: " 42 tok "})
-      assert segment(data, :minga).text == "Minga working 42 tok"
+      assert segment(data, :minga).text == "1 working 42 tok"
 
       alone = Map.merge(@base_data, %{agent_status: :idle, agent_status_command: "42 tok"})
 
@@ -321,15 +348,15 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
   end
 
   describe "needs-you" do
-    test "shows only when non-zero, once, in the needs-you role" do
+    test "shows only when non-zero, always counted, in the needs-you role" do
       refute :needs_you in ids(@base_data)
 
       one = segment(@full_data, :needs_you)
-      assert %Segment{text: "Needs you", state: :needs_you, label: "1 agent needs you"} = one
+      assert %Segment{text: "1 needs you", state: :needs_you, label: "1 agent needs you"} = one
       assert one.fg == Theme.state_color(@theme, :needs_you)
 
       two = segment(%{@full_data | needs_you_count: 2}, :needs_you)
-      assert %Segment{text: "Needs you 2", label: "2 agents need you"} = two
+      assert %Segment{text: "2 needs you", label: "2 agents need you"} = two
     end
   end
 
@@ -540,7 +567,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
         mode: {"SPC", :which_key_open},
         needs_you: {"SPC a l", :agent_tasks},
         filename: {"SPC ,", :buffer_list},
-        minga: {"SPC a v", :toggle_agent_split},
+        minga: {"SPC a l", :agent_tasks},
         errors: {"SPC c x", :diagnostics_list},
         warnings: {"SPC c x", :diagnostics_list}
       ]

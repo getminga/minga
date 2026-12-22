@@ -31,16 +31,17 @@ defmodule Minga.Storyboard.MingaStateTest do
     |> assert_state(:modeline, :working)
   end
 
-  test "a status that needs you shows needs-you and Minga's state from the same value" do
+  test "a status that needs you shows one counted needs-you chip without duplicating Minga" do
     model = Session.start(minga: :approval_waiting) |> Session.open_file() |> Session.model()
 
     model
     |> assert_state(:modeline, :needs_you)
     |> assert_spoken_once(:modeline, :needs_you)
-    |> assert_modeline_order([:mode, :needs_you, :file, :minga, :filetype, :position])
+    |> assert_modeline_order([:mode, :file, :needs_you, :filetype, :position])
 
-    minga = model |> Model.modeline_segments() |> Enum.find(&(&1.id == :minga))
-    assert {minga.text, minga.state} == {"Minga", :needs_you}
+    needs_you = model |> Model.modeline_segments() |> Enum.find(&(&1.id == :needs_you))
+    assert {needs_you.text, needs_you.state} == {"1 needs you", :needs_you}
+    refute model |> Model.modeline_segments() |> Enum.any?(&(&1.id == :minga))
   end
 
   test "@ in the composer opens the likely files and the conversation keeps its layout" do
@@ -329,7 +330,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       review = Session.model(session)
       segments = Model.modeline_segments(review)
       assert %{text: "*minga-review*"} = Enum.find(segments, &(&1.id == :filename))
-      assert %{text: "Minga done 2 to review"} = Enum.find(segments, &(&1.id == :minga))
+      assert %{text: "2 to review"} = Enum.find(segments, &(&1.id == :minga))
       refute Enum.any?(segments, &(&1.id in [:filetype, :needs_you]))
 
       source = session |> Session.press("↩") |> Session.model()
@@ -337,7 +338,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       assert %{text: name} = Enum.find(segments, &(&1.id == :filename))
       assert name =~ Path.basename(Session.default_file())
       assert %{text: "Elixir"} = Enum.find(segments, &(&1.id == :filetype))
-      assert %{text: "Minga done 2 to review"} = Enum.find(segments, &(&1.id == :minga))
+      assert %{text: "2 to review"} = Enum.find(segments, &(&1.id == :minga))
       assert Enum.any?(segments, &(&1.id == :change))
       refute Enum.any?(segments, &(&1.id == :needs_you))
     after
@@ -345,7 +346,7 @@ defmodule Minga.Storyboard.MingaStateTest do
     end
   end
 
-  test "the Review source names and opens its task even after another conversation is selected" do
+  test "a sole working task opens directly from the modeline and refuses stale inspector actions" do
     session = Registry.drive("minga.review.buffer") |> Session.press("↩")
 
     try do
@@ -359,7 +360,10 @@ defmodule Minga.Storyboard.MingaStateTest do
 
       ctx = session.ctx
       first = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
-      assert {:toggle_agent_conversation, reviewed_id} = first.target
+      assert first.text == "2 to review"
+      assert first.target == :task_review
+
+      reviewed_id = MingaEditor.Agent.WorkspaceStatus.modeline_id(EditorCase.editor_state(ctx))
 
       assert {:ok, %{session: reviewed_session}} =
                Conversations.fetch(EditorCase.editor_state(ctx), reviewed_id)
@@ -439,15 +443,15 @@ defmodule Minga.Storyboard.MingaStateTest do
              ) == {Minga.Buffer.file_identity(other_file), other_file}
 
       working = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
-      assert working.target == first.target
+      assert working.target == {:open_agent_conversation, reviewed_id}
       assert working.state == :working
-      assert working.text =~ "editing modeline-background-file.ex"
-      assert working.label =~ new_file
+      assert working.text == "1 working"
+      assert working.label =~ Path.basename(new_file)
 
       session =
         Session.click(
           session,
-          {:gui_action, {:execute_command, "toggle_agent_conversation:" <> other_id}}
+          {:gui_action, {:execute_command, "open_agent_conversation:" <> other_id}}
         )
 
       refute Conversations.focused_id(EditorCase.editor_state(ctx))
@@ -462,7 +466,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       task_link =
         Enum.find(2..(tuple_size(popup.links) + 1), fn id ->
           match?(
-            {:modeline, %{segment: %{target: {:toggle_agent_conversation, ^reviewed_id}}}},
+            {:modeline, %{segment: %{target: {:open_agent_conversation, ^reviewed_id}}}},
             HoverPopup.link_at(popup, id)
           )
         end)
@@ -518,13 +522,13 @@ defmodule Minga.Storyboard.MingaStateTest do
       fresh_link =
         Enum.find(2..(tuple_size(fresh.links) + 1), fn id ->
           match?(
-            {:modeline, %{segment: %{target: {:toggle_agent_conversation, ^reviewed_id}}}},
+            {:modeline, %{segment: %{target: {:open_agent_conversation, ^reviewed_id}}}},
             HoverPopup.link_at(fresh, id)
           )
         end)
 
       assert is_integer(fresh_link)
-      assert HoverPopup.copy_text(fresh) =~ latest_file
+      assert HoverPopup.copy_text(fresh) =~ Path.basename(latest_file)
       assert HoverPopup.copy_text(fresh) =~ "Notice and next steps: Independent recovery"
       assert {:modeline, {:notice, _}} = HoverPopup.link_at(fresh, 2)
 
@@ -548,23 +552,18 @@ defmodule Minga.Storyboard.MingaStateTest do
 
       assert Conversations.focused_id(EditorCase.editor_state(ctx)) == reviewed_id
 
-      session =
+      # Once inside the conversation, the modeline chip switches to the Agents drawer and never closes the conversation.
+      inside = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
+      assert inside.text == "1 working"
+      assert inside.target == :agent_tasks
+
+      _session =
         Session.click(
           session,
-          {:gui_action, {:execute_command, "toggle_agent_conversation:" <> reviewed_id}}
+          {:gui_action, {:execute_command, "open_agent_conversation:" <> reviewed_id}}
         )
 
-      refute Conversations.focused_id(EditorCase.editor_state(ctx))
-
-      Session.click(
-        session,
-        {:gui_action, {:execute_command, "toggle_agent_conversation:" <> reviewed_id}}
-      )
-
       assert Conversations.focused_id(EditorCase.editor_state(ctx)) == reviewed_id
-      returned = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
-      assert returned.target == first.target
-      assert returned.text =~ "editing modeline-latest-background-file.ex"
     after
       Session.stop(session)
     end

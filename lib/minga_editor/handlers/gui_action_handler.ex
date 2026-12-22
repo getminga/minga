@@ -205,6 +205,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     AgentCommands.toggle_presented_conversation(state, id)
   end
 
+  def execute_modeline_target(state, {:open_agent_conversation, id}) do
+    AgentCommands.open_presented_conversation(state, id)
+  end
+
   def execute_modeline_target(state, command) when is_atom(command) and command != nil do
     # Chrome actions are not Vim editing operations (dot repeat, replay macro).
     state |> Commands.execute(command) |> normalize_command_result()
@@ -614,6 +618,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:execute_command, "toggle_agent_conversation:" <> id}),
     do: execute_modeline_target(state, {:toggle_agent_conversation, id})
+
+  defp dispatch_action(state, {:execute_command, "open_agent_conversation:" <> id}),
+    do: execute_modeline_target(state, {:open_agent_conversation, id})
 
   defp dispatch_action(state, {:execute_command, "open_minga_cursor:" <> target}) do
     with [window_text, owner, id] <- String.split(target, ":", parts: 3),

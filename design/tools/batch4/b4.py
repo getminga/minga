@@ -97,23 +97,23 @@ TPHELP=[("⌃J ⌃K",G.TXT),(" move  ",G.DIM),("↩",G.TXT),(" run  ",G.DIM),("e
 # ===== 1. windows.narrow
 def narrow_ml(needs=True):
     pill=mode_pill("NORMAL")
-    ny=f'<span style="display:flex;align-items:center;gap:6px;padding:0 10px;color:#f2b544">{B.st("Needs you",12)}1</span>' if needs else ""
+    ny=f'<span style="display:flex;align-items:center;gap:6px;padding:0 10px;color:#f2b544;font-weight:600">{B.st("Needs you",12)}1</span>' if needs else ""
     return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;white-space:nowrap">
-{pill}{ny}{seg('<span style="color:#ecebe8;font-weight:600">chrome_state.ex</span>')}{seg('<span style="color:#b98cf0">change 1/2</span>')}{seg(B.st("Working",12)+'<span style="color:#b98cf0">2/3</span>')}{seg('<span style="color:#e5707a;font-weight:700">E 1</span>')}<span style="flex:1"></span></div>'''
+{pill}{seg('<span style="color:#ecebe8;font-weight:600;font-size:13px">chrome_state.ex</span>')}{seg('<span style="color:#b98cf0">edit 1 of 2</span>')}{ny}{seg(B.st("Working",12)+'<span style="color:#b98cf0">1</span>')}{seg('<span style="color:#e5707a;font-weight:700">E 1</span>')}<span style="flex:1"></span></div>'''
 rows='''<div style="padding:4px 0;font-size:12.5px">
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px;background:rgba(242,181,68,0.10)">%s<span style="color:#ecebe8;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Add tests for the usage-limit…</span><span style="flex:1"></span><span style="color:#f2b544;white-space:nowrap">Needs you</span></div>
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px">%s<span style="color:#dcdce2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Show the plan limit instead of…</span><span style="flex:1"></span><span style="color:#8f8d88;white-space:nowrap">2/3 · 4m</span></div>
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px">%s<span style="color:#dcdce2">Update the agent docs</span><span style="flex:1"></span><span style="color:#8f8d88">Done</span></div></div>'''%(B.st("Needs you",12),B.st("Working",12),B.st("Done",12))
 dr=drawer(("*minga-tasks*","Agents"),'',f'{hint("↩","open")}{sp()}{hint("q","close")}',rows,h=118)
 macn=macwin(editor_area(code(6))+dr+narrow_ml(),title="chrome_state.ex",path="…/session",w=1060,h=380)
-mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{macn}<div class="ex" style="width:300px;padding-top:4px"><h4>Dropped, in order</h4><div>1. filetype (Elixir)</div><div>2. position (240:31)</div><div>3. git (main +11)</div><div>4. Minga\'s words: "Minga here 2/3" becomes the glyph and 2/3</div><div style="margin-top:10px">Mode, needs-you, file identity, change and errors take precedence. If even the compact facts cannot fit, More opens the focused modeline document. The title path shortens from the left with an ellipsis. Drawer rows truncate the goal, never the state word.</div></div></div>'
+mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{macn}<div class="ex" style="width:300px;padding-top:4px"><h4>Dropped, in order</h4><div>1. filetype (Elixir)</div><div>2. position (Ln 240, Col 31)</div><div>3. git (main)</div><div>4. Agents cluster words: "1 needs you" and "1 working" become glyph + count</div><div style="margin-top:10px">Mode, needs-you, file identity, change and errors take precedence. If even the compact facts cannot fit, mode and needs-you survive ahead of overflowing names and More opens the focused modeline document. The title path shortens from the left with an ellipsis. Drawer rows truncate the goal, never the state word.</div></div></div>'
 g=tgrid(80,20); tcode(g,9,dim=False,width=80)
 d=tbox(g,0,6,80,[("*minga-tasks*",G.SUB),("  Agents",G.TXT,"b")],[("↩",G.TXT),(" open  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
 d.bgrow(1,1,78,"#3a3120"); d.segs(1,2,[("◉ ",G.AMBER,"#3a3120"),("Add tests for the usage-limit…",G.TXT,"#3a3120","b")]); d.put(1,68,"Needs you",G.AMBER,"#3a3120")
 d.segs(2,2,[("◐ ",G.PURPLED),("Show the plan limit instead of…",G.CODE)]); d.put(2,70,"2/3 · 4m",G.DIM)
 d.segs(3,2,[("● ",G.GREEN),("Update the agent docs",G.CODE)]); d.put(3,74,"Done",G.DIM)
 blit(g,d,11)
-tml(g,18,"NORMAL",[(" ◉ 1 ",G.AMBER,"#3a3120","b"),(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840"),(" ◐ 2/3 ",G.PURPLE,"#25262c"),(" E 1 ",G.RED,"#3a2328","b")])
+tml(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" edit 1 of 2 ",G.PURPLE,"#2e2840"),(" ◉ 1 ",G.AMBER,"#3a3120","b"),(" ◐ 1 ",G.PURPLE,"#25262c"),(" E 1 ",G.RED,"#3a2328","b")])
 g.fill(19,0,80,"#1e1f24")
 tiny=tgrid(32,10); tcode(tiny,9,dim=False,width=32)
 tml(tiny,9,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b")],right="More ›")

@@ -75,7 +75,7 @@ def modeline(parts, focused=True):
             + "".join(parts) + '</div>')
 
 def needs_seg():
-    return seg(f'<span style="display:flex;align-items:center;gap:6px;color:{A}">{orbit("Needs you")}<span>Needs you</span></span>')
+    return seg(f'<span style="display:flex;align-items:center;gap:6px;color:{A};font-weight:600">{orbit("Needs you")}<span>1 needs you</span></span>')
 
 def titlebar(title, sub):
     return f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;background:#222329;position:relative">
@@ -378,7 +378,7 @@ def tui_board():
     help2 = {"plain": "]] next · ↩ act on block · ⌃C interrupt",
              "html": c(BLUE, "]]") + c("#8f8d88", " next · ") + c(BLUE, "↩") + c("#8f8d88", " act on block · ") + c(BLUE, "⌃C") + c("#8f8d88", " interrupt")}
     f2 = [boxtop(W2, "minga-shell · read only")] + rows + [boxbot(W2, help2)]
-    ml2 = (bgspan("#6cb8f5", c("#101115", " NORMAL ")) + " " + bgspan("#3a3020", c(A, " ◉ Needs you ")) + " " + c("#ecebe8", "*minga-shell*") + c(dim, " │ ") +
+    ml2 = (bgspan("#6cb8f5", c("#101115", " NORMAL ")) + " " + c("#ecebe8", "*minga-shell*") + " " + bgspan("#3a3020", c(A, " ◉ 1 needs you ")) + c(dim, " │ ") +
            c(P, "◐") + " " + c("#b98cf0", "mix test 4s") + " " * 30 + c("#8f8d88", "read only"))
     mini = c(A, "Run ") + c("#ecebe8", "mix ecto.reset") + c(A, "?  ") + c(BLUE, "y") + " once  " + c(BLUE, "a") + " always  " + c(BLUE, "t") + " this turn  " + c(BLUE, "n") + " deny"
     menu = ("\n" + " " * 8 + c(border, "╭──────────────────────────╮") + "\n" +

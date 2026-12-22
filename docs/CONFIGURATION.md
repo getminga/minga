@@ -128,18 +128,18 @@ Three features can be forced `:on` or `:off`: `:true_color`, `:styled_underlines
 
 The modeline is the one place Minga's state is always visible. It is built from named segments, so you can hide information, move it, or add your own project-specific status. The same segments drive the macOS status bar and the terminal modeline: both draw the words the editor sends, in the order it sends them.
 
-By default it reads, left to right: the mode, needs-you (only when a task needs you), the file with a dot when unsaved, your position among Minga's changes, git, Minga's state in words, diagnostics or a persistent problem, then MCP (while its server is on), the filetype and position on the right. Every segment you can click does what its key does, and hovering it names the key (in the terminal, the echo line says it when your terminal reports pointer motion).
+By default it reads, left to right: the mode, the file (with a dot when unsaved) or focused conversation title, your position among Minga's changes, git, the unified session-wide Agents cluster (`:needs_you` and `:minga`), diagnostics or a persistent problem, then MCP (while its server is on), the filetype and position on the right. Every segment you can click does what its key does, and hovering it names the key (in the terminal, the echo line says it when your terminal reports pointer motion).
 
 ### Built-in segments
 
 | Segment | Shows |
 |---------|-------|
 | `:mode` | Current editing mode, such as `NORMAL`, `INSERT`, or `VISUAL` |
-| `:needs_you` | How many agents need you, only when one does. Click or `SPC a l` opens them. It is the only segment that says "needs you": the `:minga` segment then shows just its mark and "Minga", so without `:needs_you` only that mark says it |
-| `:filename` | Buffer name, with a dot when unsaved, then its folder in a dimmer colour ("server.ex lib/minga/mcp"). Click or `SPC ,` opens the switcher |
+| `:filename` | In a file buffer, the buffer name, a dot when unsaved, and its folder in a dimmer colour ("server.ex lib/minga/mcp"); click or `SPC ,` opens the switcher. In a focused conversation window, the conversation's goal title (or `"New agent"` before the first prompt) without a file icon |
 | `:change` | Your position among Minga's changes in this file ("Minga's edit 1 of 2"), while the cursor is inside one |
 | `:git` | Git branch ("main"); its tooltip says how many lines changed. Click runs whatever `SPC g g` runs |
-| `:minga` | Minga's state with its mark and words: "Minga here 2/3" while it works in the file you are in, "Minga editing retry.ex 2/3" while it works in another, otherwise the state's word ("Minga needs you"). Click or `SPC a v` opens the conversation. `:agent` is its old name and still works |
+| `:needs_you` | Count of top-level agents that need you (`"1 needs you"`, `"2 needs you"`), only when non-zero, never dropped. Click or `SPC a l` opens the Agents drawer |
+| `:minga` | Session-wide counts of top-level agents in fixed urgency order (`"1 working"`, `"3 working"`, `"1 failed"`, `"1 waiting"` when zero are working, or `"3 to review"` when idle with unreviewed files; quiet when settled). From a code buffer with one working agent, clicking opens that conversation; from inside a conversation, with 2+ working agents, or on failed/waiting, clicking opens the Agents drawer (`SPC a l`). `:agent` is its old name and still works |
 | `:background_agent` | Running background subagent count and active background task label ("2 background agents · tests") |
 | `:plan_limit` | Subscription plan usage for the active agent model, only at 80% or more of a limit window (`Claude 82% · 5h`) or once the limit is reached (`Claude limit · resets 3:40 PM`). Click it to choose another model. Hidden under normal usage and when the route reports no usage. |
 | `:diagnostics` | Error and warning counts. Click or `SPC c x` opens the list |
@@ -160,7 +160,7 @@ Use `:modeline_left_segments` and `:modeline_right_segments` to choose which seg
 
 ```elixir
 set :modeline_left_segments, [
-  :mode, :needs_you, :filename, :change, :git, :minga, :diagnostics, :config, :lsp, :parser,
+  :mode, :filename, :change, :git, :needs_you, :minga, :diagnostics, :config, :lsp, :parser,
   :background_agent, :plan_limit, :merge_conflict
 ]
 set :modeline_right_segments, [:mcp, :filetype, :position]
@@ -170,13 +170,13 @@ Move any built-in segment by putting it on the other side:
 
 ```elixir
 # Put cursor position beside the filename and show indentation on the right.
-set :modeline_left_segments, [:mode, :needs_you, :filename, :position, :git, :minga, :diagnostics]
+set :modeline_left_segments, [:mode, :filename, :position, :git, :needs_you, :minga, :diagnostics]
 set :modeline_right_segments, [:indent, :filetype]
 ```
 
 ### Agent status command
 
-Set `:agent_status_command` to add stdout from a shell command to the `:minga` segment, after Minga's state ("Minga working sonnet | 42k"). The state word always stays, so the modeline never disagrees with the rest of the screen; while Minga has no state the command's text stands alone. Minga reruns it every `:agent_status_interval_ms` milliseconds, default `5000`; values below `1000` are treated as `1000`. Failed commands or empty output fall back to the built-in words and log one `*Messages*` entry.
+Set `:agent_status_command` to add stdout from a shell command to the first chip in the `:minga` cluster, after its state count ("1 working sonnet | 42k", "1 waiting sonnet | 42k"). The state count always stays, so the modeline never disagrees with the rest of the screen; while Minga has no active agent chip the command's text stands alone. Minga reruns it every `:agent_status_interval_ms` milliseconds, default `5000`; values below `1000` are treated as `1000`. Failed commands or empty output fall back to the built-in words and log one `*Messages*` entry.
 
 ```elixir
 set :agent_status_command, ~s(echo "$MINGA_MODEL | $MINGA_STATUS")

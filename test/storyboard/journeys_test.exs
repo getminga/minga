@@ -80,17 +80,21 @@ defmodule Minga.Storyboard.JourneysTest do
 
           if @name == "approve a request" do
             for frame <- Enum.take(frames, -2) do
-              assert Enum.any?(Model.modeline_segments(frame.model), fn segment ->
-                       match?(
-                         %{
-                           id: :minga,
-                           text: "Minga here 2/3",
-                           target: {:toggle_agent_conversation, "limits"}
-                         },
-                         segment
-                       )
+              assert Enum.any?(Model.modeline_segments(frame.model), fn
+                       %{
+                         id: :minga,
+                         text: "2 working",
+                         state: :working,
+                         target: :agent_tasks,
+                         label: label
+                       }
+                       when is_binary(label) ->
+                         String.contains?(label, "Update the usage limit")
+
+                       _other ->
+                         false
                      end),
-                     "#{frame.scenario}: approval must not move Minga's work to another file"
+                     "#{frame.scenario}: approval must keep both agents working without dropping Update the usage limit"
             end
           end
 

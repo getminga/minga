@@ -139,13 +139,14 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   """
   @spec open(EditorState.t()) :: EditorState.t()
   def open(%EditorState{} = state) do
-    needs_you = if Drawers.showing?(drawers(state), :tasks), do: nil, else: first_needs_you(state)
+    target_row =
+      if Drawers.showing?(drawers(state), :tasks), do: nil, else: preferred_open_row(state)
 
     state
     |> leave_text_entry()
     |> update(fn shell ->
       shell = TraditionalState.open_tasks_drawer(shell)
-      if needs_you, do: TraditionalState.select_task_row(shell, needs_you), else: shell
+      if target_row, do: TraditionalState.select_task_row(shell, target_row), else: shell
     end)
   end
 
@@ -1282,6 +1283,11 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     |> Enum.map(&TasksDrawerBuilder.row_id/1)
   end
 
+  @spec preferred_open_row(EditorState.t()) :: String.t() | nil
+  defp preferred_open_row(state) do
+    first_needs_you(state) || focused_task_row(state) || first_working_row(state)
+  end
+
   @spec first_needs_you(EditorState.t()) :: String.t() | nil
   defp first_needs_you(state) do
     MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
@@ -1289,6 +1295,39 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     |> Enum.find_value(fn node ->
       if MingaEditor.Agent.WorkspaceStatus.attention_node?(state, node),
         do: TasksDrawerBuilder.row_id(node)
+    end)
+  end
+
+  @spec focused_task_row(EditorState.t()) :: String.t() | nil
+  defp focused_task_row(state) do
+    case MingaEditor.State.Conversations.focused_id(state) do
+      id when is_binary(id) ->
+        MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
+        |> Tasks.tree()
+        |> Enum.find_value(fn
+          %{depth: 0, item: %Entry{task_id: ^id}} = node -> TasksDrawerBuilder.row_id(node)
+          _other -> nil
+        end)
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec first_working_row(EditorState.t()) :: String.t() | nil
+  defp first_working_row(state) do
+    MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
+    |> Tasks.tree()
+    |> Enum.find_value(fn
+      %{depth: 0, item: %Entry{} = entry} = node ->
+        if Entry.state(entry) == :working, do: TasksDrawerBuilder.row_id(node)
+
+      %{depth: 0, item: %MingaEditor.Agent.Tasks.Starting{} = start} = node ->
+        if MingaEditor.Agent.Tasks.Starting.state(start) == :working,
+          do: TasksDrawerBuilder.row_id(node)
+
+      _other ->
+        nil
     end)
   end
 

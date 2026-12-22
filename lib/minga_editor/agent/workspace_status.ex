@@ -1,27 +1,253 @@
 defmodule MingaEditor.Agent.WorkspaceStatus do
-  @moduledoc "Derives the chat and modeline status from the conversation being presented."
+  @moduledoc "Derives the chat and session-wide modeline status from all active conversations."
 
-  alias MingaEditor.Agent.{PendingQuestion, Tasks, UIState}
+  alias Minga.Design.Tokens
+  alias MingaEditor.Agent.{Activity, PendingQuestion, Tasks, UIState}
+  alias MingaEditor.Agent.Tasks.{Entry, Starting}
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.{Conversation, Conversations}
-  alias MingaEditor.Agent.Tasks.Entry
-  alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
 
   @type t :: AgentState.display_status() | :needs_you
+
+  @type working_agent :: %{
+          id: Conversation.id() | nil,
+          title: String.t(),
+          file: String.t() | nil,
+          focused?: boolean()
+        }
+
+  @type session_summary :: %{
+          needs_you_count: non_neg_integer(),
+          working_count: non_neg_integer(),
+          working_agents: [working_agent()],
+          failed_count: non_neg_integer(),
+          waiting_count: non_neg_integer(),
+          focused_id: Conversation.id() | nil,
+          focused_title: String.t() | nil
+        }
 
   @spec active(EditorState.t()) :: t()
   def active(%EditorState{} = state), do: for_conversation(state, state.last_conversation)
 
-  @doc "The conversation named by the focused surface, or the remembered conversation in ordinary editing."
+  @doc "The conversation named by the focused surface, the remembered conversation, or the sole working top-level agent."
   @spec modeline_id(EditorState.t()) :: Conversation.id() | nil
   def modeline_id(%EditorState{} = state) do
     case TaskReviewWorkflow.modeline_review(state) do
-      {%{task: task}, _focus, _selection} -> task
-      nil -> Conversations.focused_id(state) || state.last_conversation
+      {%{task: task}, _focus, _selection} ->
+        task
+
+      nil ->
+        Conversations.focused_id(state) || remembered_or_sole_working_id(state)
     end
   end
+
+  @doc "True when `id` is currently the sole working conversation presented for direct opening from the modeline."
+  @spec presented_conversation?(EditorState.t(), Conversation.id()) :: boolean()
+  def presented_conversation?(%EditorState{} = state, id) when is_binary(id) do
+    not is_binary(Conversations.focused_id(state)) and sole_working_id(state) == id
+  end
+
+  @doc "Aggregates top-level conversation states across the entire session (excluding child subagents)."
+  @spec session_summary(EditorState.t()) :: session_summary()
+  def session_summary(%EditorState{} = state) do
+    focused_id = Conversations.focused_id(state)
+    nodes = state |> tasks_for_drawer() |> Tasks.tree()
+
+    {working_rev, failed_count, waiting_count} =
+      Enum.reduce(nodes, {[], 0, 0}, &accumulate_top_level_node(&1, &2, state, focused_id))
+
+    tracked_ids =
+      for %{item: %Entry{task_id: id}} <- nodes,
+          is_binary(id),
+          into: MapSet.new(),
+          do: id
+
+    working_agents =
+      working_rev
+      |> Enum.reverse()
+      |> append_untracked_working_conversations(tracked_ids, state, focused_id)
+
+    %{
+      needs_you_count: needs_you_count(state),
+      working_count: length(working_agents),
+      working_agents: working_agents,
+      failed_count: failed_count,
+      waiting_count: waiting_count,
+      focused_id: focused_id,
+      focused_title: focused_title(state, focused_id)
+    }
+  end
+
+  @doc "Returns the display title for the currently focused conversation, or nil when no conversation is focused."
+  @spec focused_title(EditorState.t()) :: String.t() | nil
+  def focused_title(%EditorState{} = state),
+    do: focused_title(state, Conversations.focused_id(state))
+
+  @spec focused_title(EditorState.t(), Conversation.id() | nil) :: String.t() | nil
+  defp focused_title(_state, nil), do: nil
+
+  defp focused_title(%EditorState{} = state, id) when is_binary(id) do
+    conversation_title(state, id) || "New agent"
+  end
+
+  @spec conversation_title(EditorState.t(), Conversation.id() | nil) :: String.t() | nil
+  defp conversation_title(_state, nil), do: nil
+
+  defp conversation_title(%EditorState{} = state, id) when is_binary(id) do
+    case entry(state, id) do
+      %Entry{title: title} when is_binary(title) and title != "" ->
+        title
+
+      _other ->
+        failed_conversation_title(state, id)
+    end
+  end
+
+  @spec failed_conversation_title(EditorState.t(), Conversation.id()) :: String.t() | nil
+  defp failed_conversation_title(state, id) do
+    case Conversations.fetch(state, id) do
+      {:ok,
+       %Conversation{
+         ui: %UIState{
+           chat_lifecycle: {:failed, %{remedy: {:retry, %{follow_up: follow_up}}}}
+         }
+       }} ->
+        follow_up_goal(follow_up)
+
+      _other ->
+        nil
+    end
+  end
+
+  @spec follow_up_goal(term()) :: String.t() | nil
+  defp follow_up_goal({:prompt, goal, _}) when is_binary(goal) and goal != "", do: goal
+  defp follow_up_goal({:task_prompt, goal, _, _, _}) when is_binary(goal) and goal != "", do: goal
+  defp follow_up_goal(_other), do: nil
+
+  @spec remembered_or_sole_working_id(EditorState.t()) :: Conversation.id() | nil
+  defp remembered_or_sole_working_id(%EditorState{last_conversation: id})
+       when is_binary(id),
+       do: id
+
+  defp remembered_or_sole_working_id(%EditorState{} = state), do: sole_working_id(state)
+
+  @spec sole_working_id(EditorState.t()) :: Conversation.id() | nil
+  defp sole_working_id(%EditorState{} = state) do
+    case session_summary(state).working_agents do
+      [%{id: id}] when is_binary(id) -> id
+      _other -> nil
+    end
+  end
+
+  @spec accumulate_top_level_node(
+          Tasks.node_t(),
+          {[working_agent()], non_neg_integer(), non_neg_integer()},
+          EditorState.t(),
+          Conversation.id() | nil
+        ) :: {[working_agent()], non_neg_integer(), non_neg_integer()}
+  defp accumulate_top_level_node(
+         %{depth: 0, item: %Entry{task_id: id} = entry} = node,
+         {working, failed, waiting},
+         state,
+         focused_id
+       ) do
+    case Entry.state(entry) do
+      :working ->
+        agent = %{
+          id: id,
+          title: entry.title || conversation_title(state, id) || "Agent",
+          file: entry_current_file(entry, id) || conversation_current_file(state, id),
+          focused?: is_binary(id) and id == focused_id
+        }
+
+        {[agent | working], failed, waiting}
+
+      :failed ->
+        if attention_node?(state, node),
+          do: {working, failed, waiting},
+          else: {working, failed + 1, waiting}
+
+      :waiting ->
+        {working, failed, waiting + 1}
+
+      _other ->
+        {working, failed, waiting}
+    end
+  end
+
+  defp accumulate_top_level_node(
+         %{depth: 0, item: %Starting{} = start},
+         {working, failed, waiting},
+         _state,
+         _focused_id
+       ) do
+    if Starting.state(start) == :working do
+      agent = %{id: nil, title: start.title, file: nil, focused?: false}
+      {[agent | working], failed, waiting}
+    else
+      {working, failed, waiting}
+    end
+  end
+
+  defp accumulate_top_level_node(_node, acc, _state, _focused_id), do: acc
+
+  @spec append_untracked_working_conversations(
+          [working_agent()],
+          MapSet.t(Conversation.id()),
+          EditorState.t(),
+          Conversation.id() | nil
+        ) :: [working_agent()]
+  defp append_untracked_working_conversations(
+         working_agents,
+         tracked_ids,
+         %EditorState{conversations: conversations} = state,
+         focused_id
+       ) do
+    extras =
+      for {id, %Conversation{ui: ui}} <- conversations,
+          not MapSet.member?(tracked_ids, id),
+          Tokens.agent_status_state(for_conversation(state, id)) == :working do
+        %{
+          id: id,
+          title: conversation_title(state, id) || "Agent",
+          file: ui_current_file(ui, id),
+          focused?: id == focused_id
+        }
+      end
+
+    working_agents ++ extras
+  end
+
+  @spec entry_current_file(Entry.t(), Conversation.id() | nil) :: String.t() | nil
+  defp entry_current_file(%Entry{activity: activity}, id) do
+    case Activity.current_file(activity, Activity.task_author(id)) do
+      {_identity, path} -> Path.basename(path)
+      nil -> nil
+    end
+  end
+
+  @spec conversation_current_file(EditorState.t(), Conversation.id() | nil) :: String.t() | nil
+  defp conversation_current_file(%EditorState{} = state, id) when is_binary(id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{ui: ui}} -> ui_current_file(ui, id)
+      :error -> nil
+    end
+  end
+
+  defp conversation_current_file(_state, _id), do: nil
+
+  @spec ui_current_file(UIState.t() | nil, Conversation.id() | nil) :: String.t() | nil
+  defp ui_current_file(%UIState{activity: activity}, id) do
+    case Activity.current_file(activity, Activity.task_author(id)) do
+      {_identity, path} -> Path.basename(path)
+      nil -> nil
+    end
+  end
+
+  defp ui_current_file(nil, _id), do: nil
 
   @spec for_conversation(EditorState.t(), Conversation.id() | nil) :: t()
   def for_conversation(%EditorState{} = state, id) do

@@ -282,14 +282,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
                        facts.change
 
               assert %{
-                       text: "Minga here 2/3",
+                       text: "1 working",
                        state: :working,
-                       target: {:toggle_agent_conversation, "limits"},
+                       target: {:open_agent_conversation, "limits"},
                        label: label
                      } = facts.minga
 
-              assert label =~ "Agent: Update the usage limit"
-              assert label =~ "step 2 of 3"
+              assert label =~ "Update the usage limit"
 
               model
             end
@@ -494,7 +493,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
              facts.change
 
     assert %{drop: 4, text: "main", icon: :branch} = facts.git
-    assert %{drop: 5, state: :working, compact: "2/3"} = facts.minga
+    assert %{drop: 5, state: :working, compact: "1"} = facts.minga
     assert %{drop: 0, text: ^problem} = facts.problem
     assert %{drop: 2} = facts.filetype
     assert %{drop: 3} = facts.position
@@ -584,11 +583,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         true
 
       %{text: "Minga's edit 1 of 2"} ->
-        Enum.any?(segments, fn segment ->
-          match?(
-            %{id: :minga, compact: "2/3", target: {:toggle_agent_conversation, "limits"}},
-            segment
-          )
+        Enum.any?(segments, fn
+          %{id: :minga, state: :working, label: label} when is_binary(label) ->
+            String.contains?(label, "Update the usage limit")
+
+          _other ->
+            false
         end)
 
       _other ->

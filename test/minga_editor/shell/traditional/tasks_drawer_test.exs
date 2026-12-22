@@ -113,7 +113,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
 
     segments = StoryboardSession.model(session(ctx)).ui.status_bar.data.modeline_segments.left
     assert Enum.any?(segments, &(&1.id == :filename and &1.text == "*minga-tasks*"))
-    assert Enum.any?(segments, &(&1.id == :needs_you and &1.text == "Needs you"))
+    assert Enum.any?(segments, &(&1.id == :needs_you and &1.text == "1 needs you"))
 
     send_keys_sync(ctx, "<Space>al")
     refute drawer(ctx).visible?

@@ -78,10 +78,10 @@ def sep(): return '<span style="width:1px;height:14px;background:rgba(255,255,25
 def modeline(mode="NORMAL", modecol="#6cb8f5", modebg="rgba(26,149,242,0.22)", pending=None, file="chrome_state.ex"):
     branch=f'<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><circle cx="4" cy="12.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><circle cx="12" cy="5.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><path d="M4 5.5 L4 10.5 M12 7.5 C12 10 4 9 4 10.5" fill="none" stroke="#8f8d88" stroke-width="1.5"/></svg>'
     left = f'''<span style="display:flex;align-items:center;padding:0 12px;height:100%;background:{modebg};color:{modecol};font-weight:700;font-size:11px;letter-spacing:0.04em">{mode}</span>
-    {seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span><span style="color:#6cb8f5">●</span>')}{sep()}
-    {seg(f'{branch}<span>main</span><span style="color:#8f8d88">+11 −3</span>')}{sep()}
-    {seg(f'{st("Working",13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing chrome_state.ex</span><span style="color:#8f8d88">2/3</span>')}{sep()}
-    {seg(f'{st("Needs you",13)}<span style="color:{A}">Needs you</span><span style="color:#8f8d88;font-family:ui-monospace,monospace;font-size:11px">SPC a l</span>')}{sep()}
+    {seg(f'<span style="color:#ecebe8;font-weight:600;font-size:13px">{file}</span><span style="color:#6cb8f5">●</span>')}{sep()}
+    {seg(f'{branch}<span>main</span>')}{sep()}
+    {seg(f'{st("Needs you",13)}<span style="color:{A};font-weight:600">1 needs you</span>')}{sep()}
+    {seg(f'{st("Working",13)}<span style="color:#b98cf0">1 working</span>')}{sep()}
     {seg(f'<span style="color:{R}">1 error</span><span style="color:#8f8d88">·</span><span style="color:#c9c7c2">1 warning</span>')}'''
     if pending:
         left = f'''<span style="display:flex;align-items:center;padding:0 12px;height:100%;background:{modebg};color:{modecol};font-weight:700;font-size:11px;letter-spacing:0.04em">{mode}</span>{seg(f'<span style="font-family:ui-monospace,monospace;color:#ecebe8">{pending}</span><span style="color:#8f8d88">waiting for a key</span>')}'''
