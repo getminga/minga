@@ -3098,7 +3098,7 @@ button.minga-structured-list-row.minga-structured-list-edge.minga-structured-lis
         header_height = drawer::HEADER_HEIGHT_PX,
         header_fill = drawer::FILL_HEADER,
         row_gap = drawer::ROW_GAP_PX,
-        row_height = drawer::ROW_HEIGHT_PX,
+        row_height = drawer::ROW_HEIGHT_PX.saturating_sub(2 * sm),
         row_fill = drawer::FILL_ROW,
         selected_fill = drawer::FILL_SELECTED,
         tint_fill = drawer::FILL_TINT,
