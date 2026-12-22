@@ -63,7 +63,12 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
     assert %{"m a" => "alternate_file", "m t t" => "test_file"} = filetype_commands(ctx)
 
     :ok = MingaEditor.open_file(ctx.editor, text)
-    assert filetype_commands(ctx) == %{}
+
+    assert filetype_commands(ctx) == %{
+             "m t a" => "test_all",
+             "m t o" => "test_output",
+             "m t r" => "test_rerun"
+           }
 
     buffer = active_buffer(ctx)
     :ok = Buffer.set_filetype(buffer, :elixir)
