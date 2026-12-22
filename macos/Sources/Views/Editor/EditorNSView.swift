@@ -599,8 +599,32 @@ package final class EditorNSView: MTKView {
     struct HiddenTrackpadRows {
         var before: PendingVerticalScroll?
         var through: PendingVerticalScroll
+        let entryFraction: CGFloat
+        var visibleMotion: ClampedTrackpadMotion?
     }
-    var hiddenTrackpadRows: [HiddenTrackpadRows] = []
+    var hiddenTrackpadRows: [UInt16: [HiddenTrackpadRows]] = [:]
+
+    /// Composition of the visible samples after one hidden run, in resident rows.
+    /// Translating and clamping again translates both endpoints of the previous clamp.
+    struct ClampedTrackpadMotion {
+        private var delta: CGFloat = 0
+        private var bounds: ClosedRange<CGFloat>
+
+        init(bounds: ClosedRange<CGFloat>) {
+            self.bounds = bounds
+        }
+
+        mutating func advance(by rows: CGFloat, in limits: ClosedRange<CGFloat>) {
+            delta += rows
+            let lower = min(max(bounds.lowerBound + rows, limits.lowerBound), limits.upperBound)
+            let upper = min(max(bounds.upperBound + rows, limits.lowerBound), limits.upperBound)
+            bounds = lower...upper
+        }
+
+        func applied(to rank: CGFloat) -> CGFloat {
+            min(max(rank + delta, bounds.lowerBound), bounds.upperBound)
+        }
+    }
 
     /// Window whose rubber-band spring-back (AC2) is in flight. Like `scrollSettleWindowId`, it
     /// outlives the live gesture so the renderer keeps applying the elastic offset to that pane

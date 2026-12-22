@@ -833,6 +833,106 @@ struct ContentViewTests {
         #expect(editor.prepareLocalScrollPresentationForTesting(committedSnapshot: closed).presentation == nil)
     }
 
+    private func expectAndPresentTrackpadTop(_ editor: EditorNSView, _ snapshot: CommittedEditorSnapshot, shown: CGFloat) throws {
+        let anchor = try #require(snapshot.content(for: 1)?.scrollPresentation?.anchorTop)
+        let draw = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: snapshot)
+        let actual = CGFloat(anchor) + (draw.presentation?.offset.y ?? 0) / draw.cellHeight
+        #expect(abs(actual - shown) < 0.001)
+        editor.dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: draw.presentation)
+    }
+
+    private func commitTrackpadEcho(_ dispatcher: CommandDispatcher, frame: UInt32, top: UInt32, ack: UInt32) throws -> CommittedEditorSnapshot {
+        dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
+        dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: top, scrollAck: ack)))
+        dispatcher.deliver(.commitFrame(frameSeq: frame, seq: 0))
+        let snapshot = try #require(dispatcher.committedEditorSnapshot)
+        try #require(snapshot.frameSeq == frame)
+        return snapshot
+    }
+
+    @Test("selection-time rows stay hidden on the next touch even without a prior rest", arguments: [false, true])
+    func selectionWheelWithoutPriorRestWaitsForEcho(dragAutoscroll: Bool) throws {
+        let (editor, spy, initial) = try preciseVerticalFixture(reduceMotion: false)
+        let pitch = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: initial).cellHeight
+        let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: pitch * 3), to: nil)
+        func sendMouse(_ type: NSEvent.EventType, at point: NSPoint) throws {
+            let event = try #require(mouseEvent(type: type, locationInWindow: point, windowNumber: 0))
+            switch type {
+            case .leftMouseDown: editor.mouseDown(with: event)
+            case .leftMouseDragged: editor.mouseDragged(with: event)
+            default: editor.mouseUp(with: event)
+            }
+        }
+
+        try sendMouse(.leftMouseDown, at: point)
+        let wheel = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -4, phase: [])
+        wheel.preciseDeltas = false
+        editor.scrollWheel(with: wheel)
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 4, _, let seq, anchorLine: 14, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected the selection-time wheel to report four resident rows")
+            return
+        }
+        try expectAndPresentTrackpadTop(editor, initial, shown: 10)
+        var last = initial
+        if dragAutoscroll {
+            let belowPane = editor.convert(NSPoint(x: editor.cellWidth * 8, y: pitch * 25), to: nil)
+            try sendMouse(.leftMouseDragged, at: belowPane)
+            #expect(spy.mouseEventCalls.last?.eventType == MOUSE_DRAG)
+            // The core can advance an ordinary drag without echoing a wheel target.
+            last = try commitTrackpadEcho(editor.dispatcher, frame: 2, top: 11, ack: 0)
+            try expectAndPresentTrackpadTop(editor, last, shown: 11)
+        }
+        try sendMouse(.leftMouseUp, at: point)
+        trackpadSample(editor, phase: .began)
+        try expectAndPresentTrackpadTop(editor, last, shown: dragAutoscroll ? 11 : 10)
+        let echo = try commitTrackpadEcho(editor.dispatcher, frame: last.frameSeq + 1, top: 14, ack: seq)
+        try expectAndPresentTrackpadTop(editor, echo, shown: 14)
+    }
+
+    @Test("an outstanding selection seek at EOF cannot clamp visible motion or consume an immediate reversal")
+    func selectionEOFClampsWireAndVisibleMotionIndependently() throws {
+        let (editor, spy, initial) = try preciseVerticalFixture(reduceMotion: false)
+        let pitch = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: initial).cellHeight
+        let maxTop = try #require(initial.content(for: 1)?.residentMaxTop)
+        let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: pitch * 3), to: nil)
+        func batchCount() -> Int {
+            spy.actions.count { if case .scrollBatch = $0 { true } else { false } }
+        }
+
+        trackpadSample(editor, points: 0.5 * pitch, phase: .began)
+        trackpadSample(editor, phase: .ended)
+        try expectAndPresentTrackpadTop(editor, initial, shown: 10.5)
+        editor.mouseDown(with: try #require(mouseEvent(type: .leftMouseDown, locationInWindow: point, windowNumber: 0)))
+        trackpadSample(editor, points: CGFloat(maxTop) * pitch, phase: .began)
+        trackpadSample(editor, phase: .ended)
+        guard case .scrollBatch(windowID: 1, _, _, _, let toEnd, let endLine, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected an anchored selection-time seek to EOF")
+            return
+        }
+        #expect(endLine == UInt32(maxTop))
+        try expectAndPresentTrackpadTop(editor, initial, shown: 10.5)
+        editor.mouseUp(with: try #require(mouseEvent(type: .leftMouseUp, locationInWindow: point, windowNumber: 0)))
+
+        let sentBeforeOutward = batchCount()
+        trackpadSample(editor, phase: .began)
+        trackpadSample(editor, points: 0.75 * pitch, phase: .changed)
+        try expectAndPresentTrackpadTop(editor, initial, shown: 11.25)
+        #expect(batchCount() == sentBeforeOutward)
+        trackpadSample(editor, points: -0.75 * pitch, phase: .changed)
+        try expectAndPresentTrackpadTop(editor, initial, shown: 10.5)
+        trackpadSample(editor, phase: .ended)
+        #expect(!editor.prepareLocalScrollPresentationForTesting(committedSnapshot: initial).isAnimating)
+        guard case .scrollBatch(windowID: 1, _, deltaLines: -1, _, let reversed, let line, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected the very next reverse sample to seek one wire row inward")
+            return
+        }
+        #expect(line == UInt32(maxTop - 1))
+        let eof = try commitTrackpadEcho(editor.dispatcher, frame: 2, top: endLine, ack: toEnd)
+        try expectAndPresentTrackpadTop(editor, eof, shown: CGFloat(maxTop) - 0.75)
+        let echo = try commitTrackpadEcho(editor.dispatcher, frame: 3, top: line, ack: reversed)
+        try expectAndPresentTrackpadTop(editor, echo, shown: CGFloat(maxTop) - 0.75)
+    }
+
     @Test("holding a selection keeps earlier precise motion visible but waits for newer wheel commits",
           arguments: [false, true])
     func selectionKeepsPresentedTrackpadRows(preciseWheelDuringSelection: Bool) throws {
@@ -842,20 +942,10 @@ struct ContentViewTests {
         let pressPoint = editor.convert(NSPoint(x: editor.cellWidth * 8, y: pitch * 3), to: nil)
 
         func expectAndPresent(_ snapshot: CommittedEditorSnapshot, shownRow: CGFloat) throws {
-            let anchor = try #require(snapshot.content(for: 1)?.scrollPresentation?.anchorTop)
-            let presentation = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: snapshot).presentation
-            let actual = CGFloat(anchor) + (presentation?.offset.y ?? 0) / pitch
-            #expect(abs(actual - shownRow) < 0.001)
-            dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: presentation)
+            try expectAndPresentTrackpadTop(editor, snapshot, shown: shownRow)
         }
-
         func commit(_ frame: UInt32, top: UInt32, ack: UInt32) throws -> CommittedEditorSnapshot {
-            dispatcher.deliver(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
-            dispatcher.deliver(.guiWindowContent(data: try nativeInteractionContent(anchorTop: top, scrollAck: ack)))
-            dispatcher.deliver(.commitFrame(frameSeq: frame, seq: 0))
-            let snapshot = try #require(dispatcher.committedEditorSnapshot)
-            try #require(snapshot.frameSeq == frame)
-            return snapshot
+            try commitTrackpadEcho(dispatcher, frame: frame, top: top, ack: ack)
         }
 
         trackpadSample(editor, points: 2.5 * pitch, phase: .began)
