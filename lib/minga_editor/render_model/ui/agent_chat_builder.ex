@@ -142,6 +142,17 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
     {pane_label, pane_target} = pane_identity(ctx)
 
+    pending_question_model =
+      pending_question(
+        shell_agent.pending_question,
+        session,
+        question_focused?(ctx, panel),
+        agent_ui.queue
+      )
+
+    transcript_focus =
+      build_transcript_focus(ctx, agent_ui, panel, session, pending_question_model)
+
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
@@ -169,15 +180,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       prompt_presentation: submission_generation(ctx.prompt),
       draft_attachment_count: attachment_count(agent_ui.draft_save),
       draft_attachment_offer: DraftSave.attachment_offer(agent_ui.draft_save),
-      pending_question:
-        pending_question(
-          shell_agent.pending_question,
-          session,
-          question_focused?(ctx, panel),
-          agent_ui.queue
-        ),
+      pending_question: pending_question_model,
       stop_target: stop_target,
       stop_key_hint: if(stop_target, do: ctx.intent.frame.agent_stop_key_hint),
+      transcript_focus: transcript_focus,
       continue_target: continue_target,
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
       prompt_completion: build_prompt_completion(panel),
@@ -585,6 +591,42 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     ctx.workspace.keymap_scope == :agent and not panel.input_focused and
       ctx.intent.frame.focus_owner.responder == :editor_view and
       ctx.intent.frame.focus_owner.surface == :agent
+  end
+
+  # Keeps focus blue exclusive: suppresses the transcript focus target whenever the composer,
+  # a pending question card, the queue surface, or an active approval card owns keys, or when
+  # the agent chat pane is not the focused surface. Still carries rail_toggle_* when gen > 0.
+  @spec build_transcript_focus(
+          Context.t(),
+          UIState.t(),
+          Panel.t(),
+          pid() | nil,
+          Minga.RenderModel.UI.QuestionCard.t() | nil
+        ) :: AgentChat.transcript_focus() | nil
+  defp build_transcript_focus(ctx, agent_ui, panel, session, pending_question_model) do
+    approval_waiting? =
+      pending_approval(shell_pending_approval(ctx.intent.frame.shell_state), session) != nil
+
+    focus_allowed? =
+      question_focused?(ctx, panel) and
+        pending_question_model == nil and
+        not QueueSurface.focused?(agent_ui.queue) and
+        not approval_waiting?
+
+    {entry_id, block_index} =
+      case {focus_allowed?, panel.focused_transcript_item} do
+        {true, {id, idx}} when is_integer(id) and id > 0 and is_integer(idx) -> {id, idx}
+        _suppressed -> {0, -1}
+      end
+
+    if entry_id > 0 or panel.rail_toggle_gen > 0 do
+      %{
+        focused_entry_id: entry_id,
+        focused_block_index: block_index,
+        rail_toggle_entry_id: panel.rail_toggle_entry_id,
+        rail_toggle_gen: panel.rail_toggle_gen
+      }
+    end
   end
 
   # The focused composer's key hints come from the Agent scope, which binds the

@@ -3051,6 +3051,15 @@ pub fn encode_gui_agent_chat_stop_key_hint(value: &GuiAgentChatStopKeyHint, out:
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatTranscriptFocus`.
+pub fn encode_gui_agent_chat_transcript_focus(value: &GuiAgentChatTranscriptFocus, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.focused_entry_id);
+    write_u32(out, value.focused_block_index);
+    write_u32(out, value.rail_toggle_entry_id);
+    write_u32(out, value.rail_toggle_gen);
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);

@@ -271,6 +271,56 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(working), 0x1A) == nil
     end
 
+    test "the transcript focus section encodes focus target and rail toggle, and omits when empty" do
+      code_block_focus = %{
+        focused_entry_id: 42,
+        focused_block_index: 1,
+        rail_toggle_entry_id: 17,
+        rail_toggle_gen: 3
+      }
+
+      assert section!(
+               encode(%AgentChat{visible?: true, transcript_focus: code_block_focus}),
+               0x1B
+             ) ==
+               <<42::32, 1::32, 17::32, 3::32>>
+
+      entry_focus = %{
+        focused_entry_id: 7,
+        focused_block_index: -1,
+        rail_toggle_entry_id: 0,
+        rail_toggle_gen: 0
+      }
+
+      assert section!(encode(%AgentChat{visible?: true, transcript_focus: entry_focus}), 0x1B) ==
+               <<7::32, 0xFFFF_FFFF::32, 0::32, 0::32>>
+
+      rail_toggle_only = %{
+        focused_entry_id: 0,
+        focused_block_index: -1,
+        rail_toggle_entry_id: 17,
+        rail_toggle_gen: 2
+      }
+
+      assert section!(
+               encode(%AgentChat{visible?: true, transcript_focus: rail_toggle_only}),
+               0x1B
+             ) ==
+               <<0::32, 0xFFFF_FFFF::32, 17::32, 2::32>>
+
+      empty_focus = %{
+        focused_entry_id: 0,
+        focused_block_index: -1,
+        rail_toggle_entry_id: 0,
+        rail_toggle_gen: 0
+      }
+
+      assert section!(encode(%AgentChat{visible?: true, transcript_focus: empty_focus}), 0x1B) ==
+               nil
+
+      assert section!(encode(%AgentChat{visible?: true}), 0x1B) == nil
+    end
+
     test "the reply chrome section carries the clock anchor and the review key, and is omitted with neither" do
       chat = %AgentChat{visible?: true, status: :thinking}
 

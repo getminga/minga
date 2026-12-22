@@ -2232,6 +2232,19 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_agent_chat_transcript_focus(map()) :: iodata()
+  def encode_gui_agent_chat_transcript_focus(model), do: encode_gui_agent_chat_transcript_focus(model, :gui_agent_chat, [:transcript_focus])
+
+  @spec encode_gui_agent_chat_transcript_focus(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_transcript_focus(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:focused_entry_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :focused_entry_id)),
+      (fn value -> validate_uint!(command, [:focused_block_index | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :focused_block_index)),
+      (fn value -> validate_uint!(command, [:rail_toggle_entry_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :rail_toggle_entry_id)),
+      (fn value -> validate_uint!(command, [:rail_toggle_gen | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :rail_toggle_gen)),
+    ]
+  end
+
   @spec encode_gui_theme(map()) :: iodata()
   def encode_gui_theme(model), do: encode_gui_theme(model, :gui_theme, [])
 

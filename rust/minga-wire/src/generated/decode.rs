@@ -5006,6 +5006,32 @@ pub fn decode_gui_agent_chat_stop_key_hint(cursor: &mut Cursor<'_>) -> Result<Gu
     })
 }
 
+/// Decodes one `GuiAgentChatTranscriptFocus`.
+pub fn decode_gui_agent_chat_transcript_focus(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatTranscriptFocus, ErrorKind> {
+    let f_focused_entry_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_focused_block_index = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_rail_toggle_entry_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_rail_toggle_gen = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatTranscriptFocus {
+        focused_entry_id: f_focused_entry_id,
+        focused_block_index: f_focused_block_index,
+        rail_toggle_entry_id: f_rail_toggle_entry_id,
+        rail_toggle_gen: f_rail_toggle_gen,
+    })
+}
+
 /// Decodes one `GuiThemePrefix`.
 pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix, ErrorKind> {
     let f_color_count = match cursor.read_u8() {

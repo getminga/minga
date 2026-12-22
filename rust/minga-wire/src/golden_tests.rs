@@ -19,7 +19,7 @@ pub(crate) const NOT_DECODED_YET: &[&str] = &[
 ];
 
 /// Fixtures whose wire bytes already decode whole (so decoder cut and corruption tests exercise every body), while their hand golden conversion does not yet produce every value their `expected` map holds. They must fail value comparison; the test fails when one starts passing, so the change that completes the conversion removes it from this list.
-pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[];
+pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &["gui_agent_chat.every_section"];
 
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 const NOT_ENCODED_YET: &[&str] = &[

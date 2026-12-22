@@ -1177,6 +1177,15 @@ pub struct GuiAgentChatStopKeyHint {
     pub key: Vec<u8>,
 }
 
+/// Section 27 (`transcript_focus`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatTranscriptFocus {
+    pub focused_entry_id: u32,
+    pub focused_block_index: u32,
+    pub rail_toggle_entry_id: u32,
+    pub rail_toggle_gen: u32,
+}
+
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {
