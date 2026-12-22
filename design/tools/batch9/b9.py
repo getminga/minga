@@ -149,10 +149,9 @@ def m_pane(card, width=None, short=False, composer_focus=False, border=True, com
     hdr = f'<div style="height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;white-space:nowrap;overflow:hidden">{B.st("Needs you",12)}<span style="font-weight:600;overflow:hidden;text-overflow:ellipsis">Show the plan limit instead of “rate limited”</span><span style="color:#8f8d88">4 min</span></div>'
     return f'<div style="{w}display:flex;flex-direction:column;{bl}background:#1e1f24;min-height:0">{hdr}{m_transcript(short)}{card}{composer or m_composer(focus=composer_focus)}</div>'
 
-def needs_modeline(file=None, pos="12:1"):
-    m = f'<span style="display:flex;align-items:center;gap:6px;color:{AMB}">{B.st("Needs you",12)}Needs you</span>'
-    minga = f'{B.st("Needs you",13)}<span style="color:#b98cf0">Minga</span><span style="color:#8f8d88">2/3</span>'
-    return modeline(mode="NORMAL", file=file, minga=f'{m}<span style="width:14px"></span>{minga}', right=None, pos=pos)
+def needs_modeline(file="Show the plan limit instead of “rat…", pos=""):
+    m = f'<span style="display:flex;align-items:center;gap:6px;color:{AMB};font-weight:600">{B.st("Needs you",12)}1 needs you</span>'
+    return modeline(mode="NORMAL", file=file, minga=m, right=None, pos=pos)
 
 CARD_HINTS_ONE = [("1–3", "choose"), ("j k", "move"), ("i", "type"), ("n", "don’t answer"), ("esc", "later")]
 
@@ -340,8 +339,7 @@ TRANS = [[("You", G.BLUE, None, "b")], [("Show the plan limit and when it resets
 
 def t_modeline(g, r, W):
     g.fill(r, 0, W, "#25262c")
-    x = g.segs(r, 0, [(" NORMAL ", "#12304a", G.BLUE, "b"), (" ", None, "#25262c"), (" ◉ Needs you ", AMB, "#3a3120", "b"), (" ", None, "#25262c"), (" ◉ Minga 2/3 ", G.PURPLE, "#25262c")])
-    g.segs(r, W - 6, [(" 12:1 ", G.TXT, "#30313a")])
+    g.segs(r, 0, [(" NORMAL ", "#12304a", G.BLUE, "b"), (" ", None, "#25262c"), (" Show the plan limit… ", G.TXT, "#30313a", "b"), (" ", None, "#25262c"), (" ◉ 1 needs you ", AMB, "#3a3120", "b")])
 
 # ================================================================ board 4: TUI 120x40
 TW1, TH1 = 120, 40

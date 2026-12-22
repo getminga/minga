@@ -21,31 +21,33 @@ def pill(mode="NORMAL", col="#6cb8f5", bg="rgba(26,149,242,0.22)"):
     return f'<span style="margin-left:8px;display:flex;align-items:center;padding:1px 9px;border-radius:9px;background:{bg};color:{col};font-weight:700;font-size:10.5px;letter-spacing:0.04em">{mode}</span>'
 def errbar(): return f'<span style="display:inline-block;width:3px;height:11px;border-radius:1.5px;background:{R}"></span>'
 def warnbar(): return '<span style="display:inline-block;width:3px;height:11px;border-radius:1.5px;box-shadow:inset 0 0 0 1.2px #d8c08a;box-sizing:border-box"></span>'
-def needs(href="V41Tasks.dc.html"):
-    return seg(f'<a href="{href}" style="display:flex;align-items:center;gap:6px;color:{A}">{st("Needs you",13)}<span>Needs you</span></a>')
+def needs(href="V41Tasks.dc.html", compact=False):
+    label = "1" if compact else "1 needs you"
+    return seg(f'<a href="{href}" style="display:flex;align-items:center;gap:6px;color:{A};font-weight:600">{st("Needs you",13)}<span>{label}</span></a>')
 def mline(level=0, mode="NORMAL", file="chrome_state.ex", dirty=True, change=True, pending=None, minga_here=True, minga_segment=True):
-    # level 0 full, 1 drop filetype+position, 2 also git + minga words
+    # level 0 full, 1 drop filetype+position, 2 also git + compact agent counts
     parts=[pill(mode)]
     if pending:
         parts.append(seg(f'<span style="font-family:{MONO};color:#ecebe8">{pending}</span><span style="color:#8f8d88">waiting for a key</span>'))
-        right=seg('<span>Elixir</span>')+sep()+seg(f'<span style="font-family:{MONO};font-size:11.5px">235:3</span>','padding-right:14px')
+        right=seg('<span>Elixir</span>')+sep()+seg(f'<span style="font-family:{MONO};font-size:11.5px">Ln 235, Col 3</span>','padding-right:14px')
         return f'<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">{"".join(parts)}<span style="flex:1"></span>{right}</div>'
-    parts.append(needs())
-    f=f'<span style="color:#ecebe8;font-weight:600">{file}</span>'+(f'<span style="color:#6cb8f5">●</span>' if dirty else '')
+    f=f'<span style="color:#ecebe8;font-weight:600;font-size:13px">{file}</span>'+(f'<span style="color:#6cb8f5">●</span>' if dirty else '')
     parts.append(seg(f)); parts.append(sep())
-    if change: parts.append(seg(f'<span style="color:#b98cf0">change 1/2</span>')); parts.append(sep())
+    if change: parts.append(seg(f'<span style="color:#b98cf0">Minga\'s edit 1 of 2</span>' if level<2 else f'<span style="color:#b98cf0">edit 1 of 2</span>')); parts.append(sep())
     if level<2:
         branch='<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><circle cx="4" cy="12.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><circle cx="12" cy="5.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><path d="M4 5.5 L4 10.5 M12 7.5 C12 10 4 9 4 10.5" fill="none" stroke="#8f8d88" stroke-width="1.5"/></svg>'
-        parts.append(seg(f'{branch}<span>main</span><span style="color:#8f8d88">+11</span>')); parts.append(sep())
+        parts.append(seg(f'{branch}<span>main</span>')); parts.append(sep())
+        parts.append(needs(compact=False)); parts.append(sep())
         if minga_segment:
-            words = '<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">here</span>' if minga_here else '<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing chrome_state.ex</span>'
-            parts.append(seg(f'{st("Working",13)}{words}<span style="color:#8f8d88">2/3</span>')); parts.append(sep())
+            parts.append(seg(f'{st("Working",13)}<span style="color:#b98cf0">1 working</span>')); parts.append(sep())
     else:
-        parts.append(seg(f'{st("Working",13)}<span style="color:#8f8d88">2/3</span>')); parts.append(sep())
+        parts.append(needs(compact=True)); parts.append(sep())
+        if minga_segment:
+            parts.append(seg(f'{st("Working",13)}<span style="color:#b98cf0">1</span>')); parts.append(sep())
     parts.append(seg(f'{errbar()}<span style="color:{R}">1</span><span style="width:6px"></span>{warnbar()}<span style="color:#c9c7c2">1</span>'))
     right=''
     if level==0:
-        right=seg('<span>Elixir</span>')+sep()+seg(f'<span style="font-family:{MONO};font-size:11.5px">235:3</span>','padding-right:14px')
+        right=seg('<span>Elixir</span>')+sep()+seg(f'<span style="font-family:{MONO};font-size:11.5px">Ln 235, Col 3</span>','padding-right:14px')
     return f'<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;overflow:hidden">{"".join(parts)}<span style="flex:1"></span>{right}</div>'
 
 NOTE='border:1px dashed rgba(255,255,255,0.22);border-radius:10px;background:rgba(20,21,26,0.92)'
@@ -53,7 +55,7 @@ NOTE='border:1px dashed rgba(255,255,255,0.22);border-radius:10px;background:rgb
 # ---------- V41Edit
 ladder = f'''
 <div style="position:absolute;left:28px;right:28px;bottom:46px;{NOTE};padding:12px 16px 14px">
-  <div style="color:#8f8d88;font-size:11.5px;font-style:italic;margin-bottom:10px">Board note, not UI: the same modeline as the window narrows. Filetype and position go first, then git, then Minga's words. Change position describes the caret's actual pending change; Minga describes the remembered or bound conversation, with progress only when reported. Mode, needs you, file, change and errors take precedence; More reveals the full facts. Single-agent buffers keep the quiet Minga cursor chip; when two or more agents are active or have pending edits in the same buffer, each agent's cursor chip carries its short goal label (truncated cleanly to free space) in the minga role.</div>
+  <div style="color:#8f8d88;font-size:11.5px;font-style:italic;margin-bottom:10px">Board note, not UI: the same modeline as the window narrows. Filetype and position go first, then git, then the session-wide Agents cluster words compact to counts (1 needs you → 1, 1 working → 1). Only the surface name uses 13 pt semibold; all agent chips share 12 pt. Mode, needs you, file, change and errors take precedence; More reveals the full facts. Single-agent buffers keep the quiet Minga cursor chip; when two or more agents are active or have pending edits in the same buffer, each agent's cursor chip carries its short goal label (truncated cleanly to free space) in the minga role.</div>
   <div style="display:flex;flex-direction:column;gap:8px">
     <div style="display:flex;align-items:center;gap:12px"><span style="width:70px;color:#8f8d88;font-size:11px;text-align:right">1440 pt</span><div style="width:1180px;border-radius:4px;overflow:hidden">{mline(0)}</div></div>
     <div style="display:flex;align-items:center;gap:12px"><span style="width:70px;color:#8f8d88;font-size:11px;text-align:right">1000 pt</span><div style="width:820px;border-radius:4px;overflow:hidden">{mline(1)}</div></div>

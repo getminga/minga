@@ -234,6 +234,35 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
                segment(chat_data, :minga)
 
       assert segment(chat_data, :minga).label =~ "Fix retry loop (this conversation)"
+
+      # Custom agent_status_command attaches to the first chip in the cluster across waiting, failed, and to-review too.
+      waiting_custom =
+        Map.merge(@base_data, %{
+          agent_status_command: "sonnet | retry",
+          session_agents: %{summary | working_count: 0, working_agents: [], waiting_count: 1}
+        })
+
+      assert %Segment{text: "1 waiting sonnet | retry", state: :waiting} =
+               segment(waiting_custom, :minga)
+
+      failed_custom =
+        Map.merge(@base_data, %{
+          agent_status_command: "sonnet | err",
+          session_agents: %{summary | working_count: 0, working_agents: [], failed_count: 1}
+        })
+
+      assert %Segment{text: "1 failed sonnet | err", state: :failed} =
+               segment(failed_custom, :minga)
+
+      review_custom =
+        Map.merge(@base_data, %{
+          agent_status_command: "sonnet | idle",
+          unreviewed_count: 2,
+          session_agents: %{summary | needs_you_count: 0, working_count: 0, working_agents: []}
+        })
+
+      assert %Segment{text: "2 to review sonnet | idle", state: :done} =
+               segment(review_custom, :minga)
     end
 
     test "Minga's words are regular weight, like the file name; its colour role carries the emphasis" do

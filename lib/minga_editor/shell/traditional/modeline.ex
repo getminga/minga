@@ -742,13 +742,13 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     custom = custom_status_text(Map.get(ctx.data, :agent_status_command))
 
     segments =
-      working_segments(ctx, summary, custom) ++
+      working_segments(ctx, summary) ++
         failed_segments(ctx, summary) ++
         waiting_segments(ctx, summary)
 
     case segments do
-      [_ | _] ->
-        segments
+      [first | rest] ->
+        [append_custom_status(first, custom) | rest]
 
       [] ->
         idle_agent_segments(ctx, summary, custom)
@@ -798,19 +798,15 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp legacy_file_name(path) when is_binary(path), do: Path.basename(path)
   defp legacy_file_name(_path), do: nil
 
-  @spec working_segments(
-          context(),
-          MingaEditor.Agent.WorkspaceStatus.session_summary(),
-          String.t() | nil
-        ) :: [Segment.t()]
-  defp working_segments(_ctx, %{working_count: 0}, _custom), do: []
+  @spec working_segments(context(), MingaEditor.Agent.WorkspaceStatus.session_summary()) :: [
+          Segment.t()
+        ]
+  defp working_segments(_ctx, %{working_count: 0}), do: []
 
-  defp working_segments(ctx, %{working_count: count} = summary, custom) do
-    words = Enum.reject(["#{count} working", custom], &is_nil/1)
-
+  defp working_segments(ctx, %{working_count: count} = summary) do
     segment = %Segment{
       id: :minga,
-      text: Enum.join(words, " "),
+      text: "#{count} working",
       fg: Theme.state_color(ctx.theme, :working),
       bg: ctx.bar_bg,
       drop: @drop_minga,
@@ -832,17 +828,26 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     if Map.get(ctx.data, :conversation_focus?, false) do
       with_leader_key(segment, ctx, @needs_you_keys)
     else
-      segment = with_leader_key(segment, ctx, @minga_keys)
-
-      case segment.target do
-        :toggle_agent_split -> %{segment | target: {:open_agent_conversation, id}}
-        _other -> segment
-      end
+      attach_direct_open_target(segment, ctx, id)
     end
   end
 
   defp attach_working_target(segment, ctx, _summary),
     do: with_leader_key(segment, ctx, @needs_you_keys)
+
+  @spec attach_direct_open_target(Segment.t(), context(), String.t()) :: Segment.t()
+  defp attach_direct_open_target(segment, ctx, id) do
+    segment = with_leader_key(segment, ctx, @minga_keys)
+
+    case segment.target do
+      :toggle_agent_split ->
+        key = if Map.get(ctx.data, :minga_id) in [nil, id], do: segment.key, else: ""
+        %{segment | target: {:open_agent_conversation, id}, key: key}
+
+      _other ->
+        segment
+    end
+  end
 
   @spec failed_segments(context(), MingaEditor.Agent.WorkspaceStatus.session_summary()) ::
           [Segment.t()]
@@ -891,16 +896,18 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp idle_agent_segments(ctx, %{needs_you_count: 0}, custom) do
     case to_review_count(ctx.data) do
       count when count > 0 ->
-        segment = %Segment{
-          id: :minga,
-          text: "#{count} to review",
-          fg: Theme.state_color(ctx.theme, :done),
-          bg: ctx.bar_bg,
-          drop: @drop_minga,
-          compact: Integer.to_string(count),
-          state: :done,
-          label: to_review_label(count, Map.get(ctx.data, :review))
-        }
+        segment =
+          %Segment{
+            id: :minga,
+            text: "#{count} to review",
+            fg: Theme.state_color(ctx.theme, :done),
+            bg: ctx.bar_bg,
+            drop: @drop_minga,
+            compact: Integer.to_string(count),
+            state: :done,
+            label: to_review_label(count, Map.get(ctx.data, :review))
+          }
+          |> append_custom_status(custom)
 
         [with_leader_key(segment, ctx, @review_keys)]
 
@@ -910,6 +917,12 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   defp idle_agent_segments(ctx, _summary, custom), do: custom_only_segment(ctx, custom)
+
+  @spec append_custom_status(Segment.t(), String.t() | nil) :: Segment.t()
+  defp append_custom_status(segment, nil), do: segment
+
+  defp append_custom_status(%Segment{text: text} = segment, custom),
+    do: %{segment | text: "#{text} #{custom}"}
 
   @spec custom_only_segment(context(), String.t() | nil) :: [Segment.t()]
   defp custom_only_segment(_ctx, nil), do: []

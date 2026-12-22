@@ -64,7 +64,7 @@ def modeline(tl,needs_segs=None,file="chrome_state.ex",change="change 1/2",extra
     out.append(f'<div style="position:absolute;left:196px;top:{ML_Y+7}px;font-size:12px;font-weight:600;color:{TXT}">{esc(file)}</div>')
     if change: out.append(f'<div style="position:absolute;left:330px;top:{ML_Y+7}px;font-size:12px;color:{MAUVE}">{esc(change)}</div>')
     out.append(f'<div style="position:absolute;left:420px;top:{ML_Y+7}px;font-size:12px;color:{OV1}">main +11</div>')
-    out.append(f'<div style="position:absolute;left:880px;top:{ML_Y+7}px;font-size:12px;color:{MAUVE};display:flex;gap:6px;align-items:center">{glyph("working",11)} Minga editing 2/3</div>')
+    out.append(f'<div style="position:absolute;left:880px;top:{ML_Y+7}px;font-size:12px;color:{MAUVE};display:flex;gap:6px;align-items:center">{glyph("working",11)} 1 working</div>')
     out.append(f'<div style="position:absolute;left:1048px;top:{ML_Y+6}px;height:18px;padding:0 6px;border-radius:4px;background:{RED}33;color:{RED};font-size:12px;font-weight:600;display:flex;align-items:center">E 1</div>')
     out.append(f'<div style="position:absolute;left:1094px;top:{ML_Y+6}px;height:18px;padding:0 6px;border-radius:4px;background:{YELLOW}2a;color:{YELLOW};font-size:12px;font-weight:600;display:flex;align-items:center">W 1</div>')
     out.append(f'<div style="position:absolute;left:1190px;top:{ML_Y+7}px;font-size:12px;color:{OV1}">Elixir</div>')

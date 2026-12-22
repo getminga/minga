@@ -128,14 +128,9 @@ defmodule MingaEditor.Agent.WorkspaceStatus do
   defp follow_up_goal(_other), do: nil
 
   @spec remembered_or_sole_working_id(EditorState.t()) :: Conversation.id() | nil
-  defp remembered_or_sole_working_id(%EditorState{last_conversation: id} = state)
-       when is_binary(id) do
-    if for_conversation(state, id) == :idle do
-      sole_working_id(state) || id
-    else
-      id
-    end
-  end
+  defp remembered_or_sole_working_id(%EditorState{last_conversation: id})
+       when is_binary(id),
+       do: id
 
   defp remembered_or_sole_working_id(%EditorState{} = state), do: sole_working_id(state)
 

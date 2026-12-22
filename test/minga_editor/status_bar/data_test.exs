@@ -753,6 +753,83 @@ defmodule MingaEditor.StatusBar.DataTest do
       refute label =~ "subagent"
     end
 
+    test "SPC a v stays on a remembered idle or stopped conversation while 1 working targets the working conversation without advertising SPC a v" do
+      alias MingaEditor.Agent.WorkspaceStatus
+
+      working_session = start_supervised!({SilentSession, self()}, id: :working_other)
+      working_id = "working-other"
+      {state, _buf} = state_with_buffer("source", nil, :text)
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(self(), 0,
+          session_id: @conversation_id,
+          title: "Remembered chat"
+        )
+        |> AgentConnection.follow_task(working_session, 0,
+          session_id: working_id,
+          title: "Background work"
+        )
+        |> AgentConnection.observe_task_event(working_session, {:status_changed, :thinking}, 1)
+
+      table = :"remembered_vs_working_#{System.unique_integer([:positive])}"
+      start_supervised!({ModelineSegments, name: table})
+
+      minga = fn s ->
+        data = Data.from_state(s) |> Data.with_modeline_segments(s.appearance.theme, table)
+        Enum.find(data.common.status.modeline_segments.left, &(&1.id == :minga))
+      end
+
+      # Case 1: Remembered conversation A is idle while B is working.
+      idle_state =
+        %{state | agent_connection: connection}
+        |> with_conversation(self(), :idle)
+        |> Conversations.open(
+          Conversation.new(working_id, UIState.new())
+          |> Conversation.attach(working_session)
+          |> Conversation.set_status(:thinking)
+        )
+
+      assert WorkspaceStatus.modeline_id(idle_state) == @conversation_id
+
+      assert %{
+               text: "1 working",
+               target: {:open_agent_conversation, ^working_id},
+               key: ""
+             } = minga.(idle_state)
+
+      # Case 2: Remembered conversation A is stopped while B is working.
+      stopped_connection =
+        connection
+        |> AgentConnection.observe_task_event(self(), {:status_changed, :thinking}, 1)
+        |> AgentConnection.observe_task_event(self(), {:status_changed, :stopped}, 2)
+
+      stopped_state =
+        %{idle_state | agent_connection: stopped_connection}
+        |> then(fn s ->
+          {:ok, conv} = Conversations.fetch(s, @conversation_id)
+          Conversations.open(s, Conversation.set_status(conv, :stopped))
+        end)
+
+      assert WorkspaceStatus.modeline_id(stopped_state) == @conversation_id
+
+      assert %{
+               text: "1 working",
+               target: {:open_agent_conversation, ^working_id},
+               key: ""
+             } = minga.(stopped_state)
+
+      # Case 3: When nothing is remembered (or B itself is remembered), SPC a v opens B and the chip advertises SPC a v.
+      unremembered_state = %{idle_state | last_conversation: nil}
+      assert WorkspaceStatus.modeline_id(unremembered_state) == working_id
+
+      assert %{
+               text: "1 working",
+               target: {:open_agent_conversation, ^working_id},
+               key: "SPC a v"
+             } = minga.(unremembered_state)
+    end
+
     test "the session-wide agents cluster stays accurate across conversations and refuses stale direct-open actions" do
       {state, _buf} = state_with_buffer("source", nil, :text)
       other = start_supervised!({SilentSession, self()})

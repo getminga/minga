@@ -151,12 +151,12 @@ attrib=pop(psec(f'<div style="display:flex;align-items:center;gap:8px">{B.st("Wo
 ma=macwin(area(rows,attrib+arrow)+modeline(file="chrome_state.ex",right="Elixir",pos="233:4"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=330)
 def tip(text,left): return f'<div style="position:absolute;left:{left}px;bottom:30px;padding:5px 9px;background:#2a2b32;border:1px solid rgba(255,255,255,0.12);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.5);font-size:12px;color:#dcdce2;white-space:nowrap">{text}</div>'
 def strip(tipx,tiptext,hl):
-    segs=[("needs",f'<span style="display:flex;align-items:center;gap:6px;color:#f2b544">{B.st("Needs you",12)}1 needs you</span>'),("file",'<span style="color:#ecebe8;font-weight:600">chrome_state.ex</span>'),("change",'<span style="color:#b98cf0">change 1/2</span>'),("minga",f'<span style="display:flex;align-items:center;gap:6px;color:#a5a39e">{B.st("Waiting",12)}Minga waiting</span>')]
+    segs=[("file",'<span style="color:#ecebe8;font-weight:600;font-size:13px">chrome_state.ex</span>'),("change",'<span style="color:#b98cf0">Minga\'s edit 1 of 2</span>'),("needs",f'<span style="display:flex;align-items:center;gap:6px;color:#f2b544;font-weight:600">{B.st("Needs you",12)}1 needs you</span>'),("minga",f'<span style="display:flex;align-items:center;gap:6px;color:#a5a39e">{B.st("Waiting",12)}1 waiting</span>')]
     inner="".join(seg(h,"background:rgba(255,255,255,0.08);border-radius:5px;" if n==hl else "") for n,h in segs)
     return f'<div style="position:relative;width:684px;height:96px;border-radius:8px;overflow:visible;background:#1e1f24;border:1px solid #2e3038"><div style="position:absolute;left:0;right:0;bottom:0;height:26px;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;border-radius:0 0 8px 8px">{mode_pill()}{inner}</div>{tip(tiptext,tipx)}</div>'
-s1=strip(70,f'1 agent needs you · {mono("SPC a l","#c9c7c2")}',"needs")
-s2=strip(250,f'change 1 of 2 from “Show the plan limit…” · {mono("]h","#c9c7c2")} next',"change")
-s3=strip(330,f'{B.st("Waiting",12)} Waiting · rate limited, retry in 40 s',"minga").replace(B.st("Waiting",12)+" Waiting",'<span style="display:inline-flex;align-items:center;gap:6px">'+B.st("Waiting",12)+' Waiting</span>',1)
+s1=strip(310,f'1 agent needs you · {mono("SPC a l","#c9c7c2")}',"needs")
+s2=strip(180,f'Minga\'s edit 1 of 2 · {mono("]h","#c9c7c2")} next',"change")
+s3=strip(380,f'{B.st("Waiting",12)} 1 agent waiting · {mono("SPC a l","#c9c7c2")}',"minga").replace(B.st("Waiting",12)+" 1 agent waiting",'<span style="display:inline-flex;align-items:center;gap:6px">'+B.st("Waiting",12)+' 1 agent waiting</span>',1)
 right=f'<div style="display:flex;flex-direction:column;gap:8px">{s1}{s2}{s3}</div>'
 mac=f'<div style="display:flex;gap:24px">{labeled("Hover a Minga line","who wrote it, for which task, and whether it is settled",ma)}{labeled("Hover the modeline","each segment says what it means and the key that acts on it",right)}</div>'
 g1=G.Grid(62,TH)
@@ -167,10 +167,10 @@ def f3(d):
     d.put(2,2,"Agent: Show the plan limit instead of …",G.CODE)
     d.put(3,2,"Change 1 of 2 · unreviewed",G.DIM)
 tpop(g1,2,12,5,46,[("K",G.SUB),("  Minga",G.PURPLE,"b")],None,f3,bottom_right=tfoot(("Open agent","↩"),("Actions","g.")))
-tmode(g1,TH-2,"NORMAL",[("◉ Needs you",G.AMBER,"#25262c","b"),("chrome_state.ex",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c")],"233:4")
+tmode(g1,TH-2,"NORMAL",[("chrome_state.ex",G.TXT,"#25262c","b"),("edit 1 of 2",G.PURPLE,"#25262c"),("◉ 1 needs you",G.AMBER,"#25262c","b")],"233:4")
 g2=G.Grid(80,TH)
 for i,(n,t,m) in enumerate(TM): trow(g2,i,n,t,m,bg=("#25262d" if n==233 else None))
-tmode(g2,TH-2,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b"),("project…rch.ex ●",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c"),("◐ 2/3",G.PURPLE,"#25262c"),(" 1 agent needs you ·",G.TXT,"#25262c"),("SPC a l",G.PURPLE,"#25262c","b")],"")
+tmode(g2,TH-2,"NORMAL",[("project…rch.ex ●",G.TXT,"#25262c","b"),("edit 1 of 2",G.PURPLE,"#25262c"),("◉ 1",G.AMBER,"#25262c","b"),("◐ 1",G.PURPLE,"#25262c"),(" 1 agent needs you ·",G.TXT,"#25262c"),("SPC a l",G.PURPLE,"#25262c","b")],"")
 tui=f'<div style="display:flex;gap:12px">{tterm(g1,"TUI","K on a Minga line")}{tterm(g2,"TUI 80 columns","modeline hover uses the separated echo lane")}</div>'
 write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tui,
  [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("modeline: esc or move away","edit.working")],

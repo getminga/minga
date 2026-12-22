@@ -286,7 +286,7 @@ def gen_hosts_tasks():
     g.blit(d, 6, 5); g.shadow(6, 5, 12, 118)
     tmode(g, 19, "NORMAL", [
         (" *minga-tasks* ", G.TXT, "#30313a", "b"),
-        (" ◐ Minga working on basement 2/3 ", G.PURPLE, "#25262c"),
+        (" ◐ 1 working ", G.PURPLE, "#25262c"),
     ], right=" 2:1 ")
     tui = tterm(g, "TUI: tasks with remote host attribution", "local tasks show no host tag; remote tasks append muted '· basement'")
 

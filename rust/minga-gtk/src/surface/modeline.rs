@@ -462,13 +462,15 @@ impl<'a> FitResult<'a> {
             .left
             .iter()
             .enumerate()
-            .filter_map(|(idx, item)| kept_flags[idx].then(|| item.clone()))
+            .filter(|(idx, _)| kept_flags[*idx])
+            .map(|(_, item)| item.clone())
             .collect();
         let right = self
             .right
             .iter()
             .enumerate()
-            .filter_map(|(idx, item)| kept_flags[self.left.len() + idx].then(|| item.clone()))
+            .filter(|(idx, _)| kept_flags[self.left.len() + *idx])
+            .map(|(_, item)| item.clone())
             .collect();
         FitResult { left, right }
     }
