@@ -456,6 +456,7 @@ jobs:
         if: matrix.gui
         run: (cd rust && cargo build --locked --release -p minga-macos-core)
       - name: Assemble authoritative plain-release app product
+        id: assemble
         if: matrix.gui
         env:
           XCODE_XCCONFIG_FILE: ${{ env.CANDIDATE_ROOT }}/release-swift-cache.xcconfig
@@ -648,34 +649,34 @@ jobs:
           compression-level: 0
           overwrite: true
       - name: Record Rust input mtimes for macOS target cache
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true' }}
         run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
       - name: Save downloaded Rust crates (macOS)
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-crates.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-crates.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: *release-rust-crates-paths
           key: *release-rust-crates-key
       - name: Save Rust release target (macOS)
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: source/rust/target
           key: *release-rust-target-key
       - name: Save SwiftPM packages
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: *release-swiftpm-path
           key: *release-swiftpm-key
       - name: Save Xcode compiler results
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
           key: *release-xcode-cas-key
       - name: Save compiled Mix prod app (macOS)
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-mix-app.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && matrix.gui && github.ref == 'refs/heads/main' && steps.release-mix-app.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: *release-mix-app-paths
