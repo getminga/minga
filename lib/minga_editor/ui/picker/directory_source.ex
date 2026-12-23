@@ -10,6 +10,9 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
 
   alias Minga.Language
   alias Minga.Language.Devicon
+  alias Minga.Log
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FilesystemCandidate
   alias MingaEditor.UI.Picker.FilesystemContext
   alias MingaEditor.UI.Picker.FilesystemQuery
@@ -40,10 +43,24 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   @spec async_fetch(MingaEditor.UI.Picker.Context.t()) ::
           {:ok, [Item.t()], map()} | {:error, String.t()}
   def async_fetch(%{picker_ui: %{context: %FilesystemContext{query: query}}}) do
-    with {:ok, directory} <- FilesystemQuery.directory(query),
-         {:ok, names} <- list_directory(directory) do
-      items = build_items(query, directory, visible_names(names, query))
-      {:ok, items, %{}}
+    with {:ok, directory} <- FilesystemQuery.directory(query) do
+      case File.ls(directory) do
+        {:ok, names} ->
+          items = build_items(query, directory, visible_names(names, query))
+          {:ok, items, %{}}
+
+        {:error, :enoent} ->
+          {:ok, [], %{missing_directory: true}}
+
+        {:error, :enotdir} ->
+          {:error, "Not a directory: #{directory}"}
+
+        {:error, :eacces} ->
+          {:error, "Directory is not readable: #{directory}"}
+
+        {:error, reason} ->
+          {:error, "Could not list #{directory}: #{:file.format_error(reason)}"}
+      end
     end
   end
 
@@ -97,8 +114,52 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
     selection_disposition(candidate.kind, candidate, context)
   end
 
+  def selection_disposition(%Item{id: {:next_step, _step}}, _context), do: :accept
+
   def selection_disposition(%Item{}, _context),
     do: {:reject, "Filesystem finder result is unavailable"}
+
+  @impl true
+  @spec empty(Empty.request()) :: Empty.t() | nil
+  def empty(%{total: total, context: %FilesystemContext{query: fs_query}}) do
+    case fs_query.resolution do
+      {:browse, "/", ""} ->
+        nil
+
+      {:browse, directory, ""} when total == 0 ->
+        display = FilesystemQuery.display_path(fs_query, directory) <> "/"
+
+        %Empty{
+          title: "Nothing matches #{Empty.quoted(display)}.",
+          why: "Folder #{display} does not exist yet.",
+          rows: [Empty.row({:create_dir, directory}, "Create folder #{display}", "new folder")]
+        }
+
+      {:browse, _directory, ""} ->
+        nil
+
+      {:browse, directory, leaf} ->
+        target = Path.join(directory, leaf)
+        display = FilesystemQuery.display_path(fs_query, target)
+        parent_display = FilesystemQuery.display_path(fs_query, directory)
+
+        why =
+          if total == 0,
+            do: "Folder #{parent_display} does not exist yet.",
+            else: "No entry matches in #{parent_display}."
+
+        %Empty{
+          title: "Nothing matches #{Empty.quoted(display)}.",
+          why: why,
+          rows: [Empty.row({:create_file, target}, "Create #{display}", "new file")]
+        }
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  def empty(_request), do: nil
 
   @doc """
   Completes the highlighted entry into the query without opening anything.
@@ -130,6 +191,12 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
 
   @impl true
   @spec on_select(Item.t(), MingaEditor.State.t()) :: MingaEditor.State.t()
+  def on_select(%Item{id: {:next_step, {:create_file, path}}}, state),
+    do: create_file(state, path)
+
+  def on_select(%Item{id: {:next_step, {:create_dir, path}}}, state),
+    do: create_dir(state, path)
+
   def on_select(%Item{} = item, state) do
     case open(item, state) do
       {:ok, new_state} -> new_state
@@ -180,15 +247,68 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   def on_action(:open, item, state), do: on_select(item, state)
   def on_action(_action, _item, state), do: state
 
-  @spec list_directory(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
-  defp list_directory(directory) do
-    case File.ls(directory) do
-      {:ok, names} -> {:ok, names}
-      {:error, :enoent} -> {:error, "Directory does not exist: #{directory}"}
-      {:error, :enotdir} -> {:error, "Not a directory: #{directory}"}
-      {:error, :eacces} -> {:error, "Directory is not readable: #{directory}"}
-      {:error, reason} -> {:error, "Could not list #{directory}: #{:file.format_error(reason)}"}
+  @spec create_file(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
+  defp create_file(state, path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular}} ->
+        case open_canonical_file(state, path, path) do
+          {:ok, new_state} -> new_state
+          {:error, new_state, _message} -> new_state
+        end
+
+      {:ok, %File.Stat{}} ->
+        NoticeWorkflow.publish(state, "#{path} is not a file")
+
+      {:error, :enoent} ->
+        backend = state.interaction.file_tree_new_file_backend
+
+        with :ok <- backend.mkdir_p(Path.dirname(path)),
+             :ok <- backend.touch(path) do
+          case open_canonical_file(state, path, path) do
+            {:ok, new_state} -> new_state
+            {:error, new_state, _message} -> new_state
+          end
+        else
+          {:error, reason} -> could_not_create(state, path, reason)
+        end
+
+      {:error, reason} ->
+        could_not_create(state, path, reason)
     end
+  end
+
+  @spec create_dir(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
+  defp create_dir(state, path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :directory}} ->
+        NoticeWorkflow.publish(state, "Folder already exists: #{path}")
+
+      {:ok, %File.Stat{}} ->
+        NoticeWorkflow.publish(state, "#{path} is not a folder")
+
+      {:error, :enoent} ->
+        backend = state.interaction.file_tree_new_file_backend
+
+        case backend.mkdir_p(path) do
+          :ok -> NoticeWorkflow.publish(state, "Created folder #{path}")
+          {:error, reason} -> could_not_create_dir(state, path, reason)
+        end
+
+      {:error, reason} ->
+        could_not_create_dir(state, path, reason)
+    end
+  end
+
+  @spec could_not_create(MingaEditor.State.t(), String.t(), term()) :: MingaEditor.State.t()
+  defp could_not_create(state, path, reason) do
+    Log.warning(:editor, "Could not create #{path}: #{inspect(reason)}")
+    NoticeWorkflow.publish(state, "Could not create #{path}")
+  end
+
+  @spec could_not_create_dir(MingaEditor.State.t(), String.t(), term()) :: MingaEditor.State.t()
+  defp could_not_create_dir(state, path, reason) do
+    Log.warning(:editor, "Could not create folder #{path}: #{inspect(reason)}")
+    NoticeWorkflow.publish(state, "Could not create folder #{path}")
   end
 
   @spec visible_names([String.t()], FilesystemQuery.t()) :: [String.t()]
