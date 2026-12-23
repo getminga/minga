@@ -415,8 +415,8 @@ defmodule MingaAgent.ToolApprovalTest do
 
     test "keeps a real blank line visible without counting a final newline as one" do
       blank_line = ToolApproval.build_write_preview("file.txt", "old\n", "old\n\n")
-      assert %Preview{added: 1, removed: 0, numbers: [0, 2]} = blank_line
-      assert blank_line.lines == ["file: file.txt", "+"]
+      assert %Preview{added: 1, removed: 0, numbers: [0, 1, 2]} = blank_line
+      assert blank_line.lines == ["file: file.txt", " old", "+"]
 
       added_newline = ToolApproval.build_write_preview("file.txt", "old", "old\n")
       assert %Preview{added: 0, removed: 0, numbers: [0, 0]} = added_newline
@@ -461,9 +461,9 @@ defmodule MingaAgent.ToolApprovalTest do
 
         assert {approval.added, approval.removed} == counts
         assert {transcript.added, transcript.removed} == counts
-        assert approval.lines == ["file: file.txt", line]
-        assert transcript.lines == approval.lines
-        assert approval.numbers == [0, 2]
+        assert approval.lines == ["file: file.txt", " a", line]
+        assert transcript.lines == ["file: file.txt", line]
+        assert approval.numbers == [0, 1, 2]
       end
     end
 
@@ -472,7 +472,14 @@ defmodule MingaAgent.ToolApprovalTest do
 
       refute preview.creates_file?
       assert {preview.added, preview.removed} == {2, 1}
-      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [{2, "-b"}, {2, "+B"}, {4, "+d"}]
+
+      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+               {1, " a"},
+               {2, "-b"},
+               {2, "+B"},
+               {3, " c"},
+               {4, "+d"}
+             ]
     end
 
     test "a write larger than the bound counts every line and says how many it does not show" do
@@ -507,9 +514,11 @@ defmodule MingaAgent.ToolApprovalTest do
 
       # "four" is line 4 of the file on disk; after the first edit adds a line, "4" lands on line 5.
       assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+               {1, " one"},
                {2, "-two"},
                {2, "+2"},
                {3, "+2b"},
+               {4, " three"},
                {4, "-four"},
                {5, "+4"}
              ]
@@ -531,6 +540,9 @@ defmodule MingaAgent.ToolApprovalTest do
 
       assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
                {1, "+zero"},
+               {2, " one"},
+               {3, " two"},
+               {4, " three"},
                {4, "-four"},
                {5, "+4"}
              ]
@@ -550,9 +562,93 @@ defmodule MingaAgent.ToolApprovalTest do
 
       preview = ToolApproval.build_preview("edit_file", args, context)
 
-      assert preview.lines == ["file: #{path}", "-one", "+1", "+three"]
-      assert preview.numbers == [0, 1, 1, 3]
+      assert preview.lines == ["file: #{path}", "-one", "+1", " two", "+three"]
+      assert preview.numbers == [0, 1, 1, 2, 3]
       assert {preview.added, preview.removed} == {2, 1}
+    end
+
+    test "includes three lines of context around a change without inflating counts" do
+      before = Enum.map_join(1..15, "\n", &"line #{&1}") <> "\n"
+      after_text = String.replace(before, "line 8\n", "line 8 edited\n")
+
+      preview = ToolApproval.build_write_preview("file.txt", before, after_text)
+
+      assert {preview.added, preview.removed} == {1, 1}
+
+      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+               {5, " line 5"},
+               {6, " line 6"},
+               {7, " line 7"},
+               {8, "-line 8"},
+               {8, "+line 8 edited"},
+               {9, " line 9"},
+               {10, " line 10"},
+               {11, " line 11"}
+             ]
+    end
+
+    test "merges two edits separated by six unchanged lines into one hunk" do
+      before = Enum.map_join(1..14, "\n", &"line #{&1}") <> "\n"
+
+      after_text =
+        before
+        |> String.replace("line 3\n", "line 3 edited\n")
+        |> String.replace("line 10\n", "line 10 edited\n")
+
+      preview = ToolApproval.build_write_preview("file.txt", before, after_text)
+
+      assert {preview.added, preview.removed} == {2, 2}
+      refute Enum.any?(preview.lines, &(&1 == "…"))
+
+      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+               {1, " line 1"},
+               {2, " line 2"},
+               {3, "-line 3"},
+               {3, "+line 3 edited"},
+               {4, " line 4"},
+               {5, " line 5"},
+               {6, " line 6"},
+               {7, " line 7"},
+               {8, " line 8"},
+               {9, " line 9"},
+               {10, "-line 10"},
+               {10, "+line 10 edited"},
+               {11, " line 11"},
+               {12, " line 12"},
+               {13, " line 13"}
+             ]
+    end
+
+    test "splits two edits separated by seven unchanged lines with a hunk separator" do
+      before = Enum.map_join(1..15, "\n", &"line #{&1}") <> "\n"
+
+      after_text =
+        before
+        |> String.replace("line 3\n", "line 3 edited\n")
+        |> String.replace("line 11\n", "line 11 edited\n")
+
+      preview = ToolApproval.build_write_preview("file.txt", before, after_text)
+
+      assert {preview.added, preview.removed} == {2, 2}
+
+      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+               {1, " line 1"},
+               {2, " line 2"},
+               {3, "-line 3"},
+               {3, "+line 3 edited"},
+               {4, " line 4"},
+               {5, " line 5"},
+               {6, " line 6"},
+               {0, "…"},
+               {8, " line 8"},
+               {9, " line 9"},
+               {10, " line 10"},
+               {11, "-line 11"},
+               {11, "+line 11 edited"},
+               {12, " line 12"},
+               {13, " line 13"},
+               {14, " line 14"}
+             ]
     end
 
     test "a batch that edits its own inserted bytes does not show a prepared diff" do
@@ -653,7 +749,7 @@ defmodule MingaAgent.ToolApprovalTest do
 
       assert preview.kind == :diff
       assert preview.summary == path
-      assert preview.lines == ["file: #{path}", "-old", "+new", "-before", "+after"]
+      assert preview.lines == ["file: #{path}", "-old", "+new", " unchanged", "-before", "+after"]
       assert {preview.added, preview.removed} == {2, 2}
     end
 
