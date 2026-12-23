@@ -954,6 +954,35 @@ struct AgentPromptPresentationTests {
                 "Capsule padding must be the opaque surfaceBar background, got \(sample)")
     }
 
+    @Test("A full wrapped row of wide capitals stays inside the composer aperture width",
+          arguments: [10.0, 13.0])
+    func wrappedWideCharactersFitPromptRect(fontSize: CGFloat) throws {
+        let promptWidth: CGFloat = 728
+        let fontManager = FontManager(name: "Menlo", size: fontSize, scale: 2)
+        let placement = AgentPromptPlacement(
+            rect: CGRect(x: 0, y: 0, width: promptWidth, height: 24),
+            maximumHeight: 200
+        )
+        let action = try #require(placement.fit(
+            cellWidth: fontManager.cellWidth,
+            rowPitch: CGFloat(fontManager.cellHeight),
+            generation: 1
+        ))
+        guard case .agentPromptFit(_, _, let columns, _) = action else {
+            Issue.record("Expected agentPromptFit, got \(action)")
+            return
+        }
+        let text = String(repeating: "W", count: Int(columns))
+        let attributed = NSAttributedString(
+            string: text,
+            attributes: [.font: fontManager.primary.ctFont]
+        )
+        let line = CTLineCreateWithAttributedString(attributed)
+        let measuredWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
+        #expect(measuredWidth <= promptWidth + 0.5,
+                "\(columns) wide characters at \(fontSize) pt measured \(measuredWidth) pt > \(promptWidth) pt")
+    }
+
     func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {
         state.update(visible: true, status: status, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows, promptCompletion: nil, stopTarget: target)
     }

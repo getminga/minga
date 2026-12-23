@@ -46,7 +46,7 @@ pub fn styled_line_markup(runs: &[StyledRun], monospaced: bool) -> (String, bool
     styled_line_markup_with_softening(runs, monospaced, false, None)
 }
 
-/// Builds Pango markup for one `StyledLine`, optionally softening regular prose runs to 85% alpha
+/// Builds Pango markup for one `StyledLine`, optionally softening regular prose runs to `conversation::PROSE_OPACITY`
 /// so bold spans, headings, links, and inline code remain at 100% brightness, and applying `code_bg`
 /// to inline code runs whose wire background is `0`.
 pub fn styled_line_markup_with_softening(
@@ -673,7 +673,9 @@ mod tests {
         ];
         let (markup, _) =
             styled_line_markup_with_softening(&runs, false, true, Some(Rgb(0x29, 0x2C, 0x3C)));
-        assert!(markup.contains("<span fgalpha=\"85%\">plain </span>"));
+        let expected_alpha =
+            (crate::style::metrics::conversation::PROSE_OPACITY * 100.0).round() as u32;
+        assert!(markup.contains(&format!("<span fgalpha=\"{expected_alpha}%\">plain </span>")));
         assert!(markup.contains("<span weight=\"bold\">bold</span>"));
         assert!(
             markup.contains("<span background=\"#292c3c\" font_family=\"monospace\">code</span>")

@@ -140,7 +140,6 @@ struct RenderPassEncodingContext {
     let caretGutterPaddingPx: Float
     let cursorFoldShiftPx: Float
     let cursorFoldClipBottomPx: Float
-    var promptBlockCursorWidthPx: Float? = nil
 }
 
 extension CoreTextMetalRenderer {
@@ -1072,17 +1071,11 @@ extension CoreTextMetalRenderer {
                     scrollOffsetPx: smoothScrollOffsetPx
                 )
             )
-            let isPromptCaret = renderCursor.windowId == 65_534
-            let cursorWidth = CoreTextMetalRenderer.snapToPixel(
-                isPromptCaret ? (ctx.promptBlockCursorWidthPx ?? 7.5 * scale) : (cellW * scale)
-            )
-            let cursorHeight = CoreTextMetalRenderer.snapToPixel(
-                isPromptCaret ? (min(displayCellH, Float(ConversationMetrics.proseLineHeight)) * scale) : (displayCellH * scale)
-            )
-            let promptOffsetY = isPromptCaret ? CoreTextMetalRenderer.snapToPixel((displayCellH * scale - cursorHeight) * 0.5) : 0
             let cursorX = renderCursor.x - cursorScrollOffsetPx.x
-            let cursorY = renderCursor.y - cursorScrollOffsetPx.y + cursorFoldShiftPx + promptOffsetY
+            let cursorY = renderCursor.y - cursorScrollOffsetPx.y + cursorFoldShiftPx
             var cursorQuad = QuadGPU()
+            let cursorWidth = CoreTextMetalRenderer.snapToPixel(cellW * scale)
+            let cursorHeight = CoreTextMetalRenderer.snapToPixel(displayCellH * scale)
             let cursorWindowBounds = cursorSurface.map { surface in
                 CoreTextMetalRenderer.textHorizontalBounds(
                     geometry: surface.paneGeometry,
@@ -1267,21 +1260,17 @@ extension CoreTextMetalRenderer {
                 break  // Handled in pass 2.
 
             case .beam:
-                let isPromptCaret = renderCursor.windowId == 65_534
                 let beamWidth: Float = 2.0 * scale
-                let beamHeight = CoreTextMetalRenderer.snapToPixel(
-                    isPromptCaret ? (min(displayCellH, Float(ConversationMetrics.proseLineHeight)) * scale) : (displayCellH * scale)
-                )
-                let beamY = isPromptCaret ? (cursorY + CoreTextMetalRenderer.snapToPixel((displayCellH * scale - beamHeight) * 0.5)) : cursorY
+                let beamHeight = CoreTextMetalRenderer.snapToPixel(displayCellH * scale)
                 if let cursorWindowBounds, let cursorBounds {
-                    if let horizontal = CoreTextMetalRenderer.clipHorizontalRect(x: cursorX, width: beamWidth, left: cursorWindowBounds.x, right: cursorWindowBounds.x + cursorWindowBounds.width), let clipped = CoreTextMetalRenderer.clipVerticalQuad(y: beamY, height: beamHeight, top: cursorBounds.top, bottom: min(cursorBounds.bottom, cursorFoldClipBottomPx - cursorScrollOffsetPx.y)) {
+                    if let horizontal = CoreTextMetalRenderer.clipHorizontalRect(x: cursorX, width: beamWidth, left: cursorWindowBounds.x, right: cursorWindowBounds.x + cursorWindowBounds.width), let clipped = CoreTextMetalRenderer.clipVerticalQuad(y: cursorY, height: beamHeight, top: cursorBounds.top, bottom: min(cursorBounds.bottom, cursorFoldClipBottomPx - cursorScrollOffsetPx.y)) {
                         cursorQuad.position = SIMD2<Float>(CoreTextMetalRenderer.snapToPixel(horizontal.x), CoreTextMetalRenderer.snapToPixel(clipped.y))
                         cursorQuad.size = SIMD2<Float>(CoreTextMetalRenderer.snapToPixel(horizontal.width), CoreTextMetalRenderer.snapToPixel(clipped.height))
                     } else {
                         shouldDrawCursor = false
                     }
                 } else {
-                    cursorQuad.position = SIMD2<Float>(CoreTextMetalRenderer.snapToPixel(cursorX), CoreTextMetalRenderer.snapToPixel(beamY))
+                    cursorQuad.position = SIMD2<Float>(CoreTextMetalRenderer.snapToPixel(cursorX), CoreTextMetalRenderer.snapToPixel(cursorY))
                     cursorQuad.size = SIMD2<Float>(CoreTextMetalRenderer.snapToPixel(beamWidth), beamHeight)
                 }
 

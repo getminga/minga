@@ -58,7 +58,7 @@ struct AgentStyledLine: View {
                     InlineCodeSpacing.applyingKern(&attr, trailingKern: InlineCodePillTextRenderer.horizontalPad + extraGap)
                 }
                 let explicitBg: Color? = (run.bgR != 0 || run.bgG != 0 || run.bgB != 0)
-                    ? Color(red: Double(run.bgR) / 255.0, green: Double(run.bgG) / 255.0, blue: Double(run.bgB) / 255.0)
+                    ? ThemeColors.wireColor(r: run.bgR, g: run.bgG, b: run.bgB)
                     : nil
                 pieces.append(Text(attr).customAttribute(InlineCodePillAttribute(bgColor: explicitBg, extraTrailingGap: extraGap)))
             } else {
