@@ -118,7 +118,7 @@ public struct PopoverCardView: View {
         let shadowY: CGFloat = card.placement == .floating ? 4 : overlayContext.shadowYOffset
         return shape
             .fill(theme.popupBg)
-            .shadow(color: card.flags.contains(.noShadow) ? .clear : .black.opacity(0.4), radius: shadowRadius, y: shadowY)
+            .shadow(color: card.flags.contains(.noShadow) ? .clear : theme.editorBg.opacity(0.55), radius: shadowRadius, y: shadowY)
     }
 
     private var borderColor: Color {

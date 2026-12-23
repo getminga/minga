@@ -85,7 +85,7 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
     open_label = EditorHoverPopup.open_action_label(popup.open_action)
 
     []
-    |> maybe_add_action(open_label != nil and open_label != "", fn ->
+    |> maybe_add_action(is_binary(open_label), fn ->
       %Action{
         action_id: "open",
         label: open_label,
@@ -505,7 +505,9 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   defp float_window_card(ctx, %{content: {:buffer, buffer}} = window) do
     rule = window.popup_meta.rule
     vp = ctx.intent.frame.terminal_viewport
-    height = resolve_float_dim(rule, :height, vp.rows)
+
+    height =
+      MingaEditor.RenderModel.UI.FloatPopupBuilder.resolve_float_dim(rule, :height, vp.rows)
 
     {title, lines} =
       try do
@@ -529,24 +531,6 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
       title: title,
       blocks: Enum.map(lines, &%Block{kind: :paragraph, text: &1})
     }
-  end
-
-  @spec resolve_float_dim(Minga.Popup.Rule.t(), :width | :height, pos_integer()) ::
-          pos_integer()
-  defp resolve_float_dim(rule, dim, viewport_size) do
-    val =
-      case dim do
-        :width -> rule.width || rule.size || {:percent, 50}
-        :height -> rule.height || rule.size || {:percent, 50}
-      end
-
-    case val do
-      {:percent, pct} -> max(div(viewport_size * pct, 100), 1)
-      {:cols, n} -> n
-      {:rows, n} -> n
-      n when is_integer(n) -> n
-      _ -> max(div(viewport_size, 2), 1)
-    end
   end
 
   # ── Extension Panels (`surface_id = :extension_panel`, `card_id > 0`) ─────

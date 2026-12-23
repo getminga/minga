@@ -18,7 +18,7 @@ pub const KINDS: [SurfaceKind; 4] = [
 ];
 
 enum PopupInner {
-    Card(PopoverCardSurfaceView),
+    Card(Box<PopoverCardSurfaceView>),
     Fallback(Fallback),
 }
 
@@ -33,7 +33,7 @@ impl Popup {
         debug_assert!(KINDS.contains(&kind));
         let inner = match kind {
             SurfaceKind::Hover | SurfaceKind::SignatureHelp | SurfaceKind::FloatPopup => {
-                PopupInner::Card(PopoverCardSurfaceView::new(kind, sink))
+                PopupInner::Card(Box::new(PopoverCardSurfaceView::new(kind, sink)))
             }
             _ => PopupInner::Fallback(Fallback::popup_card(
                 kind,

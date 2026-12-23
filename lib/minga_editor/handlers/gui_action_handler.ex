@@ -14,6 +14,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.Buffer
   alias Minga.Mode.CommandState
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -356,22 +357,22 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:surface_action, 128, offer, action_id, row_id}) do
     case {action_id, row_id} do
       {"open", 0} ->
-        MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, :open)
+        HoverPopupWorkflow.activate_offer(state, offer, :open)
 
       {"actions", 0} ->
-        MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, :actions)
+        HoverPopupWorkflow.activate_offer(state, offer, :actions)
 
       {"focus", 0} ->
-        MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, :focus)
+        HoverPopupWorkflow.activate_offer(state, offer, :focus)
 
       {"copy", 0} ->
-        MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, :copy)
+        HoverPopupWorkflow.activate_offer(state, offer, :copy)
 
       {"close", 0} ->
-        MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, :close)
+        HoverPopupWorkflow.activate_offer(state, offer, :close)
 
       {"link", link_id} when link_id > 0 ->
-        MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(
+        HoverPopupWorkflow.activate_offer(
           state,
           offer,
           {:link, link_id}
