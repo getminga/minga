@@ -55,6 +55,7 @@ MANIFEST_PAYLOADS[ROLLING_MANIFEST_VERSION] = {
 }
 MANIFEST_PAYLOADS[QUALIFIED_ROLLING_MANIFEST_VERSION] = MANIFEST_PAYLOADS[ROLLING_MANIFEST_VERSION]
 LEGACY_PINS = {"elixir": "1.20.5-otp-29", "otp": "29.1.2", "go": "1.26.4", "native_zig": "0.16.0"}
+VALIDATION_JOB = "Validate immutable reviewed source and trusted workflow"
 CONTEXT_KEYS = {"repository", "source_sha", "version", "workflow_path", "workflow_sha", "run_id", "run_attempt", "run_started_at"}
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -167,6 +168,37 @@ def artifact_inventory(artifacts, context):
         ids.add(identity)
         by_name[name] = artifact
     return by_name
+
+
+def select_artifacts(artifacts, context, exclude=()):
+    """Keep this generation's artifacts, newest per name.
+
+    A partial rerun can leave a same-named artifact from the job's earlier attempt in the listing. Selection drops only those superseded uploads; every other check still runs on what remains.
+    """
+    prefix = artifact_name(context, "")
+    excluded = {artifact_name(context, label) for label in exclude}
+    newest = {}
+    for artifact in artifacts:
+        name = artifact["name"]
+        if not name.startswith(prefix) or name in excluded:
+            continue
+        if name not in newest or artifact["id"] > newest[name]["id"]:
+            newest[name] = artifact
+    return list(newest.values())
+
+
+def generation_succeeded(producing_jobs, run, jobs):
+    """Whether a run attempt succeeded for the generation that producing_jobs' validation started.
+
+    A partial rerun lists the inherited validation job with its original start time. Re-running all jobs starts validation again, which is a new generation.
+    """
+    def validation_start(items):
+        starts = [job["started_at"] for job in items if job["name"] == VALIDATION_JOB]
+        require(len(starts) == 1 and starts[0], "missing or ambiguous validation job")
+        return starts[0]
+
+    return (run["status"] == "completed" and run["conclusion"] == "success"
+            and validation_start(jobs) == validation_start(producing_jobs))
 
 
 def validate_artifacts(artifacts, context, labels):
@@ -400,8 +432,17 @@ def main(argv=None):
             command.add_argument("--receipt", required=True, type=Path)
         else:
             command.add_argument("--output", required=True, type=Path)
+    select = commands.add_parser("select", help="choose the payload artifacts to finalize from a run's full artifact listing")
+    select.add_argument("--context", required=True, type=Path)
+    select.add_argument("--artifacts", required=True, type=Path)
+    select.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command == "select":
+            context = validate_context(read_json(args.context))
+            # Finalization writes the checksums and manifest itself, so a repeated finalize must ignore its earlier ones.
+            write_json(args.output, select_artifacts(read_json(args.artifacts), context, exclude=("checksums", "manifest")))
+            return 0
         # Never leave an old success receipt behind on a failed invocation.
         if args.command == "verify":
             args.receipt.unlink(missing_ok=True)

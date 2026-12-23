@@ -533,6 +533,58 @@ class ReleaseCandidateTest(unittest.TestCase):
         self.replace_build(label)
         self.reject("build provenance/generation")
 
+    def select(self, metadata):
+        (self.root / "context.json").write_text(json.dumps(self.context))
+        (self.root / "run-artifacts.json").write_text(json.dumps(metadata))
+        output = self.root / "selected.json"
+        status = candidate.main(["select", "--context", str(self.root / "context.json"),
+                                 "--artifacts", str(self.root / "run-artifacts.json"), "--output", str(output)])
+        self.assertEqual(status, 0)
+        return json.loads(output.read_text())
+
+    def test_partial_rerun_finalizes_payloads_from_both_attempts(self):
+        # The macOS job repeated later in the same generation; a stale copy, an earlier finalize and other artifacts are still listed.
+        payloads = [self.artifact(label) for label in candidate.PAYLOADS]
+        rerun = self.artifact("Minga.dmg")
+        rerun["created_at"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        stale = {**rerun, "id": 1, "digest": "sha256:" + "0" * 64}
+        other_attempt = {**rerun, "id": 900, "name": rerun["name"].replace("-123-2-", "-123-3-")}
+        unrelated = {**rerun, "id": 901, "name": "linux-gtk-123-2-amd64"}
+        selected = self.select([rerun, stale, other_attempt, unrelated, *self.metadata])
+        self.assertEqual({item["id"] for item in selected}, {item["id"] for item in payloads})
+        self.metadata = selected
+        self.call("checksums", "--output", str(self.root / "again.txt"), success=True)
+        self.assertEqual((self.root / "again.txt").read_bytes(), (self.root / "SHA256SUMS.txt").read_bytes())
+
+    def test_selection_keeps_missing_and_unexpected_payloads_fatal(self):
+        complete = list(self.metadata)
+        for change in ("missing", "unexpected"):
+            with self.subTest(change=change):
+                listing = complete[1:] if change == "missing" else [
+                    *complete, {**complete[0], "id": 999, "name": candidate.artifact_name(self.context, "surprise")}]
+                self.metadata = self.select(listing)
+                result = self.call("checksums", "--output", str(self.root / "again.txt"))
+                self.assertIn("missing, duplicate or unexpected artifacts", result.stderr)
+
+    def test_later_attempt_proves_a_generation_only_when_validation_was_inherited(self):
+        def jobs(start):
+            return [{"name": candidate.VALIDATION_JOB, "started_at": start}, {"name": "Prepare macos_aarch64", "started_at": "later"}]
+
+        success = {"status": "completed", "conclusion": "success"}
+        producing = jobs("2026-12-23T02:47:19Z")
+        self.assertTrue(candidate.generation_succeeded(producing, success, producing))
+        self.assertFalse(candidate.generation_succeeded(producing, success, jobs("2026-12-23T04:05:00Z")))
+        self.assertFalse(candidate.generation_succeeded(producing, {**success, "conclusion": "failure"}, producing))
+        with self.assertRaises(candidate.CandidateError):
+            candidate.generation_succeeded(producing, success, [])
+
+    def test_workflow_names_artifacts_by_the_inherited_generation(self):
+        workflow = (SCRIPT.parents[1] / ".github/workflows/release.yml").read_text()
+        self.assertIn(f"name: {candidate.VALIDATION_JOB}\n", workflow)
+        # Only failure diagnostics are per attempt; nothing downstream reads them.
+        current_attempt = [line.strip() for line in workflow.splitlines() if "${{ github.run_attempt }}" in line]
+        self.assertEqual(current_attempt, ["name: diagnostic-only-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.filename }}"])
+
     def test_oversized_manifest_fails_before_materializing_metadata(self):
         data = b" " * (candidate.MAX_JSON + 1)
         self.entries["manifest"] = [("manifest.json", data)]

@@ -48,6 +48,8 @@ jobs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       version: ${{ steps.source.outputs.version }}
       context: ${{ steps.source.outputs.context }}
+      # Names every artifact. Partial reruns inherit this output, so they still find artifacts from jobs that did not repeat; github.run_attempt would not.
+      run_attempt: ${{ steps.source.outputs.run_attempt }}
       python_version: ${{ steps.source.outputs.python_version }}
       xcode_path: ${{ steps.source.outputs.xcode_path }}
       toolchains: ${{ steps.source.outputs.toolchains }}
@@ -161,6 +163,7 @@ jobs:
               printf 'has_gtk=false\n'
             fi
             printf 'source_sha=%s\nversion=%s\ncontext=%s\n' "$SOURCE_SHA" "$SOURCE_VERSION" "$context"
+            printf 'run_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
             printf 'python_version=%s\nxcode_path=%s\ntoolchains=%s\n' "$python_version" "$xcode_path" "$pins"
           } >> "$GITHUB_OUTPUT"
 
@@ -671,12 +674,12 @@ jobs:
       - name: Upload immutable headless payload and sanitized evidence
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.filename }}
+          name: candidate-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}-${{ matrix.filename }}
           path: ${{ env.CANDIDATE_ROOT }}/out-headless/*
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
           compression-level: 0
-          overwrite: false
+          overwrite: true
       - name: Build, install, and drive the native Linux GTK4 companion
         if: matrix.gtk_debarch && needs.validate.outputs.has_gtk == 'true'
         env:
@@ -714,13 +717,13 @@ jobs:
         if: matrix.gtk_debarch && needs.validate.outputs.has_gtk == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: linux-gtk-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.gtk_debarch }}
+          name: linux-gtk-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}-${{ matrix.gtk_debarch }}
           path: |
             ${{ env.CANDIDATE_ROOT }}/debs/minga_*
             ${{ env.CANDIDATE_ROOT }}/debs/minga-*
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
-          overwrite: false
+          overwrite: true
       - name: Inspect and boot the final signed stapled DMG package
         if: matrix.gui
         run: |
@@ -782,12 +785,12 @@ jobs:
         if: matrix.gui
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-Minga.dmg
+          name: candidate-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}-Minga.dmg
           path: ${{ env.CANDIDATE_ROOT }}/out-dmg/*
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
           compression-level: 0
-          overwrite: false
+          overwrite: true
       - name: Record Rust input mtimes for Linux target cache
         if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-rust-target.outputs.cache-hit != 'true'
         run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
@@ -853,7 +856,8 @@ jobs:
           source_sha=$(jq -er '.source_sha | select(test("^[0-9a-f]{40}$"))' context.json)
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/.tool-versions?ref=$source_sha" > source.tool-versions
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/release_erts_sources.json?ref=$source_sha" > source.runtime-pins.json
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" | jq --arg prefix "candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-" '[.[].artifacts[] | select(.name | startswith($prefix))]' > artifacts.json
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" | jq '[.[].artifacts[]]' > run-artifacts.json
+          python3 scripts/release_candidate.py select --context context.json --artifacts run-artifacts.json --output artifacts.json
           pids=()
           while IFS= read -r id; do
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "downloads/$id.zip" &
@@ -867,11 +871,11 @@ jobs:
         id: checksums
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-checksums
+          name: candidate-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}-checksums
           path: SHA256SUMS.txt
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
-          overwrite: false
+          overwrite: true
       - name: Download checksum archive and construct versioned manifest
         env:
           CHECKSUM_ID: ${{ steps.checksums.outputs.artifact-id }}
@@ -887,11 +891,11 @@ jobs:
         id: manifest
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-manifest
+          name: candidate-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}-manifest
           path: manifest.json
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
-          overwrite: false
+          overwrite: true
       - name: Re-download manifest and verify the complete generation
         id: verify
         env:
@@ -909,7 +913,7 @@ jobs:
           {
             echo '### Complete immutable preparation (not installed/UI/X0 qualification)'
             printf 'Manifest artifact ID: %s\n\nManifest-file SHA256: %s\n\n' "$MANIFEST_ID" "$manifest_sha"
-            printf 'Source: %s; workflow revision: %s; run/attempt: %s/%s\n\n' "$(jq -r .source_sha context.json)" "$(jq -r .workflow_sha context.json)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'Source: %s; workflow revision: %s; run/attempt: %s/%s\n\n' "$(jq -r .source_sha context.json)" "$(jq -r .workflow_sha context.json)" "$GITHUB_RUN_ID" "$(jq -r .run_attempt context.json)"
             printf 'Version: %s\n\n' "$(jq -r .version context.json)"
             if jq -e '.coverage' context.json >/dev/null; then
               printf 'Qualifying CI run/attempt: %s/%s\n\n' "$(jq -r .coverage.run_id context.json)" "$(jq -r .coverage.run_attempt context.json)"
@@ -922,11 +926,11 @@ jobs:
       - name: Retain bounded successful preparation receipt
         uses: actions/upload-artifact@v4
         with:
-          name: preparation-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          name: preparation-receipt-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}
           path: preparation-receipt.json
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
-          overwrite: false
+          overwrite: true
       - name: Render unpublished Homebrew recipes from verified payloads
         if: github.event_name == 'workflow_run' || inputs.publish == true
         shell: bash
@@ -947,11 +951,11 @@ jobs:
         id: homebrew-recipes
         uses: actions/upload-artifact@v4
         with:
-          name: homebrew-recipes-${{ github.run_id }}-${{ github.run_attempt }}
+          name: homebrew-recipes-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}
           path: homebrew-recipes/
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
-          overwrite: false
+          overwrite: true
 
   publish-homebrew:
     name: Publish the rolling release and Homebrew packages
@@ -1033,7 +1037,7 @@ jobs:
         if: needs.validate.outputs.has_gtk == 'true' && steps.tap.outputs.state != 'stale'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: linux-gtk-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: linux-gtk-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}-*
           path: tested-gtk
           merge-multiple: true
       - name: Stage the exact tested GTK4 desktop package bytes
