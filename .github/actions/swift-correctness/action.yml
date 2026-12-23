@@ -116,13 +116,10 @@ runs:
         TIMEFORMAT='[timing] Native helper BEAM setup: %3Rs'
         time bash -c '
           set -euo pipefail
-          if [ ! -d deps ] || [ ! -d _build/test/lib/exqlite ]; then
-            mix deps.get
-            MIX_ENV=test mix deps.compile
-          fi
+          mix deps.get
+          MIX_ENV=test mix deps.loadpaths
           rm -rf _build/test/lib/minga
           tar -xf "$RUNNER_TEMP/minga-test-ebin.tar"
-          MIX_ENV=test mix deps.loadpaths --no-compile
         '
 
     - name: Save BEAM test build cache
