@@ -144,6 +144,54 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         decisions = self.classify("mix/tasks/app.assemble.ex")
         self.assertEqual(decisions["release"], "true")
 
+    def test_macos_only_pr_skips_elixir_and_keeps_swift(self):
+        decisions = self.classify(
+            "macos/Sources/MingaApp.swift",
+            "macos/project.yml",
+        )
+        self.assertEqual(decisions["elixir"], "false")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["rust_only"], "false")
+
+    def test_release_workflow_only_pr_skips_elixir_and_swift(self):
+        decisions = self.classify(".github/workflows/release.yml")
+        self.assertEqual(decisions["elixir"], "false")
+        self.assertEqual(decisions["release"], "true")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["rust_only"], "false")
+
+    def test_mixed_macos_and_elixir_pr_runs_both(self):
+        decisions = self.classify("macos/Sources/MingaApp.swift", "lib/minga.ex")
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["swift"], "true")
+
+    def test_elixir_and_ci_workflow_changes_run_elixir(self):
+        for path in ("lib/minga.ex", "mix.exs", ".github/workflows/ci.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(self.classify(path)["elixir"], "true")
+
+    def test_script_tests_only_pr_skips_elixir_swift_and_release(self):
+        decisions = self.classify("test/scripts/ci_classify_test.py")
+        self.assertEqual(decisions["elixir"], "false")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["release"], "false")
+
+    def test_paths_read_by_elixir_tests_keep_elixir_enabled(self):
+        for path in (
+            "macos/Resources/bin/minga",
+            "macos/AGENTS.md",
+            "scripts/release_erts_sources.json",
+            "scripts/build-release-erts.py",
+            "scripts/check_conformance_recovery",
+            "scripts/test_macos_unit",
+            "scripts/xcode_build_settings.py",
+            "test/scripts/stamp_rolling_app_test.exs",
+            "test/scripts/stamp_rolling_app_test.py",
+            "test/scripts/lsp_process_cleanup_test.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.classify(path)["elixir"], "true")
+
 
 if __name__ == "__main__":
     unittest.main()
