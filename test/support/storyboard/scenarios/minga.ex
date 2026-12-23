@@ -1923,7 +1923,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     end
   end
 
-  defp inline_review_diff_fallback?(%Model{review_text: text, ui: %{task_review: %{nodes: nodes}}})
+  defp inline_review_diff_fallback?(%Model{
+         review_text: text,
+         ui: %{task_review: %{nodes: nodes}}
+       })
        when is_binary(text),
        do: Enum.any?(nodes, &(&1.kind == :diff))
 

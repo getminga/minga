@@ -3592,9 +3592,6 @@ fn popover_card() -> String {
 .minga-popover-card.minga-popover-focused {{
   border: 2px solid alpha(@minga_focus, 0.8);
 }}
-.minga-popover-compact {{ max-width: 360px; }}
-.minga-popover-medium {{ max-width: 480px; }}
-.minga-popover-large {{ max-width: 600px; }}
 .minga-popover-header {{
   padding-bottom: {xs}px;
 }}

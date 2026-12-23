@@ -319,21 +319,31 @@ public struct PopoverCardView: View {
     @ViewBuilder
     private func bodyView(_ blocks: [Wire.PopoverBlock]) -> some View {
         if card.flags.contains(.selectableText) && card.surface == .hover {
-            let document = PopoverCardSelectableDocument(
-                card: card,
-                blocks: blocks,
-                theme: theme,
-                maximumWidth: max(1, resolvedMaxWidth - 2 * Spacing.lg),
-                sendAction: sendAction,
-                scrollState: scrollState
-            )
-            .padding(.horizontal, Spacing.lg)
-            .padding(.vertical, Spacing.md)
+            let maxDocWidth = max(1, resolvedMaxWidth - 2 * Spacing.lg)
 
             ViewThatFits(in: .vertical) {
-                document.fixedSize(horizontal: false, vertical: true)
+                PopoverCardSelectableDocument(
+                    card: card,
+                    blocks: blocks,
+                    theme: theme,
+                    maximumWidth: maxDocWidth,
+                    sendAction: sendAction,
+                    scrollState: nil
+                )
+                .padding(.horizontal, Spacing.lg)
+                .padding(.vertical, Spacing.md)
+                .fixedSize(horizontal: false, vertical: true)
                 ScrollView(.vertical, showsIndicators: hasDocumentScrollIndicators) {
-                    document
+                    PopoverCardSelectableDocument(
+                        card: card,
+                        blocks: blocks,
+                        theme: theme,
+                        maximumWidth: maxDocWidth,
+                        sendAction: sendAction,
+                        scrollState: scrollState
+                    )
+                    .padding(.horizontal, Spacing.lg)
+                    .padding(.vertical, Spacing.md)
                 }
                 .mask {
                     VStack(spacing: 0) {

@@ -152,8 +152,9 @@ impl PopoverCardSurfaceView {
                     .map(|p| p())
                     .unwrap_or_default();
                 let (_min_w, nat_w, _, _) = self.root.measure(gtk::Orientation::Horizontal, -1);
-                let (_min_h, nat_h, _, _) = self.root.measure(gtk::Orientation::Vertical, nat_w);
-                let card_w = nat_w.clamp(120, overlay_width.max(120));
+                let max_w = size_max_width(card.size_hint).min(overlay_width.max(120));
+                let card_w = nat_w.clamp(120, max_w);
+                let (_min_h, nat_h, _, _) = self.root.measure(gtk::Orientation::Vertical, card_w);
                 let card_h = nat_h.clamp(24, overlay_height.max(24));
                 let anchor_x = (metrics.origin_x
                     + f64::from(card.anchor_col) * metrics.cell_width.max(1.0))
@@ -278,7 +279,7 @@ impl ExtensionPanelCardsView {
             .halign(gtk::Align::Fill)
             .valign(gtk::Align::End)
             .build();
-        let fallback = Fallback::new(SurfaceKind::Extension);
+        let fallback = Fallback::card(SurfaceKind::Extension);
         root.append(&floating);
         root.append(&dock_right);
         root.append(&dock_bottom);
@@ -479,6 +480,7 @@ pub fn build_card_widget(
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .propagate_natural_width(true)
             .propagate_natural_height(true)
+            .max_content_width(size_max_width(card.size_hint))
             .child(&body)
             .build();
         if let Some(max_h) =
@@ -513,6 +515,14 @@ pub fn build_card_widget(
         container.update_property(&[gtk::accessible::Property::Label("Hover details")]);
     }
     container
+}
+
+fn size_max_width(size: PopoverSize) -> i32 {
+    match size {
+        PopoverSize::Compact => 360,
+        PopoverSize::Medium => 480,
+        PopoverSize::Large => 600,
+    }
 }
 
 fn resolved_max_height(kind: PopoverExtentKind, value: u16, available_height: i32) -> Option<i32> {

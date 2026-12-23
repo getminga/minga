@@ -2,6 +2,8 @@
 //!
 //! `gui_config_state` carries the settings panel's data but never opens it, so the settings fallback shows only once a settings surface exists to open. `gui_menu_bar` has no surface on Linux, which has no menu bar (`docs/design/linux.md`).
 
+use std::rc::Rc;
+
 use gtk4 as gtk;
 
 use super::fallback::Placeholder;
@@ -66,5 +68,19 @@ impl Surface for Panel {
             PanelInner::ExtensionCards(view) => view.present(model),
             PanelInner::Placeholder(placeholder) => placeholder.present(model),
         }
+    }
+}
+
+impl Surface for Rc<Panel> {
+    fn kind(&self) -> SurfaceKind {
+        Panel::kind(self)
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        Panel::widget(self)
+    }
+
+    fn present(&self, model: Presented<'_>) {
+        Panel::present(self, model);
     }
 }

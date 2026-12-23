@@ -592,10 +592,17 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
         ]
   defp diagnostic_heading(%{severity: severity, source: source}, theme) do
     {word, role, name} = diagnostic_severity(severity)
-    label = {"▌ #{word}", {:syntax, Face.from_style(name, fg: Theme.role_color(theme, role), bold: true)}}
+
+    label =
+      {"▌ #{word}",
+       {:syntax, Face.from_style(name, fg: Theme.role_color(theme, role), bold: true)}}
 
     if is_binary(source) and String.trim(source) != "" do
-      [label, {" · #{source}", {:syntax, Face.from_style("muted", fg: Theme.role_color(theme, :text_muted))}}]
+      [
+        label,
+        {" · #{source}",
+         {:syntax, Face.from_style("muted", fg: Theme.role_color(theme, :text_muted))}}
+      ]
     else
       [label]
     end

@@ -1778,7 +1778,9 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
         |> base_state()
         |> MingaEditor.Shell.Traditional.SignatureHelpWorkflow.show(sh)
 
-      stale = GuiActionHandler.dispatch(state, {:surface_action, 129, sh.offer_id + 1, "close", 0})
+      stale =
+        GuiActionHandler.dispatch(state, {:surface_action, 129, sh.offer_id + 1, "close", 0})
+
       assert Runtime.state(stale.shell_runtime).signature_help == sh
 
       closed = GuiActionHandler.dispatch(state, {:surface_action, 129, sh.offer_id, "close", 0})
@@ -1801,13 +1803,15 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
           {:surface_action, 130, inspection.offer_id + 1, "close", 0}
         )
 
-      assert SidebarWorkflow.observatory(stale) |> MingaEditor.Shell.Traditional.Observatory.inspection() ==
+      assert SidebarWorkflow.observatory(stale)
+             |> MingaEditor.Shell.Traditional.Observatory.inspection() ==
                inspection
 
       closed =
         GuiActionHandler.dispatch(state, {:surface_action, 130, inspection.offer_id, "close", 0})
 
-      assert SidebarWorkflow.observatory(closed) |> MingaEditor.Shell.Traditional.Observatory.inspection() ==
+      assert SidebarWorkflow.observatory(closed)
+             |> MingaEditor.Shell.Traditional.Observatory.inspection() ==
                nil
     end
 
@@ -1838,7 +1842,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
           surfaces.agent_semantic_ui_registry
         ).panels
 
-      offer = Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+      offer =
+        Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
 
       stale =
         GuiActionHandler.dispatch(state, {:surface_action, 131, offer + 1, "choose_register", 0})

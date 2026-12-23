@@ -63,7 +63,7 @@ fn verify_popover_cards() {
         let actions = Rc::clone(&actions);
         move |message| {
             if let Outbound::GuiAction(action) = message {
-                actions.borrow_mut().push(action);
+                actions.borrow_mut().push(action.clone());
             }
             true
         }

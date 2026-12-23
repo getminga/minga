@@ -1844,9 +1844,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     Enum.find_value(map, fn
       {_id,
        %{
-         popup_meta: %MingaEditor.UI.Popup.Active{
-           rule: %Minga.Popup.Rule{display: :float}
-         } = meta
+         popup_meta:
+           %MingaEditor.UI.Popup.Active{
+             rule: %Minga.Popup.Rule{display: :float}
+           } = meta
        }} ->
         meta
 
@@ -1867,7 +1868,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
     |> Map.fetch!(:panels)
     |> Enum.find_value(fn panel ->
-      card_id = Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+      card_id =
+        Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+
       if panel.visible? and card_id == offer, do: panel.extension
     end)
   end

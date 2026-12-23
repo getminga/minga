@@ -1,5 +1,7 @@
 //! Popup surfaces: Hover, SignatureHelp, and FloatPopup use the shared `PopoverCardSurfaceView`; Completion stays on its fallback until migrated.
 
+use std::rc::Rc;
+
 use gtk::prelude::*;
 use gtk4 as gtk;
 
@@ -84,6 +86,20 @@ impl Surface for Popup {
             PopupInner::Card(card) => card.present(model),
             PopupInner::Fallback(fallback) => fallback.set_open(model.chrome.is_open(self.kind)),
         }
+    }
+}
+
+impl Surface for Rc<Popup> {
+    fn kind(&self) -> SurfaceKind {
+        Popup::kind(self)
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        Popup::widget(self)
+    }
+
+    fn present(&self, model: Presented<'_>) {
+        Popup::present(self, model);
     }
 }
 

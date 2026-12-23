@@ -26,7 +26,10 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       assert before.mode == :visual
 
       keyboard = Session.press(visual, "SPC h m")
-      assert %{focused?: true} = Minga.Test.Storyboard.Model.popover_card(Session.model(keyboard), :hover)
+
+      assert %{focused?: true} =
+               Minga.Test.Storyboard.Model.popover_card(Session.model(keyboard), :hover)
+
       keyboard_text = HoverPopup.copy_text(inspection(keyboard))
 
       for fact <- Model.modeline_segments(before) do

@@ -294,17 +294,43 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
     normalized = String.trim_leading(name, "@lsp.type.")
 
     cond do
-      normalized == "keyword.operator" -> :syntax_operator
-      normalized == "string.escape" -> :syntax_operator
-      normalized == "string.special.key" -> :syntax_function
-      normalized in ["string.special.symbol", "string.special.regex", "string.regex", "string.regexp"] -> :syntax_constant
-      normalized in ["error", "tag.error", "diff.minus", "variable.builtin"] -> :error
-      normalized == "warning" -> :warning
-      normalized == "diff.plus" -> :done
-      normalized == "markup.link" or String.starts_with?(normalized, "markup.link.") -> :accent
-      normalized == "markup.quote" -> :syntax_comment
-      String.starts_with?(normalized, "markup.raw") -> :syntax_string
-      true -> syntax_root_tone(normalized |> String.split(".") |> hd())
+      normalized == "keyword.operator" ->
+        :syntax_operator
+
+      normalized == "string.escape" ->
+        :syntax_operator
+
+      normalized == "string.special.key" ->
+        :syntax_function
+
+      normalized in [
+        "string.special.symbol",
+        "string.special.regex",
+        "string.regex",
+        "string.regexp"
+      ] ->
+        :syntax_constant
+
+      normalized in ["error", "tag.error", "diff.minus", "variable.builtin"] ->
+        :error
+
+      normalized == "warning" ->
+        :warning
+
+      normalized == "diff.plus" ->
+        :done
+
+      normalized == "markup.link" or String.starts_with?(normalized, "markup.link.") ->
+        :accent
+
+      normalized == "markup.quote" ->
+        :syntax_comment
+
+      String.starts_with?(normalized, "markup.raw") ->
+        :syntax_string
+
+      true ->
+        syntax_root_tone(normalized |> String.split(".") |> hd())
     end
   end
 
@@ -370,7 +396,10 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
     subtitle =
       if parameter do
         label = Map.get(parameter, :label, "")
-        if label == "", do: "Argument #{active_param + 1}", else: "Argument #{active_param + 1} · #{label}"
+
+        if label == "",
+          do: "Argument #{active_param + 1}",
+          else: "Argument #{active_param + 1} · #{label}"
       else
         ""
       end
@@ -426,12 +455,14 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   defp build_float_popup(%Context{} = ctx), do: window_float_card(ctx)
 
   @spec inspection_card(Inspection.t()) :: PopoverCard.t()
-  defp inspection_card(%Inspection{
-         visible: true,
-         title: title,
-         lines: lines,
-         height: height
-       } = inspection) do
+  defp inspection_card(
+         %Inspection{
+           visible: true,
+           title: title,
+           lines: lines,
+           height: height
+         } = inspection
+       ) do
     %PopoverCard{
       surface_id: :float_popup,
       card_id: 0,
