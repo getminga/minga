@@ -53,6 +53,22 @@ impl Panel {
             view.set_available_size(width, height);
         }
     }
+
+    /// Mounts each panel overlay child separately so empty editor space remains click-through.
+    pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
+        match &self.inner {
+            PanelInner::ExtensionCards(view) => view.mount_on_overlay(overlay),
+            PanelInner::Placeholder(placeholder) => overlay.add_overlay(&placeholder.widget()),
+        }
+    }
+
+    /// Returns the overlay widgets owned by this panel surface.
+    pub fn overlay_widgets(&self) -> Vec<gtk::Widget> {
+        match &self.inner {
+            PanelInner::ExtensionCards(view) => view.overlay_widgets().into(),
+            PanelInner::Placeholder(placeholder) => vec![placeholder.widget()],
+        }
+    }
 }
 
 impl Surface for Panel {

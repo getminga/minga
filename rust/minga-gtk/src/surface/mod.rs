@@ -94,7 +94,8 @@ impl SurfacePlacement for SurfaceKind {
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue => over(A::End, A::Fill),
-            K::Extension => over(A::Fill, A::Fill),
+            // `ExtensionPanelCardsView` mounts its bottom, right, floating, and fallback boxes separately via `mount_on_overlay`.
+            K::Extension => over(A::End, A::Fill),
             K::Minibuffer => over(A::Fill, A::End),
             K::DiagnosticsDrawer
             | K::QuickfixDrawer

@@ -1,18 +1,22 @@
 //! Shared native GTK4 popover card surface (`gui_popover_card`, `0xBC`) for hover, signature help, float popups, and extension panels.
 
 use std::cell::{Cell, RefCell};
+use std::fmt::Write;
 use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use minga_frontend_core::PopoverCardChrome;
+use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::enums::{
     PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
     PopoverTone,
 };
 use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverBlock};
 use minga_wire::outbound::GuiAction;
+
+use crate::style::RoleColors;
 
 use super::fallback::Fallback;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
@@ -65,6 +69,52 @@ pub fn tone_class(tone: PopoverTone) -> &'static str {
     }
 }
 
+/// Maps a [`PopoverTone`] to the matching theme [`ColorRole`], matching `style::css` `.minga-tone-*`.
+fn tone_role(tone: PopoverTone) -> Option<ColorRole> {
+    match tone {
+        PopoverTone::None => None,
+        PopoverTone::Accent => Some(ColorRole::Focus),
+        PopoverTone::Muted => Some(ColorRole::TextMuted),
+        PopoverTone::Error => Some(ColorRole::Failure),
+        PopoverTone::Warning => Some(ColorRole::Warning),
+        PopoverTone::Info | PopoverTone::Hint => Some(ColorRole::Info),
+        PopoverTone::Done => Some(ColorRole::Done),
+        PopoverTone::Minga | PopoverTone::SyntaxKeyword => Some(ColorRole::Minga),
+        PopoverTone::SyntaxFunction => Some(ColorRole::Info),
+        PopoverTone::SyntaxType => Some(ColorRole::Warning),
+        PopoverTone::SyntaxString => Some(ColorRole::Done),
+        PopoverTone::SyntaxNumber | PopoverTone::SyntaxConstant => Some(ColorRole::NeedsYou),
+        PopoverTone::SyntaxComment | PopoverTone::SyntaxPunctuation => Some(ColorRole::TextMuted),
+        PopoverTone::SyntaxOperator | PopoverTone::SyntaxVariable => Some(ColorRole::Text),
+        PopoverTone::SyntaxAttribute => Some(ColorRole::Waiting),
+        PopoverTone::SyntaxModule => Some(ColorRole::Group),
+    }
+}
+
+fn roles_from_model(model: Presented<'_>) -> RoleColors {
+    let theme = model.committed.theme();
+    if theme.colors().is_empty() {
+        RoleColors::default()
+    } else {
+        let fallback = RoleColors::default();
+        RoleColors::from_fn(|role| {
+            theme
+                .color(role.slot())
+                .map(crate::editor::theme::rgb24)
+                .unwrap_or_else(|| fallback.get(role))
+        })
+    }
+}
+
+struct BlockRenderCtx<'a> {
+    surface_id: u8,
+    offer: u64,
+    selectable: bool,
+    selected_links: &'a [u64],
+    roles: &'a RoleColors,
+    sink: &'a IntentSink,
+}
+
 /// Optional editor geometry hook so anchored popover cards follow `(anchor_row, anchor_col)`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnchorMetrics {
@@ -92,6 +142,7 @@ pub struct PopoverCardSurfaceView {
     card_slot: gtk::Box,
     sink: IntentSink,
     current_card: RefCell<Option<GuiPopoverCard>>,
+    current_roles: RefCell<RoleColors>,
     body_scroller: RefCell<Option<gtk::ScrolledWindow>>,
     body_box: RefCell<Option<gtk::Box>>,
     pending_scroll: Rc<Cell<Option<PendingScroll>>>,
@@ -128,6 +179,7 @@ impl PopoverCardSurfaceView {
             card_slot,
             sink,
             current_card: RefCell::new(None),
+            current_roles: RefCell::new(RoleColors::default()),
             body_scroller: RefCell::new(None),
             body_box: RefCell::new(None),
             pending_scroll: Rc::new(Cell::new(None)),
@@ -227,6 +279,7 @@ impl PopoverCardSurfaceView {
                 let (widget, scroller, body) = build_card_parts(
                     card,
                     &self.sink,
+                    &self.current_roles.borrow(),
                     self.available_width.get(),
                     self.available_height.get(),
                 );
@@ -303,11 +356,17 @@ impl Surface for PopoverCardSurfaceView {
     }
 
     fn present(&self, model: Presented<'_>) {
+        let roles = roles_from_model(model);
+        let theme_changed = *self.current_roles.borrow() != roles;
         let held = model.chrome.popover_card(self.surface, 0);
         let prev = self.current_card.borrow().clone();
         match (prev.as_ref(), held.filter(|c| c.visible())) {
-            (None, None) => {}
-            (Some(old), Some(new)) if same_card_except_scroll(old, &new.card) => {
+            (None, None) => {
+                if theme_changed {
+                    *self.current_roles.borrow_mut() = roles;
+                }
+            }
+            (Some(old), Some(new)) if !theme_changed && same_card_except_scroll(old, &new.card) => {
                 if old.scroll_offset != new.card.scroll_offset {
                     *self.current_card.borrow_mut() = Some(new.card.clone());
                     self.pending_scroll
@@ -320,79 +379,89 @@ impl Surface for PopoverCardSurfaceView {
                     }
                 }
             }
-            _ => self.apply_card(held),
+            _ => {
+                *self.current_roles.borrow_mut() = roles;
+                self.apply_card(held);
+            }
         }
     }
 }
 
 /// Multi-instance extension panel surface rendering all visible `ExtensionPanel` popover cards (and keeping a fallback if only a legacy overlay is open).
 pub struct ExtensionPanelCardsView {
-    root: gtk::Overlay,
     dock_bottom: gtk::Box,
     dock_right: gtk::Box,
     floating: gtk::Box,
     fallback: Fallback,
     sink: IntentSink,
     current_cards: RefCell<Vec<GuiPopoverCard>>,
+    current_roles: RefCell<RoleColors>,
     available_width: Cell<i32>,
     available_height: Cell<i32>,
 }
 
 impl ExtensionPanelCardsView {
     pub fn new(sink: IntentSink) -> Self {
-        let root = gtk::Overlay::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .visible(false)
-            .build();
-        root.add_css_class("minga-extension-panels");
-        let base = gtk::Box::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .can_target(false)
-            .focusable(false)
-            .build();
-        root.set_child(Some(&base));
         let floating = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)
+            .visible(false)
             .build();
+        floating.add_css_class("minga-extension-panels");
         let dock_right = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Fill)
             .vexpand(true)
+            .visible(false)
             .build();
+        dock_right.add_css_class("minga-extension-panels");
         let dock_bottom = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
             .halign(gtk::Align::Fill)
             .valign(gtk::Align::End)
             .hexpand(true)
+            .visible(false)
             .build();
+        dock_bottom.add_css_class("minga-extension-panels");
         let fallback = Fallback::card(SurfaceKind::Extension);
         let fallback_widget = fallback.widget();
         fallback_widget.set_halign(gtk::Align::End);
         fallback_widget.set_valign(gtk::Align::Fill);
-        root.add_overlay(&dock_bottom);
-        root.add_overlay(&dock_right);
-        root.add_overlay(&floating);
-        root.add_overlay(&fallback_widget);
 
         Self {
-            root,
             dock_bottom,
             dock_right,
             floating,
             fallback,
             sink,
             current_cards: RefCell::new(Vec::new()),
+            current_roles: RefCell::new(RoleColors::default()),
             available_width: Cell::new(0),
             available_height: Cell::new(0),
         }
+    }
+
+    /// Mounts each dock/floating/fallback container as its own overlay child so empty space stays click-through to the editor.
+    pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
+        overlay.add_overlay(&self.dock_bottom);
+        overlay.add_overlay(&self.dock_right);
+        overlay.add_overlay(&self.floating);
+        overlay.add_overlay(&self.fallback.widget());
+    }
+
+    /// Returns the separate overlay widgets managed by this surface.
+    pub fn overlay_widgets(&self) -> [gtk::Widget; 4] {
+        [
+            self.dock_bottom.clone().upcast(),
+            self.dock_right.clone().upcast(),
+            self.floating.clone().upcast(),
+            self.fallback.widget(),
+        ]
     }
 
     pub fn set_available_height(&self, height: i32) {
@@ -412,10 +481,12 @@ impl ExtensionPanelCardsView {
         let mut has_floating = false;
         let mut has_right = false;
         let mut has_bottom = false;
+        let roles = self.current_roles.borrow();
         for card in &cards {
             let (widget, _, _) = build_card_parts(
                 card,
                 &self.sink,
+                &roles,
                 self.available_width.get(),
                 self.available_height.get(),
             );
@@ -434,12 +505,11 @@ impl ExtensionPanelCardsView {
                 }
             }
         }
+        drop(roles);
         self.floating.set_visible(has_floating);
         self.dock_right.set_visible(has_right);
         self.dock_bottom.set_visible(has_bottom);
         self.fallback.set_open(show_fallback);
-        self.root
-            .set_visible(has_floating || has_right || has_bottom || show_fallback);
         *self.current_cards.borrow_mut() = cards;
     }
 }
@@ -450,10 +520,12 @@ impl Surface for ExtensionPanelCardsView {
     }
 
     fn widget(&self) -> gtk::Widget {
-        self.root.clone().upcast()
+        self.dock_right.clone().upcast()
     }
 
     fn present(&self, model: Presented<'_>) {
+        let roles = roles_from_model(model);
+        let theme_changed = *self.current_roles.borrow() != roles;
         let cards: Vec<GuiPopoverCard> = model
             .chrome
             .popover_cards_for(PopoverCardSurface::ExtensionPanel)
@@ -461,9 +533,11 @@ impl Surface for ExtensionPanelCardsView {
             .map(|c| c.card.clone())
             .collect();
         let show_fallback = cards.is_empty() && model.chrome.is_open(SurfaceKind::Extension);
-        if cards != *self.current_cards.borrow()
+        if theme_changed
+            || cards != *self.current_cards.borrow()
             || self.fallback.widget().is_visible() != show_fallback
         {
+            *self.current_roles.borrow_mut() = roles;
             self.rebuild(cards, show_fallback);
         }
     }
@@ -475,12 +549,13 @@ pub fn build_card_widget(
     sink: &IntentSink,
     available_height: i32,
 ) -> gtk::Box {
-    build_card_parts(card, sink, 0, available_height).0
+    build_card_parts(card, sink, &RoleColors::default(), 0, available_height).0
 }
 
 fn build_card_parts(
     card: &GuiPopoverCard,
     sink: &IntentSink,
+    roles: &RoleColors,
     available_width: i32,
     available_height: i32,
 ) -> (gtk::Box, Option<gtk::ScrolledWindow>, Option<gtk::Box>) {
@@ -599,15 +674,16 @@ fn build_card_parts(
             .build();
         body.add_css_class("minga-popover-body");
 
+        let ctx = BlockRenderCtx {
+            surface_id: card.surface_id.to_wire(),
+            offer: card.offer,
+            selectable,
+            selected_links: &selected_links,
+            roles,
+            sink,
+        };
         for block in &card.blocks {
-            let widget = build_block_widget(
-                block,
-                card.surface_id.to_wire(),
-                card.offer,
-                selectable,
-                &selected_links,
-                sink,
-            );
+            let widget = build_block_widget(block, &ctx);
             body.append(&widget);
         }
 
@@ -828,14 +904,7 @@ fn collect_selected_link_ids(blocks: &[PopoverBlock]) -> Vec<u64> {
     ids
 }
 
-fn build_block_widget(
-    block: &PopoverBlock,
-    surface_id: u8,
-    offer: u64,
-    selectable: bool,
-    selected_links: &[u64],
-    sink: &IntentSink,
-) -> gtk::Widget {
+fn build_block_widget(block: &PopoverBlock, ctx: &BlockRenderCtx<'_>) -> gtk::Widget {
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
@@ -864,40 +933,16 @@ fn build_block_widget(
         }
         PopoverBlockKind::Code => {
             row.add_css_class("minga-popover-code");
-            row.append(&inline_content(
-                block,
-                surface_id,
-                offer,
-                selectable,
-                true,
-                selected_links,
-                sink,
-            ));
+            row.append(&inline_content(block, true, ctx));
         }
         PopoverBlockKind::Heading => {
             let level = block.level.clamp(1, 6);
             row.add_css_class(&format!("minga-popover-heading-{level}"));
-            row.append(&inline_content(
-                block,
-                surface_id,
-                offer,
-                selectable,
-                false,
-                selected_links,
-                sink,
-            ));
+            row.append(&inline_content(block, false, ctx));
         }
         PopoverBlockKind::Blockquote => {
             row.add_css_class("minga-popover-blockquote");
-            row.append(&inline_content(
-                block,
-                surface_id,
-                offer,
-                selectable,
-                false,
-                selected_links,
-                sink,
-            ));
+            row.append(&inline_content(block, false, ctx));
         }
         PopoverBlockKind::ListItem => {
             let item = gtk::Box::builder()
@@ -908,15 +953,7 @@ fn build_block_widget(
             let bullet = gtk::Label::new(Some(if marker.is_empty() { "•" } else { &marker }));
             bullet.set_valign(gtk::Align::Start);
             item.append(&bullet);
-            let content = inline_content(
-                block,
-                surface_id,
-                offer,
-                selectable,
-                false,
-                selected_links,
-                sink,
-            );
+            let content = inline_content(block, false, ctx);
             content.set_hexpand(true);
             item.append(&content);
             row.append(&item);
@@ -931,15 +968,7 @@ fn build_block_widget(
             key.set_halign(gtk::Align::Start);
             key.add_css_class("minga-muted");
             pair.append(&key);
-            let val = inline_content(
-                block,
-                surface_id,
-                offer,
-                selectable,
-                false,
-                selected_links,
-                sink,
-            );
+            let val = inline_content(block, false, ctx);
             val.set_hexpand(true);
             val.set_halign(gtk::Align::End);
             pair.append(&val);
@@ -959,7 +988,7 @@ fn build_block_widget(
             for cell in &block.cells {
                 let label = gtk::Label::new(Some(&display_bytes(&cell.text)));
                 label.set_halign(gtk::Align::Start);
-                label.set_selectable(selectable);
+                label.set_selectable(ctx.selectable);
                 tr.append(&label);
             }
             row.append(&tr);
@@ -1025,37 +1054,21 @@ fn build_block_widget(
             }
         }
         PopoverBlockKind::Paragraph => {
-            row.append(&inline_content(
-                block,
-                surface_id,
-                offer,
-                selectable,
-                false,
-                selected_links,
-                sink,
-            ));
+            row.append(&inline_content(block, false, ctx));
         }
     }
 
     row.upcast()
 }
 
-fn inline_content(
-    block: &PopoverBlock,
-    surface_id: u8,
-    offer: u64,
-    selectable: bool,
-    force_mono: bool,
-    selected_links: &[u64],
-    sink: &IntentSink,
-) -> gtk::Widget {
+fn inline_content(block: &PopoverBlock, force_mono: bool, ctx: &BlockRenderCtx<'_>) -> gtk::Widget {
     if block.spans.is_empty() {
         let label = gtk::Label::new(Some(&display_bytes(&block.text)));
         label.set_xalign(0.0);
         label.set_halign(gtk::Align::Start);
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        label.set_selectable(selectable);
+        label.set_selectable(ctx.selectable);
         if force_mono {
             label.add_css_class("monospace");
         }
@@ -1064,17 +1077,13 @@ fn inline_content(
 
     let mut markup = String::new();
     let mut has_links = false;
-    let mut first_tone = None;
     for span in &block.spans {
         let text = display_bytes(&span.text);
         if text.is_empty() {
             continue;
         }
-        if first_tone.is_none() && span.tone != PopoverTone::None {
-            first_tone = Some(span.tone);
-        }
         let is_selected = span.link_id > 0
-            && (selected_links.contains(&span.link_id) || span.flags & SPAN_SELECTED_LINK != 0);
+            && (ctx.selected_links.contains(&span.link_id) || span.flags & SPAN_SELECTED_LINK != 0);
         let escaped = glib::markup_escape_text(&text);
         let mut open = String::from("<span");
         if span.flags & SPAN_BOLD != 0 || is_selected {
@@ -1091,14 +1100,18 @@ fn inline_content(
         } else if span.flags & SPAN_UNDERLINE != 0 || span.link_id > 0 {
             open.push_str(" underline=\"single\"");
         }
+        if let Some(role) = tone_role(span.tone) {
+            let _ = write!(open, " foreground=\"{}\"", ctx.roles.get(role).to_hex());
+        }
         open.push('>');
         let chunk = format!("{open}{escaped}</span>");
         if span.link_id > 0 {
             has_links = true;
-            markup.push_str(&format!(
+            let _ = write!(
+                markup,
                 "<a href=\"{POPOVER_LINK_PREFIX}{}\">{chunk}</a>",
                 span.link_id
-            ));
+            );
         } else {
             markup.push_str(&chunk);
         }
@@ -1110,7 +1123,7 @@ fn inline_content(
         label.set_halign(gtk::Align::Start);
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        label.set_selectable(selectable);
+        label.set_selectable(ctx.selectable);
         if force_mono {
             label.add_css_class("monospace");
         }
@@ -1122,19 +1135,18 @@ fn inline_content(
         .halign(gtk::Align::Start)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .selectable(selectable)
+        .selectable(ctx.selectable)
         .build();
     label.add_css_class("minga-popover-spans");
     if force_mono {
         label.add_css_class("monospace");
     }
-    if let Some(tone) = first_tone {
-        label.add_css_class(tone_class(tone));
-    }
     label.set_markup(&markup);
 
     if has_links {
-        let sink = sink.clone();
+        let sink = ctx.sink.clone();
+        let surface_id = ctx.surface_id;
+        let offer = ctx.offer;
         label.connect_activate_link(move |_, uri| {
             if let Some(link_id) = uri
                 .strip_prefix(POPOVER_LINK_PREFIX)

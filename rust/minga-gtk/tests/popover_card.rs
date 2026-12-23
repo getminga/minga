@@ -12,13 +12,14 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
-use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::panels::Panel;
 use minga_gtk::surface::popover_card::AnchorMetrics;
 use minga_gtk::surface::popups::Popup;
 use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
+use minga_model::design_tokens::ColorRole;
 use minga_model::{Frame, FrameEnd, Model, Status};
-use minga_reference::build::theme;
+use minga_reference::build::{theme, theme_slots};
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::{
@@ -26,6 +27,7 @@ use minga_wire::generated::enums::{
     PopoverTone,
 };
 use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverBlock, PopoverSpan};
+use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{GuiAction, Outbound};
 
 const CHILD: &str = "MINGA_POPOVER_CARD_TEST_CHILD";
@@ -73,7 +75,7 @@ fn verify_popover_cards() {
         }
     });
 
-    let hover = Popup::new(SurfaceKind::Hover, sink.clone());
+    let hover = Rc::new(Popup::new(SurfaceKind::Hover, sink.clone()));
     hover.set_anchor_provider(|| AnchorMetrics {
         cell_width: 8.0,
         cell_height: 16.0,
@@ -192,7 +194,7 @@ fn verify_popover_cards() {
 
     assert!(hover.widget().is_visible());
     assert!(sig.widget().is_visible());
-    assert!(ext.widget().is_visible());
+    assert!(ext_has_visible(&ext));
     assert!(hover.position_in_overlay(400, 300).is_some());
 
     // Spans render instead of fallback text; plain fallback renders when spans are empty.
@@ -201,7 +203,7 @@ fn verify_popover_cards() {
     assert!(find_label(&hover.widget(), "plain fallback").is_some());
 
     // Progress > 10000 clamps to 1.0.
-    let progress = find_widget(&ext.widget(), &|w| w.is::<gtk::ProgressBar>())
+    let progress = find_in_ext(&ext, &|w| w.is::<gtk::ProgressBar>())
         .and_downcast::<gtk::ProgressBar>()
         .expect("progress bar");
     assert_eq!(progress.fraction(), 1.0);
@@ -246,11 +248,11 @@ fn verify_popover_cards() {
             ..GuiPopoverCard::default()
         })],
     );
-    assert!(ext.widget().is_visible());
-    assert!(find_label(&ext.widget(), "Panel A").is_none());
-    assert!(find_label(&ext.widget(), "Panel B").is_some());
+    assert!(ext_has_visible(&ext));
+    assert!(find_label_in_ext(&ext, "Panel A").is_none());
+    assert!(find_label_in_ext(&ext, "Panel B").is_some());
 
-    // Mount surfaces inside a 900x600 window to verify wrapping, scroll_offset, and docking.
+    // Mount surfaces inside a 900x600 window to verify wrapping, scroll_offset, docking, hit-testing, and span colours.
     let window = gtk::Window::builder()
         .default_width(900)
         .default_height(600)
@@ -259,13 +261,23 @@ fn verify_popover_cards() {
     let editor = gtk::Box::builder().hexpand(true).vexpand(true).build();
     overlay.set_child(Some(&editor));
     let hover_w = hover.widget();
-    let ext_w = ext.widget();
     hover_w.set_halign(gtk::Align::Start);
     hover_w.set_valign(gtk::Align::Start);
-    ext_w.set_halign(gtk::Align::Fill);
-    ext_w.set_valign(gtk::Align::Fill);
     overlay.add_overlay(&hover_w);
-    overlay.add_overlay(&ext_w);
+    {
+        let weak_hover = Rc::downgrade(&hover);
+        let target = hover_w.downgrade();
+        overlay.connect_get_child_position(move |pane, child| {
+            let target = target.upgrade()?;
+            if child != &target {
+                return None;
+            }
+            weak_hover
+                .upgrade()?
+                .position_in_overlay(pane.width(), pane.height())
+        });
+    }
+    ext.mount_on_overlay(&overlay);
     window.set_child(Some(&overlay));
     window.present();
     hover.set_available_height(600);
@@ -418,11 +430,18 @@ fn verify_popover_cards() {
         "expected scroll_offset 25 >= scroll_offset 15 ({after_advance_y} vs {after_tab_y})"
     );
 
-    // 3. Bottom-docked panel spans the bottom; right-docked percent panel sizes width (~30% of 900).
+    // 3. Bottom-docked panel spans the bottom; right-docked percent panel sizes width (~30% of 900);
+    // empty space beside open panels still hits the editor.
     present(
         7,
         6,
         vec![
+            Command::GuiPopoverCard(GuiPopoverCard {
+                surface_id: PopoverCardSurface::Hover,
+                card_id: 0,
+                offer: 0,
+                ..GuiPopoverCard::default()
+            }),
             Command::GuiPopoverCard(GuiPopoverCard {
                 surface_id: PopoverCardSurface::ExtensionPanel,
                 card_id: 301,
@@ -446,7 +465,11 @@ fn verify_popover_cards() {
                 title: b"Right Panel".to_vec(),
                 blocks: vec![PopoverBlock {
                     kind: PopoverBlockKind::Paragraph,
-                    text: b"docked at right".to_vec(),
+                    spans: vec![PopoverSpan {
+                        tone: PopoverTone::Accent,
+                        text: b"accented right".to_vec(),
+                        ..PopoverSpan::default()
+                    }],
                     ..PopoverBlock::default()
                 }],
                 ..GuiPopoverCard::default()
@@ -454,7 +477,8 @@ fn verify_popover_cards() {
         ],
     );
     paint(&window);
-    let bottom_card = find_card_with_title(&ext_w, "Bottom Panel").expect("bottom panel card");
+    let bottom_card =
+        find_card_with_title(overlay.upcast_ref(), "Bottom Panel").expect("bottom panel card");
     let bottom_bounds = bottom_card
         .compute_bounds(&overlay)
         .expect("bottom panel bounds");
@@ -468,7 +492,8 @@ fn verify_popover_cards() {
         overlay.height()
     );
 
-    let right_card = find_card_with_title(&ext_w, "Right Panel").expect("right panel card");
+    let right_card =
+        find_card_with_title(overlay.upcast_ref(), "Right Panel").expect("right panel card");
     let right_bounds = right_card
         .compute_bounds(&overlay)
         .expect("right panel bounds");
@@ -482,7 +507,211 @@ fn verify_popover_cards() {
         overlay.width()
     );
 
+    let editor_hit = overlay
+        .pick(400.0, 300.0, gtk::PickFlags::DEFAULT)
+        .expect("hit test at (400, 300)");
+    assert_eq!(
+        editor_hit,
+        editor.clone().upcast::<gtk::Widget>(),
+        "expected empty area beside open panels to hit the editor"
+    );
+    let right_cx = f64::from(right_bounds.x() + right_bounds.width() / 2.0);
+    let right_cy = f64::from(right_bounds.y() + right_bounds.height() / 2.0);
+    let panel_hit = overlay
+        .pick(right_cx, right_cy, gtk::PickFlags::DEFAULT)
+        .expect("hit test on right panel");
+    assert!(
+        panel_hit == right_card || panel_hit.is_ancestor(&right_card),
+        "expected hit on right panel to target the panel, got {panel_hit:?}"
+    );
+
+    // 4. Multi-span code lines colour each span individually and update when the theme changes.
+    let themes = bundled_themes().expect("bundled themes");
+    let frappe = &themes
+        .iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("catppuccin_frappe theme")
+        .roles;
+    let latte = &themes
+        .iter()
+        .find(|t| t.id == "catppuccin_latte")
+        .expect("catppuccin_latte theme")
+        .roles;
+    assert_ne!(
+        frappe.get(ColorRole::Minga),
+        latte.get(ColorRole::Minga),
+        "test requires distinct themes"
+    );
+
+    present(
+        8,
+        7,
+        vec![
+            theme_command_for_roles(frappe),
+            Command::GuiPopoverCard(GuiPopoverCard {
+                surface_id: PopoverCardSurface::Hover,
+                card_id: 0,
+                offer: 50,
+                placement: PopoverPlacement::AnchoredBelow,
+                size_hint: PopoverSize::Medium,
+                blocks: vec![PopoverBlock {
+                    kind: PopoverBlockKind::Code,
+                    spans: vec![
+                        PopoverSpan {
+                            tone: PopoverTone::SyntaxKeyword,
+                            text: b"def ".to_vec(),
+                            ..PopoverSpan::default()
+                        },
+                        PopoverSpan {
+                            tone: PopoverTone::SyntaxFunction,
+                            text: b"foo".to_vec(),
+                            ..PopoverSpan::default()
+                        },
+                        PopoverSpan {
+                            tone: PopoverTone::None,
+                            text: b"() -> ".to_vec(),
+                            ..PopoverSpan::default()
+                        },
+                        PopoverSpan {
+                            tone: PopoverTone::SyntaxString,
+                            text: b"\"ok\"".to_vec(),
+                            ..PopoverSpan::default()
+                        },
+                    ],
+                    ..PopoverBlock::default()
+                }],
+                ..GuiPopoverCard::default()
+            }),
+        ],
+    );
+    paint(&window);
+    let code_label = find_widget(&hover_w, &|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.has_css_class("minga-popover-spans"))
+    })
+    .and_downcast::<gtk::Label>()
+    .expect("code span label");
+    let frappe_markup = code_label.label();
+    assert!(!code_label.has_css_class("minga-tone-syntax-keyword"));
+    assert!(
+        frappe_markup.contains(&format!(
+            "foreground=\"{}\"",
+            frappe.get(ColorRole::Minga).to_hex()
+        )),
+        "expected keyword foreground in {frappe_markup}"
+    );
+    assert!(
+        frappe_markup.contains(&format!(
+            "foreground=\"{}\"",
+            frappe.get(ColorRole::Info).to_hex()
+        )),
+        "expected function foreground in {frappe_markup}"
+    );
+    assert!(
+        frappe_markup.contains("<span font_family=\"monospace\">() -&gt; </span>"),
+        "expected neutral span without foreground in {frappe_markup}"
+    );
+    assert!(
+        frappe_markup.contains(&format!(
+            "foreground=\"{}\"",
+            frappe.get(ColorRole::Done).to_hex()
+        )),
+        "expected string foreground in {frappe_markup}"
+    );
+    let right_span_frappe =
+        find_label_in_ext(&ext, "accented right").expect("right panel span label");
+    assert!(
+        right_span_frappe.label().contains(&format!(
+            "foreground=\"{}\"",
+            frappe.get(ColorRole::Focus).to_hex()
+        )),
+        "expected frappe Focus foreground on right panel span, got {}",
+        right_span_frappe.label()
+    );
+
+    // Changing only the theme rebuilds span foreground colours on both hover and extension panels.
+    present(9, 8, vec![theme_command_for_roles(latte)]);
+    paint(&window);
+    let code_label = find_widget(&hover_w, &|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.has_css_class("minga-popover-spans"))
+    })
+    .and_downcast::<gtk::Label>()
+    .expect("recoloured code span label");
+    let latte_markup = code_label.label();
+    assert!(
+        latte_markup.contains(&format!(
+            "foreground=\"{}\"",
+            latte.get(ColorRole::Minga).to_hex()
+        )) && !latte_markup.contains(&format!(
+            "foreground=\"{}\"",
+            frappe.get(ColorRole::Minga).to_hex()
+        )),
+        "expected latte keyword foreground after theme change, got {latte_markup}"
+    );
+    assert!(
+        latte_markup.contains(&format!(
+            "foreground=\"{}\"",
+            latte.get(ColorRole::Info).to_hex()
+        )),
+        "expected latte function foreground after theme change, got {latte_markup}"
+    );
+    assert!(
+        latte_markup.contains(&format!(
+            "foreground=\"{}\"",
+            latte.get(ColorRole::Done).to_hex()
+        )),
+        "expected latte string foreground after theme change, got {latte_markup}"
+    );
+    let right_span_latte =
+        find_label_in_ext(&ext, "accented right").expect("recoloured right panel span label");
+    assert!(
+        right_span_latte.label().contains(&format!(
+            "foreground=\"{}\"",
+            latte.get(ColorRole::Focus).to_hex()
+        )),
+        "expected latte Focus foreground on right panel span, got {}",
+        right_span_latte.label()
+    );
+
     window.close();
+}
+
+fn theme_command_for_roles(roles: &RoleColors) -> Command {
+    let mut slots = theme_slots(1);
+    for role in ColorRole::ALL {
+        let rgb = roles.get(role);
+        let slot_id = role.slot();
+        if let Some(existing) = slots.iter_mut().find(|s| s.slot_id == slot_id) {
+            existing.r = rgb.0;
+            existing.g = rgb.1;
+            existing.b = rgb.2;
+        } else {
+            slots.push(ThemeSlot {
+                slot_id,
+                r: rgb.0,
+                g: rgb.1,
+                b: rgb.2,
+            });
+        }
+    }
+    Command::GuiTheme(GuiTheme { slots })
+}
+
+fn ext_has_visible(ext: &Panel) -> bool {
+    ext.overlay_widgets().iter().any(|w| w.is_visible())
+}
+
+fn find_in_ext(ext: &Panel, matches: &impl Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
+    ext.overlay_widgets()
+        .into_iter()
+        .find_map(|w| find_widget(&w, matches))
+}
+
+fn find_label_in_ext(ext: &Panel, text: &str) -> Option<gtk::Label> {
+    ext.overlay_widgets()
+        .into_iter()
+        .find_map(|w| find_label(&w, text))
 }
 
 fn find_card_with_title(root: &gtk::Widget, title: &str) -> Option<gtk::Widget> {
@@ -531,7 +760,7 @@ fn find_widget(root: &gtk::Widget, matches: &impl Fn(&gtk::Widget) -> bool) -> O
 fn find_label(root: &gtk::Widget, text: &str) -> Option<gtk::Label> {
     find_widget(root, &|w| {
         w.downcast_ref::<gtk::Label>()
-            .is_some_and(|l| l.label() == text)
+            .is_some_and(|l| l.text() == text)
     })
     .and_downcast()
 }

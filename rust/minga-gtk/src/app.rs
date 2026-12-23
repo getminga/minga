@@ -1634,6 +1634,12 @@ fn layout(
     use minga_gtk::surface::SurfaceKind as K;
     for surface in surfaces {
         let kind = surface.kind();
+        if kind == K::Extension
+            && let Some(panels) = extension_panels
+        {
+            panels.mount_on_overlay(&panes);
+            continue;
+        }
         let widget = surface.widget();
         match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
