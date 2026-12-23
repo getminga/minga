@@ -190,7 +190,7 @@ defmodule MingaEditor.UI.Theme.Builder do
       assistant_label: p.semantic.minga,
       tool_border: p.semantic.warning,
       tool_header: p.semantic.warning,
-      code_bg: p.base.surface,
+      code_bg: p.base.overlay,
       code_border: p.semantic.border,
       input_border: p.semantic.highlight,
       input_bg: p.base.bg,

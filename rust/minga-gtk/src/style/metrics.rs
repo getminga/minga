@@ -193,22 +193,22 @@ pub mod conversation {
     pub const PROSE_FONT_SIZE_PX: &str = "13.5px";
     /// `ConversationMetrics.proseLineHeight`: 21.5 px line height for 13.5 px prose.
     pub const PROSE_LINE_HEIGHT_PX: &str = "21.5px";
-    /// `ConversationMetrics.proseOpacity`: 0.85 regular prose opacity so bold and headings stay at 100%.
-    pub const PROSE_OPACITY: f64 = 0.85;
+    /// `ConversationMetrics.proseOpacity`: 0.78 regular prose opacity so semibold and headings stay at 100%.
+    pub const PROSE_OPACITY: f64 = 0.78;
     /// `ConversationMetrics.proseLineSpacing`: 5 px gap between separate prose lines inside a paragraph.
     pub const PROSE_LINE_GAP_PX: u32 = spacing::XS + spacing::PIXEL;
-    /// `ConversationMetrics.paragraphGap`: 10 px vertical gap between adjacent prose paragraphs.
-    pub const PARAGRAPH_GAP_PX: u32 = spacing::MD + spacing::HAIRLINE;
-    /// `ConversationMetrics.listItemGap`: 4 px vertical gap between adjacent list items.
-    pub const LIST_ITEM_GAP_PX: u32 = spacing::XS;
-    /// `ConversationMetrics.listBeforeGap`: 8 px vertical gap before a list.
-    pub const LIST_BEFORE_GAP_PX: u32 = spacing::MD;
-    /// `ConversationMetrics.listAfterGap`: 12 px vertical gap after a list.
-    pub const LIST_AFTER_GAP_PX: u32 = spacing::LG;
-    /// `ConversationMetrics.headingBeforeGap`: 12 px vertical gap before a heading.
-    pub const HEADING_BEFORE_GAP_PX: u32 = spacing::LG;
-    /// `ConversationMetrics.headingAfterGap`: 6 px vertical gap after a heading.
-    pub const HEADING_AFTER_GAP_PX: u32 = spacing::SM;
+    /// `ConversationMetrics.paragraphGap`: 12 px vertical gap between adjacent prose paragraphs.
+    pub const PARAGRAPH_GAP_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.listItemGap`: 6 px vertical gap between adjacent list items.
+    pub const LIST_ITEM_GAP_PX: u32 = spacing::SM;
+    /// `ConversationMetrics.listBeforeGap`: 10 px vertical gap before a list.
+    pub const LIST_BEFORE_GAP_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `ConversationMetrics.listAfterGap`: 14 px vertical gap after a list.
+    pub const LIST_AFTER_GAP_PX: u32 = spacing::LG + spacing::HAIRLINE;
+    /// `ConversationMetrics.headingBeforeGap`: 16 px vertical gap before a heading.
+    pub const HEADING_BEFORE_GAP_PX: u32 = spacing::XL;
+    /// `ConversationMetrics.headingAfterGap`: 8 px vertical gap after a heading.
+    pub const HEADING_AFTER_GAP_PX: u32 = spacing::MD;
     /// `ConversationMetrics.listIndentStep`: 16 px hanging-indent marker column and nested indent step.
     pub const LIST_INDENT_STEP_PX: u32 = spacing::XL;
     /// `ConversationMetrics.listMarkerOpacity`: 0.35 muted bullet and ordinal marker opacity.
@@ -223,8 +223,10 @@ pub mod conversation {
     pub const USER_CARD_BORDER_OPACITY_LIGHT: f64 = 0.35;
     /// `ConversationMetrics.approvalEdgeWidth`: 2.5 px leading `needs_you` bar on focused approval cards.
     pub const APPROVAL_EDGE_WIDTH_PX: &str = "2.5px";
-    /// `ConversationMetrics.approvalFocusedTintOpacity`: 0.05 subtle `needs_you` wash on focused approval cards.
-    pub const APPROVAL_FOCUSED_TINT_OPACITY: f64 = 0.05;
+    /// `ConversationMetrics.approvalFocusedTintOpacity`: 0.065 subtle `needs_you` wash on active approval cards.
+    pub const APPROVAL_FOCUSED_TINT_OPACITY: f64 = 0.065;
+    /// `ConversationMetrics.approvalBorderOpacity`: 0.38 warm `needs_you` border opacity while the composer holds focus.
+    pub const APPROVAL_BORDER_OPACITY: f64 = 0.38;
     /// `ConversationMetrics.approvalUnfocusedBorderOpacity`: 0.45 muted border opacity on unfocused approval cards.
     pub const APPROVAL_UNFOCUSED_BORDER_OPACITY: f64 = 0.45;
     /// `ConversationMetrics.questionOptionFontSize`: 12.5 px option label size in the question card.
@@ -256,10 +258,12 @@ pub mod conversation {
     pub const HOVER_META_PILL_OPACITY: f64 = 0.92;
     /// `ConversationMetrics.hoverMetaBorderOpacity`: 0.35 hairline border opacity for the hover-only timestamp and usage pill.
     pub const HOVER_META_BORDER_OPACITY: f64 = 0.35;
-    /// `ConversationMetrics.focusBarWidth`: 2 px leading focus accent bar width on keyboard-focused transcript items.
-    pub const FOCUS_BAR_WIDTH_PX: u32 = spacing::HAIRLINE;
+    /// `ConversationMetrics.focusBarWidth`: 2.5 px leading focus accent bar width on keyboard-focused transcript items.
+    pub const FOCUS_BAR_WIDTH_PX: &str = "2.5px";
     /// `ConversationMetrics.focusWashOpacity`: 0.06 subtle focus wash opacity behind keyboard-focused transcript items.
     pub const FOCUS_WASH_OPACITY: f64 = 0.06;
+    /// `ConversationMetrics.focusRailWashOpacity`: 0.09 slightly stronger focus wash opacity behind keyboard-focused activity rails.
+    pub const FOCUS_RAIL_WASH_OPACITY: f64 = 0.09;
     /// `ConversationMetrics.focusBorderOpacity`: 0.65 focus border opacity on keyboard-focused user prompt cards.
     pub const FOCUS_BORDER_OPACITY: f64 = 0.65;
 }
@@ -616,12 +620,12 @@ mod tests {
                 "static let proseOpacity: Double = {}\n",
                 conversation::PROSE_OPACITY
             ),
-            "static let paragraphGap: CGFloat = Spacing.md + Spacing.hairline\n".to_string(),
-            "static let listItemGap: CGFloat = Spacing.xs\n".to_string(),
-            "static let listBeforeGap: CGFloat = Spacing.md\n".to_string(),
-            "static let listAfterGap: CGFloat = Spacing.lg\n".to_string(),
-            "static let headingBeforeGap: CGFloat = Spacing.lg\n".to_string(),
-            "static let headingAfterGap: CGFloat = Spacing.sm\n".to_string(),
+            "static let paragraphGap: CGFloat = Spacing.lg\n".to_string(),
+            "static let listItemGap: CGFloat = Spacing.sm\n".to_string(),
+            "static let listBeforeGap: CGFloat = Spacing.md + Spacing.hairline\n".to_string(),
+            "static let listAfterGap: CGFloat = Spacing.lg + Spacing.hairline\n".to_string(),
+            "static let headingBeforeGap: CGFloat = Spacing.xl\n".to_string(),
+            "static let headingAfterGap: CGFloat = Spacing.md\n".to_string(),
             format!(
                 "static let listMarkerOpacity: Double = {}\n",
                 conversation::LIST_MARKER_OPACITY
@@ -651,6 +655,10 @@ mod tests {
                 conversation::APPROVAL_FOCUSED_TINT_OPACITY
             ),
             format!(
+                "static let approvalBorderOpacity: Double = {}\n",
+                conversation::APPROVAL_BORDER_OPACITY
+            ),
+            format!(
                 "static let approvalUnfocusedBorderOpacity: Double = {}\n",
                 conversation::APPROVAL_UNFOCUSED_BORDER_OPACITY
             ),
@@ -674,10 +682,17 @@ mod tests {
                 "static let milestoneMaxLength: Int = {}\n",
                 conversation::MILESTONE_MAX_LENGTH
             ),
-            "static let focusBarWidth: CGFloat = Spacing.hairline\n".to_string(),
+            format!(
+                "static let focusBarWidth: CGFloat = {}\n",
+                conversation::FOCUS_BAR_WIDTH_PX.trim_end_matches("px")
+            ),
             format!(
                 "static let focusWashOpacity: Double = {}\n",
                 conversation::FOCUS_WASH_OPACITY
+            ),
+            format!(
+                "static let focusRailWashOpacity: Double = {}\n",
+                conversation::FOCUS_RAIL_WASH_OPACITY
             ),
             format!(
                 "static let focusBorderOpacity: Double = {}\n",
@@ -693,15 +708,18 @@ mod tests {
             conversation::PROSE_LINE_GAP_PX,
             spacing::XS + spacing::PIXEL
         );
+        assert_eq!(conversation::PARAGRAPH_GAP_PX, spacing::LG);
+        assert_eq!(conversation::LIST_ITEM_GAP_PX, spacing::SM);
         assert_eq!(
-            conversation::PARAGRAPH_GAP_PX,
+            conversation::LIST_BEFORE_GAP_PX,
             spacing::MD + spacing::HAIRLINE
         );
-        assert_eq!(conversation::LIST_ITEM_GAP_PX, spacing::XS);
-        assert_eq!(conversation::LIST_BEFORE_GAP_PX, spacing::MD);
-        assert_eq!(conversation::LIST_AFTER_GAP_PX, spacing::LG);
-        assert_eq!(conversation::HEADING_BEFORE_GAP_PX, spacing::LG);
-        assert_eq!(conversation::HEADING_AFTER_GAP_PX, spacing::SM);
+        assert_eq!(
+            conversation::LIST_AFTER_GAP_PX,
+            spacing::LG + spacing::HAIRLINE
+        );
+        assert_eq!(conversation::HEADING_BEFORE_GAP_PX, spacing::XL);
+        assert_eq!(conversation::HEADING_AFTER_GAP_PX, spacing::MD);
     }
 
     #[test]

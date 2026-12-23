@@ -761,7 +761,7 @@ impl AgentComposer {
             .can_target(false)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-composer-placeholder", "monospace"])
+            .css_classes(["minga-composer-placeholder"])
             .build();
 
         let prompt_overlay = gtk::Overlay::builder()

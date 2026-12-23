@@ -97,7 +97,8 @@ defmodule MingaEditor.UI.Theme.Catppuccin do
       popup: %{border_fg: p.overlay2},
       editor: %{split_border_fg: p.overlay2},
       modeline: %{mode_colors: %{normal: {p.base, @latte_accent_ink}}},
-      tree: tree(p)
+      tree: tree(p),
+      agent: %{code_bg: p.mantle}
     }
   end
 
@@ -108,7 +109,8 @@ defmodule MingaEditor.UI.Theme.Catppuccin do
     %{
       syntax: syntax(p),
       gutter: gutter,
-      tree: tree(p)
+      tree: tree(p),
+      agent: %{code_bg: p.crust}
     }
   end
 

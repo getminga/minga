@@ -925,9 +925,10 @@ fn agent_approvals_questions() -> String {
     let edge = pixel * 3;
     let pad3 = xs - pixel;
     let pad10 = md + hairline;
-    let pad11 = lg - pixel;
-    let pill_h = pitch + xs;
-    let pill_r = pill_h / 2;
+    let pad14 = lg + hairline;
+    let pill_h = 26;
+    let pill_r = radius_md;
+    let question_pill_r = (pitch + xs) / 2;
     let caption = TypeStep::Caption.px();
     let small = TypeStep::Small.px();
     let body = TypeStep::Body.px();
@@ -936,7 +937,7 @@ fn agent_approvals_questions() -> String {
     let question_opt_size = conversation::QUESTION_OPTION_FONT_SIZE_PX;
     let approval_edge = conversation::APPROVAL_EDGE_WIDTH_PX;
     let approval_tint = conversation::APPROVAL_FOCUSED_TINT_OPACITY;
-    let approval_unfocused_border = conversation::APPROVAL_UNFOCUSED_BORDER_OPACITY;
+    let approval_border = conversation::APPROVAL_BORDER_OPACITY;
     let user_fill = conversation::USER_CARD_FILL_OPACITY;
     let user_fill_light = conversation::USER_CARD_FILL_OPACITY_LIGHT;
     let user_border = conversation::USER_CARD_BORDER_OPACITY;
@@ -944,27 +945,27 @@ fn agent_approvals_questions() -> String {
     format!(
         "
 .minga-approval-card {{
-  background-color: mix(alpha(@minga_surface_raised, {user_fill}), @minga_needs_you, {approval_tint});
+  background-color: alpha(@minga_needs_you, {approval_tint});
   color: @minga_text;
-  border: 1px solid alpha(@minga_needs_you, 0.75);
+  border: 1px solid alpha(@minga_needs_you, 0.55);
   border-left: {approval_edge} solid @minga_needs_you;
   border-radius: {radius_lg}px;
-  padding: {lg}px;
+  padding: {lg}px {pad14}px;
 }}
 .minga-agent-chat.minga-light-theme .minga-approval-card,
 .minga-subagent-peek.minga-light-theme .minga-approval-card {{
-  background-color: mix(alpha(@minga_surface_raised, {user_fill_light}), @minga_needs_you, {approval_tint});
+  background-color: alpha(@minga_needs_you, {approval_tint});
 }}
 .minga-approval-card.minga-approval-unfocused {{
-  background-color: alpha(@minga_surface_raised, {user_fill});
-  border: 1px solid alpha(@minga_border, {approval_unfocused_border});
-  border-left: 1px solid alpha(@minga_border, {approval_unfocused_border});
+  background-color: alpha(@minga_needs_you, {approval_tint});
+  border: 1px solid alpha(@minga_needs_you, {approval_border});
+  border-left: {approval_edge} solid @minga_needs_you;
 }}
 .minga-agent-chat.minga-light-theme .minga-approval-card.minga-approval-unfocused,
 .minga-subagent-peek.minga-light-theme .minga-approval-card.minga-approval-unfocused {{
-  background-color: alpha(@minga_surface_raised, {user_fill_light});
-  border-color: alpha(@minga_border, {user_border_light});
-  border-left-color: alpha(@minga_border, {user_border_light});
+  background-color: alpha(@minga_needs_you, {approval_tint});
+  border-color: alpha(@minga_needs_you, {approval_border});
+  border-left: {approval_edge} solid @minga_needs_you;
 }}
 .minga-approval-card:backdrop,
 .minga-approval-card.minga-approval-unfocused:backdrop {{
@@ -1015,61 +1016,61 @@ fn agent_approvals_questions() -> String {
 .minga-approval-card:backdrop .minga-approval-access {{ color: @minga_text_muted; }}
 button.minga-approval-btn {{
   min-height: {pill_h}px;
-  padding: 0 {pad11}px;
+  padding: 0 {pad10}px;
   border-radius: {pill_r}px;
   background-image: none;
   box-shadow: none;
-  border: 1px solid alpha(@minga_border, 0.55);
-  background-color: alpha(@minga_text, 0.08);
-  color: @minga_text;
-  font-size: {body}px;
-}}
-button.minga-approval-btn:hover {{ background-color: alpha(@minga_text, 0.15); }}
-button.minga-approval-btn:active {{ background-color: alpha(@minga_text, 0.22); }}
-button.minga-approval-btn:disabled {{
+  border: 1px solid alpha(@minga_text, 0.14);
   background-color: alpha(@minga_text, 0.06);
-  border-color: alpha(@minga_border, 0.35);
-  color: alpha(@minga_text, 0.65);
+  color: alpha(@minga_text, 0.78);
+  font-size: {body}px;
+  font-weight: 500;
+}}
+button.minga-approval-btn:hover {{ background-color: alpha(@minga_text, 0.12); }}
+button.minga-approval-btn:active {{ background-color: alpha(@minga_text, 0.18); }}
+button.minga-approval-btn:disabled {{
+  background-color: alpha(@minga_text, 0.04);
+  border-color: alpha(@minga_border, 0.30);
+  color: alpha(@minga_text, 0.55);
   opacity: 1;
 }}
 button.minga-approval-btn:disabled label {{ color: inherit; }}
 button.minga-approval-btn.minga-approval-btn-primary {{
-  background-color: @minga_focus;
-  border-color: @minga_focus;
-  color: @minga_surface_bar;
-  font-weight: 600;
+  background-color: alpha(@minga_done, 0.18);
+  border-color: alpha(@minga_done, 0.38);
+  color: @minga_done;
+  font-weight: 500;
 }}
 button.minga-approval-btn.minga-approval-btn-primary:hover {{
-  opacity: 0.92;
-  background-color: @minga_focus;
+  background-color: alpha(@minga_done, 0.25);
 }}
 button.minga-approval-btn.minga-approval-btn-primary:disabled {{
-  background-color: alpha(@minga_focus, 0.35);
-  border-color: alpha(@minga_focus, 0.35);
-  color: @minga_text;
+  background-color: alpha(@minga_done, 0.10);
+  border-color: alpha(@minga_done, 0.22);
+  color: alpha(@minga_done, 0.65);
   opacity: 1;
 }}
 button.minga-approval-btn.minga-approval-btn-deny {{
-  background-color: alpha(@minga_failure, 0.12);
-  border-color: alpha(@minga_failure, 0.38);
-  color: @minga_text;
+  background-color: alpha(@minga_failure, 0.08);
+  border-color: alpha(@minga_failure, 0.24);
+  color: @minga_failure;
 }}
 button.minga-approval-btn.minga-approval-btn-deny:hover {{
-  background-color: alpha(@minga_failure, 0.20);
+  background-color: alpha(@minga_failure, 0.16);
 }}
 button.minga-approval-btn.minga-approval-btn-deny:disabled {{
-  background-color: alpha(@minga_failure, 0.08);
-  border-color: alpha(@minga_failure, 0.28);
-  color: alpha(@minga_text, 0.65);
+  background-color: alpha(@minga_failure, 0.05);
+  border-color: alpha(@minga_failure, 0.18);
+  color: alpha(@minga_failure, 0.60);
   opacity: 1;
 }}
 .minga-approval-pill-key {{
   font-size: {small}px;
-  color: @minga_text_muted;
+  color: alpha(@minga_text, 0.56);
 }}
 .minga-approval-pill-key-primary {{
   font-size: {small}px;
-  color: alpha(@minga_surface_bar, 0.80);
+  color: alpha(@minga_done, 0.75);
 }}
 .minga-approval-card:backdrop button.minga-approval-btn {{
   color: @minga_text_muted;
@@ -1132,7 +1133,7 @@ button.minga-approval-btn.minga-approval-btn-deny:disabled {{
 button.minga-question-step {{
   min-height: {pitch}px;
   padding: 0 {sm}px;
-  border-radius: {pill_r}px;
+  border-radius: {question_pill_r}px;
   background-image: none;
   box-shadow: none;
   background-color: alpha(@minga_text, 0.05);
@@ -1250,7 +1251,7 @@ button.minga-question-hint:hover {{ background-color: alpha(@minga_text, 0.08); 
 button.minga-question-submit {{
   min-height: 0;
   padding: {pixel}px {md}px;
-  border-radius: {pill_r}px;
+  border-radius: {question_pill_r}px;
   background-image: none;
   box-shadow: none;
   background-color: alpha(@minga_focus, 0.18);
@@ -1301,9 +1302,9 @@ fn agent_conversation() -> String {
         conversation::STICKY_BAR_PADDING_V_PX,
         conversation::STICKY_BAR_PADDING_H_PX,
     );
-    let turn_h_pad = lg + hairline;
-    let turn_top_pad = md + pixel;
-    let turn_bot_pad = lg - pixel;
+    let turn_h_pad = xl;
+    let turn_top_pad = lg;
+    let turn_bot_pad = lg;
     let off5 = xs + pixel;
     let pad10 = md + hairline;
     let pad11 = lg - pixel;
@@ -1329,6 +1330,7 @@ fn agent_conversation() -> String {
     let hover_border_op = conversation::HOVER_META_BORDER_OPACITY;
     let focus_bar_w = conversation::FOCUS_BAR_WIDTH_PX;
     let focus_wash_op = conversation::FOCUS_WASH_OPACITY;
+    let focus_rail_wash_op = conversation::FOCUS_RAIL_WASH_OPACITY;
     let focus_border_op = conversation::FOCUS_BORDER_OPACITY;
     let raised_card = "mix(@minga_surface_raised, shade(@minga_surface, 1.35), 0.85)";
     format!(
@@ -1447,7 +1449,7 @@ fn agent_conversation() -> String {
 .minga-agent-md-blockquote {{ padding-left: {md}px; border-left: {hairline}px solid alpha(@minga_border, 0.35); }}
 .minga-agent-md-rule {{ min-height: 1px; background-color: alpha(@minga_border, 0.35); margin: {xs}px 0; }}
 .minga-agent-code-card {{
-  padding: {md}px;
+  padding: {pad10}px {lg}px;
   border-radius: {radius_lg}px;
   background-color: @minga_surface_bar;
   border: 1px solid alpha(@minga_border, 0.35);
@@ -1575,7 +1577,7 @@ button.minga-agent-rail-toggle-btn {{
 button.minga-agent-rail-toggle-btn:hover {{ background-color: alpha(@minga_text, 0.05); }}
 button.minga-agent-rail-toggle-btn:disabled {{ background-color: transparent; background-image: none; border: none; box-shadow: none; opacity: 1; }}
 .minga-agent-rail-title-idle {{ color: alpha(@minga_text, 0.80); }}
-.minga-agent-rail-title-done-folded {{ color: @minga_text_muted; font-weight: 400; }}
+.minga-agent-rail-title-done-folded {{ color: alpha(@minga_text, 0.50); font-size: {small}px; font-weight: 400; }}
 .minga-agent-rail-body {{
   margin-left: {off5}px;
   padding: {rail_body_top}px 0 {rail_body_bot}px {xl}px;
@@ -1723,20 +1725,27 @@ button.minga-agent-sticky-bar:hover {{
   background-color: alpha(@minga_focus, {focus_wash_op});
   border-color: alpha(@minga_focus, {focus_border_op});
 }}
-.minga-agent-rail.minga-agent-item-focused,
+.minga-agent-rail.minga-agent-item-focused {{
+  padding: {sm}px {pad10}px;
+  border-left: {focus_bar_w} solid @minga_focus;
+  background-color: alpha(@minga_focus, {focus_rail_wash_op});
+  border-radius: {radius_md}px;
+}}
 .minga-agent-reply-focused {{
-  padding-left: {sm}px;
-  border-left: {focus_bar_w}px solid @minga_focus;
+  padding: {md}px {lg}px;
+  border-left: {focus_bar_w} solid @minga_focus;
   background-color: alpha(@minga_focus, {focus_wash_op});
-  border-radius: {radius_sm}px;
+  border-radius: {radius_md}px;
 }}
 .minga-agent-code-card.minga-agent-item-focused {{
   border-color: alpha(@minga_focus, {focus_border_op});
-  border-left: {focus_bar_w}px solid @minga_focus;
+  border-left: {focus_bar_w} solid @minga_focus;
   background-color: alpha(@minga_focus, {focus_wash_op});
 }}
 .minga-agent-focus-meta {{
-  margin-top: {xs}px;
+  margin-top: {sm}px;
+  padding-top: {sm}px;
+  border-top: 1px solid alpha(@minga_focus, 0.16);
   font-size: {caption}px;
   font-family: monospace;
   color: @minga_text_muted;

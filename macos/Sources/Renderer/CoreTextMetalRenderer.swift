@@ -1270,6 +1270,27 @@ package final class CoreTextMetalRenderer {
         }
         let cursorSurface = resolvedCursor?.windowId.flatMap { id in surfaces.first { $0.windowId == id } }
         let caretTransform = cursorSurface?.windowId == 65534 ? promptTransform : nil
+        var promptBlockCursorWidthPx: Float?
+        if let surface = activeSurface, surface.windowId == 65534,
+           let cursor = surface.content.accessibilityCursor,
+           surface.content.cursorShape == .block,
+           let pane = candidateTextLayout.panes.first(where: { $0.windowID == 65534 }),
+           let row = pane.rows.first(where: { $0.presentationRow == Int(cursor.row) }) {
+            let lineLen = CTLineGetStringRange(row.line).length
+            let startIdx = min(max(Int(cursor.utf16) - row.composedUTF16Start, 0), lineLen)
+            if startIdx < lineLen {
+                let endIdx = min(startIdx + 1, lineLen)
+                let x0 = CTLineGetOffsetForStringIndex(row.line, startIdx, nil)
+                let x1 = CTLineGetOffsetForStringIndex(row.line, endIdx, nil)
+                let advance = abs(x1 - x0)
+                if advance > 0 {
+                    promptBlockCursorWidthPx = Float(advance) * scale
+                }
+            }
+            if promptBlockCursorWidthPx == nil {
+                promptBlockCursorWidthPx = 7.5 * scale
+            }
+        }
         // The composer is drawn without the editor's gutter spacing, so its caret must not be clipped to that spacing either.
         let caretGutterLeftMarginPx = caretTransform == nil ? gutterLeftMarginPx : 0
         let caretGutterPaddingPx = caretTransform == nil ? gutterPaddingPx : 0
@@ -1328,7 +1349,8 @@ package final class CoreTextMetalRenderer {
             caretGutterLeftMarginPx: caretGutterLeftMarginPx,
             caretGutterPaddingPx: caretGutterPaddingPx,
             cursorFoldShiftPx: cursorFoldShiftPx,
-            cursorFoldClipBottomPx: cursorFoldClipBottomPx
+            cursorFoldClipBottomPx: cursorFoldClipBottomPx,
+            promptBlockCursorWidthPx: promptBlockCursorWidthPx
         )
         encodeCursorAndChromePasses(
             cursorPassContext, buffers: passBuffers, uniforms: &uniforms,

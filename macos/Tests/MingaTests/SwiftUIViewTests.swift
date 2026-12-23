@@ -1501,17 +1501,36 @@ struct AgentChatViewTests {
         #expect(try link.accessibilityLabel().string() == "Open café.ex in editor")
         try link.tap()
         #expect(spy.actions == [.agentOpenTranscriptSource(messageID: id, offer: offer)])
-        let reader = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Read retained output" })
-        try reader.tap()
+        let readerInRail = buttons.first { (try? $0.accessibilityLabel().string()) == "Read retained output" }
+        #expect(readerInRail == nil)
         let disclosure = try #require(buttons.first {
             (try? $0.accessibilityLabel().string()) == (collapsed ? "Expand result" : "Collapse result")
         })
         try disclosure.tap()
         #expect(spy.actions == [
             .agentOpenTranscriptSource(messageID: id, offer: offer),
-            .agentReadRetainedOutput(messageID: id, offer: retained),
             .agentToolToggle(messageID: id)
         ])
+
+        // Outside a rail, the retained-output action remains visible at rest and dispatches its offer.
+        let standaloneSpy = SpyEncoder()
+        let standalone = try AgentToolCallCard(
+            messageID: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false,
+            step: step, collapsed: collapsed, autoApprovedScope: 0,
+            result: styled ? nil : output, resultLines: styled ? [[run]] : nil, previewLines: [],
+            retainedOutputOffer: retained, sourceOffer: offer, durationMs: 42,
+            insideRail: false,
+            sendAction: { action in
+                if case .readRetainedOutput(let messageID, let offer) = action {
+                    _ = standaloneSpy.send(FrontendActionComposition.outbound(.agentReadRetainedOutput(messageID: messageID, offer: offer)))
+                }
+            }
+        )
+        .environment(\.themeColors, ThemeColors())
+        .inspect()
+        let reader = try #require(standalone.findAll(ViewType.Button.self).first { (try? $0.accessibilityLabel().string()) == "Read retained output" })
+        try reader.tap()
+        #expect(standaloneSpy.actions == [.agentReadRetainedOutput(messageID: id, offer: retained)])
     }
 
     @Test("Complete transcript hides the browse earlier messages action")
@@ -1903,7 +1922,7 @@ struct AgentChatViewTests {
         let question = try #require(recorder.frames.first { $0.name == "conversation.approvalQuestion" })
         let change = try #require(recorder.frames.first { $0.name == "conversation.approvalChange" })
         #expect(question.text == summary)
-        #expect(abs(change.frame.maxX - (width - Spacing.lg)) < 1)
+        #expect(abs(change.frame.maxX - (width - (Spacing.lg + Spacing.hairline))) < 1)
         if width == 220 {
             #expect(question.frame.maxY <= change.frame.minY)
         } else {
@@ -2015,7 +2034,7 @@ struct AgentChatViewTests {
         let railStyled = AgentToolCallCard.styledSentence("Read `retry.ex`", state: .done, theme: theme, insideRail: true)
         let railRuns = Array(railStyled.runs)
         #expect(railRuns.count == 2)
-        #expect(railRuns[0].font == Typography.font(.body, weight: .regular))
+        #expect(railRuns[0].font == Typography.font(.body, weight: .medium))
         #expect(railRuns[1].font == Typography.font(.small, design: .monospaced))
         #expect(ConversationMetrics.railRowMinHeight == 24)
     }
@@ -2868,10 +2887,10 @@ struct AgentChatViewTests {
             Issue.record("Expected merged .milestoneGroup for consecutive short milestones")
         }
 
-        // Leading system milestone before opening You uses compact 8 pt gap; spoken Minga before second You keeps 20 pt exchange separation.
+        // Leading system milestone before opening You uses withinExchange (16 pt); spoken Minga before second You keeps 32 pt exchange separation.
         #expect(result.segments[0].placement.gap == .none)
         #expect(result.segments[1].placement.gap == .withinExchange)
-        #expect(result.segments[1].placement.gap.height == Spacing.md)
+        #expect(result.segments[1].placement.gap.height == Spacing.xl)
         #expect(result.segments[2].placement.gap == .withinExchange)
         #expect(result.segments[3].placement.gap == .withinExchange)
         #expect(result.segments[4].placement.gap == .betweenExchanges)
@@ -3706,9 +3725,9 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(AgentConversationList.markdownBlockTopSpacing(previous: .listItem, current: .paragraph) == ConversationMetrics.listAfterGap)
         #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .heading) == ConversationMetrics.headingBeforeGap)
         #expect(AgentConversationList.markdownBlockTopSpacing(previous: .heading, current: .paragraph) == ConversationMetrics.headingAfterGap)
-        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .codeBlock) == Spacing.md)
-        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .blockquote) == Spacing.md)
-        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .rule) == Spacing.md)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .codeBlock) == Spacing.lg)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .blockquote) == Spacing.lg)
+        #expect(AgentConversationList.markdownBlockTopSpacing(previous: .paragraph, current: .rule) == Spacing.lg)
 
         #expect(AgentConversationList.headingFontSize(for: 1) == Typography.Step.heading.rawValue)
         #expect(AgentConversationList.headingFontSize(for: 2) == Typography.Step.toolbar.rawValue)

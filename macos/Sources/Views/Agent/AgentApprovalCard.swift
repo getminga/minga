@@ -55,7 +55,8 @@ public struct AgentApprovalCard: View {
                 approvalKeyHint(keyHint)
             }
         }
-        .padding(Spacing.lg)
+        .padding(.vertical, Spacing.lg)
+        .padding(.horizontal, Spacing.lg + Spacing.hairline)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(approvalCardBackground)
         .overlay(approvalCardBorder)
@@ -90,7 +91,7 @@ public struct AgentApprovalCard: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Image(systemName: "exclamationmark.shield")
                 .font(Typography.font(.emphasis))
-                .foregroundStyle(isFocused ? theme.roleColor(.needsYou) : theme.agentMutedFg)
+                .foregroundStyle(theme.roleColor(.needsYou))
                 .accessibilityHidden(true)
 
             Text(summary)
@@ -231,42 +232,51 @@ public struct AgentApprovalCard: View {
     private func approvalButton(_ action: Wire.ApprovalAction, prominent: Bool) -> some View {
         // A String title is drawn verbatim; a literal would be read as a localized, Markdown-styled key and restyle the BEAM's backticks.
         let accessibleTitle: String = offer.keyHint == nil ? "[\(action.key)] \(action.label)" : action.label
+        let isDeny = action.decision == .reject
+        let buttonShape = RoundedRectangle(cornerRadius: Radius.md)
+        let fgColor: Color = prominent
+            ? theme.roleColor(.done)
+            : (isDeny ? theme.roleColor(.failure) : theme.agentSecondaryFg)
+        let fillColor: Color = prominent
+            ? theme.roleColor(.done).opacity(0.18)
+            : (isDeny ? theme.roleColor(.failure).opacity(0.08) : theme.agentTextFg.opacity(0.06))
+        let borderColor: Color = prominent
+            ? theme.roleColor(.done).opacity(0.38)
+            : (isDeny ? theme.roleColor(.failure).opacity(0.24) : theme.agentTextFg.opacity(0.14))
+        let keyColor: Color = prominent
+            ? theme.roleColor(.done).opacity(0.75)
+            : (isDeny ? theme.roleColor(.failure).opacity(0.72) : theme.agentSecondaryFg.opacity(0.72))
+
         Button {
             sendAction?(.decide(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: action.decision))
         } label: {
             HStack(spacing: ConversationMetrics.pillContentGap) {
                 if prominent {
                     Image(systemName: "checkmark")
-                        .font(Typography.font(.emphasis, weight: .semibold))
-                        .accessibilityHidden(true)
-                } else if action.decision == .reject {
-                    Image(systemName: "xmark")
                         .font(Typography.font(.body, weight: .semibold))
-                        .foregroundStyle(theme.roleColor(.failure))
+                        .accessibilityHidden(true)
+                } else if isDeny {
+                    Image(systemName: "xmark")
+                        .font(Typography.font(.small, weight: .semibold))
                         .accessibilityHidden(true)
                 }
                 Text(action.label)
-                    .font(Typography.font(.body, weight: prominent ? .medium : .regular))
+                    .font(Typography.font(.body, weight: .medium))
                     .lineLimit(1)
                     .allowsTightening(true)
                     .minimumScaleFactor(0.92)
                 if offer.keyHint == nil {
                     Text(action.key)
-                        .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(prominent ? theme.editorBg.opacity(0.75) : theme.accent)
+                        .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                        .foregroundStyle(keyColor)
                 }
             }
-            .foregroundStyle(prominent ? theme.editorBg : theme.agentTextFg)
+            .foregroundStyle(fgColor)
             .padding(.horizontal, ConversationMetrics.pillPaddingH)
             .frame(minHeight: ConversationMetrics.pillHeight)
-            .background(Capsule().fill(prominent ? theme.accent : theme.agentTextFg.opacity(0.12)))
-            .overlay(
-                Capsule().strokeBorder(
-                    prominent ? Color.clear : theme.agentTextFg.opacity(0.16),
-                    lineWidth: Spacing.pixel
-                )
-            )
-            .contentShape(Capsule())
+            .background(buttonShape.fill(fillColor))
+            .overlay(buttonShape.strokeBorder(borderColor, lineWidth: Spacing.pixel))
+            .contentShape(buttonShape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibleTitle)
@@ -317,33 +327,20 @@ public struct AgentApprovalCard: View {
 
     private var approvalCardBackground: some View {
         let shape = RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
-        let fillOpacity = theme.isLightSurface ? ConversationMetrics.userCardFillOpacityLight : ConversationMetrics.userCardFillOpacity
         return shape
-            .fill(theme.roleColor(.surfaceRaised).opacity(fillOpacity))
-            .overlay {
-                if isFocused {
-                    shape.fill(theme.roleColor(.needsYou).opacity(ConversationMetrics.approvalFocusedTintOpacity))
-                }
-            }
+            .fill(theme.roleColor(.needsYou).opacity(ConversationMetrics.approvalFocusedTintOpacity))
             .overlay(alignment: .leading) {
-                if isFocused {
-                    Rectangle()
-                        .fill(theme.roleColor(.needsYou))
-                        .frame(width: ConversationMetrics.approvalEdgeWidth)
-                }
+                Rectangle()
+                    .fill(theme.roleColor(.needsYou))
+                    .frame(width: ConversationMetrics.approvalEdgeWidth)
             }
             .clipShape(shape)
     }
 
     private var approvalCardBorder: some View {
-        let unfocusedBorderOpacity = theme.isLightSurface
-            ? ConversationMetrics.userCardBorderOpacityLight
-            : ConversationMetrics.approvalUnfocusedBorderOpacity
-        return RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+        RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
             .strokeBorder(
-                isFocused
-                    ? theme.roleColor(.needsYou).opacity(Self.cardBorderOpacity)
-                    : theme.roleColor(.border).opacity(unfocusedBorderOpacity),
+                theme.roleColor(.needsYou).opacity(isFocused ? 0.55 : ConversationMetrics.approvalBorderOpacity),
                 lineWidth: Spacing.pixel
             )
     }

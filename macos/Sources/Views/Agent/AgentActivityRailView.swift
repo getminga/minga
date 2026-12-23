@@ -138,6 +138,7 @@ struct AgentActivityRailView: View {
             toolEntries.map { StepMotion(id: $0.id, state: Self.spineState(of: $0)) }
         } else { [StepMotion]() }
 
+        let railShape = RoundedRectangle(cornerRadius: Radius.md)
         VStack(alignment: .leading, spacing: 0) {
             headerBar(info: info, folded: folded)
 
@@ -147,11 +148,12 @@ struct AgentActivityRailView: View {
                     .animation(animation, value: liveThinkingEntry?.id)
             }
         }
-        .padding(.leading, isFocused ? Spacing.sm : 0)
+        .padding(.horizontal, isFocused ? Spacing.md + Spacing.hairline : 0)
+        .padding(.vertical, isFocused ? Spacing.sm : 0)
         .background {
             if isFocused {
-                RoundedRectangle(cornerRadius: Radius.sm)
-                    .fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                railShape
+                    .fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusRailWashOpacity))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -165,6 +167,7 @@ struct AgentActivityRailView: View {
                     .accessibilityHidden(true)
             }
         }
+        .clipShape(isFocused ? AnyShape(railShape) : AnyShape(Rectangle()))
     }
 
     // MARK: - Header
@@ -185,20 +188,31 @@ struct AgentActivityRailView: View {
                 )
             } label: {
                 let isQuietFoldedDone = folded && info.state == .done
-                HStack(spacing: ConversationMetrics.stepMarkGap) {
+                HStack(spacing: isQuietFoldedDone ? Spacing.sm : ConversationMetrics.stepMarkGap) {
                     headerMark(state: info.state)
                     Text(info.title)
-                        .font(Typography.font(.body, weight: isQuietFoldedDone ? .regular : .medium))
-                        .foregroundStyle(isQuietFoldedDone ? theme.agentMutedFg : headerTitleColor(state: info.state))
+                        .font(Typography.font(isQuietFoldedDone ? .small : .body, weight: isFocused ? .medium : (isQuietFoldedDone ? .regular : .medium)))
+                        .foregroundStyle(isFocused ? theme.agentTextFg : (isQuietFoldedDone ? theme.agentTextFg.opacity(0.50) : headerTitleColor(state: info.state)))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil }
+                    if !isWorking && !info.trailing.isEmpty {
+                        Text("·")
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.agentTextFg.opacity(isFocused ? 0.45 : 0.30))
+                            .accessibilityHidden(true)
+                        Text(info.trailing)
+                            .font(Typography.font(.small, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(theme.agentTextFg.opacity(isFocused ? 0.65 : 0.42))
+                            .fixedSize()
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
+                    }
                     if !entries.isEmpty {
                         Image(systemName: folded ? "chevron.right" : "chevron.down")
                             .font(Typography.font(.caption, weight: .medium))
-                            .foregroundStyle(info.state == .working ? theme.roleColor(.minga) : theme.agentMutedFg)
-                            .opacity(0.75)
+                            .foregroundStyle(info.state == .working ? theme.roleColor(.minga) : theme.agentTextFg.opacity(isFocused ? 0.60 : 0.40))
                     }
                     Spacer(minLength: 0)
                 }
@@ -216,9 +230,7 @@ struct AgentActivityRailView: View {
                     .foregroundStyle(theme.roleColor(.focus))
                     .fixedSize()
                     .accessibilityHidden(true)
-            }
-
-            if folded, info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
+            } else if folded, info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
                let step = Self.toolStep(of: runningToolEntry),
                step.startedAtUnixMs != nil || (canStop && step.stopKey != nil) {
                 AgentToolRunningMetadata(
@@ -227,7 +239,7 @@ struct AgentActivityRailView: View {
                     insideRail: true
                 )
                 .transaction { $0.animation = nil }
-            } else if !info.trailing.isEmpty {
+            } else if isWorking && !info.trailing.isEmpty {
                 Text(info.trailing)
                     .font(Typography.font(.small, design: .monospaced).monospacedDigit())
                     .foregroundStyle(theme.agentMutedFg)
@@ -236,15 +248,15 @@ struct AgentActivityRailView: View {
                     .transaction { $0.animation = nil }
             }
         }
-        .padding(.vertical, ConversationMetrics.railHeaderPaddingV)
+        .padding(.vertical, isFocused ? 0 : ConversationMetrics.railHeaderPaddingV)
     }
 
     private func headerMark(state: SpineState) -> some View {
         Group {
             if state == .done {
                 Image(systemName: "checkmark")
-                    .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.roleColor(.done).opacity(0.65))
+                    .font(Typography.font(.caption, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.done).opacity(isFocused ? 0.90 : 0.60))
                     .accessibilityLabel(state.accessibilityLabel)
             } else {
                 StateMark(state: state)

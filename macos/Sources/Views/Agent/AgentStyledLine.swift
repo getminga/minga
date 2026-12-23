@@ -14,6 +14,7 @@ struct AgentStyledLine: View {
 
     var body: some View {
         let spacing = monospaced ? ConversationMetrics.monoOutputLineSpacing : ConversationMetrics.proseLineSpacing
+        let pillBorder = theme.agentTextFg.opacity(0.08)
         if runs.isEmpty || (runs.count == 1 && runs[0].text.isEmpty) {
             Text(" ")
                 .font(Typography.relative(to: baseFontSize, design: monospaced ? .monospaced : .default))
@@ -27,33 +28,65 @@ struct AgentStyledLine: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: false)
             }
+        } else if !monospaced {
+            buildProseText(runs, baseFontSize: baseFontSize)
+                .font(Typography.relative(to: baseFontSize, design: .default))
+                .lineSpacing(spacing)
+                .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: pillBorder))
+                .textSelection(.enabled)
         } else {
-            Text(buildAttributedString(runs, baseFontSize: baseFontSize, monospaced: monospaced))
-                .font(Typography.relative(to: baseFontSize, design: monospaced ? .monospaced : .default))
+            Text(buildAttributedString(runs, baseFontSize: baseFontSize, monospaced: true))
+                .font(Typography.relative(to: baseFontSize, design: .monospaced))
                 .lineSpacing(spacing)
                 .textSelection(.enabled)
         }
     }
 
+    private func buildProseText(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat) -> Text {
+        var pieces: [Text] = []
+        pieces.reserveCapacity(runs.count)
+        for run in runs {
+            let attr = buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: false, inlineCodePill: true)
+            let piece = Text(attr)
+            if run.code {
+                let explicitBg: Color? = (run.bgR != 0 || run.bgG != 0 || run.bgB != 0)
+                    ? Color(red: Double(run.bgR) / 255.0, green: Double(run.bgG) / 255.0, blue: Double(run.bgB) / 255.0)
+                    : nil
+                pieces.append(piece.customAttribute(InlineCodePillAttribute(bgColor: explicitBg)))
+            } else {
+                pieces.append(piece)
+            }
+        }
+        guard let first = pieces.first else { return Text("") }
+        return pieces.dropFirst().reduce(first) { Text("\($0)\($1)") }
+    }
+
     private func buildAttributedString(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat = ConversationMetrics.proseFontSize, monospaced: Bool = false) -> AttributedString {
         var result = AttributedString()
         for run in runs {
-            var attr = AttributedString(run.text)
-            let isLink = run.linkURL != nil
-            let shouldSoften = softenProse && !monospaced && !run.bold && !run.code && !isLink
-            let alpha = shouldSoften ? ConversationMetrics.proseOpacity : 1.0
-            let fg = Color(
-                red: Double(run.fgR) / 255.0,
-                green: Double(run.fgG) / 255.0,
-                blue: Double(run.fgB) / 255.0
-            )
-            // Only apply foreground if not all zeros (default/unstyled)
-            if run.fgR != 0 || run.fgG != 0 || run.fgB != 0 {
-                attr.foregroundColor = shouldSoften ? fg.opacity(alpha) : fg
-            } else {
-                attr.foregroundColor = shouldSoften ? theme.agentTextFg.opacity(alpha) : theme.agentTextFg
-            }
-            // Apply background if non-zero, or tint inline code spans cleanly against the dark code surface.
+            result += buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: monospaced, inlineCodePill: false)
+        }
+        return result
+    }
+
+    private func buildAttributedRun(_ run: Wire.StyledTextRun, baseFontSize: CGFloat, monospaced: Bool, inlineCodePill: Bool) -> AttributedString {
+        var attr = AttributedString(run.text)
+        let isLink = run.linkURL != nil
+        let shouldSoften = softenProse && !monospaced && !run.bold && !run.code && !isLink
+        let alpha = shouldSoften ? ConversationMetrics.proseOpacity : 1.0
+        let fg = Color(
+            red: Double(run.fgR) / 255.0,
+            green: Double(run.fgG) / 255.0,
+            blue: Double(run.fgB) / 255.0
+        )
+        // Only apply foreground if not all zeros (default/unstyled)
+        if run.fgR != 0 || run.fgG != 0 || run.fgB != 0 {
+            attr.foregroundColor = shouldSoften ? fg.opacity(alpha) : fg
+        } else {
+            attr.foregroundColor = shouldSoften ? theme.agentTextFg.opacity(alpha) : theme.agentTextFg
+        }
+        // Non-code runs or monospaced code blocks apply background directly; inline code pills draw rounded backgrounds via TextRenderer.
+        if !inlineCodePill || !run.code {
             if run.bgR != 0 || run.bgG != 0 || run.bgB != 0 {
                 attr.backgroundColor = Color(
                     red: Double(run.bgR) / 255.0,
@@ -63,27 +96,26 @@ struct AgentStyledLine: View {
             } else if run.code && !monospaced {
                 attr.backgroundColor = theme.agentCodeBg
             }
-            let runMonospaced = monospaced || run.code
-            let design: Font.Design = runMonospaced ? .monospaced : .default
-            let scale: CGFloat = (run.code && !monospaced) ? ConversationMetrics.inlineCodeScale : 1
-            if run.bold && run.italic {
-                attr.font = Typography.relative(to: baseFontSize, scale: scale, weight: .bold, design: design).italic()
-            } else if run.bold {
-                attr.font = Typography.relative(to: baseFontSize, scale: scale, weight: .bold, design: design)
-            } else if run.italic {
-                attr.font = Typography.relative(to: baseFontSize, scale: scale, design: design).italic()
-            } else if runMonospaced {
-                attr.font = Typography.relative(to: baseFontSize, scale: scale, design: .monospaced)
-            }
-            if run.underline {
-                attr.underlineStyle = .single
-            }
-            if let url = safeLinkURL(run.linkURL) {
-                attr.link = url
-            }
-            result += attr
         }
-        return result
+        let runMonospaced = monospaced || run.code
+        let design: Font.Design = runMonospaced ? .monospaced : .default
+        let scale: CGFloat = (run.code && !monospaced) ? ConversationMetrics.inlineCodeScale : 1
+        if run.bold && run.italic {
+            attr.font = Typography.relative(to: baseFontSize, scale: scale, weight: .semibold, design: design).italic()
+        } else if run.bold {
+            attr.font = Typography.relative(to: baseFontSize, scale: scale, weight: .semibold, design: design)
+        } else if run.italic {
+            attr.font = Typography.relative(to: baseFontSize, scale: scale, design: design).italic()
+        } else if runMonospaced {
+            attr.font = Typography.relative(to: baseFontSize, scale: scale, design: .monospaced)
+        }
+        if run.underline {
+            attr.underlineStyle = .single
+        }
+        if let url = safeLinkURL(run.linkURL) {
+            attr.link = url
+        }
+        return attr
     }
 
     private var shouldScrollHorizontally: Bool {
