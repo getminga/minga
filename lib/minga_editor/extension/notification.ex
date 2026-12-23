@@ -9,6 +9,7 @@ defmodule MingaEditor.Extension.Notification do
   alias Minga.Extension.InvocationContext
   alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.EditorAPI
+  alias MingaEditor.Handlers.Notifications
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Notification, as: UINotification
@@ -49,6 +50,7 @@ defmodule MingaEditor.Extension.Notification do
       when is_binary(title) and is_list(opts) do
     {:extension, ext_name} = source = require_extension_source!()
     level = validate_level!(Keyword.get(opts, :level, :info))
+    auto_dismiss_ms = validate_auto_dismiss_ms!(Keyword.get(opts, :auto_dismiss_ms))
 
     local_id =
       opts
@@ -65,7 +67,7 @@ defmodule MingaEditor.Extension.Notification do
         title: title,
         body: Keyword.get(opts, :body),
         source: Keyword.get(opts, :source_label, Atom.to_string(ext_name)),
-        auto_dismiss_ms: Keyword.get(opts, :auto_dismiss_ms),
+        auto_dismiss_ms: auto_dismiss_ms,
         actions: actions,
         owner_source: source
       )
@@ -77,7 +79,7 @@ defmodule MingaEditor.Extension.Notification do
         state
       end
 
-    %{state | feedback: Feedback.upsert_notification(state.feedback, notification)}
+    Notifications.publish(state, notification)
   end
 
   @doc "Dismisses a notification owned by the calling extension source."
@@ -113,6 +115,16 @@ defmodule MingaEditor.Extension.Notification do
 
   defp validate_level!(level) do
     raise ArgumentError, "invalid extension notification level: #{inspect(level)}"
+  end
+
+  @spec validate_auto_dismiss_ms!(term()) :: non_neg_integer() | nil
+  defp validate_auto_dismiss_ms!(nil), do: nil
+
+  defp validate_auto_dismiss_ms!(ms) when is_integer(ms) and ms >= 0, do: ms
+
+  defp validate_auto_dismiss_ms!(invalid) do
+    raise ArgumentError,
+          "invalid extension notification auto_dismiss_ms: #{inspect(invalid)}"
   end
 
   @spec normalize_actions([action_spec()], {:extension, atom()}) :: [Action.t()]

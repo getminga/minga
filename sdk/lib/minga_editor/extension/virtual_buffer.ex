@@ -12,7 +12,11 @@ defmodule MingaEditor.Extension.VirtualBuffer do
   @type open_result :: {:ok, state(), pid()} | {:error, term()}
   @type close_result :: {:ok, state()} | {:error, term()}
 
-  @doc "Opens a source-owned virtual buffer, reusing a live buffer with the same `{source, key}`."
+  @doc """
+  Opens a source-owned virtual buffer, reusing a live buffer with the same `{source, key}`.
+
+  Because `:editor_action` and `:buffer_saved` handlers run in a short-lived worker process, open virtual buffers from registered commands or `AsyncJob.on_result/3` so buffer monitors and ownership remain attached to the editor process.
+  """
   @spec open(state(), Spec.t()) :: open_result()
   def open(_state, _spec), do: raise("minga_sdk is compile-time only")
 

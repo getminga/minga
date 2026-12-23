@@ -164,10 +164,13 @@ defmodule MingaEditor.Extension.VirtualBuffer do
       filename_hint: spec.filename_hint
     }
 
-    if entry.title == spec.title do
-      reuse_in_place(state, pid, entry, attrs, spec.activate?)
-    else
-      replace_with_new_buffer(state, source, pid, entry.key, attrs, spec.activate?)
+    with {:ok, _title} <- validate_title(spec.title),
+         {:ok, _content} <- validate_content(spec.content) do
+      if entry.title == spec.title do
+        reuse_in_place(state, pid, entry, attrs, spec.activate?)
+      else
+        replace_with_new_buffer(state, source, pid, entry.key, attrs, spec.activate?)
+      end
     end
   end
 
@@ -213,14 +216,16 @@ defmodule MingaEditor.Extension.VirtualBuffer do
   defp start_virtual_buffer(state, attrs) do
     filetype = resolve_filetype(attrs.filetype, attrs.filename_hint)
 
-    with {:ok, cursor} <- validate_cursor(attrs.cursor),
+    with {:ok, title} <- validate_title(attrs.title),
+         {:ok, content} <- validate_content(attrs.content),
+         {:ok, cursor} <- validate_cursor(attrs.cursor),
          {:ok, compiled} <- prepare_decorations(attrs.decorations, state.appearance.theme),
          {:ok, pid} <-
            Buffer.start_link(
-             content: attrs.content,
+             content: content,
              buffer_type: :nofile,
              read_only: true,
-             buffer_name: attrs.title,
+             buffer_name: title,
              filetype: filetype,
              options_server: state.interaction.options_server
            ) do
@@ -257,12 +262,14 @@ defmodule MingaEditor.Extension.VirtualBuffer do
 
   @spec replace_in_place(EditorState.t(), pid(), VirtualBuffers.entry(), map()) :: open_result()
   defp replace_in_place(state, pid, _entry, attrs) do
-    with {:ok, compiled} <- prepare_decorations(attrs.decorations, state.appearance.theme),
+    with {:ok, title} <- validate_title(attrs.title),
+         {:ok, content} <- validate_content(attrs.content),
+         {:ok, compiled} <- prepare_decorations(attrs.decorations, state.appearance.theme),
          {:ok, cursor} <- resolve_update_cursor(pid, attrs.cursor) do
       :ok =
         Buffer.replace_content_with_decorations(
           pid,
-          attrs.content,
+          content,
           fn decs ->
             Decorations.batch(decs, &apply_prepared_decorations(&1, compiled))
           end,
@@ -271,7 +278,7 @@ defmodule MingaEditor.Extension.VirtualBuffer do
 
       lifecycle =
         BufferLifecycle.update_virtual_buffer(state.buffer_lifecycle, pid, %{
-          title: attrs.title,
+          title: title,
           meta: attrs.meta
         })
 
@@ -288,7 +295,9 @@ defmodule MingaEditor.Extension.VirtualBuffer do
   defp swap_buffer(state, source, old_pid, entry, attrs) do
     was_active? = state.workspace.buffers.active == old_pid
 
-    with {:ok, _compiled} <- prepare_decorations(attrs.decorations, state.appearance.theme),
+    with {:ok, _title} <- validate_title(attrs.title),
+         {:ok, _content} <- validate_content(attrs.content),
+         {:ok, _compiled} <- prepare_decorations(attrs.decorations, state.appearance.theme),
          {:ok, cursor} <- resolve_update_cursor(old_pid, attrs.cursor),
          {:ok, new_pid} <- start_virtual_buffer(state, %{attrs | cursor: cursor}),
          {:ok, installed} <-
@@ -331,16 +340,19 @@ defmodule MingaEditor.Extension.VirtualBuffer do
   @spec build_update_attrs(pid(), VirtualBuffers.entry(), Spec.t() | keyword() | map()) ::
           {:ok, map()} | {:error, term()}
   defp build_update_attrs(_pid, entry, %Spec{} = spec) do
-    {:ok,
-     %{
-       title: spec.title,
-       content: spec.content,
-       decorations: spec.decorations,
-       cursor: spec.cursor,
-       meta: if(is_nil(spec.meta), do: entry.meta, else: spec.meta),
-       filetype: spec.filetype,
-       filename_hint: spec.filename_hint
-     }}
+    with {:ok, title} <- validate_title(spec.title),
+         {:ok, content} <- validate_content(spec.content) do
+      {:ok,
+       %{
+         title: title,
+         content: content,
+         decorations: spec.decorations,
+         cursor: spec.cursor,
+         meta: if(is_nil(spec.meta), do: entry.meta, else: spec.meta),
+         filetype: spec.filetype,
+         filename_hint: spec.filename_hint
+       }}
+    end
   end
 
   defp build_update_attrs(pid, entry, opts) when is_list(opts) do
@@ -348,11 +360,12 @@ defmodule MingaEditor.Extension.VirtualBuffer do
   end
 
   defp build_update_attrs(pid, entry, %{} = opts) do
-    with {:ok, content} <- fetch_or_read_content(pid, opts),
+    with {:ok, title} <- validate_title(Map.get(opts, :title, entry.title)),
+         {:ok, content} <- fetch_or_read_content(pid, opts),
          {:ok, decorations} <- fetch_or_preserve_decorations(pid, opts) do
       {:ok,
        %{
-         title: Map.get(opts, :title, entry.title),
+         title: title,
          content: content,
          decorations: decorations,
          cursor: Map.get(opts, :cursor),
@@ -363,15 +376,27 @@ defmodule MingaEditor.Extension.VirtualBuffer do
     end
   end
 
-  @spec fetch_or_read_content(pid(), map()) :: {:ok, String.t()} | {:error, :closed_buffer}
+  @spec fetch_or_read_content(pid(), map()) ::
+          {:ok, String.t()} | {:error, :closed_buffer | {:invalid_content, term()}}
   defp fetch_or_read_content(_pid, %{content: content}) when is_binary(content),
     do: {:ok, content}
+
+  defp fetch_or_read_content(_pid, %{content: bad}),
+    do: {:error, {:invalid_content, bad}}
 
   defp fetch_or_read_content(pid, _opts) do
     {:ok, Buffer.content(pid)}
   catch
     :exit, _reason -> {:error, :closed_buffer}
   end
+
+  @spec validate_title(term()) :: {:ok, String.t()} | {:error, {:invalid_title, term()}}
+  defp validate_title(title) when is_binary(title), do: {:ok, title}
+  defp validate_title(invalid), do: {:error, {:invalid_title, invalid}}
+
+  @spec validate_content(term()) :: {:ok, String.t()} | {:error, {:invalid_content, term()}}
+  defp validate_content(content) when is_binary(content), do: {:ok, content}
+  defp validate_content(invalid), do: {:error, {:invalid_content, invalid}}
 
   @spec fetch_or_preserve_decorations(pid(), map()) ::
           {:ok, term()} | {:error, :closed_buffer}

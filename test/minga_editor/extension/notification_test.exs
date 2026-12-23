@@ -6,6 +6,8 @@ defmodule MingaEditor.Extension.NotificationTest do
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.AsyncJob
+  alias MingaEditor.Extension.EventEffect
+  alias MingaEditor.Extension.EventEffect.Result, as: EventEffectResult
   alias MingaEditor.Extension.Notification, as: ExtensionNotification
   alias MingaEditor.Extension.SourceFinalizer
   alias MingaEditor.Handlers.GuiActionHandler
@@ -207,6 +209,114 @@ defmodule MingaEditor.Extension.NotificationTest do
     assert NotificationCenter.find(finalized.feedback.notifications, "ext:#{name_a}:one") == nil
     assert NotificationCenter.find(finalized.feedback.notifications, "ext:#{name_b}:one") != nil
     assert NotificationCenter.find(finalized.feedback.notifications, "core:info") != nil
+  end
+
+  test "publish/3 schedules auto_dismiss_ms on native_gui backend and invalid values raise", %{
+    state: state,
+    source_a: {:extension, name_a} = source_a
+  } do
+    gui_state = %{state | frontend: %Frontend{port_manager: nil, backend: :native_gui}}
+
+    assert_raise ArgumentError, ~r/auto_dismiss_ms/, fn ->
+      InvocationContext.with_source(source_a, fn ->
+        ExtensionNotification.publish(gui_state, "Bad", auto_dismiss_ms: -1)
+      end)
+    end
+
+    assert_raise ArgumentError, ~r/auto_dismiss_ms/, fn ->
+      InvocationContext.with_source(source_a, fn ->
+        ExtensionNotification.publish(gui_state, "Bad", auto_dismiss_ms: :soon)
+      end)
+    end
+
+    updated =
+      InvocationContext.with_source(source_a, fn ->
+        ExtensionNotification.publish(gui_state, "Fading",
+          id: :fade,
+          level: :info,
+          auto_dismiss_ms: 50
+        )
+      end)
+
+    scoped_id = "ext:#{name_a}:fade"
+    notification = NotificationCenter.find(updated.feedback.notifications, scoped_id)
+    assert is_reference(notification.dismiss_ref)
+    dismiss_ref = notification.dismiss_ref
+
+    assert_receive {:dismiss_notification, ^scoped_id, ^dismiss_ref}
+
+    dismissed = Feedback.dismiss_notification(updated.feedback, scoped_id, dismiss_ref)
+    assert NotificationCenter.find(dismissed.notifications, scoped_id) == nil
+  end
+
+  test "EventEffect.apply/2 re-schedules auto_dismiss_ms on the editor process after worker commit",
+       %{
+         state: state,
+         source_a: {:extension, name_a} = source_a
+       } do
+    gui_state = %{state | frontend: %Frontend{port_manager: nil, backend: :native_gui}}
+    scoped_id = "ext:#{name_a}:worker_fade"
+
+    {candidate, worker_ref} =
+      Task.async(fn ->
+        published =
+          InvocationContext.with_source(source_a, fn ->
+            ExtensionNotification.publish(gui_state, "From worker",
+              id: :worker_fade,
+              level: :success,
+              auto_dismiss_ms: 50
+            )
+          end)
+
+        ref = NotificationCenter.find(published.feedback.notifications, scoped_id).dismiss_ref
+        {published, ref}
+      end)
+      |> Task.await()
+
+    request = EventEffect.request(gui_state, {:buffer_saved, self()})
+
+    outcome =
+      Outcome.completed(request, %EventEffectResult{
+        status: :handled,
+        state: candidate,
+        jobs: [],
+        failures: []
+      })
+
+    {committed, _outcome} = EventEffect.apply(gui_state, outcome)
+    committed_notification = NotificationCenter.find(committed.feedback.notifications, scoped_id)
+    assert is_reference(committed_notification.dismiss_ref)
+    assert committed_notification.dismiss_ref != worker_ref
+    committed_ref = committed_notification.dismiss_ref
+
+    assert_receive {:dismiss_notification, ^scoped_id, ^committed_ref}
+    dismissed = Feedback.dismiss_notification(committed.feedback, scoped_id, committed_ref)
+    assert NotificationCenter.find(dismissed.notifications, scoped_id) == nil
+  end
+
+  test "publish/3 routes :error notifications through Handlers.Notifications with Messages action",
+       %{
+         state: state,
+         source_a: {:extension, name_a} = source_a
+       } do
+    updated =
+      InvocationContext.with_source(source_a, fn ->
+        ExtensionNotification.publish(state, "Sync failed",
+          id: :err_card,
+          level: :error,
+          body: "Connection refused"
+        )
+      end)
+
+    scoped_id = "ext:#{name_a}:err_card"
+    notification = NotificationCenter.find(updated.feedback.notifications, scoped_id)
+    assert notification.owner_source == source_a
+    assert notification.message == "Sync failed: Connection refused"
+
+    assert Enum.any?(
+             notification.actions,
+             &(&1.id == MingaEditor.UI.Notification.Action.messages_id())
+           )
   end
 
   defp quiesce_source(source) do

@@ -326,6 +326,55 @@ defmodule MingaEditor.Extension.VirtualBufferTest do
     assert Buffer.content(pid) == "original\n"
   end
 
+  test "open/2 and update/3 reject invalid title and content without crashing caller or leaking buffers",
+       %{state: state, source_a: source_a} do
+    refute Process.get(:trap_exit)
+
+    for bad_content <- [nil, ["a"], 123] do
+      assert {:error, {:invalid_content, ^bad_content}} =
+               InvocationContext.with_source(source_a, fn ->
+                 VirtualBuffer.open(state, %Spec{title: "BadContent", content: bad_content})
+               end)
+
+      assert InvocationContext.with_source(source_a, fn -> VirtualBuffer.list(state) end) == []
+      assert state.workspace.buffers.list == []
+    end
+
+    for bad_title <- [nil, 123, :bad] do
+      assert {:error, {:invalid_title, ^bad_title}} =
+               InvocationContext.with_source(source_a, fn ->
+                 VirtualBuffer.open(state, %Spec{title: bad_title, content: "ok\n"})
+               end)
+
+      assert InvocationContext.with_source(source_a, fn -> VirtualBuffer.list(state) end) == []
+      assert state.workspace.buffers.list == []
+    end
+
+    {:ok, state, pid} =
+      InvocationContext.with_source(source_a, fn ->
+        VirtualBuffer.open(state, %Spec{title: "Valid", key: :valid, content: "original\n"})
+      end)
+
+    for bad_content <- [5, nil] do
+      assert {:error, {:invalid_content, ^bad_content}} =
+               InvocationContext.with_source(source_a, fn ->
+                 VirtualBuffer.update(state, :valid, content: bad_content)
+               end)
+
+      assert Process.alive?(pid)
+      assert Buffer.content(pid) == "original\n"
+    end
+
+    assert {:error, {:invalid_title, 123}} =
+             InvocationContext.with_source(source_a, fn ->
+               VirtualBuffer.update(state, :valid, title: 123)
+             end)
+
+    assert Process.alive?(pid)
+    assert Buffer.content(pid) == "original\n"
+    assert Buffer.buffer_name(pid) == "Valid"
+  end
+
   test "ownership isolates find/update/close/list across sources", %{
     state: state,
     source_a: source_a,

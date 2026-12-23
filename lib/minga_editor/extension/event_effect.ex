@@ -20,6 +20,7 @@ defmodule MingaEditor.Extension.EventEffect do
   alias MingaEditor.Extension.EventDispatcher
   alias MingaEditor.Extension.EventHandler
   alias MingaEditor.Extension.RepositoryJob
+  alias MingaEditor.Handlers.Notifications
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -204,6 +205,7 @@ defmodule MingaEditor.Extension.EventEffect do
 
     case EditorState.accept_extension_event_result(current, base_state, result.state) do
       {:ok, state} ->
+        state = Notifications.schedule_committed_dismissals(state, base_state)
         state = result_feedback(state, result, event)
         {submit_jobs(state, result.jobs), outcome}
 
