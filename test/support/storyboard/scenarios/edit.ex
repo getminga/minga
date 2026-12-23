@@ -348,19 +348,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         reach: "esc g g ] h z z SPC h m",
         recognize: fn model ->
           # Selection and scrolling may move the heading off screen. Unlike a code hover, this focused inline-only offer has no footer actions.
-          match?(
-            %{focused?: true, actions?: false, open_label: nil, offer_id: id} when is_integer(id),
-            model.ui.hover_popup
-          )
+          case Model.popover_card(model, :hover) do
+            %{focused?: true, actions: [], offer: offer} when offer > 0 -> true
+            _ -> false
+          end
         end,
         checks: [
           Check.new("the modeline facts open in the ordinary focused hover", fn model ->
             assert Model.open?(model, :hover_popup)
             assert model.focus.surface == :hover_popup
             assert model.mode == :normal
+            card = Model.popover_card(model, :hover)
 
-            assert Enum.any?(model.ui.hover_popup.content_lines, fn line ->
-                     Enum.any?(line.segments, &match?(%{style: {:link, _, _}}, &1))
+            assert Enum.any?(card.blocks, fn block ->
+                     Enum.any?(block.spans, &(&1.link_id > 0))
                    end)
 
             model

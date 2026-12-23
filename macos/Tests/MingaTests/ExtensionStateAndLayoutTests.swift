@@ -79,41 +79,45 @@ struct ExtensionOverlayStateTests {
     }
 }
 
-// MARK: - ExtensionPanelState
+// MARK: - PopoverCardCollectionState
 
-@Suite("ExtensionPanelState")
+@Suite("PopoverCardCollectionState")
 @MainActor
 struct ExtensionPanelStateTests {
-    @Test("update drops invisible panels")
+    private func card(id: UInt64, placement: Wire.PopoverPlacement, offer: UInt64 = 1) -> Wire.PopoverCard {
+        Wire.PopoverCard(surface: .extensionPanel, cardID: id, offer: offer, placement: placement, title: "Panel \(id)")
+    }
+
+    @Test("update drops hidden cards")
     func dropsInvisible() {
-        let state = ExtensionPanelState()
+        let state = PopoverCardCollectionState(surface: .extensionPanel)
         state.update([
-            panelEntry(id: "a", position: 1, visible: true),
-            panelEntry(id: "b", position: 1, visible: false),
+            card(id: 1, placement: .dockRight, offer: 1),
+            card(id: 2, placement: .dockRight, offer: 0),
         ])
 
-        #expect(state.panels.map(\.panelID) == ["a"])
-        #expect(state.hasVisiblePanels)
+        #expect(state.cards.map(\.cardID) == [1])
+        #expect(state.hasVisibleCards)
     }
 
-    @Test("panels(forPosition:) routes by bottom/right/float")
+    @Test("cards(for:) routes by dockBottom/dockRight/floating")
     func routesByPosition() {
-        let state = ExtensionPanelState()
+        let state = PopoverCardCollectionState(surface: .extensionPanel)
         state.update([
-            panelEntry(id: "bottom", position: 0),
-            panelEntry(id: "right", position: 1),
-            panelEntry(id: "float", position: 2),
+            card(id: 1, placement: .dockBottom),
+            card(id: 2, placement: .dockRight),
+            card(id: 3, placement: .floating),
         ])
 
-        #expect(state.panels(forPosition: 0).map(\.panelID) == ["bottom"])
-        #expect(state.panels(forPosition: 1).map(\.panelID) == ["right"])
-        #expect(state.panels(forPosition: 2).map(\.panelID) == ["float"])
+        #expect(state.cards(for: .dockBottom).map(\.cardID) == [1])
+        #expect(state.cards(for: .dockRight).map(\.cardID) == [2])
+        #expect(state.cards(for: .floating).map(\.cardID) == [3])
     }
 
-    @Test("no visible panels reported when empty")
+    @Test("no visible cards reported when empty")
     func emptyHasNoPanels() {
-        let state = ExtensionPanelState()
-        #expect(!state.hasVisiblePanels)
+        let state = PopoverCardCollectionState(surface: .extensionPanel)
+        #expect(!state.hasVisibleCards)
     }
 }
 
@@ -210,7 +214,7 @@ struct PanelCrossSizeTests {
     @Test("percent resolves against the basis")
     func percentOfBasis() {
         let size = ContentView<Color>.panelCrossSize(
-            sizeType: 0, sizeValue: 30, cellExtent: 8, basis: 1000, minimum: 160
+            extentKind: .percent, extentValue: 30, cellExtent: 8, basis: 1000, minimum: 160
         )
         #expect(size == 300)
     }
@@ -218,7 +222,7 @@ struct PanelCrossSizeTests {
     @Test("lines resolves against the cell extent")
     func linesByCellExtent() {
         let size = ContentView<Color>.panelCrossSize(
-            sizeType: 1, sizeValue: 20, cellExtent: 8, basis: 1000, minimum: 160
+            extentKind: .lines, extentValue: 20, cellExtent: 8, basis: 1000, minimum: 160
         )
         #expect(size == 160)
     }
@@ -226,7 +230,7 @@ struct PanelCrossSizeTests {
     @Test("tiny requests clamp up to the minimum")
     func clampsToMinimum() {
         let size = ContentView<Color>.panelCrossSize(
-            sizeType: 0, sizeValue: 1, cellExtent: 8, basis: 1000, minimum: 160
+            extentKind: .percent, extentValue: 1, cellExtent: 8, basis: 1000, minimum: 160
         )
         #expect(size == 160)
     }
@@ -234,7 +238,7 @@ struct PanelCrossSizeTests {
     @Test("oversized requests clamp to 80% of the basis")
     func clampsToBasisFraction() {
         let size = ContentView<Color>.panelCrossSize(
-            sizeType: 0, sizeValue: 95, cellExtent: 8, basis: 1000, minimum: 160
+            extentKind: .percent, extentValue: 95, cellExtent: 8, basis: 1000, minimum: 160
         )
         #expect(size == 800)
     }

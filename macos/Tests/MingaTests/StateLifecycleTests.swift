@@ -50,112 +50,72 @@ struct CompletionStateLifecycleTests {
     }
 }
 
-// MARK: - HoverPopupState
+// MARK: - PopoverCardState
 
-@Suite("HoverPopupState Lifecycle")
-struct HoverPopupStateLifecycleTests {
-    private func line(_ text: String) -> Wire.HoverLine {
-        Wire.HoverLine(lineType: .text, segments: [
-            Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text),
-        ])
+@Suite("PopoverCardState Lifecycle")
+struct PopoverCardStateLifecycleTests {
+    @Test("replace, hide, and show install one complete hover card")
+    @MainActor func hoverLifecycle() {
+        let state = PopoverCardState(surface: .hover)
+        state.update(Wire.PopoverCard(
+            surface: .hover, offer: 72, anchorRow: 2, anchorCol: 3,
+            actions: [Wire.PopoverAction(actionID: "open", label: "Open docs")],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "composed")]
+        ))
+        #expect(state.isVisible)
+        #expect(state.card.offer == 72)
+        #expect(state.card.actions.first?.label == "Open docs")
+
+        state.hide()
+        #expect(!state.isVisible)
+        #expect(state.card.offer == 0)
+
+        state.update(Wire.PopoverCard(
+            surface: .hover, offer: 73, anchorRow: 8, anchorCol: 9,
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "fresh")]
+        ))
+        #expect(state.card.blocks.first?.text == "fresh")
+        #expect(state.card.actions.isEmpty)
     }
 
-    @Test("composed payload and action install one complete content value")
-    @MainActor func composedUpdate() {
-        let state = HoverPopupState()
-        state.update(
-            visible: true,
-            anchorRow: 2,
-            anchorCol: 3,
-            focused: false,
-            scrollOffset: 0,
-            rawLines: [line("composed")],
-            openAction: .init(id: 72, showsActions: true, openLabel: "Open docs")
-        )
+    @Test("replace, hide, and show install one complete signature help card")
+    @MainActor func signatureHelpLifecycle() {
+        let state = PopoverCardState(surface: .signatureHelp)
+        state.update(Wire.PopoverCard(
+            surface: .signatureHelp, offer: 1, anchorRow: 2, anchorCol: 3,
+            title: "old(a)", subtitle: "Argument 1 · a"
+        ))
+        state.update(Wire.PopoverCard(
+            surface: .signatureHelp, offer: 2, anchorRow: 5, anchorCol: 6,
+            title: "replacement(b)", subtitle: "Argument 1 · b",
+            blocks: [Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "docs b")]
+        ))
+        #expect(state.card.anchorRow == 5)
+        #expect(state.card.title == "replacement(b)")
+        #expect(state.card.blocks.first?.text == "docs b")
 
-        #expect(state.content?.offer == .init(id: 72, showsActions: true, openLabel: "Open docs"))
-        #expect(state.content?.lines.first?.segments.first?.text == "composed")
+        state.hide()
+        #expect(!state.isVisible)
     }
 
-    @Test("action without current content is discarded")
-    @MainActor func unmatchedAction() {
-        let state = HoverPopupState()
-        state.updateOpenAction(.init(id: 82, showsActions: true, openLabel: "Stale action"))
-        state.update(visible: true, anchorRow: 4, anchorCol: 5, focused: true, scrollOffset: 0, rawLines: [line("later payload")])
+    @Test("replace, hide, and show install one complete float popup card")
+    @MainActor func floatPopupLifecycle() {
+        let state = PopoverCardState(surface: .floatPopup)
+        state.update(Wire.PopoverCard(
+            surface: .floatPopup, offer: 1, placement: .floating,
+            title: "Old", blocks: [Wire.PopoverBlock(kind: .paragraph, text: "old")]
+        ))
+        state.update(Wire.PopoverCard(
+            surface: .floatPopup, offer: 2, placement: .floating,
+            extentKind: .lines, extentValue: 20,
+            title: "Replacement", blocks: [Wire.PopoverBlock(kind: .paragraph, text: "replacement")]
+        ))
+        #expect(state.card.title == "Replacement")
+        #expect(state.card.extentValue == 20)
+        #expect(state.card.blocks.first?.text == "replacement")
 
-        #expect(state.content?.offer == nil)
-        #expect(state.content?.lines.first?.segments.first?.text == "later payload")
-    }
-
-    @Test("replacement retains active action while hide resets all content")
-    @MainActor func replacementAndHide() {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 1, anchorCol: 2, focused: false, scrollOffset: 0, rawLines: [line("old")])
-        state.updateOpenAction(.init(id: 93, showsActions: false, openLabel: "Open"))
-        state.update(visible: true, anchorRow: 6, anchorCol: 7, focused: true, scrollOffset: 1, rawLines: [line("skip"), line("replacement")])
-
-        #expect(state.content?.anchorRow == 6)
-        #expect(state.content?.visibleLines.first?.segments.first?.text == "replacement")
-        #expect(state.content?.offer?.id == 93)
-
-        state.update(visible: false, anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, rawLines: [])
-        #expect(state.content == nil)
-
-        state.update(visible: true, anchorRow: 8, anchorCol: 9, focused: false, scrollOffset: 0, rawLines: [line("fresh")])
-        #expect(state.content?.lines.first?.segments.first?.text == "fresh")
-        #expect(state.content?.offer == nil)
-    }
-}
-
-// MARK: - SignatureHelpState
-
-@Suite("SignatureHelpState Lifecycle")
-struct SignatureHelpStateLifecycleTests {
-    private func signature(_ label: String, parameter: String) -> Wire.Signature {
-        Wire.Signature(label: label, documentation: "docs \(label)", parameters: [
-            Wire.SignatureParameter(label: parameter, documentation: "docs \(parameter)"),
-        ])
-    }
-
-    @Test("replace, hide, and show install one complete presentation")
-    @MainActor func replacementLifecycle() {
-        let state = SignatureHelpState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, activeSignature: 0, activeParameter: 0, rawSignatures: [signature("old(a)", parameter: "a")])
-        state.update(visible: true, anchorRow: 5, anchorCol: 6, activeSignature: 0, activeParameter: 0, rawSignatures: [signature("replacement(b)", parameter: "b")])
-
-        #expect(state.content?.anchorRow == 5)
-        #expect(state.content?.signatures.map(\.label) == ["replacement(b)"])
-        #expect(state.content?.signatures.first?.parameters.first?.documentation == "docs b")
-
-        state.update(visible: false, anchorRow: 0, anchorCol: 0, activeSignature: 0, activeParameter: 0, rawSignatures: [])
-        #expect(state.content == nil)
-
-        state.update(visible: true, anchorRow: 7, anchorCol: 8, activeSignature: 0, activeParameter: 0, rawSignatures: [signature("fresh(c)", parameter: "c")])
-        #expect(state.content?.signatures.map(\.label) == ["fresh(c)"])
-    }
-}
-
-// MARK: - FloatPopupState
-
-@Suite("FloatPopupState Lifecycle")
-struct FloatPopupStateLifecycleTests {
-    @Test("replace, hide, and show install one complete presentation")
-    @MainActor func replacementLifecycle() {
-        let state = FloatPopupState()
-        state.update(visible: true, width: 40, height: 10, title: "Old", lines: ["old"])
-        state.update(visible: true, width: 60, height: 20, title: "Replacement", lines: ["replacement"])
-
-        #expect(state.content?.title == "Replacement")
-        #expect(state.content?.width == 60)
-        #expect(state.content?.height == 20)
-        #expect(state.content?.lines == ["replacement"])
-
-        state.update(visible: false, width: 0, height: 0, title: "", lines: [])
-        #expect(state.content == nil)
-
-        state.update(visible: true, width: 30, height: 8, title: "Fresh", lines: ["fresh"])
-        #expect(state.content?.title == "Fresh")
-        #expect(state.content?.lines == ["fresh"])
+        state.hide()
+        #expect(!state.isVisible)
     }
 }
 

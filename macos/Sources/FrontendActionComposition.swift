@@ -106,7 +106,14 @@ nonisolated public enum FrontendActionComposition {
     public static func outbound(_ action: StructuredListView.Action) -> OutboundAction {
         switch action {
         case .trigger(let surface, let offer, let actionID, let rowID):
-            .surfaceAction(surface: surface, offer: offer, actionID: actionID, rowID: rowID)
+            .surfaceAction(surface: .structuredList(surface), offer: offer, actionID: actionID, rowID: rowID)
+        }
+    }
+
+    public static func outbound(_ action: PopoverCardView.Action) -> OutboundAction {
+        switch action {
+        case .trigger(let surface, let offer, let actionID, let rowID):
+            .surfaceAction(surface: .popoverCard(surface), offer: offer, actionID: actionID, rowID: rowID)
         }
     }
 

@@ -308,7 +308,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.action()}
           | {:install_output_drawer_action, non_neg_integer(),
              MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
-          | {:surface_action, 0 | 1, pos_integer(), binary(), non_neg_integer()}
+          | {:surface_action, 0 | 1 | 128 | 129 | 130 | 131, pos_integer(), binary(),
+             non_neg_integer()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -899,6 +900,24 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         :error
 
       action_id == "visit" and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id in [128, 129, 130, 131] and offer > 0 and action_len > 0 do
+    cond do
+      action_id in ["open", "actions", "focus", "copy", "close"] and row_id != 0 ->
+        :error
+
+      action_id == "link" and row_id == 0 ->
         :error
 
       true ->

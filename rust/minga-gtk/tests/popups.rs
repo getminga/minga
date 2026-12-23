@@ -22,12 +22,12 @@ use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
-use minga_wire::generated::enums::NotificationLevel;
+use minga_wire::generated::enums::PopoverBlockKind;
+use minga_wire::generated::enums::{NotificationLevel, PopoverCardSurface, PopoverPlacement};
 use minga_wire::generated::messages::{
-    GuiNotifications, GuiOutputDrawer, GuiStructuredList, GuiTasksDrawer, NotificationCard,
-    NotificationCardAction,
+    GuiNotifications, GuiOutputDrawer, GuiPopoverCard, GuiStructuredList, GuiTasksDrawer,
+    NotificationCard, NotificationCardAction, PopoverBlock,
 };
-use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
 use minga_wire::outbound::{GuiAction, Outbound, OutputDrawerCommand};
 
 const CHILD: &str = "MINGA_POPUPS_TEST_CHILD";
@@ -170,12 +170,20 @@ fn dismissal_waits_for_the_committed_frame() {
         vec![
             theme(1),
             notifications(vec![folded.clone(), old.clone(), latest, running.clone()]),
-            Command::GuiFloatPopup(GuiFloatPopup::Visible(FloatPopup {
-                width: 30,
-                height: 4,
+            Command::GuiPopoverCard(GuiPopoverCard {
+                surface_id: PopoverCardSurface::FloatPopup,
+                card_id: 0,
+                offer: 5,
+                placement: PopoverPlacement::Floating,
+                flags: 0x05,
                 title: b"Help".to_vec(),
-                lines: vec![b"Help text".to_vec()],
-            })),
+                blocks: vec![PopoverBlock {
+                    kind: PopoverBlockKind::Paragraph,
+                    text: b"Help text".to_vec(),
+                    ..PopoverBlock::default()
+                }],
+                ..GuiPopoverCard::default()
+            }),
         ],
     );
     present(2, 1, vec![]);
@@ -232,7 +240,12 @@ fn dismissal_waits_for_the_committed_frame() {
             GuiAction::NotificationDismiss {
                 id: b"first error".to_vec(),
             },
-            GuiAction::FloatPopupDismiss,
+            GuiAction::SurfaceAction {
+                surface_id: 130,
+                offer: 5,
+                action_id: b"close".to_vec(),
+                row_id: 0,
+            },
         ]
     );
 
@@ -245,7 +258,12 @@ fn dismissal_waits_for_the_committed_frame() {
                 notification(b"second warning", true),
                 running.clone(),
             ]),
-            Command::GuiFloatPopup(GuiFloatPopup::Hidden),
+            Command::GuiPopoverCard(GuiPopoverCard {
+                surface_id: PopoverCardSurface::FloatPopup,
+                card_id: 0,
+                offer: 0,
+                ..GuiPopoverCard::default()
+            }),
         ],
     );
     assert!(!float_widget.is_visible());

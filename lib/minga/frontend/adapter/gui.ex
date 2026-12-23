@@ -22,20 +22,17 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.Frontend.Adapter.GUI.EncodedFrame
   alias Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoder
-  alias Minga.Frontend.Adapter.GUI.ExtensionPanelEncoder
   alias Minga.Frontend.Adapter.GUI.FileTreeEncoder
-  alias Minga.Frontend.Adapter.GUI.FloatPopupEncoder
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
   alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
   alias Minga.Frontend.Adapter.GUI.GutterSeparatorEncoder
-  alias Minga.Frontend.Adapter.GUI.HoverPopupEncoder
   alias Minga.Frontend.Adapter.GUI.LineSpacingEncoder
   alias Minga.Frontend.Adapter.GUI.MinibufferEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
+  alias Minga.Frontend.Adapter.GUI.PopoverCardEncoder
   alias Minga.Frontend.Adapter.GUI.NotificationsEncoder
   alias Minga.Frontend.Adapter.GUI.ObservatoryEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
-  alias Minga.Frontend.Adapter.GUI.SignatureHelpEncoder
   alias Minga.Frontend.Adapter.GUI.SidebarsEncoder
   alias Minga.Frontend.Adapter.GUI.SplitSeparatorsEncoder
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
@@ -64,7 +61,6 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:act_menu, ActMenuEncoder},
     {:minibuffer, MinibufferEncoder},
     {:completion, CompletionEncoder},
-    {:signature_help, SignatureHelpEncoder},
     {:agent_chat, AgentChatEncoder},
     {:agent_queue, AgentQueueEncoder},
     {:agent_help, AgentHelpEncoder},
@@ -81,9 +77,7 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:install_output_drawer, InstallOutputDrawerEncoder},
     {:task_review, TaskReviewEncoder},
     {:extension_overlay, ExtensionOverlayEncoder},
-    {:extension_panel, ExtensionPanelEncoder},
-    {:hover_popup, HoverPopupEncoder},
-    {:float_popup, FloatPopupEncoder},
+    {:popover_cards, PopoverCardEncoder},
     {:line_spacing, LineSpacingEncoder},
     {:cursor_animation, CursorAnimationEncoder},
     {:config_state, ConfigStateEncoder},

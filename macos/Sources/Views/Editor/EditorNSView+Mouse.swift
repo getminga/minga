@@ -134,7 +134,7 @@ extension EditorNSView {
         let diagnostics = dispatcher.guiState.diagnosticsDrawerState.list
         if diagnostics.focused, diagnostics.offer != 0 {
             consumeLeftGestureTail = true
-            encoder.send(.surfaceAction(surface: .diagnostics, offer: diagnostics.offer, actionID: "close", rowID: 0))
+            encoder.send(.surfaceAction(surface: .structuredList(.diagnostics), offer: diagnostics.offer, actionID: "close", rowID: 0))
             return
         }
         // A focused quickfix drawer closes on a click outside it; once a jump hands the keyboard to the file,
@@ -142,7 +142,7 @@ extension EditorNSView {
         let quickfix = dispatcher.guiState.quickfixDrawerState.list
         if quickfix.focused, quickfix.offer != 0 {
             consumeLeftGestureTail = true
-            encoder.send(.surfaceAction(surface: .quickfix, offer: quickfix.offer, actionID: "close", rowID: 0))
+            encoder.send(.surfaceAction(surface: .structuredList(.quickfix), offer: quickfix.offer, actionID: "close", rowID: 0))
             return
         }
         // A focused Show output drawer closes on a click outside it, like Quickfix.
@@ -358,7 +358,7 @@ extension EditorNSView {
 
     package override func mouseMoved(with event: NSEvent) {
         guard !inLiveResize else { return }
-        if dispatcher.guiState.hoverPopupState.capturesPointer(at: event.locationInWindow, window: window) {
+        if dispatcher.guiState.hoverCardState.capturesPointer(at: event.locationInWindow, window: window) {
             // An AppKit tracking area still receives motion under a SwiftUI overlay.
             clearCommandHoverOnLeave()
             clearMotionHistory()

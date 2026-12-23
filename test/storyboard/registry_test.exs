@@ -9,6 +9,7 @@ defmodule Minga.Storyboard.RegistryTest do
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Explorer
   alias Minga.Test.Storyboard.Inventory
+  alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
 
@@ -97,12 +98,11 @@ defmodule Minga.Storyboard.RegistryTest do
 
     try do
       model = session |> Session.press("SPC c l i") |> Session.model()
-      assert %{visible?: true, focused?: true, content_lines: lines} = model.ui.hover_popup
+      card = Model.popover_card(model, :hover)
+      assert %{offer: offer, focused?: true, blocks: blocks} = card
+      assert offer > 0
 
-      text =
-        Enum.map_join(lines, "\n", fn line ->
-          Enum.map_join(line.segments, & &1.text)
-        end)
+      text = Enum.map_join(blocks, "\n", &Model.popover_block_text/1)
 
       assert text =~ "LSP Servers"
       assert text =~ "{:server_exited, 1}"
@@ -126,13 +126,15 @@ defmodule Minga.Storyboard.RegistryTest do
         assert focused |> Session.model() |> Registry.classify() == "code.hover.focused"
         model = focused |> Session.press("j j j j j j j j j j j j") |> Session.model()
 
-        assert %{visible?: true, focused?: true, actions?: true, content_lines: lines} =
-                 model.ui.hover_popup
+        card = Model.popover_card(model, :hover)
+        assert %{offer: offer, focused?: true, blocks: blocks} = card
+        assert offer > 0
+        assert Model.popover_action(card, "actions") != nil
 
-        assert Enum.any?(lines, fn line ->
+        assert Enum.any?(blocks, fn block ->
                  Enum.any?(
-                   line.segments,
-                   &match?(%{text: "ripgrep JSON output reference", style: {:link, _, false}}, &1)
+                   block.spans,
+                   &match?(%{text: "ripgrep JSON output reference", link_id: id} when id > 0, &1)
                  )
                end),
                "the final documentation link was not reachable from #{entry}"
@@ -158,30 +160,34 @@ defmodule Minga.Storyboard.RegistryTest do
 
       try do
         model = Session.model(session)
+        card = Model.popover_card(model, :hover)
 
-        assert %{focused?: false, actions?: true, open_label: nil, content_lines: lines} =
-                 model.ui.hover_popup
+        assert %{focused?: false, blocks: blocks} = card
+        assert Model.popover_action(card, "actions") != nil
+        assert Model.popover_action(card, "open") == nil
 
-        assert [heading, first, continuation | _] = lines
-        assert Enum.map_join(heading.segments, & &1.text) == "▌ Warning · Expert"
-        assert Enum.map_join(first.segments, & &1.text) =~ "Function parse_rg_json_line/1"
-        assert Enum.map_join(continuation.segments, & &1.text) =~ "Ledger.Search.ProjectSearch"
+        assert [heading, first, continuation | _] = blocks
+        assert Model.popover_block_text(heading) == "▌ Warning · Expert"
+        assert Model.popover_block_text(first) =~ "Function parse_rg_json_line/1"
+        assert Model.popover_block_text(continuation) =~ "Ledger.Search.ProjectSearch"
 
         view = Map.take(model.window, [:cursor, :top, :left])
         focused = session |> Session.press("K") |> Session.model()
-        assert %{focused?: true, actions?: true} = focused.ui.hover_popup
+        focused_card = Model.popover_card(focused, :hover)
+        assert %{focused?: true} = focused_card
+        assert Model.popover_action(focused_card, "actions") != nil
         scrolled = session |> Session.press("j j j j j j j j j j j j") |> Session.model()
 
-        assert Enum.any?(scrolled.ui.hover_popup.content_lines, fn line ->
-                 Enum.any?(line.segments, &(&1.text == "ripgrep JSON output reference"))
+        assert Enum.any?(Model.popover_card(scrolled, :hover).blocks, fn block ->
+                 Enum.any?(block.spans, &(&1.text == "ripgrep JSON output reference"))
                end)
 
         closed = session |> Session.press("q") |> Session.model()
-        refute closed.ui.hover_popup.visible?
+        assert Model.popover_card(closed, :hover).offer == 0
         assert Map.take(closed.window, [:cursor, :top, :left]) == view
 
         action = session |> Session.press("K g.") |> Session.model()
-        refute action.ui.hover_popup.visible?
+        assert Model.popover_card(action, :hover).offer == 0
 
         assert [%{label: "Fix", detail: detail, section: "This diagnostic"}] =
                  action.ui.act_menu.lead

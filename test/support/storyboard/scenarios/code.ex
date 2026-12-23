@@ -379,8 +379,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
 
     assert heading =~ "elixir"
     assert signature =~ @hover_signature
-    assert %{actions?: true, open_label: nil} = model.ui.hover_popup
-    assert Enum.count(model.ui.hover_popup.content_lines, &(&1.line_type == :rule)) == 1
+    card = Model.popover_card(model, :hover)
+    assert Model.popover_action(card, "actions") != nil
+    assert Model.popover_action(card, "open") == nil
+    assert Enum.count(card.blocks, &(&1.kind == :rule)) == 1
     model
   end
 
@@ -412,8 +414,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     assert diagnostic == "▌ Warning · Expert " <> @diagnostic
     assert signature =~ @hover_signature
     assert docs =~ @hover_summary
-    assert %{actions?: true, open_label: nil} = model.ui.hover_popup
-    assert Enum.count(model.ui.hover_popup.content_lines, &(&1.line_type == :rule)) == 2
+    card = Model.popover_card(model, :hover)
+    assert Model.popover_action(card, "actions") != nil
+    assert Model.popover_action(card, "open") == nil
+    assert Enum.count(card.blocks, &(&1.kind == :rule)) == 2
     model
   end
 
@@ -434,26 +438,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   @spec focused_hover(Model.t()) :: Model.t()
   defp focused_hover(model) do
     assert focused_hover?(model)
-
-    assert %{
-             actions?: true,
-             open_label: nil,
-             copy_document?: true,
-             close_document?: true,
-             document_links?: true
-           } =
-             model.ui.hover_popup
-
+    card = Model.popover_card(model, :hover)
+    assert Model.popover_action(card, "actions") != nil
+    assert Model.popover_action(card, "open") == nil
+    assert Model.popover_action(card, "copy") != nil
+    assert Model.popover_action(card, "close") != nil
+    assert card.focused?
     model
   end
 
   @spec hover_lines(Model.t(), boolean()) :: [String.t()]
-  defp hover_lines(
-         %Model{ui: %{hover_popup: %{visible?: true, focused?: focused, content_lines: lines}}},
-         focused
-       ) do
-    Enum.map(lines, fn line -> Enum.map_join(line.segments, & &1.text) end)
-  end
+  defp hover_lines(%Model{} = model, focused) do
+    case Model.popover_card(model, :hover) do
+      %{offer: offer, focused?: ^focused, blocks: blocks} when offer > 0 ->
+        Enum.map(blocks, &Model.popover_block_text/1)
 
-  defp hover_lines(%Model{}, _focused), do: []
+      _ ->
+        []
+    end
+  end
 end

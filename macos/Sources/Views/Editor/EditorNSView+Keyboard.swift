@@ -173,7 +173,7 @@ extension EditorNSView {
 
         if !imeComposition.hasMarkedText,
            focusPolicy.focusOwnerState.decodedOwner?.retainsNativeHoverSelection == true,
-           dispatcher.guiState.hoverPopupState.scrollFocusedDocument(event, in: window) {
+           dispatcher.guiState.hoverCardState.scrollFocusedDocument(event, in: window) {
             return
         }
 

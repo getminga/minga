@@ -2368,6 +2368,167 @@ mod ffi_tests {
     }
 
     #[test]
+    fn outbound_surface_action_validates_popover_card_surfaces() {
+        let valid = |surface_id: u8, offer: u64, action_id: &[u8], row_id: u64| {
+            let mut u8s = [0u8; 4];
+            u8s[0] = surface_id;
+            let mut u64s = [0u64; 4];
+            u64s[0] = offer;
+            u64s[1] = row_id;
+            let slots = crate::outbound::OutboundSlots {
+                opcode: opcodes::GUI_ACTION,
+                action: opcodes::GUI_ACTION_SURFACE_ACTION,
+                kind: 0,
+                u8s,
+                flags: [false; 3],
+                u16s: [0; 4],
+                i32s: [0; 2],
+                u32s: [0; 6],
+                u64s,
+                bytes: [action_id, &[], &[]],
+                list: Vec::new(),
+            };
+            crate::outbound::build(&slots).is_some()
+        };
+
+        assert!(valid(128, 7, b"close", 0));
+        assert!(!valid(128, 7, b"close", 1));
+        assert!(valid(128, 7, b"link", 3));
+        assert!(!valid(128, 7, b"link", 0));
+        assert!(valid(131, 42, b"custom_action", 9));
+        assert!(!valid(131, 0, b"custom_action", 0));
+        assert!(!valid(127, 7, b"close", 0));
+    }
+
+    #[test]
+    fn ffi_popover_card_accessors_borrow_from_the_snapshot() {
+        use minga_wire::generated::enums::{
+            PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
+            PopoverTone,
+        };
+        use minga_wire::generated::messages::{
+            GuiPopoverCard, PopoverAction, PopoverBlock, PopoverCell, PopoverSpan,
+        };
+
+        let card = GuiPopoverCard {
+            surface_id: PopoverCardSurface::ExtensionPanel,
+            card_id: 42,
+            offer: 99,
+            placement: PopoverPlacement::DockRight,
+            size_hint: PopoverSize::Medium,
+            extent_kind: PopoverExtentKind::Percent,
+            extent_value: 30,
+            anchor_row: 1,
+            anchor_col: 2,
+            focused: 1,
+            flags: 0x05,
+            scroll_offset: 3,
+            title: b"Panel".to_vec(),
+            subtitle: b"ext".to_vec(),
+            badge: b"1/2".to_vec(),
+            actions: vec![PopoverAction {
+                action_id: b"refresh".to_vec(),
+                label: b"Refresh".to_vec(),
+                key: b"r".to_vec(),
+                accessibility_label: b"Refresh panel".to_vec(),
+                tone: PopoverTone::Accent,
+            }],
+            blocks: vec![PopoverBlock {
+                kind: PopoverBlockKind::TableRow,
+                tone: PopoverTone::Info,
+                flags: 0x01,
+                level: 0,
+                value: 0,
+                id: 5,
+                label: b"".to_vec(),
+                text: b"fallback".to_vec(),
+                spans: vec![PopoverSpan {
+                    tone: PopoverTone::SyntaxKeyword,
+                    flags: 0x01,
+                    link_id: 8,
+                    text: b"def".to_vec(),
+                }],
+                cells: vec![PopoverCell {
+                    text: b"cell0".to_vec(),
+                }],
+            }],
+        };
+
+        let mut payload = Vec::new();
+        minga_wire::generated::encode::encode_gui_popover_card(&card, &mut payload).unwrap();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&crate::tests::begin_frame(1, 0, 1));
+        frame.extend_from_slice(&crate::tests::full_theme_cmd());
+        frame.push(opcodes::GUI_POPOVER_CARD);
+        write_u32(&mut frame, payload.len() as u32);
+        frame.extend_from_slice(&payload);
+        frame.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut frame, 1);
+        write_u32(&mut frame, 0);
+
+        // SAFETY: pointers are valid and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            let packet = packet4(&frame);
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            let snap = minga_core_chrome_snapshot(handle);
+            minga_core_free(handle);
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            assert_eq!(minga_chrome_snapshot_popover_card_count(snap, 131), 1);
+            let mut out = MingaPopoverCard::default();
+            assert!(minga_chrome_snapshot_popover_card_at(
+                snap, 131, 0, &mut out
+            ));
+            assert_eq!(
+                (out.surface_id, out.card_id, out.offer, out.placement),
+                (131, 42, 99, 4)
+            );
+            assert_eq!(text(out.title), b"Panel");
+            assert_eq!((out.action_count, out.block_count), (1, 1));
+
+            let mut act = MingaPopoverAction::default();
+            assert!(minga_chrome_snapshot_popover_card_action(
+                snap, 131, 42, 0, &mut act
+            ));
+            assert_eq!(text(act.action_id), b"refresh");
+
+            let mut blk = MingaPopoverBlock::default();
+            assert!(minga_chrome_snapshot_popover_card_block(
+                snap, 131, 42, 0, &mut blk
+            ));
+            assert_eq!(
+                (blk.kind, blk.tone, blk.span_count, blk.cell_count),
+                (9, 5, 1, 1)
+            );
+
+            let mut sp = MingaPopoverSpan::default();
+            assert!(minga_chrome_snapshot_popover_card_span(
+                snap, 131, 42, 0, 0, &mut sp
+            ));
+            assert_eq!((sp.tone, sp.link_id), (16, 8));
+            assert_eq!(text(sp.text), b"def");
+
+            let mut cell = MingaBytes {
+                ptr: ptr::null(),
+                len: 0,
+            };
+            assert!(minga_chrome_snapshot_popover_card_cell(
+                snap, 131, 42, 0, 0, &mut cell
+            ));
+            assert_eq!(text(cell), b"cell0");
+
+            minga_chrome_snapshot_free(snap);
+        }
+    }
+
+    #[test]
     fn ffi_install_output_drawer_accessors_borrow_from_the_snapshot() {
         use minga_wire::generated::enums::{InstallOutputAction, InstallStage};
         use minga_wire::generated::messages::{

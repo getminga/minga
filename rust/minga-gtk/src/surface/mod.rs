@@ -23,6 +23,7 @@ pub mod output_drawer;
 pub mod pane_header;
 pub mod panels;
 pub mod picker;
+pub mod popover_card;
 pub mod popups;
 pub mod task_review;
 pub mod tasks_drawer;

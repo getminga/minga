@@ -152,6 +152,20 @@ impl SurfaceKind {
                 };
                 (kind, Some(d.offer != 0))
             }
+            Command::GuiPopoverCard(c) => match c.surface_id {
+                minga_wire::generated::enums::PopoverCardSurface::Hover => {
+                    (K::Hover, Some(c.offer != 0))
+                }
+                minga_wire::generated::enums::PopoverCardSurface::SignatureHelp => {
+                    (K::SignatureHelp, Some(c.offer != 0))
+                }
+                minga_wire::generated::enums::PopoverCardSurface::FloatPopup => {
+                    (K::FloatPopup, Some(c.offer != 0))
+                }
+                minga_wire::generated::enums::PopoverCardSurface::ExtensionPanel => {
+                    (K::Extension, None)
+                }
+            },
             Command::GuiInstallOutputDrawer(d) => (K::InstallOutputDrawer, Some(d.offer != 0)),
             Command::GuiOutputDrawer(d) => (K::OutputDrawer, Some(d.offer != 0)),
             Command::GuiTasksDrawer(d) => (K::TasksDrawer, open(d.visible)),

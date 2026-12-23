@@ -12,7 +12,8 @@ defmodule MingaEditor.SignatureHelp do
             active_signature: 0,
             active_parameter: 0,
             anchor_row: 0,
-            anchor_col: 0
+            anchor_col: 0,
+            offer_id: nil
 
   @max_visible_items 255
 
@@ -36,7 +37,8 @@ defmodule MingaEditor.SignatureHelp do
           active_signature: non_neg_integer(),
           active_parameter: non_neg_integer(),
           anchor_row: non_neg_integer(),
-          anchor_col: non_neg_integer()
+          anchor_col: non_neg_integer(),
+          offer_id: pos_integer() | nil
         }
 
   @doc "Creates signature-help state from an LSP SignatureHelp response."
@@ -58,7 +60,8 @@ defmodule MingaEditor.SignatureHelp do
           active_signature: active_signature,
           active_parameter: active_parameter,
           anchor_row: cursor_row,
-          anchor_col: cursor_col
+          anchor_col: cursor_col,
+          offer_id: System.unique_integer([:monotonic, :positive])
         }
     end
   end

@@ -93,7 +93,7 @@ public final class GUIState {
         statusBarState: statusBarState, feedbackState: feedbackState,
         agentChatState: agentChatState, outputDrawerState: outputDrawerState,
         minibufferState: minibufferState,
-        editTimelineState: editTimelineState, extensionPanelState: extensionPanelState,
+        editTimelineState: editTimelineState, extensionPanelsState: extensionPanelsState,
         searchState: searchState, tasksDrawerState: tasksDrawerState,
         diagnosticsDrawerState: diagnosticsDrawerState, quickfixDrawerState: quickfixDrawerState,
         installOutputDrawerState: installOutputDrawerState,
@@ -110,22 +110,22 @@ public final class GUIState {
         agentHelpState: agentHelpState,
         subagentPeekState: subagentPeekState,
         conversationDropState: conversationDropState,
-        emptyStateState: emptyStateState, extensionPanelState: extensionPanelState
+        emptyStateState: emptyStateState, extensionPanelsState: extensionPanelsState
     )
 
     /// Stable editor-overlay-scoped input created and owned by this GUI state.
     @ObservationIgnored public lazy private(set) var editorOverlayInput = EditorOverlayHostInput(
         theme: themeBacking, windows: windowContentBacking,
-        completionState: completionState, hoverPopupState: hoverPopupState,
-        signatureHelpState: signatureHelpState, extensionOverlayState: extensionOverlayState
+        completionState: completionState, hoverCardState: hoverCardState,
+        signatureHelpCardState: signatureHelpCardState, extensionOverlayState: extensionOverlayState
     )
 
     /// Stable window-overlay-scoped input created and owned by this GUI state.
     @ObservationIgnored public lazy private(set) var windowOverlayInput = WindowOverlayHostInput(
         theme: themeBacking, notificationCenterState: notificationCenterState,
         whichKeyState: whichKeyState, pickerState: pickerState,
-        outputDrawerState: outputDrawerState, floatPopupState: floatPopupState,
-        extensionPanelState: extensionPanelState,
+        outputDrawerState: outputDrawerState, floatPopupCardState: floatPopupCardState,
+        extensionPanelsState: extensionPanelsState,
         frontendExtensions: frontendExtensions, protocolErrorState: protocolErrorState,
         latencyHUDState: latencyHUDState, resyncState: resyncState
     )
@@ -167,16 +167,16 @@ public final class GUIState {
         subagentPeekState.resetProtocolConnection()
         outputDrawerState.hide()
         minibufferState.hide()
-        hoverPopupState.hide()
-        signatureHelpState.hide()
-        floatPopupState.hide()
+        hoverCardState.hide()
+        signatureHelpCardState.hide()
+        floatPopupCardState.hide()
         editTimelineState.update(visible: false, viewingIndex: 0xFFFF, wireEntries: [], wireFiles: [], generation: 0)
         tasksDrawerState.hide()
         diagnosticsDrawerState.hide()
         quickfixDrawerState.hide()
         installOutputDrawerState.hide()
         extensionOverlayState.update([])
-        extensionPanelState.update([])
+        extensionPanelsState.hideAll()
         searchState.reset()
         protocolErrorState.resetConnection()
         resyncState.clear()
@@ -248,14 +248,14 @@ public final class GUIState {
     /// Native minibuffer state (0x7F).
     public let minibufferState = MinibufferState()
 
-    /// Hover popup state (0x81).
-    public let hoverPopupState = HoverPopupState()
+    /// Hover popover card state (`gui_popover_card`, surface 128).
+    public let hoverCardState = PopoverCardState(surface: .hover)
 
-    /// Signature help popup state (0x82).
-    public let signatureHelpState = SignatureHelpState()
+    /// Signature help popover card state (`gui_popover_card`, surface 129).
+    public let signatureHelpCardState = PopoverCardState(surface: .signatureHelp)
 
-    /// Float popup state (0x83).
-    public let floatPopupState = FloatPopupState()
+    /// Float popup popover card state (`gui_popover_card`, surface 130).
+    public let floatPopupCardState = PopoverCardState(surface: .floatPopup)
 
     /// Edit timeline scrubber state.
     public let editTimelineState = EditTimelineState()
@@ -276,8 +276,8 @@ public final class GUIState {
     /// Extension overlay state (0x9C).
     public let extensionOverlayState = ExtensionOverlayState()
 
-    /// Extension panel state (0x9D).
-    public let extensionPanelState = ExtensionPanelState()
+    /// Extension panel popover cards (`gui_popover_card`, surface 131).
+    public let extensionPanelsState = PopoverCardCollectionState(surface: .extensionPanel)
 
     /// Frontend extension runtime registry for extension-owned decoders and views.
     public let frontendExtensions = FrontendExtensionRuntimeRegistry()
@@ -322,7 +322,7 @@ public final class ShellHostInput {
     public let outputDrawerState: OutputDrawerState
     public let minibufferState: MinibufferState
     public let editTimelineState: EditTimelineState
-    public let extensionPanelState: ExtensionPanelState
+    public let extensionPanelsState: PopoverCardCollectionState
     public let searchState: SearchState
     public let tasksDrawerState: TasksDrawerState
     public let diagnosticsDrawerState: StructuredListState
@@ -341,7 +341,7 @@ public final class ShellHostInput {
         statusBarState: StatusBarState, feedbackState: FeedbackState,
         agentChatState: AgentChatState, outputDrawerState: OutputDrawerState,
         minibufferState: MinibufferState,
-        editTimelineState: EditTimelineState, extensionPanelState: ExtensionPanelState,
+        editTimelineState: EditTimelineState, extensionPanelsState: PopoverCardCollectionState,
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
         diagnosticsDrawerState: StructuredListState, quickfixDrawerState: StructuredListState,
         installOutputDrawerState: InstallOutputDrawerState,
@@ -359,7 +359,7 @@ public final class ShellHostInput {
         self.outputDrawerState = outputDrawerState
         self.minibufferState = minibufferState
         self.editTimelineState = editTimelineState
-        self.extensionPanelState = extensionPanelState
+        self.extensionPanelsState = extensionPanelsState
         self.searchState = searchState
         self.tasksDrawerState = tasksDrawerState
         self.diagnosticsDrawerState = diagnosticsDrawerState
@@ -415,7 +415,7 @@ public final class EditorHostInput {
     public let subagentPeekState: SubagentPeekState
     public let conversationDropState: ConversationDropState
     public let emptyStateState: EmptyStateState
-    public let extensionPanelState: ExtensionPanelState
+    public let extensionPanelsState: PopoverCardCollectionState
 
     public var currentTheme: ThemeColors { theme.current }
     public var currentWindowContents: [UInt16: any PaneWindowContent] { windows.current }
@@ -428,7 +428,7 @@ public final class EditorHostInput {
         statusBarState: StatusBarState, agentChatState: AgentChatState,
         agentQueueState: AgentQueueState, agentHelpState: AgentHelpState,
         subagentPeekState: SubagentPeekState, conversationDropState: ConversationDropState,
-        emptyStateState: EmptyStateState, extensionPanelState: ExtensionPanelState
+        emptyStateState: EmptyStateState, extensionPanelsState: PopoverCardCollectionState
     ) {
         self.theme = theme
         self.windows = windows
@@ -441,7 +441,7 @@ public final class EditorHostInput {
         self.subagentPeekState = subagentPeekState
         self.conversationDropState = conversationDropState
         self.emptyStateState = emptyStateState
-        self.extensionPanelState = extensionPanelState
+        self.extensionPanelsState = extensionPanelsState
     }
 }
 
@@ -450,8 +450,8 @@ public final class EditorOverlayHostInput {
     fileprivate let theme: GUIThemeBacking
     fileprivate let windows: GUIWindowContentBacking
     public let completionState: CompletionState
-    public let hoverPopupState: HoverPopupState
-    public let signatureHelpState: SignatureHelpState
+    public let hoverCardState: PopoverCardState
+    public let signatureHelpCardState: PopoverCardState
     public let extensionOverlayState: ExtensionOverlayState
 
     public var currentTheme: ThemeColors { theme.current }
@@ -459,14 +459,14 @@ public final class EditorOverlayHostInput {
 
     fileprivate init(
         theme: GUIThemeBacking, windows: GUIWindowContentBacking,
-        completionState: CompletionState, hoverPopupState: HoverPopupState,
-        signatureHelpState: SignatureHelpState, extensionOverlayState: ExtensionOverlayState
+        completionState: CompletionState, hoverCardState: PopoverCardState,
+        signatureHelpCardState: PopoverCardState, extensionOverlayState: ExtensionOverlayState
     ) {
         self.theme = theme
         self.windows = windows
         self.completionState = completionState
-        self.hoverPopupState = hoverPopupState
-        self.signatureHelpState = signatureHelpState
+        self.hoverCardState = hoverCardState
+        self.signatureHelpCardState = signatureHelpCardState
         self.extensionOverlayState = extensionOverlayState
     }
 }
@@ -478,8 +478,8 @@ public final class WindowOverlayHostInput {
     public let whichKeyState: WhichKeyState
     public let pickerState: PickerState
     public let outputDrawerState: OutputDrawerState
-    public let floatPopupState: FloatPopupState
-    public let extensionPanelState: ExtensionPanelState
+    public let floatPopupCardState: PopoverCardState
+    public let extensionPanelsState: PopoverCardCollectionState
     public let frontendExtensions: FrontendExtensionRuntimeRegistry
     public let protocolErrorState: ProtocolErrorState
     public let latencyHUDState: LatencyHUDState
@@ -490,8 +490,8 @@ public final class WindowOverlayHostInput {
     fileprivate init(
         theme: GUIThemeBacking, notificationCenterState: NotificationCenterState,
         whichKeyState: WhichKeyState, pickerState: PickerState,
-        outputDrawerState: OutputDrawerState, floatPopupState: FloatPopupState,
-        extensionPanelState: ExtensionPanelState,
+        outputDrawerState: OutputDrawerState, floatPopupCardState: PopoverCardState,
+        extensionPanelsState: PopoverCardCollectionState,
         frontendExtensions: FrontendExtensionRuntimeRegistry,
         protocolErrorState: ProtocolErrorState, latencyHUDState: LatencyHUDState,
         resyncState: ResyncState
@@ -501,8 +501,8 @@ public final class WindowOverlayHostInput {
         self.whichKeyState = whichKeyState
         self.pickerState = pickerState
         self.outputDrawerState = outputDrawerState
-        self.floatPopupState = floatPopupState
-        self.extensionPanelState = extensionPanelState
+        self.floatPopupCardState = floatPopupCardState
+        self.extensionPanelsState = extensionPanelsState
         self.frontendExtensions = frontendExtensions
         self.protocolErrorState = protocolErrorState
         self.latencyHUDState = latencyHUDState

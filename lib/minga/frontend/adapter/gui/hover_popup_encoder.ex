@@ -1,7 +1,6 @@
 defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoder do
   @moduledoc false
 
-  alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.Opcodes
   alias Minga.Frontend.Adapter.GUI.RichLineEncoder
@@ -9,17 +8,6 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoder do
 
   @op_gui_hover_popup Opcodes.gui_hover_popup()
   @op_gui_hover_action Opcodes.gui_hover_action()
-
-  @spec encode(HoverPopup.t(), Caches.t()) :: {binary() | nil, Caches.t()}
-  def encode(%HoverPopup{} = model, %Caches{} = caches) do
-    fp = fingerprint(model)
-
-    if fp != caches.last_hover_popup_fp do
-      {encode_command(model), %{caches | last_hover_popup_fp: fp}}
-    else
-      {nil, caches}
-    end
-  end
 
   @spec encode_command(HoverPopup.t()) :: binary()
   def encode_command(%HoverPopup{visible?: false}), do: <<@op_gui_hover_popup, 0::8>>
@@ -43,15 +31,6 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoder do
       |> Writer.finish()
 
     IO.iodata_to_binary([hover, encode_hover_action(model)])
-  end
-
-  @spec fingerprint(HoverPopup.t()) :: term()
-  defp fingerprint(%HoverPopup{visible?: false}), do: :hidden
-
-  defp fingerprint(%HoverPopup{} = model) do
-    {model.visible?, model.anchor_row, model.anchor_col, model.focused?, model.scroll_offset,
-     model.content_lines, model.offer_id, model.actions?, model.focus_document?, model.open_label,
-     model.open_key, model.copy_document?, model.close_document?, model.document_links?}
   end
 
   @spec encode_hover_action(HoverPopup.t()) :: binary()

@@ -591,22 +591,22 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
           MingaAgent.Markdown.segment()
         ]
   defp diagnostic_heading(%{severity: severity, source: source}, theme) do
-    {word, role} = diagnostic_severity(severity)
-    label = {"▌ #{word}", {:syntax, Face.new(fg: Theme.role_color(theme, role), bold: true)}}
+    {word, role, name} = diagnostic_severity(severity)
+    label = {"▌ #{word}", {:syntax, Face.from_style(name, fg: Theme.role_color(theme, role), bold: true)}}
 
     if is_binary(source) and String.trim(source) != "" do
-      [label, {" · #{source}", {:syntax, Face.new(fg: Theme.role_color(theme, :text_muted))}}]
+      [label, {" · #{source}", {:syntax, Face.from_style("muted", fg: Theme.role_color(theme, :text_muted))}}]
     else
       [label]
     end
   end
 
   @spec diagnostic_severity(Diagnostics.Diagnostic.severity()) ::
-          {String.t(), Minga.Design.Tokens.color_role()}
-  defp diagnostic_severity(:error), do: {"Error", :failure}
-  defp diagnostic_severity(:warning), do: {"Warning", :warning}
-  defp diagnostic_severity(:info), do: {"Info", :info}
-  defp diagnostic_severity(:hint), do: {"Hint", :info}
+          {String.t(), Minga.Design.Tokens.color_role(), String.t()}
+  defp diagnostic_severity(:error), do: {"Error", :failure, "diagnostic.error"}
+  defp diagnostic_severity(:warning), do: {"Warning", :warning, "diagnostic.warning"}
+  defp diagnostic_severity(:info), do: {"Info", :info, "diagnostic.info"}
+  defp diagnostic_severity(:hint), do: {"Hint", :info, "diagnostic.hint"}
 
   @spec source_diagnostics(String.t(), HoverPopup.code_source(), String.t()) :: [
           Diagnostics.Diagnostic.t()

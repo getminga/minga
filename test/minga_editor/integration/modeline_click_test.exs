@@ -26,7 +26,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       assert before.mode == :visual
 
       keyboard = Session.press(visual, "SPC h m")
-      assert %{focused?: true} = Session.model(keyboard).ui.hover_popup
+      assert %{focused?: true} = Minga.Test.Storyboard.Model.popover_card(Session.model(keyboard), :hover)
       keyboard_text = HoverPopup.copy_text(inspection(keyboard))
 
       for fact <- Model.modeline_segments(before) do
@@ -409,14 +409,15 @@ defmodule MingaEditor.Integration.ModelineClickTest do
         )
 
         Session.press(session, [])
-        hover = Session.model(session).ui.hover_popup
-        assert hover.actions_key == if(model == :vim, do: "g.", else: "")
+        hover = Minga.Test.Storyboard.Model.popover_card(Session.model(session), :hover)
+        actions = Minga.Test.Storyboard.Model.popover_action(hover, "actions")
+        assert actions.key == if(model == :vim, do: "g.", else: "")
 
         assert HoverPopup.copy_text(inspection(session)) =~
                  if(model == :vim, do: "SPC a k keep", else: "C-k keep")
 
         opened =
-          Session.click(session, {:gui_action, {:hover_open_action, hover.offer_id, :actions}})
+          Session.click(session, {:gui_action, {:surface_action, 128, hover.offer, "actions", 0}})
 
         menu = Session.model(opened).ui.act_menu
         assert [%{hint: keep}, %{hint: reject}] = menu.lead

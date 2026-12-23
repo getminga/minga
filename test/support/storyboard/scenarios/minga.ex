@@ -1720,13 +1720,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new(
             "hover names the writer, exact offered units and written extent, review state and age",
             fn model ->
-              assert %{
-                       actions?: true,
-                       actions_key: "g.",
-                       open_label: "Open agent",
-                       open_key: "↩"
-                     } =
-                       model.ui.hover_popup
+              card = Model.popover_card(model, :hover)
+              assert %{key: "g."} = Model.popover_action(card, "actions")
+              assert %{label: "Open agent", key: "↩"} = Model.popover_action(card, "open")
 
               assert ["Minga · Clarify the plan limit message", status, facts, hints] =
                        hover_text(model)
@@ -1906,24 +1902,32 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   @spec hover_text(Model.t()) :: [String.t()]
-  defp hover_text(%Model{ui: %{hover_popup: %{visible?: true, content_lines: lines}}}) do
-    Enum.map(lines, fn line -> Enum.map_join(line.segments, & &1.text) end)
-  end
+  defp hover_text(%Model{} = model) do
+    case Model.popover_card(model, :hover) do
+      %{offer: offer, blocks: blocks} when offer > 0 ->
+        Enum.map(blocks, &Model.popover_block_text/1)
 
-  defp hover_text(%Model{}), do: []
+      _ ->
+        []
+    end
+  end
 
   @spec inline_review_diff?(Model.t()) :: boolean()
-  defp inline_review_diff?(%Model{
-         ui: %{hover_popup: %{visible?: true, focused?: true, content_lines: lines}}
-       }) do
-    Enum.any?(lines, &match?(%{line_type: {:code_header, "diff"}}, &1))
+  defp inline_review_diff?(%Model{} = model) do
+    case Model.popover_card(model, :hover) do
+      %{offer: offer, focused?: true, blocks: blocks} when offer > 0 ->
+        Enum.any?(blocks, &match?(%{kind: :code_header, label: "diff"}, &1))
+
+      _ ->
+        inline_review_diff_fallback?(model)
+    end
   end
 
-  defp inline_review_diff?(%Model{review_text: text, ui: %{task_review: %{nodes: nodes}}})
+  defp inline_review_diff_fallback?(%Model{review_text: text, ui: %{task_review: %{nodes: nodes}}})
        when is_binary(text),
        do: Enum.any?(nodes, &(&1.kind == :diff))
 
-  defp inline_review_diff?(%Model{}), do: false
+  defp inline_review_diff_fallback?(%Model{}), do: false
 
   @spec review_text_has?(Model.t(), String.t()) :: boolean()
   defp review_text_has?(%Model{review_text: text}, expected) when is_binary(text),

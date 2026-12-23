@@ -26,13 +26,15 @@ defmodule MingaEditor.UI.Popup.Active do
 
   @type t :: %__MODULE__{
           rule: Rule.t(),
-          previous_active: Window.id()
+          previous_active: Window.id(),
+          offer_id: pos_integer() | nil
         }
 
   @enforce_keys [:rule, :previous_active]
   defstruct [
     :rule,
-    previous_active: 1
+    previous_active: 1,
+    offer_id: nil
   ]
 
   @doc """
@@ -44,7 +46,8 @@ defmodule MingaEditor.UI.Popup.Active do
   def new(%Rule{} = rule, previous_active) when is_integer(previous_active) do
     %__MODULE__{
       rule: rule,
-      previous_active: previous_active
+      previous_active: previous_active,
+      offer_id: System.unique_integer([:monotonic, :positive])
     }
   end
 end

@@ -71,29 +71,31 @@ struct ExtensionOverlayViewTests {
 }
 
 
-// MARK: - ExtensionPanelView
+// MARK: - PopoverCardView (ExtensionPanel)
 
 @Suite("ExtensionPanelView Structure")
 struct ExtensionPanelViewTests {
     @Test("panel renders title and structured block content")
     @MainActor func rendersTitleAndBlocks() throws {
-        let panel = panelEntry(
-            title: "My Panel",
-            position: 1,
+        let card = Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 1, offer: 1,
+            placement: .dockRight, title: "My Panel",
             blocks: [
-                .text("plain line"),
-                .styledText(runs: [(text: "styled", r: 0x51, g: 0xAF, b: 0xEF, bold: true, italic: false)]),
-                .table(columns: ["Name", "State"], rows: [["Worker", "Running"]], selected: 0),
-                .keyValue(pairs: [(key: "Status", value: "Ready")]),
-                .separator,
-                .progress(label: "Indexing", percent: 0.5),
-                .tree(nodes: [Wire.PanelTreeNode(label: "Root", expanded: true, children: [
-                    Wire.PanelTreeNode(label: "Leaf", expanded: false, children: [])
-                ])]),
+                Wire.PopoverBlock(kind: .paragraph, text: "plain line"),
+                Wire.PopoverBlock(kind: .paragraph, spans: [
+                    Wire.PopoverSpan(tone: .accent, flags: [.bold], text: "styled"),
+                ]),
+                Wire.PopoverBlock(kind: .tableHeader, cells: ["Name", "State"]),
+                Wire.PopoverBlock(kind: .tableRow, flags: [.selected], cells: ["Worker", "Running"]),
+                Wire.PopoverBlock(kind: .keyValue, label: "Status", text: "Ready"),
+                Wire.PopoverBlock(kind: .rule),
+                Wire.PopoverBlock(kind: .progress, value: 5000, label: "Indexing", text: "50%"),
+                Wire.PopoverBlock(kind: .treeRow, flags: [.expandable, .expanded], level: 0, label: "Root"),
+                Wire.PopoverBlock(kind: .treeRow, level: 1, label: "Leaf"),
             ]
         )
 
-        let sut = ExtensionPanelView(panel: panel)
+        let sut = PopoverCardView(card: card)
             .environment(\.themeColors, PreviewFixtures.theme())
 
         let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }

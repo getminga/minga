@@ -1401,6 +1401,57 @@ final class CoreFrameHarness {
         return length32(OP_GUI_STRUCTURED_LIST, body)
     }
 
+    /// `gui_popover_card` (`0xBC`) as the BEAM encodes it.
+    static func popoverCard(_ card: Wire.PopoverCard) -> Data {
+        var body = Data()
+        body.append(card.surface.rawValue)
+        appendU64(card.cardID, to: &body)
+        appendU64(card.offer, to: &body)
+        body.append(card.placement.rawValue)
+        body.append(card.sizeHint.rawValue)
+        body.append(card.extentKind.rawValue)
+        appendU16(card.extentValue, to: &body)
+        appendU16(card.anchorRow, to: &body)
+        appendU16(card.anchorCol, to: &body)
+        body.append(card.focused ? 1 : 0)
+        body.append(card.flags.rawValue)
+        appendU16(card.scrollOffset, to: &body)
+        appendString16(card.title, to: &body)
+        appendString16(card.subtitle, to: &body)
+        appendString16(card.badge, to: &body)
+        body.append(UInt8(card.actions.count))
+        for action in card.actions {
+            appendString8(action.actionID, to: &body)
+            appendString16(action.label, to: &body)
+            appendString8(action.key, to: &body)
+            appendString16(action.accessibilityLabel, to: &body)
+            body.append(action.tone.rawValue)
+        }
+        appendU32(UInt32(card.blocks.count), to: &body)
+        for block in card.blocks {
+            body.append(block.kind.rawValue)
+            body.append(block.tone.rawValue)
+            body.append(block.flags.rawValue)
+            body.append(block.level)
+            appendU16(block.value, to: &body)
+            appendU64(block.id, to: &body)
+            appendString16(block.label, to: &body)
+            appendString32(block.text, to: &body)
+            appendU16(UInt16(block.spans.count), to: &body)
+            for span in block.spans {
+                body.append(span.tone.rawValue)
+                body.append(span.flags.rawValue)
+                appendU64(span.linkID, to: &body)
+                appendString32(span.text, to: &body)
+            }
+            body.append(UInt8(block.cells.count))
+            for cell in block.cells {
+                appendString16(cell, to: &body)
+            }
+        }
+        return length32(OP_GUI_POPOVER_CARD, body)
+    }
+
     /// One `gui_output_drawer` command as the BEAM sends it: a replacement of the rows, or a delta that prunes below `firstRetainedID` and appends.
     struct OutputDrawer {
         var offer: UInt64 = 41

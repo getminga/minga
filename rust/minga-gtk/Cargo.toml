@@ -90,5 +90,9 @@ harness = false
 name = "popups"
 harness = false
 
+[[test]]
+name = "popover_card"
+harness = false
+
 [lints]
 workspace = true

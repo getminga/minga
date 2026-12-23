@@ -270,8 +270,11 @@ impl Shell {
         let task_review = Rc::new(task_review::TaskReviewSurface::new(sink.clone()));
         task_review.set_theme(default_roles.clone());
         surfaces.push(Box::new(Rc::clone(&task_review)));
+        let mut popover_popups = Vec::new();
         for kind in popups::KINDS {
-            surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
+            let popup = Rc::new(popups::Popup::new(kind, sink.clone()));
+            surfaces.push(Box::new(Rc::clone(&popup)));
+            popover_popups.push(popup);
         }
         surfaces.push(Box::new(notifications::NotificationStack::new(
             sink.clone(),
@@ -300,6 +303,7 @@ impl Shell {
         let (content, drawers_box) = layout(
             &surfaces,
             &list_drawers,
+            &popover_popups,
             &tasks_drawer,
             &output_drawer,
             &install_output_drawer,
@@ -1573,6 +1577,7 @@ fn update_resync_state(
 fn layout(
     surfaces: &[Box<dyn Surface>],
     list_drawers: &[Rc<drawers::StructuredListDrawer>],
+    popover_popups: &[Rc<popups::Popup>],
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
     output_drawer: &Rc<output_drawer::OutputDrawer>,
     install_output_drawer: &Rc<install_output_drawer::InstallOutputDrawer>,
@@ -1608,6 +1613,18 @@ fn layout(
                 panes.add_overlay(&widget);
                 if kind == K::Notifications {
                     notifications::anchor_stack(&panes, &widget, Vec::new());
+                } else if let Some(popup) = popover_popups.iter().find(|p| p.kind() == kind) {
+                    let weak_popup = Rc::downgrade(popup);
+                    let target = widget.downgrade();
+                    panes.connect_get_child_position(move |pane, child| {
+                        let target = target.upgrade()?;
+                        if child != &target {
+                            return None;
+                        }
+                        weak_popup
+                            .upgrade()?
+                            .position_in_overlay(pane.width(), pane.height())
+                    });
                 }
             }
             Placement::Window => window_overlays.push(widget),
