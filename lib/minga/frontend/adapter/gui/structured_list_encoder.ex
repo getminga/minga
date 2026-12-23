@@ -54,35 +54,63 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
 
   @spec encode_command(StructuredList.t(), boolean()) :: binary()
   defp encode_command(%StructuredList{} = model, replace_rows?) do
+    empty_banner = %{id: 0, tone: :none, message: "", action_id: "", action_label: ""}
+
     fields =
       if model.offer == 0 do
         %{
           surface_id: model.surface_id,
+          instance_id: 0,
           placement: model.placement,
           offer: 0,
           focused: 0,
           flags: 0,
+          status: :ready,
+          status_label: "",
+          height_percent: 0,
           selected_id: 0,
           current_id: 0,
+          marked_id: 0,
+          anchor_id: 0,
+          resume_generation: 0,
+          scroll_sequence: 0,
           title: "",
+          subtitle: "",
+          footer_caption: "",
           hints: [],
+          controls: [],
+          banner: empty_banner,
           empty: EmptyListWire.to_wire(nil),
           replace_rows: 1,
+          first_retained_id: 0,
           rows: []
         }
       else
         %{
           surface_id: model.surface_id,
+          instance_id: 0,
           placement: model.placement,
           offer: model.offer,
           focused: if(model.focused?, do: 1, else: 0),
           flags: model.flags,
+          status: :ready,
+          status_label: "",
+          height_percent: 0,
           selected_id: model.selected_id,
           current_id: model.current_id,
+          marked_id: 0,
+          anchor_id: 0,
+          resume_generation: 0,
+          scroll_sequence: 0,
           title: model.title,
+          subtitle: "",
+          footer_caption: "",
           hints: Enum.map(model.hints, &hint/1),
+          controls: [],
+          banner: empty_banner,
           empty: EmptyListWire.to_wire(model.empty),
           replace_rows: if(replace_rows?, do: 1, else: 0),
+          first_retained_id: 0,
           rows:
             if(replace_rows?, do: model |> StructuredList.rows() |> Enum.map(&row/1), else: [])
         }
@@ -111,13 +139,18 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
   defp row(%Row{} = row) do
     %{
       id: row.id,
+      parent_id: 0,
+      depth: 0,
       glyph: row.glyph,
       tone: row.tone,
       flags: row.flags,
+      icon: "",
       title: row.title,
       subtitle: row.subtitle,
       badge: row.badge,
-      meta: row.meta
+      meta: row.meta,
+      samples: [],
+      actions: []
     }
   end
 end

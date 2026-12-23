@@ -1016,6 +1016,12 @@ pub enum StructuredListSurface {
     #[default]
     Diagnostics,
     Quickfix,
+    Output,
+    InstallOutput,
+    Observatory,
+    EditTimeline,
+    GitStatus,
+    ExtensionSidebar,
 }
 
 impl StructuredListSurface {
@@ -1024,6 +1030,12 @@ impl StructuredListSurface {
         match raw {
             0 => Some(StructuredListSurface::Diagnostics),
             1 => Some(StructuredListSurface::Quickfix),
+            2 => Some(StructuredListSurface::Output),
+            3 => Some(StructuredListSurface::InstallOutput),
+            4 => Some(StructuredListSurface::Observatory),
+            5 => Some(StructuredListSurface::EditTimeline),
+            6 => Some(StructuredListSurface::GitStatus),
+            7 => Some(StructuredListSurface::ExtensionSidebar),
             _ => None,
         }
     }
@@ -1033,6 +1045,12 @@ impl StructuredListSurface {
         match self {
             StructuredListSurface::Diagnostics => 0,
             StructuredListSurface::Quickfix => 1,
+            StructuredListSurface::Output => 2,
+            StructuredListSurface::InstallOutput => 3,
+            StructuredListSurface::Observatory => 4,
+            StructuredListSurface::EditTimeline => 5,
+            StructuredListSurface::GitStatus => 6,
+            StructuredListSurface::ExtensionSidebar => 7,
         }
     }
 }
@@ -1042,6 +1060,8 @@ impl StructuredListSurface {
 pub enum StructuredListPlacement {
     #[default]
     Drawer,
+    Sidebar,
+    Strip,
 }
 
 impl StructuredListPlacement {
@@ -1049,6 +1069,8 @@ impl StructuredListPlacement {
     pub fn from_wire(raw: u8) -> Option<StructuredListPlacement> {
         match raw {
             0 => Some(StructuredListPlacement::Drawer),
+            1 => Some(StructuredListPlacement::Sidebar),
+            2 => Some(StructuredListPlacement::Strip),
             _ => None,
         }
     }
@@ -1057,6 +1079,80 @@ impl StructuredListPlacement {
     pub fn to_wire(self) -> u8 {
         match self {
             StructuredListPlacement::Drawer => 0,
+            StructuredListPlacement::Sidebar => 1,
+            StructuredListPlacement::Strip => 2,
+        }
+    }
+}
+
+/// The `structured_list_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StructuredListStatus {
+    #[default]
+    Ready,
+    Loading,
+    Empty,
+    Error,
+    Waiting,
+    Working,
+}
+
+impl StructuredListStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<StructuredListStatus> {
+        match raw {
+            0 => Some(StructuredListStatus::Ready),
+            1 => Some(StructuredListStatus::Loading),
+            2 => Some(StructuredListStatus::Empty),
+            3 => Some(StructuredListStatus::Error),
+            4 => Some(StructuredListStatus::Waiting),
+            5 => Some(StructuredListStatus::Working),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            StructuredListStatus::Ready => 0,
+            StructuredListStatus::Loading => 1,
+            StructuredListStatus::Empty => 2,
+            StructuredListStatus::Error => 3,
+            StructuredListStatus::Waiting => 4,
+            StructuredListStatus::Working => 5,
+        }
+    }
+}
+
+/// The `structured_list_control_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StructuredListControlKind {
+    #[default]
+    Toolbar,
+    Filter,
+    Footer,
+    RowAction,
+}
+
+impl StructuredListControlKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<StructuredListControlKind> {
+        match raw {
+            0 => Some(StructuredListControlKind::Toolbar),
+            1 => Some(StructuredListControlKind::Filter),
+            2 => Some(StructuredListControlKind::Footer),
+            3 => Some(StructuredListControlKind::RowAction),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            StructuredListControlKind::Toolbar => 0,
+            StructuredListControlKind::Filter => 1,
+            StructuredListControlKind::Footer => 2,
+            StructuredListControlKind::RowAction => 3,
         }
     }
 }
@@ -1071,6 +1167,8 @@ pub enum StructuredListTone {
     Warning,
     Info,
     Hint,
+    Success,
+    Muted,
 }
 
 impl StructuredListTone {
@@ -1083,6 +1181,8 @@ impl StructuredListTone {
             3 => Some(StructuredListTone::Warning),
             4 => Some(StructuredListTone::Info),
             5 => Some(StructuredListTone::Hint),
+            6 => Some(StructuredListTone::Success),
+            7 => Some(StructuredListTone::Muted),
             _ => None,
         }
     }
@@ -1096,6 +1196,8 @@ impl StructuredListTone {
             StructuredListTone::Warning => 3,
             StructuredListTone::Info => 4,
             StructuredListTone::Hint => 5,
+            StructuredListTone::Success => 6,
+            StructuredListTone::Muted => 7,
         }
     }
 }
@@ -1110,6 +1212,24 @@ pub enum StructuredListGlyph {
     Info,
     Hint,
     CurrentArrow,
+    Waiting,
+    Working,
+    Done,
+    Failed,
+    Supervisor,
+    Buffer,
+    AgentSession,
+    Lsp,
+    Service,
+    Worker,
+    GitModified,
+    GitAdded,
+    GitDeleted,
+    GitRenamed,
+    GitCopied,
+    GitUntracked,
+    GitConflicted,
+    Debug,
 }
 
 impl StructuredListGlyph {
@@ -1122,6 +1242,24 @@ impl StructuredListGlyph {
             3 => Some(StructuredListGlyph::Info),
             4 => Some(StructuredListGlyph::Hint),
             5 => Some(StructuredListGlyph::CurrentArrow),
+            6 => Some(StructuredListGlyph::Waiting),
+            7 => Some(StructuredListGlyph::Working),
+            8 => Some(StructuredListGlyph::Done),
+            9 => Some(StructuredListGlyph::Failed),
+            10 => Some(StructuredListGlyph::Supervisor),
+            11 => Some(StructuredListGlyph::Buffer),
+            12 => Some(StructuredListGlyph::AgentSession),
+            13 => Some(StructuredListGlyph::Lsp),
+            14 => Some(StructuredListGlyph::Service),
+            15 => Some(StructuredListGlyph::Worker),
+            16 => Some(StructuredListGlyph::GitModified),
+            17 => Some(StructuredListGlyph::GitAdded),
+            18 => Some(StructuredListGlyph::GitDeleted),
+            19 => Some(StructuredListGlyph::GitRenamed),
+            20 => Some(StructuredListGlyph::GitCopied),
+            21 => Some(StructuredListGlyph::GitUntracked),
+            22 => Some(StructuredListGlyph::GitConflicted),
+            23 => Some(StructuredListGlyph::Debug),
             _ => None,
         }
     }
@@ -1135,6 +1273,24 @@ impl StructuredListGlyph {
             StructuredListGlyph::Info => 3,
             StructuredListGlyph::Hint => 4,
             StructuredListGlyph::CurrentArrow => 5,
+            StructuredListGlyph::Waiting => 6,
+            StructuredListGlyph::Working => 7,
+            StructuredListGlyph::Done => 8,
+            StructuredListGlyph::Failed => 9,
+            StructuredListGlyph::Supervisor => 10,
+            StructuredListGlyph::Buffer => 11,
+            StructuredListGlyph::AgentSession => 12,
+            StructuredListGlyph::Lsp => 13,
+            StructuredListGlyph::Service => 14,
+            StructuredListGlyph::Worker => 15,
+            StructuredListGlyph::GitModified => 16,
+            StructuredListGlyph::GitAdded => 17,
+            StructuredListGlyph::GitDeleted => 18,
+            StructuredListGlyph::GitRenamed => 19,
+            StructuredListGlyph::GitCopied => 20,
+            StructuredListGlyph::GitUntracked => 21,
+            StructuredListGlyph::GitConflicted => 22,
+            StructuredListGlyph::Debug => 23,
         }
     }
 }

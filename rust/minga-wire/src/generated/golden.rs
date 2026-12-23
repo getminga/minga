@@ -494,16 +494,50 @@ pub fn golden_structured_list_hint(value: &StructuredListHint) -> GoldenValue {
     ])
 }
 
+pub fn golden_structured_list_sample(value: &StructuredListSample) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Value", GoldenValue::Int(u64::from(value.value))),
+    ])
+}
+
+pub fn golden_structured_list_banner(value: &StructuredListBanner) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Int(value.id)),
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+        ("Message", GoldenValue::Bytes(value.message.clone())),
+        ("ActionID", GoldenValue::Bytes(value.action_id.clone())),
+        ("ActionLabel", GoldenValue::Bytes(value.action_label.clone())),
+    ])
+}
+
+pub fn golden_structured_list_control(value: &StructuredListControl) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Value", GoldenValue::Bytes(value.value.clone())),
+        ("ActionID", GoldenValue::Bytes(value.action_id.clone())),
+        ("AccessibilityLabel", GoldenValue::Bytes(value.accessibility_label.clone())),
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+    ])
+}
+
 pub fn golden_structured_list_row(value: &StructuredListRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Int(value.id)),
+        ("ParentID", GoldenValue::Int(value.parent_id)),
+        ("Depth", GoldenValue::Int(u64::from(value.depth))),
         ("Glyph", GoldenValue::Int(u64::from(value.glyph.to_wire()))),
         ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("Icon", GoldenValue::Bytes(value.icon.clone())),
         ("Title", GoldenValue::Bytes(value.title.clone())),
         ("Subtitle", GoldenValue::Bytes(value.subtitle.clone())),
         ("Badge", GoldenValue::Bytes(value.badge.clone())),
         ("Meta", GoldenValue::Bytes(value.meta.clone())),
+        ("Samples", GoldenValue::List(value.samples.iter().map(golden_structured_list_sample).collect())),
+        ("Actions", GoldenValue::List(value.actions.iter().map(golden_structured_list_control).collect())),
     ])
 }
 
@@ -1428,16 +1462,29 @@ pub fn golden_gui_install_output_drawer(value: &GuiInstallOutputDrawer) -> Golde
 pub fn golden_gui_structured_list(value: &GuiStructuredList) -> GoldenValue {
     GoldenValue::Map(vec![
         ("SurfaceID", GoldenValue::Int(u64::from(value.surface_id.to_wire()))),
+        ("InstanceID", GoldenValue::Int(value.instance_id)),
         ("Placement", GoldenValue::Int(u64::from(value.placement.to_wire()))),
         ("Offer", GoldenValue::Int(value.offer)),
         ("Focused", GoldenValue::Int(u64::from(value.focused))),
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("Status", GoldenValue::Int(u64::from(value.status.to_wire()))),
+        ("StatusLabel", GoldenValue::Bytes(value.status_label.clone())),
+        ("HeightPercent", GoldenValue::Int(u64::from(value.height_percent))),
         ("SelectedID", GoldenValue::Int(value.selected_id)),
         ("CurrentID", GoldenValue::Int(value.current_id)),
+        ("MarkedID", GoldenValue::Int(value.marked_id)),
+        ("AnchorID", GoldenValue::Int(value.anchor_id)),
+        ("ResumeGeneration", GoldenValue::Int(u64::from(value.resume_generation))),
+        ("ScrollSequence", GoldenValue::Int(u64::from(value.scroll_sequence))),
         ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("Subtitle", GoldenValue::Bytes(value.subtitle.clone())),
+        ("FooterCaption", GoldenValue::Bytes(value.footer_caption.clone())),
         ("Hints", GoldenValue::List(value.hints.iter().map(golden_structured_list_hint).collect())),
+        ("Controls", GoldenValue::List(value.controls.iter().map(golden_structured_list_control).collect())),
+        ("Banner", golden_structured_list_banner(&value.banner)),
         ("Empty", golden_empty_list(&value.empty)),
         ("ReplaceRows", GoldenValue::Int(u64::from(value.replace_rows))),
+        ("FirstRetainedID", GoldenValue::Int(value.first_retained_id)),
         ("Rows", GoldenValue::List(value.rows.iter().map(golden_structured_list_row).collect())),
     ])
 }

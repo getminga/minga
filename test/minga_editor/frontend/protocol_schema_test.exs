@@ -311,7 +311,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       pane_row_fit: 0x86,
       install_output_drawer_action: 0x87,
       chat_visible_anchor: 0x88,
-      surface_action: 0x89
+      surface_action: 0x89,
+      surface_action_payload: 0x8A
     )
   end
 

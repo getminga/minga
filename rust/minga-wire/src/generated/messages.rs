@@ -480,17 +480,51 @@ pub struct StructuredListHint {
     pub accessibility_label: Vec<u8>,
 }
 
+/// The `structured_list_sample` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructuredListSample {
+    pub value: u16,
+}
+
+/// The `structured_list_banner` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructuredListBanner {
+    pub id: u64,
+    pub tone: StructuredListTone,
+    pub message: Vec<u8>,
+    pub action_id: Vec<u8>,
+    pub action_label: Vec<u8>,
+}
+
+/// The `structured_list_control` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructuredListControl {
+    pub kind: StructuredListControlKind,
+    pub key: Vec<u8>,
+    pub label: Vec<u8>,
+    pub value: Vec<u8>,
+    pub action_id: Vec<u8>,
+    pub accessibility_label: Vec<u8>,
+    pub tone: StructuredListTone,
+    pub flags: u8,
+}
+
 /// The `structured_list_row` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StructuredListRow {
     pub id: u64,
+    pub parent_id: u64,
+    pub depth: u8,
     pub glyph: StructuredListGlyph,
     pub tone: StructuredListTone,
     pub flags: u8,
+    pub icon: Vec<u8>,
     pub title: Vec<u8>,
     pub subtitle: Vec<u8>,
     pub badge: Vec<u8>,
     pub meta: Vec<u8>,
+    pub samples: Vec<StructuredListSample>,
+    pub actions: Vec<StructuredListControl>,
 }
 
 /// The `popover_action` structure.
@@ -1415,16 +1449,29 @@ pub struct GuiInstallOutputDrawer {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiStructuredList {
     pub surface_id: StructuredListSurface,
+    pub instance_id: u64,
     pub placement: StructuredListPlacement,
     pub offer: u64,
     pub focused: u8,
     pub flags: u8,
+    pub status: StructuredListStatus,
+    pub status_label: Vec<u8>,
+    pub height_percent: u8,
     pub selected_id: u64,
     pub current_id: u64,
+    pub marked_id: u64,
+    pub anchor_id: u64,
+    pub resume_generation: u32,
+    pub scroll_sequence: u32,
     pub title: Vec<u8>,
+    pub subtitle: Vec<u8>,
+    pub footer_caption: Vec<u8>,
     pub hints: Vec<StructuredListHint>,
+    pub controls: Vec<StructuredListControl>,
+    pub banner: StructuredListBanner,
     pub empty: EmptyList,
     pub replace_rows: u8,
+    pub first_retained_id: u64,
     pub rows: Vec<StructuredListRow>,
 }
 

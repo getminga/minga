@@ -842,6 +842,22 @@ fn write_array_u8_popover_cell(out: &mut Vec<u8>, items: &[PopoverCell]) -> Resu
     Ok(())
 }
 
+fn write_array_u8_structured_list_control(out: &mut Vec<u8>, items: &[StructuredListControl]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_structured_list_control(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_structured_list_hint(out: &mut Vec<u8>, items: &[StructuredListHint]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -850,6 +866,22 @@ fn write_array_u8_structured_list_hint(out: &mut Vec<u8>, items: &[StructuredLis
     let mut index = 0;
     while index < items.len() {
         match encode_structured_list_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_structured_list_sample(out: &mut Vec<u8>, items: &[StructuredListSample]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_structured_list_sample(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1966,12 +1998,71 @@ pub fn encode_structured_list_hint(value: &StructuredListHint, out: &mut Vec<u8>
     Ok(())
 }
 
+/// Encodes one `StructuredListSample`.
+pub fn encode_structured_list_sample(value: &StructuredListSample, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u16(out, value.value);
+    Ok(())
+}
+
+/// Encodes one `StructuredListBanner`.
+pub fn encode_structured_list_banner(value: &StructuredListBanner, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.id);
+    out.push(value.tone.to_wire());
+    match write_string16(out, &value.message) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.action_id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.action_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `StructuredListControl`.
+pub fn encode_structured_list_control(value: &StructuredListControl, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.kind.to_wire());
+    match write_string8(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.value) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.action_id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.accessibility_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.tone.to_wire());
+    out.push(value.flags);
+    Ok(())
+}
+
 /// Encodes one `StructuredListRow`.
 pub fn encode_structured_list_row(value: &StructuredListRow, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u64(out, value.id);
+    write_u64(out, value.parent_id);
+    out.push(value.depth);
     out.push(value.glyph.to_wire());
     out.push(value.tone.to_wire());
     out.push(value.flags);
+    match write_string8(out, &value.icon) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     match write_string32(out, &value.title) {
         Ok(()) => {}
         Err(e) => return Err(e),
@@ -1985,6 +2076,14 @@ pub fn encode_structured_list_row(value: &StructuredListRow, out: &mut Vec<u8>) 
         Err(e) => return Err(e),
     }
     match write_string16(out, &value.meta) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_structured_list_sample(out, &value.samples) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_structured_list_control(out, &value.actions) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -3494,17 +3593,44 @@ pub fn encode_gui_install_output_drawer(value: &GuiInstallOutputDrawer, out: &mu
 /// Encodes one `GuiStructuredList`.
 pub fn encode_gui_structured_list(value: &GuiStructuredList, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.surface_id.to_wire());
+    write_u64(out, value.instance_id);
     out.push(value.placement.to_wire());
     write_u64(out, value.offer);
     out.push(value.focused);
     out.push(value.flags);
+    out.push(value.status.to_wire());
+    match write_string16(out, &value.status_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.height_percent);
     write_u64(out, value.selected_id);
     write_u64(out, value.current_id);
+    write_u64(out, value.marked_id);
+    write_u64(out, value.anchor_id);
+    write_u32(out, value.resume_generation);
+    write_u32(out, value.scroll_sequence);
     match write_string16(out, &value.title) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    match write_string16(out, &value.subtitle) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.footer_caption) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     match write_array_u8_structured_list_hint(out, &value.hints) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_structured_list_control(out, &value.controls) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_structured_list_banner(&value.banner, out) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -3513,6 +3639,7 @@ pub fn encode_gui_structured_list(value: &GuiStructuredList, out: &mut Vec<u8>) 
         Err(e) => return Err(e),
     }
     out.push(value.replace_rows);
+    write_u64(out, value.first_retained_id);
     match write_array_u32_structured_list_row(out, &value.rows) {
         Ok(()) => {}
         Err(e) => return Err(e),

@@ -1433,8 +1433,34 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       %{key: "q", label: "close", action_id: "close", accessibility_label: "Close Quickfix"}
     ]
 
+    blank_banner = %{id: 0, tone: 0, message: "", action_id: "", action_label: ""}
+
+    default_row = %{
+      parent_id: 0,
+      depth: 0,
+      icon: "",
+      samples: [],
+      actions: []
+    }
+
+    default_list = %{
+      instance_id: 0,
+      status: 0,
+      status_label: "",
+      height_percent: 0,
+      marked_id: 0,
+      anchor_id: 0,
+      resume_generation: 0,
+      scroll_sequence: 0,
+      subtitle: "",
+      footer_caption: "",
+      controls: [],
+      banner: blank_banner,
+      first_retained_id: 0
+    }
+
     diagnostic_rows = [
-      %{
+      Map.merge(default_row, %{
         id: 1,
         glyph: 1,
         tone: 2,
@@ -1443,8 +1469,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         subtitle: "",
         badge: "elixir",
         meta: "1:5"
-      },
-      %{
+      }),
+      Map.merge(default_row, %{
         id: 2,
         glyph: 2,
         tone: 3,
@@ -1453,8 +1479,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         subtitle: "",
         badge: "",
         meta: "10:1"
-      },
-      %{
+      }),
+      Map.merge(default_row, %{
         id: 3,
         glyph: 3,
         tone: 4,
@@ -1463,8 +1489,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         subtitle: "",
         badge: "credo",
         meta: "11:2"
-      },
-      %{
+      }),
+      Map.merge(default_row, %{
         id: 0xFFFF_FFFF_FFFF_FFFF,
         glyph: 4,
         tone: 5,
@@ -1473,11 +1499,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         subtitle: "",
         badge: "",
         meta: "65536:65535"
-      }
+      })
     ]
 
     quickfix_rows = [
-      %{
+      Map.merge(default_row, %{
         id: 1,
         glyph: 0,
         tone: 1,
@@ -1486,8 +1512,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         subtitle: "def run(arg), do: arg",
         badge: "",
         meta: ""
-      },
-      %{
+      }),
+      Map.merge(default_row, %{
         id: 2,
         glyph: 0,
         tone: 1,
@@ -1496,12 +1522,64 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         subtitle: "café match",
         badge: "",
         meta: ""
+      })
+    ]
+
+    output_append_controls = [
+      %{
+        kind: 1,
+        key: "",
+        label: "Level",
+        value: "Warnings and errors",
+        action_id: "open_levels",
+        accessibility_label: "Filter log level",
+        tone: 3,
+        flags: 0x01
+      },
+      %{
+        kind: 0,
+        key: "r",
+        label: "Reset",
+        value: "",
+        action_id: "reset_filters",
+        accessibility_label: "Reset filters",
+        tone: 0,
+        flags: 0x00
       }
+    ]
+
+    output_append_rows = [
+      Map.merge(default_row, %{
+        id: 42,
+        parent_id: 0,
+        depth: 0,
+        glyph: 2,
+        tone: 3,
+        flags: 0x10,
+        icon: "warning",
+        title: "Parser retry λ",
+        subtitle: "lib/parser.ex",
+        badge: "parser",
+        meta: "12:34:56",
+        samples: [%{value: 120}, %{value: 4096}, %{value: 65_535}],
+        actions: [
+          %{
+            kind: 3,
+            key: "↩",
+            label: "Visit",
+            value: "",
+            action_id: "visit",
+            accessibility_label: "Visit source location",
+            tone: 1,
+            flags: 0x00
+          }
+        ]
+      })
     ]
 
     for {label, value} <- [
           {"hidden",
-           %{
+           Map.merge(default_list, %{
              surface_id: 0,
              placement: 0,
              offer: 0,
@@ -1514,9 +1592,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              empty: blank_empty(),
              replace_rows: 1,
              rows: []
-           }},
+           })},
           {"diagnostics_rows",
-           %{
+           Map.merge(default_list, %{
              surface_id: 0,
              placement: 0,
              offer: 0x1_0000_0001,
@@ -1529,9 +1607,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              empty: blank_empty(),
              replace_rows: 1,
              rows: diagnostic_rows
-           }},
+           })},
           {"diagnostics_empty",
-           %{
+           Map.merge(default_list, %{
              surface_id: 0,
              placement: 0,
              offer: 7,
@@ -1544,9 +1622,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              empty: empty_value(empty_list()),
              replace_rows: 1,
              rows: []
-           }},
+           })},
           {"quickfix_rows",
-           %{
+           Map.merge(default_list, %{
              surface_id: 1,
              placement: 0,
              offer: 42,
@@ -1559,9 +1637,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              empty: blank_empty(),
              replace_rows: 1,
              rows: quickfix_rows
-           }},
+           })},
           {"metadata_update",
-           %{
+           Map.merge(default_list, %{
              surface_id: 1,
              placement: 0,
              offer: 42,
@@ -1574,6 +1652,48 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              empty: blank_empty(),
              replace_rows: 0,
              rows: []
+           })},
+          {"output_append",
+           %{
+             surface_id: 2,
+             instance_id: 7,
+             placement: 0,
+             offer: 0x1_0000_0009,
+             focused: 1,
+             # filters_changed (0x80) | selectable_text (0x40) | resizable (0x10)
+             flags: 0xD0,
+             status: 5,
+             status_label: "Working",
+             height_percent: 30,
+             selected_id: 42,
+             current_id: 0,
+             marked_id: 42,
+             anchor_id: 40,
+             resume_generation: 3,
+             scroll_sequence: 5,
+             title: "Warnings",
+             subtitle: "filtered",
+             footer_caption: "output",
+             hints: [
+               %{
+                 key: "q",
+                 label: "close",
+                 action_id: "close",
+                 accessibility_label: "Close Output"
+               }
+             ],
+             controls: output_append_controls,
+             banner: %{
+               id: 9,
+               tone: 3,
+               message: "Showing filtered rows",
+               action_id: "reset_filters",
+               action_label: "Reset"
+             },
+             empty: blank_empty(),
+             replace_rows: 2,
+             first_retained_id: 40,
+             rows: output_append_rows
            }}
         ] do
       Messages.documented_inbound(
