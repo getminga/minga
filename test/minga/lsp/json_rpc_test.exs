@@ -49,6 +49,18 @@ defmodule Minga.LSP.JsonRpcTest do
     end
   end
 
+  describe "messages without params" do
+    test "a request and a notification omit the field" do
+      for encoded <- [
+            JsonRpc.encode_request(7, "shutdown"),
+            JsonRpc.encode_notification("exit")
+          ] do
+        {[message], ""} = encoded |> IO.iodata_to_binary() |> JsonRpc.decode()
+        refute Map.has_key?(message, "params")
+      end
+    end
+  end
+
   describe "encode_response/2" do
     test "produces JSON-RPC success response" do
       msg = JsonRpc.encode_response(1, %{"capabilities" => %{}})

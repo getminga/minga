@@ -707,6 +707,31 @@ defmodule Minga.LSP.ClientTest do
     end
   end
 
+  describe "shutdown handshake" do
+    @tag custom_client: true
+    test "a server that rejects params on shutdown and exit still exits by itself", %{
+      diag_server: diag_server
+    } do
+      root_path = Minga.Test.TempDir.create!()
+      marker = Path.join(root_path, "exited")
+
+      client =
+        start_supervised!(
+          {Client,
+           server_config: MockLSPServer.server_config(exit_marker: marker),
+           root_path: root_path,
+           diagnostics: diag_server},
+          restart: :temporary
+        )
+
+      wait_until_ready(client)
+      Client.shutdown(client)
+
+      # The server writes this only when it accepts both messages. A rejected one leaves it running until the client gives up and kills it.
+      assert File.read(marker) == {:ok, "exited"}
+    end
+  end
+
   describe "status events" do
     @tag fresh_client: true
     test "client broadcasts stopped without a spurious crash event on shutdown", %{client: client} do

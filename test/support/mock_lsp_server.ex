@@ -30,6 +30,7 @@ defmodule Minga.Test.MockLSPServer do
           | {:position_encoding, String.t()}
           | {:empty_diagnostics, boolean()}
           | {:initialize, :stall | {:gate, Path.t()}}
+          | {:exit_marker, Path.t()}
           | {:settings, map()}
 
   @doc """
@@ -62,7 +63,10 @@ defmodule Minga.Test.MockLSPServer do
     erl = Path.join(to_string(:code.root_dir()), "bin/erl")
     elixir_ebin = Path.join(to_string(:code.lib_dir(:elixir)), "ebin")
     fixture_ebin = Path.dirname(Path.expand(to_string(:code.which(__MODULE__))))
-    startup_args = initialize_args(Keyword.get(opts, :initialize))
+
+    startup_args =
+      initialize_args(Keyword.get(opts, :initialize)) ++
+        exit_marker_args(Keyword.get(opts, :exit_marker))
 
     %Minga.LSP.ServerConfig{
       name: :mock_lsp,
@@ -90,4 +94,7 @@ defmodule Minga.Test.MockLSPServer do
   defp initialize_args(nil), do: []
   defp initialize_args(:stall), do: ["--stall-initialize"]
   defp initialize_args({:gate, path}), do: ["--initialize-gate=#{path}"]
+
+  defp exit_marker_args(nil), do: []
+  defp exit_marker_args(path), do: ["--exit-marker=#{path}"]
 end

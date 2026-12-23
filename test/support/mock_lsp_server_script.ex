@@ -28,6 +28,13 @@ defmodule Minga.Test.MockLSPServer.Script do
     System.halt(0)
   end
 
+  defp write_exit_marker do
+    Enum.each(args(), fn
+      "--exit-marker=" <> path -> File.write!(path, "exited")
+      _arg -> :ok
+    end)
+  end
+
   defp loop do
     with length when is_integer(length) <- read_content_length(nil),
          json when is_binary(json) and byte_size(json) == length <- IO.binread(:stdio, length) do
@@ -349,11 +356,24 @@ defmodule Minga.Test.MockLSPServer.Script do
     send_test_diagnostic("file:///tmp/show-message-request-test.ex", "SHOWMSG", inspect(result))
   end
 
+  # The LSP defines `shutdown` and `exit` without params, and strict servers such as Expert reject a message that carries them.
+  defp handle_message(%{"method" => "shutdown", "id" => id, "params" => _params}) do
+    write_message(%{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "error" => %{"code" => -32600, "message" => "shutdown takes no params"}
+    })
+  end
+
   defp handle_message(%{"method" => "shutdown", "id" => id}) do
+    Process.put(:shutdown_accepted?, true)
     send_response(id, nil)
   end
 
+  defp handle_message(%{"method" => "exit", "params" => _params}), do: :ok
+
   defp handle_message(%{"method" => "exit"}) do
+    if Process.get(:shutdown_accepted?, false), do: write_exit_marker()
     System.halt(0)
   end
 
