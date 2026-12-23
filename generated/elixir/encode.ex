@@ -1106,6 +1106,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_popover_cell(map()) :: iodata()
+  def encode_popover_cell(model), do: encode_popover_cell(model, :popover_cell, [])
+
+  @spec encode_popover_cell(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_popover_cell(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :text)),
+    ]
+  end
+
   @spec encode_popover_block(map()) :: iodata()
   def encode_popover_block(model), do: encode_popover_block(model, :popover_block, [])
 
@@ -1121,7 +1131,7 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :text)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:spans | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_span(value, command, [index | [:spans | path]]) end)] end).(Map.fetch!(model, :spans)),
-      (fn items -> count = Enum.count(items); validate_uint!(command, [:cells | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [index | [:cells | path]], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(value) end)] end).(Map.fetch!(model, :cells)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:cells | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_cell(value, command, [index | [:cells | path]]) end)] end).(Map.fetch!(model, :cells)),
     ]
   end
 

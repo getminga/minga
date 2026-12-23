@@ -858,14 +858,14 @@ fn write_array_u8_popover_action(out: &mut Vec<u8>, items: &[PopoverAction]) -> 
     Ok(())
 }
 
-fn write_array_u8_string16(out: &mut Vec<u8>, items: &[Vec<u8>]) -> Result<(), TooLarge> {
+fn write_array_u8_popover_cell(out: &mut Vec<u8>, items: &[PopoverCell]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
     let mut index = 0;
     while index < items.len() {
-        match write_string16(out, &items[index]) {
+        match encode_popover_cell(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -2089,6 +2089,15 @@ pub fn encode_popover_span(value: &PopoverSpan, out: &mut Vec<u8>) -> Result<(),
     Ok(())
 }
 
+/// Encodes one `PopoverCell`.
+pub fn encode_popover_cell(value: &PopoverCell, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `PopoverBlock`.
 pub fn encode_popover_block(value: &PopoverBlock, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.kind.to_wire());
@@ -2109,7 +2118,7 @@ pub fn encode_popover_block(value: &PopoverBlock, out: &mut Vec<u8>) -> Result<(
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    match write_array_u8_string16(out, &value.cells) {
+    match write_array_u8_popover_cell(out, &value.cells) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

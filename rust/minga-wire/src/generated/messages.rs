@@ -529,6 +529,12 @@ pub struct PopoverSpan {
     pub text: Vec<u8>,
 }
 
+/// The `popover_cell` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopoverCell {
+    pub text: Vec<u8>,
+}
+
 /// The `popover_block` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverBlock {
@@ -541,7 +547,7 @@ pub struct PopoverBlock {
     pub label: Vec<u8>,
     pub text: Vec<u8>,
     pub spans: Vec<PopoverSpan>,
-    pub cells: Vec<Vec<u8>>,
+    pub cells: Vec<PopoverCell>,
 }
 
 /// The `agent_queue_hint` structure.

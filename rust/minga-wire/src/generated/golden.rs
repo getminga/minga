@@ -543,6 +543,12 @@ pub fn golden_popover_span(value: &PopoverSpan) -> GoldenValue {
     ])
 }
 
+pub fn golden_popover_cell(value: &PopoverCell) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Text", GoldenValue::Bytes(value.text.clone())),
+    ])
+}
+
 pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
@@ -554,7 +560,7 @@ pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
         ("Label", GoldenValue::Bytes(value.label.clone())),
         ("Text", GoldenValue::Bytes(value.text.clone())),
         ("Spans", GoldenValue::List(value.spans.iter().map(golden_popover_span).collect())),
-        ("Cells", GoldenValue::List(value.cells.iter().map(|e| GoldenValue::Bytes(e.clone())).collect())),
+        ("Cells", GoldenValue::List(value.cells.iter().map(golden_popover_cell).collect())),
     ])
 }
 

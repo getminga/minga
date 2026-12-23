@@ -3025,6 +3025,13 @@ fields = [
   { name = "text", type = "string32" },
 ]
 
+# One cell in a popover table header or row. Wrapping string16 in a struct keeps the wire layout identical (u8 count followed by u16-prefixed bytes) while letting WireRoundTripBase prove array round-trips automatically.
+[[structures]]
+name = "popover_cell"
+fields = [
+  { name = "text", type = "string16" },
+]
+
 # One content block inside a popover card body.
 # Block flags: bit 0 (0x01) selected, bit 1 (0x02) expandable, bit 2 (0x04) expanded, bit 3 (0x08) compact_hide.
 # level is heading level 1..6 for heading and zero-based depth for tree_row.
@@ -3043,7 +3050,7 @@ fields = [
   { name = "label", type = "string16" },
   { name = "text", type = "string32" },
   { name = "spans", type = "counted_array", count_type = "u16", element = "popover_span" },
-  { name = "cells", type = "counted_array", count_type = "u8", element = "string16" },
+  { name = "cells", type = "counted_array", count_type = "u8", element = "popover_cell" },
 ]
 
 [[enums]]

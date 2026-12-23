@@ -1997,7 +1997,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
                  label: "",
                  text: "",
                  spans: [],
-                 cells: ["Service", "State", "Latency"]
+                 cells: [%{text: "Service"}, %{text: "State"}, %{text: "Latency"}]
                },
                %{
                  kind: 9,
@@ -2010,7 +2010,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
                  label: "",
                  text: "",
                  spans: [],
-                 cells: ["indexer", "error", "12ms"]
+                 cells: [%{text: "indexer"}, %{text: "error"}, %{text: "12ms"}]
                },
                %{
                  kind: 7,

@@ -1433,7 +1433,7 @@ fn read_array_u8_popover_action(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverAc
     Ok(items)
 }
 
-fn read_array_u8_string16(cursor: &mut Cursor<'_>) -> Result<Vec<Vec<u8>>, ErrorKind> {
+fn read_array_u8_popover_cell(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverCell>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
         Err(e) => return Err(e),
@@ -1444,7 +1444,7 @@ fn read_array_u8_string16(cursor: &mut Cursor<'_>) -> Result<Vec<Vec<u8>>, Error
     let mut items = Vec::new();
     let mut index = 0;
     while index < count {
-        match cursor.read_string16() {
+        match decode_popover_cell(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -3300,6 +3300,17 @@ pub fn decode_popover_span(cursor: &mut Cursor<'_>) -> Result<PopoverSpan, Error
     })
 }
 
+/// Decodes one `PopoverCell`.
+pub fn decode_popover_cell(cursor: &mut Cursor<'_>) -> Result<PopoverCell, ErrorKind> {
+    let f_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PopoverCell {
+        text: f_text,
+    })
+}
+
 /// Decodes one `PopoverBlock`.
 pub fn decode_popover_block(cursor: &mut Cursor<'_>) -> Result<PopoverBlock, ErrorKind> {
     let f_kind = match read_popover_block_kind(cursor) {
@@ -3338,7 +3349,7 @@ pub fn decode_popover_block(cursor: &mut Cursor<'_>) -> Result<PopoverBlock, Err
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_cells = match read_array_u8_string16(cursor) {
+    let f_cells = match read_array_u8_popover_cell(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
