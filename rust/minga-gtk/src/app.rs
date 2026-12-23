@@ -1686,7 +1686,7 @@ fn layout(
     let tasks = Rc::downgrade(tasks_drawer);
     let output = Rc::downgrade(output_drawer);
     let install_output = Rc::downgrade(install_output_drawer);
-    split_sizer.connect_resize(move |_, _w, h| {
+    split_sizer.connect_resize(move |_, w, h| {
         for drawer in &structured_lists {
             if let Some(drawer) = drawer.upgrade() {
                 drawer.set_available_height(h);
@@ -1698,7 +1698,7 @@ fn layout(
             }
         }
         if let Some(panels) = ext_panels_for_height.as_ref().and_then(|p| p.upgrade()) {
-            panels.set_available_height(h);
+            panels.set_available_size(w, h);
         }
         if let Some(drawer) = tasks.upgrade() {
             drawer.set_available_height(h);

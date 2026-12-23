@@ -522,7 +522,7 @@ public struct PopoverCardView: View {
             }
 
         case .paragraph:
-            let content = inlineTextView(block, defaultMono: card.surface == .floatPopup)
+            let content = inlineTextView(block, defaultMono: card.surface == .floatPopup || card.surface == .extensionPanel)
             if selectable {
                 content.textSelection(.enabled)
             } else {

@@ -46,6 +46,13 @@ impl Panel {
             view.set_available_height(height);
         }
     }
+
+    /// Updates available width and height for docked extension panel extents.
+    pub fn set_available_size(&self, width: i32, height: i32) {
+        if let PanelInner::ExtensionCards(view) = &self.inner {
+            view.set_available_size(width, height);
+        }
+    }
 }
 
 impl Surface for Panel {

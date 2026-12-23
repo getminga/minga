@@ -96,10 +96,6 @@ fn dismissal_waits_for_the_committed_frame() {
     let diagnostics_widget = diagnostics.widget();
     let messages_widget = messages.widget();
     let tasks_widget = tasks.widget();
-    let dismiss_float = find_button(&float_widget, |btn| {
-        btn.tooltip_text().as_deref() == Some("Close popup")
-    })
-    .expect("floating popup has a close button");
     let window = gtk::Window::builder()
         .default_width(340)
         .default_height(440)
@@ -187,6 +183,10 @@ fn dismissal_waits_for_the_committed_frame() {
         ],
     );
     present(2, 1, vec![]);
+    let dismiss_float = find_button(&float_widget, |btn| {
+        btn.tooltip_text().as_deref() == Some("Close popup")
+    })
+    .expect("floating popup has a close button");
     assert!(float_widget.is_visible() && dismiss_float.is_visible());
     let focus = GtkWindowExt::focus(&window);
     assert!(focus.is_some());

@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use minga_frontend_core::PopoverCardChrome;
@@ -10,7 +11,7 @@ use minga_wire::generated::enums::{
     PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,
     PopoverTone,
 };
-use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverBlock, PopoverSpan};
+use minga_wire::generated::messages::{GuiPopoverCard, PopoverAction, PopoverBlock};
 use minga_wire::outbound::GuiAction;
 
 use super::fallback::Fallback;
@@ -75,6 +76,14 @@ pub struct AnchorMetrics {
 
 type AnchorProvider = Rc<dyn Fn() -> AnchorMetrics>;
 
+const POPOVER_LINK_PREFIX: &str = "minga-popover://link/";
+
+#[derive(Clone, Copy, Debug)]
+enum PendingScroll {
+    Offset(u16),
+    PreserveY(f64),
+}
+
 /// Singleton popover card surface bound to one `PopoverCardSurface` (`Hover`, `SignatureHelp`, or `FloatPopup`).
 pub struct PopoverCardSurfaceView {
     kind: SurfaceKind,
@@ -83,7 +92,11 @@ pub struct PopoverCardSurfaceView {
     card_slot: gtk::Box,
     sink: IntentSink,
     current_card: RefCell<Option<GuiPopoverCard>>,
+    body_scroller: RefCell<Option<gtk::ScrolledWindow>>,
+    body_box: RefCell<Option<gtk::Box>>,
+    pending_scroll: Rc<Cell<Option<PendingScroll>>>,
     anchor_provider: RefCell<Option<AnchorProvider>>,
+    available_width: Cell<i32>,
     available_height: Cell<i32>,
 }
 
@@ -115,7 +128,11 @@ impl PopoverCardSurfaceView {
             card_slot,
             sink,
             current_card: RefCell::new(None),
+            body_scroller: RefCell::new(None),
+            body_box: RefCell::new(None),
+            pending_scroll: Rc::new(Cell::new(None)),
             anchor_provider: RefCell::new(None),
+            available_width: Cell::new(0),
             available_height: Cell::new(0),
         }
     }
@@ -189,16 +206,68 @@ impl PopoverCardSurfaceView {
     }
 
     fn apply_card(&self, chrome: Option<&PopoverCardChrome>) {
+        let prev_card = self.current_card.borrow().clone();
+        let prev_y = self
+            .body_scroller
+            .borrow()
+            .as_ref()
+            .map(|scroller| scroller.vadjustment().value());
         clear_children(&self.card_slot);
         match chrome.filter(|c| c.visible()) {
             None => {
                 *self.current_card.borrow_mut() = None;
+                *self.body_scroller.borrow_mut() = None;
+                *self.body_box.borrow_mut() = None;
+                self.pending_scroll.set(None);
                 self.root.set_visible(false);
             }
             Some(held) => {
                 let card = &held.card;
                 *self.current_card.borrow_mut() = Some(card.clone());
-                let widget = build_card_widget(card, &self.sink, self.available_height.get());
+                let (widget, scroller, body) = build_card_parts(
+                    card,
+                    &self.sink,
+                    self.available_width.get(),
+                    self.available_height.get(),
+                );
+                let desired_scroll = match prev_card.as_ref() {
+                    Some(prev)
+                        if prev.offer == card.offer && prev.scroll_offset == card.scroll_offset =>
+                    {
+                        prev_y
+                            .filter(|&y| y > 0.0)
+                            .map(PendingScroll::PreserveY)
+                            .or_else(|| {
+                                (card.scroll_offset > 0)
+                                    .then_some(PendingScroll::Offset(card.scroll_offset))
+                            })
+                    }
+                    _ if card.scroll_offset > 0 => Some(PendingScroll::Offset(card.scroll_offset)),
+                    _ => None,
+                };
+                self.pending_scroll.set(desired_scroll);
+                if let (Some(scroller_ref), Some(body_ref)) = (scroller.as_ref(), body.as_ref()) {
+                    let vadj = scroller_ref.vadjustment();
+                    let scroller_w = scroller_ref.downgrade();
+                    let body_w = body_ref.downgrade();
+                    let pending = Rc::clone(&self.pending_scroll);
+                    vadj.connect_upper_notify(move |_| {
+                        if let (Some(s), Some(b)) = (scroller_w.upgrade(), body_w.upgrade()) {
+                            apply_pending_scroll(&s, &b, &pending);
+                        }
+                    });
+                    let scroller_w = scroller_ref.downgrade();
+                    let body_w = body_ref.downgrade();
+                    let pending = Rc::clone(&self.pending_scroll);
+                    vadj.connect_page_size_notify(move |_| {
+                        if let (Some(s), Some(b)) = (scroller_w.upgrade(), body_w.upgrade()) {
+                            apply_pending_scroll(&s, &b, &pending);
+                        }
+                    });
+                    apply_pending_scroll(scroller_ref, body_ref, &self.pending_scroll);
+                }
+                *self.body_scroller.borrow_mut() = scroller;
+                *self.body_box.borrow_mut() = body;
                 self.card_slot.append(&widget);
                 match card.placement {
                     PopoverPlacement::Floating => {
@@ -235,32 +304,55 @@ impl Surface for PopoverCardSurfaceView {
 
     fn present(&self, model: Presented<'_>) {
         let held = model.chrome.popover_card(self.surface, 0);
-        if held.map(|c| &c.card) != self.current_card.borrow().as_ref() {
-            self.apply_card(held);
+        let prev = self.current_card.borrow().clone();
+        match (prev.as_ref(), held.filter(|c| c.visible())) {
+            (None, None) => {}
+            (Some(old), Some(new)) if same_card_except_scroll(old, &new.card) => {
+                if old.scroll_offset != new.card.scroll_offset {
+                    *self.current_card.borrow_mut() = Some(new.card.clone());
+                    self.pending_scroll
+                        .set(Some(PendingScroll::Offset(new.card.scroll_offset)));
+                    if let (Some(scroller), Some(body)) = (
+                        self.body_scroller.borrow().as_ref(),
+                        self.body_box.borrow().as_ref(),
+                    ) {
+                        apply_pending_scroll(scroller, body, &self.pending_scroll);
+                    }
+                }
+            }
+            _ => self.apply_card(held),
         }
     }
 }
 
 /// Multi-instance extension panel surface rendering all visible `ExtensionPanel` popover cards (and keeping a fallback if only a legacy overlay is open).
 pub struct ExtensionPanelCardsView {
-    root: gtk::Box,
+    root: gtk::Overlay,
     dock_bottom: gtk::Box,
     dock_right: gtk::Box,
     floating: gtk::Box,
     fallback: Fallback,
     sink: IntentSink,
     current_cards: RefCell<Vec<GuiPopoverCard>>,
+    available_width: Cell<i32>,
     available_height: Cell<i32>,
 }
 
 impl ExtensionPanelCardsView {
     pub fn new(sink: IntentSink) -> Self {
-        let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
+        let root = gtk::Overlay::builder()
+            .hexpand(true)
+            .vexpand(true)
             .visible(false)
             .build();
         root.add_css_class("minga-extension-panels");
+        let base = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .can_target(false)
+            .focusable(false)
+            .build();
+        root.set_child(Some(&base));
         let floating = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -272,18 +364,23 @@ impl ExtensionPanelCardsView {
             .spacing(6)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Fill)
+            .vexpand(true)
             .build();
         let dock_bottom = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
             .halign(gtk::Align::Fill)
             .valign(gtk::Align::End)
+            .hexpand(true)
             .build();
         let fallback = Fallback::card(SurfaceKind::Extension);
-        root.append(&floating);
-        root.append(&dock_right);
-        root.append(&dock_bottom);
-        root.append(&fallback.widget());
+        let fallback_widget = fallback.widget();
+        fallback_widget.set_halign(gtk::Align::End);
+        fallback_widget.set_valign(gtk::Align::Fill);
+        root.add_overlay(&dock_bottom);
+        root.add_overlay(&dock_right);
+        root.add_overlay(&floating);
+        root.add_overlay(&fallback_widget);
 
         Self {
             root,
@@ -293,11 +390,17 @@ impl ExtensionPanelCardsView {
             fallback,
             sink,
             current_cards: RefCell::new(Vec::new()),
+            available_width: Cell::new(0),
             available_height: Cell::new(0),
         }
     }
 
     pub fn set_available_height(&self, height: i32) {
+        self.available_height.set(height.max(0));
+    }
+
+    pub fn set_available_size(&self, width: i32, height: i32) {
+        self.available_width.set(width.max(0));
         self.available_height.set(height.max(0));
     }
 
@@ -310,7 +413,12 @@ impl ExtensionPanelCardsView {
         let mut has_right = false;
         let mut has_bottom = false;
         for card in &cards {
-            let widget = build_card_widget(card, &self.sink, self.available_height.get());
+            let (widget, _, _) = build_card_parts(
+                card,
+                &self.sink,
+                self.available_width.get(),
+                self.available_height.get(),
+            );
             match card.placement {
                 PopoverPlacement::DockBottom => {
                     self.dock_bottom.append(&widget);
@@ -367,6 +475,15 @@ pub fn build_card_widget(
     sink: &IntentSink,
     available_height: i32,
 ) -> gtk::Box {
+    build_card_parts(card, sink, 0, available_height).0
+}
+
+fn build_card_parts(
+    card: &GuiPopoverCard,
+    sink: &IntentSink,
+    available_width: i32,
+    available_height: i32,
+) -> (gtk::Box, Option<gtk::ScrolledWindow>, Option<gtk::Box>) {
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -383,6 +500,23 @@ pub fn build_card_widget(
         PopoverSize::Medium => "minga-popover-medium",
         PopoverSize::Large => "minga-popover-large",
     });
+    match card.placement {
+        PopoverPlacement::DockBottom => {
+            container.set_hexpand(true);
+            container.set_halign(gtk::Align::Fill);
+        }
+        PopoverPlacement::DockRight => {
+            container.set_vexpand(true);
+            let width = resolved_right_width(
+                card.extent_kind,
+                card.extent_value,
+                available_width,
+                size_max_width(card.size_hint),
+            );
+            container.set_width_request(width);
+        }
+        _ => {}
+    }
     if card.flags & FLAG_NO_SHADOW != 0 {
         container.add_css_class("minga-popover-no-shadow");
     }
@@ -416,6 +550,7 @@ pub fn build_card_widget(
             let label = gtk::Label::new(Some(&title_text));
             label.set_halign(gtk::Align::Start);
             label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             label.add_css_class("minga-popover-title");
             titles.append(&label);
         }
@@ -423,6 +558,7 @@ pub fn build_card_widget(
             let label = gtk::Label::new(Some(&subtitle_text));
             label.set_halign(gtk::Align::Start);
             label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             label.add_css_class("minga-popover-subtitle");
             titles.append(&label);
         }
@@ -454,7 +590,7 @@ pub fn build_card_widget(
         container.append(&header);
     }
 
-    if !card.blocks.is_empty() {
+    let (body_scroller, body_box) = if !card.blocks.is_empty() {
         let selectable = card.flags & FLAG_SELECTABLE_TEXT != 0;
         let selected_links = collect_selected_link_ids(&card.blocks);
         let body = gtk::Box::builder()
@@ -475,21 +611,37 @@ pub fn build_card_widget(
             body.append(&widget);
         }
 
+        let max_w = match card.placement {
+            PopoverPlacement::DockRight => resolved_right_width(
+                card.extent_kind,
+                card.extent_value,
+                available_width,
+                size_max_width(card.size_hint),
+            ),
+            PopoverPlacement::DockBottom if available_width > 0 => available_width,
+            _ => size_max_width(card.size_hint),
+        };
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .propagate_natural_width(true)
             .propagate_natural_height(true)
-            .max_content_width(size_max_width(card.size_hint))
+            .max_content_width(max_w)
             .child(&body)
             .build();
-        if let Some(max_h) =
-            resolved_max_height(card.extent_kind, card.extent_value, available_height)
-        {
+        let max_h = match card.placement {
+            PopoverPlacement::DockRight if available_height > 0 => Some(available_height),
+            PopoverPlacement::DockRight => None,
+            _ => resolved_max_height(card.extent_kind, card.extent_value, available_height),
+        };
+        if let Some(max_h) = max_h {
             scroller.set_max_content_height(max_h);
         }
         container.append(&scroller);
-    }
+        (Some(scroller), Some(body))
+    } else {
+        (None, None)
+    };
 
     if !card.actions.is_empty() {
         let footer = gtk::Box::builder()
@@ -514,7 +666,78 @@ pub fn build_card_widget(
     } else if card.surface_id == PopoverCardSurface::Hover {
         container.update_property(&[gtk::accessible::Property::Label("Hover details")]);
     }
-    container
+    (container, body_scroller, body_box)
+}
+
+fn same_card_except_scroll(a: &GuiPopoverCard, b: &GuiPopoverCard) -> bool {
+    let mut b_norm = b.clone();
+    b_norm.scroll_offset = a.scroll_offset;
+    a == &b_norm
+}
+
+fn apply_pending_scroll(
+    scroller: &gtk::ScrolledWindow,
+    body: &gtk::Box,
+    pending: &Cell<Option<PendingScroll>>,
+) {
+    let Some(target) = pending.get() else {
+        return;
+    };
+    let vadj = scroller.vadjustment();
+    let lower = vadj.lower();
+    let max_y = (vadj.upper() - vadj.page_size()).max(lower);
+    match target {
+        PendingScroll::Offset(0) => {
+            pending.set(None);
+            vadj.set_value(lower);
+        }
+        PendingScroll::Offset(idx) if max_y > lower => {
+            let y = block_y_offset(body, idx).clamp(lower, max_y);
+            pending.set(None);
+            vadj.set_value(y);
+        }
+        PendingScroll::PreserveY(y) if max_y > lower => {
+            pending.set(None);
+            vadj.set_value(y.clamp(lower, max_y));
+        }
+        _ => {}
+    }
+}
+
+fn block_y_offset(body: &gtk::Box, idx: u16) -> f64 {
+    let mut current = body.first_child();
+    let mut last = current.clone();
+    let mut seen = 0u16;
+    while let Some(child) = current {
+        if seen == idx {
+            return child
+                .compute_bounds(body)
+                .map(|bounds| f64::from(bounds.y()))
+                .filter(|&y| y > 0.0 || idx == 0)
+                .unwrap_or_else(|| f64::from(idx) * 20.0);
+        }
+        last = Some(child.clone());
+        current = child.next_sibling();
+        seen = seen.saturating_add(1);
+    }
+    last.and_then(|child| child.compute_bounds(body))
+        .map(|bounds| f64::from(bounds.y()))
+        .unwrap_or_else(|| f64::from(idx) * 20.0)
+}
+
+fn resolved_right_width(
+    kind: PopoverExtentKind,
+    value: u16,
+    available_width: i32,
+    fallback_width: i32,
+) -> i32 {
+    match kind {
+        PopoverExtentKind::Percent if value > 0 && available_width > 0 => {
+            ((available_width as i64 * i64::from(value)) / 100)
+                .clamp(160, i64::from(available_width)) as i32
+        }
+        _ => fallback_width,
+    }
 }
 
 fn size_max_width(size: PopoverSize) -> i32 {
@@ -828,8 +1051,10 @@ fn inline_content(
 ) -> gtk::Widget {
     if block.spans.is_empty() {
         let label = gtk::Label::new(Some(&display_bytes(&block.text)));
+        label.set_xalign(0.0);
         label.set_halign(gtk::Align::Start);
         label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.set_selectable(selectable);
         if force_mono {
             label.add_css_class("monospace");
@@ -837,84 +1062,96 @@ fn inline_content(
         return label.upcast();
     }
 
-    let line = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(0)
-        .build();
-    line.add_css_class("minga-popover-spans");
+    let mut markup = String::new();
+    let mut has_links = false;
+    let mut first_tone = None;
     for span in &block.spans {
-        line.append(&build_span_widget(
-            span,
-            surface_id,
-            offer,
-            selectable,
-            force_mono,
-            selected_links.contains(&span.link_id) && span.link_id > 0,
-            sink,
-        ));
-    }
-    line.upcast()
-}
-
-fn build_span_widget(
-    span: &PopoverSpan,
-    surface_id: u8,
-    offer: u64,
-    selectable: bool,
-    force_mono: bool,
-    is_selected_link: bool,
-    sink: &IntentSink,
-) -> gtk::Widget {
-    let text = display_bytes(&span.text);
-    if span.link_id > 0 {
-        let button = gtk::Button::builder()
-            .label(&text)
-            .focus_on_click(false)
-            .can_focus(false)
-            .css_classes(["minga-popover-link", tone_class(span.tone)])
-            .build();
-        if is_selected_link || span.flags & SPAN_SELECTED_LINK != 0 {
-            button.add_css_class("minga-popover-link-selected");
+        let text = display_bytes(&span.text);
+        if text.is_empty() {
+            continue;
         }
-        if span.flags & SPAN_BOLD != 0 {
-            button.add_css_class("minga-bold");
+        if first_tone.is_none() && span.tone != PopoverTone::None {
+            first_tone = Some(span.tone);
+        }
+        let is_selected = span.link_id > 0
+            && (selected_links.contains(&span.link_id) || span.flags & SPAN_SELECTED_LINK != 0);
+        let escaped = glib::markup_escape_text(&text);
+        let mut open = String::from("<span");
+        if span.flags & SPAN_BOLD != 0 || is_selected {
+            open.push_str(" weight=\"bold\"");
         }
         if span.flags & SPAN_ITALIC != 0 {
-            button.add_css_class("minga-italic");
+            open.push_str(" style=\"italic\"");
         }
         if force_mono || span.flags & SPAN_MONOSPACE != 0 {
-            button.add_css_class("monospace");
+            open.push_str(" font_family=\"monospace\"");
         }
-        button.set_cursor_from_name(Some("pointer"));
-        let sink = sink.clone();
-        let link_id = span.link_id;
-        button.connect_clicked(move |_| {
-            sink.action(GuiAction::SurfaceAction {
-                surface_id,
-                offer,
-                action_id: b"link".to_vec(),
-                row_id: link_id,
-            });
-        });
-        return button.upcast();
+        if is_selected {
+            open.push_str(" underline=\"double\"");
+        } else if span.flags & SPAN_UNDERLINE != 0 || span.link_id > 0 {
+            open.push_str(" underline=\"single\"");
+        }
+        open.push('>');
+        let chunk = format!("{open}{escaped}</span>");
+        if span.link_id > 0 {
+            has_links = true;
+            markup.push_str(&format!(
+                "<a href=\"{POPOVER_LINK_PREFIX}{}\">{chunk}</a>",
+                span.link_id
+            ));
+        } else {
+            markup.push_str(&chunk);
+        }
     }
 
-    let label = gtk::Label::new(Some(&text));
-    label.set_halign(gtk::Align::Start);
-    label.set_selectable(selectable);
-    label.add_css_class(tone_class(span.tone));
-    if span.flags & SPAN_BOLD != 0 {
-        label.add_css_class("minga-bold");
+    if markup.is_empty() {
+        let label = gtk::Label::new(Some(&display_bytes(&block.text)));
+        label.set_xalign(0.0);
+        label.set_halign(gtk::Align::Start);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_selectable(selectable);
+        if force_mono {
+            label.add_css_class("monospace");
+        }
+        return label.upcast();
     }
-    if span.flags & SPAN_ITALIC != 0 {
-        label.add_css_class("minga-italic");
-    }
-    if force_mono || span.flags & SPAN_MONOSPACE != 0 {
+
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .halign(gtk::Align::Start)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(selectable)
+        .build();
+    label.add_css_class("minga-popover-spans");
+    if force_mono {
         label.add_css_class("monospace");
     }
-    if span.flags & SPAN_UNDERLINE != 0 {
-        label.add_css_class("minga-underline");
+    if let Some(tone) = first_tone {
+        label.add_css_class(tone_class(tone));
     }
+    label.set_markup(&markup);
+
+    if has_links {
+        let sink = sink.clone();
+        label.connect_activate_link(move |_, uri| {
+            if let Some(link_id) = uri
+                .strip_prefix(POPOVER_LINK_PREFIX)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|&id| id > 0)
+            {
+                sink.action(GuiAction::SurfaceAction {
+                    surface_id,
+                    offer,
+                    action_id: b"link".to_vec(),
+                    row_id: link_id,
+                });
+            }
+            glib::Propagation::Stop
+        });
+    }
+
     label.upcast()
 }
 
