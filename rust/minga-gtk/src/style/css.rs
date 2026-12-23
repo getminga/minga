@@ -929,7 +929,6 @@ fn agent_approvals_questions() -> String {
     let pill_h = 26;
     let pill_r = radius_md;
     let question_pill_r = (pitch + xs) / 2;
-    let caption = TypeStep::Caption.px();
     let small = TypeStep::Small.px();
     let body = TypeStep::Body.px();
     let emphasis = TypeStep::Emphasis.px();

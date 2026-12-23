@@ -195,7 +195,10 @@ defmodule MingaAgent.ToolApproval do
       when is_binary(path) and is_binary(content) do
     before_text = if is_binary(before), do: before, else: ""
 
-    diff_preview(path, file_diff(before_text, content, 1, @approval_context_lines), @approval_diff_lines,
+    diff_preview(
+      path,
+      file_diff(before_text, content, 1, @approval_context_lines),
+      @approval_diff_lines,
       creates_file?: before == :absent
     )
   end
@@ -378,7 +381,9 @@ defmodule MingaAgent.ToolApproval do
     removed = Enum.count(changes, &match?({_, "-" <> _}, &1))
     {shown, rest} = Enum.split(changes, bound)
     omitted_changed = Enum.count(rest, &changed_line?/1)
-    {numbers, lines} = Enum.unzip([{0, "file: #{path}"} | shown ++ left_out(shown, omitted_changed)])
+
+    {numbers, lines} =
+      Enum.unzip([{0, "file: #{path}"} | shown ++ left_out(shown, omitted_changed)])
 
     Preview.new(
       :diff,
@@ -420,7 +425,9 @@ defmodule MingaAgent.ToolApproval do
     end
   end
 
-  @typep diff_chunk :: {:eq | :del | :ins, [String.t()], non_neg_integer(), non_neg_integer(), non_neg_integer()}
+  @typep diff_chunk ::
+           {:eq | :del | :ins, [String.t()], non_neg_integer(), non_neg_integer(),
+            non_neg_integer()}
 
   @spec numbered_hunks([String.t()], [String.t()], non_neg_integer(), non_neg_integer()) ::
           [numbered()]
@@ -437,27 +444,36 @@ defmodule MingaAgent.ToolApproval do
     chunks = List.myers_difference(before_lines, after_lines)
 
     if Enum.any?(chunks, &match?({tag, _} when tag in [:del, :ins], &1)) do
-      number = fn line -> if first > 0, do: line, else: 0 end
-
-      {annotated, _} =
-        Enum.map_reduce(chunks, {first, first}, fn
-          {:eq, lines}, {old, new} ->
-            len = length(lines)
-            {{:eq, lines, old, new, len}, {old + len, new + len}}
-
-          {:del, lines}, {old, new} ->
-            len = length(lines)
-            {{:del, lines, old, new, len}, {old + len, new}}
-
-          {:ins, lines}, {old, new} ->
-            len = length(lines)
-            {{:ins, lines, old, new, len}, {old, new + len}}
-        end)
-
+      number = line_numberer(first)
+      annotated = annotate_chunks(chunks, first)
       emit_hunks(annotated, false, context_lines, number, [])
     else
       []
     end
+  end
+
+  @spec line_numberer(non_neg_integer()) :: (non_neg_integer() -> non_neg_integer())
+  defp line_numberer(0), do: fn _line -> 0 end
+  defp line_numberer(_first), do: fn line -> line end
+
+  @spec annotate_chunks([{:eq | :del | :ins, [String.t()]}], non_neg_integer()) :: [diff_chunk()]
+  defp annotate_chunks(chunks, first) do
+    {annotated, _} =
+      Enum.map_reduce(chunks, {first, first}, fn
+        {:eq, lines}, {old, new} ->
+          len = length(lines)
+          {{:eq, lines, old, new, len}, {old + len, new + len}}
+
+        {:del, lines}, {old, new} ->
+          len = length(lines)
+          {{:del, lines, old, new, len}, {old + len, new}}
+
+        {:ins, lines}, {old, new} ->
+          len = length(lines)
+          {{:ins, lines, old, new, len}, {old, new + len}}
+      end)
+
+    annotated
   end
 
   @spec emit_hunks(
@@ -494,12 +510,24 @@ defmodule MingaAgent.ToolApproval do
     emit_hunks(rest, true, context_lines, number, next_acc)
   end
 
-  defp emit_hunks([{:del, lines, old, _new, _len} | rest], _seen_change?, context_lines, number, acc) do
+  defp emit_hunks(
+         [{:del, lines, old, _new, _len} | rest],
+         _seen_change?,
+         context_lines,
+         number,
+         acc
+       ) do
     deleted = format_lines(lines, old, "-", number)
     emit_hunks(rest, true, context_lines, number, prepend_reversed(deleted, acc))
   end
 
-  defp emit_hunks([{:ins, lines, _old, new, _len} | rest], _seen_change?, context_lines, number, acc) do
+  defp emit_hunks(
+         [{:ins, lines, _old, new, _len} | rest],
+         _seen_change?,
+         context_lines,
+         number,
+         acc
+       ) do
     inserted = format_lines(lines, new, "+", number)
     emit_hunks(rest, true, context_lines, number, prepend_reversed(inserted, acc))
   end
