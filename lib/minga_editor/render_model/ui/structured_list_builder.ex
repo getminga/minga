@@ -1,17 +1,27 @@
 defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
-  @moduledoc "Projects Diagnostics and Quickfix drawers into the shared `Minga.RenderModel.UI.StructuredList` semantic model."
+  @moduledoc "Projects Diagnostics, Quickfix, Output, and Install Output drawers into the shared `Minga.RenderModel.UI.StructuredList` semantic model."
 
-  alias Minga.RenderModel.UI.{EmptyList, StructuredList}
+  alias Minga.Extension.InstallJob
+  alias Minga.RenderModel.UI.{EmptyList, OutputDrawer, StructuredList}
   alias Minga.RenderModel.UI.EmptyList.Action
-  alias Minga.RenderModel.UI.StructuredList.Hint
+  alias Minga.RenderModel.UI.StructuredList.{Control, Hint}
   alias MingaEditor.Quickfix
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawer, as: DiagnosticsOffer
+  alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
 
   # Surface flags (`docs/protocol_schema.toml`, `gui_structured_list`).
   @flag_requires_focus_for_hit_testing 0x01
   @flag_selection_only_when_focused 0x02
   @flag_show_current_arrow 0x04
+  @flag_follow 0x08
+  @flag_resizable 0x10
+  @flag_contiguous_ids 0x20
+  @flag_selectable_text 0x40
+  @flag_filters_changed 0x80
+
+  # Control flags (`docs/protocol_schema.toml`, `structured_list_control`).
+  @control_active 0x01
 
   @diagnostics_close %Hint{
     key: "q",
@@ -30,6 +40,22 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     %Hint{key: "]q [q", label: "next / prev"},
     %Hint{key: "q", label: "close", action_id: "close", accessibility_label: "Close Quickfix"}
   ]
+
+  @install_output_caption "install output"
+  @install_output_retry %Control{
+    kind: :footer,
+    key: "r",
+    label: "retry",
+    action_id: "retry",
+    accessibility_label: "Retry the install"
+  }
+  @install_output_close %Control{
+    kind: :footer,
+    key: "q",
+    label: "close",
+    action_id: "close",
+    accessibility_label: "Close install output"
+  }
 
   @doc "Builds the Diagnostics structured list, passing resident rows through untouched until encoding."
   @spec build_diagnostics(DiagnosticsOffer.t() | nil, boolean()) :: StructuredList.t()
@@ -73,6 +99,219 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       rows: {:quickfix, Quickfix.labels(list)}
     }
   end
+
+  @doc "Builds the Output structured list, keeping its `:gb_trees` rows lazy until the encoder needs them."
+  @spec build_output(OutputDrawer.t() | nil) :: StructuredList.t()
+  def build_output(nil), do: StructuredList.hidden(:output)
+  def build_output(%OutputDrawer{offer: 0}), do: StructuredList.hidden(:output)
+
+  def build_output(%OutputDrawer{} = view) do
+    flags =
+      @flag_resizable
+      |> Bitwise.bor(@flag_selectable_text)
+      |> maybe_flag(view.follow, @flag_follow)
+      |> maybe_flag(view.filters_changed, @flag_filters_changed)
+
+    filter = OutputDrawer.filter(view.level_mask, view.subsystem_mask, view.query)
+
+    filter_key =
+      {view.offer, view.stream_instance, view.level_mask, view.subsystem_mask, view.query}
+
+    %StructuredList{
+      surface_id: :output,
+      instance_id: 0,
+      placement: :drawer,
+      offer: view.offer,
+      focused?: view.focused,
+      flags: flags,
+      status: :ready,
+      status_label: "",
+      height_percent: view.height_percent,
+      selected_id: view.selected_id,
+      current_id: 0,
+      marked_id: 0,
+      anchor_id: if(view.follow, do: 0, else: view.anchor_id),
+      resume_generation: view.resume_generation,
+      scroll_sequence: view.scroll_sequence,
+      title: view.title,
+      subtitle: "",
+      footer_caption: "",
+      hints: [],
+      controls: output_controls(view),
+      banner: nil,
+      empty: nil,
+      first_retained_id: view.first_retained_id,
+      rows:
+        {:output,
+         %{
+           rows: view.rows,
+           filter: filter,
+           filter_key: filter_key,
+           first_retained_id: view.first_retained_id,
+           last_id: OutputDrawer.last_id(view)
+         }}
+    }
+  end
+
+  @doc "Builds the Install Output structured list, keeping its `:queue` lines lazy until the encoder needs them."
+  @spec build_install_output(InstallOutputDrawer.t() | nil, InstallJob.t() | nil, boolean()) ::
+          StructuredList.t()
+  def build_install_output(nil, _job, _focused?), do: StructuredList.hidden(:install_output)
+
+  def build_install_output(%InstallOutputDrawer{} = drawer, job, focused?) do
+    stage = install_stage(job, drawer)
+
+    flags =
+      @flag_selection_only_when_focused
+      |> Bitwise.bor(@flag_contiguous_ids)
+      |> maybe_flag(drawer.follow?, @flag_follow)
+
+    %StructuredList{
+      surface_id: :install_output,
+      instance_id: 0,
+      placement: :drawer,
+      offer: drawer.offer,
+      focused?: focused?,
+      flags: flags,
+      status: install_status(stage),
+      status_label: install_status_label(stage),
+      height_percent: 0,
+      selected_id: drawer.selected || 0,
+      current_id: 0,
+      # The protocol marks a line only while the run shows as failed.
+      marked_id: if(stage == :failed, do: drawer.marked || 0, else: 0),
+      anchor_id: 0,
+      resume_generation: 0,
+      scroll_sequence: 0,
+      title: Atom.to_string(drawer.name),
+      subtitle: "",
+      footer_caption: @install_output_caption,
+      hints: [],
+      controls: install_output_controls(stage),
+      banner: nil,
+      empty: nil,
+      first_retained_id: drawer.first_id,
+      rows:
+        {:install_output, %{first_id: drawer.first_id, count: drawer.count, lines: drawer.lines}}
+    }
+  end
+
+  @spec output_controls(OutputDrawer.t()) :: [Control.t()]
+  defp output_controls(%OutputDrawer{} = view) do
+    base = [
+      %Control{
+        kind: :filter,
+        key: "l",
+        label: "Levels",
+        value: view.level_label,
+        action_id: "open_levels",
+        accessibility_label: "Levels"
+      },
+      %Control{
+        kind: :filter,
+        key: "s",
+        label: "Sources",
+        value: view.subsystem_label,
+        action_id: "open_subsystems",
+        accessibility_label: "Sources"
+      },
+      %Control{
+        kind: :filter,
+        key: "/",
+        label: "Search",
+        value: view.query,
+        action_id: "open_query",
+        accessibility_label: "Search messages"
+      }
+    ]
+
+    reset =
+      if view.filters_changed do
+        [
+          %Control{
+            kind: :toolbar,
+            key: "r",
+            label: "Reset filters",
+            action_id: "reset_filters",
+            accessibility_label: "Reset filters"
+          }
+        ]
+      else
+        []
+      end
+
+    latest =
+      if view.follow do
+        %Control{
+          kind: :toolbar,
+          key: "G",
+          label: "Following",
+          action_id: "follow_latest",
+          accessibility_label: "Following the latest output",
+          flags: 0
+        }
+      else
+        %Control{
+          kind: :toolbar,
+          key: "G",
+          label: "Latest",
+          action_id: "follow_latest",
+          accessibility_label: "Jump to latest output",
+          flags: @control_active
+        }
+      end
+
+    close = %Control{
+      kind: :toolbar,
+      key: "q",
+      label: "Close",
+      action_id: "close",
+      accessibility_label: "Close #{view.title}"
+    }
+
+    base ++ reset ++ [latest, close]
+  end
+
+  @spec install_stage(InstallJob.t() | nil, InstallOutputDrawer.t()) ::
+          :waiting | :resolving | :downloading | :compiling | :ready | :failed
+  defp install_stage(_job, %InstallOutputDrawer{failed?: true}), do: :failed
+  defp install_stage(%InstallJob{stage: :failed}, _drawer), do: :waiting
+  defp install_stage(%InstallJob{stage: stage}, _drawer), do: stage
+  defp install_stage(nil, _drawer), do: :waiting
+
+  @spec install_status(:waiting | :resolving | :downloading | :compiling | :ready | :failed) ::
+          StructuredList.status()
+  defp install_status(:waiting), do: :waiting
+  defp install_status(:resolving), do: :working
+  defp install_status(:downloading), do: :working
+  defp install_status(:compiling), do: :working
+  defp install_status(:ready), do: :ready
+  defp install_status(:failed), do: :error
+
+  @spec install_status_label(:waiting | :resolving | :downloading | :compiling | :ready | :failed) ::
+          String.t()
+  defp install_status_label(:waiting), do: "Waiting"
+  defp install_status_label(:resolving), do: "Resolving"
+  defp install_status_label(:downloading), do: "Downloading"
+  defp install_status_label(:compiling), do: "Compiling"
+  defp install_status_label(:ready), do: "Ready"
+  defp install_status_label(:failed), do: "Failed"
+
+  @spec install_output_controls(
+          :waiting
+          | :resolving
+          | :downloading
+          | :compiling
+          | :ready
+          | :failed
+        ) ::
+          [Control.t()]
+  defp install_output_controls(:failed), do: [@install_output_retry, @install_output_close]
+  defp install_output_controls(_stage), do: [@install_output_close]
+
+  @spec maybe_flag(byte(), boolean(), byte()) :: byte()
+  defp maybe_flag(flags, true, bit), do: Bitwise.bor(flags, bit)
+  defp maybe_flag(flags, false, _bit), do: flags
 
   @spec diagnostics_empty(DiagnosticsOffer.recovery() | nil) :: EmptyList.t() | nil
   defp diagnostics_empty(nil), do: nil

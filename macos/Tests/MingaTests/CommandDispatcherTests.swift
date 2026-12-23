@@ -178,7 +178,7 @@ struct CommandDispatcherRoutingTests {
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(installed)
             + CoreFrameHarness.structuredList(highlighted, replaceRows: false))
 
-        #expect(gui.quickfixDrawerState.list.rows == rows)
+        #expect(Array(gui.quickfixDrawerState.rows) == rows)
         #expect(gui.quickfixDrawerState.list.currentID == 2)
         #expect(!gui.quickfixDrawerState.list.focused)
 
@@ -189,7 +189,7 @@ struct CommandDispatcherRoutingTests {
         )
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(other, replaceRows: false))
         #expect(gui.quickfixDrawerState.list.offer == 9 && gui.quickfixDrawerState.list.title == "Quickfix 3")
-        #expect(gui.quickfixDrawerState.list.rows.isEmpty)
+        #expect(gui.quickfixDrawerState.rows.isEmpty)
 
         // Offer 0 hides the drawer even without a replace flag.
         let hidden = Wire.StructuredList.hidden(surface: .quickfix)
@@ -237,7 +237,7 @@ struct CommandDispatcherRoutingTests {
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(installed)
             + CoreFrameHarness.structuredList(selected, replaceRows: false))
 
-        #expect(gui.diagnosticsDrawerState.list.rows == rows)
+        #expect(Array(gui.diagnosticsDrawerState.rows) == rows)
         #expect(gui.diagnosticsDrawerState.list.selectedID == 28)
 
         // A later frame's metadata update for the same offer keeps the rows; one for another offer shows that offer with no rows.
@@ -246,7 +246,7 @@ struct CommandDispatcherRoutingTests {
             selectedID: 27, currentID: 0, title: "Diagnostics", hints: [], empty: nil, rows: []
         )
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(unfocused, replaceRows: false))
-        #expect(gui.diagnosticsDrawerState.list.rows == rows)
+        #expect(Array(gui.diagnosticsDrawerState.rows) == rows)
         #expect(!gui.diagnosticsDrawerState.list.focused)
         let other = Wire.StructuredList(
             surface: .diagnostics, offer: 6, focused: true, flags: [.requiresFocusForHitTesting],
@@ -254,7 +254,7 @@ struct CommandDispatcherRoutingTests {
         )
         harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(other, replaceRows: false))
         #expect(gui.diagnosticsDrawerState.list.offer == 6 && gui.diagnosticsDrawerState.list.focused)
-        #expect(gui.diagnosticsDrawerState.list.rows.isEmpty)
+        #expect(gui.diagnosticsDrawerState.rows.isEmpty)
 
         // A keyframe that sends no drawer hides it.
         harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
@@ -1648,17 +1648,17 @@ struct CommandDispatcherRoutingTests {
         let state = gui.outputDrawerState
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
-            CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 1, rows: [OutputDrawerFixture.row(1)]))
-            + CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 2, replace: false, rows: [OutputDrawerFixture.row(2)]))
-            + CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 2, follow: false, replace: false)))
+            CoreFrameHarness.structuredList(OutputDrawerFixture.update(selected: 1, rows: [OutputDrawerFixture.row(1)]), replaceRows: 1)
+            + CoreFrameHarness.structuredList(OutputDrawerFixture.update(selected: 2, rows: [OutputDrawerFixture.row(2)]), replaceRows: 2)
+            + CoreFrameHarness.structuredList(OutputDrawerFixture.update(selected: 2, follow: false), replaceRows: 0))
 
         #expect(state.rows.map(\.id) == [1, 2])
-        #expect(state.presentation?.selectedID == 2)
-        #expect(state.presentation?.follow == false)
+        #expect(state.list.selectedID == 2)
+        #expect(state.list.flags.contains(.follow) == false)
 
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
-                     coreOnly: CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(offer: 0, stream: 0)))
-        #expect(state.presentation == nil)
+                     coreOnly: CoreFrameHarness.structuredList(OutputDrawerFixture.update(offer: 0), replaceRows: 1))
+        #expect(state.list.offer == 0)
         #expect(state.rows.isEmpty)
     }
 
@@ -1673,10 +1673,10 @@ struct CommandDispatcherRoutingTests {
 
         // The keyframe's theme affects every domain, so each later frame supersedes exactly the domains its drawer affects.
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
-                     coreOnly: CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1)])))
+                     coreOnly: CoreFrameHarness.structuredList(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1)]), replaceRows: 1))
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
-                     coreOnly: CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 1, replace: false)))
-        #expect(gui.outputDrawerState.presentation?.selectedID == 1)
+                     coreOnly: CoreFrameHarness.structuredList(OutputDrawerFixture.update(selected: 1), replaceRows: 0))
+        #expect(gui.outputDrawerState.list.selectedID == 1)
         #expect(superseded(by: 2) == [.shell, .windowOverlay])
 
         let diagnostics = Wire.StructuredList(
@@ -1700,11 +1700,11 @@ struct CommandDispatcherRoutingTests {
         #expect(superseded(by: 5).isEmpty)
 
         // The install output drawer affects only the shell: a header update supersedes exactly what the drawer before it affected.
-        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher,
-                     coreOnly: CoreFrameHarness.installOutputDrawer(CoreFrameHarness.InstallOutputDrawer(lines: [1])))
-        harness.send(CoreFrameHarness.delta(frameSeq: 7, base: 6), to: dispatcher,
-                     coreOnly: CoreFrameHarness.installOutputDrawer(CoreFrameHarness.InstallOutputDrawer(selectedID: 1, replaceLines: false)))
-        #expect(gui.installOutputDrawerState.presentation?.selectedID == 1)
+        let installSeed = CoreFrameHarness.structuredListRawRows(surface: .installOutput, offer: 7, replaceRows: 1, firstRetainedID: 1, lines: [1])
+        let installMeta = CoreFrameHarness.structuredListRawRows(surface: .installOutput, offer: 7, selectedID: 1, replaceRows: 0, firstRetainedID: 1)
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher, coreOnly: installSeed)
+        harness.send(CoreFrameHarness.delta(frameSeq: 7, base: 6), to: dispatcher, coreOnly: installMeta)
+        #expect(gui.installOutputDrawerState.list.selectedID == 1)
         #expect(superseded(by: 7) == [.shell])
     }
 
@@ -5423,60 +5423,73 @@ struct CommandDispatcherStagingTests {
         #expect(results.last == .windowRefMiss(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, windowId: 7))
     }
 
-    @Test("Show output renders the core's lines: appends chain in wire order, a header update keeps the lines, an append that does not continue them rejects the frame, and offer 0 hides the drawer")
+    @Test("Show output renders the core's lines on gui_structured_list: appends chain in wire order, a header update keeps the lines, an append that does not continue them rejects the frame, and offer 0 hides the drawer")
     @MainActor func installOutputDrawerFromTheCore() throws {
-        typealias Drawer = CoreFrameHarness.InstallOutputDrawer
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
         let state = gui.installOutputDrawerState
-        func ids() -> [UInt32] { state.lines.map(\.id) }
+        func ids() -> [UInt64] { state.rows.map(\.id) }
+        func cmd(
+            offer: UInt64 = 7, follow: Bool = true, selectedID: UInt64 = 0,
+            status: Wire.StructuredListStatus = .working, statusLabel: String = "Compiling",
+            replace: UInt8 = 1, firstRetained: UInt64 = 1, lines: [UInt64] = [], text: [UInt64: [UInt8]] = [:]
+        ) -> Data {
+            var flags: Wire.StructuredListFlags = [.selectionOnlyWhenFocused, .contiguousIDs]
+            if follow { flags.insert(.follow) }
+            return CoreFrameHarness.structuredListRawRows(
+                surface: .installOutput, offer: offer, focused: true, flags: flags,
+                status: status, statusLabel: statusLabel, selectedID: selectedID,
+                replaceRows: replace, firstRetainedID: firstRetained, lines: lines, text: text
+            )
+        }
 
         // Two appends in one frame chain from the replacement before them, and the prune drops line 1.
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
-            CoreFrameHarness.installOutputDrawer(Drawer(lines: [1, 2], text: [2: [0x63, 0x61, 0x66, 0xC3, 0x28]]))
-            + CoreFrameHarness.installOutputDrawer(Drawer(replaceLines: false, lines: [3]))
-            + CoreFrameHarness.installOutputDrawer(Drawer(replaceLines: false, firstRetainedID: 2, lines: [4, 5])))
+            cmd(lines: [1, 2], text: [2: [0x63, 0x61, 0x66, 0xC3, 0x28]])
+            + cmd(replace: 2, lines: [3])
+            + cmd(replace: 2, firstRetained: 2, lines: [4, 5]))
         #expect(results.last == .applied(generation: 1, frameSeq: 1))
-        #expect(state.presentation == Drawer().presentation)
+        #expect(state.list.offer == 7)
         #expect(ids() == [2, 3, 4, 5])
         // Installer output that is not UTF-8 shows U+FFFD.
-        #expect(state.lines.first?.text == "caf\u{FFFD}(")
+        #expect(state.rows.first?.title == "caf\u{FFFD}(")
 
         // A header update keeps the very lines the state holds.
-        let held = state.lines
-        let selected = Drawer(follow: false, selectedID: 3, replaceLines: false, firstRetainedID: 2)
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.installOutputDrawer(selected))
-        #expect(state.presentation == selected.presentation)
-        #expect(state.lines.count == held.count && ids() == [2, 3, 4, 5])
+        let held = state.rows
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: cmd(follow: false, selectedID: 3, replace: 0, firstRetained: 2))
+        #expect(state.list.selectedID == 3 && !state.list.flags.contains(.follow))
+        #expect(state.rows.count == held.count && ids() == [2, 3, 4, 5])
 
         // An append with a gap, one that repeats a line, or one for another run is refused, and the committed drawer stays.
         for (seq, bad) in zip(UInt32(3)..., [
-            Drawer(replaceLines: false, firstRetainedID: 2, lines: [7]),
-            Drawer(replaceLines: false, firstRetainedID: 2, lines: [5]),
-            Drawer(offer: 8, replaceLines: false, firstRetainedID: 2, lines: [6]),
+            cmd(follow: false, selectedID: 3, replace: 2, firstRetained: 2, lines: [7]),
+            cmd(follow: false, selectedID: 3, replace: 2, firstRetained: 2, lines: [5]),
+            cmd(offer: 8, follow: false, selectedID: 3, replace: 2, firstRetained: 2, lines: [6]),
         ]) {
-            harness.send(CoreFrameHarness.delta(frameSeq: seq, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.installOutputDrawer(bad))
+            harness.send(CoreFrameHarness.delta(frameSeq: seq, base: 2), to: dispatcher, coreOnly: bad)
             #expect(results.last == .rejected(
                 generation: 1, frameSeq: seq, lastAppliedFrameSeq: 2,
                 reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
                 disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
             ))
-            #expect(state.presentation == selected.presentation && ids() == [2, 3, 4, 5])
+            #expect(state.list.selectedID == 3 && ids() == [2, 3, 4, 5])
         }
 
         // Pruning past every held line restarts at first_retained_id.
         harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 2), to: dispatcher,
-                     coreOnly: CoreFrameHarness.installOutputDrawer(Drawer(replaceLines: false, firstRetainedID: 9, lines: [9])))
+                     coreOnly: cmd(follow: false, selectedID: 3, replace: 2, firstRetained: 9, lines: [9]))
         #expect(results.last == .applied(generation: 1, frameSeq: 6))
         #expect(ids() == [9])
 
         // A retry is a new run that replaces the lines, and offer 0 hides the drawer and its lines.
         harness.send(CoreFrameHarness.delta(frameSeq: 7, base: 6), to: dispatcher,
-                     coreOnly: CoreFrameHarness.installOutputDrawer(Drawer(offer: 8, stage: .resolving, lines: [1])))
-        #expect(state.presentation?.offer == 8 && state.presentation?.stage == .resolving && ids() == [1])
-        harness.send(CoreFrameHarness.delta(frameSeq: 8, base: 7), to: dispatcher, coreOnly: CoreFrameHarness.installOutputDrawer(.hidden))
-        #expect(state.presentation == nil && state.lines.isEmpty)
+                     coreOnly: cmd(offer: 8, status: .working, statusLabel: "Resolving", lines: [1]))
+        #expect(state.list.offer == 8 && state.list.statusLabel == "Resolving" && ids() == [1])
+        harness.send(CoreFrameHarness.delta(frameSeq: 8, base: 7), to: dispatcher,
+                     coreOnly: cmd(offer: 0, firstRetained: 0))
+        #expect(state.list.offer == 0 && state.rows.isEmpty)
     }
 
     @Test("unregistered font resources reject a prepared frame")

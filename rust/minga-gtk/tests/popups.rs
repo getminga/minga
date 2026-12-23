@@ -14,7 +14,6 @@ use minga_gtk::style::metrics::spacing;
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::drawers::StructuredListDrawer;
 use minga_gtk::surface::notifications::{NotificationStack, anchor_stack};
-use minga_gtk::surface::output_drawer::OutputDrawer;
 use minga_gtk::surface::popups::Popup;
 use minga_gtk::surface::tasks_drawer::TasksDrawer;
 use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
@@ -22,13 +21,15 @@ use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
-use minga_wire::generated::enums::PopoverBlockKind;
-use minga_wire::generated::enums::{NotificationLevel, PopoverCardSurface, PopoverPlacement};
-use minga_wire::generated::messages::{
-    GuiNotifications, GuiOutputDrawer, GuiPopoverCard, GuiStructuredList, GuiTasksDrawer,
-    NotificationCard, NotificationCardAction, PopoverBlock,
+use minga_wire::generated::enums::{
+    NotificationLevel, PopoverBlockKind, PopoverCardSurface, PopoverPlacement,
+    StructuredListPlacement, StructuredListSurface,
 };
-use minga_wire::outbound::{GuiAction, Outbound, OutputDrawerCommand};
+use minga_wire::generated::messages::{
+    GuiNotifications, GuiPopoverCard, GuiStructuredList, GuiTasksDrawer, NotificationCard,
+    NotificationCardAction, PopoverBlock,
+};
+use minga_wire::outbound::{GuiAction, Outbound};
 
 const CHILD: &str = "MINGA_POPUPS_TEST_CHILD";
 
@@ -73,10 +74,8 @@ fn dismissal_waits_for_the_committed_frame() {
             };
             if !matches!(
                 action,
-                GuiAction::OutputDrawerAction {
-                    command: OutputDrawerCommand::ObserveViewport { .. },
-                    ..
-                }
+                GuiAction::SurfaceActionPayload { ref action_id, .. }
+                    if action_id == b"observe_viewport"
             ) {
                 actions.borrow_mut().push(action.clone());
             }
@@ -89,7 +88,10 @@ fn dismissal_waits_for_the_committed_frame() {
         SurfaceKind::DiagnosticsDrawer,
         sink.clone(),
     ));
-    let messages = Rc::new(OutputDrawer::new(sink.clone()));
+    let messages = Rc::new(StructuredListDrawer::new(
+        SurfaceKind::OutputDrawer,
+        sink.clone(),
+    ));
     let tasks = TasksDrawer::new(sink);
     let notices_widget = notices.widget();
     let float_widget = float.widget();
@@ -295,13 +297,15 @@ fn dismissal_waits_for_the_committed_frame() {
         3,
         vec![
             notifications(vec![notification(b"second warning", true), running.clone()]),
-            Command::GuiOutputDrawer(GuiOutputDrawer {
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id: StructuredListSurface::Output,
+                placement: StructuredListPlacement::Drawer,
                 offer: 1,
-                stream_instance: 1,
+                flags: 0x10 | 0x40,
                 replace_rows: 1,
                 title: b"Messages".to_vec(),
                 height_percent: 40,
-                ..GuiOutputDrawer::default()
+                ..GuiStructuredList::default()
             }),
         ],
     );
@@ -317,7 +321,13 @@ fn dismissal_waits_for_the_committed_frame() {
         5,
         4,
         vec![
-            Command::GuiOutputDrawer(GuiOutputDrawer::default()),
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id: StructuredListSurface::Output,
+                placement: StructuredListPlacement::Drawer,
+                offer: 0,
+                replace_rows: 1,
+                ..GuiStructuredList::default()
+            }),
             Command::GuiTasksDrawer(GuiTasksDrawer {
                 visible: 1,
                 title: b"Tasks".to_vec(),

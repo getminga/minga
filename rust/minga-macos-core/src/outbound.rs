@@ -752,7 +752,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             _ => return None,
         }),
-        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
+        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 2 output, 3 install_output, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
         op::GUI_ACTION_SURFACE_ACTION => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -769,6 +769,23 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     (b"visit", 0) => return None,
                     _ => {}
                 },
+                2 => match (action_id.as_slice(), row_id) {
+                    (
+                        b"close" | b"reset_filters" | b"follow_latest" | b"open_query"
+                        | b"open_levels" | b"open_subsystems",
+                        r,
+                    ) if r != 0 => return None,
+                    (b"visit" | b"select", 0) => return None,
+                    (b"toggle_level", r) if r > 3 => return None,
+                    (b"toggle_subsystem", r) if r > 7 => return None,
+                    (b"resize", r) if !(10..=60).contains(&r) => return None,
+                    _ => {}
+                },
+                3 => match (action_id.as_slice(), row_id) {
+                    (b"close" | b"retry", r) if r != 0 => return None,
+                    (b"select", 0) => return None,
+                    _ => {}
+                },
                 128..=131 => match (action_id.as_slice(), row_id) {
                     (b"open" | b"actions" | b"focus" | b"copy" | b"close", r) if r != 0 => {
                         return None;
@@ -783,6 +800,50 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 offer,
                 action_id,
                 row_id,
+            }
+        }
+        // surface_action_payload: u8s[0] surface_id (0..=7 or 128..=131), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
+        op::GUI_ACTION_SURFACE_ACTION_PAYLOAD => {
+            let surface_id = s.u8s[0];
+            let offer = s.u64s[0];
+            let action_id = s.bytes(0);
+            let row_id = s.u64s[1];
+            let aux_id = s.u64s[2];
+            let payload = s.bytes(1);
+            if !(matches!(surface_id, 0..=7 | 128..=131))
+                || offer == 0
+                || action_id.is_empty()
+                || action_id.len() > 255
+                || payload.len() > u16::MAX as usize
+            {
+                return None;
+            }
+            if surface_id == 2 {
+                match action_id.as_slice() {
+                    b"set_query" if row_id != 0 || aux_id != 0 => return None,
+                    b"scroll_away"
+                        if row_id == 0
+                            || aux_id == 0
+                            || aux_id > u32::MAX as u64
+                            || !payload.is_empty() =>
+                    {
+                        return None;
+                    }
+                    b"observe_viewport"
+                        if row_id == 0 || aux_id > u32::MAX as u64 || !payload.is_empty() =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+            GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+                aux_id,
+                payload,
             }
         }
         // install_output_drawer_action: u64s[0] offer; kind 0 close, 1 retry, 2 select (u32s[0] line).

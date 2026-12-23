@@ -1343,17 +1343,30 @@ bool minga_chrome_snapshot_observatory(const MingaChromeSnapshot *snapshot, size
 bool minga_chrome_snapshot_observatory_node(const MingaChromeSnapshot *snapshot, size_t index, MingaObservatoryNode *out);
 bool minga_chrome_snapshot_same_observatory(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
-/** The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id` and `flags` are the wire bytes. */
+/** The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id`, `status`, and `flags` are the wire bytes. */
 typedef struct MingaStructuredList {
     uint8_t surface_id;
+    uint64_t instance_id;
     uint8_t placement;
     uint64_t offer;
     uint8_t focused;
     uint8_t flags;
+    uint8_t status;
+    MingaBytes status_label;
+    uint8_t height_percent;
     uint64_t selected_id;
     uint64_t current_id;
+    uint64_t marked_id;
+    uint64_t anchor_id;
+    uint32_t resume_generation;
+    uint32_t scroll_sequence;
     MingaBytes title;
+    MingaBytes subtitle;
+    MingaBytes footer_caption;
     size_t hint_count;
+    size_t control_count;
+    uint8_t has_banner;
+    uint64_t first_retained_id;
     size_t row_count;
 } MingaStructuredList;
 
@@ -1364,6 +1377,27 @@ typedef struct MingaStructuredListHint {
     MingaBytes action_id;
     MingaBytes accessibility_label;
 } MingaStructuredListHint;
+
+/** One interactive control of a structured list surface. */
+typedef struct MingaStructuredListControl {
+    uint8_t kind;
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes value;
+    MingaBytes action_id;
+    MingaBytes accessibility_label;
+    uint8_t tone;
+    uint8_t flags;
+} MingaStructuredListControl;
+
+/** Optional inline banner of a structured list surface (`id == 0` means absent). */
+typedef struct MingaStructuredListBanner {
+    uint64_t id;
+    uint8_t tone;
+    MingaBytes message;
+    MingaBytes action_id;
+    MingaBytes action_label;
+} MingaStructuredListBanner;
 
 /** One row of a structured list surface, in strictly ascending non-zero id order. */
 typedef struct MingaStructuredListRow {
@@ -1409,14 +1443,24 @@ typedef struct MingaOutputDrawerRow {
     MingaBytes text;
 } MingaOutputDrawerRow;
 
+bool minga_chrome_snapshot_structured_list_instance(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredList *out);
+bool minga_chrome_snapshot_structured_list_instance_hint(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListHint *out);
 bool minga_chrome_snapshot_structured_list_hint(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListHint *out);
+bool minga_chrome_snapshot_structured_list_instance_control(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListControl *out);
+bool minga_chrome_snapshot_structured_list_control(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListControl *out);
+bool minga_chrome_snapshot_structured_list_instance_banner(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, MingaStructuredListBanner *out);
+bool minga_chrome_snapshot_structured_list_banner(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredListBanner *out);
+bool minga_chrome_snapshot_structured_list_row_id(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, uint64_t *out);
+bool minga_chrome_snapshot_structured_list_instance_row(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListRow *out);
 bool minga_chrome_snapshot_structured_list_row(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListRow *out);
 bool minga_chrome_snapshot_structured_list_empty(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaEmptyList *out);
 bool minga_chrome_snapshot_structured_list_empty_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaEmptyListAction *out);
 bool minga_chrome_snapshot_same_structured_list(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
 /** Whether both hold the very structured list rows one replacement sent for `surface_id`; a metadata update since keeps them. */
 bool minga_chrome_snapshot_same_structured_list_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+/** Whether both derive from the same replacement for `surface_id`, including after an append or prune. */
+bool minga_chrome_snapshot_same_structured_list_row_generation(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
 
 /** Header of one committed visible popover card surface (`gui_popover_card`, 0xBC). Enum fields carry wire bytes. */
 typedef struct MingaPopoverCard {

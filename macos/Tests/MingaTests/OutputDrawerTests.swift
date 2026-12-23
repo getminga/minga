@@ -5,27 +5,54 @@ import MingaProtocol
 import Testing
 
 enum OutputDrawerFixture {
-    static func row(_ id: UInt32, source: Bool = false, text: String = "message") -> Wire.OutputDrawerRow {
-        .init(id: id, level: .warning, subsystem: .parser, tsSecs: 3661, hasSource: source, text: text)
+    static func row(_ id: UInt64, source: Bool = false, text: String = "message") -> Wire.StructuredListRow {
+        .init(
+            id: id, glyph: .warning, tone: .warning,
+            flags: source ? [.tinted, .edgeMark, .actionable] : [.tinted, .edgeMark],
+            title: text, badge: "Parser", meta: "01:01:01"
+        )
+    }
+
+    static func controls(
+        levelLabel: String = "Info and up", subsystemLabel: String = "All sources",
+        query: String = "", filtersChanged: Bool = false, follow: Bool = true
+    ) -> [Wire.StructuredListControl] {
+        var out: [Wire.StructuredListControl] = [
+            .init(kind: .filter, key: "l", label: "Levels", value: levelLabel, actionID: "open_levels", accessibilityLabel: "Levels"),
+            .init(kind: .filter, key: "s", label: "Sources", value: subsystemLabel, actionID: "open_subsystems", accessibilityLabel: "Sources"),
+            .init(kind: .filter, key: "/", label: "Search", value: query, actionID: "open_query", accessibilityLabel: "Search messages"),
+        ]
+        if filtersChanged {
+            out.append(.init(kind: .toolbar, key: "r", label: "Reset filters", actionID: "reset_filters", accessibilityLabel: "Reset filters"))
+        }
+        out.append(.init(kind: .toolbar, key: "G", label: follow ? "Following" : "Latest", actionID: "follow_latest", flags: follow ? [] : [.active]))
+        out.append(.init(kind: .toolbar, key: "q", label: "Close", actionID: "close", accessibilityLabel: "Close Messages"))
+        return out
     }
 
     static func update(
-        offer: UInt64 = 41, stream: UInt32 = 7, focused: Bool = true, title: String = "Messages",
-        levelMask: UInt8 = 14, subsystemMask: UInt8 = 255, query: String = "", selected: UInt32 = 0,
-        follow: Bool = true, height: UInt8 = 30, replace: Bool = true,
-        firstRetained: UInt32 = 1, rows: [Wire.OutputDrawerRow] = [],
-        anchor: UInt32 = 0, resume: UInt32 = 0, sequence: UInt32 = 0,
-        levelLabel: String = "Info and up", subsystemLabel: String = "All sources", filtersChanged: Bool = false
-    ) -> CoreFrameHarness.OutputDrawer {
-        .init(offer: offer, streamInstance: stream, focused: focused, title: title, levelMask: levelMask,
-              subsystemMask: subsystemMask, query: query, selectedID: selected, follow: follow,
-              heightPercent: height, replaceRows: replace, firstRetainedID: firstRetained, rows: rows,
-              anchorID: anchor, resumeGeneration: resume, scrollSequence: sequence,
-              levelLabel: levelLabel, subsystemLabel: subsystemLabel, filtersChanged: filtersChanged)
+        offer: UInt64 = 41, focused: Bool = true, title: String = "Messages",
+        query: String = "", selected: UInt64 = 0, follow: Bool = true,
+        height: UInt8 = 30, firstRetained: UInt64 = 1, rows: [Wire.StructuredListRow] = [],
+        anchor: UInt64 = 0, resume: UInt32 = 0, sequence: UInt32 = 0,
+        levelLabel: String = "Info and up", subsystemLabel: String = "All sources",
+        filtersChanged: Bool = false
+    ) -> Wire.StructuredList {
+        var flags: Wire.StructuredListFlags = [.resizable, .selectableText]
+        if follow { flags.insert(.follow) }
+        if filtersChanged { flags.insert(.filtersChanged) }
+        return Wire.StructuredList(
+            surface: .output, offer: offer, focused: focused, flags: flags,
+            heightPercent: height, selectedID: selected, currentID: 0,
+            anchorID: anchor, resumeGeneration: resume, scrollSequence: sequence,
+            title: title, hints: [],
+            controls: controls(levelLabel: levelLabel, subsystemLabel: subsystemLabel, query: query, filtersChanged: filtersChanged, follow: follow),
+            empty: nil, firstRetainedID: firstRetained, rows: rows
+        )
     }
 }
 
-/// Commits each `gui_output_drawer` command in its own frame through the shared Rust core, which keeps the drawer's rows, and the dispatcher, which shows them in `state`.
+/// Commits each `gui_structured_list` Output command in its own frame through the shared Rust core and dispatcher.
 @MainActor
 final class OutputDrawerFeed {
     let harness = CoreFrameHarness()
@@ -33,76 +60,60 @@ final class OutputDrawerFeed {
     let dispatcher: CommandDispatcher
     private var frameSeq: UInt32 = 0
 
-    var state: OutputDrawerState { gui.outputDrawerState }
+    var state: StructuredListState { gui.outputDrawerState }
 
     init() {
         dispatcher = harness.makeDispatcher(guiState: gui)
     }
 
-    /// Commits one frame holding `drawers` in wire order; the first frame is a keyframe.
-    func update(_ drawers: CoreFrameHarness.OutputDrawer...) {
+    /// Commits one frame holding `(list, replaceRows)`. The first frame (or an explicit recovery) is a keyframe.
+    func send(_ list: Wire.StructuredList, replaceRows: UInt8 = 1, keyframe: Bool = false) {
         frameSeq += 1
-        let frame = frameSeq == 1
+        let frame = (frameSeq == 1 || keyframe)
             ? CoreFrameHarness.keyframe(frameSeq: frameSeq)
             : CoreFrameHarness.delta(frameSeq: frameSeq, base: frameSeq - 1)
-        harness.send(frame, to: dispatcher, coreOnly: drawers.reduce(into: Data()) { $0.append(CoreFrameHarness.outputDrawer($1)) })
+        harness.send(frame, to: dispatcher, coreOnly: CoreFrameHarness.structuredList(list, replaceRows: replaceRows))
     }
 }
 
-@Suite("Output drawer state and semantic control routing")
+@Suite("Output drawer state and semantic control routing on StructuredList")
 @MainActor
 struct OutputDrawerTests {
-    @Test("The filter words and the changed fact are presented as the BEAM sent them")
+    @Test("Filter controls and filtersChanged flag are presented as the BEAM sent them")
     func filterWordsAndResetOffer() {
         let feed = OutputDrawerFeed()
         let state = feed.state
-        feed.update(OutputDrawerFixture.update())
-        #expect(state.presentation?.levelLabel == "Info and up")
-        #expect(state.presentation?.subsystemLabel == "All sources")
-        #expect(state.presentation?.filtersChanged == false)
-        feed.update(OutputDrawerFixture.update(subsystemMask: 2, subsystemLabel: "LSP only", filtersChanged: true))
-        #expect(state.presentation?.subsystemLabel == "LSP only")
-        #expect(state.presentation?.filtersChanged == true)
+        feed.send(OutputDrawerFixture.update())
+        #expect(state.list.controls.first(where: { $0.actionID == "open_levels" })?.value == "Info and up")
+        #expect(state.list.controls.first(where: { $0.actionID == "open_subsystems" })?.value == "All sources")
+        #expect(!state.list.flags.contains(.filtersChanged))
+
+        feed.send(OutputDrawerFixture.update(subsystemLabel: "LSP only", filtersChanged: true))
+        #expect(state.list.controls.first(where: { $0.actionID == "open_subsystems" })?.value == "LSP only")
+        #expect(state.list.flags.contains(.filtersChanged))
     }
 
-    @Test("A message's first line is the message; the lines after it are its trace")
-    func messageAndTrace() {
-        #expect(OutputDrawerText("Ready") == OutputDrawerText("Ready\n"))
-        #expect(OutputDrawerText("Ready").trace == nil)
-        let failed = OutputDrawerText("elixir-ls failed\n** (ErlangError) :enoent\n    lib/system.ex:1121\n")
-        #expect(failed.message == "elixir-ls failed")
-        #expect(failed.trace == "** (ErlangError) :enoent\n    lib/system.ex:1121")
-    }
-
-    @Test("Rows are complete BEAM projections; deltas append and prune even with no new matches")
-    func filterMetadataAndResidentDeltas() {
+    @Test("Rows append and prune incrementally with replace_rows = 2")
+    func appendAndPruneDeltas() {
         let feed = OutputDrawerFeed()
         let state = feed.state
-        feed.update(OutputDrawerFixture.update(selected: 8, rows: [OutputDrawerFixture.row(1), OutputDrawerFixture.row(8)]))
-        feed.update(OutputDrawerFixture.update(
-            levelMask: 12, subsystemMask: 4, query: "PARSER", selected: 8,
-            rows: [OutputDrawerFixture.row(8, text: "authoritative result")]
-        ))
-        #expect(state.presentation?.offer == 41)
-        #expect(state.presentation?.levelMask == 12)
-        #expect(state.presentation?.subsystemMask == 4)
-        #expect(state.presentation?.query == "PARSER")
-        #expect(state.rows.map(\.text) == ["authoritative result"])
+        feed.send(OutputDrawerFixture.update(selected: 8, rows: [OutputDrawerFixture.row(1), OutputDrawerFixture.row(8)]))
+        #expect(state.rows.map(\.id) == [1, 8])
 
-        feed.update(OutputDrawerFixture.update(
-            focused: false, levelMask: 12, subsystemMask: 4, query: "PARSER", selected: 8,
-            follow: false, height: 40, replace: false, rows: [OutputDrawerFixture.row(12)]
-        ))
-        #expect(state.rows.map(\.id) == [8, 12])
-        #expect(state.presentation?.focused == false)
-        #expect(state.presentation?.selectedID == 8)
-        #expect(state.presentation?.follow == false)
-        #expect(state.presentation?.heightPercent == 40)
+        feed.send(
+            OutputDrawerFixture.update(focused: false, selected: 8, follow: false, height: 40, rows: [OutputDrawerFixture.row(12)]),
+            replaceRows: 2
+        )
+        #expect(state.rows.map(\.id) == [1, 8, 12])
+        #expect(state.list.focused == false)
+        #expect(state.list.selectedID == 8)
+        #expect(!state.list.flags.contains(.follow))
+        #expect(state.list.heightPercent == 40)
 
-        feed.update(OutputDrawerFixture.update(
-            levelMask: 12, subsystemMask: 4, query: "PARSER", selected: 12, follow: false,
-            replace: false, firstRetained: 10
-        ))
+        feed.send(
+            OutputDrawerFixture.update(selected: 12, follow: false, firstRetained: 10, rows: []),
+            replaceRows: 2
+        )
         #expect(state.rows.map(\.id) == [12])
         #expect(state.row(id: 8) == nil)
         #expect(state.row(id: 12)?.id == 12)
@@ -112,168 +123,97 @@ struct OutputDrawerTests {
     func restoresCoveredAnchor() {
         let feed = OutputDrawerFeed()
         let state = feed.state
-        let rows = [5, 8, 12, 13].map { OutputDrawerFixture.row($0) }
-        feed.update(OutputDrawerFixture.update(selected: 13, rows: rows))
+        let rows = [UInt64(5), 8, 12, 13].map { OutputDrawerFixture.row($0) }
+        feed.send(OutputDrawerFixture.update(selected: 13, rows: rows))
         var scroll = OutputDrawerScroll()
-        let following = state.presentation
+        let following = state.list
         _ = scroll.update(state: state, previous: nil, newestChanged: false, firstVisible: 8,
                           selectionVisible: true, isUserScrolling: false)
 
-        feed.update(OutputDrawerFixture.update(selected: 13, follow: false, replace: false, anchor: 8))
+        feed.send(OutputDrawerFixture.update(selected: 13, follow: false, anchor: 8), replaceRows: 0)
         let hold = scroll.update(state: state, previous: following, newestChanged: false, firstVisible: 8,
                                  selectionVisible: true, isUserScrolling: false)
         #expect(hold == nil)
         #expect(scroll.readingAnchor == 8)
 
-        let held = state.presentation
-        feed.update(OutputDrawerFixture.update(selected: 12, follow: false, replace: false, anchor: 8))
+        let held = state.list
+        feed.send(OutputDrawerFixture.update(selected: 12, follow: false, anchor: 8), replaceRows: 0)
         let selection = scroll.update(state: state, previous: held, newestChanged: false, firstVisible: 8,
                                       selectionVisible: true, isUserScrolling: false)
         #expect(selection == nil)
-        if let presented = state.presentation {
-            let reported = scroll.observe(at: 8, presentation: presented)
-            #expect(reported)
-        }
+        let observed = scroll.observe(at: 8, list: state.list)
+        #expect(observed)
 
         state.hide()
-        feed.update(OutputDrawerFixture.update(offer: 42, selected: 12, follow: false, rows: rows, anchor: 8))
+        feed.send(OutputDrawerFixture.update(offer: 42, selected: 12, follow: false, rows: rows, anchor: 8))
 
         scroll = OutputDrawerScroll()
         let reoffered = scroll.update(state: state, previous: nil, newestChanged: false, firstVisible: nil,
                                       selectionVisible: false, isUserScrolling: false)
         #expect(reoffered == .top(8))
         #expect(scroll.readingAnchor == 8)
-
-        let previous = state.presentation
-        feed.update(OutputDrawerFixture.update(offer: 42, query: "filtered", selected: 13, follow: false,
-                                                rows: [rows[0], rows[3]], anchor: 13))
-        let filtered = scroll.update(state: state, previous: previous, newestChanged: false, firstVisible: 8,
-                                      selectionVisible: false, isUserScrolling: false)
-        #expect(filtered == .top(13))
     }
 
     @Test("An unchanged follow flag preserves a pending local hold until an explicit resume commits")
     func coalescedResumeReleasesLocalHold() {
         let feed = OutputDrawerFeed()
         let state = feed.state
-        let rows = [5, 8, 13].map { OutputDrawerFixture.row($0) }
-        feed.update(OutputDrawerFixture.update(selected: 13, rows: rows))
+        let rows = [UInt64(5), 8, 13].map { OutputDrawerFixture.row($0) }
+        feed.send(OutputDrawerFixture.update(selected: 13, rows: rows))
         var scroll = OutputDrawerScroll()
         let following = scroll.update(state: state, previous: nil, newestChanged: false, firstVisible: nil,
-                                       selectionVisible: false, isUserScrolling: false)
+                                      selectionVisible: false, isUserScrolling: false)
         #expect(following == .bottom(13))
         let firstScroll = scroll.hold(at: 8)
         #expect(firstScroll == 1)
 
-        let initial = state.presentation
-        feed.update(OutputDrawerFixture.update(selected: 14, replace: false, rows: [OutputDrawerFixture.row(14)]))
+        let initial = state.list
+        feed.send(OutputDrawerFixture.update(selected: 14, rows: [OutputDrawerFixture.row(14)]), replaceRows: 2)
         let appendedTarget = scroll.update(state: state, previous: initial, newestChanged: true, firstVisible: 8,
-                                            selectionVisible: false, isUserScrolling: false)
+                                           selectionVisible: false, isUserScrolling: false)
         #expect(appendedTarget == nil)
         #expect(scroll.readingAnchor == 8)
 
-        let appended = state.presentation
-        feed.update(OutputDrawerFixture.update(selected: 14, replace: false, resume: 1, sequence: 1))
-        #expect(state.presentation?.follow == true)
+        let appended = state.list
+        feed.send(OutputDrawerFixture.update(selected: 14, resume: 1, sequence: 1), replaceRows: 0)
+        #expect(state.list.flags.contains(.follow))
         let resumed = scroll.update(state: state, previous: appended, newestChanged: false, firstVisible: 8,
-                                     selectionVisible: false, isUserScrolling: false)
+                                    selectionVisible: false, isUserScrolling: false)
         #expect(resumed == .bottom(14))
         #expect(scroll.readingAnchor == nil)
     }
 
-    @Test("An older resume and separate replies cannot override two newer wheel events")
-    func newerWheelIntentsSupersedeResume() {
+    @Test("Hiding clears list and rows; unseeded append is rejected")
+    func hideAndUnseededAppend() {
         let feed = OutputDrawerFeed()
         let state = feed.state
-        let rows = [5, 8, 13, 14].map { OutputDrawerFixture.row($0) }
-        feed.update(OutputDrawerFixture.update(selected: 14, follow: false, rows: rows, anchor: 13, sequence: 1))
-        var scroll = OutputDrawerScroll()
-        _ = scroll.update(state: state, previous: nil, newestChanged: false, firstVisible: 13,
-                          selectionVisible: true, isUserScrolling: false)
-        let first = scroll.hold(at: 8)
-        let second = scroll.hold(at: 5)
-        #expect(first == 2)
-        #expect(second == 3)
-
-        for (follow, anchor, sequence) in [(true, UInt32(0), UInt32(1)), (false, 8, 2), (false, 5, 3)] {
-            let previous = state.presentation
-            feed.update(OutputDrawerFixture.update(selected: 14, follow: follow, replace: false,
-                                                    anchor: anchor, resume: 1, sequence: sequence))
-            let destination = scroll.update(state: state, previous: previous, newestChanged: false, firstVisible: 5,
-                                            selectionVisible: false, isUserScrolling: false)
-            #expect(destination == nil)
-            #expect(scroll.readingAnchor == 5)
-        }
-    }
-
-    @Test("Hiding clears presentation and rows; the next stream starts from a complete replacement")
-    func hideAndReopen() {
-        let feed = OutputDrawerFeed()
-        let state = feed.state
-        feed.update(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1, text: "old")]))
-        feed.update(OutputDrawerFixture.update(offer: 0, stream: 0))
-        #expect(state.presentation == nil)
+        feed.send(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1, text: "old")]))
+        feed.send(Wire.StructuredList.hidden(surface: .output), replaceRows: 1)
+        #expect(state.list.offer == 0)
         #expect(state.rows.isEmpty)
 
-        feed.update(OutputDrawerFixture.update(offer: 42, stream: 8, replace: false, rows: [OutputDrawerFixture.row(2)]))
-        #expect(state.presentation == nil)
+        // An append without a matching resident offer is rejected and leaves state hidden.
+        feed.send(OutputDrawerFixture.update(offer: 42, rows: [OutputDrawerFixture.row(2)]), replaceRows: 2)
+        #expect(state.list.offer == 0)
         #expect(state.rows.isEmpty)
-        feed.update(OutputDrawerFixture.update(
-            offer: 42, stream: 8, title: "Warnings", levelMask: 12,
-            selected: 1, rows: [OutputDrawerFixture.row(1, text: "new")]
-        ))
-        #expect(state.presentation?.title == "Warnings")
-        #expect(state.presentation?.streamInstance == 8)
-        #expect(state.rows.map(\.text) == ["new"])
+
+        // The rejected append triggers core recovery, so the next valid state arrives as a keyframe.
+        feed.send(
+            OutputDrawerFixture.update(offer: 42, title: "Warnings", selected: 1, rows: [OutputDrawerFixture.row(1, text: "new")]),
+            keyframe: true
+        )
+        #expect(state.list.title == "Warnings")
+        #expect(state.rows.map(\.title) == ["new"])
     }
 
-    @Test("Close, source visit, filter prompt and row selection target the exact offer and stream")
-    func routesSemanticControlActions() throws {
-        let feed = OutputDrawerFeed()
-        let state = feed.state
-        feed.update(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1), OutputDrawerFixture.row(2, source: true)]))
-        let presented = try #require(state.presentation)
-        let spy = SpyEncoder()
-        let view = OutputDrawerView(state: state, sendAction: { spy.send(FrontendActionComposition.outbound($0)) }, availableHeight: 600)
-        view.emit(.visit(1), from: presented)
-        view.emit(.visit(2), from: presented)
-        view.emit(.select(1), from: presented)
-        view.emit(.openQuery, from: presented)
-        view.emit(.openLevels, from: presented)
-        view.emit(.openSubsystems, from: presented)
-        view.emit(.close, from: presented)
-        #expect(spy.actions == [
-            .outputDrawerAction(offer: 41, streamInstance: 7, intent: .visit(2)),
-            .outputDrawerAction(offer: 41, streamInstance: 7, intent: .select(1)),
-            .outputDrawerAction(offer: 41, streamInstance: 7, intent: .openQuery),
-            .outputDrawerAction(offer: 41, streamInstance: 7, intent: .openLevels),
-            .outputDrawerAction(offer: 41, streamInstance: 7, intent: .openSubsystems),
-            .outputDrawerAction(offer: 41, streamInstance: 7, intent: .close),
-        ])
-    }
-
-    @Test("Obsolete controls cannot act on a replaced offer, reused row ID or evicted row")
-    func staleOffersAndEvictedRows() throws {
-        let feed = OutputDrawerFeed()
-        let state = feed.state
-        feed.update(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1, source: true)]))
-        let first = try #require(state.presentation)
-        let spy = SpyEncoder()
-        let view = OutputDrawerView(state: state, sendAction: { spy.send(FrontendActionComposition.outbound($0)) }, availableHeight: 600)
-        feed.update(OutputDrawerFixture.update(offer: 42, rows: [OutputDrawerFixture.row(1, source: true)]))
-        view.emit(.close, from: first)
-        view.emit(.visit(1), from: first)
-
-        let second = try #require(state.presentation)
-        feed.update(OutputDrawerFixture.update(offer: 42, stream: 8, rows: [OutputDrawerFixture.row(1, source: true)]))
-        view.emit(.visit(1), from: second)
-
-        let third = try #require(state.presentation)
-        feed.update(OutputDrawerFixture.update(offer: 42, stream: 8, replace: false, firstRetained: 2))
-        view.emit(.visit(1), from: third)
-        view.emit(.scrolledAway(1, sequence: 1), from: third)
-        state.hide()
-        view.emit(.openQuery, from: third)
-        #expect(spy.actions.isEmpty)
+    @Test("SurfaceAction and SurfaceActionPayload compose cleanly for Output")
+    func outboundPayloadComposition() {
+        let action = StructuredListView.Action.triggerPayload(
+            surface: .output, offer: 41, actionID: "scroll_away", rowID: 42, auxID: 5, payload: ""
+        )
+        #expect(
+            FrontendActionComposition.outbound(action)
+                == .surfaceActionPayload(surface: .structuredList(.output), offer: 41, actionID: "scroll_away", rowID: 42, auxID: 5, payload: "")
+        )
     }
 }

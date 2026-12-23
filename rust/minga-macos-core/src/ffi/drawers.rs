@@ -10,19 +10,32 @@ use super::agent::{empty_action, empty_list};
 use super::overlays::{bytes, read_into, same};
 use super::{MingaBytes, MingaChromeSnapshot, MingaEmptyList, MingaEmptyListAction};
 
-/// The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id` and `flags` are the wire bytes.
+/// The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id`, `status`, and `flags` are the wire bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaStructuredList {
     pub surface_id: u8,
+    pub instance_id: u64,
     pub placement: u8,
     pub offer: u64,
     pub focused: u8,
     pub flags: u8,
+    pub status: u8,
+    pub status_label: MingaBytes,
+    pub height_percent: u8,
     pub selected_id: u64,
     pub current_id: u64,
+    pub marked_id: u64,
+    pub anchor_id: u64,
+    pub resume_generation: u32,
+    pub scroll_sequence: u32,
     pub title: MingaBytes,
+    pub subtitle: MingaBytes,
+    pub footer_caption: MingaBytes,
     pub hint_count: usize,
+    pub control_count: usize,
+    pub has_banner: u8,
+    pub first_retained_id: u64,
     pub row_count: usize,
 }
 
@@ -34,6 +47,31 @@ pub struct MingaStructuredListHint {
     pub label: MingaBytes,
     pub action_id: MingaBytes,
     pub accessibility_label: MingaBytes,
+}
+
+/// One interactive control of a structured list surface.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaStructuredListControl {
+    pub kind: u8,
+    pub key: MingaBytes,
+    pub label: MingaBytes,
+    pub value: MingaBytes,
+    pub action_id: MingaBytes,
+    pub accessibility_label: MingaBytes,
+    pub tone: u8,
+    pub flags: u8,
+}
+
+/// Optional inline banner of a structured list surface (`id == 0` means absent).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaStructuredListBanner {
+    pub id: u64,
+    pub tone: u8,
+    pub message: MingaBytes,
+    pub action_id: MingaBytes,
+    pub action_label: MingaBytes,
 }
 
 /// One row of a structured list surface, in strictly ascending non-zero id order.
@@ -121,14 +159,70 @@ pub struct MingaInstallOutputLine {
     pub text: MingaBytes,
 }
 
-fn structured_list_empty(chrome: &Chrome, surface_id: u8) -> Option<&EmptyList> {
+fn structured_list_empty(chrome: &Chrome, surface_id: u8, instance_id: u64) -> Option<&EmptyList> {
     let surface = StructuredListSurface::from_wire(surface_id)?;
-    Some(&chrome.structured_list(surface)?.drawer.empty)
+    Some(
+        &chrome
+            .structured_list_instance(surface, instance_id)?
+            .drawer
+            .empty,
+    )
+}
+
+fn fill_structured_list(held: &minga_frontend_core::StructuredListChrome) -> MingaStructuredList {
+    let d = &held.drawer;
+    MingaStructuredList {
+        surface_id: d.surface_id as u8,
+        instance_id: d.instance_id,
+        placement: d.placement as u8,
+        offer: d.offer,
+        focused: d.focused,
+        flags: d.flags,
+        status: d.status as u8,
+        status_label: bytes(&d.status_label),
+        height_percent: d.height_percent,
+        selected_id: d.selected_id,
+        current_id: d.current_id,
+        marked_id: d.marked_id,
+        anchor_id: d.anchor_id,
+        resume_generation: d.resume_generation,
+        scroll_sequence: d.scroll_sequence,
+        title: bytes(&d.title),
+        subtitle: bytes(&d.subtitle),
+        footer_caption: bytes(&d.footer_caption),
+        hint_count: d.hints.len(),
+        control_count: d.controls.len(),
+        has_banner: u8::from(d.banner.id != 0),
+        first_retained_id: d.first_retained_id,
+        row_count: held.rows.len(),
+    }
 }
 
 // --- StructuredList ---
 
-/// Writes the last structured list command that landed for `surface_id`. Returns false when no frame since the last keyframe sent one or `surface_id` is unknown.
+/// Writes the last structured list command that landed for `(surface_id, instance_id)`. Returns false when none landed or `surface_id` is unknown.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    instance_id: u64,
+    out: *mut MingaStructuredList,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            Some(fill_structured_list(
+                c.structured_list_instance(surface, instance_id)?,
+            ))
+        })
+    }
+}
+
+/// Writes the last structured list command that landed for singleton `(surface_id, 0)`. Returns false when no frame since the last keyframe sent one or `surface_id` is unknown.
 ///
 /// # Safety
 /// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
@@ -139,28 +233,41 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list(
     out: *mut MingaStructuredList,
 ) -> bool {
     // SAFETY: forwarded from the caller.
+    unsafe { minga_chrome_snapshot_structured_list_instance(snapshot, surface_id, 0, out) }
+}
+
+/// Writes structured list hint `index` for `(surface_id, instance_id)`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_hint(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    instance_id: u64,
+    index: usize,
+    out: *mut MingaStructuredListHint,
+) -> bool {
+    // SAFETY: forwarded from the caller.
     unsafe {
         read_into(snapshot, out, |c| {
             let surface = StructuredListSurface::from_wire(surface_id)?;
-            let held = c.structured_list(surface)?;
-            let d = &held.drawer;
-            Some(MingaStructuredList {
-                surface_id: d.surface_id as u8,
-                placement: d.placement as u8,
-                offer: d.offer,
-                focused: d.focused,
-                flags: d.flags,
-                selected_id: d.selected_id,
-                current_id: d.current_id,
-                title: bytes(&d.title),
-                hint_count: d.hints.len(),
-                row_count: held.rows.len(),
+            let hint = c
+                .structured_list_instance(surface, instance_id)?
+                .drawer
+                .hints
+                .get(index)?;
+            Some(MingaStructuredListHint {
+                key: bytes(&hint.key),
+                label: bytes(&hint.label),
+                action_id: bytes(&hint.action_id),
+                accessibility_label: bytes(&hint.accessibility_label),
             })
         })
     }
 }
 
-/// Writes structured list hint `index` for `surface_id`. Returns false when there is no such hint.
+/// Writes structured list hint `index` for singleton `(surface_id, 0)`. Returns false when there is no such hint.
 ///
 /// # Safety
 /// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
@@ -173,20 +280,185 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_hint(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe {
+        minga_chrome_snapshot_structured_list_instance_hint(snapshot, surface_id, 0, index, out)
+    }
+}
+
+/// Writes structured list control `index` for `(surface_id, instance_id)`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_control(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    instance_id: u64,
+    index: usize,
+    out: *mut MingaStructuredListControl,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
         read_into(snapshot, out, |c| {
             let surface = StructuredListSurface::from_wire(surface_id)?;
-            let hint = c.structured_list(surface)?.drawer.hints.get(index)?;
-            Some(MingaStructuredListHint {
-                key: bytes(&hint.key),
-                label: bytes(&hint.label),
-                action_id: bytes(&hint.action_id),
-                accessibility_label: bytes(&hint.accessibility_label),
+            let control = c
+                .structured_list_instance(surface, instance_id)?
+                .drawer
+                .controls
+                .get(index)?;
+            Some(MingaStructuredListControl {
+                kind: control.kind as u8,
+                key: bytes(&control.key),
+                label: bytes(&control.label),
+                value: bytes(&control.value),
+                action_id: bytes(&control.action_id),
+                accessibility_label: bytes(&control.accessibility_label),
+                tone: control.tone as u8,
+                flags: control.flags,
             })
         })
     }
 }
 
-/// Writes structured list row `index` for `surface_id`. Returns false when there is no such row.
+/// Writes structured list control `index` for singleton `(surface_id, 0)`. Returns false when there is no such control.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_control(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    index: usize,
+    out: *mut MingaStructuredListControl,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        minga_chrome_snapshot_structured_list_instance_control(snapshot, surface_id, 0, index, out)
+    }
+}
+
+/// Writes the inline banner for `(surface_id, instance_id)`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_banner(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    instance_id: u64,
+    out: *mut MingaStructuredListBanner,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            let banner = &c
+                .structured_list_instance(surface, instance_id)?
+                .drawer
+                .banner;
+            if banner.id == 0 {
+                return None;
+            }
+            Some(MingaStructuredListBanner {
+                id: banner.id,
+                tone: banner.tone as u8,
+                message: bytes(&banner.message),
+                action_id: bytes(&banner.action_id),
+                action_label: bytes(&banner.action_label),
+            })
+        })
+    }
+}
+
+/// Writes the inline banner for singleton `(surface_id, 0)`. Returns false when absent (`id == 0`) or unknown.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_banner(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    out: *mut MingaStructuredListBanner,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe { minga_chrome_snapshot_structured_list_instance_banner(snapshot, surface_id, 0, out) }
+}
+
+/// Writes the id of structured list row `index` for `surface_id` without decoding its strings.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_row_id(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    index: usize,
+    out: *mut u64,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            Some(c.structured_list(surface)?.rows.get(index)?.id)
+        })
+    }
+}
+
+/// Whether both derive from the same replacement for `surface_id`, including after an append or prune. NULL `previous` is the empty chrome.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_structured_list_row_generation(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+    surface_id: u8,
+) -> bool {
+    let Some(surface) = StructuredListSurface::from_wire(surface_id) else {
+        return false;
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        same(snapshot, previous, |left, right| {
+            left.same_structured_list_row_generation(right, surface, 0)
+        })
+    }
+}
+
+/// Writes structured list row `index` for `(surface_id, instance_id)`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_row(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    instance_id: u64,
+    index: usize,
+    out: *mut MingaStructuredListRow,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            let row = c
+                .structured_list_instance(surface, instance_id)?
+                .rows
+                .get(index)?;
+            Some(MingaStructuredListRow {
+                id: row.id,
+                glyph: row.glyph as u8,
+                tone: row.tone as u8,
+                flags: row.flags,
+                title: bytes(&row.title),
+                subtitle: bytes(&row.subtitle),
+                badge: bytes(&row.badge),
+                meta: bytes(&row.meta),
+            })
+        })
+    }
+}
+
+/// Writes structured list row `index` for singleton `(surface_id, 0)`. Returns false when there is no such row.
 ///
 /// # Safety
 /// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
@@ -199,20 +471,7 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_row(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe {
-        read_into(snapshot, out, |c| {
-            let surface = StructuredListSurface::from_wire(surface_id)?;
-            let row = c.structured_list(surface)?.rows.get(index)?;
-            Some(MingaStructuredListRow {
-                id: row.id,
-                glyph: row.glyph as u8,
-                tone: row.tone as u8,
-                flags: row.flags,
-                title: bytes(&row.title),
-                subtitle: bytes(&row.subtitle),
-                badge: bytes(&row.badge),
-                meta: bytes(&row.meta),
-            })
-        })
+        minga_chrome_snapshot_structured_list_instance_row(snapshot, surface_id, 0, index, out)
     }
 }
 
@@ -229,7 +488,7 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_empty(
     // SAFETY: forwarded from the caller.
     unsafe {
         read_into(snapshot, out, |c| {
-            structured_list_empty(c, surface_id).map(empty_list)
+            structured_list_empty(c, surface_id, 0).map(empty_list)
         })
     }
 }
@@ -248,7 +507,7 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_empty_action(
     // SAFETY: forwarded from the caller.
     unsafe {
         read_into(snapshot, out, |c| {
-            empty_action(structured_list_empty(c, surface_id)?, index)
+            empty_action(structured_list_empty(c, surface_id, 0)?, index)
         })
     }
 }

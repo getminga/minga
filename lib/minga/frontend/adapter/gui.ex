@@ -8,7 +8,6 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.SubagentPeekEncoder
   alias Minga.Frontend.Adapter.GUI.SubagentPeekTranscriptEncoder
-  alias Minga.Frontend.Adapter.GUI.OutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.CompletionEncoder
   alias Minga.Frontend.Adapter.GUI.ConfigStateEncoder
@@ -16,7 +15,6 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.CursorAnimationEncoder
   alias Minga.Frontend.Adapter.GUI.EditTimelineEncoder
   alias Minga.Frontend.Adapter.GUI.StructuredListEncoder
-  alias Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.TaskReviewEncoder
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
@@ -70,11 +68,9 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:agent_chat, AgentTranscriptEncoder},
     {:subagent_peek, SubagentPeekEncoder},
     {:subagent_peek, SubagentPeekTranscriptEncoder},
-    {:output_drawer, OutputDrawerEncoder},
     {:edit_timeline, EditTimelineEncoder},
     {:tasks_drawer, TasksDrawerEncoder},
     {:structured_lists, StructuredListEncoder},
-    {:install_output_drawer, InstallOutputDrawerEncoder},
     {:task_review, TaskReviewEncoder},
     {:extension_overlay, ExtensionOverlayEncoder},
     {:popover_cards, PopoverCardEncoder},

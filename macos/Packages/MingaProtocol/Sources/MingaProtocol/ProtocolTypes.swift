@@ -443,6 +443,12 @@ public enum Wire {
     public enum StructuredListSurface: UInt8, Equatable, Hashable, Sendable {
         case diagnostics = 0
         case quickfix = 1
+        case output = 2
+        case installOutput = 3
+        case observatory = 4
+        case editTimeline = 5
+        case gitStatus = 6
+        case extensionSidebar = 7
     }
 
     /// Disjoint surface ID carried on `surface_action` (`0x89`): `0..127` structured lists, `128..255` popover cards.
@@ -692,7 +698,34 @@ public enum Wire {
         }
     }
 
-    /// Semantic color tone carried by a structured list row.
+    /// High-level lifecycle status displayed in a structured list surface header.
+    public enum StructuredListStatus: UInt8, Equatable, Sendable {
+        case ready = 0
+        case loading = 1
+        case empty = 2
+        case error = 3
+        case waiting = 4
+        case working = 5
+    }
+
+    /// Placement/role of a `StructuredListControl` entry.
+    public enum StructuredListControlKind: UInt8, Equatable, Sendable {
+        case toolbar = 0
+        case filter = 1
+        case footer = 2
+        case rowAction = 3
+    }
+
+    /// Flags on a `StructuredListControl` entry (`docs/protocol_schema.toml`, `structured_list_control`).
+    public struct StructuredListControlFlags: OptionSet, Equatable, Sendable {
+        public let rawValue: UInt8
+        public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        public static let active = StructuredListControlFlags(rawValue: 0x01)
+        public static let disabled = StructuredListControlFlags(rawValue: 0x02)
+    }
+
+    /// Semantic color tone carried by a structured list row, banner, or control.
     public enum StructuredListTone: UInt8, Equatable, Sendable {
         case none = 0
         case accent = 1
@@ -700,6 +733,8 @@ public enum Wire {
         case warning = 3
         case info = 4
         case hint = 5
+        case success = 6
+        case muted = 7
     }
 
     /// Semantic leading glyph carried by a structured list row.
@@ -710,6 +745,24 @@ public enum Wire {
         case info = 3
         case hint = 4
         case currentArrow = 5
+        case waiting = 6
+        case working = 7
+        case done = 8
+        case failed = 9
+        case supervisor = 10
+        case buffer = 11
+        case agentSession = 12
+        case lsp = 13
+        case service = 14
+        case worker = 15
+        case gitModified = 16
+        case gitAdded = 17
+        case gitDeleted = 18
+        case gitRenamed = 19
+        case gitCopied = 20
+        case gitUntracked = 21
+        case gitConflicted = 22
+        case debug = 23
     }
 
     /// Behavior flags on a structured list surface (`docs/protocol_schema.toml`, `gui_structured_list`).
@@ -720,6 +773,11 @@ public enum Wire {
         public static let requiresFocusForHitTesting = StructuredListFlags(rawValue: 0x01)
         public static let selectionOnlyWhenFocused = StructuredListFlags(rawValue: 0x02)
         public static let showCurrentArrow = StructuredListFlags(rawValue: 0x04)
+        public static let follow = StructuredListFlags(rawValue: 0x08)
+        public static let resizable = StructuredListFlags(rawValue: 0x10)
+        public static let contiguousIDs = StructuredListFlags(rawValue: 0x20)
+        public static let selectableText = StructuredListFlags(rawValue: 0x40)
+        public static let filtersChanged = StructuredListFlags(rawValue: 0x80)
     }
 
     /// Presentation flags on a structured list row (`docs/protocol_schema.toml`, `structured_list_row`).
@@ -731,6 +789,54 @@ public enum Wire {
         public static let titleTruncateHead = StructuredListRowFlags(rawValue: 0x02)
         public static let tinted = StructuredListRowFlags(rawValue: 0x04)
         public static let edgeMark = StructuredListRowFlags(rawValue: 0x08)
+        public static let actionable = StructuredListRowFlags(rawValue: 0x10)
+        public static let expandable = StructuredListRowFlags(rawValue: 0x20)
+        public static let expanded = StructuredListRowFlags(rawValue: 0x40)
+        public static let sectionHeader = StructuredListRowFlags(rawValue: 0x80)
+    }
+
+    /// One interactive control on a structured list surface or row.
+    public struct StructuredListControl: Equatable, Sendable {
+        public let kind: StructuredListControlKind
+        public let key: String
+        public let label: String
+        public let value: String
+        public let actionID: String
+        public let accessibilityLabel: String
+        public let tone: StructuredListTone
+        public let flags: StructuredListControlFlags
+
+        public init(
+            kind: StructuredListControlKind, key: String = "", label: String, value: String = "",
+            actionID: String, accessibilityLabel: String = "", tone: StructuredListTone = .none,
+            flags: StructuredListControlFlags = []
+        ) {
+            self.kind = kind
+            self.key = key
+            self.label = label
+            self.value = value
+            self.actionID = actionID
+            self.accessibilityLabel = accessibilityLabel
+            self.tone = tone
+            self.flags = flags
+        }
+    }
+
+    /// Optional inline banner displayed above a structured list surface (`id == 0` means absent).
+    public struct StructuredListBanner: Equatable, Sendable {
+        public let id: UInt64
+        public let tone: StructuredListTone
+        public let message: String
+        public let actionID: String
+        public let actionLabel: String
+
+        public init(id: UInt64, tone: StructuredListTone = .none, message: String, actionID: String = "", actionLabel: String = "") {
+            self.id = id
+            self.tone = tone
+            self.message = message
+            self.actionID = actionID
+            self.actionLabel = actionLabel
+        }
     }
 
     /// One header hint pill on a structured list surface. Empty `actionID` means passive display hint.
@@ -775,35 +881,67 @@ public enum Wire {
         }
     }
 
-    /// The committed structured list surface with the rows of its offer, as the shared Rust core holds it.
+    /// The committed structured list surface metadata (rows live in `StructuredListState.rows` so append frames stay lazy).
     public struct StructuredList: Equatable, Sendable {
         public let surface: StructuredListSurface
+        public let instanceID: UInt64
         public let placement: UInt8
         public let offer: UInt64
         public let focused: Bool
         public let flags: StructuredListFlags
+        public let status: StructuredListStatus
+        public let statusLabel: String
+        public let heightPercent: UInt8
         public let selectedID: UInt64
         public let currentID: UInt64
+        public let markedID: UInt64
+        public let anchorID: UInt64
+        public let resumeGeneration: UInt32
+        public let scrollSequence: UInt32
         public let title: String
+        public let subtitle: String
+        public let footerCaption: String
         public let hints: [StructuredListHint]
+        public let controls: [StructuredListControl]
+        public let banner: StructuredListBanner?
         public let empty: EmptyList?
+        public let firstRetainedID: UInt64
         public let rows: [StructuredListRow]
 
         public init(
-            surface: StructuredListSurface, placement: UInt8 = 0, offer: UInt64, focused: Bool,
-            flags: StructuredListFlags, selectedID: UInt64, currentID: UInt64, title: String,
-            hints: [StructuredListHint], empty: EmptyList?, rows: [StructuredListRow]
+            surface: StructuredListSurface, instanceID: UInt64 = 0, placement: UInt8 = 0,
+            offer: UInt64, focused: Bool, flags: StructuredListFlags,
+            status: StructuredListStatus = .ready, statusLabel: String = "",
+            heightPercent: UInt8 = 0, selectedID: UInt64, currentID: UInt64,
+            markedID: UInt64 = 0, anchorID: UInt64 = 0, resumeGeneration: UInt32 = 0,
+            scrollSequence: UInt32 = 0, title: String, subtitle: String = "",
+            footerCaption: String = "", hints: [StructuredListHint],
+            controls: [StructuredListControl] = [], banner: StructuredListBanner? = nil,
+            empty: EmptyList?, firstRetainedID: UInt64 = 0, rows: [StructuredListRow] = []
         ) {
             self.surface = surface
+            self.instanceID = instanceID
             self.placement = placement
             self.offer = offer
             self.focused = focused
             self.flags = flags
+            self.status = status
+            self.statusLabel = statusLabel
+            self.heightPercent = heightPercent
             self.selectedID = selectedID
             self.currentID = currentID
+            self.markedID = markedID
+            self.anchorID = anchorID
+            self.resumeGeneration = resumeGeneration
+            self.scrollSequence = scrollSequence
             self.title = title
+            self.subtitle = subtitle
+            self.footerCaption = footerCaption
             self.hints = hints
+            self.controls = controls
+            self.banner = banner
             self.empty = empty
+            self.firstRetainedID = firstRetainedID
             self.rows = rows
         }
 

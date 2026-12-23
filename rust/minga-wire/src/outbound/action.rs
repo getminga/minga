@@ -1006,6 +1006,14 @@ pub enum GuiAction {
         action_id: Vec<u8>,
         row_id: u64,
     },
+    SurfaceActionPayload {
+        surface_id: u8,
+        offer: u64,
+        action_id: Vec<u8>,
+        row_id: u64,
+        aux_id: u64,
+        payload: Vec<u8>,
+    },
     InstallOutputDrawerAction {
         offer: u64,
         command: InstallOutputDrawerCommand,
@@ -1124,6 +1132,7 @@ impl GuiAction {
             GuiAction::ActMenuTarget(_) => op::GUI_ACTION_ACT_MENU_TARGET,
             GuiAction::OutputDrawerAction { .. } => op::GUI_ACTION_OUTPUT_DRAWER_ACTION,
             GuiAction::SurfaceAction { .. } => op::GUI_ACTION_SURFACE_ACTION,
+            GuiAction::SurfaceActionPayload { .. } => op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
             GuiAction::InstallOutputDrawerAction { .. } => {
                 op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION
             }
@@ -1616,6 +1625,21 @@ impl GuiAction {
                 write_u64(out, *offer);
                 check!(write_string8(out, action_id));
                 write_u64(out, *row_id);
+            }
+            GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+                aux_id,
+                payload,
+            } => {
+                out.push(*surface_id);
+                write_u64(out, *offer);
+                check!(write_string8(out, action_id));
+                write_u64(out, *row_id);
+                write_u64(out, *aux_id);
+                check!(write_string16(out, payload));
             }
             GuiAction::InstallOutputDrawerAction { offer, command } => {
                 write_u64(out, *offer);

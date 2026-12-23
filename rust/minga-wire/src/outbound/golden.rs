@@ -805,6 +805,14 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             action_id: bytes(v, "ActionID"),
             row_id: uint(v, "RowID"),
         },
+        "surface_action_payload" => GuiAction::SurfaceActionPayload {
+            surface_id: u8_of(v, "SurfaceID"),
+            offer: uint(v, "Offer"),
+            action_id: bytes(v, "ActionID"),
+            row_id: uint(v, "RowID"),
+            aux_id: uint(v, "AuxID"),
+            payload: bytes(v, "Payload"),
+        },
         "agent_folder_recovery" => GuiAction::AgentFolderRecovery {
             message_id: u32_of(v, "MessageID"),
             folder_recovery_offer: byte_array(v, "FolderRecoveryOffer"),

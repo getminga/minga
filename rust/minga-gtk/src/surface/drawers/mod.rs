@@ -1,0 +1,1832 @@
+//! Structured list drawers: Diagnostics, Quickfix, Output, and Install Output, rendered from `gui_structured_list` (0xBB).
+//!
+//! The BEAM owns all titles, row text, glyphs, tones, flags, hints, controls, empty-state remedies, selection, marked and current markers; GTK draws them natively inside a virtualized `gtk::ListView` and emits `GuiAction::SurfaceAction` (0x89) and `GuiAction::SurfaceActionPayload` (0x8A) echoing the displayed `surface_id` and `offer`.
+
+mod frame;
+mod viewport;
+
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib, pango};
+use gtk4 as gtk;
+use minga_frontend_core::StructuredListChrome;
+use minga_model::design_tokens::SpineState;
+use minga_wire::generated::enums::{
+    StructuredListControlKind, StructuredListGlyph, StructuredListStatus, StructuredListSurface,
+    StructuredListTone,
+};
+use minga_wire::generated::messages::{
+    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
+};
+use minga_wire::outbound::GuiAction;
+
+use super::agent_approval_card::state_mark_role_class;
+use super::{IntentSink, Presented, Surface, SurfaceKind};
+use crate::editor::columns::checked_text;
+use crate::style::metrics::{list_drawer as metrics, spacing};
+
+use frame::DrawerFrame;
+use viewport::{RealizedWidgets, Viewport};
+
+/// The surfaces this module owns.
+pub const KINDS: [SurfaceKind; 4] = [
+    SurfaceKind::DiagnosticsDrawer,
+    SurfaceKind::QuickfixDrawer,
+    SurfaceKind::OutputDrawer,
+    SurfaceKind::InstallOutputDrawer,
+];
+
+const DEFAULT_PERCENT: u8 = 40;
+const MIN_PERCENT: u8 = 10;
+const MAX_PERCENT: u8 = 60;
+
+// Surface flags (`docs/protocol_schema.toml`, `gui_structured_list`).
+const FLAG_REQUIRES_FOCUS_FOR_HIT_TESTING: u8 = 0x01;
+const FLAG_SELECTION_ONLY_WHEN_FOCUSED: u8 = 0x02;
+const FLAG_SHOW_CURRENT_ARROW: u8 = 0x04;
+const FLAG_FOLLOW: u8 = 0x08;
+const FLAG_RESIZABLE: u8 = 0x10;
+
+// Row flags (`docs/protocol_schema.toml`, `structured_list_row`).
+const ROW_TITLE_ACCENT: u8 = 0x01;
+const ROW_TITLE_TRUNCATE_HEAD: u8 = 0x02;
+const ROW_TINTED: u8 = 0x04;
+const ROW_EDGE_MARK: u8 = 0x08;
+const ROW_ACTIONABLE: u8 = 0x10;
+
+// Control flags (`docs/protocol_schema.toml`, `structured_list_control`).
+const CONTROL_ACTIVE: u8 = 0x01;
+const CONTROL_DISABLED: u8 = 0x02;
+
+const TONE_CLASSES: [&str; 6] = [
+    "minga-structured-list-tone-error",
+    "minga-structured-list-tone-warning",
+    "minga-structured-list-tone-accent",
+    "minga-structured-list-tone-success",
+    "minga-structured-list-tone-info",
+    "minga-structured-list-tone-muted",
+];
+
+struct Actions {
+    sink: IntentSink,
+    surface: StructuredListSurface,
+    offer: Cell<u64>,
+    allows_hits: Cell<bool>,
+    resizable: Cell<bool>,
+    on_before_follow_latest: RefCell<Option<Box<dyn Fn(u64)>>>,
+}
+
+impl Actions {
+    fn send_current(&self, action_id: Vec<u8>, row_id: u64) {
+        self.send_for_offer(self.offer.get(), action_id, row_id);
+    }
+
+    fn send_for_offer(&self, offer: u64, action_id: Vec<u8>, row_id: u64) {
+        let stale_ok =
+            self.surface == StructuredListSurface::InstallOutput && action_id == b"close";
+        if !self.allows_hits.get() || offer == 0 {
+            return;
+        }
+        if !stale_ok && offer != self.offer.get() {
+            return;
+        }
+        if action_id.is_empty() || action_id.len() > u8::MAX as usize {
+            return;
+        }
+        if action_id == b"follow_latest"
+            && let Some(cb) = self.on_before_follow_latest.borrow().as_ref()
+        {
+            cb(offer);
+        }
+        self.sink.action(GuiAction::SurfaceAction {
+            surface_id: self.surface as u8,
+            offer,
+            action_id,
+            row_id,
+        });
+    }
+
+    fn send_payload_for_offer(
+        &self,
+        offer: u64,
+        action_id: Vec<u8>,
+        row_id: u64,
+        aux_id: u64,
+        payload: Vec<u8>,
+    ) {
+        if offer == 0 || offer != self.offer.get() {
+            return;
+        }
+        if action_id.is_empty() || action_id.len() > u8::MAX as usize {
+            return;
+        }
+        self.sink.action(GuiAction::SurfaceActionPayload {
+            surface_id: self.surface as u8,
+            offer,
+            action_id,
+            row_id,
+            aux_id,
+            payload,
+        });
+    }
+}
+
+fn connect_button(
+    button: &gtk::Button,
+    target: impl Fn() -> Option<(u64, u64)> + 'static,
+    activate: impl Fn(u64, u64) + 'static,
+) {
+    button.set_focus_on_click(false);
+    let target = Rc::new(target);
+    let pressed = Rc::new(Cell::new(None));
+    let capture = gtk::EventControllerLegacy::new();
+    capture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pointer_target = Rc::clone(&target);
+    let pointer_press = Rc::clone(&pressed);
+    capture.connect_event(move |_, event| {
+        match event.event_type() {
+            gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => {
+                pointer_press.set(Some(pointer_target()));
+            }
+            gdk::EventType::ButtonRelease
+            | gdk::EventType::TouchEnd
+            | gdk::EventType::TouchCancel => {
+                let pressed = Rc::clone(&pointer_press);
+                let released = pressed.get();
+                glib::idle_add_local_once(move || {
+                    if pressed.get() == released {
+                        pressed.set(None);
+                    }
+                });
+            }
+            _ => {}
+        }
+        glib::Propagation::Proceed
+    });
+    button.add_controller(capture);
+    button.connect_clicked(move |_| {
+        if let Some((offer, row)) = pressed.take().unwrap_or_else(|| target()) {
+            activate(offer, row);
+        }
+    });
+}
+
+#[derive(Clone)]
+struct ListRow {
+    offer: u64,
+    row: Arc<StructuredListRow>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RowViewState {
+    offer: u64,
+    selected_id: Option<u64>,
+    current_id: Option<u64>,
+    marked_id: Option<u64>,
+    show_current_arrow: bool,
+    focused: bool,
+    allows_hits: bool,
+    is_output: bool,
+    is_install_output: bool,
+}
+
+impl RowViewState {
+    fn from_drawer(drawer: &GuiStructuredList) -> Self {
+        let focused = drawer.focused != 0;
+        let requires_focus = drawer.flags & FLAG_REQUIRES_FOCUS_FOR_HIT_TESTING != 0;
+        let selection_only_focused = drawer.flags & FLAG_SELECTION_ONLY_WHEN_FOCUSED != 0;
+        let show_current_arrow = drawer.flags & FLAG_SHOW_CURRENT_ARROW != 0;
+        let allows_hits = !requires_focus || focused;
+        let selected_id = ((!selection_only_focused || focused) && drawer.selected_id != 0)
+            .then_some(drawer.selected_id);
+        let current_id =
+            (show_current_arrow && drawer.current_id != 0).then_some(drawer.current_id);
+        let marked_id = (drawer.marked_id != 0).then_some(drawer.marked_id);
+        Self {
+            offer: drawer.offer,
+            selected_id,
+            current_id,
+            marked_id,
+            show_current_arrow,
+            focused,
+            allows_hits,
+            is_output: drawer.surface_id == StructuredListSurface::Output,
+            is_install_output: drawer.surface_id == StructuredListSurface::InstallOutput,
+        }
+    }
+}
+
+struct RowWidgets {
+    outer: gtk::Box,
+    button: gtk::Button,
+    lead: gtk::Label,
+    title: gtk::Label,
+    subtitle: gtk::Label,
+    spacer: gtk::Box,
+    badge: gtk::Label,
+    meta: gtk::Label,
+    visit_button: gtk::Button,
+    trace_button: gtk::Button,
+    trace_label: gtk::Label,
+    bound: RefCell<Option<ListRow>>,
+}
+
+impl RowWidgets {
+    fn new() -> Self {
+        let outer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .css_classes(["minga-structured-list-row-container"])
+            .build();
+
+        let line = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::HEADER_GAP_PX as i32)
+            .build();
+
+        let lead = gtk::Label::builder().xalign(0.5).build();
+        lead.set_accessible_role(gtk::AccessibleRole::Presentation);
+
+        let title = gtk::Label::builder()
+            .xalign(0.0)
+            .css_classes(["minga-structured-list-row-title"])
+            .build();
+
+        let subtitle = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-structured-list-row-subtitle"])
+            .build();
+
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        spacer.set_accessible_role(gtk::AccessibleRole::Presentation);
+
+        let badge = gtk::Label::builder()
+            .css_classes(["minga-structured-list-badge"])
+            .build();
+
+        let meta = gtk::Label::builder()
+            .xalign(1.0)
+            .css_classes(["minga-structured-list-meta"])
+            .build();
+
+        line.append(&lead);
+        line.append(&title);
+        line.append(&subtitle);
+        line.append(&spacer);
+        line.append(&badge);
+        line.append(&meta);
+
+        let button = gtk::Button::builder()
+            .child(&line)
+            .hexpand(true)
+            .focus_on_click(false)
+            .sensitive(false)
+            .css_classes(["minga-structured-list-row"])
+            .build();
+
+        let visit_button = gtk::Button::builder()
+            .label("↗")
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .visible(false)
+            .tooltip_text("Open where this came from (Enter)")
+            .css_classes(["minga-structured-list-visit"])
+            .build();
+        visit_button.update_property(&[gtk::accessible::Property::Label("Open location")]);
+
+        let main_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .hexpand(true)
+            .build();
+        main_row.append(&button);
+        main_row.append(&visit_button);
+
+        let trace_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .selectable(false)
+            .css_classes(["minga-structured-list-trace-text"])
+            .build();
+        let trace_button = gtk::Button::builder()
+            .child(&trace_label)
+            .hexpand(true)
+            .focus_on_click(false)
+            .visible(false)
+            .css_classes(["minga-structured-list-trace"])
+            .build();
+        trace_button.update_property(&[gtk::accessible::Property::Label("Stack trace")]);
+
+        outer.append(&main_row);
+        outer.append(&trace_button);
+
+        let bound: RefCell<Option<ListRow>> = RefCell::new(None);
+        Self {
+            outer,
+            button,
+            lead,
+            title,
+            subtitle,
+            spacer,
+            badge,
+            meta,
+            visit_button,
+            trace_button,
+            trace_label,
+            bound,
+        }
+    }
+
+    fn wire_actions(&self, actions: &Rc<Actions>, slot: Rc<RefCell<Option<ListRow>>>) {
+        let is_select_surface = matches!(
+            actions.surface,
+            StructuredListSurface::Output | StructuredListSurface::InstallOutput
+        );
+        let row_action = if is_select_surface {
+            b"select".as_slice()
+        } else {
+            b"visit".as_slice()
+        };
+
+        let s = Rc::clone(&slot);
+        let a = Rc::clone(actions);
+        let action_bytes = row_action.to_vec();
+        connect_button(
+            &self.button,
+            move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
+            move |offer, row_id| a.send_for_offer(offer, action_bytes.clone(), row_id),
+        );
+
+        let s = Rc::clone(&slot);
+        let a = Rc::clone(actions);
+        connect_button(
+            &self.visit_button,
+            move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
+            move |offer, row_id| a.send_for_offer(offer, b"visit".to_vec(), row_id),
+        );
+
+        let s = Rc::clone(&slot);
+        let a = Rc::clone(actions);
+        connect_button(
+            &self.trace_button,
+            move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
+            move |offer, row_id| a.send_for_offer(offer, b"select".to_vec(), row_id),
+        );
+    }
+
+    fn bind(&self, entry: &ListRow, state: RowViewState) {
+        let row = &entry.row;
+        *self.bound.borrow_mut() = Some(entry.clone());
+
+        let raw_title = safe_text(&row.title);
+        if state.is_install_output {
+            let display = if raw_title.is_empty() {
+                " "
+            } else {
+                raw_title.as_ref()
+            };
+            self.title.set_label(display);
+            self.title.set_wrap(false);
+            self.title.set_ellipsize(pango::EllipsizeMode::End);
+            self.title.add_css_class("minga-structured-list-mono");
+            self.title.set_hexpand(true);
+            self.button.add_css_class("minga-structured-list-mono-row");
+            self.spacer.set_visible(false);
+        } else if state.is_output {
+            self.title.set_label(raw_title.as_ref());
+            self.title.set_wrap(true);
+            self.title.set_ellipsize(pango::EllipsizeMode::None);
+            self.title.remove_css_class("minga-structured-list-mono");
+            self.title.set_hexpand(true);
+            self.button
+                .remove_css_class("minga-structured-list-mono-row");
+            self.spacer.set_visible(false);
+        } else {
+            let ellipsize = if row.flags & ROW_TITLE_TRUNCATE_HEAD != 0 {
+                pango::EllipsizeMode::Start
+            } else {
+                pango::EllipsizeMode::End
+            };
+            self.title.set_label(raw_title.as_ref());
+            self.title.set_wrap(false);
+            self.title.set_ellipsize(ellipsize);
+            self.title.remove_css_class("minga-structured-list-mono");
+            self.title.set_hexpand(false);
+            self.button
+                .remove_css_class("minga-structured-list-mono-row");
+            self.spacer.set_visible(true);
+        }
+
+        toggle_class(
+            &self.title,
+            "minga-structured-list-accent",
+            row.flags & ROW_TITLE_ACCENT != 0,
+        );
+
+        if state.is_output {
+            self.subtitle.set_visible(false);
+            self.subtitle.set_label("");
+            if row.subtitle.is_empty() {
+                self.trace_button.set_visible(false);
+                self.trace_label.set_label("");
+            } else {
+                let trace = safe_text(&row.subtitle);
+                self.trace_label.set_label(trace.as_ref());
+                self.trace_button
+                    .update_property(&[gtk::accessible::Property::Description(trace.as_ref())]);
+                self.trace_button.set_visible(true);
+            }
+        } else {
+            self.trace_button.set_visible(false);
+            self.trace_label.set_label("");
+            if row.subtitle.is_empty() {
+                self.subtitle.set_visible(false);
+                self.subtitle.set_label("");
+            } else {
+                self.subtitle.set_label(safe_text(&row.subtitle).as_ref());
+                self.subtitle.set_visible(true);
+            }
+        }
+
+        if row.badge.is_empty() {
+            self.badge.set_visible(false);
+            self.badge.set_label("");
+        } else {
+            self.badge.set_label(safe_text(&row.badge).as_ref());
+            self.badge.set_visible(true);
+        }
+
+        if row.meta.is_empty() {
+            self.meta.set_visible(false);
+            self.meta.set_label("");
+        } else {
+            self.meta.set_label(safe_text(&row.meta).as_ref());
+            self.meta.set_visible(true);
+        }
+
+        self.visit_button
+            .set_visible(state.is_output && (row.flags & ROW_ACTIONABLE != 0));
+
+        set_tone_class(&self.outer, row.tone);
+        set_tone_class(&self.button, row.tone);
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-tinted",
+            row.flags & ROW_TINTED != 0,
+        );
+        toggle_class(
+            &self.button,
+            "minga-structured-list-tinted",
+            row.flags & ROW_TINTED != 0,
+        );
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-edge",
+            row.flags & ROW_EDGE_MARK != 0,
+        );
+        toggle_class(
+            &self.button,
+            "minga-structured-list-edge",
+            row.flags & ROW_EDGE_MARK != 0,
+        );
+
+        self.apply_dynamic_state(state);
+    }
+
+    fn unbind(&self) {
+        *self.bound.borrow_mut() = None;
+    }
+
+    fn apply_dynamic_state(&self, state: RowViewState) {
+        let bound = self.bound.borrow();
+        let Some(entry) = bound.as_ref() else {
+            return;
+        };
+        let row = &entry.row;
+        let failing = state.marked_id == Some(row.id);
+        let selected = if failing && state.is_install_output {
+            false
+        } else {
+            state.selected_id == Some(row.id)
+        };
+        let current = state.current_id == Some(row.id);
+
+        toggle_class(&self.outer, "minga-structured-list-selected", selected);
+        toggle_class(&self.button, "minga-structured-list-selected", selected);
+        toggle_class(&self.outer, "minga-structured-list-failing", failing);
+        toggle_class(&self.button, "minga-structured-list-failing", failing);
+        toggle_class(&self.button, "minga-structured-list-current", current);
+        self.button.set_sensitive(state.allows_hits);
+        self.visit_button.set_sensitive(state.allows_hits);
+        self.trace_button.set_sensitive(state.allows_hits);
+        self.button
+            .update_state(&[gtk::accessible::State::Selected(Some(
+                state.selected_id == Some(row.id),
+            ))]);
+
+        let a11y_label = row_accessible_label(row, current);
+        self.button
+            .update_property(&[gtk::accessible::Property::Label(&a11y_label)]);
+        if failing {
+            self.button
+                .update_property(&[gtk::accessible::Property::Description("failing line")]);
+        } else {
+            self.button
+                .reset_property(gtk::AccessibleProperty::Description);
+        }
+
+        self.apply_leading(row, state.show_current_arrow, current);
+    }
+
+    fn apply_leading(&self, row: &StructuredListRow, show_current_arrow: bool, current: bool) {
+        clear_tone_classes(&self.lead);
+        if show_current_arrow {
+            self.lead.remove_css_class("minga-structured-list-icon");
+            self.lead.add_css_class("minga-structured-list-arrow");
+            self.lead.set_width_chars(2);
+            self.lead.set_label(if current { "→" } else { "" });
+            self.lead.set_visible(true);
+        } else if let Some(glyph_text) = glyph_mark(row.glyph) {
+            self.lead.remove_css_class("minga-structured-list-arrow");
+            self.lead.add_css_class("minga-structured-list-icon");
+            self.lead.add_css_class(tone_class(row.tone));
+            self.lead.set_width_chars(-1);
+            self.lead.set_label(glyph_text);
+            self.lead.set_visible(true);
+        } else {
+            self.lead.remove_css_class("minga-structured-list-arrow");
+            self.lead.remove_css_class("minga-structured-list-icon");
+            self.lead.set_width_chars(-1);
+            self.lead.set_label("");
+            self.lead.set_visible(false);
+        }
+    }
+}
+
+struct ControlPill {
+    button: gtk::Button,
+    content: gtk::Box,
+    words: gtk::Label,
+}
+
+struct HeaderFit {
+    header: gtk::Box,
+    pills: RefCell<Vec<ControlPill>>,
+    full_width: Cell<i32>,
+    width: Cell<i32>,
+}
+
+impl HeaderFit {
+    fn fit(&self, width: i32) {
+        self.width.set(width);
+        let compact = width > 0 && width < self.full_width.get();
+        self.header.remove_css_class("minga-structured-list-tight");
+        self.header.set_spacing(metrics::HEADER_GAP_PX as i32);
+        for pill in self.pills.borrow().iter() {
+            pill.words.set_visible(!compact);
+            pill.content.set_spacing(spacing::MD as i32);
+        }
+        let tight = compact && self.header.measure(gtk::Orientation::Horizontal, -1).1 > width;
+        if tight {
+            self.header.add_css_class("minga-structured-list-tight");
+            self.header.set_spacing(spacing::XS as i32);
+            for pill in self.pills.borrow().iter() {
+                pill.content.set_spacing(spacing::XS as i32);
+            }
+        }
+    }
+
+    fn measure_full(&self) {
+        self.header.remove_css_class("minga-structured-list-tight");
+        self.header.set_spacing(metrics::HEADER_GAP_PX as i32);
+        for pill in self.pills.borrow().iter() {
+            pill.words.set_visible(true);
+            pill.content.set_spacing(spacing::MD as i32);
+        }
+        self.full_width
+            .set(self.header.measure(gtk::Orientation::Horizontal, -1).1);
+        self.fit(self.width.get());
+    }
+}
+
+pub struct StructuredListDrawer {
+    kind: SurfaceKind,
+    surface: StructuredListSurface,
+    frame: DrawerFrame,
+    divider: gtk::Box,
+    title: gtk::Label,
+    status_mark: gtk::Label,
+    status_label: gtk::Label,
+    filters_box: gtk::Box,
+    toolbar_box: gtk::Box,
+    hints_box: gtk::Box,
+    header_fit: Rc<HeaderFit>,
+    scroller: gtk::ScrolledWindow,
+    list_view: gtk::ListView,
+    empty_scroller: gtk::ScrolledWindow,
+    empty_box: gtk::Box,
+    output_empty: gtk::Label,
+    footer_row: gtk::Box,
+    footer_caption: gtk::Label,
+    footer_controls: gtk::Box,
+    store: gio::ListStore,
+    widgets: Rc<RefCell<HashMap<usize, (RowWidgets, Rc<RefCell<Option<ListRow>>>)>>>,
+    realized: Rc<RefCell<HashMap<u64, usize>>>,
+    realized_widgets: RealizedWidgets,
+    view_state: Rc<Cell<RowViewState>>,
+    actions: Rc<Actions>,
+    current: Rc<RefCell<Option<Arc<StructuredListChrome>>>>,
+    last_hints: RefCell<Option<(u64, bool, Vec<StructuredListHint>)>>,
+    last_controls: RefCell<Option<(u64, bool, Vec<StructuredListControl>)>>,
+    viewport: Option<Rc<Viewport>>,
+    revealed: Cell<u64>,
+}
+
+impl StructuredListDrawer {
+    pub fn new(kind: SurfaceKind, sink: IntentSink) -> Self {
+        let surface = match kind {
+            SurfaceKind::QuickfixDrawer => StructuredListSurface::Quickfix,
+            SurfaceKind::OutputDrawer => StructuredListSurface::Output,
+            SurfaceKind::InstallOutputDrawer => StructuredListSurface::InstallOutput,
+            _ => StructuredListSurface::Diagnostics,
+        };
+        let list_label = match surface {
+            StructuredListSurface::Quickfix => "Quickfix rows",
+            StructuredListSurface::Output => "Output messages",
+            StructuredListSurface::InstallOutput => "Install output lines",
+            _ => "Diagnostics rows",
+        };
+        let actions = Rc::new(Actions {
+            sink,
+            surface,
+            offer: Cell::new(0),
+            allows_hits: Cell::new(false),
+            resizable: Cell::new(false),
+            on_before_follow_latest: RefCell::new(None),
+        });
+
+        let title = gtk::Label::builder()
+            .accessible_role(gtk::AccessibleRole::Heading)
+            .ellipsize(pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .css_classes(["minga-structured-list-title"])
+            .build();
+        let status_mark = gtk::Label::builder()
+            .visible(false)
+            .css_classes(["minga-structured-list-status-mark"])
+            .build();
+        status_mark.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let status_label = gtk::Label::builder()
+            .visible(false)
+            .css_classes(["minga-structured-list-status-label"])
+            .build();
+        let filters_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::HEADER_GAP_PX as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let toolbar_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::HEADER_GAP_PX as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let hints_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::HEADER_GAP_PX as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        spacer.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let header = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::HEADER_GAP_PX as i32)
+            .css_classes(["minga-structured-list-header"])
+            .build();
+        header.append(&title);
+        header.append(&status_mark);
+        header.append(&status_label);
+        header.append(&filters_box);
+        header.append(&spacer);
+        header.append(&toolbar_box);
+        header.append(&hints_box);
+
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let selection = gtk::NoSelection::new(Some(store.clone()));
+        let widgets: Rc<RefCell<HashMap<usize, (RowWidgets, Rc<RefCell<Option<ListRow>>>)>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let realized: Rc<RefCell<HashMap<u64, usize>>> = Rc::new(RefCell::new(HashMap::new()));
+        let realized_widgets = RealizedWidgets::default();
+        let view_state = Rc::new(Cell::new(RowViewState::default()));
+
+        let factory = gtk::SignalListItemFactory::new();
+
+        let setup_widgets = Rc::clone(&widgets);
+        let setup_actions = Rc::clone(&actions);
+        factory.connect_setup(move |_, object| {
+            let item = object
+                .downcast_ref::<gtk::ListItem>()
+                .expect("structured list item");
+            item.set_selectable(false);
+            item.set_activatable(false);
+            item.set_focusable(false);
+            let row_widgets = RowWidgets::new();
+            let slot = Rc::new(RefCell::new(None));
+            row_widgets.wire_actions(&setup_actions, Rc::clone(&slot));
+            item.set_child(Some(&row_widgets.outer));
+            setup_widgets
+                .borrow_mut()
+                .insert(item.as_ptr() as usize, (row_widgets, slot));
+        });
+
+        let bind_widgets = Rc::clone(&widgets);
+        let bind_realized = Rc::clone(&realized);
+        let bind_realized_widgets = Rc::clone(&realized_widgets);
+        let bind_state = Rc::clone(&view_state);
+        factory.connect_bind(move |_, object| {
+            let item = object
+                .downcast_ref::<gtk::ListItem>()
+                .expect("structured list item");
+            let key = item.as_ptr() as usize;
+            let Some(boxed) = list_row(item) else {
+                return;
+            };
+            let entry = boxed.borrow::<ListRow>();
+            let row_id = entry.row.id;
+            if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
+                *slot.borrow_mut() = Some(entry.clone());
+                row_widgets.bind(&entry, bind_state.get());
+                bind_realized.borrow_mut().insert(row_id, key);
+                let widget: &gtk::Widget = row_widgets.outer.upcast_ref();
+                bind_realized_widgets
+                    .borrow_mut()
+                    .insert(row_id, widget.downgrade());
+            }
+        });
+
+        let unbind_widgets = Rc::clone(&widgets);
+        let unbind_realized = Rc::clone(&realized);
+        let unbind_realized_widgets = Rc::clone(&realized_widgets);
+        factory.connect_unbind(move |_, object| {
+            let item = object
+                .downcast_ref::<gtk::ListItem>()
+                .expect("structured list item");
+            let key = item.as_ptr() as usize;
+            let bound_id = unbind_widgets
+                .borrow()
+                .get(&key)
+                .and_then(|(row_widgets, slot)| {
+                    *slot.borrow_mut() = None;
+                    let id = row_widgets
+                        .bound
+                        .borrow()
+                        .as_ref()
+                        .map(|entry| entry.row.id);
+                    row_widgets.unbind();
+                    id
+                });
+            if let Some(id) = bound_id {
+                let mut map = unbind_realized.borrow_mut();
+                if map.get(&id) == Some(&key) {
+                    map.remove(&id);
+                }
+                let mut wmap = unbind_realized_widgets.borrow_mut();
+                if wmap.get(&id).and_then(glib::WeakRef::upgrade) == item.child() {
+                    wmap.remove(&id);
+                }
+            }
+        });
+
+        let teardown_widgets = Rc::clone(&widgets);
+        factory.connect_teardown(move |_, object| {
+            let item = object
+                .downcast_ref::<gtk::ListItem>()
+                .expect("structured list item");
+            teardown_widgets
+                .borrow_mut()
+                .remove(&(item.as_ptr() as usize));
+        });
+
+        let list_view = gtk::ListView::new(Some(selection), Some(factory));
+        list_view.set_focusable(false);
+        list_view.add_css_class("minga-structured-list-view");
+        list_view.update_property(&[gtk::accessible::Property::Label(list_label)]);
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .overlay_scrolling(false)
+            .vexpand(true)
+            .hexpand(true)
+            .child(&list_view)
+            .build();
+
+        let empty_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::ROW_GAP_PX as i32)
+            .css_classes(["minga-structured-list-body"])
+            .build();
+        let empty_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .vexpand(true)
+            .hexpand(true)
+            .visible(false)
+            .child(&empty_box)
+            .build();
+
+        let output_empty = gtk::Label::builder()
+            .label("No matching messages")
+            .wrap(true)
+            .xalign(0.0)
+            .yalign(0.0)
+            .vexpand(true)
+            .visible(false)
+            .css_classes(["minga-structured-list-output-empty"])
+            .build();
+
+        let footer_caption = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["minga-structured-list-footer-caption"])
+            .build();
+        let footer_controls = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::HEADER_GAP_PX as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let footer_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::HEADER_GAP_PX as i32)
+            .visible(false)
+            .css_classes(["minga-structured-list-footer"])
+            .build();
+        footer_row.append(&footer_caption);
+        footer_row.append(&footer_controls);
+
+        let column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .build();
+        column.append(&header);
+        column.append(&scroller);
+        column.append(&empty_scroller);
+        column.append(&output_empty);
+        column.append(&footer_row);
+
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&column));
+        let divider = gtk::Box::builder()
+            .accessible_role(gtk::AccessibleRole::Separator)
+            .height_request(metrics::DIVIDER_HIT_HEIGHT_PX as i32)
+            .valign(gtk::Align::Start)
+            .visible(false)
+            .css_classes(["minga-structured-list-divider"])
+            .build();
+        divider.set_cursor_from_name(Some("ns-resize"));
+        divider.set_tooltip_text(Some("Resize drawer · double-click to reset"));
+        divider.update_property(&[
+            gtk::accessible::Property::Label("Output drawer height"),
+            gtk::accessible::Property::Description("Drag to resize or double-click to reset."),
+            gtk::accessible::Property::Orientation(gtk::Orientation::Horizontal),
+        ]);
+        overlay.add_overlay(&divider);
+
+        let frame = DrawerFrame::new(&overlay);
+        frame.set_hexpand(true);
+        frame.set_visible(false);
+        frame::wire_resize(&frame, &divider, &actions);
+
+        let current = Rc::new(RefCell::new(None));
+        let viewport = if surface == StructuredListSurface::Output {
+            let vp = Viewport::new(
+                &scroller,
+                &list_view,
+                Rc::clone(&realized_widgets),
+                &actions,
+                Rc::clone(&current),
+            );
+            let vp_cb = Rc::downgrade(&vp);
+            *actions.on_before_follow_latest.borrow_mut() = Some(Box::new(move |offer| {
+                if let Some(vp) = vp_cb.upgrade() {
+                    vp.before_follow_latest(offer);
+                }
+            }));
+            Some(vp)
+        } else {
+            None
+        };
+
+        let header_fit = Rc::new(HeaderFit {
+            header,
+            pills: RefCell::new(Vec::new()),
+            full_width: Cell::new(0),
+            width: Cell::new(0),
+        });
+        let fit_ref = Rc::downgrade(&header_fit);
+        frame.set_on_width_change(move |width| {
+            let fit_ref = fit_ref.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(fit) = fit_ref.upgrade() {
+                    fit.fit(width);
+                }
+            });
+        });
+
+        Self {
+            kind,
+            surface,
+            frame,
+            divider,
+            title,
+            status_mark,
+            status_label,
+            filters_box,
+            toolbar_box,
+            hints_box,
+            header_fit,
+            scroller,
+            list_view,
+            empty_scroller,
+            empty_box,
+            output_empty,
+            footer_row,
+            footer_caption,
+            footer_controls,
+            store,
+            widgets,
+            realized,
+            realized_widgets,
+            view_state,
+            actions,
+            current,
+            last_hints: RefCell::new(None),
+            last_controls: RefCell::new(None),
+            viewport,
+            revealed: Cell::new(0),
+        }
+    }
+
+    /// Publish any preceding wheel hold before forwarding a key to the BEAM.
+    pub fn before_key_input(&self) {
+        if let Some(vp) = &self.viewport {
+            vp.before_key_input();
+        }
+    }
+
+    /// The height of the editor column, which the drawer takes its share of.
+    pub fn set_available_height(&self, height: i32) {
+        self.frame.set_available_height(height);
+    }
+
+    fn present_drawer(&self, next: Option<&StructuredListChrome>) {
+        let Some(next) = next.filter(|held| held.visible()) else {
+            *self.current.borrow_mut() = None;
+            *self.last_hints.borrow_mut() = None;
+            *self.last_controls.borrow_mut() = None;
+            self.actions.offer.set(0);
+            self.actions.allows_hits.set(false);
+            self.actions.resizable.set(false);
+            self.view_state.set(RowViewState::default());
+            self.revealed.set(0);
+            if let Some(vp) = &self.viewport {
+                vp.clear();
+            }
+            self.frame.set_preview(None);
+            self.clear_empty();
+            self.store.remove_all();
+            self.clear_hints();
+            self.clear_controls();
+            self.frame.set_can_target(false);
+            self.frame.set_visible(false);
+            return;
+        };
+
+        let drawer = &next.drawer;
+        let prev_arc = self.current.borrow().clone();
+        let (same_offer, same_rows, same_gen, same_cmd) = {
+            let prev = prev_arc.as_deref();
+            let same_offer = prev.is_some_and(|p| p.drawer.offer == drawer.offer);
+            let same_rows = prev.is_some_and(|p| p.same_rows(next));
+            let same_gen = prev.is_some_and(|p| p.same_row_generation(next));
+            let same_cmd = prev.is_some_and(|p| p.drawer == *drawer && p.same_rows(next));
+            (same_offer, same_rows, same_gen, same_cmd)
+        };
+        if same_cmd {
+            return;
+        }
+
+        let prev_state = self.view_state.get();
+        let next_state = RowViewState::from_drawer(drawer);
+        let resizable =
+            drawer.flags & FLAG_RESIZABLE != 0 && (10..=60).contains(&drawer.height_percent);
+
+        *self.current.borrow_mut() = Some(Arc::new(next.clone()));
+        self.actions.offer.set(drawer.offer);
+        self.actions.allows_hits.set(next_state.allows_hits);
+        self.actions.resizable.set(resizable);
+        self.view_state.set(next_state);
+        if !same_offer {
+            self.revealed.set(0);
+            self.frame.set_preview(None);
+        }
+
+        self.frame.set_resizable(resizable);
+        self.divider.set_visible(resizable);
+        if resizable {
+            self.frame.set_height_percent(drawer.height_percent);
+            self.divider
+                .update_property(&[gtk::accessible::Property::ValueText(&format!(
+                    "{} percent",
+                    drawer.height_percent
+                ))]);
+        }
+
+        self.present_header(drawer, next_state.allows_hits);
+        self.present_footer(drawer, next_state.allows_hits);
+        toggle_class(
+            &self.frame,
+            "minga-structured-list-focused",
+            next_state.focused,
+        );
+        self.frame.set_can_target(next_state.allows_hits);
+
+        if !drawer.empty.title.is_empty() {
+            self.present_empty(drawer, next_state.allows_hits);
+            self.scroller.set_visible(false);
+            self.output_empty.set_visible(false);
+            self.empty_scroller.set_visible(true);
+            self.store.remove_all();
+            self.revealed.set(0);
+        } else if next_state.is_output && next.rows.is_empty() {
+            self.empty_scroller.set_visible(false);
+            self.clear_empty();
+            self.scroller.set_visible(false);
+            self.output_empty.set_visible(true);
+            self.store.remove_all();
+            self.revealed.set(0);
+        } else {
+            self.empty_scroller.set_visible(false);
+            self.clear_empty();
+            self.output_empty.set_visible(false);
+            self.scroller.set_visible(true);
+
+            self.sync_store(
+                drawer.offer,
+                prev_arc.as_deref(),
+                next,
+                same_offer,
+                same_rows,
+                same_gen,
+            );
+            if same_gen && same_offer {
+                self.update_realized_rows(prev_state, next_state);
+            }
+            if let Some(vp) = &self.viewport {
+                vp.present(next, prev_arc.as_deref());
+            } else {
+                self.reveal(drawer, next);
+            }
+        }
+
+        self.frame.set_visible(true);
+    }
+
+    fn sync_store(
+        &self,
+        offer: u64,
+        prev: Option<&StructuredListChrome>,
+        next: &StructuredListChrome,
+        same_offer: bool,
+        same_rows: bool,
+        same_gen: bool,
+    ) {
+        if same_offer && same_rows && self.store.n_items() as usize == next.rows.len() {
+            return;
+        }
+        if same_offer
+            && same_gen
+            && let Some(prev) = prev
+        {
+            let first_next = next.rows.front().map_or(u64::MAX, |r| r.id);
+            let dropped = prev.rows.iter().take_while(|r| r.id < first_next).count() as u32;
+            let last_kept = if prev.rows.len() > dropped as usize {
+                prev.rows.back().map_or(0, |r| r.id)
+            } else {
+                0
+            };
+            let append_start = match next.rows.binary_search_by_key(&last_kept, |r| r.id) {
+                Ok(i) => i + 1,
+                Err(i) => i,
+            };
+            if dropped as usize <= self.store.n_items() as usize {
+                if dropped > 0 {
+                    self.store
+                        .splice(0, dropped, &[] as &[glib::BoxedAnyObject]);
+                }
+                if append_start < next.rows.len() {
+                    let added: Vec<glib::BoxedAnyObject> = next
+                        .rows
+                        .iter()
+                        .skip(append_start)
+                        .map(|row| {
+                            glib::BoxedAnyObject::new(ListRow {
+                                offer,
+                                row: Arc::clone(row),
+                            })
+                        })
+                        .collect();
+                    self.store.splice(self.store.n_items(), 0, &added);
+                }
+                return;
+            }
+        }
+        let items: Vec<glib::BoxedAnyObject> = next
+            .rows
+            .iter()
+            .map(|row| {
+                glib::BoxedAnyObject::new(ListRow {
+                    offer,
+                    row: Arc::clone(row),
+                })
+            })
+            .collect();
+        self.store.splice(0, self.store.n_items(), &items);
+    }
+
+    fn update_realized_rows(&self, prev: RowViewState, next: RowViewState) {
+        let widgets = self.widgets.borrow();
+        let realized = self.realized.borrow();
+        if prev.show_current_arrow != next.show_current_arrow
+            || prev.allows_hits != next.allows_hits
+            || prev.focused != next.focused
+        {
+            for key in realized.values() {
+                if let Some((row_widgets, _)) = widgets.get(key) {
+                    row_widgets.apply_dynamic_state(next);
+                }
+            }
+            return;
+        }
+
+        let mut changed = [None; 6];
+        let mut count = 0;
+        for id in [
+            prev.selected_id,
+            next.selected_id,
+            prev.current_id,
+            next.current_id,
+            prev.marked_id,
+            next.marked_id,
+        ] {
+            if let Some(id) = id
+                && !changed[..count].contains(&Some(id))
+            {
+                changed[count] = Some(id);
+                count += 1;
+            }
+        }
+        for id in changed[..count].iter().flatten() {
+            if let Some(key) = realized.get(id)
+                && let Some((row_widgets, _)) = widgets.get(key)
+            {
+                row_widgets.apply_dynamic_state(next);
+            }
+        }
+    }
+
+    fn present_header(&self, drawer: &GuiStructuredList, allows_hits: bool) {
+        let title_text = safe_text(&drawer.title);
+        self.title.set_label(title_text.as_ref());
+        self.title.set_hexpand(false);
+        let region_label = if self.surface == StructuredListSurface::InstallOutput {
+            format!("{title_text} install output")
+        } else {
+            title_text.into_owned()
+        };
+        self.frame
+            .update_property(&[gtk::accessible::Property::Label(&region_label)]);
+
+        if drawer.status_label.is_empty() {
+            self.status_mark.set_visible(false);
+            self.status_label.set_visible(false);
+        } else {
+            let (shape, role) = status_mark(drawer.status);
+            for class in self.status_mark.css_classes() {
+                if class.starts_with("minga-role-") {
+                    self.status_mark.remove_css_class(&class);
+                }
+            }
+            self.status_mark.set_label(shape.token().glyph);
+            self.status_mark.add_css_class(&state_mark_role_class(role));
+            self.status_mark.set_visible(true);
+            let failed = state_mark_role_class(SpineState::Failed);
+            toggle_class(
+                &self.status_label,
+                &failed,
+                drawer.status == StructuredListStatus::Error,
+            );
+            self.status_label
+                .set_label(safe_text(&drawer.status_label).as_ref());
+            self.status_label.set_visible(true);
+        }
+
+        let hints_unchanged =
+            self.last_hints
+                .borrow()
+                .as_ref()
+                .is_some_and(|(offer, prev_hits, hints)| {
+                    *offer == drawer.offer && *prev_hits == allows_hits && *hints == drawer.hints
+                });
+        if !hints_unchanged {
+            *self.last_hints.borrow_mut() = Some((drawer.offer, allows_hits, drawer.hints.clone()));
+            self.clear_hints();
+            for hint in &drawer.hints {
+                self.hints_box
+                    .append(&build_hint_widget(hint, &self.actions, allows_hits));
+            }
+        }
+
+        let controls_unchanged =
+            self.last_controls
+                .borrow()
+                .as_ref()
+                .is_some_and(|(offer, prev_hits, controls)| {
+                    *offer == drawer.offer
+                        && *prev_hits == allows_hits
+                        && *controls == drawer.controls
+                });
+        if !controls_unchanged {
+            *self.last_controls.borrow_mut() =
+                Some((drawer.offer, allows_hits, drawer.controls.clone()));
+            self.clear_controls();
+            let mut pills = Vec::new();
+            for control in &drawer.controls {
+                match control.kind {
+                    StructuredListControlKind::Filter => {
+                        let pill = build_control_pill(control, &self.actions, allows_hits);
+                        self.filters_box.append(&pill.button);
+                        pills.push(pill);
+                    }
+                    StructuredListControlKind::Toolbar => {
+                        let pill = build_control_pill(control, &self.actions, allows_hits);
+                        self.toolbar_box.append(&pill.button);
+                        pills.push(pill);
+                    }
+                    StructuredListControlKind::Footer => {
+                        let btn = build_footer_control(control, &self.actions, allows_hits);
+                        self.footer_controls.append(&btn);
+                    }
+                    StructuredListControlKind::RowAction => {}
+                }
+            }
+            *self.header_fit.pills.borrow_mut() = pills;
+            self.header_fit.measure_full();
+        }
+    }
+
+    fn present_footer(&self, drawer: &GuiStructuredList, _allows_hits: bool) {
+        let has_footer_controls = drawer
+            .controls
+            .iter()
+            .any(|c| c.kind == StructuredListControlKind::Footer);
+        let show = !drawer.footer_caption.is_empty() || has_footer_controls;
+        self.footer_row.set_visible(show);
+        if show {
+            self.footer_caption
+                .set_label(safe_text(&drawer.footer_caption).as_ref());
+        }
+    }
+
+    fn present_empty(&self, drawer: &GuiStructuredList, allows_hits: bool) {
+        self.clear_empty();
+        let empty = &drawer.empty;
+        let wrapper = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::ROW_GAP_PX as i32)
+            .css_classes(["minga-structured-list-empty"])
+            .build();
+        let heading = gtk::Label::builder()
+            .label(safe_text(&empty.title).as_ref())
+            .xalign(0.0)
+            .accessible_role(gtk::AccessibleRole::Heading)
+            .css_classes(["minga-structured-list-empty-title"])
+            .build();
+        wrapper.append(&heading);
+        if !empty.why.is_empty() {
+            let why = gtk::Label::builder()
+                .label(safe_text(&empty.why).as_ref())
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-structured-list-empty-why"])
+                .build();
+            wrapper.append(&why);
+        }
+        for (index, action) in empty.actions.iter().enumerate() {
+            let selected = index == empty.selected as usize;
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, metrics::HEADER_GAP_PX as i32);
+            if !action.key.is_empty() {
+                let key = gtk::Label::builder()
+                    .label(safe_text(&action.key).as_ref())
+                    .css_classes(["minga-structured-list-key"])
+                    .build();
+                key.set_accessible_role(gtk::AccessibleRole::Presentation);
+                row.append(&key);
+            }
+            let label = gtk::Label::builder()
+                .label(safe_text(&action.label).as_ref())
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            row.append(&label);
+            let button = gtk::Button::builder()
+                .child(&row)
+                .hexpand(true)
+                .focus_on_click(false)
+                .sensitive(allows_hits)
+                .css_classes(["minga-structured-list-row"])
+                .build();
+            toggle_class(&button, "minga-structured-list-selected", selected);
+            button.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
+            let action_id = action.id.clone();
+            let actions = Rc::clone(&self.actions);
+            button.connect_clicked(move |_| actions.send_current(action_id.clone(), 0));
+            wrapper.append(&button);
+        }
+        self.empty_box.append(&wrapper);
+    }
+
+    fn reveal(&self, drawer: &GuiStructuredList, list: &StructuredListChrome) {
+        let follow = drawer.flags & FLAG_FOLLOW != 0;
+        if follow && !list.rows.is_empty() {
+            let last = (list.rows.len() - 1) as u32;
+            let scroller = self.scroller.clone();
+            let view = self.list_view.clone();
+            glib::idle_add_local_once(move || {
+                view.scroll_to(last, gtk::ListScrollFlags::empty(), None);
+                let adj = scroller.vadjustment();
+                adj.set_value((adj.upper() - adj.page_size()).max(adj.lower()));
+            });
+            return;
+        }
+        let target_id = drawer.selected_id;
+        if target_id == 0 || target_id == self.revealed.replace(target_id) {
+            return;
+        }
+        let Some(index) = list.row_index(target_id) else {
+            return;
+        };
+        if index < self.store.n_items() as usize {
+            self.list_view
+                .scroll_to(index as u32, gtk::ListScrollFlags::empty(), None);
+        }
+    }
+
+    fn clear_empty(&self) {
+        while let Some(child) = self.empty_box.first_child() {
+            self.empty_box.remove(&child);
+        }
+    }
+
+    fn clear_hints(&self) {
+        while let Some(child) = self.hints_box.first_child() {
+            self.hints_box.remove(&child);
+        }
+    }
+
+    fn clear_controls(&self) {
+        while let Some(child) = self.filters_box.first_child() {
+            self.filters_box.remove(&child);
+        }
+        while let Some(child) = self.toolbar_box.first_child() {
+            self.toolbar_box.remove(&child);
+        }
+        while let Some(child) = self.footer_controls.first_child() {
+            self.footer_controls.remove(&child);
+        }
+        self.header_fit.pills.borrow_mut().clear();
+    }
+}
+
+/// Builds the Orca/ATK accessible label for one structured list row.
+pub fn row_accessible_label(row: &StructuredListRow, current: bool) -> String {
+    let mut parts: Vec<Cow<'_, str>> = Vec::with_capacity(6);
+    if let Some(severity) = severity_word(row.glyph) {
+        parts.push(Cow::Borrowed(severity));
+    }
+    let title = safe_text(&row.title);
+    if !title.is_empty() {
+        parts.push(title);
+    }
+    if !row.subtitle.is_empty() {
+        let subtitle = safe_text(&row.subtitle);
+        if !subtitle.is_empty() {
+            parts.push(subtitle);
+        }
+    }
+    if !row.badge.is_empty() {
+        let badge = safe_text(&row.badge);
+        if !badge.is_empty() {
+            parts.push(badge);
+        }
+    }
+    if !row.meta.is_empty() {
+        let meta = safe_text(&row.meta);
+        if !meta.is_empty() {
+            parts.push(meta);
+        }
+    }
+    if current {
+        parts.push(Cow::Borrowed("current"));
+    }
+    parts.join(", ")
+}
+
+fn severity_word(glyph: StructuredListGlyph) -> Option<&'static str> {
+    match glyph {
+        StructuredListGlyph::Error => Some("Error"),
+        StructuredListGlyph::Warning => Some("Warning"),
+        StructuredListGlyph::Info => Some("Info"),
+        StructuredListGlyph::Hint => Some("Hint"),
+        StructuredListGlyph::Debug => Some("Debug"),
+        StructuredListGlyph::Waiting => Some("Waiting"),
+        StructuredListGlyph::Working => Some("Working"),
+        StructuredListGlyph::Done => Some("Done"),
+        StructuredListGlyph::Failed => Some("Failed"),
+        StructuredListGlyph::None
+        | StructuredListGlyph::CurrentArrow
+        | StructuredListGlyph::Supervisor
+        | StructuredListGlyph::Buffer
+        | StructuredListGlyph::AgentSession
+        | StructuredListGlyph::Lsp
+        | StructuredListGlyph::Service
+        | StructuredListGlyph::Worker
+        | StructuredListGlyph::GitModified
+        | StructuredListGlyph::GitAdded
+        | StructuredListGlyph::GitDeleted
+        | StructuredListGlyph::GitRenamed
+        | StructuredListGlyph::GitCopied
+        | StructuredListGlyph::GitUntracked
+        | StructuredListGlyph::GitConflicted => None,
+    }
+}
+
+fn status_mark(status: StructuredListStatus) -> (SpineState, SpineState) {
+    match status {
+        StructuredListStatus::Waiting => (SpineState::Waiting, SpineState::Waiting),
+        StructuredListStatus::Working | StructuredListStatus::Loading => {
+            (SpineState::Working, SpineState::Waiting)
+        }
+        StructuredListStatus::Error => (SpineState::Failed, SpineState::Failed),
+        StructuredListStatus::Ready | StructuredListStatus::Empty => {
+            (SpineState::Done, SpineState::Done)
+        }
+    }
+}
+
+fn safe_text(bytes: &[u8]) -> Cow<'_, str> {
+    let text = checked_text(bytes);
+    if text.contains('\0') {
+        Cow::Owned(text.replace('\0', "\u{FFFD}"))
+    } else {
+        text
+    }
+}
+
+fn list_row(item: &gtk::ListItem) -> Option<glib::BoxedAnyObject> {
+    item.item()?.downcast().ok()
+}
+
+fn build_hint_widget(
+    hint: &StructuredListHint,
+    actions: &Rc<Actions>,
+    allows_hits: bool,
+) -> gtk::Widget {
+    let key_text = safe_text(&hint.key);
+    let label_text = safe_text(&hint.label);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, metrics::CHIP_SIDE_PX as i32);
+    let key = gtk::Label::builder()
+        .label(key_text.as_ref())
+        .css_classes(["minga-structured-list-key"])
+        .build();
+    key.set_accessible_role(gtk::AccessibleRole::Presentation);
+    let label = gtk::Label::builder()
+        .label(label_text.as_ref())
+        .ellipsize(pango::EllipsizeMode::End)
+        .build();
+    content.append(&key);
+    content.append(&label);
+
+    if hint.action_id.is_empty() {
+        let pill = gtk::Box::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-structured-list-pill"])
+            .build();
+        pill.append(&content);
+        pill.upcast()
+    } else {
+        let a11y = if hint.accessibility_label.is_empty() {
+            label_text.into_owned()
+        } else {
+            safe_text(&hint.accessibility_label).into_owned()
+        };
+        let button = gtk::Button::builder()
+            .child(&content)
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .sensitive(allows_hits)
+            .tooltip_text(format!("{a11y} ({key_text})"))
+            .css_classes(["minga-structured-list-pill"])
+            .build();
+        button.update_property(&[
+            gtk::accessible::Property::Label(&a11y),
+            gtk::accessible::Property::KeyShortcuts(key_text.as_ref()),
+        ]);
+        let action_id = hint.action_id.clone();
+        let actions = Rc::clone(actions);
+        button.connect_clicked(move |_| actions.send_current(action_id.clone(), 0));
+        button.upcast()
+    }
+}
+
+fn control_icon(action_id: &[u8]) -> Option<&'static str> {
+    match action_id {
+        b"open_levels" => Some("≡"),
+        b"open_subsystems" => Some("▤"),
+        b"open_query" => Some("⌕"),
+        b"reset_filters" => Some("↺"),
+        b"follow_latest" => Some("↧"),
+        b"close" => Some("×"),
+        _ => None,
+    }
+}
+
+fn build_control_pill(
+    control: &StructuredListControl,
+    actions: &Rc<Actions>,
+    allows_hits: bool,
+) -> ControlPill {
+    let key_text = safe_text(&control.key);
+    let label_text = safe_text(&control.label);
+    let value_text = safe_text(&control.value);
+    let display = if !value_text.is_empty() {
+        if control.action_id == b"open_query" {
+            format!("“{value_text}”")
+        } else {
+            value_text.into_owned()
+        }
+    } else {
+        label_text.clone().into_owned()
+    };
+
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
+    if let Some(icon_str) = control_icon(&control.action_id) {
+        let icon_text =
+            if control.action_id == b"follow_latest" && (control.flags & CONTROL_ACTIVE != 0) {
+                "◇"
+            } else {
+                icon_str
+            };
+        let icon = gtk::Label::builder()
+            .label(icon_text)
+            .css_classes(["minga-structured-list-pill-icon"])
+            .build();
+        icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+        content.append(&icon);
+    }
+    let words = gtk::Label::builder()
+        .label(&display)
+        .ellipsize(pango::EllipsizeMode::End)
+        .max_width_chars(22)
+        .build();
+    content.append(&words);
+    if !key_text.is_empty() {
+        let key = gtk::Label::builder()
+            .label(key_text.as_ref())
+            .css_classes(["minga-structured-list-key"])
+            .build();
+        key.set_accessible_role(gtk::AccessibleRole::Presentation);
+        content.append(&key);
+    }
+
+    let a11y = if control.accessibility_label.is_empty() {
+        label_text.into_owned()
+    } else {
+        safe_text(&control.accessibility_label).into_owned()
+    };
+    let disabled = control.flags & CONTROL_DISABLED != 0;
+    let button = gtk::Button::builder()
+        .child(&content)
+        .valign(gtk::Align::Center)
+        .focus_on_click(false)
+        .sensitive(allows_hits && !disabled)
+        .tooltip_text(if key_text.is_empty() {
+            a11y.clone()
+        } else {
+            format!("{a11y} ({key_text})")
+        })
+        .css_classes(["minga-structured-list-pill"])
+        .build();
+    if control.flags & CONTROL_ACTIVE != 0 {
+        button.add_css_class("minga-structured-list-pill-active");
+    }
+    button.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+    if !key_text.is_empty() {
+        button.update_property(&[gtk::accessible::Property::KeyShortcuts(key_text.as_ref())]);
+    }
+
+    let action_id = control.action_id.clone();
+    let actions_ref = Rc::clone(actions);
+    let actions_send = Rc::clone(actions);
+    connect_button(
+        &button,
+        move || {
+            let offer = actions_ref.offer.get();
+            (offer != 0).then_some((offer, 0))
+        },
+        move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
+    );
+    ControlPill {
+        button,
+        content,
+        words,
+    }
+}
+
+fn build_footer_control(
+    control: &StructuredListControl,
+    actions: &Rc<Actions>,
+    allows_hits: bool,
+) -> gtk::Button {
+    let key_text = safe_text(&control.key);
+    let label_text = safe_text(&control.label);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, metrics::CHIP_SIDE_PX as i32);
+    if !key_text.is_empty() {
+        let key = gtk::Label::builder()
+            .label(key_text.as_ref())
+            .css_classes(["minga-structured-list-key"])
+            .build();
+        key.set_accessible_role(gtk::AccessibleRole::Presentation);
+        content.append(&key);
+    }
+    let label = gtk::Label::builder().label(label_text.as_ref()).build();
+    content.append(&label);
+
+    let a11y = if control.accessibility_label.is_empty() {
+        label_text.into_owned()
+    } else {
+        safe_text(&control.accessibility_label).into_owned()
+    };
+    let disabled = control.flags & CONTROL_DISABLED != 0;
+    let button = gtk::Button::builder()
+        .child(&content)
+        .valign(gtk::Align::Center)
+        .focus_on_click(false)
+        .sensitive(allows_hits && !disabled)
+        .tooltip_text(if key_text.is_empty() {
+            a11y.clone()
+        } else {
+            format!("{a11y} ({key_text})")
+        })
+        .css_classes(["minga-structured-list-footer-pill"])
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+    if !key_text.is_empty() {
+        button.update_property(&[gtk::accessible::Property::KeyShortcuts(key_text.as_ref())]);
+    }
+    let action_id = control.action_id.clone();
+    let actions_ref = Rc::clone(actions);
+    let actions_send = Rc::clone(actions);
+    connect_button(
+        &button,
+        move || {
+            let offer = actions_ref.offer.get();
+            (offer != 0).then_some((offer, 0))
+        },
+        move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
+    );
+    button
+}
+
+fn glyph_mark(glyph: StructuredListGlyph) -> Option<&'static str> {
+    match glyph {
+        StructuredListGlyph::Error => Some("×"),
+        StructuredListGlyph::Warning => Some("!"),
+        StructuredListGlyph::Info => Some("i"),
+        StructuredListGlyph::Hint => Some("○"),
+        StructuredListGlyph::Debug => Some("d"),
+        StructuredListGlyph::Waiting => Some("○"),
+        StructuredListGlyph::Working => Some("◐"),
+        StructuredListGlyph::Done => Some("●"),
+        StructuredListGlyph::Failed => Some("×"),
+        StructuredListGlyph::None
+        | StructuredListGlyph::CurrentArrow
+        | StructuredListGlyph::Supervisor
+        | StructuredListGlyph::Buffer
+        | StructuredListGlyph::AgentSession
+        | StructuredListGlyph::Lsp
+        | StructuredListGlyph::Service
+        | StructuredListGlyph::Worker
+        | StructuredListGlyph::GitModified
+        | StructuredListGlyph::GitAdded
+        | StructuredListGlyph::GitDeleted
+        | StructuredListGlyph::GitRenamed
+        | StructuredListGlyph::GitCopied
+        | StructuredListGlyph::GitUntracked
+        | StructuredListGlyph::GitConflicted => None,
+    }
+}
+
+fn tone_class(tone: StructuredListTone) -> &'static str {
+    match tone {
+        StructuredListTone::Error => "minga-structured-list-tone-error",
+        StructuredListTone::Warning => "minga-structured-list-tone-warning",
+        StructuredListTone::Accent => "minga-structured-list-tone-accent",
+        StructuredListTone::Success => "minga-structured-list-tone-success",
+        StructuredListTone::Info => "minga-structured-list-tone-info",
+        StructuredListTone::None | StructuredListTone::Hint | StructuredListTone::Muted => {
+            "minga-structured-list-tone-muted"
+        }
+    }
+}
+
+fn clear_tone_classes(widget: &impl IsA<gtk::Widget>) {
+    for class in TONE_CLASSES {
+        widget.remove_css_class(class);
+    }
+}
+
+fn set_tone_class(widget: &impl IsA<gtk::Widget>, tone: StructuredListTone) {
+    clear_tone_classes(widget);
+    widget.add_css_class(tone_class(tone));
+}
+
+fn toggle_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
+impl Surface for Rc<StructuredListDrawer> {
+    fn kind(&self) -> SurfaceKind {
+        self.kind
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        self.frame.clone().upcast()
+    }
+
+    fn present(&self, model: Presented<'_>) {
+        self.present_drawer(model.chrome.structured_list(self.surface));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accessible_label_includes_severity_badge_and_meta_for_diagnostics() {
+        let row = StructuredListRow {
+            id: 1,
+            glyph: StructuredListGlyph::Error,
+            tone: StructuredListTone::Error,
+            flags: ROW_TINTED | ROW_EDGE_MARK,
+            title: b"undefined function foo/0".to_vec(),
+            badge: b"expert".to_vec(),
+            meta: b"12:4".to_vec(),
+            ..StructuredListRow::default()
+        };
+        assert_eq!(
+            row_accessible_label(&row, false),
+            "Error, undefined function foo/0, expert, 12:4"
+        );
+    }
+
+    #[test]
+    fn accessible_label_announces_current_quickfix_row_and_sanitizes_nul() {
+        let row = StructuredListRow {
+            id: 2,
+            glyph: StructuredListGlyph::None,
+            tone: StructuredListTone::Accent,
+            flags: ROW_TITLE_ACCENT | ROW_TITLE_TRUNCATE_HEAD,
+            title: b"lib/a.ex:12".to_vec(),
+            subtitle: b"bad\0text".to_vec(),
+            ..StructuredListRow::default()
+        };
+        assert_eq!(
+            row_accessible_label(&row, false),
+            "lib/a.ex:12, bad\u{FFFD}text"
+        );
+        assert_eq!(
+            row_accessible_label(&row, true),
+            "lib/a.ex:12, bad\u{FFFD}text, current"
+        );
+    }
+}

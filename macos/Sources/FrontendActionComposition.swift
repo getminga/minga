@@ -91,10 +91,6 @@ nonisolated public enum FrontendActionComposition {
         }
     }
 
-    public static func outbound(_ action: OutputDrawerView.Action) -> OutboundAction {
-        .outputDrawerAction(offer: action.offer, streamInstance: action.streamInstance, intent: action.intent)
-    }
-
     public static func outbound(_ action: TasksDrawerView.Action) -> OutboundAction {
         switch action {
         case .rowAction(let rowID, let action, let offer, let targetVisible):
@@ -107,6 +103,11 @@ nonisolated public enum FrontendActionComposition {
         switch action {
         case .trigger(let surface, let offer, let actionID, let rowID):
             .surfaceAction(surface: .structuredList(surface), offer: offer, actionID: actionID, rowID: rowID)
+        case .triggerPayload(let surface, let offer, let actionID, let rowID, let auxID, let payload):
+            .surfaceActionPayload(
+                surface: .structuredList(surface), offer: offer, actionID: actionID,
+                rowID: rowID, auxID: auxID, payload: payload
+            )
         }
     }
 
@@ -114,14 +115,6 @@ nonisolated public enum FrontendActionComposition {
         switch action {
         case .trigger(let surface, let offer, let actionID, let rowID):
             .surfaceAction(surface: .popoverCard(surface), offer: offer, actionID: actionID, rowID: rowID)
-        }
-    }
-
-    public static func outbound(_ action: InstallOutputDrawerView.Action) -> OutboundAction {
-        switch action {
-        case .close(let offer): .installOutputDrawerAction(offer: offer, kind: 0, line: 0)
-        case .retry(let offer): .installOutputDrawerAction(offer: offer, kind: 1, line: 0)
-        case .select(let offer, let line): .installOutputDrawerAction(offer: offer, kind: 2, line: line)
         }
     }
 

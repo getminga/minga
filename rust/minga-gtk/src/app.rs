@@ -25,8 +25,8 @@ use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
-    install_output_drawer, minibuffer, modeline, notifications, output_drawer, panels, picker,
-    popups, task_review, tasks_drawer, which_key,
+    minibuffer, modeline, notifications, panels, picker, popups, task_review, tasks_drawer,
+    which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -148,7 +148,7 @@ pub(crate) struct Shell {
     agent_peek: Option<agent::AgentSurface>,
     task_review: Rc<task_review::TaskReviewSurface>,
     tasks_drawer: Rc<tasks_drawer::TasksDrawer>,
-    output_drawer: Rc<output_drawer::OutputDrawer>,
+    list_drawers: Vec<Rc<drawers::StructuredListDrawer>>,
     act_menu: Rc<act_menu::ActMenu>,
     picker: picker::Picker,
     drawers_box: gtk::Box,
@@ -247,12 +247,6 @@ impl Shell {
         }
         let tasks_drawer = Rc::new(tasks_drawer::TasksDrawer::new(sink.clone()));
         surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
-        let output_drawer = Rc::new(output_drawer::OutputDrawer::new(sink.clone()));
-        surfaces.push(Box::new(Rc::clone(&output_drawer)));
-        let install_output_drawer = Rc::new(install_output_drawer::InstallOutputDrawer::new(
-            sink.clone(),
-        ));
-        surfaces.push(Box::new(Rc::clone(&install_output_drawer)));
         let mut agent_chat = None;
         let mut agent_peek = None;
         for kind in agent::KINDS {
@@ -311,8 +305,6 @@ impl Shell {
             &popover_popups,
             extension_panels.as_ref(),
             &tasks_drawer,
-            &output_drawer,
-            &install_output_drawer,
             &resync,
             &error,
             &notice,
@@ -331,7 +323,7 @@ impl Shell {
             agent_peek,
             task_review,
             tasks_drawer,
-            output_drawer,
+            list_drawers,
             act_menu,
             picker,
             drawers_box,
@@ -1347,7 +1339,9 @@ impl Shell {
         {
             return true;
         }
-        self.output_drawer.before_key_input();
+        for drawer in &self.list_drawers {
+            drawer.before_key_input();
+        }
         self.sink.key(codepoint, modifiers)
     }
 
@@ -1398,7 +1392,9 @@ impl Shell {
             routed
         };
         if matches!(routed, Commit::Keys(_)) {
-            self.output_drawer.before_key_input();
+            for drawer in &self.list_drawers {
+                drawer.before_key_input();
+            }
         }
         let chrome = self.chrome.borrow();
         let peek_target = chrome.active_subagent_peek_insert_target();
@@ -1611,8 +1607,6 @@ fn layout(
     popover_popups: &[Rc<popups::Popup>],
     extension_panels: Option<&Rc<panels::Panel>>,
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
-    output_drawer: &Rc<output_drawer::OutputDrawer>,
-    install_output_drawer: &Rc<install_output_drawer::InstallOutputDrawer>,
     resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
@@ -1690,8 +1684,6 @@ fn layout(
     let popups_for_height: Vec<_> = popover_popups.iter().map(Rc::downgrade).collect();
     let ext_panels_for_height = extension_panels.map(Rc::downgrade);
     let tasks = Rc::downgrade(tasks_drawer);
-    let output = Rc::downgrade(output_drawer);
-    let install_output = Rc::downgrade(install_output_drawer);
     split_sizer.connect_resize(move |_, w, h| {
         for drawer in &structured_lists {
             if let Some(drawer) = drawer.upgrade() {
@@ -1707,12 +1699,6 @@ fn layout(
             panels.set_available_size(w, h);
         }
         if let Some(drawer) = tasks.upgrade() {
-            drawer.set_available_height(h);
-        }
-        if let Some(drawer) = output.upgrade() {
-            drawer.set_available_height(h);
-        }
-        if let Some(drawer) = install_output.upgrade() {
             drawer.set_available_height(h);
         }
     });

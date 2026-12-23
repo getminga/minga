@@ -128,6 +128,13 @@ extension OutboundAction {
             }
         case .surfaceAction(let surface, let offer, let actionID, let rowID):
             return .guiAction(GUI_ACTION_SURFACE_ACTION, u8s: [surface.rawValue], u64s: [offer, rowID], bytes: [Data(actionID.utf8)])
+        case .surfaceActionPayload(let surface, let offer, let actionID, let rowID, let auxID, let payload):
+            return .guiAction(
+                GUI_ACTION_SURFACE_ACTION_PAYLOAD,
+                u8s: [surface.rawValue],
+                u64s: [offer, rowID, auxID],
+                bytes: [Data(actionID.utf8), Data(payload.utf8)]
+            )
         case .installOutputDrawerAction(let offer, let kind, let line):
             return .guiAction(GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION, kind: kind, u32s: [line], u64s: [offer])
         case .outputDrawerAction(let offer, let stream, let intent):

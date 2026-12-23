@@ -210,7 +210,7 @@ pub struct Chrome {
     git_status: Option<Arc<GitStatusChrome>>,
     sidebars: Option<Arc<GuiSidebars>>,
     observatory: Option<Arc<ObservatoryChrome>>,
-    structured_lists: [Option<Arc<StructuredListChrome>>; 2],
+    structured_lists: BTreeMap<(u8, u64), Arc<StructuredListChrome>>,
     popover_cards: BTreeMap<(u8, u64), Arc<PopoverCardChrome>>,
     /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
     notifications: Option<Arc<[NotificationCard]>>,
@@ -414,34 +414,72 @@ impl Chrome {
         same_arc(self.observatory.as_ref(), other.observatory.as_ref())
     }
 
-    /// Whether `self` and `other` hold the structured list command of the very frame for `surface`.
+    /// Whether `self` and `other` hold the structured list command of the very frame for `(surface, 0)`.
     pub fn same_structured_list_command(
         &self,
         other: &Chrome,
         surface: StructuredListSurface,
     ) -> bool {
-        let Some(index) = structured_list_index(surface) else {
-            return true;
-        };
+        self.same_structured_list_instance_command(other, surface, 0)
+    }
+
+    /// Whether `self` and `other` hold the structured list command of the very frame for `(surface, instance_id)`.
+    pub fn same_structured_list_instance_command(
+        &self,
+        other: &Chrome,
+        surface: StructuredListSurface,
+        instance_id: u64,
+    ) -> bool {
+        let key = (surface as u8, instance_id);
         same_arc(
-            self.structured_lists[index].as_ref(),
-            other.structured_lists[index].as_ref(),
+            self.structured_lists.get(&key),
+            other.structured_lists.get(&key),
         )
     }
 
-    /// Whether `self` and `other` hold the very structured list rows one replacement sent for `surface`.
+    /// Whether `self` and `other` hold the very structured list rows for `(surface, 0)`.
     pub fn same_structured_list_rows(
         &self,
         other: &Chrome,
         surface: StructuredListSurface,
     ) -> bool {
-        let Some(index) = structured_list_index(surface) else {
-            return true;
-        };
-        same_arc(
-            self.structured_lists[index].as_ref().map(|d| &d.rows),
-            other.structured_lists[index].as_ref().map(|d| &d.rows),
-        )
+        self.same_structured_list_instance_rows(other, surface, 0)
+    }
+
+    /// Whether `self` and `other` hold the very structured list rows for `(surface, instance_id)`.
+    pub fn same_structured_list_instance_rows(
+        &self,
+        other: &Chrome,
+        surface: StructuredListSurface,
+        instance_id: u64,
+    ) -> bool {
+        let key = (surface as u8, instance_id);
+        match (
+            self.structured_lists.get(&key).map(Arc::as_ref),
+            other.structured_lists.get(&key).map(Arc::as_ref),
+        ) {
+            (Some(a), Some(b)) => a.same_rows(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `self` and `other` derive from the same replacement for `(surface, instance_id)`.
+    pub fn same_structured_list_row_generation(
+        &self,
+        other: &Chrome,
+        surface: StructuredListSurface,
+        instance_id: u64,
+    ) -> bool {
+        let key = (surface as u8, instance_id);
+        match (
+            self.structured_lists.get(&key).map(Arc::as_ref),
+            other.structured_lists.get(&key).map(Arc::as_ref),
+        ) {
+            (Some(a), Some(b)) => a.same_row_generation(b),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// Whether `self` and `other` hold the output drawer of the very command one frame sent.
@@ -481,9 +519,29 @@ impl Chrome {
         }
     }
 
-    /// The last structured list command that landed for `surface`, with the rows of its offer; offer 0 is hidden.
+    /// The last structured list command that landed for singleton `(surface, 0)`.
     pub fn structured_list(&self, surface: StructuredListSurface) -> Option<&StructuredListChrome> {
-        self.structured_lists[structured_list_index(surface)?].as_deref()
+        self.structured_list_instance(surface, 0)
+    }
+
+    /// The last structured list command that landed for `(surface, instance_id)`.
+    pub fn structured_list_instance(
+        &self,
+        surface: StructuredListSurface,
+        instance_id: u64,
+    ) -> Option<&StructuredListChrome> {
+        self.structured_lists
+            .get(&(surface as u8, instance_id))
+            .map(Arc::as_ref)
+    }
+
+    /// Shared `Arc` handle to the last structured list command for `(surface, instance_id)`.
+    pub fn structured_list_arc(
+        &self,
+        surface: StructuredListSurface,
+        instance_id: u64,
+    ) -> Option<&Arc<StructuredListChrome>> {
+        self.structured_lists.get(&(surface as u8, instance_id))
     }
 
     /// The last file tree command, hidden or not, with the selections merged into it since.
@@ -1181,18 +1239,23 @@ impl Chrome {
                 }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;
-                    if let Some(index) = structured_list_index(list.surface_id) {
-                        chrome.structured_lists[index] =
-                            stage_structured_list(chrome.structured_lists[index].as_ref(), list);
-                        let open = chrome.structured_lists[index]
-                            .as_deref()
-                            .is_some_and(StructuredListChrome::visible);
-                        let kind = match list.surface_id {
-                            StructuredListSurface::Diagnostics => SurfaceKind::DiagnosticsDrawer,
-                            StructuredListSurface::Quickfix => SurfaceKind::QuickfixDrawer,
-                            #[allow(unreachable_patterns)]
-                            _ => continue,
-                        };
+                    let key = (list.surface_id as u8, list.instance_id);
+                    let next_list = stage_structured_list(chrome.structured_lists.get(&key), list)?;
+                    let open = next_list.visible();
+                    chrome.structured_lists.insert(key, next_list);
+                    let kind = match list.surface_id {
+                        StructuredListSurface::Diagnostics => Some(SurfaceKind::DiagnosticsDrawer),
+                        StructuredListSurface::Quickfix => Some(SurfaceKind::QuickfixDrawer),
+                        StructuredListSurface::Output => Some(SurfaceKind::OutputDrawer),
+                        StructuredListSurface::InstallOutput => {
+                            Some(SurfaceKind::InstallOutputDrawer)
+                        }
+                        StructuredListSurface::Observatory
+                        | StructuredListSurface::EditTimeline
+                        | StructuredListSurface::GitStatus
+                        | StructuredListSurface::ExtensionSidebar => None,
+                    };
+                    if let Some(kind) = kind {
                         chrome.open.insert(kind, open);
                     }
                 }
@@ -1783,13 +1846,4 @@ fn minga_cursors(sections: &WindowSections) -> Option<Arc<[PaneMingaCursor]>> {
         .cloned()
         .collect();
     Some(cursors.into())
-}
-
-fn structured_list_index(surface: StructuredListSurface) -> Option<usize> {
-    match surface {
-        StructuredListSurface::Diagnostics => Some(0),
-        StructuredListSurface::Quickfix => Some(1),
-        #[allow(unreachable_patterns)]
-        _ => None,
-    }
 }

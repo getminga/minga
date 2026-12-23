@@ -134,6 +134,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_tasks_drawer_action Opcodes.gui_action_tasks_drawer_action()
   @gui_action_install_output_drawer_action Opcodes.gui_action_install_output_drawer_action()
   @gui_action_surface_action Opcodes.gui_action_surface_action()
+  @gui_action_surface_action_payload Opcodes.gui_action_surface_action_payload()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
   @gui_action_agent_notification_open Opcodes.gui_action_agent_notification_open()
   @gui_action_agent_question_action Opcodes.gui_action_agent_question_action()
@@ -302,8 +303,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:install_output_drawer_action, non_neg_integer(),
              MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
-          | {:surface_action, 0 | 1 | 128 | 129 | 130 | 131, pos_integer(), binary(),
+          | {:surface_action, 0 | 1 | 2 | 3 | 128 | 129 | 130 | 131, pos_integer(), binary(),
              non_neg_integer()}
+          | {:surface_action_payload, 0..7 | 128..131, pos_integer(), binary(), non_neg_integer(),
+             non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -906,6 +909,37 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
           row_id::64>>
       )
+      when surface_id == 2 and offer > 0 and action_len > 0 do
+    if valid_output_surface_action?(action_id, row_id) do
+      {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    else
+      :error
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id == 3 and offer > 0 and action_len > 0 do
+    cond do
+      action_id in ["close", "retry"] and row_id != 0 ->
+        :error
+
+      action_id == "select" and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
       when surface_id in [128, 129, 130, 131] and offer > 0 and action_len > 0 do
     cond do
       action_id in ["open", "actions", "focus", "copy", "close"] and row_id != 0 ->
@@ -916,6 +950,19 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
       true ->
         {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action_payload,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
+          aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
+      )
+      when (surface_id in 0..7 or surface_id in 128..131) and offer > 0 and action_len > 0 do
+    if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
+      {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
+    else
+      :error
     end
   end
 
@@ -1650,6 +1697,46 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   defp decode_extension_action(_payload), do: :error
+
+  @spec valid_surface_action_payload?(
+          byte(),
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          binary()
+        ) :: boolean()
+  @output_unit_actions [
+    "close",
+    "reset_filters",
+    "follow_latest",
+    "open_query",
+    "open_levels",
+    "open_subsystems"
+  ]
+
+  @spec valid_output_surface_action?(binary(), non_neg_integer()) :: boolean()
+  defp valid_output_surface_action?(action_id, row_id) when action_id in @output_unit_actions,
+    do: row_id == 0
+
+  defp valid_output_surface_action?(action_id, row_id) when action_id in ["visit", "select"],
+    do: row_id > 0
+
+  defp valid_output_surface_action?("toggle_level", row_id), do: row_id in 0..3
+  defp valid_output_surface_action?("toggle_subsystem", row_id), do: row_id in 0..7
+  defp valid_output_surface_action?("resize", row_id), do: row_id in 10..60
+  defp valid_output_surface_action?(_action_id, _row_id), do: true
+
+  defp valid_surface_action_payload?(2, "set_query", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id == 0
+
+  defp valid_surface_action_payload?(2, "scroll_away", row_id, aux_id, payload),
+    do: row_id > 0 and aux_id in 1..0xFFFF_FFFF and payload == ""
+
+  defp valid_surface_action_payload?(2, "observe_viewport", row_id, aux_id, payload),
+    do: row_id > 0 and aux_id in 0..0xFFFF_FFFF and payload == ""
+
+  defp valid_surface_action_payload?(_surface_id, _action_id, _row_id, _aux_id, _payload),
+    do: true
 
   @spec decode_panel_action_context(binary()) :: map()
   defp decode_panel_action_context(<<0x01, index::16, _rest::binary>>), do: %{index: index}

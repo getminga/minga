@@ -3741,28 +3741,30 @@ struct BackgroundExtensionInstallChromeTests {
 
     @Test("Show output shows the lines it is given, keeps them for a header update, and a hidden drawer keeps neither its run nor its lines")
     func installOutputDrawerKeepsOrReplacesLines() {
-        typealias Presentation = InstallOutputDrawerState.Presentation
-        func presentation(offer: UInt64 = 7, selectedID: UInt32 = 0) -> Presentation {
-            Presentation(
-                offer: offer, focused: true, name: "minga_org", stage: .compiling, stageLabel: "Compiling",
-                caption: "install output", hints: [], follow: true, selectedID: selectedID, markedID: 0
+        func list(offer: UInt64 = 7, selectedID: UInt64 = 0) -> Wire.StructuredList {
+            Wire.StructuredList(
+                surface: .installOutput, offer: offer, focused: true,
+                flags: [.selectionOnlyWhenFocused, .follow, .contiguousIDs],
+                status: .working, statusLabel: "Compiling",
+                selectedID: selectedID, currentID: 0, title: "minga_org",
+                footerCaption: "install output", hints: [], empty: nil
             )
         }
-        let state = InstallOutputDrawerState()
+        let state = StructuredListState(surface: .installOutput)
 
-        state.update(presentation(), lines: InstallOutputDrawerState.Lines([.init(id: 1, text: "Resolving"), .init(id: 2, text: "==> minga_org")]))
-        #expect(state.lines.map(\.text) == ["Resolving", "==> minga_org"])
-        #expect(state.lines.refs.map(\.id) == [1, 2] && state.lines.lastID == 2)
+        state.update(list(), rows: StructuredListState.Rows([.init(id: 1, title: "Resolving"), .init(id: 2, title: "==> minga_org")]))
+        #expect(state.rows.map(\.title) == ["Resolving", "==> minga_org"])
+        #expect(state.rows.refs.map(\.id) == [1, 2] && state.rows.lastID == 2)
 
-        state.update(presentation(selectedID: 2), lines: nil)
-        #expect(state.presentation?.selectedID == 2)
-        #expect(state.lines.map(\.id) == [1, 2])
+        state.update(list(selectedID: 2), rows: nil)
+        #expect(state.list.selectedID == 2)
+        #expect(state.rows.map(\.id) == [1, 2])
 
-        state.update(presentation(offer: 8), lines: InstallOutputDrawerState.Lines())
-        #expect(state.lines.isEmpty && state.lines.lastID == nil)
+        state.update(list(offer: 8), rows: .empty)
+        #expect(state.rows.isEmpty && state.rows.lastID == nil)
 
         state.hide()
-        #expect(state.presentation == nil && state.lines.isEmpty)
+        #expect(state.list.offer == 0 && state.rows.isEmpty)
     }
 
     @Test("Markdown block spacing follows prose rhythm and collapses single-line spacers")

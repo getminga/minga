@@ -4678,7 +4678,7 @@ mod drawers {
             );
         }
 
-        // Rows attached to replace_rows = 0 are ignored, and replace_rows > 1 replaces.
+        // Rows attached to replace_rows = 0 are ignored, replace_rows = 2 appends on matching offer, and replace_rows >= 3 is refused.
         let mut on_update = good.clone();
         on_update.replace_rows = 0;
         on_update.rows = vec![list_row(7)];
@@ -4692,16 +4692,197 @@ mod drawers {
         assert_eq!(row_ids(&kept, diag), [1]);
         assert!(kept.same_structured_list_rows(&base, diag));
 
-        let mut replace_two = good;
-        replace_two.replace_rows = 2;
-        let replaced = stage(
+        let mut append_two = good.clone();
+        append_two.replace_rows = 2;
+        let appended = stage(
             &mut model,
             &kept,
-            &delta(3, vec![Command::GuiStructuredList(replace_two)]),
+            &delta(3, vec![Command::GuiStructuredList(append_two)]),
         )
         .unwrap()
         .chrome;
-        assert_eq!(row_ids(&replaced, diag), [1, 2]);
+        assert_eq!(row_ids(&appended, diag), [1, 2]);
+        assert!(!appended.same_structured_list_rows(&kept, diag));
+        assert!(appended.same_structured_list_row_generation(&kept, diag, 0));
+
+        let mut replace_three = good;
+        replace_three.replace_rows = 3;
+        assert_eq!(
+            stage(
+                &mut model,
+                &appended,
+                &delta(4, vec![Command::GuiStructuredList(replace_three)]),
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+    }
+
+    #[test]
+    fn structured_list_v126_instances_gap_tolerant_and_contiguous_appends() {
+        let mut model = Model::new();
+        let output = StructuredListSurface::Output;
+        let install = StructuredListSurface::InstallOutput;
+        let ext = StructuredListSurface::ExtensionSidebar;
+
+        let make = |surface_id,
+                    instance_id,
+                    offer,
+                    flags,
+                    replace_rows,
+                    first_retained_id,
+                    ids: &[u64]| {
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id,
+                instance_id,
+                placement: StructuredListPlacement::Drawer,
+                offer,
+                focused: 1,
+                flags,
+                replace_rows,
+                first_retained_id,
+                rows: ids.iter().copied().map(list_row).collect(),
+                ..GuiStructuredList::default()
+            })
+        };
+
+        // Unseeded append is rejected.
+        assert_eq!(
+            stage(
+                &mut model,
+                &Chrome::default(),
+                &keyframe(
+                    1,
+                    vec![resident_window(1), make(output, 0, 5, 0x10, 2, 1, &[1])]
+                ),
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
+
+        // Seed Output + two independent ExtensionSidebar instances.
+        let seeded = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    make(output, 0, 5, 0x10, 1, 1, &[1, 4, 8]),
+                    make(ext, 10, 100, 0, 1, 0, &[1, 2]),
+                    make(ext, 20, 200, 0, 1, 0, &[9]),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(row_ids(&seeded, output), [1, 4, 8]);
+        assert_eq!(
+            seeded
+                .structured_list_instance(ext, 10)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(
+            seeded
+                .structured_list_instance(ext, 20)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            [9]
+        );
+
+        // Gap-tolerant Output append prunes < 4, ignores replayed 8, appends 12, keeps generation.
+        let out_appended = stage(
+            &mut model,
+            &seeded,
+            &delta(2, vec![make(output, 0, 5, 0x10, 2, 4, &[8, 12])]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(row_ids(&out_appended, output), [4, 8, 12]);
+        assert!(out_appended.same_structured_list_row_generation(&seeded, output, 0));
+        assert!(!out_appended.same_structured_list_rows(&seeded, output));
+
+        // Empty no-op Output append keeps rows_identity.
+        let out_noop = stage(
+            &mut model,
+            &out_appended,
+            &delta(3, vec![make(output, 0, 5, 0x10, 2, 4, &[8])]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(out_noop.same_structured_list_rows(&out_appended, output));
+
+        // Strict contiguous Install Output.
+        let contig = 0x20;
+        let inst_seed = stage(
+            &mut model,
+            &out_noop,
+            &delta(4, vec![make(install, 0, 7, contig, 1, 1, &[1, 2])]),
+        )
+        .unwrap()
+        .chrome;
+        let inst_ok = stage(
+            &mut model,
+            &inst_seed,
+            &delta(5, vec![make(install, 0, 7, contig, 2, 2, &[3, 4])]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(row_ids(&inst_ok, install), [2, 3, 4]);
+
+        // Gap, duplicate, wrong offer rejected.
+        for bad in [
+            make(install, 0, 7, contig, 2, 2, &[6]),
+            make(install, 0, 7, contig, 2, 2, &[4]),
+            make(install, 0, 99, contig, 2, 2, &[5]),
+        ] {
+            assert_eq!(
+                stage(&mut model, &inst_ok, &delta(6, vec![bad])).unwrap_err(),
+                FrameRejectionReason::DecodeFailure
+            );
+        }
+
+        // Pruning to empty then starting at first_retained_id succeeds.
+        let inst_pruned = stage(
+            &mut model,
+            &inst_ok,
+            &delta(6, vec![make(install, 0, 7, contig, 2, 10, &[10, 11])]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(row_ids(&inst_pruned, install), [10, 11]);
+
+        // u64::MAX overflow guard rejects appending after u64::MAX.
+        let inst_max = stage(
+            &mut model,
+            &inst_pruned,
+            &delta(
+                7,
+                vec![make(install, 0, 7, contig, 1, u64::MAX, &[u64::MAX])],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(
+            stage(
+                &mut model,
+                &inst_max,
+                &delta(
+                    8,
+                    vec![make(install, 0, 7, contig, 2, u64::MAX, &[u64::MAX])]
+                ),
+            )
+            .unwrap_err(),
+            FrameRejectionReason::DecodeFailure
+        );
     }
 
     fn output_row(id: u32) -> OutputDrawerRow {

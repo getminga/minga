@@ -22,7 +22,7 @@ struct OutboundWireMessageTests {
         case ready, keyPress, resize, frontendForeground, requestKeyframe, frameApplied, frameRejected, windowReferenceMiss
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
-        case paste, textCommit, log, emptyStateActivate, tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction
+        case paste, textCommit, log, emptyStateActivate, tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
         case installOutputDrawerAction, outputDrawerAction, agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
         case fileTreeDrop, fileTreeCollapseAll, fileTreeRefresh, semanticItemActivate, togglePanel, extensionAction, systemWillSleep
@@ -68,6 +68,7 @@ struct OutboundWireMessageTests {
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
             case .surfaceAction: self = .surfaceAction
+            case .surfaceActionPayload: self = .surfaceActionPayload
             case .installOutputDrawerAction: self = .installOutputDrawerAction
             case .outputDrawerAction: self = .outputDrawerAction
             case .agentNotificationOpen: self = .agentNotificationOpen
@@ -236,6 +237,9 @@ struct OutboundWireMessageTests {
         (.surfaceAction(surface: .structuredList(.diagnostics), offer: 9, actionID: "visit", rowID: 42), .fixture("gui_action.surface_action.visit")),
         (.surfaceAction(surface: .structuredList(.diagnostics), offer: 9, actionID: "lsp_restart", rowID: 0), .fixture("gui_action.surface_action.remedy")),
         (.surfaceAction(surface: .structuredList(.quickfix), offer: maxU64, actionID: "visit", rowID: maxU64), .fixture("gui_action.surface_action.quickfix_visit_limits")),
+        (.surfaceActionPayload(surface: .structuredList(.output), offer: 9, actionID: "set_query", rowID: 0, auxID: 0, payload: "error λ"), .fixture("gui_action.surface_action_payload.output_set_query")),
+        (.surfaceActionPayload(surface: .structuredList(.output), offer: 9, actionID: "scroll_away", rowID: 42, auxID: 5, payload: ""), .fixture("gui_action.surface_action_payload.output_scroll_away")),
+        (.surfaceActionPayload(surface: .structuredList(.gitStatus), offer: maxU64, actionID: "commit", rowID: 0, auxID: 0, payload: "fix: λ\n\nbody"), .fixture("gui_action.surface_action_payload.git_commit")),
         (.installOutputDrawerAction(offer: 7, kind: 0, line: 0), .fixture("gui_action.install_output_drawer_action.close")),
         (.installOutputDrawerAction(offer: 7, kind: 1, line: 0), .fixture("gui_action.install_output_drawer_action.retry")),
         (.installOutputDrawerAction(offer: 7, kind: 2, line: 4), .fixture("gui_action.install_output_drawer_action.select")),

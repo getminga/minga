@@ -862,16 +862,16 @@ public struct ContentView<EditorSurface: View>: View {
                         )
                     }
 
-                    if input.installOutputDrawerState.presentation != nil {
-                        InstallOutputDrawerView(
+                    if input.installOutputDrawerState.list.offer != 0 {
+                        StructuredListView(
                             state: input.installOutputDrawerState,
                             sendAction: translatedAction(FrontendActionComposition.outbound),
                             availableHeight: rightPaneHeight
                         )
                     }
 
-                    if input.outputDrawerState.presentation != nil {
-                        OutputDrawerView(
+                    if input.outputDrawerState.list.offer != 0 {
+                        StructuredListView(
                             state: input.outputDrawerState,
                             sendAction: translatedAction(FrontendActionComposition.outbound),
                             availableHeight: rightPaneHeight

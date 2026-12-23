@@ -198,7 +198,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       tasks_drawer: tasks_drawer,
       structured_lists: [
         diagnostics_list(state, focus_owner.surface == :diagnostics),
-        quickfix_list(state, focus_owner.surface == :quickfix)
+        quickfix_list(state, focus_owner.surface == :quickfix),
+        output_list(state),
+        install_output_list(state, focus_owner.surface == :install_output)
       ],
       install_output_drawer: install_output_drawer(state, focus_owner.surface == :install_output),
       output_drawer: output_drawer(state),
@@ -299,6 +301,28 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   defp quickfix_list(%EditorState{}, _focused?),
     do: Minga.RenderModel.UI.StructuredList.hidden(:quickfix)
+
+  @spec output_list(EditorState.t()) :: Minga.RenderModel.UI.StructuredList.t()
+  defp output_list(%EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state) do
+    shell
+    |> ShellState.output_drawer(state.render.message_store)
+    |> StructuredListBuilder.build_output()
+  end
+
+  defp output_list(%EditorState{}), do: Minga.RenderModel.UI.StructuredList.hidden(:output)
+
+  @spec install_output_list(EditorState.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
+  defp install_output_list(
+         %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
+         focused?
+       ) do
+    drawer = ShellState.install_output_drawer(shell)
+    job = drawer && MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
+    StructuredListBuilder.build_install_output(drawer, job, focused?)
+  end
+
+  defp install_output_list(%EditorState{}, _focused?),
+    do: Minga.RenderModel.UI.StructuredList.hidden(:install_output)
 
   @spec install_output_drawer(EditorState.t(), boolean()) ::
           Minga.RenderModel.UI.InstallOutputDrawer.t()
