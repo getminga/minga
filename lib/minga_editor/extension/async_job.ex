@@ -345,16 +345,17 @@ defmodule MingaEditor.Extension.AsyncJob do
   defp normalize_busy_message(message) when is_binary(message), do: {:ok, message}
   defp normalize_busy_message(_other), do: {:error, :invalid_options}
 
+  @doc false
   @spec data?(term()) :: boolean()
-  defp data?(value) when is_atom(value) or is_number(value) or is_bitstring(value), do: true
-  defp data?([]), do: true
-  defp data?([head | tail]), do: data?(head) and data?(tail)
+  def data?(value) when is_atom(value) or is_number(value) or is_bitstring(value), do: true
+  def data?([]), do: true
+  def data?([head | tail]), do: data?(head) and data?(tail)
 
-  defp data?(value) when is_map(value) and not is_struct(value),
+  def data?(value) when is_map(value) and not is_struct(value),
     do: Enum.all?(value, fn {key, item} -> data?(key) and data?(item) end)
 
-  defp data?(value) when is_tuple(value), do: tuple_data?(value, tuple_size(value) - 1)
-  defp data?(_value), do: false
+  def data?(value) when is_tuple(value), do: tuple_data?(value, tuple_size(value) - 1)
+  def data?(_value), do: false
 
   @spec tuple_data?(tuple(), integer()) :: boolean()
   defp tuple_data?(_tuple, -1), do: true

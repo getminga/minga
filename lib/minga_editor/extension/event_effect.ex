@@ -223,9 +223,15 @@ defmodule MingaEditor.Extension.EventEffect do
   @spec submit_jobs(EditorState.t(), [MingaEditor.Extension.EventDispatchResult.scheduled_job()]) ::
           EditorState.t()
   defp submit_jobs(state, jobs) do
-    Enum.reduce(jobs, state, fn
-      {source, %AsyncJob{} = job}, acc -> AsyncJob.submit(acc, source, job)
-      {source, %RepositoryJob{} = job}, acc -> RepositoryJob.submit(acc, source, job)
+    Enum.reduce(jobs, state, fn {source, job}, acc ->
+      case AsyncJob.cast(job) do
+        {:ok, async_job} ->
+          AsyncJob.submit(acc, source, async_job)
+
+        :error ->
+          {:ok, repo_job} = RepositoryJob.cast(job)
+          RepositoryJob.submit(acc, source, repo_job)
+      end
     end)
   end
 
