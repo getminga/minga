@@ -63,6 +63,10 @@ name = "output_drawer"
 harness = false
 
 [[test]]
+name = "structured_list"
+harness = false
+
+[[test]]
 name = "split_pane_header"
 harness = false
 

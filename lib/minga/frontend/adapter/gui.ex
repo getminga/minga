@@ -15,8 +15,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.MenuBarEncoder
   alias Minga.Frontend.Adapter.GUI.CursorAnimationEncoder
   alias Minga.Frontend.Adapter.GUI.EditTimelineEncoder
-  alias Minga.Frontend.Adapter.GUI.DiagnosticsDrawerEncoder
-  alias Minga.Frontend.Adapter.GUI.QuickfixDrawerEncoder
+  alias Minga.Frontend.Adapter.GUI.StructuredListEncoder
   alias Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.TaskReviewEncoder
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
@@ -78,8 +77,7 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:output_drawer, OutputDrawerEncoder},
     {:edit_timeline, EditTimelineEncoder},
     {:tasks_drawer, TasksDrawerEncoder},
-    {:diagnostics_drawer, DiagnosticsDrawerEncoder},
-    {:quickfix_drawer, QuickfixDrawerEncoder},
+    {:structured_lists, StructuredListEncoder},
     {:install_output_drawer, InstallOutputDrawerEncoder},
     {:task_review, TaskReviewEncoder},
     {:extension_overlay, ExtensionOverlayEncoder},

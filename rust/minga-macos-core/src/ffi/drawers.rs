@@ -1,56 +1,53 @@
-//! The list drawers of a [`MingaChromeSnapshot`]: diagnostics (`gui_diagnostics_drawer`, 0xB3), output (`gui_output_drawer`, 0xB4), quickfix (`gui_quickfix_drawer`, 0xB5) and install output (`gui_install_output_drawer`, 0xBA).
+//! The list drawers of a [`MingaChromeSnapshot`]: structured list surfaces (`gui_structured_list`, 0xBB), output (`gui_output_drawer`, 0xB4) and install output (`gui_install_output_drawer`, 0xBA).
 //!
 //! Each drawer has a header accessor that writes its scalars and child counts, indexed child accessors for its hints and rows, a `same_*` check that says whether two snapshots hold the very command one frame sent (Arc identity), so the shell applies each command once, and a `same_*_rows` (or `same_*_lines`) check that says whether they hold the very rows, so the shell reads the rows again only when a frame changed them. The core already merged each metadata update, output delta and install output append into the rows it holds. Every byte pointer borrows from the snapshot and stays valid until `minga_chrome_snapshot_free`. Strings are the bytes the BEAM sent, unchecked.
 
 use minga_frontend_core::Chrome;
+use minga_wire::generated::enums::StructuredListSurface;
 use minga_wire::generated::messages::EmptyList;
 
-use super::agent::{MingaTasksDrawerHint, empty_action, empty_list, hint};
+use super::agent::{empty_action, empty_list};
 use super::overlays::{bytes, read_into, same};
 use super::{MingaBytes, MingaChromeSnapshot, MingaEmptyList, MingaEmptyListAction};
 
-/// The last diagnostics drawer command that landed; offer 0 is the hidden drawer. `focused` is the wire byte. Its hints and rows are read by index, and its empty state, which is empty when its title is, with [`minga_chrome_snapshot_diagnostics_drawer_empty`].
+/// The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id` and `flags` are the wire bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct MingaDiagnosticsDrawer {
+pub struct MingaStructuredList {
+    pub surface_id: u8,
+    pub placement: u8,
     pub offer: u64,
     pub focused: u8,
+    pub flags: u8,
     pub selected_id: u64,
+    pub current_id: u64,
     pub title: MingaBytes,
     pub hint_count: usize,
     pub row_count: usize,
 }
 
-/// One diagnostic, in document order. `severity` is 1 error to 4 hint.
+/// One header hint of a structured list surface. Empty `action_id` means passive display hint.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct MingaDiagnosticsDrawerRow {
+pub struct MingaStructuredListHint {
+    pub key: MingaBytes,
+    pub label: MingaBytes,
+    pub action_id: MingaBytes,
+    pub accessibility_label: MingaBytes,
+}
+
+/// One row of a structured list surface, in strictly ascending non-zero id order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaStructuredListRow {
     pub id: u64,
-    pub severity: u8,
-    pub message: MingaBytes,
-    pub location: MingaBytes,
-    pub producer: MingaBytes,
-}
-
-/// The last quickfix drawer command that landed; offer 0 is the hidden drawer. `focused` is the wire byte. Its hints and rows are read by index; a row's id is its index plus one.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaQuickfixDrawer {
-    pub offer: u64,
-    pub focused: u8,
-    pub selected_id: u32,
-    pub current_id: u32,
+    pub glyph: u8,
+    pub tone: u8,
+    pub flags: u8,
     pub title: MingaBytes,
-    pub hint_count: usize,
-    pub row_count: usize,
-}
-
-/// One quickfix entry: where it is and what was found there.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaQuickfixDrawerRow {
-    pub location: MingaBytes,
-    pub text: MingaBytes,
+    pub subtitle: MingaBytes,
+    pub badge: MingaBytes,
+    pub meta: MingaBytes,
 }
 
 /// The visible output drawer's presentation. `focused`, `follow` and `filters_changed` are the wire bytes. Its rows, in ascending id order, are read by index.
@@ -124,157 +121,35 @@ pub struct MingaInstallOutputLine {
     pub text: MingaBytes,
 }
 
-fn diagnostics_empty(chrome: &Chrome) -> Option<&EmptyList> {
-    Some(&chrome.diagnostics_drawer()?.drawer.empty)
+fn structured_list_empty(chrome: &Chrome, surface_id: u8) -> Option<&EmptyList> {
+    let surface = StructuredListSurface::from_wire(surface_id)?;
+    Some(&chrome.structured_list(surface)?.drawer.empty)
 }
 
-// --- Diagnostics ---
+// --- StructuredList ---
 
-/// Writes the last diagnostics drawer command that landed. Returns false when no frame since the last keyframe sent one.
+/// Writes the last structured list command that landed for `surface_id`. Returns false when no frame since the last keyframe sent one or `surface_id` is unknown.
 ///
 /// # Safety
 /// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_diagnostics_drawer(
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list(
     snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaDiagnosticsDrawer,
+    surface_id: u8,
+    out: *mut MingaStructuredList,
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe {
         read_into(snapshot, out, |c| {
-            let held = c.diagnostics_drawer()?;
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            let held = c.structured_list(surface)?;
             let d = &held.drawer;
-            Some(MingaDiagnosticsDrawer {
+            Some(MingaStructuredList {
+                surface_id: d.surface_id as u8,
+                placement: d.placement as u8,
                 offer: d.offer,
                 focused: d.focused,
-                selected_id: d.selected_id,
-                title: bytes(&d.title),
-                hint_count: d.hints.len(),
-                row_count: held.rows.len(),
-            })
-        })
-    }
-}
-
-/// Writes diagnostics drawer hint `index`. Returns false when there is no such hint.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_diagnostics_drawer_hint(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaTasksDrawerHint,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            c.diagnostics_drawer()?.drawer.hints.get(index).map(hint)
-        })
-    }
-}
-
-/// Writes diagnostics row `index`. Returns false when there is no such row.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_diagnostics_drawer_row(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaDiagnosticsDrawerRow,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let row = c.diagnostics_drawer()?.rows.get(index)?;
-            Some(MingaDiagnosticsDrawerRow {
-                id: row.id,
-                severity: row.severity,
-                message: bytes(&row.message),
-                location: bytes(&row.location),
-                producer: bytes(&row.producer),
-            })
-        })
-    }
-}
-
-/// Writes the diagnostics drawer's empty state, which is empty when its title is. Returns false when there is no drawer.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_diagnostics_drawer_empty(
-    snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaEmptyList,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { read_into(snapshot, out, |c| diagnostics_empty(c).map(empty_list)) }
-}
-
-/// Writes empty-state action `index`. Returns false when there is no such action.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_diagnostics_drawer_empty_action(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaEmptyListAction,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            empty_action(diagnostics_empty(c)?, index)
-        })
-    }
-}
-
-/// Whether both hold the diagnostics drawer of the very command one frame sent. NULL `previous` is the empty chrome.
-///
-/// # Safety
-/// Both must be live snapshots or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_diagnostics_drawer(
-    snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_diagnostics_drawer_command) }
-}
-
-/// Whether both hold the very diagnostics rows one replacement sent. NULL `previous` is the empty chrome.
-///
-/// # Safety
-/// Both must be live snapshots or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_diagnostics_drawer_rows(
-    snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_diagnostics_drawer_rows) }
-}
-
-// --- Quickfix ---
-
-/// Writes the last quickfix drawer command that landed. Returns false when no frame since the last keyframe sent one.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_quickfix_drawer(
-    snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaQuickfixDrawer,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let held = c.quickfix_drawer()?;
-            let d = &held.drawer;
-            Some(MingaQuickfixDrawer {
-                offer: d.offer,
-                focused: d.focused,
+                flags: d.flags,
                 selected_id: d.selected_id,
                 current_id: d.current_id,
                 title: bytes(&d.title),
@@ -285,70 +160,139 @@ pub unsafe extern "C" fn minga_chrome_snapshot_quickfix_drawer(
     }
 }
 
-/// Writes quickfix drawer hint `index`. Returns false when there is no such hint.
+/// Writes structured list hint `index` for `surface_id`. Returns false when there is no such hint.
 ///
 /// # Safety
 /// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_quickfix_drawer_hint(
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_hint(
     snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
     index: usize,
-    out: *mut MingaTasksDrawerHint,
+    out: *mut MingaStructuredListHint,
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe {
         read_into(snapshot, out, |c| {
-            c.quickfix_drawer()?.drawer.hints.get(index).map(hint)
-        })
-    }
-}
-
-/// Writes quickfix row `index`, whose id is `index + 1`. Returns false when there is no such row.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_quickfix_drawer_row(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaQuickfixDrawerRow,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let row = c.quickfix_drawer()?.rows.get(index)?;
-            Some(MingaQuickfixDrawerRow {
-                location: bytes(&row.location),
-                text: bytes(&row.text),
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            let hint = c.structured_list(surface)?.drawer.hints.get(index)?;
+            Some(MingaStructuredListHint {
+                key: bytes(&hint.key),
+                label: bytes(&hint.label),
+                action_id: bytes(&hint.action_id),
+                accessibility_label: bytes(&hint.accessibility_label),
             })
         })
     }
 }
 
-/// Whether both hold the quickfix drawer of the very command one frame sent. NULL `previous` is the empty chrome.
+/// Writes structured list row `index` for `surface_id`. Returns false when there is no such row.
 ///
 /// # Safety
-/// Both must be live snapshots or NULL.
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_quickfix_drawer(
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_row(
     snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
+    surface_id: u8,
+    index: usize,
+    out: *mut MingaStructuredListRow,
 ) -> bool {
     // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_quickfix_drawer_command) }
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            let row = c.structured_list(surface)?.rows.get(index)?;
+            Some(MingaStructuredListRow {
+                id: row.id,
+                glyph: row.glyph as u8,
+                tone: row.tone as u8,
+                flags: row.flags,
+                title: bytes(&row.title),
+                subtitle: bytes(&row.subtitle),
+                badge: bytes(&row.badge),
+                meta: bytes(&row.meta),
+            })
+        })
+    }
 }
 
-/// Whether both hold the very quickfix rows one replacement sent. NULL `previous` is the empty chrome.
+/// Writes the structured list's empty state for `surface_id`, which is empty when its title is.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_empty(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    out: *mut MingaEmptyList,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            structured_list_empty(c, surface_id).map(empty_list)
+        })
+    }
+}
+
+/// Writes empty-state action `index` for `surface_id`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_empty_action(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    index: usize,
+    out: *mut MingaEmptyListAction,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            empty_action(structured_list_empty(c, surface_id)?, index)
+        })
+    }
+}
+
+/// Whether both hold the structured list command of the very frame for `surface_id`. NULL `previous` is the empty chrome.
 ///
 /// # Safety
 /// Both must be live snapshots or NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_quickfix_drawer_rows(
+pub unsafe extern "C" fn minga_chrome_snapshot_same_structured_list(
     snapshot: *const MingaChromeSnapshot,
     previous: *const MingaChromeSnapshot,
+    surface_id: u8,
 ) -> bool {
+    let Some(surface) = StructuredListSurface::from_wire(surface_id) else {
+        return false;
+    };
     // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_quickfix_drawer_rows) }
+    unsafe {
+        same(snapshot, previous, |left, right| {
+            left.same_structured_list_command(right, surface)
+        })
+    }
+}
+
+/// Whether both hold the very structured list rows one replacement sent for `surface_id`. NULL `previous` is the empty chrome.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_structured_list_rows(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+    surface_id: u8,
+) -> bool {
+    let Some(surface) = StructuredListSurface::from_wire(surface_id) else {
+        return false;
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        same(snapshot, previous, |left, right| {
+            left.same_structured_list_rows(right, surface)
+        })
+    }
 }
 
 // --- Output ---

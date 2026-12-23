@@ -1392,40 +1392,39 @@ bool minga_chrome_snapshot_observatory(const MingaChromeSnapshot *snapshot, size
 bool minga_chrome_snapshot_observatory_node(const MingaChromeSnapshot *snapshot, size_t index, MingaObservatoryNode *out);
 bool minga_chrome_snapshot_same_observatory(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
-/** The last diagnostics drawer command that landed; offer 0 is the hidden drawer. `focused` is the wire byte. Its empty state is empty when its title is. */
-typedef struct MingaDiagnosticsDrawer {
+/** The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id` and `flags` are the wire bytes. */
+typedef struct MingaStructuredList {
+    uint8_t surface_id;
+    uint8_t placement;
     uint64_t offer;
     uint8_t focused;
+    uint8_t flags;
     uint64_t selected_id;
+    uint64_t current_id;
     MingaBytes title;
     size_t hint_count;
     size_t row_count;
-} MingaDiagnosticsDrawer;
+} MingaStructuredList;
 
-/** One diagnostic, in document order. `severity` is 1 error to 4 hint. */
-typedef struct MingaDiagnosticsDrawerRow {
+/** One header hint of a structured list surface. Empty `action_id` means passive display hint. */
+typedef struct MingaStructuredListHint {
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes action_id;
+    MingaBytes accessibility_label;
+} MingaStructuredListHint;
+
+/** One row of a structured list surface, in strictly ascending non-zero id order. */
+typedef struct MingaStructuredListRow {
     uint64_t id;
-    uint8_t severity;
-    MingaBytes message;
-    MingaBytes location;
-    MingaBytes producer;
-} MingaDiagnosticsDrawerRow;
-
-/** The last quickfix drawer command that landed; offer 0 is the hidden drawer. `focused` is the wire byte. A row's id is its index plus one. */
-typedef struct MingaQuickfixDrawer {
-    uint64_t offer;
-    uint8_t focused;
-    uint32_t selected_id;
-    uint32_t current_id;
+    uint8_t glyph;
+    uint8_t tone;
+    uint8_t flags;
     MingaBytes title;
-    size_t hint_count;
-    size_t row_count;
-} MingaQuickfixDrawer;
-
-typedef struct MingaQuickfixDrawerRow {
-    MingaBytes location;
-    MingaBytes text;
-} MingaQuickfixDrawerRow;
+    MingaBytes subtitle;
+    MingaBytes badge;
+    MingaBytes meta;
+} MingaStructuredListRow;
 
 /** The visible output drawer's presentation. `focused`, `follow` and `filters_changed` are the wire bytes; its rows are in ascending id order. */
 typedef struct MingaOutputDrawer {
@@ -1459,20 +1458,14 @@ typedef struct MingaOutputDrawerRow {
     MingaBytes text;
 } MingaOutputDrawerRow;
 
-bool minga_chrome_snapshot_diagnostics_drawer(const MingaChromeSnapshot *snapshot, MingaDiagnosticsDrawer *out);
-bool minga_chrome_snapshot_diagnostics_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerHint *out);
-bool minga_chrome_snapshot_diagnostics_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaDiagnosticsDrawerRow *out);
-bool minga_chrome_snapshot_diagnostics_drawer_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
-bool minga_chrome_snapshot_diagnostics_drawer_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
-bool minga_chrome_snapshot_same_diagnostics_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-/** Whether both hold the very diagnostics rows one replacement sent; a metadata update since keeps them. */
-bool minga_chrome_snapshot_same_diagnostics_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-bool minga_chrome_snapshot_quickfix_drawer(const MingaChromeSnapshot *snapshot, MingaQuickfixDrawer *out);
-bool minga_chrome_snapshot_quickfix_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerHint *out);
-bool minga_chrome_snapshot_quickfix_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaQuickfixDrawerRow *out);
-bool minga_chrome_snapshot_same_quickfix_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-/** Whether both hold the very quickfix rows one replacement sent; a metadata update since keeps them. */
-bool minga_chrome_snapshot_same_quickfix_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_structured_list(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredList *out);
+bool minga_chrome_snapshot_structured_list_hint(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListHint *out);
+bool minga_chrome_snapshot_structured_list_row(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListRow *out);
+bool minga_chrome_snapshot_structured_list_empty(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaEmptyList *out);
+bool minga_chrome_snapshot_structured_list_empty_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_same_structured_list(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+/** Whether both hold the very structured list rows one replacement sent for `surface_id`; a metadata update since keeps them. */
+bool minga_chrome_snapshot_same_structured_list_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
 /** Writes the visible output drawer; false while it is hidden. */
 bool minga_chrome_snapshot_output_drawer(const MingaChromeSnapshot *snapshot, MingaOutputDrawer *out);
 bool minga_chrome_snapshot_output_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaOutputDrawerRow *out);

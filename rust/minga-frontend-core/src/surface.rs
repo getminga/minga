@@ -141,8 +141,20 @@ impl SurfaceKind {
                 ),
             ),
             Command::GuiGitStatus(_) | Command::GuiObservatory(_) => (K::Sidebar, None),
-            Command::GuiDiagnosticsDrawer(d) => (K::DiagnosticsDrawer, Some(d.offer != 0)),
-            Command::GuiQuickfixDrawer(d) => (K::QuickfixDrawer, Some(d.offer != 0)),
+            Command::GuiStructuredList(d) => {
+                let kind = match d.surface_id {
+                    minga_wire::generated::enums::StructuredListSurface::Diagnostics => {
+                        K::DiagnosticsDrawer
+                    }
+                    minga_wire::generated::enums::StructuredListSurface::Quickfix => {
+                        K::QuickfixDrawer
+                    }
+                };
+                (kind, Some(d.offer != 0))
+            }
+            Command::GuiDiagnosticsDrawer(_) | Command::GuiQuickfixDrawer(_) => {
+                (K::DiagnosticsDrawer, None)
+            }
             Command::GuiInstallOutputDrawer(d) => (K::InstallOutputDrawer, Some(d.offer != 0)),
             Command::GuiOutputDrawer(d) => (K::OutputDrawer, Some(d.offer != 0)),
             Command::GuiTasksDrawer(d) => (K::TasksDrawer, open(d.visible)),

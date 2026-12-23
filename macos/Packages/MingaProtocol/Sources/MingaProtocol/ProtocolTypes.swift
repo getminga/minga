@@ -439,100 +439,134 @@ public enum Wire {
         }
     }
 
-    /// The action controls the BEAM can offer when there are no reported diagnostics.
-    public enum DiagnosticRecovery: String, Equatable, Sendable {
-        case check = "lsp_restart"
-        case install = "tool_manage"
-        case info = "lsp_info"
+    /// Identifies which shared structured list surface a `gui_structured_list` command or `surface_action` targets.
+    public enum StructuredListSurface: UInt8, Equatable, Hashable, Sendable {
+        case diagnostics = 0
+        case quickfix = 1
     }
 
-    /// A row in document order. Its id is the target for pointer activation.
-    public struct DiagnosticDrawerRow: Identifiable, Equatable, Sendable {
-        public let id: UInt64
-        public let severity: UInt8
-        public let message: String
-        public let location: String
-        public let producer: String
+    /// Semantic color tone carried by a structured list row.
+    public enum StructuredListTone: UInt8, Equatable, Sendable {
+        case none = 0
+        case accent = 1
+        case error = 2
+        case warning = 3
+        case info = 4
+        case hint = 5
+    }
 
-        /// A decoded row and its exact activation target.
-        public init(id: UInt64, severity: UInt8, message: String, location: String, producer: String) {
-            self.id = id
-            self.severity = severity
-            self.message = message
-            self.location = location
-            self.producer = producer
+    /// Semantic leading glyph carried by a structured list row.
+    public enum StructuredListGlyph: UInt8, Equatable, Sendable {
+        case none = 0
+        case error = 1
+        case warning = 2
+        case info = 3
+        case hint = 4
+        case currentArrow = 5
+    }
+
+    /// Behavior flags on a structured list surface (`docs/protocol_schema.toml`, `gui_structured_list`).
+    public struct StructuredListFlags: OptionSet, Equatable, Sendable {
+        public let rawValue: UInt8
+        public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        public static let requiresFocusForHitTesting = StructuredListFlags(rawValue: 0x01)
+        public static let selectionOnlyWhenFocused = StructuredListFlags(rawValue: 0x02)
+        public static let showCurrentArrow = StructuredListFlags(rawValue: 0x04)
+    }
+
+    /// Presentation flags on a structured list row (`docs/protocol_schema.toml`, `structured_list_row`).
+    public struct StructuredListRowFlags: OptionSet, Equatable, Sendable {
+        public let rawValue: UInt8
+        public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        public static let titleAccent = StructuredListRowFlags(rawValue: 0x01)
+        public static let titleTruncateHead = StructuredListRowFlags(rawValue: 0x02)
+        public static let tinted = StructuredListRowFlags(rawValue: 0x04)
+        public static let edgeMark = StructuredListRowFlags(rawValue: 0x08)
+    }
+
+    /// One header hint pill on a structured list surface. Empty `actionID` means passive display hint.
+    public struct StructuredListHint: Equatable, Sendable {
+        public let key: String
+        public let label: String
+        public let actionID: String
+        public let accessibilityLabel: String
+
+        public init(key: String, label: String, actionID: String = "", accessibilityLabel: String = "") {
+            self.key = key
+            self.label = label
+            self.actionID = actionID
+            self.accessibilityLabel = accessibilityLabel
         }
     }
 
-    /// The committed Diagnostics drawer with the rows of its offer, as the shared Rust core holds it.
-    public struct DiagnosticsDrawer: Equatable, Sendable {
-        public let offer: UInt64
-        public let focused: Bool
-        public let selectedID: UInt64
+    /// One row of a structured list surface, ordered by strictly ascending non-zero id.
+    public struct StructuredListRow: Identifiable, Equatable, Sendable {
+        public let id: UInt64
+        public let glyph: StructuredListGlyph
+        public let tone: StructuredListTone
+        public let flags: StructuredListRowFlags
         public let title: String
-        public let hints: [TasksDrawer.Hint]
-        public let empty: EmptyList?
-        public let rows: [DiagnosticDrawerRow]
+        public let subtitle: String
+        public let badge: String
+        public let meta: String
 
         public init(
-            offer: UInt64, focused: Bool, selectedID: UInt64, title: String,
-            hints: [TasksDrawer.Hint], empty: EmptyList?, rows: [DiagnosticDrawerRow]
+            id: UInt64, glyph: StructuredListGlyph = .none, tone: StructuredListTone = .none,
+            flags: StructuredListRowFlags = [], title: String, subtitle: String = "",
+            badge: String = "", meta: String = ""
         ) {
+            self.id = id
+            self.glyph = glyph
+            self.tone = tone
+            self.flags = flags
+            self.title = title
+            self.subtitle = subtitle
+            self.badge = badge
+            self.meta = meta
+        }
+    }
+
+    /// The committed structured list surface with the rows of its offer, as the shared Rust core holds it.
+    public struct StructuredList: Equatable, Sendable {
+        public let surface: StructuredListSurface
+        public let placement: UInt8
+        public let offer: UInt64
+        public let focused: Bool
+        public let flags: StructuredListFlags
+        public let selectedID: UInt64
+        public let currentID: UInt64
+        public let title: String
+        public let hints: [StructuredListHint]
+        public let empty: EmptyList?
+        public let rows: [StructuredListRow]
+
+        public init(
+            surface: StructuredListSurface, placement: UInt8 = 0, offer: UInt64, focused: Bool,
+            flags: StructuredListFlags, selectedID: UInt64, currentID: UInt64, title: String,
+            hints: [StructuredListHint], empty: EmptyList?, rows: [StructuredListRow]
+        ) {
+            self.surface = surface
+            self.placement = placement
             self.offer = offer
             self.focused = focused
+            self.flags = flags
             self.selectedID = selectedID
+            self.currentID = currentID
             self.title = title
             self.hints = hints
             self.empty = empty
             self.rows = rows
         }
 
-        /// A cleared Diagnostics drawer that retains no rows.
-        public static let hidden = DiagnosticsDrawer(
-            offer: 0, focused: false, selectedID: 0, title: "", hints: [], empty: nil, rows: []
-        )
-    }
-
-    /// One quickfix row: where it is and what was found there. Its id is its index plus one.
-    public struct QuickfixDrawerRow: Identifiable, Equatable, Sendable {
-        public let id: UInt32
-        public let location: String
-        public let text: String
-
-        public init(id: UInt32, location: String, text: String) {
-            self.id = id
-            self.location = location
-            self.text = text
+        /// Returns a hidden surface retaining no rows.
+        public static func hidden(surface: StructuredListSurface) -> StructuredList {
+            StructuredList(
+                surface: surface, placement: 0, offer: 0, focused: false, flags: [],
+                selectedID: 0, currentID: 0, title: "", hints: [], empty: nil, rows: []
+            )
         }
-    }
-
-    /// The committed quickfix drawer with the rows of its offer, as the shared Rust core holds it.
-    public struct QuickfixDrawer: Equatable, Sendable {
-        public let offer: UInt64
-        public let focused: Bool
-        public let selectedID: UInt32
-        public let currentID: UInt32
-        public let title: String
-        public let hints: [TasksDrawer.Hint]
-        public let rows: [QuickfixDrawerRow]
-
-        public init(
-            offer: UInt64, focused: Bool, selectedID: UInt32, currentID: UInt32, title: String,
-            hints: [TasksDrawer.Hint], rows: [QuickfixDrawerRow]
-        ) {
-            self.offer = offer
-            self.focused = focused
-            self.selectedID = selectedID
-            self.currentID = currentID
-            self.title = title
-            self.hints = hints
-            self.rows = rows
-        }
-
-        /// A hidden quickfix drawer that retains no rows.
-        public static let hidden = QuickfixDrawer(
-            offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [], rows: []
-        )
     }
 
     /// Rendered log text and row identity; source authority never leaves the editor.

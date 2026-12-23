@@ -360,7 +360,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     focused = send_keys_sync(ctx, "jkj")
     old = focused.interaction.quickfix
     assert FocusOwner.derive(focused).surface == :quickfix
-    assert FrameIntent.from_editor_state(focused).quickfix_drawer.selected == 2
+    assert quickfix_selected(focused) == 2
     assert Buffer.cursor(ctx.buffer) == {0, 2}
 
     :ok =
@@ -375,14 +375,14 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     typed = send_keys_sync(ctx, "othermark")
     assert {:picker, %{picker: %{query: "othermark"}}} = active_picker(typed)
     assert typed.interaction.quickfix == old
-    assert FrameIntent.from_editor_state(typed).quickfix_drawer.selected == 2
+    assert quickfix_selected(typed) == 2
     assert Buffer.cursor(ctx.buffer) == {0, 2}
 
     picker = wait_for_matches(ctx, "othermark", 1)
     assert FocusOwner.derive(picker).surface == :picker
     assert picker.workspace.search.project_query == "othermark"
     assert picker.interaction.quickfix == old
-    assert FrameIntent.from_editor_state(picker).quickfix_drawer.selected == 2
+    assert quickfix_selected(picker) == 2
     assert displayed_buffer(picker) == ctx.buffer
     assert Buffer.cursor(ctx.buffer) == {0, 2}
 
@@ -392,13 +392,21 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     assert new.id != old.id
     assert Quickfix.labels(new) == {{"replacement.txt:1", "prefix othermark"}}
     assert new.current == nil
-    assert FrameIntent.from_editor_state(accepted).quickfix_drawer.selected == 1
+    assert quickfix_selected(accepted) == 1
     assert displayed_buffer(accepted) == ctx.buffer
     assert Buffer.cursor(ctx.buffer) == {0, 2}
 
     destination = ctx |> send_key_sync(13) |> displayed_buffer()
     assert Buffer.file_path(destination) == replacement
     assert Buffer.cursor(destination) == {0, 7}
+  end
+
+  defp quickfix_selected(state) do
+    state
+    |> FrameIntent.from_editor_state()
+    |> Map.fetch!(:structured_lists)
+    |> Enum.find(&(&1.surface_id == :quickfix))
+    |> Map.fetch!(:selected_id)
   end
 
   test "workspace-symbol exports use the LSP client's UTF-16 columns in Quickfix", %{tmp_dir: dir} do

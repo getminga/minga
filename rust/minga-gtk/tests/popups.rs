@@ -12,7 +12,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use minga_gtk::style::metrics::spacing;
 use minga_gtk::style::{Stylesheet, bundled_themes};
-use minga_gtk::surface::drawers::Drawer;
+use minga_gtk::surface::drawers::StructuredListDrawer;
 use minga_gtk::surface::notifications::{NotificationStack, anchor_stack};
 use minga_gtk::surface::output_drawer::OutputDrawer;
 use minga_gtk::surface::popups::Popup;
@@ -24,7 +24,7 @@ use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::NotificationLevel;
 use minga_wire::generated::messages::{
-    GuiDiagnosticsDrawer, GuiNotifications, GuiOutputDrawer, GuiTasksDrawer, NotificationCard,
+    GuiNotifications, GuiOutputDrawer, GuiStructuredList, GuiTasksDrawer, NotificationCard,
     NotificationCardAction,
 };
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
@@ -85,7 +85,10 @@ fn dismissal_waits_for_the_committed_frame() {
     });
     let notices = NotificationStack::new(sink.clone());
     let float = Popup::new(SurfaceKind::FloatPopup, sink.clone());
-    let diagnostics = Drawer::new(SurfaceKind::DiagnosticsDrawer, sink.clone());
+    let diagnostics = Rc::new(StructuredListDrawer::new(
+        SurfaceKind::DiagnosticsDrawer,
+        sink.clone(),
+    ));
     let messages = Rc::new(OutputDrawer::new(sink.clone()));
     let tasks = TasksDrawer::new(sink);
     let notices_widget = notices.widget();
@@ -106,14 +109,13 @@ fn dismissal_waits_for_the_committed_frame() {
     let entry = gtk::Entry::new();
     editor.append(&entry);
     overlay.set_child(Some(&editor));
-    diagnostics_widget.set_valign(gtk::Align::End);
-    overlay.add_overlay(&diagnostics_widget);
     float_widget.set_halign(gtk::Align::Center);
     float_widget.set_valign(gtk::Align::Start);
     overlay.add_overlay(&float_widget);
     overlay.add_overlay(&notices_widget);
-    anchor_stack(&overlay, &notices_widget, vec![diagnostics_widget.clone()]);
+    anchor_stack(&overlay, &notices_widget, Vec::new());
     let drawers = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    drawers.append(&diagnostics_widget);
     drawers.append(&tasks_widget);
     drawers.append(&messages_widget);
     let split = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -310,28 +312,27 @@ fn dismissal_waits_for_the_committed_frame() {
     let tasks_top = tasks_widget.compute_bounds(&split).unwrap().y();
     assert_above(&notices_widget, &split, tasks_top);
 
+    diagnostics.set_available_height(split.height());
     present(
         6,
         5,
         vec![
             Command::GuiTasksDrawer(GuiTasksDrawer::default()),
-            Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+            Command::GuiStructuredList(GuiStructuredList {
                 offer: 1,
-                ..GuiDiagnosticsDrawer::default()
+                ..GuiStructuredList::default()
             }),
         ],
     );
     paint(&window);
     assert!(!tasks_widget.is_mapped() && diagnostics_widget.is_mapped());
-    let diagnostics_top = diagnostics_widget.compute_bounds(&overlay).unwrap().y();
-    assert_above(&notices_widget, &overlay, diagnostics_top);
+    let diagnostics_top = diagnostics_widget.compute_bounds(&split).unwrap().y();
+    assert_above(&notices_widget, &split, diagnostics_top);
 
     present(
         7,
         6,
-        vec![Command::GuiDiagnosticsDrawer(
-            GuiDiagnosticsDrawer::default(),
-        )],
+        vec![Command::GuiStructuredList(GuiStructuredList::default())],
     );
     paint(&window);
     assert!(!diagnostics_widget.is_mapped());

@@ -9,16 +9,16 @@ use std::num::NonZeroU64;
 use minga_wire::generated::opcodes as op;
 use minga_wire::outbound::{
     ActMenuAction, ActMenuTarget, AgentQueueAction, ApplicationQuitDecision,
-    ApplicationQuitRequest, ApprovalDecision, ConfigValue, DiagnosticsDrawerCommand, DropTarget,
-    EditorTextEvent, EvidenceBoundary, FileDialogOutcome, FontSizeAdjustment, FrameApplied,
-    FrameRejected, FrontendForeground, GitFileRef, GitSection, GuiAction, HorizontalPan,
-    InlineObjectOperation, InputBarrier, InstallOutputDrawerCommand, KeyPress, LogMessage,
-    MouseEvent, NativeOutcome, NativePresentationObservation, OperationNativeResult, Outbound,
-    OutputDrawerCommand, PasteEvent, PresentationLifetime, QuestionActionId, QuestionIndex,
-    QuestionStep, QueueKind, QueueRow, QuickfixDrawerCommand, QuitDecision, Ready, ReadyBody,
-    RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch, ScrollDirection, SemanticActivation,
-    SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand, TaskReviewDecision,
-    TasksDrawerInput, TextCommit, TextPosition, TextPresentationState, WindowRefMiss,
+    ApplicationQuitRequest, ApprovalDecision, ConfigValue, DropTarget, EditorTextEvent,
+    EvidenceBoundary, FileDialogOutcome, FontSizeAdjustment, FrameApplied, FrameRejected,
+    FrontendForeground, GitFileRef, GitSection, GuiAction, HorizontalPan, InlineObjectOperation,
+    InputBarrier, InstallOutputDrawerCommand, KeyPress, LogMessage, MouseEvent, NativeOutcome,
+    NativePresentationObservation, OperationNativeResult, Outbound, OutputDrawerCommand,
+    PasteEvent, PresentationLifetime, QuestionActionId, QuestionIndex, QuestionStep, QueueKind,
+    QueueRow, QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch,
+    ScrollDirection, SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction,
+    TaskReviewCommand, TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition,
+    TextPresentationState, WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -750,27 +750,29 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             _ => return None,
         }),
-        // diagnostics_drawer_action: u64s[0] offer; kind 0 close, 1 visit (u64s[1] row), 2 restart the language server, 3 manage tools, 4 language server info.
-        op::GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION => GuiAction::DiagnosticsDrawerAction {
-            offer: s.u64s[0],
-            command: match s.kind {
-                0 => DiagnosticsDrawerCommand::Close,
-                1 => DiagnosticsDrawerCommand::Visit { row: s.u64s[1] },
-                2 => DiagnosticsDrawerCommand::LspRestart,
-                3 => DiagnosticsDrawerCommand::ToolManage,
-                4 => DiagnosticsDrawerCommand::LspInfo,
-                _ => return None,
-            },
-        },
-        // quickfix_drawer_action: u64s[0] offer; kind 0 close, 1 visit (u32s[0] row).
-        op::GUI_ACTION_QUICKFIX_DRAWER_ACTION => GuiAction::QuickfixDrawerAction {
-            offer: s.u64s[0],
-            command: match s.kind {
-                0 => QuickfixDrawerCommand::Close,
-                1 => QuickfixDrawerCommand::Visit { row: s.u32s[0] },
-                _ => return None,
-            },
-        },
+        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
+        op::GUI_ACTION_SURFACE_ACTION => {
+            let surface_id = s.u8s[0];
+            let offer = s.u64s[0];
+            let action_id = s.bytes(0);
+            let row_id = s.u64s[1];
+            if surface_id > 1 || offer == 0 || action_id.is_empty() || action_id.len() > 255 {
+                return None;
+            }
+            match (action_id.as_slice(), row_id) {
+                (b"close" | b"lsp_restart" | b"lsp_info" | b"tool_manage", r) if r != 0 => {
+                    return None;
+                }
+                (b"visit", 0) => return None,
+                _ => {}
+            }
+            GuiAction::SurfaceAction {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+            }
+        }
         // install_output_drawer_action: u64s[0] offer; kind 0 close, 1 retry, 2 select (u32s[0] line).
         op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION => GuiAction::InstallOutputDrawerAction {
             offer: s.u64s[0],

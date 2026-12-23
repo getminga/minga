@@ -234,8 +234,11 @@ impl Shell {
             surfaces.push(Box::new(panels::Panel::new(kind, sink.clone())));
         }
         surfaces.push(Box::new(file_tree::FileTree::new(sink.clone())));
+        let mut list_drawers = Vec::new();
         for kind in drawers::KINDS {
-            surfaces.push(Box::new(drawers::Drawer::new(kind, sink.clone())));
+            let drawer = Rc::new(drawers::StructuredListDrawer::new(kind, sink.clone()));
+            surfaces.push(Box::new(Rc::clone(&drawer)));
+            list_drawers.push(drawer);
         }
         let tasks_drawer = Rc::new(tasks_drawer::TasksDrawer::new(sink.clone()));
         surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
@@ -296,6 +299,7 @@ impl Shell {
         let notice = Notice::new();
         let (content, drawers_box) = layout(
             &surfaces,
+            &list_drawers,
             &tasks_drawer,
             &output_drawer,
             &install_output_drawer,
@@ -1565,8 +1569,10 @@ fn update_resync_state(
 }
 
 /// The window's content: the panes and bottom drawers above the modeline, the overlays over the panes, and the notice and protocol error over everything.
+#[allow(clippy::too_many_arguments)]
 fn layout(
     surfaces: &[Box<dyn Surface>],
+    list_drawers: &[Rc<drawers::StructuredListDrawer>],
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
     output_drawer: &Rc<output_drawer::OutputDrawer>,
     install_output_drawer: &Rc<install_output_drawer::InstallOutputDrawer>,
@@ -1588,7 +1594,6 @@ fn layout(
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
     let mut window_overlays = Vec::new();
-    let mut overlaid_drawers = Vec::new();
     use minga_gtk::surface::SurfaceKind as K;
     for surface in surfaces {
         let kind = surface.kind();
@@ -1601,18 +1606,8 @@ fn layout(
                 widget.set_halign(halign);
                 widget.set_valign(valign);
                 panes.add_overlay(&widget);
-                match kind {
-                    K::DiagnosticsDrawer | K::QuickfixDrawer => {
-                        overlaid_drawers.push(widget);
-                    }
-                    K::Notifications => {
-                        notifications::anchor_stack(
-                            &panes,
-                            &widget,
-                            std::mem::take(&mut overlaid_drawers),
-                        );
-                    }
-                    _ => {}
+                if kind == K::Notifications {
+                    notifications::anchor_stack(&panes, &widget, Vec::new());
                 }
             }
             Placement::Window => window_overlays.push(widget),
@@ -1636,10 +1631,16 @@ fn layout(
         .focusable(false)
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
+    let structured_lists: Vec<_> = list_drawers.iter().map(Rc::downgrade).collect();
     let tasks = Rc::downgrade(tasks_drawer);
     let output = Rc::downgrade(output_drawer);
     let install_output = Rc::downgrade(install_output_drawer);
     split_sizer.connect_resize(move |_, _w, h| {
+        for drawer in &structured_lists {
+            if let Some(drawer) = drawer.upgrade() {
+                drawer.set_available_height(h);
+            }
+        }
         if let Some(drawer) = tasks.upgrade() {
             drawer.set_available_height(h);
         }

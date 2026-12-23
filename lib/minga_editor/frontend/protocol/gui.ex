@@ -135,6 +135,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_diagnostics_drawer_action Opcodes.gui_action_diagnostics_drawer_action()
   @gui_action_quickfix_drawer_action Opcodes.gui_action_quickfix_drawer_action()
   @gui_action_install_output_drawer_action Opcodes.gui_action_install_output_drawer_action()
+  @gui_action_surface_action Opcodes.gui_action_surface_action()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
   @gui_action_agent_notification_open Opcodes.gui_action_agent_notification_open()
   @gui_action_agent_question_action Opcodes.gui_action_agent_question_action()
@@ -307,6 +308,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.action()}
           | {:install_output_drawer_action, non_neg_integer(),
              MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
+          | {:surface_action, 0 | 1, pos_integer(), binary(), non_neg_integer()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -885,6 +887,24 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_install_output_drawer_action, <<offer::64, 2, line::32>>)
       when line > 0,
       do: {:ok, {:install_output_drawer_action, offer, {:select, line}}}
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id in [0, 1] and offer > 0 and action_len > 0 do
+    cond do
+      action_id in ["close", "lsp_restart", "lsp_info", "tool_manage"] and row_id != 0 ->
+        :error
+
+      action_id == "visit" and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
 
   def decode_gui_action(
         @gui_action_task_review_action,

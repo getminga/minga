@@ -3169,7 +3169,7 @@ extension CoreCommittedStateTests {
 // MARK: - Suite 3h: The diagnostics, output and quickfix drawers from the chrome snapshot
 
 extension CoreCommittedStateTests {
-    private static let drawerMessages: Set<String> = ["gui_diagnostics_drawer", "gui_output_drawer", "gui_quickfix_drawer"]
+    private static let drawerMessages: Set<String> = ["gui_structured_list", "gui_output_drawer"]
 
     /// The BEAM's golden fixtures for the list drawers, with the values the BEAM gave its encoder.
     private static func loadDrawerGoldens() throws -> [OverlayGolden] {
@@ -3193,33 +3193,30 @@ extension CoreCommittedStateTests {
         }
     }
 
-    private static func expectDiagnosticsDrawer(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
-        guard let drawer = snapshot.diagnosticsDrawer else { Issue.record("\(label): drawer missing"); return }
-        #expect([drawer.offer, UInt64(drawer.focused), drawer.selectedID] == [number(expected["Offer"]), number(expected["Focused"]), number(expected["SelectedID"])], "\(label) scalars")
-        expectText(drawer.title, expected["Title"], "\(label) title")
-        expectHints(drawer.hints, expected["Hints"], label)
-        expectEmptyList(drawer.empty, object(expected["Empty"]), "\(label) empty")
-        let rows = list(expected["Rows"])
-        let held = snapshot.diagnosticsDrawerRows
-        #expect(drawer.rowCount == rows.count && held.count == rows.count, "\(label) row count")
-        for (row, want) in zip(held, rows) {
-            #expect([row.id, UInt64(row.severity)] == [number(want["ID"]), number(want["Severity"])], "\(label) row scalars")
-            for (actual, key) in [(row.message, "Message"), (row.location, "Location"), (row.producer, "Producer")] { expectText(actual, want[key], "\(label) row \(key)") }
+    private static func expectStructuredList(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        let surfaceID = UInt8(number(expected["SurfaceID"]))
+        guard let list = snapshot.structuredList(for: surfaceID) else { Issue.record("\(label): list missing"); return }
+        #expect([UInt64(list.surfaceID), UInt64(list.placement), list.offer, UInt64(list.focused), UInt64(list.flags), list.selectedID, list.currentID]
+            == [number(expected["SurfaceID"]), number(expected["Placement"]), number(expected["Offer"]), number(expected["Focused"]), number(expected["Flags"]), number(expected["SelectedID"]), number(expected["CurrentID"])], "\(label) scalars")
+        expectText(list.title, expected["Title"], "\(label) title")
+        let wantHints = Self.list(expected["Hints"])
+        #expect(list.hints.count == wantHints.count, "\(label) hint count")
+        for (hint, item) in zip(list.hints, wantHints) {
+            expectText(hint.key, item["Key"], "\(label) hint key")
+            expectText(hint.label, item["Label"], "\(label) hint label")
+            expectText(hint.actionID, item["ActionID"], "\(label) hint action")
+            expectText(hint.accessibilityLabel, item["AccessibilityLabel"], "\(label) hint a11y")
         }
-    }
-
-    private static func expectQuickfixDrawer(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
-        guard let drawer = snapshot.quickfixDrawer else { Issue.record("\(label): drawer missing"); return }
-        #expect([drawer.offer, UInt64(drawer.focused), UInt64(drawer.selectedID), UInt64(drawer.currentID)]
-            == [number(expected["Offer"]), number(expected["Focused"]), number(expected["SelectedID"]), number(expected["CurrentID"])], "\(label) scalars")
-        expectText(drawer.title, expected["Title"], "\(label) title")
-        expectHints(drawer.hints, expected["Hints"], label)
-        let rows = list(expected["Rows"])
-        let held = snapshot.quickfixDrawerRows
-        #expect(drawer.rowCount == rows.count && held.count == rows.count, "\(label) row count")
+        expectEmptyList(list.empty, object(expected["Empty"]), "\(label) empty")
+        let rows = Self.list(expected["Rows"])
+        let held = snapshot.structuredListRows(for: surfaceID)
+        #expect(list.rowCount == rows.count && held.count == rows.count, "\(label) row count")
         for (row, want) in zip(held, rows) {
-            expectText(row.location, want["Location"], "\(label) row location")
-            expectText(row.text, want["Text"], "\(label) row text")
+            #expect([row.id, UInt64(row.glyph), UInt64(row.tone), UInt64(row.flags)]
+                == [number(want["ID"]), number(want["Glyph"]), number(want["Tone"]), number(want["Flags"])], "\(label) row scalars")
+            for (actual, key) in [(row.title, "Title"), (row.subtitle, "Subtitle"), (row.badge, "Badge"), (row.meta, "Meta")] {
+                expectText(actual, want[key], "\(label) row \(key)")
+            }
         }
     }
 
@@ -3255,8 +3252,7 @@ extension CoreCommittedStateTests {
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
-            case "gui_diagnostics_drawer": Self.expectDiagnosticsDrawer(snapshot, golden.expected, golden.name)
-            case "gui_quickfix_drawer": Self.expectQuickfixDrawer(snapshot, golden.expected, golden.name)
+            case "gui_structured_list": Self.expectStructuredList(snapshot, golden.expected, golden.name)
             default: Self.expectOutputDrawer(snapshot, golden.expected, golden.name)
             }
         }
@@ -3267,13 +3263,20 @@ extension CoreCommittedStateTests {
         out.append(contentsOf: text.utf8)
     }
 
-    /// A `gui_diagnostics_drawer` for `offer`: a replacement with one row per id when `rows` is given, otherwise a metadata update.
-    private static func diagnosticsCmd(offer: UInt64, selectedID: UInt64 = 0, replace: UInt8? = nil, rows: [(id: UInt64, severity: UInt8)]? = nil) -> Data {
+    /// A `gui_structured_list` command for `surfaceID` and `offer`.
+    private static func structuredListCmd(
+        surfaceID: UInt8, offer: UInt64, selectedID: UInt64 = 0, replace: UInt8? = nil,
+        rows: [(id: UInt64, title: String)]? = nil
+    ) -> Data {
         var body = Data()
+        body.append(surfaceID)
+        body.append(0)
         appendU64(&body, offer)
         body.append(0)
+        body.append(surfaceID == 0 ? 0x01 : 0x06)
         appendU64(&body, selectedID)
-        appendString16(&body, offer == 0 ? "" : "Diagnostics")
+        appendU64(&body, 0)
+        appendString16(&body, offer == 0 ? "" : (surfaceID == 0 ? "Diagnostics" : "grep"))
         body.append(0) // hints
         appendString8(&body, "")
         appendString16(&body, "")
@@ -3283,30 +3286,15 @@ extension CoreCommittedStateTests {
         appendU32(&body, UInt32(rows?.count ?? 0))
         for row in rows ?? [] {
             appendU64(&body, row.id)
-            body.append(row.severity)
-            appendString32(&body, "problem \(row.id)")
-            appendString16(&body, "1:1")
-            appendString32(&body, "elixir")
+            body.append(surfaceID == 0 ? 1 : 0)
+            body.append(surfaceID == 0 ? 2 : 1)
+            body.append(surfaceID == 0 ? 0x0C : 0x03)
+            appendString32(&body, row.title)
+            appendString32(&body, "")
+            appendString32(&body, "")
+            appendString16(&body, "")
         }
-        return len32Command(OP_GUI_DIAGNOSTICS_DRAWER, body)
-    }
-
-    /// A `gui_quickfix_drawer` for `offer`: a replacement with `rows` when given, otherwise a metadata update.
-    private static func quickfixCmd(offer: UInt64, selectedID: UInt32 = 0, replace: UInt8? = nil, rows: [String]? = nil) -> Data {
-        var body = Data()
-        appendU64(&body, offer)
-        body.append(0)
-        appendU32(&body, selectedID)
-        appendU32(&body, 0)
-        appendString16(&body, "grep")
-        body.append(0)
-        body.append(replace ?? (rows == nil ? 0 : 1))
-        appendU32(&body, UInt32(rows?.count ?? 0))
-        for text in rows ?? [] {
-            appendString16(&body, "lib/a.ex:1")
-            appendString32(&body, text)
-        }
-        return len32Command(OP_GUI_QUICKFIX_DRAWER, body)
+        return len32Command(OP_GUI_STRUCTURED_LIST, body)
     }
 
     /// A `gui_output_drawer` of offer 41 on stream 7 with level mask 14 unless told otherwise; `rows` are ids.
@@ -3355,31 +3343,31 @@ extension CoreCommittedStateTests {
         func ids(_ snapshot: MingaChromeSnapshot) -> [UInt32] { snapshot.outputDrawerRows.map(\.id) }
 
         let empty = rust.chromeSnapshot()
-        #expect(empty.diagnosticsDrawer == nil && empty.quickfixDrawer == nil && empty.outputDrawer == nil && empty.outputDrawerRows.isEmpty)
+        #expect(empty.structuredList(for: 0) == nil && empty.structuredList(for: 1) == nil && empty.outputDrawer == nil && empty.outputDrawerRows.isEmpty)
         #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([
-            Self.diagnosticsCmd(offer: 5, selectedID: 1, rows: [(1, 1), (4, 2)]),
-            Self.quickfixCmd(offer: 9, selectedID: 1, rows: ["a", "b"]),
+            Self.structuredListCmd(surfaceID: 0, offer: 5, selectedID: 1, rows: [(1, "problem 1"), (4, "problem 4")]),
+            Self.structuredListCmd(surfaceID: 1, offer: 9, selectedID: 1, rows: [(1, "a"), (2, "b")]),
             Self.outputCmd(replace: 1, rows: [1, 3, 5]),
         ]))).framesCommitted == 1)
         _ = rust.drainOutbound()
         let first = rust.chromeSnapshot()
-        #expect(first.diagnosticsDrawerRows.map(\.id) == [1, 4] && first.quickfixDrawerRows.map(\.text) == ["a", "b"] && ids(first) == [1, 3, 5])
+        #expect(first.structuredListRows(for: 0).map(\.id) == [1, 4] && first.structuredListRows(for: 1).map(\.title) == ["a", "b"] && ids(first) == [1, 3, 5])
         #expect(rust.chromeSummary.isOpen(.diagnosticsDrawer) && rust.chromeSummary.isOpen(.outputDrawer))
 
         // A frame that sends none keeps every drawer and its rows.
         #expect(delta(2, []).framesCommitted == 1)
         let retained = rust.chromeSnapshot()
-        #expect(retained.hasSameDiagnosticsDrawer(as: first) && retained.hasSameQuickfixDrawer(as: first) && retained.hasSameOutputDrawer(as: first))
+        #expect(retained.hasSameStructuredList(for: 0, as: first) && retained.hasSameStructuredList(for: 1, as: first) && retained.hasSameOutputDrawer(as: first))
 
         // Metadata updates of the held offers are new commands that keep the very rows; an output delta prunes and appends.
         #expect(delta(3, [
-            Self.diagnosticsCmd(offer: 5, selectedID: 4), Self.quickfixCmd(offer: 9, selectedID: 2),
+            Self.structuredListCmd(surfaceID: 0, offer: 5, selectedID: 4), Self.structuredListCmd(surfaceID: 1, offer: 9, selectedID: 2),
             Self.outputCmd(replace: 0, firstRetained: 3, rows: [5, 6]),
         ]).framesCommitted == 1)
         let merged = rust.chromeSnapshot()
-        #expect(!merged.hasSameDiagnosticsDrawer(as: retained) && merged.hasSameDiagnosticsDrawerRows(as: retained))
-        #expect(!merged.hasSameQuickfixDrawer(as: retained) && merged.hasSameQuickfixDrawerRows(as: retained))
-        #expect(merged.diagnosticsDrawer?.selectedID == 4 && merged.quickfixDrawer?.selectedID == 2 && merged.quickfixDrawerRows.count == 2)
+        #expect(!merged.hasSameStructuredList(for: 0, as: retained) && merged.hasSameStructuredListRows(for: 0, as: retained))
+        #expect(!merged.hasSameStructuredList(for: 1, as: retained) && merged.hasSameStructuredListRows(for: 1, as: retained))
+        #expect(merged.structuredList(for: 0)?.selectedID == 4 && merged.structuredList(for: 1)?.selectedID == 2 && merged.structuredListRows(for: 1).count == 2)
         #expect(!merged.hasSameOutputDrawerRows(as: retained) && ids(merged) == [3, 5, 6])
         // An output delta with nothing to prune or append keeps the very rows.
         #expect(delta(4, [Self.outputCmd(selectedID: 6, follow: 0, replace: 0, firstRetained: 3, anchor: 5)]).framesCommitted == 1)
@@ -3387,44 +3375,44 @@ extension CoreCommittedStateTests {
         #expect(!anchored.hasSameOutputDrawer(as: merged) && anchored.hasSameOutputDrawerRows(as: merged))
         #expect(anchored.outputDrawer?.anchorID == 5 && anchored.outputDrawer?.follow == false)
 
-        // A metadata update of another offer lands on diagnostics and quickfix with no rows; an output delta of another stream or filter hides the drawer.
-        #expect(delta(5, [Self.diagnosticsCmd(offer: 6), Self.quickfixCmd(offer: 10), Self.outputCmd(query: "PARSE", replace: 0, rows: [7])]).framesCommitted == 1)
+        // A metadata update of another offer lands with no rows; an output delta of another stream or filter hides the drawer.
+        #expect(delta(5, [Self.structuredListCmd(surfaceID: 0, offer: 6), Self.structuredListCmd(surfaceID: 1, offer: 10), Self.outputCmd(query: "PARSE", replace: 0, rows: [7])]).framesCommitted == 1)
         let mismatched = rust.chromeSnapshot()
-        #expect(mismatched.diagnosticsDrawer?.offer == 6 && mismatched.diagnosticsDrawerRows.isEmpty)
-        #expect(mismatched.quickfixDrawer?.offer == 10 && mismatched.quickfixDrawerRows.isEmpty)
+        #expect(mismatched.structuredList(for: 0)?.offer == 6 && mismatched.structuredListRows(for: 0).isEmpty)
+        #expect(mismatched.structuredList(for: 1)?.offer == 10 && mismatched.structuredListRows(for: 1).isEmpty)
         #expect(mismatched.outputDrawer == nil && mismatched.outputDrawerRows.isEmpty)
         #expect(!rust.chromeSummary.isOpen(.outputDrawer) && rust.chromeSummary.isOpen(.diagnosticsDrawer))
 
         // A replacement and the updates after it in one frame apply in wire order.
         #expect(delta(6, [
-            Self.diagnosticsCmd(offer: 6, rows: [(2, 3)]), Self.diagnosticsCmd(offer: 6, selectedID: 2),
-            Self.quickfixCmd(offer: 9, rows: ["a", "b"]),
+            Self.structuredListCmd(surfaceID: 0, offer: 6, rows: [(2, "p2")]), Self.structuredListCmd(surfaceID: 0, offer: 6, selectedID: 2),
+            Self.structuredListCmd(surfaceID: 1, offer: 9, rows: [(1, "a"), (2, "b")]),
             Self.outputCmd(stream: 8, replace: 1, rows: [10, 11]), Self.outputCmd(stream: 8, replace: 0, firstRetained: 11, rows: [12]),
         ]).framesCommitted == 1)
         let sameFrame = rust.chromeSnapshot()
-        #expect(sameFrame.diagnosticsDrawer?.offer == 6 && sameFrame.diagnosticsDrawer?.selectedID == 2 && sameFrame.diagnosticsDrawerRows.map(\.id) == [2])
+        #expect(sameFrame.structuredList(for: 0)?.offer == 6 && sameFrame.structuredList(for: 0)?.selectedID == 2 && sameFrame.structuredListRows(for: 0).map(\.id) == [2])
         #expect(sameFrame.outputDrawer?.streamInstance == 8 && ids(sameFrame) == [11, 12])
 
         // Frames the protocol does not allow: rows out of id order, and bytes after the payload. The core refuses each and changes nothing.
         for (label, bad) in [
-            ("diagnostics ids that do not ascend", Self.diagnosticsCmd(offer: 6, rows: [(3, 1), (3, 1)])),
+            ("structured list ids that do not ascend", Self.structuredListCmd(surfaceID: 0, offer: 6, rows: [(3, "a"), (3, "b")])),
             ("output row below the first retained id", Self.outputCmd(replace: 1, firstRetained: 2, rows: [1])),
             ("output bytes after the payload", Self.outputCmd(replace: 1, trailing: true)),
         ] {
             let status = delta(7, [bad])
             #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
             let after = rust.chromeSnapshot()
-            #expect(after.hasSameDiagnosticsDrawer(as: sameFrame) && after.hasSameQuickfixDrawer(as: sameFrame) && after.hasSameOutputDrawer(as: sameFrame), "\(label): unchanged")
+            #expect(after.hasSameStructuredList(for: 0, as: sameFrame) && after.hasSameStructuredList(for: 1, as: sameFrame) && after.hasSameOutputDrawer(as: sameFrame), "\(label): unchanged")
         }
 
-        // Values only Swift's retired decoders refused are accepted. Rows on a metadata update are ignored, so the drawer keeps its rows.
-        #expect(delta(7, [Self.diagnosticsCmd(offer: 6, replace: 0, rows: [(3, 1)]), Self.quickfixCmd(offer: 9, replace: 0, rows: ["x"])]).framesCommitted == 1)
+        // Rows on a metadata update are ignored, so the drawer keeps its rows.
+        #expect(delta(7, [Self.structuredListCmd(surfaceID: 0, offer: 6, replace: 0, rows: [(3, "x")]), Self.structuredListCmd(surfaceID: 1, offer: 9, replace: 0, rows: [(1, "x")])]).framesCommitted == 1)
         let updated = rust.chromeSnapshot()
-        #expect(updated.hasSameDiagnosticsDrawerRows(as: sameFrame) && updated.diagnosticsDrawerRows.map(\.id) == [2])
-        #expect(updated.hasSameQuickfixDrawerRows(as: sameFrame) && updated.quickfixDrawerRows.map(\.text) == ["a", "b"])
-        // A replace flag above 1 replaces, and a severity outside 1 to 4 is held as sent.
-        #expect(delta(8, [Self.diagnosticsCmd(offer: 6, replace: 2, rows: [(3, 5)])]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().diagnosticsDrawerRows.map(\.severity) == [5])
+        #expect(updated.hasSameStructuredListRows(for: 0, as: sameFrame) && updated.structuredListRows(for: 0).map(\.id) == [2])
+        #expect(updated.hasSameStructuredListRows(for: 1, as: sameFrame) && updated.structuredListRows(for: 1).map(\.title) == ["a", "b"])
+        // A replace flag above 1 replaces.
+        #expect(delta(8, [Self.structuredListCmd(surfaceID: 0, offer: 6, replace: 2, rows: [(3, "z")])]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().structuredListRows(for: 0).map(\.id) == [3])
         // An unknown level, a filters-changed flag above 1 and an anchor while following are held as sent; the shell reads a flag above 1 as set.
         #expect(delta(9, [Self.outputCmd(replace: 1, rows: [1], level: 4, anchor: 1, changed: 2)]).framesCommitted == 1)
         let odd = rust.chromeSnapshot()
@@ -3435,17 +3423,17 @@ extension CoreCommittedStateTests {
         #expect(rust.chromeSnapshot().outputDrawer == nil)
 
         // Offer 0 hides diagnostics and quickfix but is held; offer 0 hides the output drawer and holds nothing.
-        #expect(delta(11, [Self.diagnosticsCmd(offer: 0, rows: []), Self.quickfixCmd(offer: 0, rows: []), Self.outputCmd(offer: 0, stream: 0, replace: 1)]).framesCommitted == 1)
+        #expect(delta(11, [Self.structuredListCmd(surfaceID: 0, offer: 0, rows: []), Self.structuredListCmd(surfaceID: 1, offer: 0, rows: []), Self.outputCmd(offer: 0, stream: 0, replace: 1)]).framesCommitted == 1)
         let hidden = rust.chromeSnapshot()
-        #expect(hidden.diagnosticsDrawer?.offer == 0 && hidden.quickfixDrawer?.offer == 0 && hidden.outputDrawer == nil)
+        #expect(hidden.structuredList(for: 0)?.offer == 0 && hidden.structuredList(for: 1)?.offer == 0 && hidden.outputDrawer == nil)
         #expect(!rust.chromeSummary.isOpen(.diagnosticsDrawer) && !rust.chromeSummary.isOpen(.quickfixDrawer))
 
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
         #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 12))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
-        #expect(cleared.diagnosticsDrawer == nil && cleared.quickfixDrawer == nil && cleared.outputDrawer == nil)
+        #expect(cleared.structuredList(for: 0) == nil && cleared.structuredList(for: 1) == nil && cleared.outputDrawer == nil)
         rust = MingaCoreSession()
-        #expect(ids(first) == [1, 3, 5] && first.diagnosticsDrawerRows.count == 2 && ids(anchored) == [3, 5, 6])
+        #expect(ids(first) == [1, 3, 5] && first.structuredListRows(for: 0).count == 2 && ids(anchored) == [3, 5, 6])
     }
 }
 

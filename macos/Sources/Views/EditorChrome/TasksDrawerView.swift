@@ -639,8 +639,7 @@ struct ApprovalKeyboardDrawProbe: NSViewRepresentable {
 /// A new offer, view or committed selection wins over a remembered local offset.
 enum ListDrawerViewportKey: Equatable {
     case tasks(view: Wire.TasksDrawer.View, title: String, offset: Int, selected: String?, emptySelection: UInt8?)
-    case diagnostics(offer: UInt64, selected: UInt64, emptySelection: UInt8?)
-    case quickfix(offer: UInt64, selected: UInt32)
+    case structuredList(surface: Wire.StructuredListSurface, offer: UInt64, selected: UInt64, emptySelection: UInt8?)
 
     /// A different selection in the same resident list does not by itself
     /// invalidate its measured viewport. Replacing the offer or view does.
@@ -648,9 +647,8 @@ enum ListDrawerViewportKey: Equatable {
         switch (self, other) {
         case (.tasks(.list, _, _, _, let empty), .tasks(.list, _, _, _, let otherEmpty)):
             return (empty == nil) == (otherEmpty == nil)
-        case (.diagnostics(let offer, _, _), .diagnostics(let otherOffer, _, _)),
-             (.quickfix(let offer, _), .quickfix(let otherOffer, _)):
-            return offer == otherOffer
+        case (.structuredList(let surface, let offer, _, _), .structuredList(let otherSurface, let otherOffer, _, _)):
+            return surface == otherSurface && offer == otherOffer
         default:
             return false
         }

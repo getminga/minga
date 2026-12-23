@@ -131,18 +131,18 @@ extension EditorNSView {
         if beginInlineObjectPress(event) { return }
 
         let point = convert(event.locationInWindow, from: nil)
-        let diagnostics = dispatcher.guiState.diagnosticsDrawerState.drawer
+        let diagnostics = dispatcher.guiState.diagnosticsDrawerState.list
         if diagnostics.focused, diagnostics.offer != 0 {
             consumeLeftGestureTail = true
-            encoder.send(.diagnosticsDrawerAction(offer: diagnostics.offer, kind: 0, row: 0))
+            encoder.send(.surfaceAction(surface: .diagnostics, offer: diagnostics.offer, actionID: "close", rowID: 0))
             return
         }
         // A focused quickfix drawer closes on a click outside it; once a jump hands the keyboard to the file,
         // clicks in the file only move the cursor and the drawer stays.
-        let quickfix = dispatcher.guiState.quickfixDrawerState.drawer
+        let quickfix = dispatcher.guiState.quickfixDrawerState.list
         if quickfix.focused, quickfix.offer != 0 {
             consumeLeftGestureTail = true
-            encoder.send(.quickfixDrawerAction(offer: quickfix.offer, kind: 0, row: 0))
+            encoder.send(.surfaceAction(surface: .quickfix, offer: quickfix.offer, actionID: "close", rowID: 0))
             return
         }
         // A focused Show output drawer closes on a click outside it, like Quickfix.
