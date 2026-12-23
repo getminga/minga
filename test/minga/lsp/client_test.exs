@@ -727,7 +727,7 @@ defmodule Minga.LSP.ClientTest do
       wait_until_ready(client)
       Client.shutdown(client)
 
-      # The server writes this only when it accepts both messages. A rejected one leaves it running until the client gives up and kills it.
+      # The server writes this only when it accepts both messages; otherwise the client kills it.
       assert File.read(marker) == {:ok, "exited"}
     end
   end

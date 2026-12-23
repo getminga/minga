@@ -145,7 +145,7 @@ public final class StatusBarState {
     }
 
     /// The core's newest message while the farewell covers it. The core can still send frames after it approves a quit, and they must not replace the farewell.
-    @ObservationIgnored private var messageBehindFarewell: (text: String, actions: [Wire.EmptyListAction])?
+    private var messageBehindFarewell: (text: String, actions: [Wire.EmptyListAction])?
 
     /// Shows the quit farewell in place of the core's message until `endFarewell`.
     public func beginFarewell(_ text: String) {
