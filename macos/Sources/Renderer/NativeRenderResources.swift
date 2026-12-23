@@ -340,9 +340,6 @@ package struct NativeRenderFactories {
             if let library = try? device.makeDefaultLibrary(bundle: Bundle.main) {
                 return library
             }
-            if let library = try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle) {
-                return library
-            }
             let executableURL = Bundle.main.executableURL!
             let executableDirectory = executableURL.deletingLastPathComponent()
             if let library = try? device.makeLibrary(URL: executableDirectory.appendingPathComponent("default.metallib")) {

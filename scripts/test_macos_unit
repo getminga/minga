@@ -2,7 +2,6 @@
 """Run bare units, isolated hosted focus suites, and external approval geometry."""
 
 import argparse
-import concurrent.futures
 import hashlib
 import math
 import os
@@ -1135,15 +1134,8 @@ def main():
             if executed:
                 action["command_seconds"] = time.monotonic() - command_started
                 print(f"[timing] Native {name} execution: {action['command_seconds']:.1f}s (exit {exit_code})", flush=True)
-            if bundle.is_dir():
-                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                    summary_future = pool.submit(extract_result, bundle, "summary", run / f"{name}.summary.json")
-                    tests_future = pool.submit(extract_result, bundle, "tests", run / f"{name}.tests.json")
-                    summary = summary_future.result()
-                    tests = tests_future.result()
-            else:
-                summary = None
-                tests = None
+            summary = extract_result(bundle, "summary", run / f"{name}.summary.json") if bundle.is_dir() else None
+            tests = extract_result(bundle, "tests", run / f"{name}.tests.json") if bundle.is_dir() else None
             errors, pids = validate_action(name, summary, tests, log.read_text(errors="replace"), exit_code)
             errors = list(preparation_errors) + errors
             if not executed:

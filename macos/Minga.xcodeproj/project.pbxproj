@@ -222,6 +222,7 @@
 		6BD34B897027C0E702BBFA02 /* TaskReviewPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A82728803B0B70F0A70CF8B8 /* TaskReviewPaneTests.swift */; };
 		6C48A19EB071FA951E15B3D9 /* PreviewRegistry+Chrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF40BCB1722FAD446E1E6E52 /* PreviewRegistry+Chrome.swift */; };
 		6C8CF90718CDC85058D9B3A8 /* ConformanceTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 801F49D62225A511B8510EAA /* ConformanceTranscriptTests.swift */; };
+		6CBDBFAC64587794853C7CF1 /* MingaCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0C64E9F99E813EAC7A7EFFA5 /* MingaCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		6D00B9B59415F742DC1CF6CB /* ConformancePixelRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47A76BCA983E350B800BA712 /* ConformancePixelRunner.swift */; };
 		6D79FA8E1F5A308D449DE338 /* LocalPreviewDispatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 978199062B3E848F30CF333E /* LocalPreviewDispatcher.swift */; };
 		6DC4EDE61F449DC8AFF50B20 /* StatusBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 764F85CBFE17A90A0A61F2B6 /* StatusBarView.swift */; };
@@ -444,6 +445,7 @@
 		EFB02B33864584C42AD0038E /* MingaUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D941F158B53B4D4CF4AAA4F /* MingaUI.framework */; };
 		F0E1D01E72E4830F46F1C496 /* MingaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = EDEB08777C5D23E7D0C15656 /* MingaProtocol */; };
 		F15FCFA5D4136559A34DD9AD /* ModelineSegmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 054692319F304AECF26D0555 /* ModelineSegmentView.swift */; };
+		F1CC58844DE56356CD9C21AA /* MingaCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0C64E9F99E813EAC7A7EFFA5 /* MingaCore.framework */; };
 		F23FAABFAC0BB0F2AF912ECF /* AgentWorkspaceNarrowLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9DEA1360223702E205D2562 /* AgentWorkspaceNarrowLayoutTests.swift */; };
 		F2588007FD660737AAF84F42 /* AnatomyExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C84AB9A6BDBC498C703B952 /* AnatomyExport.swift */; };
 		F28A83471FD9DD6A5805DA8E /* MingaUI.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7D941F158B53B4D4CF4AAA4F /* MingaUI.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -499,6 +501,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 969B3EB40D6CCF3C8DC3F1F9;
 			remoteInfo = MingaUI;
+		};
+		1D5E6054E431D7118C472A65 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6881A1DB6F270E952509B4D1;
+			remoteInfo = MingaCore;
 		};
 		2B1959E9653E38F92B92A980 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -656,6 +665,7 @@
 			files = (
 				3BF73F79AD28D76340F3AB84 /* MingaProtocol in Embed Frameworks */,
 				5F64DD8362C91DBFF50763E0 /* MingaUI.framework in Embed Frameworks */,
+				6CBDBFAC64587794853C7CF1 /* MingaCore.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1101,6 +1111,7 @@
 			files = (
 				27F2F1CCAA1B6175BD6C0863 /* MingaProtocol in Frameworks */,
 				E987BEC68B42F545FDB61AE5 /* MingaUI.framework in Frameworks */,
+				F1CC58844DE56356CD9C21AA /* MingaCore.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1897,6 +1908,7 @@
 			buildConfigurationList = 213CD9F43BD0C6C7FAB5DE40 /* Build configuration list for PBXNativeTarget "MingaTestHost" */;
 			buildPhases = (
 				11A3EF5DCCF3DFA3E16D1EEF /* Sources */,
+				3C004EADF1E40CCBD810CDEE /* Copy Metal shader library */,
 				939A547AD1098C68E52CFACB /* Frameworks */,
 				DC1092D291432DEEFD36AEF4 /* Embed Frameworks */,
 			);
@@ -1980,6 +1992,7 @@
 			buildConfigurationList = 67D29BB9D6144F0DB19303BD /* Build configuration list for PBXNativeTarget "MingaApprovalHost" */;
 			buildPhases = (
 				7A41B6A88EECFE8F0D9F0102 /* Sources */,
+				9B540BC0000B6EAB27738B75 /* Copy Metal shader library */,
 				0B8D9170D87B5576F8AB9B37 /* Frameworks */,
 				621FD44A40BF4317C6658243 /* Embed Frameworks */,
 			);
@@ -1987,6 +2000,7 @@
 			);
 			dependencies = (
 				C2130658E61B51E8FB345ABF /* PBXTargetDependency */,
+				2B05C19DCA0244944F26B95F /* PBXTargetDependency */,
 			);
 			name = MingaApprovalHost;
 			packageProductDependencies = (
@@ -2060,6 +2074,7 @@
 			buildConfigurationList = F541977CFF8D668ECB697168 /* Build configuration list for PBXNativeTarget "PreviewHost" */;
 			buildPhases = (
 				3B2D9C9C9EC032BA12E6F535 /* Sources */,
+				436FCBA7AB61F2C3B1684563 /* Copy Metal shader library */,
 				DB0174EC0ABB7CBD5BF0E0B7 /* Resources */,
 				A321E55FF7679234F563A18B /* Frameworks */,
 				E88EE1EC327ECD3BA976495E /* Embed Frameworks */,
@@ -2226,7 +2241,67 @@
 			shellPath = /bin/sh;
 			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ] || [ \"${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolEnums; do\n    file=\"macos/Packages/MingaProtocol/Sources/MingaProtocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
 		};
+		3C004EADF1E40CCBD810CDEE /* Copy Metal shader library */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib",
+			);
+			name = "Copy Metal shader library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "mkdir -p \"${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\ncp \"${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib\" \"${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib\"\n";
+		};
+		436FCBA7AB61F2C3B1684563 /* Copy Metal shader library */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib",
+			);
+			name = "Copy Metal shader library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "mkdir -p \"${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\ncp \"${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib\" \"${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib\"\n";
+		};
 		52B1E7446E0ECEFCF3722EF8 /* Copy Metal shader library */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib",
+			);
+			name = "Copy Metal shader library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "mkdir -p \"${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\ncp \"${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib\" \"${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib\"\n";
+		};
+		9B540BC0000B6EAB27738B75 /* Copy Metal shader library */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -2810,6 +2885,11 @@
 			isa = PBXTargetDependency;
 			target = 969B3EB40D6CCF3C8DC3F1F9 /* MingaUI */;
 			targetProxy = 11E7EF0AEA69376CA0D28F8F /* PBXContainerItemProxy */;
+		};
+		2B05C19DCA0244944F26B95F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6881A1DB6F270E952509B4D1 /* MingaCore */;
+			targetProxy = 1D5E6054E431D7118C472A65 /* PBXContainerItemProxy */;
 		};
 		2B46AD1BD18A3BA6455CAFBF /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
