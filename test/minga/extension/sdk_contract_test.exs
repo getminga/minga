@@ -78,10 +78,21 @@ defmodule Minga.Extension.SdkContractTest do
       {:visible, 0} => :render_read,
       {:visible, 1} => :render_read
     },
+    MingaEditor.Extension.AsyncJob => %{
+      {:cast, 1} => :host_construction,
+      {:owned_proposal, 1} => :host_construction,
+      {:submit, 3} => :host_dispatch
+    },
+    MingaEditor.Extension.Notification => %{
+      {:remove_source, 2} => :lifecycle
+    },
     MingaEditor.Extension.RepositoryJob => %{
       {:cast, 1} => :host_construction,
       {:remote_retry, 1} => :host_dispatch,
       {:submit, 3} => :host_dispatch
+    },
+    MingaEditor.Extension.VirtualBuffer => %{
+      {:remove_source, 2} => :lifecycle
     },
     MingaEditor.Extension.Sidebar => %{
       {:start_link, 1} => :lifecycle,

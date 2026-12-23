@@ -14,6 +14,7 @@ defmodule MingaEditor.Extension.RepositoryJob do
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.EditorAPI
   alias MingaEditor.Extension.RepositoryJob.Handler
   alias MingaEditor.Shell
@@ -45,7 +46,7 @@ defmodule MingaEditor.Extension.RepositoryJob do
       when lane in [:remote, :commit_message, :diff_open] and is_binary(root) and is_atom(handler) do
     cond do
       Path.type(root) != :absolute -> {:error, :invalid_repository}
-      not data?(args) -> {:error, :invalid_arguments}
+      not AsyncJob.data?(args) -> {:error, :invalid_arguments}
       true -> build(state, lane, root, handler, args)
     end
   end
@@ -243,19 +244,4 @@ defmodule MingaEditor.Extension.RepositoryJob do
   end
 
   defp origin_target(_state, :remote), do: nil
-
-  @spec data?(term()) :: boolean()
-  defp data?(value) when is_atom(value) or is_number(value) or is_bitstring(value), do: true
-  defp data?([]), do: true
-  defp data?([head | tail]), do: data?(head) and data?(tail)
-
-  defp data?(value) when is_map(value) and not is_struct(value),
-    do: Enum.all?(value, fn {key, item} -> data?(key) and data?(item) end)
-
-  defp data?(value) when is_tuple(value), do: tuple_data?(value, tuple_size(value) - 1)
-  defp data?(_value), do: false
-
-  @spec tuple_data?(tuple(), integer()) :: boolean()
-  defp tuple_data?(_tuple, -1), do: true
-  defp tuple_data?(tuple, index), do: data?(elem(tuple, index)) and tuple_data?(tuple, index - 1)
 end

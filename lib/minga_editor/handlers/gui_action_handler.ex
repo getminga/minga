@@ -489,6 +489,14 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         Minga.Events.broadcast(event, payload, state.extension_surfaces.events_registry)
         state
 
+      %{dispatch: {:job, {source, job}}} ->
+        %{
+          state
+          | feedback:
+              MingaEditor.State.Feedback.dismiss_notification(state.feedback, notification_id)
+        }
+        |> MingaEditor.Extension.AsyncJob.submit(source, job)
+
       _ ->
         state
     end

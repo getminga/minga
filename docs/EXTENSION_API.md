@@ -614,6 +614,78 @@ end
 
 For a Yes/No prompt, call `Prompt.confirm/4` and implement `on_confirm(state, decision, args)`. Only `:accepted` authorizes the operation. A No or Escape produces `:canceled`; unloading the extension dismisses the prompt without invoking the handler. Use `admission: :if_idle` when a background result should not replace an active modal.
 
+## Virtual buffers
+
+Use `MingaEditor.Extension.VirtualBuffer` to create and maintain source-owned read-only buffers without managing process lifecycles or internal decoration structs directly. Pass a `%MingaEditor.Extension.VirtualBuffer.Spec{}` with required `:title` and `:content`, plus optional `:key`, `:filetype`, `:filename_hint`, `:decorations`, `:cursor`, `:activate?`, and `:meta`.
+
+```elixir
+alias MingaEditor.Extension.VirtualBuffer
+alias MingaEditor.Extension.VirtualBuffer.Decoration
+alias MingaEditor.Extension.VirtualBuffer.Spec
+
+spec = %Spec{
+  title: "Report [preview]",
+  key: :my_report,
+  filename_hint: "report.ex",
+  content: "ok\nwarn\n",
+  decorations: [
+    Decoration.highlight({0, 0}, {0, 2}, :diff_added),
+    Decoration.annotation(1, "check", kind: :inline_pill, role: :warning),
+    Decoration.row_background(0, :diff_added)
+  ],
+  activate?: false,
+  meta: %{version: 1}
+}
+
+{:ok, state, buffer_pid} = VirtualBuffer.open(state, spec)
+```
+
+Keys are scoped to the calling extension source. Calling `VirtualBuffer.open/2` with a matching live key reuses the buffer in place when the title matches, and opens a replacement before closing the old buffer when the title changes. `VirtualBuffer.update/3` accepts either a pid or a key and updates content and decorations atomically without stealing focus; when passed a keyword list or map that omits `:decorations`, existing decorations are preserved, while passing `decorations: [...]` or a `%Spec{}` replaces them. Invalid titles, content, decorations, or cursors return `{:error, {:invalid_title, _}}`, `{:error, {:invalid_content, _}}`, `{:error, {:invalid_decoration, _}}`, or `{:error, {:invalid_cursor, _}}` before touching any buffer process. Because `:editor_action` and `:buffer_saved` handlers run in a short-lived worker process, open virtual buffers from registered commands or `AsyncJob.on_result/3` (which run on the editor process and keep buffer monitors and ownership attached to the editor) rather than directly inside an event handler worker. `VirtualBuffer.find/2`, `VirtualBuffer.get_meta/2`, `VirtualBuffer.list/1`, and `VirtualBuffer.close/2` only expose buffers owned by the calling extension. Unloading the extension automatically stops and retires every virtual buffer it owns.
+
+`MingaEditor.Extension.VirtualBuffer.Decoration` supports semantic theme roles (`:diff_added`, `:diff_added_word`, `:diff_removed`, `:diff_removed_word`, `:fold`, `:muted`, `:accent`, `:warning`, `:error`), explicit keyword or map face styles on highlights, `:inline_pill`, `:inline_text`, and `:gutter_icon` line annotations, and full-row backgrounds keyed by role or 24-bit RGB integer.
+
+## Async jobs
+
+Use `MingaEditor.Extension.AsyncJob` for general background work that should run outside the editor mailbox. Implement `MingaEditor.Extension.AsyncJob.Handler` (`run/1` and `on_result/3`, plus optional `on_start/2` and `on_stale/3`), then call `AsyncJob.propose/4` and return `{:schedule, state, job}` from an extension command, `:editor_action`, or `:buffer_saved` callback.
+
+```elixir
+alias MingaEditor.Extension.AsyncJob
+
+case AsyncJob.propose(state, MyExt.Worker, %{path: path},
+       key: {:scan, path},
+       policy: :single_flight,
+       scope: :workspace,
+       timeout_ms: 15_000,
+       busy_message: "Scan is already running"
+     ) do
+  {:ok, job} -> {:schedule, state, job}
+  {:error, _reason} -> state
+end
+```
+
+Both arguments and keys must be plain immutable data (atoms, numbers, bitstrings, lists, tuples, and non-struct maps). Supported policies are `:single_flight` (default), `{:fifo, 0..64}`, `:latest_wins`, and `{:coalescing, 1..64}`. Supported scopes are `:none`, `:workspace` (default), `:active_buffer`, and `:active_path_or_workspace`. Timeouts default to `30_000` ms and are capped at `300_000` ms. When a completed job's scope no longer matches, the result is marked stale and `on_stale/3` runs if exported while the extension activation is still live. Call `AsyncJob.cancel/2` to cancel a caller-owned job by key.
+
+## Notifications
+
+Use `MingaEditor.Extension.Notification` to publish structured notifications scoped to your extension source. IDs are automatically namespaced as `"ext:<extension_name>:<id>"` and tagged with `owner_source` so unloading the extension removes only its own notifications.
+
+```elixir
+alias MingaEditor.Extension.Notification
+
+state =
+  Notification.publish(state, "Sync failed",
+    id: :sync_status,
+    level: :error,
+    body: "Could not reach remote host",
+    actions: [%{id: :retry, label: "Retry", dispatch: {:job, retry_job}}],
+    notice?: true
+  )
+```
+
+Supported levels are `:info` (default), `:success`, `:warning`, and `:error`. Options include `:id`, `:level`, `:body`, `:source_label`, `:auto_dismiss_ms`, `:actions`, and `:notice?`. Action dispatches accept `{:command, command}`, `{:event, event, payload}`, `{:job, proposal}` (validated to belong to the calling extension source), or `nil`. Clicking a `{:job, proposal}` action dismisses the notification and submits the job. Call `Notification.dismiss/2` to remove one of your extension's notifications by its local ID. Both `Notification.publish/3` and `Notification.dismiss/2` raise `ArgumentError` when called outside an extension callback or given an invalid level, invalid options, or a foreign or invalid `{:job, proposal}` dispatch, matching `Picker.open/3`.
+
+`EditorAPI.viewport_cols/1` returns the active frontend viewport width in columns, and `EditorAPI.gui?/1` reports whether the active frontend is a native GUI.
+
 ## Repository operations
 
 For repository operations that can block, propose a `MingaEditor.Extension.RepositoryJob` with an absolute repository root and immutable arguments. Return the proposal from the command or editor action. `run/2` performs the work in a supervised process. `on_result/4` updates the editor only while the same extension activation and project are current. The host owns the Git sidebar and rendered diff buffers; [`GitStatus`](https://hexdocs.pm/minga_sdk/MingaEditor.Extension.GitStatus.html) and [`GitDiff`](https://hexdocs.pm/minga_sdk/MingaEditor.Extension.GitDiff.html) provide their public operations.

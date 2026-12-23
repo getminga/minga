@@ -13,6 +13,8 @@ defmodule MingaEditor.Extension.SourceFinalizer do
   alias Minga.Extension.ContributionCleanup
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.EventWorkflow
+  alias MingaEditor.Extension.Notification, as: ExtensionNotification
+  alias MingaEditor.Extension.VirtualBuffer
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
@@ -93,6 +95,8 @@ defmodule MingaEditor.Extension.SourceFinalizer do
           state
           |> PickerUI.remove_source(source)
           |> PromptUI.remove_source(source)
+          |> VirtualBuffer.remove_source(source)
+          |> ExtensionNotification.remove_source(source)
           |> MingaEditor.Shell.Traditional.GitToastWorkflow.remove_source(source)
           |> SidebarWorkflow.remove_git_status_source(source)
 

@@ -6,24 +6,23 @@ defmodule MingaEditor.Extension.EventEffect.Result do
   """
 
   alias MingaEditor.Extension.EventDispatchResult
-  alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.State, as: EditorState
 
   @enforce_keys [:status, :state, :failures]
-  defstruct [:status, :state, :failures, :job]
+  defstruct [:status, :state, :failures, jobs: []]
 
   @type t :: %__MODULE__{
           status: EventDispatchResult.status(),
           state: :base | EditorState.t(),
           failures: [Minga.Extension.CallbackInvoker.failure()],
-          job: {Minga.Extension.CallbackInvoker.source(), RepositoryJob.t()} | nil
+          jobs: [EventDispatchResult.scheduled_job()]
         }
 
   @type resolved :: %__MODULE__{
           status: EventDispatchResult.status(),
           state: EditorState.t(),
           failures: [Minga.Extension.CallbackInvoker.failure()],
-          job: {Minga.Extension.CallbackInvoker.source(), RepositoryJob.t()} | nil
+          jobs: [EventDispatchResult.scheduled_job()]
         }
 
   @doc "Keeps a changed candidate, or refers to an exactly unchanged base snapshot."
@@ -35,7 +34,7 @@ defmodule MingaEditor.Extension.EventEffect.Result do
       status: result.status,
       state: candidate,
       failures: result.failures,
-      job: result.job
+      jobs: result.jobs
     }
   end
 

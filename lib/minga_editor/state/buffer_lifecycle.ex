@@ -12,6 +12,7 @@ defmodule MingaEditor.State.BufferLifecycle do
 
   alias Minga.Events.BufferCrashedEvent
   alias MingaEditor.State.BufferLifecycle.FileIdentities
+  alias MingaEditor.State.VirtualBuffers
 
   @type conflict_reason :: Minga.Events.BufferSaveConflictEvent.reason() | :external
   @type deferred_conflict :: {pid(), String.t(), conflict_reason()}
@@ -28,7 +29,8 @@ defmodule MingaEditor.State.BufferLifecycle do
               {{non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, MingaEditor.ResultList.t()}
           },
           result_open: MingaEditor.ResultListWorkflow.batch() | nil,
-          buffer_add_context: MingaEditor.Shell.buffer_add_context()
+          buffer_add_context: MingaEditor.Shell.buffer_add_context(),
+          virtual_buffers: VirtualBuffers.t()
         }
 
   @typedoc """
@@ -44,7 +46,8 @@ defmodule MingaEditor.State.BufferLifecycle do
             retained_files: MapSet.new(),
             result_lists: %{},
             result_open: nil,
-            buffer_add_context: :open
+            buffer_add_context: :open,
+            virtual_buffers: VirtualBuffers.new()
 
   @doc "Returns whether a monitor is already recorded for a buffer."
   @spec monitored?(t(), pid()) :: boolean()
@@ -69,9 +72,56 @@ defmodule MingaEditor.State.BufferLifecycle do
         deferred_conflicts: Enum.reject(lifecycle.deferred_conflicts, &(elem(&1, 0) == pid)),
         crash_recovered: MapSet.delete(lifecycle.crash_recovered, pid),
         retained_files: MapSet.delete(lifecycle.retained_files, pid),
-        result_lists: Map.delete(lifecycle.result_lists, pid)
+        result_lists: Map.delete(lifecycle.result_lists, pid),
+        virtual_buffers: VirtualBuffers.delete_pid(lifecycle.virtual_buffers, pid)
     }
   end
+
+  @doc "Records an extension-owned virtual buffer entry."
+  @spec put_virtual_buffer(
+          t(),
+          pid(),
+          VirtualBuffers.source(),
+          term(),
+          VirtualBuffers.attrs()
+        ) :: t()
+  def put_virtual_buffer(%__MODULE__{} = lifecycle, pid, source, key, attrs) do
+    %{
+      lifecycle
+      | virtual_buffers: VirtualBuffers.put(lifecycle.virtual_buffers, pid, source, key, attrs)
+    }
+  end
+
+  @doc "Updates stored metadata or title for an extension-owned virtual buffer."
+  @spec update_virtual_buffer(t(), pid(), map() | keyword()) :: t()
+  def update_virtual_buffer(%__MODULE__{} = lifecycle, pid, updates) do
+    %{
+      lifecycle
+      | virtual_buffers: VirtualBuffers.update_entry(lifecycle.virtual_buffers, pid, updates)
+    }
+  end
+
+  @doc "Removes a virtual buffer pid from the ownership index."
+  @spec delete_virtual_buffer(t(), pid()) :: t()
+  def delete_virtual_buffer(%__MODULE__{} = lifecycle, pid) do
+    %{lifecycle | virtual_buffers: VirtualBuffers.delete_pid(lifecycle.virtual_buffers, pid)}
+  end
+
+  @doc "Finds the virtual buffer pid registered for `{source, key}`, or `nil`."
+  @spec find_virtual_buffer(t(), VirtualBuffers.source(), term()) :: pid() | nil
+  def find_virtual_buffer(%__MODULE__{virtual_buffers: vb}, source, key),
+    do: VirtualBuffers.find_by_key(vb, source, key)
+
+  @doc "Returns the virtual buffer entry for `pid` when owned by `source`."
+  @spec get_owned_virtual_buffer(t(), VirtualBuffers.source(), pid()) ::
+          {:ok, VirtualBuffers.entry()} | :error
+  def get_owned_virtual_buffer(%__MODULE__{virtual_buffers: vb}, source, pid),
+    do: VirtualBuffers.get_owned(vb, source, pid)
+
+  @doc "Lists all virtual buffer `{pid, entry}` pairs owned by `source`."
+  @spec list_virtual_buffers(t(), VirtualBuffers.source()) :: [{pid(), VirtualBuffers.entry()}]
+  def list_virtual_buffers(%__MODULE__{virtual_buffers: vb}, source),
+    do: VirtualBuffers.list_for_source(vb, source)
 
   @doc "Records the identity prepared by the buffer registration workflow."
   @spec record_file_identity(t(), pid(), FileIdentities.source() | nil) :: t()

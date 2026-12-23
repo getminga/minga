@@ -74,6 +74,12 @@ defmodule MingaEditor.UI.NotificationCenter do
     %{center | items: Enum.reject(items, &(&1.id == id))}
   end
 
+  @doc "Removes all notifications owned by `source`."
+  @spec remove_source(t(), Minga.Extension.ContributionCleanup.contribution_source()) :: t()
+  def remove_source(%__MODULE__{items: items} = center, source) do
+    %{center | items: Enum.reject(items, &(&1.owner_source == source))}
+  end
+
   @doc "Dismisses only when the notification's stored timer ref matches."
   @spec dismiss(t(), String.t(), reference()) :: t()
   def dismiss(%__MODULE__{} = center, id, dismiss_ref) when is_binary(id) do

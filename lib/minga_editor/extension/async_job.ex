@@ -1,0 +1,363 @@
+defmodule MingaEditor.Extension.AsyncJob do
+  @moduledoc """
+  Proposes supervised background work for an extension without starting it immediately.
+
+  Return `{:schedule, state, job}` from an extension command or editor event callback (including `:editor_action` and `:buffer_saved`) to submit the proposal. Workers receive immutable data arguments rather than editor state. Completions are discarded when the source activation is gone or when the captured scope has changed, invoking optional `on_stale/3` when exported and the activation is still live.
+  """
+
+  @behaviour MingaEditor.Effect
+
+  alias Minga.Extension.CallbackInvoker
+  alias Minga.Extension.CodeLease
+  alias Minga.Extension.InvocationContext
+  alias MingaEditor.Effect.Outcome
+  alias MingaEditor.Effect.Policy
+  alias MingaEditor.Effect.Request
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.Extension.AsyncJob.Handler
+  alias MingaEditor.Extension.EditorAPI
+  alias MingaEditor.Shell
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.FileTree
+
+  @default_timeout_ms 30_000
+  @max_timeout_ms 300_000
+  @default_busy_message "Job is already running"
+
+  @enforce_keys [
+    :source,
+    :activation,
+    :key,
+    :handler,
+    :args,
+    :policy,
+    :scope,
+    :timeout_ms,
+    :busy_message,
+    :origin
+  ]
+  defstruct [
+    :source,
+    :activation,
+    :key,
+    :handler,
+    :args,
+    :policy,
+    :scope,
+    :timeout_ms,
+    :busy_message,
+    :origin
+  ]
+
+  @type scope :: :none | :workspace | :active_buffer | :active_path_or_workspace
+  @type policy :: :single_flight | {:fifo, 0..64} | :latest_wins | {:coalescing, 1..64}
+  @type propose_opt ::
+          {:key, term()}
+          | {:policy, policy()}
+          | {:scope, scope()}
+          | {:timeout_ms, pos_integer()}
+          | {:busy_message, String.t()}
+  @type result ::
+          {:ok, t()} | {:error, :source_unavailable | :invalid_arguments | :invalid_options}
+
+  @opaque t :: %__MODULE__{
+            source: CallbackInvoker.source(),
+            activation: CodeLease.activation(),
+            key: term(),
+            handler: module(),
+            args: term(),
+            policy: Policy.t(),
+            scope: scope(),
+            timeout_ms: pos_integer(),
+            busy_message: String.t(),
+            origin: term()
+          }
+
+  @doc "Proposes background work with immutable data arguments and explicit scope and policy."
+  @spec propose(EditorAPI.state(), module(), term(), [propose_opt()]) :: result()
+  def propose(%EditorState{} = state, handler, args, opts \\ [])
+      when is_atom(handler) and is_list(opts) do
+    key = Keyword.get(opts, :key, handler)
+
+    with :ok <- validate_data(args),
+         :ok <- validate_data(key),
+         {:ok, policy} <- normalize_policy(Keyword.get(opts, :policy, :single_flight)),
+         {:ok, scope} <- normalize_scope(Keyword.get(opts, :scope, :workspace)),
+         {:ok, timeout_ms} <-
+           normalize_timeout(Keyword.get(opts, :timeout_ms, @default_timeout_ms)),
+         {:ok, busy_message} <-
+           normalize_busy_message(Keyword.get(opts, :busy_message, @default_busy_message)) do
+      build(state, handler, key, args, policy, scope, timeout_ms, busy_message)
+    end
+  end
+
+  @doc "Cancels queued or running jobs matching `{source, key}` owned by the calling extension."
+  @spec cancel(EditorAPI.state(), term()) ::
+          :ok | {:error, :source_unavailable | :scheduler_unavailable}
+  def cancel(%EditorState{} = state, key) do
+    case InvocationContext.current_source() do
+      {:ok, {:extension, _name} = source} ->
+        EffectScheduler.cancel_resource(state.effect_scheduler, {__MODULE__, source, key})
+
+      _unavailable ->
+        {:error, :source_unavailable}
+    end
+  end
+
+  @doc "Validates a job received from an extension callback before scheduling it."
+  @spec cast(term()) :: {:ok, t()} | :error
+  def cast(%__MODULE__{} = job), do: {:ok, job}
+  def cast(_value), do: :error
+
+  @doc "Validates that a proposal belongs to the current extension source."
+  @spec owned_proposal(term()) ::
+          {:ok, {CallbackInvoker.source(), t()}} | {:error, :not_owned | :invalid_job}
+  def owned_proposal(%__MODULE__{source: source} = job) do
+    case InvocationContext.current_source() do
+      {:ok, ^source} -> {:ok, {source, job}}
+      _not_owned -> {:error, :not_owned}
+    end
+  end
+
+  def owned_proposal(_value), do: {:error, :invalid_job}
+
+  @doc "Schedules an admitted async job, or displays a notice describing why it could not run."
+  @spec submit(EditorState.t(), CallbackInvoker.source(), t()) :: EditorState.t()
+  def submit(%EditorState{} = state, source, %__MODULE__{source: source} = job) do
+    with :ok <- admission_status(state, job),
+         {:ok, _id, _phase} <- EffectScheduler.schedule(state.effect_scheduler, request(job)) do
+      state
+    else
+      {:error, :queue_full} -> EditorAPI.notice(state, job.busy_message)
+      {:error, _reason} -> EditorAPI.notice(state, "Async job was not scheduled")
+    end
+  end
+
+  def submit(%EditorState{} = state, _source, %__MODULE__{}),
+    do: EditorAPI.notice(state, "Async job does not belong to this extension")
+
+  @impl true
+  @spec run(t()) :: Handler.result()
+  def run(%__MODULE__{} = job) do
+    case invoke(job, :run, [job.args], :async_job) do
+      {:ok, {:ok, _value} = result} ->
+        result
+
+      {:ok, {:error, _reason} = result} ->
+        result
+
+      {:ok, other} ->
+        {:error, CallbackInvoker.invalid_return(job.source, job.handler, :run, other)}
+
+      {:error, _failure} = error ->
+        error
+    end
+  end
+
+  @impl true
+  @spec apply(EditorState.t(), Outcome.t()) :: {EditorState.t(), Outcome.t()}
+  def apply(state, %Outcome{value: {:canceled, :source_canceled}} = outcome), do: {state, outcome}
+
+  def apply(state, %Outcome{request: %{effect: job}, value: :running} = outcome) do
+    if function_exported?(job.handler, :on_start, 2) and admission_status(state, job) == :ok do
+      {deliver(state, job, :on_start, [job.args]), outcome}
+    else
+      {state, outcome}
+    end
+  end
+
+  def apply(state, %Outcome{request: %{effect: job}, value: {status, _} = value} = outcome)
+      when status in [:completed, :failed, :canceled] do
+    case admission_status(state, job) do
+      :ok ->
+        {deliver(state, job, :on_result, [value, job.args]), outcome}
+
+      {:error, reason} ->
+        updated = maybe_deliver_stale(state, job, reason)
+        {updated, Outcome.stale(outcome, reason)}
+    end
+  end
+
+  def apply(state, %Outcome{} = outcome), do: {state, outcome}
+
+  @impl true
+  @spec render?(Outcome.t()) :: boolean()
+  def render?(%Outcome{value: {:canceled, :source_canceled}}), do: false
+
+  def render?(%Outcome{value: {status, _}}),
+    do: status in [:completed, :failed, :canceled, :stale]
+
+  def render?(%Outcome{value: :running}), do: true
+  def render?(%Outcome{}), do: false
+
+  @spec build(
+          EditorState.t(),
+          module(),
+          term(),
+          term(),
+          Policy.t(),
+          scope(),
+          pos_integer(),
+          String.t()
+        ) :: result()
+  defp build(state, handler, key, args, policy, scope, timeout_ms, busy_message) do
+    with {:ok, {:extension, _name} = source} <- InvocationContext.current_source(),
+         {:ok, activation} <- CodeLease.activation(source, handler) do
+      {:ok,
+       %__MODULE__{
+         source: source,
+         activation: activation,
+         key: key,
+         handler: handler,
+         args: args,
+         policy: policy,
+         scope: scope,
+         timeout_ms: timeout_ms,
+         busy_message: busy_message,
+         origin: origin(state, scope)
+       }}
+    else
+      _unavailable -> {:error, :source_unavailable}
+    end
+  end
+
+  @spec maybe_deliver_stale(EditorState.t(), t(), atom()) :: EditorState.t()
+  defp maybe_deliver_stale(state, _job, :source_unavailable), do: state
+
+  defp maybe_deliver_stale(state, job, reason) do
+    if function_exported?(job.handler, :on_stale, 3) and
+         CodeLease.activation(job.source, job.handler) == {:ok, job.activation} do
+      deliver(state, job, :on_stale, [reason, job.args])
+    else
+      state
+    end
+  end
+
+  @spec admission_status(EditorState.t(), t()) :: :ok | {:error, atom()}
+  defp admission_status(state, job) do
+    cond do
+      state.effect_scheduler == nil ->
+        {:error, :scheduler_unavailable}
+
+      CodeLease.activation(job.source, job.handler) != {:ok, job.activation} ->
+        {:error, :source_unavailable}
+
+      origin(state, job.scope) != job.origin ->
+        {:error, :scope_changed}
+
+      true ->
+        :ok
+    end
+  end
+
+  @spec request(t()) :: Request.t()
+  defp request(%__MODULE__{} = job) do
+    Request.new(job, {__MODULE__, job.source, job.key}, job.policy,
+      source: job.source,
+      timeout_ms: job.timeout_ms
+    )
+  end
+
+  @spec deliver(EditorState.t(), t(), atom(), [term()]) :: EditorState.t()
+  defp deliver(state, job, callback, args) do
+    case invoke(job, callback, [state | args], :async_job_result) do
+      {:ok, %EditorState{} = updated} ->
+        updated
+
+      {:ok, other} ->
+        _failure = CallbackInvoker.invalid_return(job.source, job.handler, callback, other)
+        state
+
+      {:error, _failure} ->
+        state
+    end
+  end
+
+  @spec invoke(t(), atom(), [term()], atom()) :: CallbackInvoker.result(term())
+  defp invoke(job, function, args, semantics) do
+    CallbackInvoker.invoke_in_activation(
+      job.source,
+      job.activation,
+      job.handler,
+      function,
+      args,
+      semantics
+    )
+  end
+
+  @spec origin(EditorState.t(), scope()) :: term()
+  defp origin(_state, :none), do: :none
+
+  defp origin(%EditorState{workspace: %{file_tree: tree}, shell_runtime: shell}, :workspace) do
+    {Shell.Runtime.identity(shell), tree.project_root, tree.original_root,
+     FileTree.presentation_generation(tree)}
+  end
+
+  defp origin(%EditorState{shell_runtime: shell} = state, :active_buffer) do
+    {Shell.Runtime.identity(shell), state.workspace.buffers.active}
+  end
+
+  defp origin(
+         %EditorState{workspace: %{file_tree: tree}, shell_runtime: shell} = state,
+         :active_path_or_workspace
+       ) do
+    active_target = if EditorAPI.project_root(state) == nil, do: EditorAPI.active_path(state)
+
+    {Shell.Runtime.identity(shell), tree.project_root, tree.original_root,
+     FileTree.presentation_generation(tree), active_target}
+  end
+
+  @spec validate_data(term()) :: :ok | {:error, :invalid_arguments}
+  defp validate_data(value) do
+    if data?(value), do: :ok, else: {:error, :invalid_arguments}
+  end
+
+  @spec normalize_policy(term()) :: {:ok, Policy.t()} | {:error, :invalid_options}
+  defp normalize_policy(:single_flight), do: {:ok, Policy.fifo(0)}
+
+  defp normalize_policy({:fifo, max_queued})
+       when is_integer(max_queued) and max_queued in 0..64,
+       do: {:ok, Policy.fifo(max_queued)}
+
+  defp normalize_policy(:latest_wins), do: {:ok, Policy.latest_wins()}
+
+  defp normalize_policy({:coalescing, max_queued})
+       when is_integer(max_queued) and max_queued in 1..64,
+       do: {:ok, Policy.coalescing(max_queued)}
+
+  defp normalize_policy(_other), do: {:error, :invalid_options}
+
+  @spec normalize_scope(term()) :: {:ok, scope()} | {:error, :invalid_options}
+  defp normalize_scope(scope)
+       when scope in [:none, :workspace, :active_buffer, :active_path_or_workspace],
+       do: {:ok, scope}
+
+  defp normalize_scope(_other), do: {:error, :invalid_options}
+
+  @spec normalize_timeout(term()) :: {:ok, pos_integer()} | {:error, :invalid_options}
+  defp normalize_timeout(timeout_ms)
+       when is_integer(timeout_ms) and timeout_ms > 0 and timeout_ms <= @max_timeout_ms,
+       do: {:ok, timeout_ms}
+
+  defp normalize_timeout(_other), do: {:error, :invalid_options}
+
+  @spec normalize_busy_message(term()) :: {:ok, String.t()} | {:error, :invalid_options}
+  defp normalize_busy_message(message) when is_binary(message), do: {:ok, message}
+  defp normalize_busy_message(_other), do: {:error, :invalid_options}
+
+  @doc false
+  @spec data?(term()) :: boolean()
+  def data?(value) when is_atom(value) or is_number(value) or is_bitstring(value), do: true
+  def data?([]), do: true
+  def data?([head | tail]), do: data?(head) and data?(tail)
+
+  def data?(value) when is_map(value) and not is_struct(value),
+    do: Enum.all?(value, fn {key, item} -> data?(key) and data?(item) end)
+
+  def data?(value) when is_tuple(value), do: tuple_data?(value, tuple_size(value) - 1)
+  def data?(_value), do: false
+
+  @spec tuple_data?(tuple(), integer()) :: boolean()
+  defp tuple_data?(_tuple, -1), do: true
+  defp tuple_data?(tuple, index), do: data?(elem(tuple, index)) and tuple_data?(tuple, index - 1)
+end

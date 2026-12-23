@@ -9,6 +9,9 @@ defmodule MingaEditor.UI.Notification.Action do
   `letter` is the key that runs the action after `SPC !` while its card is the newest error card (`r` for Retry runs on `SPC ! r`). The card's own actions decide what each letter does, so one prefix serves every card; `nil` means `SPC !` does not reach the action.
   """
 
+  alias Minga.Extension.CallbackInvoker
+  alias MingaEditor.Extension.AsyncJob
+
   @messages_id "messages"
 
   @enforce_keys [:id, :label]
@@ -19,7 +22,11 @@ defmodule MingaEditor.UI.Notification.Action do
 
   A command can be a named atom or a tuple carrying its exact subject, so a click acts on what the notification describes rather than what happens to be active.
   """
-  @type dispatch :: {:command, atom() | {atom(), term()}} | {:event, atom(), term()} | nil
+  @type dispatch ::
+          {:command, atom() | {atom(), term()}}
+          | {:event, atom(), term()}
+          | {:job, {CallbackInvoker.source(), AsyncJob.t()}}
+          | nil
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -57,6 +64,10 @@ defmodule MingaEditor.UI.Notification.Action do
     do: dispatch
 
   defp validate_dispatch!({:event, event, _payload} = dispatch) when is_atom(event), do: dispatch
+
+  defp validate_dispatch!({:job, {{:extension, name}, %AsyncJob{}}} = dispatch)
+       when is_atom(name),
+       do: dispatch
 
   defp validate_dispatch!(dispatch) do
     raise ArgumentError, "invalid notification action dispatch: #{inspect(dispatch)}"

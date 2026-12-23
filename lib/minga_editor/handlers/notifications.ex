@@ -545,6 +545,54 @@ defmodule MingaEditor.Handlers.Notifications do
     end
   end
 
+  @doc """
+  Publishes a notification through the standard editor notification path.
+
+  Error cards are recorded in `*Messages*`, gain the Messages action button, and use repeat tracking. Non-error cards are logged and schedule auto-dismiss timers on the calling process when `auto_dismiss_ms > 0` and the backend is not `:headless`.
+  """
+  @spec publish(state(), Notification.t(), keyword()) :: state()
+  def publish(%EditorState{} = state, %Notification{} = notification, opts \\ [])
+      when is_list(opts) do
+    logging = Keyword.get(opts, :logging, :log)
+    subsystem = Keyword.get(opts, :subsystem, :editor)
+    put_notification(state, notification, logging, subsystem)
+  end
+
+  @doc """
+  Schedules auto-dismiss timers on the editor process for notifications newly added or changed by a committed extension event result.
+  """
+  @spec schedule_committed_dismissals(state(), state()) :: state()
+  def schedule_committed_dismissals(%EditorState{} = state, %EditorState{} = base_state) do
+    backend = state.frontend.backend
+    previous = base_state.feedback.notifications
+
+    Enum.reduce(NotificationCenter.list(state.feedback.notifications), state, fn notification,
+                                                                                 acc ->
+      if needs_editor_dismiss_timer?(notification, previous, backend) do
+        updated = maybe_schedule_notification_dismiss(notification, backend)
+        %{acc | feedback: Feedback.upsert_notification(acc.feedback, updated)}
+      else
+        acc
+      end
+    end)
+  end
+
+  @spec needs_editor_dismiss_timer?(
+          Notification.t(),
+          NotificationCenter.t(),
+          EditorState.backend()
+        ) :: boolean()
+  defp needs_editor_dismiss_timer?(
+         %Notification{level: level, auto_dismiss_ms: ms, id: id} = notification,
+         previous,
+         backend
+       )
+       when level != :error and is_integer(ms) and ms > 0 and backend != :headless do
+    NotificationCenter.find(previous, id) != notification
+  end
+
+  defp needs_editor_dismiss_timer?(_notification, _previous, _backend), do: false
+
   @spec put_notification(state(), Notification.t(), logging(), Minga.Log.subsystem()) :: state()
   defp put_notification(state, notification, logging \\ :log, subsystem \\ :editor)
 
