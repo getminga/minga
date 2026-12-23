@@ -761,12 +761,12 @@ pub fn agent_composer() -> String {
         "
 .minga-composer {{ padding: {xs}px 0 {sm}px 0; }}
 .minga-composer-capsule {{
-  background-color: @minga_surface;
-  border: 1px solid alpha(@minga_border, 0.35);
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_text, 0.11);
   border-radius: {radius_xl}px;
 }}
 .minga-composer-capsule.minga-composer-focused,
-.minga-composer-capsule.minga-composer-insert {{ border-color: alpha(@minga_focus, 0.55); }}
+.minga-composer-capsule.minga-composer-insert {{ border-color: alpha(@minga_focus, 0.52); }}
 .minga-composer-capsule:backdrop,
 .minga-composer-capsule.minga-composer-focused:backdrop,
 .minga-composer-capsule.minga-composer-insert:backdrop {{ border-color: alpha(@minga_border, 0.25); }}
@@ -1104,7 +1104,7 @@ button.minga-approval-btn.minga-approval-btn-deny:disabled {{
 .minga-question-card {{
   background-color: @minga_surface_bar;
   color: @minga_text;
-  border: 1px solid alpha(@minga_needs_you, 0.75);
+  border: 1px solid alpha(@minga_needs_you, 0.45);
   border-radius: {radius_lg}px;
   padding: {lg}px;
 }}
@@ -1203,13 +1203,9 @@ button.minga-question-row.minga-question-row-selected {{
   color: @minga_text_muted;
 }}
 .minga-question-recommended {{
-  font-size: {caption}px;
-  font-weight: 400;
-  color: @minga_text_muted;
-  padding: 0 {sm}px;
-  border-radius: {radius_sm}px;
-  border: 1px solid alpha(@minga_border, 0.32);
-  background-color: alpha(@minga_text, 0.06);
+  font-size: {small}px;
+  font-weight: 500;
+  color: @minga_done;
 }}
 .minga-question-answer-box {{
   background-color: @minga_surface;
@@ -1228,7 +1224,7 @@ minga-question-answer {{
   color: @minga_text_muted;
 }}
 .minga-question-footer {{
-  border-top: 1px solid alpha(@minga_border, 0.45);
+  border-top: 1px solid alpha(@minga_text, 0.08);
   padding-top: {sm}px;
   margin-top: {xs}px;
 }}
@@ -1452,7 +1448,7 @@ fn agent_conversation() -> String {
   padding: {pad10}px {lg}px;
   border-radius: {radius_lg}px;
   background-color: @minga_surface_bar;
-  border: 1px solid alpha(@minga_border, 0.35);
+  border: 1px solid alpha(@minga_text, 0.09);
 }}
 .minga-agent-code-header {{ font-size: {caption}px; font-family: monospace; color: @minga_text_muted; }}
 .minga-agent-code-meta {{ font-size: {caption}px; font-family: monospace; color: alpha(@minga_text_muted, 0.72); }}

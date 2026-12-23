@@ -914,13 +914,14 @@ struct AgentPromptPresentationTests {
         #expect(editor.agentPromptPlacement == nil)
     }
 
-    @Test("The prompt capsule is one opaque editor background in Normal, Insert and while a turn runs",
+    @Test("The prompt capsule is one opaque surfaceBar background in Normal, Insert and while a turn runs",
           arguments: [(AgentStatus.idle, EditorMode.normal, false), (.idle, .insert, true), (.thinking, .normal, false), (.thinking, .insert, true)])
-    func capsuleFillIsEditorBackground(status: AgentStatus, mode: EditorMode, insert: Bool) throws {
-        let editorBg: (r: Double, g: Double, b: Double) = (0x20 / 255.0, 0x40 / 255.0, 0x60 / 255.0)
+    func capsuleFillIsSurfaceBarBackground(status: AgentStatus, mode: EditorMode, insert: Bool) throws {
+        let surfaceBar: (r: Double, g: Double, b: Double) = (0x20 / 255.0, 0x40 / 255.0, 0x60 / 255.0)
         let theme = ThemeColors()
-        theme.editorBg = Color(.sRGB, red: editorBg.r, green: editorBg.g, blue: editorBg.b)
-        // Distinct colours behind and around the capsule, so a translucent or agent-input fill cannot pass.
+        theme.applySlots([(ColorRole.surfaceBar.rawValue, 0x20, 0x40, 0x60)])
+        theme.editorBg = Color(.sRGB, red: 0.1, green: 0.7, blue: 0.2)
+        // Distinct colours behind and around the capsule, so a translucent or editorBg/agentInputBg fill cannot pass.
         theme.agentInputBg = Color(.sRGB, red: 0.8, green: 0.2, blue: 0.2)
         theme.agentPanelBg = Color(.sRGB, red: 0.9, green: 0.9, blue: 0.1)
         let state = AgentChatState(status: status, promptMode: mode, promptVisibleRows: 1)
@@ -949,8 +950,8 @@ struct AgentPromptPresentationTests {
         let y = Int(Spacing.xs) + Int(ConversationMetrics.composerTextPaddingTop) / 2
         let offset = (y * width + x) * 4
         let sample = (r: Double(pixels[offset]) / 255, g: Double(pixels[offset + 1]) / 255, b: Double(pixels[offset + 2]) / 255)
-        #expect(abs(sample.r - editorBg.r) < 0.02 && abs(sample.g - editorBg.g) < 0.02 && abs(sample.b - editorBg.b) < 0.02,
-                "Capsule padding must be the opaque editor background, got \(sample)")
+        #expect(abs(sample.r - surfaceBar.r) < 0.02 && abs(sample.g - surfaceBar.g) < 0.02 && abs(sample.b - surfaceBar.b) < 0.02,
+                "Capsule padding must be the opaque surfaceBar background, got \(sample)")
     }
 
     func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {

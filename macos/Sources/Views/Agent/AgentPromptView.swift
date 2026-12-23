@@ -64,10 +64,10 @@ public struct AgentPromptView: View {
         return CGFloat(max(1, Int(state.promptVisibleRows))) * state.promptRowPitch
     }
 
-    /// Capsule border color: accent when in insert mode, subtle border otherwise.
+    /// Capsule border color: accent when in insert mode, whisper border otherwise.
     private var capsuleBorderColor: Color {
-        if isInsertMode { return theme.agentInputBorder.opacity(0.5) }
-        return theme.agentCodeBorder.opacity(0.3)
+        if isInsertMode { return theme.agentInputBorder.opacity(0.52) }
+        return theme.agentTextFg.opacity(0.11)
     }
 
     public var body: some View {
@@ -216,9 +216,9 @@ public struct AgentPromptView: View {
                         path.addRect(aperture.offsetBy(dx: -origin.x, dy: -origin.y))
                     }
                 }
-                // One opaque surface inside the border: the editor background the Metal text aperture draws with.
+                // One opaque surface inside the border: the recessed surfaceBar the Metal text aperture draws with.
                 // Only the border changes with the mode.
-                .fill(theme.editorBg, style: FillStyle(eoFill: true))
+                .fill(theme.roleColor(.surfaceBar), style: FillStyle(eoFill: true))
             }
             .allowsHitTesting(false)
         }

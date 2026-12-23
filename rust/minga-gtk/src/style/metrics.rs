@@ -213,14 +213,14 @@ pub mod conversation {
     pub const LIST_INDENT_STEP_PX: u32 = spacing::XL;
     /// `ConversationMetrics.listMarkerOpacity`: 0.35 muted bullet and ordinal marker opacity.
     pub const LIST_MARKER_OPACITY: f64 = 0.35;
-    /// `ConversationMetrics.userCardFillOpacity`: 0.65 neutral `surface_raised` fill opacity for user prompts.
-    pub const USER_CARD_FILL_OPACITY: f64 = 0.65;
+    /// `ConversationMetrics.userCardFillOpacity`: 0.52 neutral `surface_raised` fill opacity for user prompts.
+    pub const USER_CARD_FILL_OPACITY: f64 = 0.52;
     /// `ConversationMetrics.userCardFillOpacityLight`: 0.28 softer `surface_raised` fill opacity for user prompts on light themes.
     pub const USER_CARD_FILL_OPACITY_LIGHT: f64 = 0.28;
-    /// `ConversationMetrics.userCardBorderOpacity`: 0.45 hairline neutral border opacity for user prompts.
-    pub const USER_CARD_BORDER_OPACITY: f64 = 0.45;
-    /// `ConversationMetrics.userCardBorderOpacityLight`: 0.35 softer hairline neutral border opacity for user prompts on light themes.
-    pub const USER_CARD_BORDER_OPACITY_LIGHT: f64 = 0.35;
+    /// `ConversationMetrics.userCardBorderOpacity`: 0.18 hairline neutral border opacity for user prompts.
+    pub const USER_CARD_BORDER_OPACITY: f64 = 0.18;
+    /// `ConversationMetrics.userCardBorderOpacityLight`: 0.24 softer hairline neutral border opacity for user prompts on light themes.
+    pub const USER_CARD_BORDER_OPACITY_LIGHT: f64 = 0.24;
     /// `ConversationMetrics.approvalEdgeWidth`: 2.5 px leading `needs_you` bar on focused approval cards.
     pub const APPROVAL_EDGE_WIDTH_PX: &str = "2.5px";
     /// `ConversationMetrics.approvalFocusedTintOpacity`: 0.065 subtle `needs_you` wash on active approval cards.

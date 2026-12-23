@@ -60,8 +60,8 @@ struct AgentQuestionCard: View {
             RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
                 .strokeBorder(
                     question.focused
-                        ? needsYou.opacity(0.75)
-                        : border.opacity(0.55)
+                        ? needsYou.opacity(0.45)
+                        : theme.agentTextFg.opacity(0.14)
                 )
                 .allowsHitTesting(false)
         }
@@ -291,11 +291,8 @@ struct AgentQuestionCard: View {
 
     private var recommendedPill: some View {
         Text("Recommended")
-            .font(Typography.font(.small))
-            .foregroundStyle(theme.agentSecondaryFg)
-            .padding(.horizontal, Spacing.sm)
-            .background(surface, in: RoundedRectangle(cornerRadius: Radius.sm))
-            .overlay { RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(border) }
+            .font(Typography.font(.small, weight: .medium))
+            .foregroundStyle(theme.roleColor(.done))
             .fixedSize()
     }
 
@@ -308,13 +305,13 @@ struct AgentQuestionCard: View {
     }
 
     private func rowBackground(_ index: Int) -> some View {
-        RoundedRectangle(cornerRadius: Radius.sm)
-            .fill(Int(question.highlight) == index ? selection.opacity(question.focused ? 0.28 : 0.10) : .clear)
-            .overlay(alignment: .leading) {
-                if question.focused && Int(question.highlight) == index {
-                    RoundedRectangle(cornerRadius: Radius.accent)
-                        .fill(selection)
-                        .frame(width: Spacing.hairline)
+        let shape = RoundedRectangle(cornerRadius: Radius.md)
+        let isHighlighted = Int(question.highlight) == index
+        return shape
+            .fill(isHighlighted ? selection.opacity(question.focused ? 0.16 : 0.08) : .clear)
+            .overlay {
+                if isHighlighted {
+                    shape.strokeBorder(selection.opacity(question.focused ? 0.34 : 0.18), lineWidth: Spacing.pixel)
                 }
             }
     }
@@ -357,7 +354,7 @@ struct AgentQuestionCard: View {
 
     var footer: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
-            Rectangle().fill(border).frame(height: 1)
+            Rectangle().fill(theme.agentTextFg.opacity(0.08)).frame(height: 1)
             TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.xs) {
                 if question.editing {
                     hint("↩", "keep", .confirm)

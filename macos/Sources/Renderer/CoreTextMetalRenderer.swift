@@ -826,7 +826,17 @@ package final class CoreTextMetalRenderer {
                 // Editor background fill covers only `contentFrame` (starting below any 32 pt split header rail
                 // so `editorBg` never bleeds behind the lifted tab's 4 pt top/side corners) and stopping at `splitY`
                 // on horizontal splits or extending to the drawable bottom for bottom-edge panes.
-                if windowBounds.width > 0, contentFrameBottomPx > contentTopPx {
+                if renderingPrompt, let transform {
+                    let clip = transform.sourceClip
+                    if clip.width > 0, clip.height > 0 {
+                        var bgFill = QuadGPU()
+                        bgFill.position = SIMD2<Float>(Float(clip.minX) * scale, Float(clip.minY) * scale)
+                        bgFill.size = SIMD2<Float>(Float(clip.width) * scale, Float(clip.height) * scale)
+                        bgFill.color = themeColors?.sentRoleColorRGB(.surfaceBar).map { colorFromU24($0, default: defaultBg) } ?? defaultBg
+                        bgFill.alpha = 1.0
+                        bgQuads.append(bgFill)
+                    }
+                } else if windowBounds.width > 0, contentFrameBottomPx > contentTopPx {
                     var bgFill = QuadGPU()
                     bgFill.position = SIMD2<Float>(windowBounds.x, contentTopPx)
                     bgFill.size = SIMD2<Float>(windowBounds.width, contentFrameBottomPx - contentTopPx)

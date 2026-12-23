@@ -1465,7 +1465,7 @@ struct AgentConversationList: View {
             shape.strokeBorder(
                 isFocused
                     ? theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity)
-                    : theme.agentCodeBorder.opacity(0.35),
+                    : theme.agentTextFg.opacity(0.09),
                 lineWidth: Spacing.pixel
             )
         )

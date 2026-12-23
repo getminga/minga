@@ -45,16 +45,26 @@ struct AgentStyledLine: View {
     private func buildProseText(_ runs: [Wire.StyledTextRun], baseFontSize: CGFloat) -> Text {
         var pieces: [Text] = []
         pieces.reserveCapacity(runs.count)
-        for run in runs {
-            let attr = buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: false, inlineCodePill: true)
-            let piece = Text(attr)
+        for index in runs.indices {
+            let run = runs[index]
+            var attr = buildAttributedRun(run, baseFontSize: baseFontSize, monospaced: false, inlineCodePill: true)
+            let nextRun = index + 1 < runs.count ? runs[index + 1] : nil
             if run.code {
+                let isLastInCodeGroup = nextRun?.code != true
+                let tightFollow = isLastInCodeGroup && (nextRun.map { InlineCodeSpacing.startsWithNonWhitespace($0.text) } ?? false)
+                let extraGap: CGFloat = tightFollow ? 1.5 : 0
+                if isLastInCodeGroup {
+                    InlineCodeSpacing.applyingKern(&attr, trailingKern: InlineCodePillTextRenderer.horizontalPad + extraGap)
+                }
                 let explicitBg: Color? = (run.bgR != 0 || run.bgG != 0 || run.bgB != 0)
                     ? Color(red: Double(run.bgR) / 255.0, green: Double(run.bgG) / 255.0, blue: Double(run.bgB) / 255.0)
                     : nil
-                pieces.append(piece.customAttribute(InlineCodePillAttribute(bgColor: explicitBg)))
+                pieces.append(Text(attr).customAttribute(InlineCodePillAttribute(bgColor: explicitBg, extraTrailingGap: extraGap)))
             } else {
-                pieces.append(piece)
+                if nextRun?.code == true {
+                    InlineCodeSpacing.applyingKern(&attr, beforeCode: true)
+                }
+                pieces.append(Text(attr))
             }
         }
         guard let first = pieces.first else { return Text("") }

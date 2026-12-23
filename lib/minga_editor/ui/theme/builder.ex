@@ -193,7 +193,7 @@ defmodule MingaEditor.UI.Theme.Builder do
       code_bg: p.base.overlay,
       code_border: p.semantic.border,
       input_border: p.semantic.highlight,
-      input_bg: p.base.bg,
+      input_bg: p.base.overlay,
       input_placeholder: p.base.muted,
       thinking_fg: p.semantic.warning,
       status_thinking: p.semantic.minga,
