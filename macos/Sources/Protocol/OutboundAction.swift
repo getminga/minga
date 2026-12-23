@@ -94,10 +94,6 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
 }
 
 
-/// Every event the native frontend can send to the BEAM.
-///
-/// This is the only production outbound action hierarchy. `OutboundWireMessage`
-/// maps every case to its wire message, which the shared core encodes.
 /// Measured proportional composer font advances in decipoints (`0.1 pt`).
 nonisolated public struct PromptProportionalMetrics: Equatable, Sendable {
     public static let asciiStart: UInt8 = 0x20
@@ -140,6 +136,10 @@ nonisolated public struct PromptProportionalMetrics: Equatable, Sendable {
     }
 }
 
+/// Every event the native frontend can send to the BEAM.
+///
+/// This is the only production outbound action hierarchy. `OutboundWireMessage`
+/// maps every case to its wire message, which the shared core encodes.
 nonisolated public enum OutboundAction: Equatable, Sendable {
     /// `textInset` is the columns at the end of every editor pane's text area that the gutter margins cover (`GridFit.textInsetColumns`).
     case ready(cols: UInt16, rows: UInt16, textInset: UInt8 = 0, connEpoch: UInt32? = nil)

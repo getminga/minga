@@ -673,9 +673,10 @@ mod tests {
         ];
         let (markup, _) =
             styled_line_markup_with_softening(&runs, false, true, Some(Rgb(0x29, 0x2C, 0x3C)));
-        let expected_alpha =
-            (crate::style::metrics::conversation::PROSE_OPACITY * 100.0).round() as u32;
-        assert!(markup.contains(&format!("<span fgalpha=\"{expected_alpha}%\">plain </span>")));
+        let expected_alpha = (metrics::conversation::PROSE_OPACITY * 100.0).round() as u32;
+        assert!(markup.contains(&format!(
+            "<span fgalpha=\"{expected_alpha}%\">plain </span>"
+        )));
         assert!(markup.contains("<span weight=\"bold\">bold</span>"));
         assert!(
             markup.contains("<span background=\"#292c3c\" font_family=\"monospace\">code</span>")

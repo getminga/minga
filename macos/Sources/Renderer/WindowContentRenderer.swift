@@ -83,8 +83,8 @@ package final class WindowContentRenderer {
     /// Small cache for repeated syntax color conversions.
     private var nsColorCache: [UInt32: NSColor] = [:]
 
-    /// Composer draft font (`13.5 pt` SF Pro Text) matching conversation prose.
-    private let promptFont: CTFont = NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont
+    /// Composer draft font (`13.5 pt` SF Pro Text) matching conversation prose, cascading to the editor's Nerd Font / fallback chain.
+    private let promptFont: CTFont
     private let promptBaseline: CGFloat
     private static let promptWindowID: UInt16 = 65_534
 
@@ -136,6 +136,16 @@ package final class WindowContentRenderer {
         )
         self.pillAscent = CTFontGetAscent(pillFont)
         self.pillDescent = CTFontGetDescent(pillFont)
+        let basePromptFont = NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont
+        var cascadeDescriptors: [CTFontDescriptor] = [CTFontCopyFontDescriptor(fontManager.primary.ctFont)]
+        for family in fontManager.configuredFallbackFamilies {
+            cascadeDescriptors.append(CTFontDescriptorCreateWithNameAndSize(family as CFString, ConversationMetrics.proseFontSize))
+        }
+        let promptDescriptor = CTFontDescriptorCreateCopyWithAttributes(
+            CTFontCopyFontDescriptor(basePromptFont),
+            [kCTFontCascadeListAttribute: cascadeDescriptors as CFArray] as CFDictionary
+        )
+        self.promptFont = CTFontCreateWithFontDescriptor(promptDescriptor, ConversationMetrics.proseFontSize, nil)
         self.promptBaseline = max(0, (cellHeight - (CTFontGetAscent(promptFont) + CTFontGetDescent(promptFont))) * 0.5 + CTFontGetDescent(promptFont))
     }
 
@@ -237,7 +247,7 @@ package final class WindowContentRenderer {
             metrics.otherTexturesReused += 1
             return entry
         case .reserved(let reservation):
-            let fontPixels = CTFontGetSize(fontManager.primary.ctFont) * scale
+            let fontPixels = CTFontGetSize(windowId == Self.promptWindowID ? promptFont : fontManager.primary.ctFont) * scale
             let height = CGFloat(linePixelHeight)
             let inkColor = nsColor(from: ink)
             let backdropColor = nsColor(from: backdrop)
@@ -281,7 +291,7 @@ package final class WindowContentRenderer {
         }
     }
 
-    /// Rasterizes an inline object's label, such as "Image 1", in the editor font: one slot per object and ink.
+    /// Rasterizes an inline object's label, such as "Image 1", in the composer font (window 65534) or editor font: one slot per object and ink.
     func renderInlineObjectLabel(
         _ text: String, fg: UInt32, objectId: UInt32, onCursor: Bool, windowId: UInt16,
         atlas: LineTextureAtlas, metrics: inout FrameMetrics
@@ -289,6 +299,29 @@ package final class WindowContentRenderer {
         var hash = Hasher()
         hash.combine(text)
         hash.combine(fg)
+        if windowId == Self.promptWindowID {
+            hash.combine(true)
+            guard !text.isEmpty else { return nil }
+            let key: AtlasKey = .inlineObjectLabel(windowId: windowId, objectId: objectId, onCursor: onCursor)
+            guard let lookup = atlas.lookupOrReserve(key: key, contentHash: hash.finalize()) else { return nil }
+            switch lookup {
+            case .hit(let entry):
+                metrics.otherTexturesReused += 1
+                return entry
+            case .reserved(let reservation):
+                let attrStr = NSAttributedString(string: text, attributes: [
+                    .font: promptFont,
+                    .foregroundColor: nsColor(from: fg),
+                    .ligature: 0
+                ])
+                return rasterizeSimpleLineToAtlas(
+                    CTLineCreateWithAttributedString(attrStr),
+                    maxPixelWidth: maxLinePixelWidth,
+                    baseline: promptBaseline,
+                    reservation: reservation, atlas: atlas, metrics: &metrics
+                )
+            }
+        }
         return renderSimpleText(
             text, fg: fg,
             key: .inlineObjectLabel(windowId: windowId, objectId: objectId, onCursor: onCursor),

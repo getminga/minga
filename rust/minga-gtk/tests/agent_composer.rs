@@ -412,6 +412,7 @@ fn child() {
                 generation,
                 columns,
                 max_rows,
+                proportional: None,
             }) => {
                 assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 42);
@@ -437,6 +438,7 @@ fn child() {
                 generation,
                 columns,
                 max_rows,
+                proportional: None,
             }) => {
                 assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 43);

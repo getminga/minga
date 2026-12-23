@@ -749,7 +749,6 @@ impl SubagentPeekAction {
     }
 }
 
-/// One `gui_action` kind with its payload. A variant exists for every kind the BEAM decodes.
 /// Measured proportional width metrics appended to `agent_prompt_fit` (`0x66`) in decipoints (`0.1 pt`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptProportionalMetrics {
@@ -763,6 +762,7 @@ impl PromptProportionalMetrics {
     pub const ENCODED_LEN: usize = 6 + 95 * 2;
 }
 
+/// One `gui_action` kind with its payload. A variant exists for every kind the BEAM decodes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GuiAction {
     TogglePanel {

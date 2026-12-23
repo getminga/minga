@@ -15,11 +15,10 @@ use minga_wire::outbound::{
     InputBarrier, InstallOutputDrawerCommand, KeyPress, LogMessage, MouseEvent, NativeOutcome,
     NativePresentationObservation, OperationNativeResult, Outbound, OutputDrawerCommand,
     PasteEvent, PresentationLifetime, PromptProportionalMetrics, QuestionActionId, QuestionIndex,
-    QuestionStep, QueueKind,
-    QueueRow, QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch,
-    ScrollDirection, SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction,
-    TaskReviewCommand, TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition,
-    TextPresentationState, WindowRefMiss,
+    QuestionStep, QueueKind, QueueRow, QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize,
+    RibbonUnitKind, ScrollBatch, ScrollDirection, SemanticActivation, SpaceLeaderGesture,
+    StartRemedy, SubagentPeekAction, TaskReviewCommand, TaskReviewDecision, TasksDrawerInput,
+    TextCommit, TextPosition, TextPresentationState, WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -1166,7 +1165,10 @@ mod tests {
             ..OutboundSlots::default()
         };
         let prop_bytes = encoded(&prop);
-        assert_eq!(prop_bytes.len(), 16 + 1 + PromptProportionalMetrics::ENCODED_LEN);
+        assert_eq!(
+            prop_bytes.len(),
+            16 + 1 + PromptProportionalMetrics::ENCODED_LEN
+        );
         assert_eq!(prop_bytes[16], 1);
         assert_eq!(&prop_bytes[17..19], &7260u16.to_be_bytes());
         assert_eq!(&prop_bytes[23..25], &30u16.to_be_bytes());
