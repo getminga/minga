@@ -164,7 +164,7 @@ import Testing
     @Test("horizontal mapping stops at the exposed prefix of a legal payload long line")
     func boundedLongLineMapping() throws {
         let sourceBytes = Int(RESOURCE_MAX_FRAME_BYTES) - 4_096
-        let surface = try makeSurface(texts: [String(repeating: "x", count: sourceBytes)], cols: 80)
+        let surface = try makeSurface(texts: [String(repeating: "x", count: sourceBytes)], cols: 80, cursorUTF16: 0)
         let projection = EditorAccessibilityProjection.build(
             surface: surface,
             connectionID: 1,

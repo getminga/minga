@@ -32,6 +32,7 @@ jobs:
       native_detection: ${{ steps.classify.outcome }}
       full_suite: ${{ steps.classify.outputs.full_suite }}
       swift: ${{ steps.classify.outputs.swift }}
+      swift_release_link: ${{ steps.classify.outputs.swift_release_link }}
       gtk: ${{ steps.classify.outputs.gtk }}
       swift_performance: ${{ steps.classify.outputs.swift_performance }}
       recovery: ${{ steps.classify.outputs.recovery }}
@@ -114,7 +115,7 @@ jobs:
           import aeneas_results
 
           # fnmatch's "*" also matches "/", so "dir/**" covers every file below dir.
-          ALWAYS = [".github/workflows/ci.yml", ".github/workflows/elixir-suite.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
+          ALWAYS = [".github/workflows/ci.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
 
           # Every input of the macOS core static library that the app links: the minga-macos-core crate, each crate it links through path dependencies, on any target (read from the manifests, so a new dependency is covered without editing this list), and the workspace files every crate builds with.
           def macos_core_inputs():
@@ -188,6 +189,17 @@ jobs:
               "lib/minga/clipboard.ex",
               "lib/minga/clipboard/**",
               "test/minga/clipboard/system_test.exs",
+          ]
+
+          # Full Release (-O whole-module) link + arch verification only needs to run on PRs that touch build configuration, Rust core inputs, or release paths; main/scheduled runs still verify it on every landed revision.
+          SWIFT_RELEASE_LINK = ALWAYS + [
+              ".github/actions/swift-correctness/**",
+              "macos/project.yml",
+              "macos/Entitlements.plist",
+              "macos/Info.plist",
+              "scripts/check_macos_release_optimization",
+              "scripts/xcode_build_settings.py",
+              *MACOS_CORE,
           ]
 
           RECOVERY = ALWAYS + [
@@ -452,6 +464,7 @@ jobs:
           decisions = {
               "full_suite": changed is None,
               "swift": recovery or required_without_rust_generators(SWIFT),
+              "swift_release_link": required(SWIFT_RELEASE_LINK) or required(RELEASE),
               "gtk": required_without_rust_generators(GTK),
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
@@ -1065,24 +1078,6 @@ jobs:
           test -n "$macos_build"
           printf 'macos-build=%s\n' "$macos_build" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-macos-beam
-      - name: Restore compiled macOS test dependencies
-        id: macos-test-deps
-        uses: actions/cache/restore@v6
-        with: &macos-test-deps-cache
-          path: |
-            deps
-            _build/test/lib
-          key: beam-test-deps-macos-v1-${{ runner.arch }}-${{ steps.xcode.outputs.macos-build }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**/*.exs') }}
-      - name: Load or compile test dependencies for the Swift checks
-        id: beam-deps
-        run: |
-          mix deps.get
-          mix deps.loadpaths
-      # Save before compiling Minga, so only dependencies enter the shared cache.
-      - name: Save compiled macOS test dependencies
-        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.macos-test-deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with: *macos-test-deps-cache
       - name: Require Linux corpus verification for this checkout
         env:
           CHECKED_SHA: ${{ needs.elixir-conformance.outputs.conformance_sha }}
@@ -1098,6 +1093,7 @@ jobs:
           xcode-build: ${{ steps.xcode.outputs.build }}
           macos-build: ${{ steps.xcode.outputs.macos-build }}
           recovery: ${{ needs.changes.outputs.recovery }}
+          link-release: ${{ needs.changes.outputs.swift_release_link }}
       - name: Native release prerequisites
         if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
         uses: ./.github/actions/native-release-prerequisites

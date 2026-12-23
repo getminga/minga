@@ -113,6 +113,7 @@ enum TranscriptWire {
         presentations: [Int: RawPresentation] = [:]
     ) -> Data {
         var body = Data([1])
+        body.reserveCapacity(messages.count * 64)
         switch update {
         case .fullReplace:
             body.append(0)

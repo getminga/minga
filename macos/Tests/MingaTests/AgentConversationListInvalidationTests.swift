@@ -100,8 +100,8 @@ struct AgentConversationListInvalidationTests {
 
 @Suite("Agent transcript file change with a 10,000-message history")
 struct AgentTranscriptFileChangeTests {
-    @Test("a file-change frame keeps the draft while SwiftUI processes it at default and narrow width", arguments: [900, 420])
-    @MainActor func fileChangeKeepsDraft(width: Int) async throws {
+    @Test("a file-change frame keeps the draft while SwiftUI processes it at default and narrow width")
+    @MainActor func fileChangeKeepsDraft() async throws {
         // The transcript reaches the chat from the shared Rust core's committed conversation, as in the app.
         let gui = GUIState()
         let harness = CoreFrameHarness()
@@ -125,7 +125,7 @@ struct AgentTranscriptFileChangeTests {
             .environment(\.themeColors, ThemeColors())
             .background(TranscriptObservationProbe(state: state, changed: transcriptValues.continuation))
         let hostingView = NSHostingView(rootView: AnyView(root))
-        hostingView.frame = CGRect(origin: .zero, size: CGSize(width: CGFloat(width), height: 820))
+        hostingView.frame = CGRect(origin: .zero, size: CGSize(width: 900, height: 820))
         let window = NSWindow(contentRect: hostingView.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = hostingView
         defer {
@@ -155,6 +155,32 @@ struct AgentTranscriptFileChangeTests {
         #expect(rows.count == 10_001)
         #expect(rows[10_000] == AgentTranscriptRow(id: 10_001, offset: 10_000))
         #expect(rows[9_999] == AgentTranscriptRow(id: 10_000, offset: 9_999))
+
+        // Resize the mounted window to narrow width and verify a second append keeps the draft and incremental build count.
+        let narrowSize = CGSize(width: 420, height: 820)
+        window.setContentSize(narrowSize)
+        hostingView.frame = CGRect(origin: .zero, size: narrowSize)
+        hostingView.layoutSubtreeIfNeeded()
+
+        let narrowFileChange = ChatMessageEntry.toolCall(
+            id: 10_002, name: "edit_file", summary: "lib/minga/narrow.ex", status: 1, isError: false, collapsed: true,
+            autoApprovedScope: 0, durationMs: 8, result: "Updated lib/minga/narrow.ex", previewKind: 0, previewLines: []
+        )
+        let builtAfterFirst = dispatcher.mainTranscript.entriesBuilt
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
+            .append(trimFront: 0, baseCount: 10_001), epoch: 1, [narrowFileChange]
+        ))
+        #expect(dispatcher.mainTranscript.entriesBuilt == builtAfterFirst + 1, "only the narrow-width message is built")
+        let narrowCount = await transcripts.next()
+        try #require(narrowCount == 10_002, "SwiftUI must process the narrow-width file-change frame")
+        hostingView.layoutSubtreeIfNeeded()
+
+        #expect(state.prompt == "unfinished draft")
+        #expect(state.promptCursorCol == 16)
+        #expect(state.promptMode == .insert)
+        let narrowRows = AgentTranscriptRows(state.messages)
+        #expect(narrowRows.count == 10_002)
+        #expect(narrowRows[10_001] == AgentTranscriptRow(id: 10_002, offset: 10_001))
     }
 }
 
