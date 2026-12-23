@@ -332,6 +332,9 @@ package struct NativeRenderFactories {
     package var observeAtlasCopy: (AtlasTextureCopyKind, Int) -> Void
     package var observeFrameMetrics: (FrameMetrics) -> Void
 
+    /// The framework bundle containing the single compiled `default.metallib`.
+    package static var shaderBundle: Bundle { Bundle(for: MingaCoreBundleToken.self) }
+
     package static let production = Self(
         makeLibrary: { device in
             if let library = try? device.makeDefaultLibrary(bundle: Bundle.main) {
@@ -424,3 +427,5 @@ package struct NativePresentationGeneration: Sendable, Equatable {
         inFlightSlots.removeValue(forKey: generation)
     }
 }
+
+private final class MingaCoreBundleToken {}

@@ -191,8 +191,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     /// A raw key in the committed Tasks drawer. The BEAM resolves the binding.
     case tasksDrawerKey(codepoint: UInt32, modifiers: UInt8, offer: UInt64, targetVisible: Bool = false)
     case taskReviewAction(windowID: UInt16, generation: UInt64, offer: UInt64, intent: Wire.TaskReviewIntent)
-    /// Semantic intent from a shared structured list surface (Diagnostics or Quickfix).
-    case surfaceAction(surface: Wire.StructuredListSurface, offer: UInt64, actionID: String, rowID: UInt64)
+    /// Semantic intent from a shared structured list (0..127) or popover card (128..255) surface.
+    case surfaceAction(surface: Wire.SurfaceID, offer: UInt64, actionID: String, rowID: UInt64)
     /// Close (0), retry (1) or put the cursor on a line (2, with its 1-based id) in the exact Show output run on screen.
     case installOutputDrawerAction(offer: UInt64, kind: UInt8, line: UInt32)
     case outputDrawerAction(offer: UInt64, streamInstance: UInt32, intent: Wire.OutputDrawerIntent)

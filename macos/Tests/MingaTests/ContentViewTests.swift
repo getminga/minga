@@ -203,7 +203,8 @@ struct ContentViewTests {
         var factories = overrideFactories ?? NativeRenderFactories.production
         if overrideFactories == nil {
             factories.makeLibrary = { device in
-                Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+                (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
             }
         }
         let renderer = try #require(CoreTextMetalRenderer(factories: factories))
@@ -1040,7 +1041,8 @@ struct ContentViewTests {
         let completions = QueuedCompletionCoordinator()
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         factories.observeCompletion = { completions.observeCompletion($0, $1) }
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, factories: factories, makeRedrawDisplayLink: { _, _, _ in nil })
@@ -1528,7 +1530,8 @@ struct ContentViewTests {
         let completions = QueuedCompletionCoordinator()
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         factories.observeCompletion = { completions.observeCompletion($0, $1) }
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, factories: factories)
@@ -2115,7 +2118,8 @@ struct ContentViewTests {
         let completions = NativeCompletionQueue()
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         factories.observeCompletion = { _, completion in completions.append(completion) }
         factories.present = { completions.present($0) }
@@ -2334,11 +2338,13 @@ struct ContentViewTests {
             )),
             .guiTextPresentation(windowID: 2, presentationID: 1),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher, coreOnly: CoreFrameHarness.signatureHelp(
+        ], to: dispatcher, coreOnly: CoreFrameHarness.popoverCard(Wire.PopoverCard(
+            surface: .signatureHelp, offer: 1, placement: .anchoredAbove, sizeHint: .large,
             // Anchored just under the 32 pt header rail, so the card opens above its line and over the header.
             anchorRow: UInt16(label.row + 2), anchorCol: 26,
-            signatures: [.init(label: "call(arg)", documentation: "", parameters: [])]
-        ))
+            flags: [.protectCaret, .occludePointer],
+            title: "call(arg)"
+        )))
         let committed = try #require(dispatcher.committedEditorSnapshot)
         let root = ContentView(gui: gui, encoder: { spy }, editorGeometry: { EditorGeometry(editorNSView: editor) },
                                chrome: .preview, onAgentChatVisibleChange: { _ in }) {
@@ -2353,14 +2359,14 @@ struct ContentViewTests {
             window.orderOut(nil)
             window.contentView = nil
         }
-        func shield(in root: NSView) -> SignatureCardPointerShield.PointerShield? {
-            if let shield = root as? SignatureCardPointerShield.PointerShield { return shield }
+        func shield(in root: NSView) -> PopoverPointerShield.PointerShield? {
+            if let shield = root as? PopoverPointerShield.PointerShield { return shield }
             return root.subviews.lazy.compactMap { shield(in: $0) }.first
         }
         let paneGeo = try #require(gui.agentChatState.conversationPaneGeometry)
         let paneBounds = paneGeo.frame(for: pane.totalRect, viewport: frame.size, displayScale: 2)
         let labelBounds = try #require(paneGeo.splitHeaderFrames(for: paneBounds, hasHeader: true).headerFrame)
-        var shieldView: SignatureCardPointerShield.PointerShield?
+        var shieldView: PopoverPointerShield.PointerShield?
         var cardInEditor = CGRect.null
         // Above/below placement is re-evaluated after the card reports its natural size.
         for _ in 0..<10 {

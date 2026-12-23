@@ -786,7 +786,7 @@ extension CoreTextMetalRenderer {
                     quad.size = SIMD2<Float>(diagRight - diagX, clipped.height)
                     quad.color = colorFromU24(tone, default: .zero)
                     quad.alpha = alpha
-                    quad.paint = (diag.severity == .error ? QuadPaint.wave : .dots).rawValue
+                    quad.paint = (diag.severity == .error || diag.severity == .warning ? QuadPaint.wave : .dots).rawValue
                     quad.paintOffset = SIMD2<Float>(diagX - rawDiagX, clipped.y - diagY)
                     textMarkQuads.append(quad)
                 }

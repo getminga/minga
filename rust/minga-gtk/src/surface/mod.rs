@@ -23,6 +23,7 @@ pub mod output_drawer;
 pub mod pane_header;
 pub mod panels;
 pub mod picker;
+pub mod popover_card;
 pub mod popups;
 pub mod task_review;
 pub mod tasks_drawer;
@@ -92,7 +93,9 @@ impl SurfacePlacement for SurfaceKind {
             K::Picker | K::WhichKey => over(A::Fill, A::Fill),
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
-            K::AgentQueue | K::Extension => over(A::End, A::Fill),
+            K::AgentQueue => over(A::End, A::Fill),
+            // `ExtensionPanelCardsView` mounts its bottom, right, floating, and fallback boxes separately via `mount_on_overlay`.
+            K::Extension => over(A::End, A::Fill),
             K::Minibuffer => over(A::Fill, A::End),
             K::DiagnosticsDrawer
             | K::QuickfixDrawer

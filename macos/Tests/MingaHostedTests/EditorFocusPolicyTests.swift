@@ -99,7 +99,7 @@ struct EditorFocusPolicyTests {
     func hoverSelectionHandsOffToFind() throws {
         let fixture = Fixture()
         defer { fixture.close() }
-        let hover = HoverDocumentTextView(usingTextLayoutManager: false)
+        let hover = PopoverCardDocumentTextView(usingTextLayoutManager: false)
         hover.isEditable = false
         hover.isSelectable = true
         hover.string = "select this"

@@ -78,9 +78,10 @@ defmodule MingaEditor.RenderModel.UI.FloatPopupBuilder do
     %FloatPopup{visible?: true, title: title, lines: lines, width: width, height: height}
   end
 
+  @doc "Resolves a popup rule width or height dimension against the viewport size."
   @spec resolve_float_dim(Minga.Popup.Rule.t(), :width | :height, pos_integer()) ::
           pos_integer()
-  defp resolve_float_dim(rule, dim, viewport_size) do
+  def resolve_float_dim(rule, dim, viewport_size) do
     val =
       case dim do
         :width -> rule.width || rule.size || {:percent, 50}

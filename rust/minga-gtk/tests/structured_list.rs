@@ -164,9 +164,9 @@ fn exercise_drawers() {
             tone: StructuredListTone::Error,
             flags: ROW_TINTED | ROW_EDGE_MARK,
             title: b"undefined function foo/0".to_vec(),
-            subtitle: Vec::new(),
             badge: b"expert".to_vec(),
             meta: b"12:4".to_vec(),
+            ..StructuredListRow::default()
         },
         StructuredListRow {
             id: 20,
@@ -174,9 +174,9 @@ fn exercise_drawers() {
             tone: StructuredListTone::Warning,
             flags: ROW_TINTED | ROW_EDGE_MARK,
             title: b"unused variable bar".to_vec(),
-            subtitle: Vec::new(),
             badge: b"elixir".to_vec(),
             meta: b"18:2".to_vec(),
+            ..StructuredListRow::default()
         },
     ];
     let diag_focused = GuiStructuredList {
@@ -186,7 +186,6 @@ fn exercise_drawers() {
         focused: 1,
         flags: FLAG_REQUIRES_FOCUS_FOR_HIT_TESTING,
         selected_id: 10,
-        current_id: 0,
         title: b"Diagnostics".to_vec(),
         hints: vec![StructuredListHint {
             key: b"q".to_vec(),
@@ -194,9 +193,9 @@ fn exercise_drawers() {
             action_id: b"close".to_vec(),
             accessibility_label: b"Close Diagnostics".to_vec(),
         }],
-        empty: EmptyList::default(),
         replace_rows: 1,
         rows: diag_rows.clone(),
+        ..GuiStructuredList::default()
     };
 
     // 1. Focused Diagnostics row click emits visit with displayed offer and row id.
@@ -285,9 +284,9 @@ fn exercise_drawers() {
             action_id: b"close".to_vec(),
             accessibility_label: b"Close Quickfix".to_vec(),
         }],
-        empty: EmptyList::default(),
         replace_rows: 1,
         rows: qf_rows.clone(),
+        ..GuiStructuredList::default()
     };
     quickfix.show(qf_base.clone());
     paint(&window);
@@ -404,8 +403,7 @@ fn quickfix_row(id: u64, title: &[u8], subtitle: &[u8]) -> StructuredListRow {
         flags: ROW_TITLE_ACCENT | ROW_TITLE_TRUNCATE_HEAD,
         title: title.to_vec(),
         subtitle: subtitle.to_vec(),
-        badge: Vec::new(),
-        meta: Vec::new(),
+        ..StructuredListRow::default()
     }
 }
 

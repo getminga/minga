@@ -1262,9 +1262,9 @@ struct PreparedChrome: Sendable {
     var conversationPlacement: GUICellRect??
     var completion: CompletionPopupProjection??
     var completionSelection: CompletionSelectionProjection?
-    var hover: HoverPopupProjection??
-    var signatureHelp: SignatureHelpProjection??
-    var floatPopup: FloatPopupProjection??
+    var hoverCard: Wire.PopoverCard??
+    var signatureHelpCard: Wire.PopoverCard??
+    var floatPopupCard: Wire.PopoverCard??
     var fileTree: FileTreeProjection?
     var fileTreeSelection: FileTreeSelectionProjection?
     var gitStatus: GitStatusProjection?
@@ -1280,7 +1280,7 @@ struct PreparedChrome: Sendable {
     var configState: Wire.ConfigState?
     var menuBar: [Wire.MenuBarItem]?
     var extensionOverlay: [Wire.ExtensionOverlayEntry]?
-    var extensionPanels: [Wire.ExtensionPanelEntry]?
+    var extensionPanelCards: [Wire.PopoverCard]?
     var searchState: MingaSearchState?
     var focusOwner: Wire.FocusOwner?
 
@@ -1309,9 +1309,15 @@ struct PreparedChrome: Sendable {
         // Editor popups.
         if !chrome.hasSameCompletion(as: previous) { out.completion = .some(CompletionPopupProjection.projected(from: chrome)) }
         if !chrome.hasSameCompletionSelection(as: previous) { out.completionSelection = CompletionSelectionProjection.projected(from: chrome) }
-        if !chrome.hasSameHover(as: previous) { out.hover = .some(HoverPopupProjection.projected(from: chrome)) }
-        if !chrome.hasSameSignatureHelp(as: previous) { out.signatureHelp = .some(SignatureHelpProjection.projected(from: chrome)) }
-        if !chrome.hasSameFloatPopup(as: previous) { out.floatPopup = .some(FloatPopupProjection.projected(from: chrome)) }
+        if !chrome.hasSamePopoverCard(for: Wire.PopoverCardSurface.hover.rawValue, cardID: 0, as: previous) {
+            out.hoverCard = .some(Wire.PopoverCard.projected(surface: .hover, from: chrome))
+        }
+        if !chrome.hasSamePopoverCard(for: Wire.PopoverCardSurface.signatureHelp.rawValue, cardID: 0, as: previous) {
+            out.signatureHelpCard = .some(Wire.PopoverCard.projected(surface: .signatureHelp, from: chrome))
+        }
+        if !chrome.hasSamePopoverCard(for: Wire.PopoverCardSurface.floatPopup.rawValue, cardID: 0, as: previous) {
+            out.floatPopupCard = .some(Wire.PopoverCard.projected(surface: .floatPopup, from: chrome))
+        }
         // Sidebar surfaces.
         if !chrome.hasSameFileTree(as: previous) { out.fileTree = FileTreeProjection.projected(from: chrome) }
         if !chrome.hasSameFileTreeSelection(as: previous) { out.fileTreeSelection = FileTreeSelectionProjection.projected(from: chrome) }
@@ -1337,7 +1343,9 @@ struct PreparedChrome: Sendable {
         if !chrome.hasSameMenuBar(as: previous) { out.menuBar = Wire.MenuBarItem.projected(from: chrome) }
         // Extension chrome.
         if !chrome.hasSameExtensionOverlay(as: previous) { out.extensionOverlay = Wire.ExtensionOverlayEntry.projected(from: chrome) }
-        if !chrome.hasSameExtensionPanels(as: previous) { out.extensionPanels = Wire.ExtensionPanelEntry.projected(from: chrome) }
+        if !chrome.hasSamePopoverCards(for: Wire.PopoverCardSurface.extensionPanel.rawValue, as: previous) {
+            out.extensionPanelCards = Wire.PopoverCard.projectedAll(surface: .extensionPanel, from: chrome)
+        }
         if !chrome.hasSameSearchState(as: previous) { out.searchState = chrome.searchState }
         if !chrome.hasSameFocusOwner(as: previous), let owner = chrome.focusOwner {
             out.focusOwner = Wire.FocusOwner(responder: owner.responder, surface: owner.surface, windowID: owner.windowID, generation: owner.generation)
@@ -1869,37 +1877,27 @@ extension CommandDispatcher {
             )
             impact.formUnion(.editorOverlay)
         }
-        if let hover = chrome.hover {
+        if let hover = chrome.hoverCard {
             if let hover {
-                guiState.hoverPopupState.update(
-                    visible: true, anchorRow: hover.anchorRow, anchorCol: hover.anchorCol,
-                    focused: hover.focused, scrollOffset: hover.scrollOffset,
-                    rawLines: hover.lines, openAction: hover.offer
-                )
+                guiState.hoverCardState.update(hover)
             } else {
-                guiState.hoverPopupState.hide()
+                guiState.hoverCardState.hide()
             }
             impact.formUnion(.editorOverlay)
         }
-        if let help = chrome.signatureHelp {
+        if let help = chrome.signatureHelpCard {
             if let help {
-                guiState.signatureHelpState.update(
-                    visible: true, anchorRow: help.anchorRow, anchorCol: help.anchorCol,
-                    activeSignature: help.activeSignature, activeParameter: help.activeParameter,
-                    rawSignatures: help.signatures
-                )
+                guiState.signatureHelpCardState.update(help)
             } else {
-                guiState.signatureHelpState.hide()
+                guiState.signatureHelpCardState.hide()
             }
             impact.formUnion(.editorOverlay)
         }
-        if let popup = chrome.floatPopup {
+        if let popup = chrome.floatPopupCard {
             if let popup {
-                guiState.floatPopupState.update(
-                    visible: true, width: popup.width, height: popup.height, title: popup.title, lines: popup.lines
-                )
+                guiState.floatPopupCardState.update(popup)
             } else {
-                guiState.floatPopupState.hide()
+                guiState.floatPopupCardState.hide()
             }
             impact.formUnion(.windowOverlay)
         }
@@ -1951,63 +1949,57 @@ struct CompletionSelectionProjection: Sendable {
     }
 }
 
-/// The visible hover popup a chrome snapshot holds, with the offer the core paired with it.
-struct HoverPopupProjection: Sendable {
-    let anchorRow: UInt16
-    let anchorCol: UInt16
-    let focused: Bool
-    let scrollOffset: UInt16
-    let lines: [Wire.HoverLine]
-    /// The paired offer, or `.hidden` when the core paired none, so an absent offer clears the footer.
-    let offer: Wire.HoverOffer
-
-    /// The hover popup `chrome` holds, or nil while it is hidden.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> HoverPopupProjection? {
-        chrome.hover.map { hover in
-            HoverPopupProjection(
-                anchorRow: hover.anchorRow, anchorCol: hover.anchorCol, focused: hover.focused,
-                scrollOffset: hover.scrollOffset, lines: hover.lines.map(Wire.HoverLine.init),
-                offer: hover.offer.map(Wire.HoverOffer.init) ?? .hidden
-            )
-        }
+extension Wire.PopoverCard {
+    nonisolated static func projected(surface: Wire.PopoverCardSurface, from chrome: MingaChromeSnapshot) -> Wire.PopoverCard? {
+        chrome.popoverCard(for: surface.rawValue, cardID: 0).map(Wire.PopoverCard.init)
     }
-}
 
-/// The visible signature help a chrome snapshot holds.
-struct SignatureHelpProjection: Sendable {
-    let anchorRow: UInt16
-    let anchorCol: UInt16
-    let activeSignature: UInt8
-    let activeParameter: UInt8
-    let signatures: [Wire.Signature]
-
-    /// The signature help `chrome` holds, or nil while it is hidden.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> SignatureHelpProjection? {
-        chrome.signatureHelp.map { help in
-            SignatureHelpProjection(
-                anchorRow: help.anchorRow, anchorCol: help.anchorCol,
-                activeSignature: help.activeSignature, activeParameter: help.activeParameter,
-                signatures: help.signatures.map { signature in
-                    Wire.Signature(
-                        label: signature.label, documentation: signature.documentation,
-                        parameters: signature.parameters.map { Wire.SignatureParameter(label: $0.label, documentation: $0.documentation) }
-                    )
-                }
-            )
-        }
+    nonisolated static func projectedAll(surface: Wire.PopoverCardSurface, from chrome: MingaChromeSnapshot) -> [Wire.PopoverCard] {
+        chrome.popoverCards(for: surface.rawValue).map(Wire.PopoverCard.init)
     }
-}
 
-/// The visible float popup a chrome snapshot holds.
-struct FloatPopupProjection: Sendable {
-    let width: UInt16
-    let height: UInt16
-    let title: String
-    let lines: [String]
-
-    /// The float popup `chrome` holds, or nil while it is hidden.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FloatPopupProjection? {
-        chrome.floatPopup.map { FloatPopupProjection(width: $0.width, height: $0.height, title: $0.title, lines: $0.lines) }
+    nonisolated init(_ card: MingaPopoverCard) {
+        self.init(
+            surface: Wire.PopoverCardSurface(rawValue: card.surfaceID) ?? .hover,
+            cardID: card.cardID,
+            offer: card.offer,
+            placement: Wire.PopoverPlacement(rawValue: card.placement) ?? .anchoredAbove,
+            sizeHint: Wire.PopoverSize(rawValue: card.sizeHint) ?? .medium,
+            extentKind: Wire.PopoverExtentKind(rawValue: card.extentKind) ?? .auto,
+            extentValue: card.extentValue,
+            anchorRow: card.anchorRow,
+            anchorCol: card.anchorCol,
+            focused: card.focused,
+            flags: Wire.PopoverCardFlags(rawValue: card.flags),
+            scrollOffset: card.scrollOffset,
+            title: card.title,
+            subtitle: card.subtitle,
+            badge: card.badge,
+            actions: card.actions.map {
+                Wire.PopoverAction(
+                    actionID: $0.actionID, label: $0.label, key: $0.key,
+                    accessibilityLabel: $0.accessibilityLabel,
+                    tone: Wire.PopoverTone(rawValue: $0.tone) ?? .none
+                )
+            },
+            blocks: card.blocks.map {
+                Wire.PopoverBlock(
+                    kind: Wire.PopoverBlockKind(rawValue: $0.kind) ?? .paragraph,
+                    tone: Wire.PopoverTone(rawValue: $0.tone) ?? .none,
+                    flags: Wire.PopoverBlockFlags(rawValue: $0.flags),
+                    level: $0.level, value: $0.value, id: $0.id,
+                    label: $0.label, text: $0.text,
+                    spans: $0.spans.map {
+                        Wire.PopoverSpan(
+                            tone: Wire.PopoverTone(rawValue: $0.tone) ?? .none,
+                            flags: Wire.PopoverSpanFlags(rawValue: $0.flags),
+                            linkID: $0.linkID, text: $0.text
+                        )
+                    },
+                    cells: $0.cells
+                )
+            }
+        )
     }
 }
 
@@ -2295,8 +2287,8 @@ extension CommandDispatcher {
             guiState.extensionOverlayState.update(overlay)
             impact.formUnion(.editorOverlay)
         }
-        if let panels = chrome.extensionPanels {
-            guiState.extensionPanelState.update(panels)
+        if let panels = chrome.extensionPanelCards {
+            guiState.extensionPanelsState.update(panels)
             impact.formUnion([.shell, .windowOverlay])
         }
     }

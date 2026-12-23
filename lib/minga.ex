@@ -23,9 +23,22 @@ defmodule Minga do
       mix minga path/to/file.ex
   """
 
-  @version Mix.Project.config()[:version]
+  @fallback_version Mix.Project.config()[:version]
 
   @doc "Returns the current Minga version."
   @spec version() :: String.t()
-  def version, do: @version
+  def version do
+    case Application.spec(:minga, :vsn) do
+      vsn when is_list(vsn) ->
+        List.to_string(vsn)
+
+      nil ->
+        _ = Application.load(:minga)
+
+        case Application.spec(:minga, :vsn) do
+          vsn when is_list(vsn) -> List.to_string(vsn)
+          nil -> @fallback_version
+        end
+    end
+  end
 end

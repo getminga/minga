@@ -193,8 +193,7 @@ private struct ActMenuEditorBoundsKey: PreferenceKey {
 }
 
 private enum EditorOverlayAction: Equatable, Sendable {
-    case openHover(offer: UInt64, action: UInt16)
-    case focusHover(offer: UInt64)
+    case popoverAction(surface: Wire.PopoverCardSurface, offer: UInt64, actionID: String, rowID: UInt64)
     case selectCompletion(generation: UInt32, itemID: String)
 }
 
@@ -210,28 +209,45 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if let content = input.signatureHelpState.content {
+            let sigCard = input.signatureHelpCardState.card
+            if sigCard.isVisible {
                 GeometryReader { viewport in
-                    anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .above, maxHeight: 220, viewportSize: viewport.size, anchorCellHeight: geometry.actMenuGridCellSize?.height) { placement in
+                    anchoredOverlay(row: Int(sigCard.anchorRow), col: Int(sigCard.anchorCol), preferredSide: sigCard.placement == .anchoredBelow ? .below : .above, maxHeight: 220, viewportSize: viewport.size, anchorCellHeight: geometry.actMenuGridCellSize?.height) { placement in
                         if placement.maxHeight > 0 {
-                            SignatureHelpOverlay(state: input.signatureHelpState)
-                                .frame(maxWidth: max(0, viewport.size.width - Spacing.md), alignment: .leading)
+                            PopoverCardView(
+                                card: sigCard,
+                                scrollState: input.signatureHelpCardState,
+                                maxWidth: max(0, min(600, viewport.size.width - Spacing.md)),
+                                sendAction: translatedAction {
+                                    switch $0 {
+                                    case .trigger(let surface, let offer, let actionID, let rowID):
+                                        .popoverAction(surface: surface, offer: offer, actionID: actionID, rowID: rowID)
+                                    }
+                                }
+                            )
                         }
                     }
                 }
                 .zIndex(10)
             }
 
-            if let content = input.hoverPopupState.content {
+            let hoverCard = input.hoverCardState.card
+            if hoverCard.isVisible {
                 GeometryReader { viewport in
-                    anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .above, maxHeight: 300, viewportSize: viewport.size, protectedCaret: geometry.presentedCaret, anchorCellHeight: geometry.actMenuGridCellSize?.height) { placement in
+                    let caret = hoverCard.flags.contains(.protectCaret) ? geometry.presentedCaret : nil
+                    anchoredOverlay(row: Int(hoverCard.anchorRow), col: Int(hoverCard.anchorCol), preferredSide: hoverCard.placement == .anchoredBelow ? .below : .above, maxHeight: 300, viewportSize: viewport.size, protectedCaret: caret, anchorCellHeight: geometry.actMenuGridCellSize?.height) { placement in
                         if placement.maxHeight > 0 {
-                            HoverPopupOverlay(state: input.hoverPopupState, maxWidth: max(0, viewport.size.width - Spacing.md), sendAction: translatedAction {
-                                switch $0 {
-                                case .activate(let offer, let action): .openHover(offer: offer, action: action)
-                                case .focus(let offer): .focusHover(offer: offer)
+                            PopoverCardView(
+                                card: hoverCard,
+                                scrollState: input.hoverCardState,
+                                maxWidth: max(0, min(480, viewport.size.width - Spacing.md)),
+                                sendAction: translatedAction {
+                                    switch $0 {
+                                    case .trigger(let surface, let offer, let actionID, let rowID):
+                                        .popoverAction(surface: surface, offer: offer, actionID: actionID, rowID: rowID)
+                                    }
                                 }
-                            })
+                            )
                         }
                     }
                 }
@@ -961,9 +977,10 @@ public struct ContentView<EditorSurface: View>: View {
                 viewportHeight: rightPaneHeight,
                 sendAction: translatedAction { (action: EditorOverlayAction) in
                     switch action {
-                    case .openHover(let offer, let action): .hoverOpen(offer: offer, action: action)
-                    case .focusHover(let offer): .hoverFocus(offer: offer)
-                    case .selectCompletion(let generation, let itemID): .semanticItemActivate(surface: .completion, intent: 1, generation: generation, itemID: Data(itemID.utf8))
+                    case .popoverAction(let surface, let offer, let actionID, let rowID):
+                        .surfaceAction(surface: .popoverCard(surface), offer: offer, actionID: actionID, rowID: rowID)
+                    case .selectCompletion(let generation, let itemID):
+                        .semanticItemActivate(surface: .completion, intent: 1, generation: generation, itemID: Data(itemID.utf8))
                     }
                 },
                 frameProbe: frameProbe
@@ -1177,56 +1194,63 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
 
-    // MARK: - Extension Panels (gui_extension_panel, 0x9D)
+    // MARK: - Extension Panels (`gui_popover_card`, surface 131)
 
-    /// One extension panel rendered as a themed card.
+    /// One extension panel rendered as a shared popover card.
     @ViewBuilder
     private func extensionPanelCard(
-        _ panel: Wire.ExtensionPanelEntry,
+        _ panel: Wire.PopoverCard,
         theme: ThemeColors
     ) -> some View {
-        ExtensionPanelView(panel: panel)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.treeBg)
+        PopoverCardView(
+            card: panel,
+            sendAction: translatedAction(FrontendActionComposition.outbound)
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.treeBg)
     }
 
-    /// Resolves an extension panel's requested cross-axis size (`sizeType`/`sizeValue`)
-    /// to points. `sizeType` 0 = percent of `basis`; 1 = lines/columns (× `cellExtent`).
-    /// Clamped to `[minimum, basis * 0.8]` so a panel can neither vanish nor crowd out
-    /// the editor.
+    /// Resolves an extension panel's requested cross-axis size to points.
+    /// Clamped to `[minimum, basis * 0.8]` so a panel can neither vanish nor crowd out the editor.
     nonisolated static func panelCrossSize(
-        sizeType: UInt8,
-        sizeValue: UInt8,
+        extentKind: Wire.PopoverExtentKind,
+        extentValue: UInt16,
         cellExtent: CGFloat,
         basis: CGFloat,
         minimum: CGFloat
     ) -> CGFloat {
-        let requested: CGFloat = sizeType == 0
-            ? basis * CGFloat(sizeValue) / 100
-            : CGFloat(sizeValue) * cellExtent
+        let requested: CGFloat
+        switch extentKind {
+        case .percent:
+            requested = basis * CGFloat(extentValue) / 100
+        case .lines:
+            requested = CGFloat(extentValue) * cellExtent
+        case .auto:
+            requested = basis * 0.3
+        }
         return min(max(requested, minimum), basis * 0.8)
     }
 
     private func panelCrossSize(
-        _ panel: Wire.ExtensionPanelEntry,
+        _ panel: Wire.PopoverCard,
         cellExtent: CGFloat,
         basis: CGFloat,
         minimum: CGFloat
     ) -> CGFloat {
         Self.panelCrossSize(
-            sizeType: panel.sizeType,
-            sizeValue: panel.sizeValue,
+            extentKind: panel.extentKind,
+            extentValue: panel.extentValue,
             cellExtent: cellExtent,
             basis: basis,
             minimum: minimum
         )
     }
 
-    /// Right-docked extension panels (position 1), shown as a sidebar column sized to
+    /// Right-docked extension panels (`dockRight`), shown as a sidebar column sized to
     /// the widest panel's requested size.
     @ViewBuilder
     private func extensionRightPanels(_ input: ShellHostInput) -> some View {
-        let panels = input.extensionPanelState.panels(forPosition: 1)
+        let panels = input.extensionPanelsState.cards(for: .dockRight)
         let theme = input.currentTheme
         if !panels.isEmpty {
             let cw = editorGeometry().cellWidth
@@ -1254,11 +1278,11 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
 
-    /// Bottom-docked extension panels (position 0), shown above the status bar, sized to
+    /// Bottom-docked extension panels (`dockBottom`), shown above the status bar, sized to
     /// the tallest panel's requested size.
     @ViewBuilder
     private func extensionBottomPanels(_ input: ShellHostInput) -> some View {
-        let panels = input.extensionPanelState.panels(forPosition: 0)
+        let panels = input.extensionPanelsState.cards(for: .dockBottom)
         let theme = input.currentTheme
         if !panels.isEmpty {
             let ch = editorGeometry().cellHeight
@@ -1284,19 +1308,19 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
 
-    /// Floating extension panels (position 2), centered over the workspace.
+    /// Floating extension panels (`floating`), centered over the workspace.
     @ViewBuilder
     private func extensionFloatPanels(_ input: WindowOverlayHostInput) -> some View {
-        let panels = input.extensionPanelState.panels(forPosition: 2)
+        let panels = input.extensionPanelsState.cards(for: .floating)
         let theme = input.currentTheme
         if !panels.isEmpty {
-            VStack(spacing: 12) {
+            VStack(spacing: Spacing.lg) {
                 ForEach(panels) { panel in
                     extensionPanelCard(panel, theme: theme)
                         .frame(maxWidth: 500)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8)
+                            RoundedRectangle(cornerRadius: Radius.lg)
                                 .stroke(theme.treeSeparatorFg.opacity(0.4))
                         )
                         .shadow(radius: 12)
@@ -1356,12 +1380,22 @@ public struct ContentView<EditorSurface: View>: View {
             .padding(.top, Spacing.md)
             .padding(.bottom, StatusBarView.height)
 
-        if input.floatPopupState.content != nil {
+        let floatCard = input.floatPopupCardState.card
+        if floatCard.isVisible {
+            if floatCard.flags.contains(.dismissOnOutsideClick) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        sendAction?(.surfaceAction(surface: .popoverCard(.floatPopup), offer: floatCard.offer, actionID: "close", rowID: 0))
+                    }
+            }
             let geo = editorGeometry()
-            FloatPopupOverlay(
-                state: input.floatPopupState,
-                cellWidth: geo.cellWidth,
-                cellHeight: geo.cellHeight
+            PopoverCardView(
+                card: floatCard,
+                scrollState: input.floatPopupCardState,
+                maxWidth: max(240, 82 * geo.cellWidth),
+                maxHeight: floatCard.extentKind == .lines && floatCard.extentValue > 0 ? CGFloat(floatCard.extentValue) * geo.cellHeight : nil,
+                sendAction: translatedAction(FrontendActionComposition.outbound)
             )
         }
 

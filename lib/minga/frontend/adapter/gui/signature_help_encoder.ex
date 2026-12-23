@@ -1,7 +1,6 @@
 defmodule Minga.Frontend.Adapter.GUI.SignatureHelpEncoder do
   @moduledoc false
 
-  alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.SignatureHelp
@@ -9,17 +8,6 @@ defmodule Minga.Frontend.Adapter.GUI.SignatureHelpEncoder do
   alias Minga.RenderModel.UI.SignatureHelp.Signature
 
   @op_gui_signature_help Opcodes.gui_signature_help()
-
-  @spec encode(SignatureHelp.t(), Caches.t()) :: {binary() | nil, Caches.t()}
-  def encode(%SignatureHelp{} = model, %Caches{} = caches) do
-    fp = fingerprint(model)
-
-    if fp != caches.last_signature_help_fp do
-      {encode_command(model), %{caches | last_signature_help_fp: fp}}
-    else
-      {nil, caches}
-    end
-  end
 
   @spec encode_command(SignatureHelp.t()) :: binary()
   def encode_command(%SignatureHelp{visible?: false}), do: <<@op_gui_signature_help, 0::8>>
@@ -38,14 +26,6 @@ defmodule Minga.Frontend.Adapter.GUI.SignatureHelpEncoder do
     model.signatures
     |> Enum.reduce(writer, &encode_signature/2)
     |> Writer.finish()
-  end
-
-  @spec fingerprint(SignatureHelp.t()) :: term()
-  defp fingerprint(%SignatureHelp{visible?: false}), do: :hidden
-
-  defp fingerprint(%SignatureHelp{} = model) do
-    {model.visible?, model.anchor_row, model.anchor_col, model.active_signature,
-     model.active_parameter, model.signatures}
   end
 
   @spec encode_signature(Signature.t(), Writer.t()) :: Writer.t()

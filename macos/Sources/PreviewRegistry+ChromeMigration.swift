@@ -33,23 +33,25 @@ extension PreviewRegistry {
 
     static func migrationExtensionPanelPreview() -> some View {
         let theme = PreviewFixtures.theme()
-        let panel = Wire.ExtensionPanelEntry(
-            extensionName: "review", panelID: "chrome", title: "Extension overview",
-            position: 1, sizeType: 0, sizeValue: 30, visible: true,
+        let card = Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 1, offer: 1,
+            placement: .dockRight, sizeHint: .medium, extentKind: .percent, extentValue: 30,
+            title: "Extension overview", subtitle: "review",
             blocks: [
-                .text("The frontend renders extension-owned semantic content."),
-                .table(columns: ["Surface", "Status"], rows: [["Sidebar", "Ready"], ["Overlay", "Review"]], selected: 1),
-                .keyValue(pairs: [(key: "Workspace", value: "minga"), (key: "Files", value: "3 changed")]),
-                .separator,
-                .progress(label: "Review progress", percent: 0.65),
-                .tree(nodes: [Wire.PanelTreeNode(label: "Sources", expanded: true, children: [
-                    Wire.PanelTreeNode(label: "Views", expanded: true, children: [
-                        Wire.PanelTreeNode(label: "Chrome.swift", expanded: false, children: [])
-                    ])
-                ])])
+                Wire.PopoverBlock(kind: .paragraph, text: "The frontend renders extension-owned semantic content."),
+                Wire.PopoverBlock(kind: .tableHeader, cells: ["Surface", "Status"]),
+                Wire.PopoverBlock(kind: .tableRow, cells: ["Sidebar", "Ready"]),
+                Wire.PopoverBlock(kind: .tableRow, flags: [.selected], cells: ["Overlay", "Review"]),
+                Wire.PopoverBlock(kind: .keyValue, label: "Workspace", text: "minga"),
+                Wire.PopoverBlock(kind: .keyValue, label: "Files", text: "3 changed"),
+                Wire.PopoverBlock(kind: .rule),
+                Wire.PopoverBlock(kind: .progress, value: 6500, label: "Review progress", text: "65%"),
+                Wire.PopoverBlock(kind: .treeRow, flags: [.expandable, .expanded], level: 0, label: "Sources"),
+                Wire.PopoverBlock(kind: .treeRow, flags: [.expandable, .expanded], level: 1, label: "Views"),
+                Wire.PopoverBlock(kind: .treeRow, level: 2, label: "Chrome.swift"),
             ]
         )
-        return ExtensionPanelView(panel: panel)
+        return PopoverCardView(card: card)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(theme.editorBg)
             .environment(theme)
@@ -58,15 +60,20 @@ extension PreviewRegistry {
 
     static func migrationFloatPopupPreview() -> some View {
         let theme = PreviewFixtures.theme()
-        let state = FloatPopupState()
-        state.update(visible: true, width: 54, height: 14, title: "Workspace help", lines: [
-            "SPC p  Project commands",
-            "SPC b  Switch buffer",
-            "SPC w  Window commands",
-            "",
-            "Float popups retain editor-cell-derived bounds."
-        ])
-        return FloatPopupOverlay(state: state, cellWidth: 8, cellHeight: 18)
+        let card = Wire.PopoverCard(
+            surface: .floatPopup, offer: 1, placement: .floating, sizeHint: .large,
+            extentKind: .lines, extentValue: 14,
+            flags: [.selectableText, .dismissOnOutsideClick],
+            title: "Workspace help",
+            blocks: [
+                "SPC p  Project commands",
+                "SPC b  Switch buffer",
+                "SPC w  Window commands",
+                "",
+                "Float popups retain editor-cell-derived bounds."
+            ].map { Wire.PopoverBlock(kind: .paragraph, text: $0) }
+        )
+        return PopoverCardView(card: card, maxWidth: 54 * 8, maxHeight: 14 * 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(theme.editorBg)
             .environment(theme)

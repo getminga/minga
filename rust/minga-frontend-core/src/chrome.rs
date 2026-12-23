@@ -69,8 +69,11 @@ mod drawers;
 mod extensions;
 mod install_output_drawer;
 mod output_drawer;
+mod popover_cards;
 mod shell;
 pub use install_output_drawer::InstallOutputDrawer;
+pub use popover_cards::PopoverCardChrome;
+use popover_cards::stage_popover_card;
 pub use shell::NOTIFICATIONS_VERSION;
 mod sidebar;
 
@@ -224,6 +227,7 @@ pub struct Chrome {
     sidebars: Option<Arc<GuiSidebars>>,
     observatory: Option<Arc<ObservatoryChrome>>,
     structured_lists: [Option<Arc<StructuredListChrome>>; 2],
+    popover_cards: BTreeMap<(u8, u64), Arc<PopoverCardChrome>>,
     /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
     notifications: Option<Arc<[NotificationCard]>>,
     edit_timeline: Option<Arc<GuiEditTimeline>>,
@@ -448,9 +452,12 @@ impl Chrome {
         other: &Chrome,
         surface: StructuredListSurface,
     ) -> bool {
+        let Some(index) = structured_list_index(surface) else {
+            return true;
+        };
         same_arc(
-            self.structured_lists[structured_list_index(surface)].as_ref(),
-            other.structured_lists[structured_list_index(surface)].as_ref(),
+            self.structured_lists[index].as_ref(),
+            other.structured_lists[index].as_ref(),
         )
     }
 
@@ -460,13 +467,12 @@ impl Chrome {
         other: &Chrome,
         surface: StructuredListSurface,
     ) -> bool {
+        let Some(index) = structured_list_index(surface) else {
+            return true;
+        };
         same_arc(
-            self.structured_lists[structured_list_index(surface)]
-                .as_ref()
-                .map(|d| &d.rows),
-            other.structured_lists[structured_list_index(surface)]
-                .as_ref()
-                .map(|d| &d.rows),
+            self.structured_lists[index].as_ref().map(|d| &d.rows),
+            other.structured_lists[index].as_ref().map(|d| &d.rows),
         )
     }
 
@@ -509,7 +515,7 @@ impl Chrome {
 
     /// The last structured list command that landed for `surface`, with the rows of its offer; offer 0 is hidden.
     pub fn structured_list(&self, surface: StructuredListSurface) -> Option<&StructuredListChrome> {
-        self.structured_lists[structured_list_index(surface)].as_deref()
+        self.structured_lists[structured_list_index(surface)?].as_deref()
     }
 
     /// The last file tree command, hidden or not, with the selections merged into it since.
@@ -1257,17 +1263,23 @@ impl Chrome {
                 }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;
-                    let index = structured_list_index(list.surface_id);
-                    chrome.structured_lists[index] =
-                        stage_structured_list(chrome.structured_lists[index].as_ref(), list);
-                    let open = chrome.structured_lists[index]
-                        .as_deref()
-                        .is_some_and(StructuredListChrome::visible);
-                    let kind = match list.surface_id {
-                        StructuredListSurface::Diagnostics => SurfaceKind::DiagnosticsDrawer,
-                        StructuredListSurface::Quickfix => SurfaceKind::QuickfixDrawer,
-                    };
-                    chrome.open.insert(kind, open);
+                    if let Some(index) = structured_list_index(list.surface_id) {
+                        chrome.structured_lists[index] =
+                            stage_structured_list(chrome.structured_lists[index].as_ref(), list);
+                        let open = chrome.structured_lists[index]
+                            .as_deref()
+                            .is_some_and(StructuredListChrome::visible);
+                        let kind = match list.surface_id {
+                            StructuredListSurface::Diagnostics => SurfaceKind::DiagnosticsDrawer,
+                            StructuredListSurface::Quickfix => SurfaceKind::QuickfixDrawer,
+                            #[allow(unreachable_patterns)]
+                            _ => continue,
+                        };
+                        chrome.open.insert(kind, open);
+                    }
+                }
+                Command::GuiPopoverCard(card) => {
+                    stage_popover_card(&mut chrome, card);
                 }
                 Command::GuiNotifications(notifications) => {
                     check_notifications(notifications)?;
@@ -1894,9 +1906,11 @@ fn minga_cursors(sections: &WindowSections) -> Option<Arc<[PaneMingaCursor]>> {
     Some(cursors.into())
 }
 
-fn structured_list_index(surface: StructuredListSurface) -> usize {
+fn structured_list_index(surface: StructuredListSurface) -> Option<usize> {
     match surface {
-        StructuredListSurface::Diagnostics => 0,
-        StructuredListSurface::Quickfix => 1,
+        StructuredListSurface::Diagnostics => Some(0),
+        StructuredListSurface::Quickfix => Some(1),
+        #[allow(unreachable_patterns)]
+        _ => None,
     }
 }

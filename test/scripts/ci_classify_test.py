@@ -105,9 +105,14 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         self.assert_stays_rust_only(self.classify("rust/reference/Cargo.toml"))
 
     def test_ordinary_swift_file_skips_release_link(self):
-        decisions = self.classify("macos/Sources/MingaApp.swift")
+        decisions = self.classify("macos/Sources/Views/Shared/ThemeColors.swift")
         self.assertEqual(decisions["swift"], "true")
         self.assertEqual(decisions["swift_release_link"], "false")
+
+    def test_swift_file_with_if_debug_runs_release_link(self):
+        decisions = self.classify("macos/Sources/MingaApp.swift")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["swift_release_link"], "true")
 
     def test_macos_project_yml_runs_release_link(self):
         decisions = self.classify("macos/project.yml")
@@ -117,6 +122,75 @@ class ClassifyChangedPathsTest(unittest.TestCase):
     def test_elixir_suite_workflow_does_not_trigger_swift(self):
         decisions = self.classify(".github/workflows/elixir-suite.yml")
         self.assertEqual(decisions["swift"], "false")
+
+    def test_release_erts_mix_file_skips_swift_and_runs_release(self):
+        decisions = self.classify("mix/release_erts.ex")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["release"], "true")
+
+    def test_dialyzer_mix_task_skips_swift(self):
+        decisions = self.classify("mix/tasks/dialyzer.incremental.ex")
+        self.assertEqual(decisions["swift"], "false")
+
+    def test_protocol_generator_runs_swift(self):
+        decisions = self.classify("mix/protocol_generator.ex")
+        self.assertEqual(decisions["swift"], "true")
+
+    def test_conformance_gen_task_runs_swift(self):
+        decisions = self.classify("lib/mix/tasks/conformance.gen.ex")
+        self.assertEqual(decisions["swift"], "true")
+
+    def test_app_assemble_task_runs_release(self):
+        decisions = self.classify("mix/tasks/app.assemble.ex")
+        self.assertEqual(decisions["release"], "true")
+
+    def test_macos_only_pr_skips_elixir_and_keeps_swift(self):
+        decisions = self.classify(
+            "macos/Sources/MingaApp.swift",
+            "macos/project.yml",
+        )
+        self.assertEqual(decisions["elixir"], "false")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["rust_only"], "false")
+
+    def test_release_workflow_only_pr_skips_elixir_and_swift(self):
+        decisions = self.classify(".github/workflows/release.yml")
+        self.assertEqual(decisions["elixir"], "false")
+        self.assertEqual(decisions["release"], "true")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["rust_only"], "false")
+
+    def test_mixed_macos_and_elixir_pr_runs_both(self):
+        decisions = self.classify("macos/Sources/MingaApp.swift", "lib/minga.ex")
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["swift"], "true")
+
+    def test_elixir_and_ci_workflow_changes_run_elixir(self):
+        for path in ("lib/minga.ex", "mix.exs", ".github/workflows/ci.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(self.classify(path)["elixir"], "true")
+
+    def test_script_tests_only_pr_skips_elixir_swift_and_release(self):
+        decisions = self.classify("test/scripts/ci_classify_test.py")
+        self.assertEqual(decisions["elixir"], "false")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["release"], "false")
+
+    def test_paths_read_by_elixir_tests_keep_elixir_enabled(self):
+        for path in (
+            "macos/Resources/bin/minga",
+            "macos/AGENTS.md",
+            "scripts/release_erts_sources.json",
+            "scripts/build-release-erts.py",
+            "scripts/check_conformance_recovery",
+            "scripts/test_macos_unit",
+            "scripts/xcode_build_settings.py",
+            "test/scripts/stamp_rolling_app_test.exs",
+            "test/scripts/stamp_rolling_app_test.py",
+            "test/scripts/lsp_process_cleanup_test.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.classify(path)["elixir"], "true")
 
 
 if __name__ == "__main__":

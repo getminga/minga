@@ -538,6 +538,10 @@ private func measureTranscriptAccounting(
 @MainActor
 private func makeFactories(probe: NativeBenchmarkProbe) -> NativeRenderFactories {
     var factories = NativeRenderFactories.production
+    factories.makeLibrary = { device in
+        (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+            ?? NativeRenderFactories.production.makeLibrary(device)
+    }
     factories.makeBuffer = { device, length, options in
         probe.recordBufferAllocation(bytes: length)
         return device.makeBuffer(length: length, options: options)
@@ -580,6 +584,10 @@ private func measureCapacityRecovery(
 ) async -> NativeCapacityRecoveryMeasurement {
     let completionQueue = ControlledCompletionQueue()
     var factories = NativeRenderFactories.production
+    factories.makeLibrary = { device in
+        (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+            ?? NativeRenderFactories.production.makeLibrary(device)
+    }
     factories.observeCompletion = { _, completion in completionQueue.append(completion) }
     factories.present = { _ in }
     factories.reportFailure = { failure in

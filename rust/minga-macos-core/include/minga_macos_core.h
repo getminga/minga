@@ -1466,6 +1466,68 @@ bool minga_chrome_snapshot_structured_list_empty_action(const MingaChromeSnapsho
 bool minga_chrome_snapshot_same_structured_list(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
 /** Whether both hold the very structured list rows one replacement sent for `surface_id`; a metadata update since keeps them. */
 bool minga_chrome_snapshot_same_structured_list_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+
+/** Header of one committed visible popover card surface (`gui_popover_card`, 0xBC). Enum fields carry wire bytes. */
+typedef struct MingaPopoverCard {
+    uint8_t surface_id;
+    uint64_t card_id;
+    uint64_t offer;
+    uint8_t placement;
+    uint8_t size_hint;
+    uint8_t extent_kind;
+    uint16_t extent_value;
+    uint16_t anchor_row;
+    uint16_t anchor_col;
+    uint8_t focused;
+    uint8_t flags;
+    uint16_t scroll_offset;
+    MingaBytes title;
+    MingaBytes subtitle;
+    MingaBytes badge;
+    size_t action_count;
+    size_t block_count;
+} MingaPopoverCard;
+
+/** One action offered by a popover card. */
+typedef struct MingaPopoverAction {
+    MingaBytes action_id;
+    MingaBytes label;
+    MingaBytes key;
+    MingaBytes accessibility_label;
+    uint8_t tone;
+} MingaPopoverAction;
+
+/** One content block inside a popover card body. */
+typedef struct MingaPopoverBlock {
+    uint8_t kind;
+    uint8_t tone;
+    uint8_t flags;
+    uint8_t level;
+    uint16_t value;
+    uint64_t id;
+    MingaBytes label;
+    MingaBytes text;
+    size_t span_count;
+    size_t cell_count;
+} MingaPopoverBlock;
+
+/** One styled inline span inside a popover block. */
+typedef struct MingaPopoverSpan {
+    uint8_t tone;
+    uint8_t flags;
+    uint64_t link_id;
+    MingaBytes text;
+} MingaPopoverSpan;
+
+size_t minga_chrome_snapshot_popover_card_count(const MingaChromeSnapshot *snapshot, uint8_t surface_id);
+bool minga_chrome_snapshot_popover_card_at(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaPopoverCard *out);
+bool minga_chrome_snapshot_popover_card(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t card_id, MingaPopoverCard *out);
+bool minga_chrome_snapshot_popover_card_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t card_id, size_t index, MingaPopoverAction *out);
+bool minga_chrome_snapshot_popover_card_block(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t card_id, size_t index, MingaPopoverBlock *out);
+bool minga_chrome_snapshot_popover_card_span(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t card_id, size_t block_index, size_t index, MingaPopoverSpan *out);
+bool minga_chrome_snapshot_popover_card_cell(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t card_id, size_t block_index, size_t index, MingaBytes *out);
+bool minga_chrome_snapshot_same_popover_card(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t card_id);
+bool minga_chrome_snapshot_same_popover_cards(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
 /** Writes the visible output drawer; false while it is hidden. */
 bool minga_chrome_snapshot_output_drawer(const MingaChromeSnapshot *snapshot, MingaOutputDrawer *out);
 bool minga_chrome_snapshot_output_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaOutputDrawerRow *out);

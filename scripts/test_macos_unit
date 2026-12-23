@@ -887,39 +887,45 @@ def approval_geometry_action(run):
     }
 
 
-def run_approval_geometry(root, products, run, action):
+def run_approval_geometry(root, products, run, action, *, reuse_prebuilt=False):
     started = time.monotonic()
     log = run / "approval-geometry.log"
     errors = action["validation_errors"]
     try:
         sources = [root / name for name in ("macos/Sources", "macos/Packages/MingaProtocol/Package.swift", "macos/Packages/MingaProtocol/Sources", "macos/Packages/MingaRustCore/Package.swift", "macos/Packages/MingaRustCore/Sources", "macos/TestSupport", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
         before = geometry_manifest(sources)
-        command = [
-            "xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry",
-            "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent),
-            *xcode_build_settings.job_limit_args(),
-            *XCODEBUILD_SETTINGS, *xcode_build_settings.local_cache_settings(),
-            "-destination", "platform=macOS",
-        ]
-        action["command"], action["executed"] = command, True
-        build_started = time.monotonic()
-        try:
-            with log.open("w") as stream:
-                with xcode_build_settings.xcodebuild_lock():
-                    action["exit_code"] = subprocess.run(command, cwd=root / "macos", stdout=stream, stderr=subprocess.STDOUT, check=False, timeout=300).returncode
-        finally:
-            action["build_seconds"] = time.monotonic() - build_started
-            print(f"[timing] Native approval-geometry build: {action['build_seconds']:.1f}s", flush=True)
-        if action["exit_code"] != 0:
-            raise ValueError(f"Geometry host/observer build exited {action['exit_code']}; log={log}")
-        if before != geometry_manifest(sources):
-            raise ValueError("Geometry source/build graph changed during the build")
         observer = products / "Debug/minga-approval-geometry"
         app = products / "Debug/MingaApprovalHost.app"
         host = app / "Contents/MacOS/MingaApprovalHost"
-        if not os.access(observer, os.X_OK) or not os.access(host, os.X_OK):
-            raise ValueError("Current geometry host/observer executable is missing")
-        artifacts = geometry_manifest([observer, app, products / "Debug/MingaUI.framework"])
+        framework = products / "Debug/MingaUI.framework"
+        if reuse_prebuilt and os.access(observer, os.X_OK) and os.access(host, os.X_OK) and framework.exists():
+            action["command"], action["executed"], action["exit_code"], action["build_seconds"] = [], True, 0, 0.0
+            log.write_text("Reused MingaApprovalGeometry products built by MingaUnitTests\n")
+            print("[timing] Native approval-geometry build: 0.0s (reused)", flush=True)
+        else:
+            command = [
+                "xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry",
+                "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent),
+                *xcode_build_settings.job_limit_args(),
+                *XCODEBUILD_SETTINGS, *xcode_build_settings.local_cache_settings(),
+                "-destination", "platform=macOS",
+            ]
+            action["command"], action["executed"] = command, True
+            build_started = time.monotonic()
+            try:
+                with log.open("w") as stream:
+                    with xcode_build_settings.xcodebuild_lock():
+                        action["exit_code"] = subprocess.run(command, cwd=root / "macos", stdout=stream, stderr=subprocess.STDOUT, check=False, timeout=300).returncode
+            finally:
+                action["build_seconds"] = time.monotonic() - build_started
+                print(f"[timing] Native approval-geometry build: {action['build_seconds']:.1f}s", flush=True)
+            if action["exit_code"] != 0:
+                raise ValueError(f"Geometry host/observer build exited {action['exit_code']}; log={log}")
+            if before != geometry_manifest(sources):
+                raise ValueError("Geometry source/build graph changed during the build")
+            if not os.access(observer, os.X_OK) or not os.access(host, os.X_OK):
+                raise ValueError("Current geometry host/observer executable is missing")
+        artifacts = geometry_manifest([observer, app, framework])
         action["source_manifest"], action["product_manifest"] = before, artifacts
         evidence = run / "approval-geometry"
         evidence.mkdir()
@@ -1023,7 +1029,7 @@ def run_focused_tests(root, common, products, run, output, raw_selectors, skip_b
     only_flags = [f"-only-testing:{selector}" for selector in selectors]
     command = [
         "xcodebuild", "test-without-building", "-xctestrun", str(plans[0]),
-        "-destination", "platform=macOS", *only_flags, "-resultBundlePath", str(bundle),
+        "-destination", "platform=macOS", "-enableCodeCoverage", "NO", *only_flags, "-resultBundlePath", str(bundle),
     ]
     started = time.monotonic()
     with log.open("w") as stream:
@@ -1094,7 +1100,7 @@ def main():
         for name, selectors, input_plan in selections:
             bundle = run / f"{name}.xcresult"
             log = run / f"{name}.log"
-            command = ["xcodebuild", "test-without-building", "-xctestrun", str(input_plan), "-destination", "platform=macOS", *selectors, "-resultBundlePath", str(bundle)]
+            command = ["xcodebuild", "test-without-building", "-xctestrun", str(input_plan), "-destination", "platform=macOS", "-enableCodeCoverage", "NO", *selectors, "-resultBundlePath", str(bundle)]
             action_started = time.monotonic()
             receipt = dict(unit_receipt)
             focus_policy = next((item for item in actions if item["name"] == "focus-policy"), {})
@@ -1167,7 +1173,7 @@ def main():
         hosted_before = geometry_manifest([products / "Debug/MingaTestHost.app"]) if not preparation_errors else None
         plans_before = {str(p.resolve()): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(products.glob("*.xctestrun"))}
         # MingaApprovalHost isolates approval geometry inside the shared DerivedData tree without touching MingaTestHost.
-        run_approval_geometry(root, products, run, geometry)
+        run_approval_geometry(root, products, run, geometry, reuse_prebuilt=not preparation_errors)
         if not preparation_errors:
             geometry["validation_errors"].extend(
                 f"infrastructure: geometry changed the hosted replay product: {error}"

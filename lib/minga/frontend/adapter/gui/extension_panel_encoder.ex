@@ -1,7 +1,6 @@
 defmodule Minga.Frontend.Adapter.GUI.ExtensionPanelEncoder do
   @moduledoc false
 
-  alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.ExtensionPanel
@@ -18,17 +17,6 @@ defmodule Minga.Frontend.Adapter.GUI.ExtensionPanelEncoder do
   alias Minga.RenderModel.UI.ExtensionPanel.Panel
 
   @op_gui_extension_panel Opcodes.gui_extension_panel()
-
-  @spec encode(ExtensionPanel.t(), Caches.t()) :: {binary() | nil, Caches.t()}
-  def encode(%ExtensionPanel{} = model, %Caches{} = caches) do
-    fp = fingerprint(model)
-
-    if fp != caches.last_extension_panel_fp do
-      {encode_command(model), %{caches | last_extension_panel_fp: fp}}
-    else
-      {nil, caches}
-    end
-  end
 
   @spec encode_command(ExtensionPanel.t()) :: binary()
   def encode_command(%ExtensionPanel{} = model) do
@@ -48,9 +36,6 @@ defmodule Minga.Frontend.Adapter.GUI.ExtensionPanelEncoder do
     |> Writer.payload16(:payload, payload)
     |> Writer.finish()
   end
-
-  @spec fingerprint(ExtensionPanel.t()) :: term()
-  defp fingerprint(%ExtensionPanel{} = model), do: model.panels
 
   @spec encode_panel(Panel.t(), Writer.t()) :: Writer.t()
   defp encode_panel(%Panel{} = panel, %Writer{} = writer) do

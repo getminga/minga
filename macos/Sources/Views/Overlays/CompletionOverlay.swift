@@ -94,7 +94,7 @@ public struct CompletionOverlay: View {
                 .overlay(theme.popupBorder.opacity(0.4))
             ScrollView(.vertical, showsIndicators: true) {
                 // The same styled text view hover uses, so Markdown looks alike on both.
-                HoverSelectableDocument(content: .document(lines: content.documentation), theme: theme, maximumWidth: popupWidth - 2 * Spacing.lg, sendAction: nil, selectable: false)
+                HoverSelectableDocument(content: .document(lines: content.documentation), theme: theme, maximumWidth: popupWidth - 2 * Spacing.lg, selectable: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.md)

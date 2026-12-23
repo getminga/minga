@@ -7,6 +7,17 @@ struct GUIObservationGuardrailTests {
         let path: String
         let contents: String
         let sanitized: String
+        let tokens: [String]
+        let tokenSet: Set<String>
+
+        init(path: String, contents: String, sanitized: String) {
+            self.path = path
+            self.contents = contents
+            self.sanitized = sanitized
+            let tokens = GUIObservationGuardrailTests.identifierTokens(in: sanitized)
+            self.tokens = tokens
+            self.tokenSet = Set(tokens)
+        }
     }
 
     private static let bannedTerms: Set<String> = [
@@ -42,19 +53,17 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/EditorChrome/TasksDrawerState.swift#TasksDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/TaskReviewPaneState.swift#TaskReviewPaneState": "protocol presentation owner",
         "Sources/Views/Extensions/ExtensionOverlayState.swift#ExtensionOverlayState": "protocol presentation owner",
-        "Sources/Views/Extensions/ExtensionPanelState.swift#ExtensionPanelState": "protocol presentation owner",
         "Sources/Views/Overlays/ActMenuState.swift#ActMenuState": "protocol presentation owner",
         "Sources/Views/Overlays/CompletionState.swift#CompletionState": "protocol presentation owner",
-        "Sources/Views/Overlays/FloatPopupState.swift#FloatPopupState": "protocol presentation owner",
-        "Sources/Views/Overlays/HoverPopupState.swift#HoverPopupState": "protocol presentation owner",
         "Sources/Views/Overlays/LatencyHUDState.swift#LatencyHUDState": "local diagnostics observable state",
         "Sources/Views/Overlays/MenuBarState.swift#MenuBarState": "protocol presentation owner",
         "Sources/Views/Overlays/MinibufferState.swift#MinibufferState": "protocol presentation owner",
         "Sources/Views/Overlays/NotificationCenterState.swift#NotificationCenterState": "protocol presentation owner",
         "Sources/Views/Overlays/PickerState.swift#PickerState": "protocol presentation owner",
+        "Sources/Views/Overlays/PopoverCardState.swift#PopoverCardState": "protocol presentation owner",
+        "Sources/Views/Overlays/PopoverCardCollectionState.swift#PopoverCardCollectionState": "protocol presentation owner",
         "Sources/Views/Overlays/ProtocolErrorState.swift#ProtocolErrorState": "protocol presentation owner",
         "Sources/Views/Overlays/ResyncState.swift#ResyncState": "protocol presentation owner",
-        "Sources/Views/Overlays/SignatureHelpState.swift#SignatureHelpState": "protocol presentation owner",
         "Sources/Views/Overlays/WhichKeyState.swift#WhichKeyState": "protocol presentation owner",
         "Sources/Views/Settings/ExternalToolsSettingsState.swift#ExternalToolsSettingsState": "settings external tools observable state",
         "Sources/Views/Settings/SettingsState.swift#SettingsState": "settings observable state",
@@ -91,9 +100,9 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Overlays/ActMenuState.swift: @ObservationIgnored public let keyboardPresentation = ApprovalKeyboardPresentation()": "native keyboard draw receipt, not rendered state",
         "Sources/Views/Overlays/ActMenuState.swift: @ObservationIgnored public let requestPresentation = ApprovalKeyboardPresentation()": "native request draw receipt, not rendered state",
         "Sources/Views/Overlays/CompletionState.swift: @ObservationIgnored private let localPresentationStore: LocalPresentationStore": "stable local presentation dependency; owned preview fields remain observed",
-        "Sources/Views/Overlays/HoverPopupState.swift: @ObservationIgnored private weak var pointerSurface: NSView?": "discardable hit-test geometry handle; hover content remains observed",
-        "Sources/Views/Overlays/HoverPopupState.swift: @ObservationIgnored private weak var scrollingDocument: NSView?": "discardable native scroll hit target; hover content remains observed",
-        "Sources/Views/Overlays/HoverPopupState.swift: @ObservationIgnored private var scrollingOfferID: UInt64?": "identity of the mounted scroll target, not rendered state",
+        "Sources/Views/Overlays/PopoverCardState.swift: @ObservationIgnored private weak var pointerSurface: NSView?": "discardable hit-test geometry handle; popover card content remains observed",
+        "Sources/Views/Overlays/PopoverCardState.swift: @ObservationIgnored private weak var scrollingDocument: NSView?": "discardable native scroll hit target; popover card content remains observed",
+        "Sources/Views/Overlays/PopoverCardState.swift: @ObservationIgnored private var scrollingOfferID: UInt64?": "identity of the mounted scroll target, not rendered state",
         "Sources/Views/Overlays/PickerState.swift: @ObservationIgnored private let localPresentationStore: LocalPresentationStore": "stable local presentation dependency; owned preview fields remain observed",
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored private let themeBacking = GUIThemeBacking()": "stable dependency reference; backing fields are observed",
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored private let windowContentBacking: GUIWindowContentBacking": "stable dependency reference; backing fields are observed",
@@ -120,8 +129,7 @@ struct GUIObservationGuardrailTests {
         var reviewActionIdentities: [String] = []
 
         for source in try productionSources() {
-            let identifiers = Set(identifierTokens(in: source.sanitized))
-            for term in Self.bannedTerms.intersection(identifiers).sorted() {
+            for term in Self.bannedTerms.intersection(source.tokenSet).sorted() {
                 violations.append("\(source.path): banned identifier `\(term)`")
             }
             for read in try discardedCorrelationReads(in: source.sanitized) {
@@ -179,13 +187,18 @@ struct GUIObservationGuardrailTests {
                 violations.append("\(source.path): banned editor presentation fragment `\(fragment)`")
             }
 
-            let range = NSRange(source.sanitized.startIndex..<source.sanitized.endIndex, in: source.sanitized)
-            for banned in removedFieldPatterns
-            where banned.regex.firstMatch(in: source.sanitized, range: range) != nil {
-                violations.append("\(source.path): banned removed FrameState authority `frameState.\(banned.field)`")
+            if source.sanitized.contains("frameState") {
+                let range = NSRange(source.sanitized.startIndex..<source.sanitized.endIndex, in: source.sanitized)
+                for banned in removedFieldPatterns
+                where banned.regex.firstMatch(in: source.sanitized, range: range) != nil {
+                    violations.append("\(source.path): banned removed FrameState authority `frameState.\(banned.field)`")
+                }
             }
-            if preparedWindowUpdatesPattern.firstMatch(in: source.sanitized, range: range) != nil {
-                violations.append("\(source.path): banned fragmented authority `PreparedWindowUpdates`")
+            if source.sanitized.contains("PreparedWindowUpdates") {
+                let range = NSRange(source.sanitized.startIndex..<source.sanitized.endIndex, in: source.sanitized)
+                if preparedWindowUpdatesPattern.firstMatch(in: source.sanitized, range: range) != nil {
+                    violations.append("\(source.path): banned fragmented authority `PreparedWindowUpdates`")
+                }
             }
         }
 
@@ -253,9 +266,8 @@ struct GUIObservationGuardrailTests {
 
         let sources = try productionSources()
         for source in sources {
-            let identifiers = Set(identifierTokens(in: source.sanitized))
             for term in allowedPaths.keys.sorted()
-            where identifiers.contains(term) && !allowedPaths[term, default: []].contains(source.path) {
+            where source.tokenSet.contains(term) && !allowedPaths[term, default: []].contains(source.path) {
                 violations.append("\(source.path): `\(term)` is outside its correlation boundary")
             }
         }
@@ -267,8 +279,9 @@ struct GUIObservationGuardrailTests {
             ],
         ]
         for (accessor, expected) in exactAccessorOccurrences {
-            let actual = Dictionary(uniqueKeysWithValues: sources.compactMap { source in
-                let count = identifierTokens(in: source.sanitized).count { $0 == accessor }
+            let actual = Dictionary(uniqueKeysWithValues: sources.compactMap { source -> (String, Int)? in
+                guard source.tokenSet.contains(accessor) else { return nil }
+                let count = source.tokens.count { $0 == accessor }
                 return count == 0 ? nil : (source.path, count)
             })
             if actual != expected {
@@ -302,7 +315,7 @@ struct GUIObservationGuardrailTests {
         """##
         let sanitizedAllowed = Self.sanitizeSwiftSource(allowed)
         #expect(try revisionDrivenIdentityCalls(in: sanitizedAllowed).isEmpty)
-        #expect(!Set(identifierTokens(in: sanitizedAllowed)).contains("ObservableObject"))
+        #expect(!Set(Self.identifierTokens(in: sanitizedAllowed)).contains("ObservableObject"))
 
         let rejected = """
         view.id(revision)
@@ -355,7 +368,7 @@ struct GUIObservationGuardrailTests {
         #expect(source.sanitized.contains("private var pending: [GUIFrameImpact: Pending] = [:]"))
         #expect(source.sanitized.contains("expectedFrame: metrics.expectedNativeDrawFrame(domain: domain)"))
         #expect(source.sanitized.contains("func frameNativeDrawProbe("))
-        #expect(identifierTokens(in: source.sanitized).count { $0 == "pending" } == 12)
+        #expect(source.tokens.count { $0 == "pending" } == 12)
     }
 
     private static let cachedProductionSources: Result<[ProductionSource], Error> = Result {
@@ -419,7 +432,7 @@ struct GUIObservationGuardrailTests {
         let originalLines = source.contents.split(separator: "\n", omittingEmptySubsequences: false)
         let sanitizedLines = source.sanitized.split(separator: "\n", omittingEmptySubsequences: false)
         return zip(originalLines, sanitizedLines).compactMap { original, sanitized in
-            guard identifierTokens(in: String(sanitized)).contains("ObservationIgnored") else { return nil }
+            guard Self.identifierTokens(in: String(sanitized)).contains("ObservationIgnored") else { return nil }
             return "\(source.path): \(original.trimmingCharacters(in: .whitespaces))"
         }
     }
@@ -462,11 +475,11 @@ struct GUIObservationGuardrailTests {
                     bodies.contains { body in
                         let sanitizedBody = Self.sanitizeSwiftSource(body)
                         return containsCorrelationIdentity(in: sanitizedBody)
-                            || identifierTokens(in: sanitizedBody).contains(where: aliases.contains)
+                            || Self.identifierTokens(in: sanitizedBody).contains(where: aliases.contains)
                     }
                 } ?? false
             guard containsCorrelationIdentity(in: argument)
-                    || identifierTokens(in: argument).contains(where: aliases.contains)
+                    || Self.identifierTokens(in: argument).contains(where: aliases.contains)
                     || interpolationViolation else { return nil }
             let callRange = matchRange.lowerBound..<cursor
             let reported = original.flatMap { correspondingSlice(callRange, from: source, in: $0) }
@@ -613,7 +626,7 @@ struct GUIObservationGuardrailTests {
                       let valueRange = Range(match.range(at: 2), in: source) else { continue }
                 let name = String(source[nameRange])
                 let value = String(source[valueRange])
-                let aliasesCorrelation = identifierTokens(in: value).contains(where: aliases.contains)
+                let aliasesCorrelation = Self.identifierTokens(in: value).contains(where: aliases.contains)
                 if containsCorrelationIdentity(in: value) || aliasesCorrelation {
                     changed = aliases.insert(name).inserted || changed
                 }
@@ -627,7 +640,7 @@ struct GUIObservationGuardrailTests {
     }
 
     private func containsCorrelationIdentity(in expression: String) -> Bool {
-        let identifiers = identifierTokens(in: expression).map { $0.lowercased() }
+        let identifiers = Self.identifierTokens(in: expression).map { $0.lowercased() }
         guard !identifiers.isEmpty else { return false }
         if identifiers.contains(where: {
             $0 == "frameid"
@@ -647,7 +660,7 @@ struct GUIObservationGuardrailTests {
         return compact.range(of: #"(?:^|[^.A-Za-z0-9_])generation\b"#, options: .regularExpression) != nil
     }
 
-    private func identifierTokens(in source: String) -> [String] {
+    private static func identifierTokens(in source: String) -> [String] {
         source.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
     }
 

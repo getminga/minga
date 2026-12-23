@@ -170,7 +170,6 @@ targets:
           - "PreviewRegistry.swift"
           - "PreviewRegistry+*.swift"
           - "PreviewSnapshotPolicy.swift"
-          - "Renderer/CoreTextShaders.metal"
           # MingaUI-owned (Slice 3)
           - "Protocol/OutboundAction.swift"
           - "FrontendActionComposition.swift"
@@ -233,8 +232,6 @@ targets:
     sources:
       - path: Sources/MingaApp.swift
         type: file
-      - path: Sources/Renderer/CoreTextShaders.metal
-        type: file
       - path: Resources
         type: group
         excludes:
@@ -267,6 +264,15 @@ targets:
       - target: MingaCore
       - target: MingaIPC
     postCompileScripts:
+      - name: Copy Metal shader library
+        script: |
+          mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          cp "${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib
       - name: Copy CLI launchers
         script: |
           mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin"
@@ -298,9 +304,6 @@ targets:
     sources:
       - path: TestSupport/MingaTestHost/MingaTestHost.swift
         type: file
-      # Preserve Bundle.main's real default.metallib for existing native tests.
-      - path: Sources/Renderer/CoreTextShaders.metal
-        type: file
     settings:
       base:
         PRODUCT_NAME: MingaTestHost
@@ -312,15 +315,22 @@ targets:
         embed: true
       - target: MingaUI
       - target: MingaCore
+    postCompileScripts:
+      - name: Copy Metal shader library
+        script: |
+          mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          cp "${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib
 
   MingaApprovalHost:
     type: application
     platform: macOS
     sources:
       - path: TestSupport/MingaTestHost/MingaTestHost.swift
-        type: file
-      # Preserve Bundle.main's real default.metallib for approval-geometry rendering.
-      - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
       base:
@@ -332,6 +342,17 @@ targets:
       - package: MingaProtocol
         embed: true
       - target: MingaUI
+      - target: MingaCore
+    postCompileScripts:
+      - name: Copy Metal shader library
+        script: |
+          mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          cp "${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib
 
   MingaTests:
     type: bundle.unit-test
@@ -351,8 +372,6 @@ targets:
       - path: Sources/PreviewRegistry+StoryboardPixels.swift
         type: file
       - path: Sources/PreviewSnapshotPolicy.swift
-        type: file
-      - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
       base:
@@ -375,8 +394,6 @@ targets:
         type: group
       - path: Tests/SharedTestSupport
         type: group
-      - path: Sources/Renderer/CoreTextShaders.metal
-        type: file
     settings:
       base:
         PRODUCT_NAME: MingaHostedTests
@@ -440,8 +457,6 @@ targets:
       - path: Tests/SharedTestSupport/WindowWire.swift
         type: file
       - path: Tests/SharedTestSupport/WindowWireValues.swift
-        type: file
-      - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
       base:
@@ -513,8 +528,6 @@ targets:
         type: file
       - path: Tests/SharedTestSupport/CoreWindowCheck.swift
         type: file
-      - path: Sources/Renderer/CoreTextShaders.metal
-        type: file
       # The launchpad watermark (MingaLogo) and other catalog assets must be
       # bundled for previews; the app target gets them via `path: Resources`.
       - path: Resources/Assets.xcassets
@@ -534,6 +547,16 @@ targets:
         embed: true
       - target: MingaUI
       - target: MingaCore
+    postCompileScripts:
+      - name: Copy Metal shader library
+        script: |
+          mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          cp "${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib
 
 schemes:
   Minga:
@@ -542,11 +565,13 @@ schemes:
         Minga: all
   MingaUnitTests:
     build:
-      # Build the shipping module and app probes first, without making Minga an application host or embedding tests in its deep-signed product.
+      # Build the shipping module, app probes, and approval-geometry binaries in one build-for-testing pass, without making Minga an application host or embedding tests in its deep-signed product.
       parallelizeBuild: true
       targets:
         Minga: all
         MingaTestHost: [test]
+        MingaApprovalHost: [test]
+        MingaApprovalGeometry: [test]
         MingaTests: [test]
         MingaHostedTests: [test]
     test:

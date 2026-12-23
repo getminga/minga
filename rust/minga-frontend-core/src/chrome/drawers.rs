@@ -72,18 +72,7 @@ pub(super) fn stage_structured_list(
 }
 
 fn clone_without_rows(list: &GuiStructuredList) -> GuiStructuredList {
-    GuiStructuredList {
-        surface_id: list.surface_id,
-        placement: list.placement,
-        offer: list.offer,
-        focused: list.focused,
-        flags: list.flags,
-        selected_id: list.selected_id,
-        current_id: list.current_id,
-        title: list.title.clone(),
-        hints: list.hints.clone(),
-        empty: list.empty.clone(),
-        replace_rows: list.replace_rows,
-        rows: Vec::new(),
-    }
+    let mut copy = list.clone();
+    copy.rows.clear();
+    copy
 }

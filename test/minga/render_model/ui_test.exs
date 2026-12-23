@@ -17,9 +17,7 @@ defmodule Minga.RenderModel.UITest do
       assert ui.sidebars == nil
       assert ui.file_tree == nil
       assert ui.extension_overlay == nil
-      assert ui.extension_panel == nil
-      assert ui.hover_popup == nil
-      assert ui.float_popup == nil
+      assert ui.popover_cards == nil
     end
   end
 end

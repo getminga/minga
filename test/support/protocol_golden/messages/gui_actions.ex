@@ -777,38 +777,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       )
     ]
 
-    diagnostics =
-      [{"close", 0, 0, :close}, {"visit", 1, @max64, {:visit, @max64}}] ++
-        for(
-          {kind, cmd} <- [{2, :lsp_restart}, {3, :tool_manage}, {4, :lsp_info}],
-          do: {Atom.to_string(cmd), kind, 0, {:remedy, cmd}}
-        )
-
-    diagnostics =
-      for {label, kind, target, term} <- diagnostics do
-        a(
-          "diagnostics_drawer_action",
-          label,
-          record(offer: u64(3), kind: u8(kind), target: u64(target)),
-          {:diagnostics_drawer_action, 3, term}
-        )
-      end
-
-    quickfix = [
-      a(
-        "quickfix_drawer_action",
-        "close",
-        record(offer: u64(3), kind: u8(0), row: u32(0)),
-        {:quickfix_drawer_action, 3, :close}
-      ),
-      a(
-        "quickfix_drawer_action",
-        "visit",
-        record(offer: u64(3), kind: u8(1), row: u32(1)),
-        {:quickfix_drawer_action, 3, {:visit, 0}}
-      )
-    ]
-
     outputs = [
       output("close", [kind: u8(0)], :close),
       output("visit", [kind: u8(1), row_id: u32(7)], {:visit, 7}),
@@ -834,7 +802,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       )
     ]
 
-    tasks ++ diagnostics ++ quickfix ++ outputs ++ install_output() ++ surface_actions()
+    tasks ++ outputs ++ install_output() ++ surface_actions()
   end
 
   # From docs/GUI_PROTOCOL.md (0x89), which lands before the BEAM decodes the kind (#6045, #6046).

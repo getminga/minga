@@ -919,23 +919,21 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("CompletionState", "Sources/Views/Overlays/CompletionState.swift", [
                 "@ObservationIgnored private let localPresentationStore: LocalPresentationStore",
             ]),
-            ("HoverPopupState", "Sources/Views/Overlays/HoverPopupState.swift", [
+            ("PopoverCardState", "Sources/Views/Overlays/PopoverCardState.swift", [
                 "@ObservationIgnored private weak var pointerSurface: NSView?",
                 "@ObservationIgnored private weak var scrollingDocument: NSView?",
                 "@ObservationIgnored private var scrollingOfferID: UInt64?",
             ]),
-            ("SignatureHelpState", "Sources/Views/Overlays/SignatureHelpState.swift", []),
+            ("PopoverCardCollectionState", "Sources/Views/Overlays/PopoverCardCollectionState.swift", []),
             ("MinibufferState", "Sources/Views/Overlays/MinibufferState.swift", []),
             ("PickerState", "Sources/Views/Overlays/PickerState.swift", [
                 "@ObservationIgnored private let localPresentationStore: LocalPresentationStore",
             ]),
             ("WhichKeyState", "Sources/Views/Overlays/WhichKeyState.swift", []),
-            ("FloatPopupState", "Sources/Views/Overlays/FloatPopupState.swift", []),
             ("NotificationCenterState", "Sources/Views/Overlays/NotificationCenterState.swift", []),
             ("ProtocolErrorState", "Sources/Views/Overlays/ProtocolErrorState.swift", []),
             ("ResyncState", "Sources/Views/Overlays/ResyncState.swift", []),
             ("ExtensionOverlayState", "Sources/Views/Extensions/ExtensionOverlayState.swift", []),
-            ("ExtensionPanelState", "Sources/Views/Extensions/ExtensionPanelState.swift", []),
             ("FeedbackState", "Sources/Views/EditorChrome/FeedbackState.swift", [
                 "@ObservationIgnored private var showTask: Task<Void, Never>?",
                 "@ObservationIgnored private var holdTask: Task<Void, Never>?",

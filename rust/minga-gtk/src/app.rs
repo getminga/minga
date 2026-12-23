@@ -230,8 +230,13 @@ impl Shell {
             Box::new(Rc::clone(&editor)),
             Box::new(modeline::Modeline::new(sink.clone())),
         ];
+        let mut extension_panels = None;
         for kind in panels::KINDS {
-            surfaces.push(Box::new(panels::Panel::new(kind, sink.clone())));
+            let panel = Rc::new(panels::Panel::new(kind, sink.clone()));
+            if kind == minga_gtk::surface::SurfaceKind::Extension {
+                extension_panels = Some(Rc::clone(&panel));
+            }
+            surfaces.push(Box::new(panel));
         }
         surfaces.push(Box::new(file_tree::FileTree::new(sink.clone())));
         let mut list_drawers = Vec::new();
@@ -270,8 +275,11 @@ impl Shell {
         let task_review = Rc::new(task_review::TaskReviewSurface::new(sink.clone()));
         task_review.set_theme(default_roles.clone());
         surfaces.push(Box::new(Rc::clone(&task_review)));
+        let mut popover_popups = Vec::new();
         for kind in popups::KINDS {
-            surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
+            let popup = Rc::new(popups::Popup::new(kind, sink.clone()));
+            surfaces.push(Box::new(Rc::clone(&popup)));
+            popover_popups.push(popup);
         }
         surfaces.push(Box::new(notifications::NotificationStack::new(
             sink.clone(),
@@ -300,6 +308,8 @@ impl Shell {
         let (content, drawers_box) = layout(
             &surfaces,
             &list_drawers,
+            &popover_popups,
+            extension_panels.as_ref(),
             &tasks_drawer,
             &output_drawer,
             &install_output_drawer,
@@ -386,6 +396,31 @@ impl Shell {
                 caret_rect,
             }
         });
+        for popup in &popover_popups {
+            let weak_shell = Rc::downgrade(&shell);
+            let popup_widget = popup.widget();
+            popup.set_anchor_provider(move || {
+                let Some(shell) = weak_shell.upgrade() else {
+                    return minga_gtk::surface::popover_card::AnchorMetrics::default();
+                };
+                let metrics = shell.editor.cell_metrics();
+                let (origin_x, origin_y) = popup_widget
+                    .parent()
+                    .and_then(|parent| {
+                        shell
+                            .editor
+                            .widget()
+                            .compute_point(&parent, &gtk::graphene::Point::new(0.0, 0.0))
+                    })
+                    .map_or((0.0, 0.0), |p| (f64::from(p.x()), f64::from(p.y())));
+                minga_gtk::surface::popover_card::AnchorMetrics {
+                    cell_width: metrics.cell_w,
+                    cell_height: metrics.pitch,
+                    origin_x,
+                    origin_y,
+                }
+            });
+        }
         shell.install_keys();
         if !storyboard_mode {
             PUMP.with(|pump| *pump.borrow_mut() = Some(Rc::downgrade(&shell)));
@@ -1573,6 +1608,8 @@ fn update_resync_state(
 fn layout(
     surfaces: &[Box<dyn Surface>],
     list_drawers: &[Rc<drawers::StructuredListDrawer>],
+    popover_popups: &[Rc<popups::Popup>],
+    extension_panels: Option<&Rc<panels::Panel>>,
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
     output_drawer: &Rc<output_drawer::OutputDrawer>,
     install_output_drawer: &Rc<install_output_drawer::InstallOutputDrawer>,
@@ -1597,6 +1634,12 @@ fn layout(
     use minga_gtk::surface::SurfaceKind as K;
     for surface in surfaces {
         let kind = surface.kind();
+        if kind == K::Extension
+            && let Some(panels) = extension_panels
+        {
+            panels.mount_on_overlay(&panes);
+            continue;
+        }
         let widget = surface.widget();
         match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
@@ -1608,6 +1651,18 @@ fn layout(
                 panes.add_overlay(&widget);
                 if kind == K::Notifications {
                     notifications::anchor_stack(&panes, &widget, Vec::new());
+                } else if let Some(popup) = popover_popups.iter().find(|p| p.kind() == kind) {
+                    let weak_popup = Rc::downgrade(popup);
+                    let target = widget.downgrade();
+                    panes.connect_get_child_position(move |pane, child| {
+                        let target = target.upgrade()?;
+                        if child != &target {
+                            return None;
+                        }
+                        weak_popup
+                            .upgrade()?
+                            .position_in_overlay(pane.width(), pane.height())
+                    });
                 }
             }
             Placement::Window => window_overlays.push(widget),
@@ -1632,14 +1687,24 @@ fn layout(
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
     let structured_lists: Vec<_> = list_drawers.iter().map(Rc::downgrade).collect();
+    let popups_for_height: Vec<_> = popover_popups.iter().map(Rc::downgrade).collect();
+    let ext_panels_for_height = extension_panels.map(Rc::downgrade);
     let tasks = Rc::downgrade(tasks_drawer);
     let output = Rc::downgrade(output_drawer);
     let install_output = Rc::downgrade(install_output_drawer);
-    split_sizer.connect_resize(move |_, _w, h| {
+    split_sizer.connect_resize(move |_, w, h| {
         for drawer in &structured_lists {
             if let Some(drawer) = drawer.upgrade() {
                 drawer.set_available_height(h);
             }
+        }
+        for popup in &popups_for_height {
+            if let Some(popup) = popup.upgrade() {
+                popup.set_available_height(h);
+            }
+        }
+        if let Some(panels) = ext_panels_for_height.as_ref().and_then(|p| p.upgrade()) {
+            panels.set_available_size(w, h);
         }
         if let Some(drawer) = tasks.upgrade() {
             drawer.set_available_height(h);

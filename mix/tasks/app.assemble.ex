@@ -17,6 +17,9 @@ defmodule Mix.Tasks.App.Assemble do
       # Skip the Xcode/release builds if you already ran them:
       MIX_ENV=prod mix app.assemble --no-build
 
+      # Skip ad-hoc signing (for release pipelines that immediately apply Developer ID signing):
+      MIX_ENV=prod mix app.assemble --no-sign
+
       # Write the absolute successful product path for automation:
       MIX_ENV=prod mix app.assemble --output-path-file /tmp/minga-app-path
 
@@ -62,10 +65,13 @@ defmodule Mix.Tasks.App.Assemble do
   @spec run([String.t()]) :: :ok
   def run(args) do
     {opts, positional} =
-      OptionParser.parse!(args, strict: [no_build: :boolean, output_path_file: :string])
+      OptionParser.parse!(args,
+        strict: [no_build: :boolean, no_sign: :boolean, output_path_file: :string]
+      )
 
     if positional != [], do: Mix.raise("Unexpected arguments: #{Enum.join(positional, " ")}")
     no_build = Keyword.get(opts, :no_build, false)
+    no_sign = Keyword.get(opts, :no_sign, false)
     output_path_file = opts[:output_path_file]
 
     # A failed rerun must not leave a previous successful handoff available.
@@ -88,7 +94,10 @@ defmodule Mix.Tasks.App.Assemble do
       embed_release(app_bundle_path, release_path)
       install_cli_launchers(app_bundle_path, release_path)
 
-      codesign_bundle(app_bundle_path)
+      unless no_sign do
+        codesign_bundle(app_bundle_path)
+      end
+
       verify_bundle_linkage!(app_bundle_path)
 
       report_size(app_bundle_path)

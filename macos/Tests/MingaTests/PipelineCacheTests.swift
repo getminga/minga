@@ -127,6 +127,9 @@ struct PipelineCacheKeyTests {
         if let lib = try? device.makeDefaultLibrary(bundle: Bundle.main) {
             return (device, lib)
         }
+        if let lib = try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle) {
+            return (device, lib)
+        }
         let executableURL = Bundle.main.executableURL!
         let metallibURL = executableURL.deletingLastPathComponent()
             .appendingPathComponent("default.metallib")
@@ -184,6 +187,8 @@ struct PipelineCacheRoundTripTests {
 
         let library: MTLLibrary
         if let lib = try? device.makeDefaultLibrary(bundle: Bundle.main) {
+            library = lib
+        } else if let lib = try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle) {
             library = lib
         } else {
             let executableURL = Bundle.main.executableURL!

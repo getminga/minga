@@ -166,7 +166,8 @@ version = "2.0.0"
 # protocol_version 122 (#6008) extends gui_agent_chat section 0x1B (transcript_focus) with scroll_cmd and scroll_gen and adds gui_action chat_visible_anchor (0x88) for transcript scroll sync.
 # protocol_version 123 (#6045, #6046) adds gui_structured_list (0xBB, len32) and gui_action surface_action (0x89) as the shared resident list surface and semantic surface intent for native drawers.
 # protocol_version 124 (#6045, #6058) adds gui_popover_card (0xBC, len32) and disjoint popover surface IDs (128..255) on surface_action (0x89).
-protocol_version = 124
+# protocol_version 125 (#6045, #6046) retires gui_diagnostics_drawer (0xB3), gui_quickfix_drawer (0xB5), diagnostics_drawer_action (0x7B), quickfix_drawer_action (0x7D), diagnostics_drawer_row, and quickfix_drawer_row in favor of gui_structured_list (0xBB) and surface_action (0x89).
+protocol_version = 125
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1307,27 +1308,10 @@ consumers = ["swift", "rust"]
 skip = { go = "Finder and Terminal.app actions are specific to native macOS" }
 framing = "len16"
 
-# The Diagnostics split retains its rows for an offer; selection and focus updates do not send them again.
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_diagnostics_drawer"
-value = 0xB3
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len32"
-
 [[opcodes]]
 category = "gui_semantic"
 name = "gui_output_drawer"
 value = 0xB4
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len32"
-
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_quickfix_drawer"
-value = 0xB5
 direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len32"
@@ -1842,20 +1826,10 @@ value = 0x79
 name = "act_menu_target"
 value = 0x7A
 
-# Payload: offer(u64), kind(u8), target(u64). Kind 0 closes the offer, 1 visits the row id, and 2, 3, 4 run the offered check, install, or info remedy respectively. Target is 0 unless kind is 1.
-[[gui_actions]]
-name = "diagnostics_drawer_action"
-value = 0x7B
-
 # offer:u64, stream_instance:u32, kind:u8, then a kind-specific target.
 [[gui_actions]]
 name = "output_drawer_action"
 value = 0x7C
-
-# Payload: offer(u64), kind(u8), row(u32). Kind 0 closes the drawer and 1 visits the row with that id (its index plus one) in the offered list. Row is 0 unless kind is 1.
-[[gui_actions]]
-name = "quickfix_drawer_action"
-value = 0x7D
 
 # Payload: nonzero offer_id(u64) of a compact code hover.
 [[gui_actions]]
@@ -2713,23 +2687,6 @@ name = "tasks_drawer_hint"
 fields = [
   { name = "key", type = "string8" },
   { name = "label", type = "string16" },
-]
-
-[[structures]]
-name = "diagnostics_drawer_row"
-fields = [
-  { name = "id", type = "u64" },
-  { name = "severity", type = "u8" },
-  { name = "message", type = "string32" },
-  { name = "location", type = "string16" },
-  { name = "producer", type = "string32" },
-]
-
-[[structures]]
-name = "quickfix_drawer_row"
-fields = [
-  { name = "location", type = "string16" },
-  { name = "text", type = "string32" },
 ]
 
 [[structures]]
@@ -4369,34 +4326,6 @@ fields = [
   { name = "has_empty", type = "u8" },
   { name = "empty", type = "struct", element = "empty_list" },
   { name = "key_offer", type = "u64" },
-]
-
-# offer 0 is hidden. For a different offer or a keyframe, replace_rows is 1 and rows are complete. Other frames only update presentation metadata. Selected id 0 means no diagnostic row is selected; empty.title empty means no empty state. Severity is 1 error, 2 warning, 3 info, 4 hint.
-[[command_fields]]
-opcode = "gui_diagnostics_drawer"
-fields = [
-  { name = "offer", type = "u64" },
-  { name = "focused", type = "u8" },
-  { name = "selected_id", type = "u64" },
-  { name = "title", type = "string16" },
-  { name = "hints", type = "counted_array", count_type = "u8", element = "tasks_drawer_hint" },
-  { name = "empty", type = "struct", element = "empty_list" },
-  { name = "replace_rows", type = "u8" },
-  { name = "rows", type = "counted_array", count_type = "u32", element = "diagnostics_drawer_row" },
-]
-
-# Offer zero hides the drawer; otherwise it names the shared quickfix list on screen. For a different offer or a keyframe, replace_rows is 1 and rows are complete; other frames only update focus, selection and the current entry. Rows carry no id: a row's id is its index plus one. Selected id and current id 0 mean none.
-[[command_fields]]
-opcode = "gui_quickfix_drawer"
-fields = [
-  { name = "offer", type = "u64" },
-  { name = "focused", type = "u8" },
-  { name = "selected_id", type = "u32" },
-  { name = "current_id", type = "u32" },
-  { name = "title", type = "string16" },
-  { name = "hints", type = "counted_array", count_type = "u8", element = "tasks_drawer_hint" },
-  { name = "replace_rows", type = "u8" },
-  { name = "rows", type = "counted_array", count_type = "u32", element = "quickfix_drawer_row" },
 ]
 
 # Offer zero hides the drawer: replace_lines is 1 and every other field is zero or empty. Otherwise the offer names one install run of one extension.
