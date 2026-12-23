@@ -130,7 +130,7 @@ struct TemporalOffscreenMetalTests {
         }
     }
 
-    @Test("diagnostics draw error waves and warning dots and leave the sign column empty")
+    @Test("diagnostics draw error and warning waves and info dots and leave the sign column empty")
     @MainActor
     func diagnosticMarkShapes() async throws {
         guard let (device, queue) = requireDevice() else { return }
@@ -138,17 +138,18 @@ struct TemporalOffscreenMetalTests {
         let font = FontManager(name: "Menlo", size: 13, scale: CGFloat(scale))
         let cellW = Float(font.cellWidth) * scale
         let cellH = Float(font.cellHeight) * scale
-        let cols: UInt16 = 32, rows: UInt16 = 3
+        let cols: UInt16 = 32, rows: UInt16 = 4
         let width = Int(ceil(Float(cols) * cellW))
         let height = Int(ceil(Float(rows) * cellH))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.neutral
         let content = GUIWindowContent(
-            windowId: 1, fullRefresh: true, cursorRow: 2, cursorCol: 0, cursorShape: .block,
+            windowId: 1, fullRefresh: true, cursorRow: 3, cursorCol: 0, cursorShape: .block,
             scrollLeft: 0, rows: blankRows(startingAt: 1, count: rows), selection: nil, searchMatches: [],
             diagnosticUnderlines: [
                 .init(startRow: 0, startCol: 6, endRow: 0, endCol: 22, severity: .error),
                 .init(startRow: 1, startCol: 6, endRow: 1, endCol: 22, severity: .warning),
+                .init(startRow: 2, startCol: 6, endRow: 2, endCol: 22, severity: .info),
             ],
             documentHighlights: []
         )
@@ -161,14 +162,17 @@ struct TemporalOffscreenMetalTests {
         let gutter = Wire.WindowGutter(
             windowId: 1, contentRow: 0, contentCol: 0,
             contentHeight: rows, isActive: true, contentWidth: cols,
-            cursorLine: 2, lineNumberStyle: .absolute, lineNumberWidth: 4, signColWidth: 3,
+            cursorLine: 3, lineNumberStyle: .absolute, lineNumberWidth: 4, signColWidth: 3,
             entries: Wire.GutterEntries([
                 .init(bufLine: 0, displayType: .normal, signType: .none),
                 .init(bufLine: 1, displayType: .normal, signType: .none),
                 .init(bufLine: 2, displayType: .normal, signType: .none),
+                .init(bufLine: 3, displayType: .normal, signType: .none),
             ]),
             diagnosticOverview: Wire.DiagnosticOverview(revision: 1, marks: [
-                .init(line: 0, severity: .error), .init(line: 1, severity: .warning),
+                .init(line: 0, severity: .error),
+                .init(line: 1, severity: .warning),
+                .init(line: 2, severity: .info),
             ])
         )
         let outcome = await waiter.awaitOutcome {
@@ -187,9 +191,10 @@ struct TemporalOffscreenMetalTests {
         let signCenterX = Int((Float(CoreTextMetalRenderer.gutterLeftMarginPt) + 4) * scale + 4 * cellW)
         let errorY = Int(cellH * 0.5)
         let warningY = Int(cellH * 1.5)
+        let infoY = Int(cellH * 2.5)
         let background = Self.expectedColor(Self.neutral)
-        // Diagnostics never take the sign column: it stays background beside both lines.
-        for y in [errorY, warningY] {
+        // Diagnostics never take the sign column: it stays background beside all three lines.
+        for y in [errorY, warningY, infoY] {
             for x in (signCenterX - 4)...(signCenterX + 4) {
                 #expect(image.pixel(x: x, y: y).rgbDistanceSquared(to: background) < 0.025)
             }
@@ -205,6 +210,7 @@ struct TemporalOffscreenMetalTests {
         }
         let error = markHeights(row: 0)
         let warning = markHeights(row: 1)
+        let info = markHeights(row: 2)
         let firstError = try #require(error.firstIndex { $0 != nil })
         let lastError = try #require(error.lastIndex { $0 != nil })
         #expect(lastError - firstError >= Int(4 * cellW))
@@ -213,7 +219,12 @@ struct TemporalOffscreenMetalTests {
         let firstWarning = try #require(warning.firstIndex { $0 != nil })
         let lastWarning = try #require(warning.lastIndex { $0 != nil })
         #expect(lastWarning - firstWarning >= Int(4 * cellW))
-        #expect(warning[firstWarning...lastWarning].contains(nil))
+        #expect(warning[firstWarning...lastWarning].allSatisfy { $0 != nil })
+        #expect(Set(warning.compactMap { $0 }).count >= 2)
+        let firstInfo = try #require(info.firstIndex { $0 != nil })
+        let lastInfo = try #require(info.lastIndex { $0 != nil })
+        #expect(lastInfo - firstInfo >= Int(4 * cellW))
+        #expect(info[firstInfo...lastInfo].contains(nil))
     }
 
     @Test("a folded line's diagnostic shares the code baseline with expanded line spacing")
