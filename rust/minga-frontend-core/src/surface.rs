@@ -25,9 +25,9 @@ pub enum SurfaceKind {
     FileTree = 3,
     /// Any other sidebar the BEAM shows (`gui_sidebars`, `gui_git_status`, `gui_observatory`).
     Sidebar = 4,
-    /// Diagnostics (`gui_diagnostics_drawer`).
+    /// Diagnostics (`gui_structured_list`).
     DiagnosticsDrawer = 5,
-    /// Quickfix (`gui_quickfix_drawer`).
+    /// Quickfix (`gui_structured_list`).
     QuickfixDrawer = 6,
     /// Output (`gui_output_drawer`).
     OutputDrawer = 7,
