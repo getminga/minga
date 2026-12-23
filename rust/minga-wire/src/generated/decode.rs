@@ -205,6 +205,90 @@ fn read_picker_status_tone(cursor: &mut Cursor<'_>) -> Result<PickerStatusTone, 
     }
 }
 
+fn read_popover_block_kind(cursor: &mut Cursor<'_>) -> Result<PopoverBlockKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match PopoverBlockKind::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_popover_card_surface(cursor: &mut Cursor<'_>) -> Result<PopoverCardSurface, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match PopoverCardSurface::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_popover_extent_kind(cursor: &mut Cursor<'_>) -> Result<PopoverExtentKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match PopoverExtentKind::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_popover_placement(cursor: &mut Cursor<'_>) -> Result<PopoverPlacement, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match PopoverPlacement::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_popover_size(cursor: &mut Cursor<'_>) -> Result<PopoverSize, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match PopoverSize::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_popover_tone(cursor: &mut Cursor<'_>) -> Result<PopoverTone, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match PopoverTone::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_structured_list_glyph(cursor: &mut Cursor<'_>) -> Result<StructuredListGlyph, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -629,6 +713,26 @@ fn read_array_u16_picker_item(cursor: &mut Cursor<'_>) -> Result<Vec<PickerItem>
     Ok(items)
 }
 
+fn read_array_u16_popover_span(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverSpan>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 14 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_popover_span(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u16_search_match(cursor: &mut Cursor<'_>) -> Result<Vec<SearchMatch>, ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
@@ -901,6 +1005,26 @@ fn read_array_u32_picker_key(cursor: &mut Cursor<'_>) -> Result<Vec<PickerKey>, 
     let mut index = 0;
     while index < count {
         match decode_picker_key(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u32_popover_block(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverBlock>, ErrorKind> {
+    let count = match cursor.read_u32() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 23 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_popover_block(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -1281,6 +1405,46 @@ fn read_array_u8_notification_card_action(cursor: &mut Cursor<'_>) -> Result<Vec
     let mut index = 0;
     while index < count {
         match decode_notification_card_action(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_popover_action(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverAction>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 7 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_popover_action(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_popover_cell(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverCell>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 2 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_popover_cell(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -3076,6 +3240,130 @@ pub fn decode_structured_list_row(cursor: &mut Cursor<'_>) -> Result<StructuredL
         subtitle: f_subtitle,
         badge: f_badge,
         meta: f_meta,
+    })
+}
+
+/// Decodes one `PopoverAction`.
+pub fn decode_popover_action(cursor: &mut Cursor<'_>) -> Result<PopoverAction, ErrorKind> {
+    let f_action_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_accessibility_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tone = match read_popover_tone(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PopoverAction {
+        action_id: f_action_id,
+        label: f_label,
+        key: f_key,
+        accessibility_label: f_accessibility_label,
+        tone: f_tone,
+    })
+}
+
+/// Decodes one `PopoverSpan`.
+pub fn decode_popover_span(cursor: &mut Cursor<'_>) -> Result<PopoverSpan, ErrorKind> {
+    let f_tone = match read_popover_tone(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_link_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_text = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PopoverSpan {
+        tone: f_tone,
+        flags: f_flags,
+        link_id: f_link_id,
+        text: f_text,
+    })
+}
+
+/// Decodes one `PopoverCell`.
+pub fn decode_popover_cell(cursor: &mut Cursor<'_>) -> Result<PopoverCell, ErrorKind> {
+    let f_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PopoverCell {
+        text: f_text,
+    })
+}
+
+/// Decodes one `PopoverBlock`.
+pub fn decode_popover_block(cursor: &mut Cursor<'_>) -> Result<PopoverBlock, ErrorKind> {
+    let f_kind = match read_popover_block_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tone = match read_popover_tone(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_level = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_value = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_text = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_spans = match read_array_u16_popover_span(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_cells = match read_array_u8_popover_cell(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PopoverBlock {
+        kind: f_kind,
+        tone: f_tone,
+        flags: f_flags,
+        level: f_level,
+        value: f_value,
+        id: f_id,
+        label: f_label,
+        text: f_text,
+        spans: f_spans,
+        cells: f_cells,
     })
 }
 
@@ -5932,6 +6220,97 @@ pub fn decode_gui_structured_list(cursor: &mut Cursor<'_>) -> Result<GuiStructur
         empty: f_empty,
         replace_rows: f_replace_rows,
         rows: f_rows,
+    })
+}
+
+/// Decodes one `GuiPopoverCard`.
+pub fn decode_gui_popover_card(cursor: &mut Cursor<'_>) -> Result<GuiPopoverCard, ErrorKind> {
+    let f_surface_id = match read_popover_card_surface(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_card_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_placement = match read_popover_placement(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_size_hint = match read_popover_size(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_extent_kind = match read_popover_extent_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_extent_value = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_anchor_row = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_anchor_col = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_focused = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_scroll_offset = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_subtitle = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_badge = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_actions = match read_array_u8_popover_action(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_blocks = match read_array_u32_popover_block(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiPopoverCard {
+        surface_id: f_surface_id,
+        card_id: f_card_id,
+        offer: f_offer,
+        placement: f_placement,
+        size_hint: f_size_hint,
+        extent_kind: f_extent_kind,
+        extent_value: f_extent_value,
+        anchor_row: f_anchor_row,
+        anchor_col: f_anchor_col,
+        focused: f_focused,
+        flags: f_flags,
+        scroll_offset: f_scroll_offset,
+        title: f_title,
+        subtitle: f_subtitle,
+        badge: f_badge,
+        actions: f_actions,
+        blocks: f_blocks,
     })
 }
 

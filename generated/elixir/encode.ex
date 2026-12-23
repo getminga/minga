@@ -277,6 +277,73 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_glyph(:current_arrow), do: 5
   def encode_structured_list_glyph(_), do: 0
 
+  @spec encode_popover_card_surface(atom()) :: non_neg_integer()
+  def encode_popover_card_surface(:hover), do: 128
+  def encode_popover_card_surface(:signature_help), do: 129
+  def encode_popover_card_surface(:float_popup), do: 130
+  def encode_popover_card_surface(:extension_panel), do: 131
+  def encode_popover_card_surface(_), do: 128
+
+  @spec encode_popover_placement(atom()) :: non_neg_integer()
+  def encode_popover_placement(:anchored_above), do: 0
+  def encode_popover_placement(:anchored_below), do: 1
+  def encode_popover_placement(:floating), do: 2
+  def encode_popover_placement(:dock_bottom), do: 3
+  def encode_popover_placement(:dock_right), do: 4
+  def encode_popover_placement(_), do: 0
+
+  @spec encode_popover_size(atom()) :: non_neg_integer()
+  def encode_popover_size(:compact), do: 0
+  def encode_popover_size(:medium), do: 1
+  def encode_popover_size(:large), do: 2
+  def encode_popover_size(_), do: 1
+
+  @spec encode_popover_extent_kind(atom()) :: non_neg_integer()
+  def encode_popover_extent_kind(:auto), do: 0
+  def encode_popover_extent_kind(:percent), do: 1
+  def encode_popover_extent_kind(:lines), do: 2
+  def encode_popover_extent_kind(_), do: 0
+
+  @spec encode_popover_tone(atom()) :: non_neg_integer()
+  def encode_popover_tone(:none), do: 0
+  def encode_popover_tone(:accent), do: 1
+  def encode_popover_tone(:muted), do: 2
+  def encode_popover_tone(:error), do: 3
+  def encode_popover_tone(:warning), do: 4
+  def encode_popover_tone(:info), do: 5
+  def encode_popover_tone(:hint), do: 6
+  def encode_popover_tone(:done), do: 7
+  def encode_popover_tone(:minga), do: 8
+  def encode_popover_tone(:syntax_keyword), do: 16
+  def encode_popover_tone(:syntax_function), do: 17
+  def encode_popover_tone(:syntax_type), do: 18
+  def encode_popover_tone(:syntax_string), do: 19
+  def encode_popover_tone(:syntax_number), do: 20
+  def encode_popover_tone(:syntax_comment), do: 21
+  def encode_popover_tone(:syntax_operator), do: 22
+  def encode_popover_tone(:syntax_constant), do: 23
+  def encode_popover_tone(:syntax_variable), do: 24
+  def encode_popover_tone(:syntax_punctuation), do: 25
+  def encode_popover_tone(:syntax_attribute), do: 26
+  def encode_popover_tone(:syntax_module), do: 27
+  def encode_popover_tone(_), do: 0
+
+  @spec encode_popover_block_kind(atom()) :: non_neg_integer()
+  def encode_popover_block_kind(:paragraph), do: 0
+  def encode_popover_block_kind(:heading), do: 1
+  def encode_popover_block_kind(:code), do: 2
+  def encode_popover_block_kind(:code_header), do: 3
+  def encode_popover_block_kind(:blockquote), do: 4
+  def encode_popover_block_kind(:list_item), do: 5
+  def encode_popover_block_kind(:rule), do: 6
+  def encode_popover_block_kind(:key_value), do: 7
+  def encode_popover_block_kind(:table_header), do: 8
+  def encode_popover_block_kind(:table_row), do: 9
+  def encode_popover_block_kind(:progress), do: 10
+  def encode_popover_block_kind(:tree_row), do: 11
+  def encode_popover_block_kind(:empty), do: 12
+  def encode_popover_block_kind(_), do: 0
+
   @spec encode_agent_queue_action(atom()) :: non_neg_integer()
   def encode_agent_queue_action(:select), do: 0
   def encode_agent_queue_action(:remove), do: 1
@@ -1009,6 +1076,62 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:subtitle | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :subtitle)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:badge | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :badge)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:meta | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :meta)),
+    ]
+  end
+
+  @spec encode_popover_action(map()) :: iodata()
+  def encode_popover_action(model), do: encode_popover_action(model, :popover_action, [])
+
+  @spec encode_popover_action(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_popover_action(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:action_id | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :action_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :key)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:accessibility_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :accessibility_label)),
+      (fn value -> validate_uint!(command, [:tone | path], value, 255); <<value::8>> end).(encode_popover_tone(Map.fetch!(model, :tone))),
+    ]
+  end
+
+  @spec encode_popover_span(map()) :: iodata()
+  def encode_popover_span(model), do: encode_popover_span(model, :popover_span, [])
+
+  @spec encode_popover_span(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_popover_span(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:tone | path], value, 255); <<value::8>> end).(encode_popover_tone(Map.fetch!(model, :tone))),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> validate_uint!(command, [:link_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :link_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :text)),
+    ]
+  end
+
+  @spec encode_popover_cell(map()) :: iodata()
+  def encode_popover_cell(model), do: encode_popover_cell(model, :popover_cell, [])
+
+  @spec encode_popover_cell(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_popover_cell(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :text)),
+    ]
+  end
+
+  @spec encode_popover_block(map()) :: iodata()
+  def encode_popover_block(model), do: encode_popover_block(model, :popover_block, [])
+
+  @spec encode_popover_block(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_popover_block(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(encode_popover_block_kind(Map.fetch!(model, :kind))),
+      (fn value -> validate_uint!(command, [:tone | path], value, 255); <<value::8>> end).(encode_popover_tone(Map.fetch!(model, :tone))),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> validate_uint!(command, [:level | path], value, 255); <<value::8>> end).(Map.fetch!(model, :level)),
+      (fn value -> validate_uint!(command, [:value | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :value)),
+      (fn value -> validate_uint!(command, [:id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :text)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:spans | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_span(value, command, [index | [:spans | path]]) end)] end).(Map.fetch!(model, :spans)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:cells | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_cell(value, command, [index | [:cells | path]]) end)] end).(Map.fetch!(model, :cells)),
     ]
   end
 
@@ -2618,6 +2741,32 @@ defmodule Minga.Protocol.Encode do
       encode_empty_list(Map.fetch!(model, :empty), command, [:empty | path]),
       (fn value -> validate_uint!(command, [:replace_rows | path], value, 255); <<value::8>> end).(Map.fetch!(model, :replace_rows)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:rows | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_structured_list_row(value, command, [index | [:rows | path]]) end)] end).(Map.fetch!(model, :rows)),
+    ]
+  end
+
+  @spec encode_gui_popover_card(map()) :: iodata()
+  def encode_gui_popover_card(model), do: encode_gui_popover_card(model, :gui_popover_card, [])
+
+  @spec encode_gui_popover_card(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_popover_card(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:surface_id | path], value, 255); <<value::8>> end).(encode_popover_card_surface(Map.fetch!(model, :surface_id))),
+      (fn value -> validate_uint!(command, [:card_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :card_id)),
+      (fn value -> validate_uint!(command, [:offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :offer)),
+      (fn value -> validate_uint!(command, [:placement | path], value, 255); <<value::8>> end).(encode_popover_placement(Map.fetch!(model, :placement))),
+      (fn value -> validate_uint!(command, [:size_hint | path], value, 255); <<value::8>> end).(encode_popover_size(Map.fetch!(model, :size_hint))),
+      (fn value -> validate_uint!(command, [:extent_kind | path], value, 255); <<value::8>> end).(encode_popover_extent_kind(Map.fetch!(model, :extent_kind))),
+      (fn value -> validate_uint!(command, [:extent_value | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :extent_value)),
+      (fn value -> validate_uint!(command, [:anchor_row | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :anchor_row)),
+      (fn value -> validate_uint!(command, [:anchor_col | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :anchor_col)),
+      (fn value -> validate_uint!(command, [:focused | path], value, 255); <<value::8>> end).(Map.fetch!(model, :focused)),
+      (fn value -> validate_uint!(command, [:flags | path], value, 255); <<value::8>> end).(Map.fetch!(model, :flags)),
+      (fn value -> validate_uint!(command, [:scroll_offset | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :scroll_offset)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :title)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:subtitle | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :subtitle)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:badge | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :badge)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:actions | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_action(value, command, [index | [:actions | path]]) end)] end).(Map.fetch!(model, :actions)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:blocks | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_block(value, command, [index | [:blocks | path]]) end)] end).(Map.fetch!(model, :blocks)),
     ]
   end
 

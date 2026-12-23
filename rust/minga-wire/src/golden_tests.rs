@@ -115,6 +115,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiQuickfixDrawer(m) => Some(golden::golden_gui_quickfix_drawer(m)),
         Command::GuiInstallOutputDrawer(m) => Some(golden::golden_gui_install_output_drawer(m)),
         Command::GuiStructuredList(m) => Some(golden::golden_gui_structured_list(m)),
+        Command::GuiPopoverCard(m) => Some(golden::golden_gui_popover_card(m)),
         Command::GuiTaskReview(m) => Some(golden::golden_gui_task_review(m)),
         Command::GuiPicker(m) => Some(golden::golden_gui_picker(m)),
         Command::GuiGutter(m) => Some(golden::golden_gui_gutter(m)),

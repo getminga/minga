@@ -1139,6 +1139,279 @@ impl StructuredListGlyph {
     }
 }
 
+/// The `popover_card_surface` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopoverCardSurface {
+    #[default]
+    Hover,
+    SignatureHelp,
+    FloatPopup,
+    ExtensionPanel,
+}
+
+impl PopoverCardSurface {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<PopoverCardSurface> {
+        match raw {
+            128 => Some(PopoverCardSurface::Hover),
+            129 => Some(PopoverCardSurface::SignatureHelp),
+            130 => Some(PopoverCardSurface::FloatPopup),
+            131 => Some(PopoverCardSurface::ExtensionPanel),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            PopoverCardSurface::Hover => 128,
+            PopoverCardSurface::SignatureHelp => 129,
+            PopoverCardSurface::FloatPopup => 130,
+            PopoverCardSurface::ExtensionPanel => 131,
+        }
+    }
+}
+
+/// The `popover_placement` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopoverPlacement {
+    #[default]
+    AnchoredAbove,
+    AnchoredBelow,
+    Floating,
+    DockBottom,
+    DockRight,
+}
+
+impl PopoverPlacement {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<PopoverPlacement> {
+        match raw {
+            0 => Some(PopoverPlacement::AnchoredAbove),
+            1 => Some(PopoverPlacement::AnchoredBelow),
+            2 => Some(PopoverPlacement::Floating),
+            3 => Some(PopoverPlacement::DockBottom),
+            4 => Some(PopoverPlacement::DockRight),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            PopoverPlacement::AnchoredAbove => 0,
+            PopoverPlacement::AnchoredBelow => 1,
+            PopoverPlacement::Floating => 2,
+            PopoverPlacement::DockBottom => 3,
+            PopoverPlacement::DockRight => 4,
+        }
+    }
+}
+
+/// The `popover_size` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopoverSize {
+    Compact,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl PopoverSize {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<PopoverSize> {
+        match raw {
+            0 => Some(PopoverSize::Compact),
+            1 => Some(PopoverSize::Medium),
+            2 => Some(PopoverSize::Large),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            PopoverSize::Compact => 0,
+            PopoverSize::Medium => 1,
+            PopoverSize::Large => 2,
+        }
+    }
+}
+
+/// The `popover_extent_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopoverExtentKind {
+    #[default]
+    Auto,
+    Percent,
+    Lines,
+}
+
+impl PopoverExtentKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<PopoverExtentKind> {
+        match raw {
+            0 => Some(PopoverExtentKind::Auto),
+            1 => Some(PopoverExtentKind::Percent),
+            2 => Some(PopoverExtentKind::Lines),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            PopoverExtentKind::Auto => 0,
+            PopoverExtentKind::Percent => 1,
+            PopoverExtentKind::Lines => 2,
+        }
+    }
+}
+
+/// The `popover_tone` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopoverTone {
+    #[default]
+    None,
+    Accent,
+    Muted,
+    Error,
+    Warning,
+    Info,
+    Hint,
+    Done,
+    Minga,
+    SyntaxKeyword,
+    SyntaxFunction,
+    SyntaxType,
+    SyntaxString,
+    SyntaxNumber,
+    SyntaxComment,
+    SyntaxOperator,
+    SyntaxConstant,
+    SyntaxVariable,
+    SyntaxPunctuation,
+    SyntaxAttribute,
+    SyntaxModule,
+}
+
+impl PopoverTone {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<PopoverTone> {
+        match raw {
+            0 => Some(PopoverTone::None),
+            1 => Some(PopoverTone::Accent),
+            2 => Some(PopoverTone::Muted),
+            3 => Some(PopoverTone::Error),
+            4 => Some(PopoverTone::Warning),
+            5 => Some(PopoverTone::Info),
+            6 => Some(PopoverTone::Hint),
+            7 => Some(PopoverTone::Done),
+            8 => Some(PopoverTone::Minga),
+            16 => Some(PopoverTone::SyntaxKeyword),
+            17 => Some(PopoverTone::SyntaxFunction),
+            18 => Some(PopoverTone::SyntaxType),
+            19 => Some(PopoverTone::SyntaxString),
+            20 => Some(PopoverTone::SyntaxNumber),
+            21 => Some(PopoverTone::SyntaxComment),
+            22 => Some(PopoverTone::SyntaxOperator),
+            23 => Some(PopoverTone::SyntaxConstant),
+            24 => Some(PopoverTone::SyntaxVariable),
+            25 => Some(PopoverTone::SyntaxPunctuation),
+            26 => Some(PopoverTone::SyntaxAttribute),
+            27 => Some(PopoverTone::SyntaxModule),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            PopoverTone::None => 0,
+            PopoverTone::Accent => 1,
+            PopoverTone::Muted => 2,
+            PopoverTone::Error => 3,
+            PopoverTone::Warning => 4,
+            PopoverTone::Info => 5,
+            PopoverTone::Hint => 6,
+            PopoverTone::Done => 7,
+            PopoverTone::Minga => 8,
+            PopoverTone::SyntaxKeyword => 16,
+            PopoverTone::SyntaxFunction => 17,
+            PopoverTone::SyntaxType => 18,
+            PopoverTone::SyntaxString => 19,
+            PopoverTone::SyntaxNumber => 20,
+            PopoverTone::SyntaxComment => 21,
+            PopoverTone::SyntaxOperator => 22,
+            PopoverTone::SyntaxConstant => 23,
+            PopoverTone::SyntaxVariable => 24,
+            PopoverTone::SyntaxPunctuation => 25,
+            PopoverTone::SyntaxAttribute => 26,
+            PopoverTone::SyntaxModule => 27,
+        }
+    }
+}
+
+/// The `popover_block_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PopoverBlockKind {
+    #[default]
+    Paragraph,
+    Heading,
+    Code,
+    CodeHeader,
+    Blockquote,
+    ListItem,
+    Rule,
+    KeyValue,
+    TableHeader,
+    TableRow,
+    Progress,
+    TreeRow,
+    Empty,
+}
+
+impl PopoverBlockKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<PopoverBlockKind> {
+        match raw {
+            0 => Some(PopoverBlockKind::Paragraph),
+            1 => Some(PopoverBlockKind::Heading),
+            2 => Some(PopoverBlockKind::Code),
+            3 => Some(PopoverBlockKind::CodeHeader),
+            4 => Some(PopoverBlockKind::Blockquote),
+            5 => Some(PopoverBlockKind::ListItem),
+            6 => Some(PopoverBlockKind::Rule),
+            7 => Some(PopoverBlockKind::KeyValue),
+            8 => Some(PopoverBlockKind::TableHeader),
+            9 => Some(PopoverBlockKind::TableRow),
+            10 => Some(PopoverBlockKind::Progress),
+            11 => Some(PopoverBlockKind::TreeRow),
+            12 => Some(PopoverBlockKind::Empty),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            PopoverBlockKind::Paragraph => 0,
+            PopoverBlockKind::Heading => 1,
+            PopoverBlockKind::Code => 2,
+            PopoverBlockKind::CodeHeader => 3,
+            PopoverBlockKind::Blockquote => 4,
+            PopoverBlockKind::ListItem => 5,
+            PopoverBlockKind::Rule => 6,
+            PopoverBlockKind::KeyValue => 7,
+            PopoverBlockKind::TableHeader => 8,
+            PopoverBlockKind::TableRow => 9,
+            PopoverBlockKind::Progress => 10,
+            PopoverBlockKind::TreeRow => 11,
+            PopoverBlockKind::Empty => 12,
+        }
+    }
+}
+
 /// The `agent_queue_action` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentQueueAction {

@@ -215,7 +215,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_which_key_panel: 0xB8,
       gui_agent_transcript_details: 0xB9,
       gui_install_output_drawer: 0xBA,
-      gui_structured_list: 0xBB
+      gui_structured_list: 0xBB,
+      gui_popover_card: 0xBC
     )
   end
 

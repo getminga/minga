@@ -282,6 +282,22 @@ fn write_array_u16_picker_item(out: &mut Vec<u8>, items: &[PickerItem]) -> Resul
     Ok(())
 }
 
+fn write_array_u16_popover_span(out: &mut Vec<u8>, items: &[PopoverSpan]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_popover_span(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_search_match(out: &mut Vec<u8>, items: &[SearchMatch]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -498,6 +514,22 @@ fn write_array_u32_picker_key(out: &mut Vec<u8>, items: &[PickerKey]) -> Result<
     let mut index = 0;
     while index < items.len() {
         match encode_picker_key(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u32_popover_block(out: &mut Vec<u8>, items: &[PopoverBlock]) -> Result<(), TooLarge> {
+    match write_count_u32(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_popover_block(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -802,6 +834,38 @@ fn write_array_u8_notification_card_action(out: &mut Vec<u8>, items: &[Notificat
     let mut index = 0;
     while index < items.len() {
         match encode_notification_card_action(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_popover_action(out: &mut Vec<u8>, items: &[PopoverAction]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_popover_action(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_popover_cell(out: &mut Vec<u8>, items: &[PopoverCell]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_popover_cell(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1985,6 +2049,76 @@ pub fn encode_structured_list_row(value: &StructuredListRow, out: &mut Vec<u8>) 
         Err(e) => return Err(e),
     }
     match write_string16(out, &value.meta) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `PopoverAction`.
+pub fn encode_popover_action(value: &PopoverAction, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.action_id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.accessibility_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.tone.to_wire());
+    Ok(())
+}
+
+/// Encodes one `PopoverSpan`.
+pub fn encode_popover_span(value: &PopoverSpan, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.tone.to_wire());
+    out.push(value.flags);
+    write_u64(out, value.link_id);
+    match write_string32(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `PopoverCell`.
+pub fn encode_popover_cell(value: &PopoverCell, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `PopoverBlock`.
+pub fn encode_popover_block(value: &PopoverBlock, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.kind.to_wire());
+    out.push(value.tone.to_wire());
+    out.push(value.flags);
+    out.push(value.level);
+    write_u16(out, value.value);
+    write_u64(out, value.id);
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string32(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_popover_span(out, &value.spans) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_popover_cell(out, &value.cells) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -3491,6 +3625,43 @@ pub fn encode_gui_structured_list(value: &GuiStructuredList, out: &mut Vec<u8>) 
     }
     out.push(value.replace_rows);
     match write_array_u32_structured_list_row(out, &value.rows) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiPopoverCard`.
+pub fn encode_gui_popover_card(value: &GuiPopoverCard, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.surface_id.to_wire());
+    write_u64(out, value.card_id);
+    write_u64(out, value.offer);
+    out.push(value.placement.to_wire());
+    out.push(value.size_hint.to_wire());
+    out.push(value.extent_kind.to_wire());
+    write_u16(out, value.extent_value);
+    write_u16(out, value.anchor_row);
+    write_u16(out, value.anchor_col);
+    out.push(value.focused);
+    out.push(value.flags);
+    write_u16(out, value.scroll_offset);
+    match write_string16(out, &value.title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.subtitle) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.badge) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_popover_action(out, &value.actions) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u32_popover_block(out, &value.blocks) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

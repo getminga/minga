@@ -165,7 +165,8 @@ version = "2.0.0"
 # protocol_version 121 (#6008) adds gui_agent_chat section 0x1B (transcript_focus) carrying the BEAM-owned keyboard focus target in the conversation transcript plus a one-shot rail toggle signal.
 # protocol_version 122 (#6008) extends gui_agent_chat section 0x1B (transcript_focus) with scroll_cmd and scroll_gen and adds gui_action chat_visible_anchor (0x88) for transcript scroll sync.
 # protocol_version 123 (#6045, #6046) adds gui_structured_list (0xBB, len32) and gui_action surface_action (0x89) as the shared resident list surface and semantic surface intent for native drawers.
-protocol_version = 123
+# protocol_version 124 (#6045, #6058) adds gui_popover_card (0xBC, len32) and disjoint popover surface IDs (128..255) on surface_action (0x89).
+protocol_version = 124
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1396,6 +1397,17 @@ consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; gui_structured_list is a native GUI surface" }
 framing = "len32"
 
+# Shared popover card surface (#6045, #6058) for hover, signature help, float popups, and extension panels. Offer 0 hides only the card matching (surface_id, card_id); otherwise offer names the displayed card instance and must be unique across concurrently displayed cards sharing the same surface_id.
+# Not produced or drawn yet; Swift skips 0xBC through its len32 framing and Rust decodes it with the generated decoder.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_popover_card"
+value = 0xBC
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_popover_card is a native GUI surface" }
+framing = "len32"
+
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
 name = "toggle_panel"
@@ -1897,10 +1909,12 @@ value = 0x87
 name = "chat_visible_anchor"
 value = 0x88
 
-# Generic semantic intent from a shared UI surface (#6045, #6046).
-# Payload: surface_id(u8, structured_list_surface) + offer(u64) + action_id(string8) + row_id(u64).
-# Well-known action_id values: "close", "lsp_restart", "lsp_info", and "tool_manage" require row_id == 0; "visit" requires row_id > 0.
-# Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler.
+# Generic semantic intent from a shared UI surface (#6045, #6046, #6058).
+# Payload: surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64).
+# surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, and 128..255 belong to popover_card_surface.
+# For structured lists, well-known action_id values "close", "lsp_restart", "lsp_info", and "tool_manage" require row_id == 0; "visit" requires row_id > 0.
+# For popover cards, offer(u64) uniquely identifies the displayed card instance among all concurrently displayed cards sharing surface_id (because surface_action omits card_id); well-known action_id values "open", "actions", "focus", "copy", and "close" require row_id == 0, "link" requires row_id > 0, and extension panels may send custom non-empty action_id values with optional row_id.
+# Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler unless the target surface handles them (such as extension panels).
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions.
 [[gui_actions]]
 name = "surface_action"
@@ -2889,6 +2903,154 @@ fields = [
   { name = "subtitle", type = "string32" },
   { name = "badge", type = "string32" },
   { name = "meta", type = "string16" },
+]
+
+# Identifies which shared popover card surface a gui_popover_card command or surface_action targets. Values are disjoint from structured_list_surface (0..127).
+[[enums]]
+name = "popover_card_surface"
+repr = "u8"
+default = "hover"
+values = [
+  { name = "hover", value = 128 },
+  { name = "signature_help", value = 129 },
+  { name = "float_popup", value = 130 },
+  { name = "extension_panel", value = 131 },
+]
+
+# Where a popover card surface is placed relative to the anchor or window.
+[[enums]]
+name = "popover_placement"
+repr = "u8"
+default = "anchored_above"
+values = [
+  { name = "anchored_above", value = 0 },
+  { name = "anchored_below", value = 1 },
+  { name = "floating", value = 2 },
+  { name = "dock_bottom", value = 3 },
+  { name = "dock_right", value = 4 },
+]
+
+# Preferred sizing tier for a popover card.
+[[enums]]
+name = "popover_size"
+repr = "u8"
+default = "medium"
+values = [
+  { name = "compact", value = 0 },
+  { name = "medium", value = 1 },
+  { name = "large", value = 2 },
+]
+
+# How a docked or sized popover card specifies its primary extent.
+[[enums]]
+name = "popover_extent_kind"
+repr = "u8"
+default = "auto"
+values = [
+  { name = "auto", value = 0 },
+  { name = "percent", value = 1 },
+  { name = "lines", value = 2 },
+]
+
+# Semantic and syntax color tone for popover card actions, spans, and blocks.
+[[enums]]
+name = "popover_tone"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "accent", value = 1 },
+  { name = "muted", value = 2 },
+  { name = "error", value = 3 },
+  { name = "warning", value = 4 },
+  { name = "info", value = 5 },
+  { name = "hint", value = 6 },
+  { name = "done", value = 7 },
+  { name = "minga", value = 8 },
+  { name = "syntax_keyword", value = 16 },
+  { name = "syntax_function", value = 17 },
+  { name = "syntax_type", value = 18 },
+  { name = "syntax_string", value = 19 },
+  { name = "syntax_number", value = 20 },
+  { name = "syntax_comment", value = 21 },
+  { name = "syntax_operator", value = 22 },
+  { name = "syntax_constant", value = 23 },
+  { name = "syntax_variable", value = 24 },
+  { name = "syntax_punctuation", value = 25 },
+  { name = "syntax_attribute", value = 26 },
+  { name = "syntax_module", value = 27 },
+]
+
+# Content block kind inside a popover card body.
+[[enums]]
+name = "popover_block_kind"
+repr = "u8"
+default = "paragraph"
+values = [
+  { name = "paragraph", value = 0 },
+  { name = "heading", value = 1 },
+  { name = "code", value = 2 },
+  { name = "code_header", value = 3 },
+  { name = "blockquote", value = 4 },
+  { name = "list_item", value = 5 },
+  { name = "rule", value = 6 },
+  { name = "key_value", value = 7 },
+  { name = "table_header", value = 8 },
+  { name = "table_row", value = 9 },
+  { name = "progress", value = 10 },
+  { name = "tree_row", value = 11 },
+  { name = "empty", value = 12 },
+]
+
+# One footer or header action offered by a popover card.
+[[structures]]
+name = "popover_action"
+fields = [
+  { name = "action_id", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "key", type = "string8" },
+  { name = "accessibility_label", type = "string16" },
+  { name = "tone", type = "enum", enum = "popover_tone" },
+]
+
+# One styled inline span inside a popover block.
+# Span flags: bit 0 (0x01) bold, bit 1 (0x02) italic, bit 2 (0x04) monospace, bit 3 (0x08) underline, bit 4 (0x10) selected_link.
+# link_id == 0 marks a non-interactive span; link_id > 0 makes the span clickable and routes surface_action with action_id "link" and row_id equal to link_id. Multiple wrapped fragments sharing the same link_id highlight together when selected_link is set.
+[[structures]]
+name = "popover_span"
+fields = [
+  { name = "tone", type = "enum", enum = "popover_tone" },
+  { name = "flags", type = "u8" },
+  { name = "link_id", type = "u64" },
+  { name = "text", type = "string32" },
+]
+
+# One cell in a popover table header or row. Wrapping string16 in a struct keeps the wire layout identical (u8 count followed by u16-prefixed bytes) while letting WireRoundTripBase prove array round-trips automatically.
+[[structures]]
+name = "popover_cell"
+fields = [
+  { name = "text", type = "string16" },
+]
+
+# One content block inside a popover card body.
+# Block flags: bit 0 (0x01) selected, bit 1 (0x02) expandable, bit 2 (0x04) expanded, bit 3 (0x08) compact_hide.
+# level is heading level 1..6 for heading and zero-based depth for tree_row.
+# value is basis points 0..10000 (0.00%..100.00%) for progress, clamped above 10000 to 100% by frontends, and unused on other block kinds.
+# Frontends render spans when non-empty and otherwise fall back to text.
+# label vs text semantics: key_value uses label as key and text as value; progress uses label as caption and text as formatted value or fallback; empty uses label as heading and text as explanation; code_header uses label as language.
+[[structures]]
+name = "popover_block"
+fields = [
+  { name = "kind", type = "enum", enum = "popover_block_kind" },
+  { name = "tone", type = "enum", enum = "popover_tone" },
+  { name = "flags", type = "u8" },
+  { name = "level", type = "u8" },
+  { name = "value", type = "u16" },
+  { name = "id", type = "u64" },
+  { name = "label", type = "string16" },
+  { name = "text", type = "string32" },
+  { name = "spans", type = "counted_array", count_type = "u16", element = "popover_span" },
+  { name = "cells", type = "counted_array", count_type = "u8", element = "popover_cell" },
 ]
 
 [[enums]]
@@ -4273,6 +4435,31 @@ fields = [
   { name = "empty", type = "struct", element = "empty_list" },
   { name = "replace_rows", type = "u8" },
   { name = "rows", type = "counted_array", count_type = "u32", element = "structured_list_row" },
+]
+
+# Offer 0 hides only the card matching the exact (surface_id, card_id) key. Singleton surfaces (hover, signature_help, float_popup) use card_id == 0; extension_panel uses a non-zero card_id per panel so hiding one panel never hides another panel with a different card_id. For a hidden command (offer == 0), the BEAM emits zero and empty values for the remaining presentation fields, and decoders/frontends treat offer == 0 as hiding (surface_id, card_id) regardless of trailing fields.
+# Because surface_action (0x89) omits card_id, the BEAM must assign distinct non-zero offer values across all concurrently displayed cards sharing the same surface_id so (surface_id, offer) uniquely identifies the target card.
+# Surface flags: bit 0 (0x01) selectable_text, bit 1 (0x02) protect_caret, bit 2 (0x04) dismiss_on_outside_click, bit 3 (0x08) occlude_pointer, bit 4 (0x10) no_shadow.
+[[command_fields]]
+opcode = "gui_popover_card"
+fields = [
+  { name = "surface_id", type = "enum", enum = "popover_card_surface" },
+  { name = "card_id", type = "u64" },
+  { name = "offer", type = "u64" },
+  { name = "placement", type = "enum", enum = "popover_placement" },
+  { name = "size_hint", type = "enum", enum = "popover_size" },
+  { name = "extent_kind", type = "enum", enum = "popover_extent_kind" },
+  { name = "extent_value", type = "u16" },
+  { name = "anchor_row", type = "u16" },
+  { name = "anchor_col", type = "u16" },
+  { name = "focused", type = "u8" },
+  { name = "flags", type = "u8" },
+  { name = "scroll_offset", type = "u16" },
+  { name = "title", type = "string16" },
+  { name = "subtitle", type = "string16" },
+  { name = "badge", type = "string16" },
+  { name = "actions", type = "counted_array", count_type = "u8", element = "popover_action" },
+  { name = "blocks", type = "counted_array", count_type = "u32", element = "popover_block" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.
