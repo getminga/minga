@@ -889,10 +889,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             .deletingLastPathComponent()
         let owners: [(name: String, path: String, ignored: Set<String>)] = [
             ("AgentChatState", "Sources/Views/Agent/AgentChatState.swift", []),
-            ("DiagnosticsDrawerState", "Sources/Views/EditorChrome/DiagnosticsDrawerState.swift", [
-                "@ObservationIgnored let viewport = ListDrawerViewport()",
-            ]),
-            ("QuickfixDrawerState", "Sources/Views/EditorChrome/QuickfixDrawerState.swift", [
+            ("StructuredListState", "Sources/Views/EditorChrome/StructuredListState.swift", [
                 "@ObservationIgnored let viewport = ListDrawerViewport()",
             ]),
             ("OutputDrawerState", "Sources/Views/EditorChrome/OutputDrawerState.swift", []),

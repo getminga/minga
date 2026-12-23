@@ -64,8 +64,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       empty_state: EmptyStateBuilder.build(ctx),
       edit_timeline: EditTimelineBuilder.build(ctx),
       tasks_drawer: ctx.intent.frame.tasks_drawer || Minga.RenderModel.UI.TasksDrawer.hidden(),
-      diagnostics_drawer: ctx.intent.frame.diagnostics_drawer,
-      quickfix_drawer: ctx.intent.frame.quickfix_drawer,
+      structured_lists: ctx.intent.frame.structured_lists,
       install_output_drawer:
         ctx.intent.frame.install_output_drawer || RenderModel.UI.InstallOutputDrawer.hidden(),
       task_review: ctx.workspace.task_review,

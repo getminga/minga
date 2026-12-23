@@ -121,10 +121,8 @@ extension OutboundAction {
             case .fit(let columns, let rows):
                 return .guiAction(GUI_ACTION_TASK_REVIEW_ACTION, kind: 4, u16s: [windowID, columns, rows], u64s: [generation])
             }
-        case .diagnosticsDrawerAction(let offer, let kind, let row):
-            return .guiAction(GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION, kind: kind, u64s: [offer, row])
-        case .quickfixDrawerAction(let offer, let kind, let row):
-            return .guiAction(GUI_ACTION_QUICKFIX_DRAWER_ACTION, kind: kind, u32s: [row], u64s: [offer])
+        case .surfaceAction(let surface, let offer, let actionID, let rowID):
+            return .guiAction(GUI_ACTION_SURFACE_ACTION, u8s: [surface.rawValue], u64s: [offer, rowID], bytes: [Data(actionID.utf8)])
         case .installOutputDrawerAction(let offer, let kind, let line):
             return .guiAction(GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION, kind: kind, u32s: [line], u64s: [offer])
         case .outputDrawerAction(let offer, let stream, let intent):

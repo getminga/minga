@@ -1481,7 +1481,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
           else:
             GuiActionHandler.dispatch(
               current,
-              {:diagnostics_drawer_action, offer, {:remedy, :lsp_info}}
+              {:surface_action, 0, offer, "lsp_info", 0}
             )
 
       assert MingaEditor.FocusOwner.derive(recovered).surface == :hover_popup

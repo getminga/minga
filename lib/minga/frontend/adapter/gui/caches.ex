@@ -30,6 +30,9 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_tasks_drawer_fp: integer() | nil,
           last_diagnostics_drawer: term(),
           last_quickfix_drawer: term(),
+          last_structured_lists: %{
+            optional(Minga.RenderModel.UI.StructuredList.surface_id()) => tuple()
+          },
           last_install_output_drawer:
             Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder.cursor() | nil,
           last_task_review: term(),
@@ -93,6 +96,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_tasks_drawer_fp: nil,
             last_diagnostics_drawer: nil,
             last_quickfix_drawer: nil,
+            last_structured_lists: %{},
             last_install_output_drawer: nil,
             last_task_review: nil,
             last_empty_state_fp: nil,

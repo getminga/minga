@@ -59,6 +59,7 @@ pub fn rules() -> String {
     css.push_str(&tasks_drawer());
     css.push_str(&output_drawer());
     css.push_str(&install_output_drawer());
+    css.push_str(&structured_list_drawer());
     css.push_str(&task_review());
     css.push_str(&pane_header());
     css.push_str(&act_menu());
@@ -3003,6 +3004,111 @@ button.minga-install-output-pill:hover {{ background-color: alpha(@minga_text, {
         pill_height = drawer::PILL_HEIGHT_PX,
         pill_side = drawer::PILL_SIDE_PX,
         pill_radius = radius::XL,
+        chip_fill = drawer::FILL_CHIP,
+    )
+}
+
+/// Shared structured list bottom drawer (Diagnostics and Quickfix, `gui_structured_list`, 0xBB).
+fn structured_list_drawer() -> String {
+    use metrics::list_drawer as drawer;
+    let (pixel, hairline, sm, lg, xl) = (
+        spacing::PIXEL,
+        spacing::HAIRLINE,
+        spacing::SM,
+        spacing::LG,
+        spacing::XL,
+    );
+    let (small, body, emphasis, title) = (
+        TypeStep::Small.px(),
+        TypeStep::Body.px(),
+        TypeStep::Emphasis.px(),
+        TypeStep::Title.px(),
+    );
+    format!(
+        "
+.minga-structured-list-drawer {{ background-color: @minga_surface; box-shadow: inset 0 {pixel}px @minga_border; }}
+.minga-structured-list-focused {{ box-shadow: inset 0 {pixel}px @minga_focus; }}
+.minga-structured-list-header {{
+  min-height: {header_height}px;
+  padding: 0 {xl}px;
+  background-color: alpha(@minga_text, {header_fill});
+}}
+.minga-structured-list-title {{ font-size: {emphasis}px; font-weight: 600; }}
+.minga-structured-list-body {{ padding: {sm}px 0; }}
+.minga-structured-list-view {{ padding: {sm}px 0; border-spacing: 0 {row_gap}px; }}
+.minga-structured-list-view > row,
+.minga-structured-list-view > row:hover {{
+  padding: 0;
+  min-height: 0;
+  border-radius: 0;
+  background-color: transparent;
+}}
+.minga-structured-list-pill, button.minga-structured-list-pill {{
+  min-height: {pill_height}px;
+  padding: 0 {pill_side}px;
+  border-radius: {pill_radius}px;
+  font-size: {body}px;
+  color: @minga_text;
+  background-color: alpha(@minga_text, {chip_fill});
+}}
+.minga-structured-list-key {{ font-family: monospace; font-weight: 600; color: @minga_focus; }}
+button.minga-structured-list-row {{
+  min-height: {row_height}px;
+  padding: {sm}px {xl}px;
+  border-radius: 0;
+  background-color: alpha(@minga_text, {row_fill});
+}}
+button.minga-structured-list-row.minga-structured-list-tinted.minga-structured-list-tone-error {{
+  background-color: alpha(@minga_failure, {tint_fill});
+}}
+button.minga-structured-list-row.minga-structured-list-tinted.minga-structured-list-tone-warning {{
+  background-color: alpha(@minga_warning, {tint_fill});
+}}
+button.minga-structured-list-row.minga-structured-list-selected {{
+  background-color: alpha(@minga_surface_raised, {selected_fill});
+  box-shadow: inset {edge}px 0 @minga_focus;
+}}
+button.minga-structured-list-row.minga-structured-list-edge.minga-structured-list-tone-error {{
+  box-shadow: inset {edge}px 0 @minga_failure;
+}}
+button.minga-structured-list-row.minga-structured-list-edge.minga-structured-list-tone-warning {{
+  box-shadow: inset {edge}px 0 @minga_warning;
+}}
+.minga-structured-list-icon {{ min-width: {icon_width}px; font-size: {title}px; font-weight: 600; }}
+.minga-structured-list-icon.minga-structured-list-tone-error {{ color: @minga_failure; }}
+.minga-structured-list-icon.minga-structured-list-tone-warning {{ color: @minga_warning; }}
+.minga-structured-list-icon.minga-structured-list-tone-accent {{ color: @minga_focus; }}
+.minga-structured-list-icon.minga-structured-list-tone-muted {{ color: @minga_text_muted; }}
+.minga-structured-list-arrow {{ min-width: {icon_width}px; font-size: {emphasis}px; font-weight: 600; color: @minga_focus; }}
+.minga-structured-list-row-title {{ font-size: {emphasis}px; color: @minga_text; }}
+.minga-structured-list-row-title.minga-structured-list-accent {{ color: @minga_focus; }}
+.minga-structured-list-row-subtitle {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-structured-list-badge {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+  padding: {hairline}px {chip_side}px;
+  border-radius: {sm_radius}px;
+  background-color: alpha(@minga_text, {chip_fill});
+}}
+.minga-structured-list-meta {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-structured-list-empty {{ padding: {lg}px {xl}px; }}
+.minga-structured-list-empty-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
+.minga-structured-list-empty-why {{ font-size: {body}px; color: @minga_text_muted; }}
+",
+        header_height = drawer::HEADER_HEIGHT_PX,
+        header_fill = drawer::FILL_HEADER,
+        row_gap = drawer::ROW_GAP_PX,
+        row_height = drawer::ROW_HEIGHT_PX.saturating_sub(2 * sm),
+        row_fill = drawer::FILL_ROW,
+        selected_fill = drawer::FILL_SELECTED,
+        tint_fill = drawer::FILL_TINT,
+        edge = drawer::SELECTION_EDGE_WIDTH_PX,
+        icon_width = drawer::ICON_WIDTH_PX,
+        pill_height = drawer::PILL_HEIGHT_PX,
+        pill_side = drawer::PILL_SIDE_PX,
+        pill_radius = radius::XL,
+        sm_radius = radius::SM,
+        chip_side = drawer::CHIP_SIDE_PX,
         chip_fill = drawer::FILL_CHIP,
     )
 }

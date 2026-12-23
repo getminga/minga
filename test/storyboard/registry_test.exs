@@ -254,9 +254,10 @@ defmodule Minga.Storyboard.RegistryTest do
     Explorer.with_session(fn -> Registry.drive("search.project") end, fn session ->
       model = session |> Session.press("⌃Q") |> Session.model()
       assert Registry.classify(model) == "search.quickfix"
-      assert model.ui.quickfix_drawer.focused?
-      assert model.ui.quickfix_drawer.title =~ "Quickfix 1"
-      assert [{label, _}] = Tuple.to_list(model.ui.quickfix_drawer.rows)
+      drawer = Enum.find(model.ui.structured_lists, &(&1.surface_id == :quickfix))
+      assert drawer.focused?
+      assert drawer.title =~ "Quickfix 1"
+      assert [%{title: label}] = Minga.RenderModel.UI.StructuredList.rows(drawer)
       assert label == "lib/ledger/search/project_search.ex:244"
     end)
   end

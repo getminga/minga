@@ -15,7 +15,7 @@ use minga_model::model::{Font, Theme};
 use minga_model::{Committed, Frame, FrameEnd};
 pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
-use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason};
+use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason, StructuredListSurface};
 use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiExtensionOverlay,
     GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader,
@@ -74,10 +74,8 @@ pub use install_output_drawer::InstallOutputDrawer;
 pub use shell::NOTIFICATIONS_VERSION;
 mod sidebar;
 
-pub use drawers::{DiagnosticsDrawerChrome, QuickfixDrawerChrome};
-use drawers::{
-    check_diagnostics_drawer, check_output_drawer, stage_diagnostics_drawer, stage_quickfix_drawer,
-};
+pub use drawers::StructuredListChrome;
+use drawers::{check_output_drawer, check_structured_list, stage_structured_list};
 pub use output_drawer::OutputDrawer;
 use shell::{check_config_state, check_empty_state, check_menu_bar, check_notifications, held};
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
@@ -225,8 +223,7 @@ pub struct Chrome {
     git_status: Option<Arc<GitStatusChrome>>,
     sidebars: Option<Arc<GuiSidebars>>,
     observatory: Option<Arc<ObservatoryChrome>>,
-    diagnostics_drawer: Option<Arc<DiagnosticsDrawerChrome>>,
-    quickfix_drawer: Option<Arc<QuickfixDrawerChrome>>,
+    structured_lists: [Option<Arc<StructuredListChrome>>; 2],
     /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
     notifications: Option<Arc<[NotificationCard]>>,
     edit_timeline: Option<Arc<GuiEditTimeline>>,
@@ -445,35 +442,31 @@ impl Chrome {
         same_arc(self.observatory.as_ref(), other.observatory.as_ref())
     }
 
-    /// Whether `self` and `other` hold the diagnostics drawer of the very command one frame sent.
-    pub fn same_diagnostics_drawer_command(&self, other: &Chrome) -> bool {
+    /// Whether `self` and `other` hold the structured list command of the very frame for `surface`.
+    pub fn same_structured_list_command(
+        &self,
+        other: &Chrome,
+        surface: StructuredListSurface,
+    ) -> bool {
         same_arc(
-            self.diagnostics_drawer.as_ref(),
-            other.diagnostics_drawer.as_ref(),
+            self.structured_lists[structured_list_index(surface)].as_ref(),
+            other.structured_lists[structured_list_index(surface)].as_ref(),
         )
     }
 
-    /// Whether `self` and `other` hold the very diagnostics rows one replacement sent: a metadata update since keeps them.
-    pub fn same_diagnostics_drawer_rows(&self, other: &Chrome) -> bool {
+    /// Whether `self` and `other` hold the very structured list rows one replacement sent for `surface`.
+    pub fn same_structured_list_rows(
+        &self,
+        other: &Chrome,
+        surface: StructuredListSurface,
+    ) -> bool {
         same_arc(
-            self.diagnostics_drawer.as_ref().map(|d| &d.rows),
-            other.diagnostics_drawer.as_ref().map(|d| &d.rows),
-        )
-    }
-
-    /// Whether `self` and `other` hold the quickfix drawer of the very command one frame sent.
-    pub fn same_quickfix_drawer_command(&self, other: &Chrome) -> bool {
-        same_arc(
-            self.quickfix_drawer.as_ref(),
-            other.quickfix_drawer.as_ref(),
-        )
-    }
-
-    /// Whether `self` and `other` hold the very quickfix rows one replacement sent: a metadata update since keeps them.
-    pub fn same_quickfix_drawer_rows(&self, other: &Chrome) -> bool {
-        same_arc(
-            self.quickfix_drawer.as_ref().map(|d| &d.rows),
-            other.quickfix_drawer.as_ref().map(|d| &d.rows),
+            self.structured_lists[structured_list_index(surface)]
+                .as_ref()
+                .map(|d| &d.rows),
+            other.structured_lists[structured_list_index(surface)]
+                .as_ref()
+                .map(|d| &d.rows),
         )
     }
 
@@ -514,14 +507,9 @@ impl Chrome {
         }
     }
 
-    /// The last diagnostics drawer command that landed, with the rows of its offer; offer 0 is the hidden drawer.
-    pub fn diagnostics_drawer(&self) -> Option<&DiagnosticsDrawerChrome> {
-        self.diagnostics_drawer.as_deref()
-    }
-
-    /// The last quickfix drawer command that landed, with the rows of its offer; offer 0 is the hidden drawer.
-    pub fn quickfix_drawer(&self) -> Option<&QuickfixDrawerChrome> {
-        self.quickfix_drawer.as_deref()
+    /// The last structured list command that landed for `surface`, with the rows of its offer; offer 0 is hidden.
+    pub fn structured_list(&self, surface: StructuredListSurface) -> Option<&StructuredListChrome> {
+        self.structured_lists[structured_list_index(surface)].as_deref()
     }
 
     /// The last file tree command, hidden or not, with the selections merged into it since.
@@ -1267,25 +1255,21 @@ impl Chrome {
                     check_observatory(observatory)?;
                     chrome.observatory = ObservatoryChrome::new(observatory).map(Arc::new);
                 }
-                Command::GuiDiagnosticsDrawer(drawer) => {
-                    check_diagnostics_drawer(drawer)?;
-                    chrome.diagnostics_drawer =
-                        stage_diagnostics_drawer(chrome.diagnostics_drawer.as_ref(), drawer);
-                    let open = chrome
-                        .diagnostics_drawer
+                Command::GuiStructuredList(list) => {
+                    check_structured_list(list)?;
+                    let index = structured_list_index(list.surface_id);
+                    chrome.structured_lists[index] =
+                        stage_structured_list(chrome.structured_lists[index].as_ref(), list);
+                    let open = chrome.structured_lists[index]
                         .as_deref()
-                        .is_some_and(DiagnosticsDrawerChrome::visible);
-                    chrome.open.insert(SurfaceKind::DiagnosticsDrawer, open);
+                        .is_some_and(StructuredListChrome::visible);
+                    let kind = match list.surface_id {
+                        StructuredListSurface::Diagnostics => SurfaceKind::DiagnosticsDrawer,
+                        StructuredListSurface::Quickfix => SurfaceKind::QuickfixDrawer,
+                    };
+                    chrome.open.insert(kind, open);
                 }
-                Command::GuiQuickfixDrawer(drawer) => {
-                    chrome.quickfix_drawer =
-                        stage_quickfix_drawer(chrome.quickfix_drawer.as_ref(), drawer);
-                    let open = chrome
-                        .quickfix_drawer
-                        .as_deref()
-                        .is_some_and(QuickfixDrawerChrome::visible);
-                    chrome.open.insert(SurfaceKind::QuickfixDrawer, open);
-                }
+                Command::GuiDiagnosticsDrawer(_) | Command::GuiQuickfixDrawer(_) => {}
                 Command::GuiNotifications(notifications) => {
                     check_notifications(notifications)?;
                     chrome.open.insert(
@@ -1909,4 +1893,11 @@ fn minga_cursors(sections: &WindowSections) -> Option<Arc<[PaneMingaCursor]>> {
         .cloned()
         .collect();
     Some(cursors.into())
+}
+
+fn structured_list_index(surface: StructuredListSurface) -> usize {
+    match surface {
+        StructuredListSurface::Diagnostics => 0,
+        StructuredListSurface::Quickfix => 1,
+    }
 }

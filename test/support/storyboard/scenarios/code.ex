@@ -138,13 +138,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
           Check.new(
             "the open file's diagnostics (including long and overflowing rows) appear in the focused drawer",
             fn model ->
-              drawer = model.ui.diagnostics_drawer
+              drawer = diagnostics_drawer(model)
               assert drawer.focused?
-              rows = Tuple.to_list(drawer.rows)
+              rows = Minga.RenderModel.UI.StructuredList.rows(drawer)
               assert length(rows) == 10
-              [{selected, _, _, _, _} | _] = rows
-              assert drawer.selected == selected
-              messages = Enum.map(rows, fn {_, _, _, message, _} -> message end)
+              [first | _] = rows
+              assert drawer.selected_id == first.id
+              messages = Enum.map(rows, & &1.title)
               assert @diagnostic_error in messages
               assert @diagnostic_warning in messages
               assert @diagnostic_info in messages
@@ -158,8 +158,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         recognize: &empty_diagnostics_drawer?(&1, "This file is not checked."),
         checks: [
           Check.new("an unchecked file says so and offers the applicable remedies", fn model ->
-            empty = model.ui.diagnostics_drawer.empty
-            assert model.ui.diagnostics_drawer.focused?
+            drawer = diagnostics_drawer(model)
+            empty = drawer.empty
+            assert drawer.focused?
             assert empty.title == "This file is not checked."
             assert empty.selected == 0
             assert empty.why == "No language server checks this file."
@@ -177,8 +178,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         recognize: &empty_diagnostics_drawer?(&1, "No problems reported."),
         checks: [
           Check.new("the current file's explicit empty report identifies its checker", fn model ->
-            empty = model.ui.diagnostics_drawer.empty
-            assert model.ui.diagnostics_drawer.focused?
+            drawer = diagnostics_drawer(model)
+            empty = drawer.empty
+            assert drawer.focused?
             assert empty.title == "No problems reported."
             assert empty.why == "expert reported no problems in project_search.ex."
             assert empty.selected == 0
@@ -293,20 +295,28 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     }
   end
 
-  @spec diagnostics_listing?(Model.t()) :: boolean()
-  defp diagnostics_listing?(%Model{ui: %{diagnostics_drawer: %{offer: offer, rows: rows}}}),
-    do: offer > 0 and tuple_size(rows) > 0
+  @spec diagnostics_drawer(Model.t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  defp diagnostics_drawer(%Model{ui: %{structured_lists: lists}}) when is_list(lists) do
+    Enum.find(lists, &(&1.surface_id == :diagnostics))
+  end
 
-  defp diagnostics_listing?(_model), do: false
+  defp diagnostics_drawer(_model), do: nil
+
+  @spec diagnostics_listing?(Model.t()) :: boolean()
+  defp diagnostics_listing?(model) do
+    case diagnostics_drawer(model) do
+      %{offer: offer} = drawer ->
+        offer > 0 and Minga.RenderModel.UI.StructuredList.row_count(drawer) > 0
+
+      _ ->
+        false
+    end
+  end
 
   @spec empty_diagnostics_drawer?(Model.t(), String.t()) :: boolean()
-  defp empty_diagnostics_drawer?(
-         %Model{ui: %{diagnostics_drawer: %{offer: offer, empty: %{title: title}}}},
-         title
-       ),
-       do: offer > 0
-
-  defp empty_diagnostics_drawer?(_model, _title), do: false
+  defp empty_diagnostics_drawer?(model, title) do
+    match?(%{offer: offer, empty: %{title: ^title}} when offer > 0, diagnostics_drawer(model))
+  end
 
   @spec hover_position() :: Minga.Buffer.Document.position()
   defp hover_position, do: Session.fixture_position(@search, @hover_line, "parse_rg_json_line")

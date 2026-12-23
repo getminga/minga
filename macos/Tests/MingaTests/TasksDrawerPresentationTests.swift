@@ -109,18 +109,24 @@ struct TasksDrawerPresentationTests {
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }
-        let drawer = Wire.QuickfixDrawer(
-            offer: 7, focused: true, selectedID: 1, currentID: 1,
+        let drawer = Wire.StructuredList(
+            surface: .quickfix, offer: 7, focused: true, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
+            selectedID: 1, currentID: 1,
             title: "Quickfix 2 · from :Minga review",
-            hints: [.init(key: "↩", label: "jump"), .init(key: "]q [q", label: "next / prev"), .init(key: "q", label: "close")],
+            hints: [
+                .init(key: "↩", label: "jump"),
+                .init(key: "]q [q", label: "next / prev"),
+                .init(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close Quickfix")
+            ],
+            empty: nil,
             rows: [
-                .init(id: 1, location: "lib/a.ex:12", text: "replaced 1 line with 3"),
-                .init(id: 2, location: "lib/b.ex:40", text: "added 2 lines")
+                .init(id: 1, tone: .accent, flags: [.titleAccent, .titleTruncateHead], title: "lib/a.ex:12", subtitle: "replaced 1 line with 3"),
+                .init(id: 2, tone: .accent, flags: [.titleAccent, .titleTruncateHead], title: "lib/b.ex:40", subtitle: "added 2 lines")
             ]
         )
-        let state = QuickfixDrawerState()
+        let state = StructuredListState(surface: .quickfix)
         state.update(drawer)
-        let host = NSHostingView(rootView: QuickfixDrawerView(state: state, sendAction: nil, availableHeight: 900)
+        let host = NSHostingView(rootView: StructuredListView(state: state, sendAction: nil, availableHeight: 900)
             .environment(\.themeColors, PreviewFixtures.theme()))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 400),
                               styleMask: [.borderless], backing: .buffered, defer: false)

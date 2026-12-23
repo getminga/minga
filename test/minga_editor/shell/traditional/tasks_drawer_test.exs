@@ -784,7 +784,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert %TasksDrawer{visible?: true, rows: [], counts: [], empty: %EmptyList{}} = drawer(ctx)
   end
 
-  defp diagnostics_drawer(ctx), do: StoryboardSession.model(session(ctx)).ui.diagnostics_drawer
+  defp diagnostics_drawer(ctx) do
+    StoryboardSession.model(session(ctx)).ui.structured_lists
+    |> Enum.find(&(&1.surface_id == :diagnostics))
+  end
 
   describe "row actions" do
     test "= shows the request's diff, which still answers it; esc steps back to the list", %{

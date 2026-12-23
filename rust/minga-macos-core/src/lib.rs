@@ -1985,10 +1985,12 @@ mod ffi_tests {
 
     #[test]
     fn ffi_drawer_accessors_borrow_from_the_snapshot() {
+        use minga_wire::generated::enums::{
+            StructuredListGlyph, StructuredListPlacement, StructuredListSurface, StructuredListTone,
+        };
         use minga_wire::generated::messages::{
-            DiagnosticsDrawerRow, EmptyList, EmptyListAction, GuiDiagnosticsDrawer,
-            GuiOutputDrawer, GuiQuickfixDrawer, OutputDrawerRow, QuickfixDrawerRow,
-            TasksDrawerHint,
+            EmptyList, EmptyListAction, GuiOutputDrawer, GuiStructuredList, OutputDrawerRow,
+            StructuredListHint, StructuredListRow,
         };
         use minga_wire::{Command, encode_command};
 
@@ -2032,18 +2034,24 @@ mod ffi_tests {
                 filters_changed: 1,
             })
         }
-        let hint = TasksDrawerHint {
+        let hint = StructuredListHint {
             key: b"q".to_vec(),
             label: b"close".to_vec(),
+            action_id: b"close".to_vec(),
+            accessibility_label: b"Close Diagnostics".to_vec(),
         };
 
         let keyframe = build_valid_keyframe();
         let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
         frame.extend(encoded(&[
-            Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id: StructuredListSurface::Diagnostics,
+                placement: StructuredListPlacement::Drawer,
                 offer: 5,
                 focused: 1,
+                flags: 0x01,
                 selected_id: 2,
+                current_id: 0,
                 title: b"Diagnostics".to_vec(),
                 hints: vec![hint.clone()],
                 empty: EmptyList {
@@ -2056,25 +2064,38 @@ mod ffi_tests {
                     ..EmptyList::default()
                 },
                 replace_rows: 1,
-                rows: vec![DiagnosticsDrawerRow {
+                rows: vec![StructuredListRow {
                     id: 2,
-                    severity: 3,
-                    message: b"unused".to_vec(),
-                    location: b"1:5".to_vec(),
-                    producer: b"elixir".to_vec(),
+                    glyph: StructuredListGlyph::Info,
+                    tone: StructuredListTone::Info,
+                    flags: 0x00,
+                    title: b"unused".to_vec(),
+                    subtitle: Vec::new(),
+                    badge: b"elixir".to_vec(),
+                    meta: b"1:5".to_vec(),
                 }],
             }),
-            Command::GuiQuickfixDrawer(GuiQuickfixDrawer {
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id: StructuredListSurface::Quickfix,
+                placement: StructuredListPlacement::Drawer,
                 offer: 9,
                 focused: 0,
+                flags: 0x06,
                 selected_id: 1,
                 current_id: 2,
                 title: b"grep".to_vec(),
                 hints: vec![hint],
+                empty: EmptyList::default(),
                 replace_rows: 1,
-                rows: vec![QuickfixDrawerRow {
-                    location: b"lib/a.ex:3".to_vec(),
-                    text: b"found".to_vec(),
+                rows: vec![StructuredListRow {
+                    id: 1,
+                    glyph: StructuredListGlyph::None,
+                    tone: StructuredListTone::Accent,
+                    flags: 0x03,
+                    title: b"lib/a.ex:3".to_vec(),
+                    subtitle: b"found".to_vec(),
+                    badge: Vec::new(),
+                    meta: Vec::new(),
                 }],
             }),
             output(true, 1, &[1, 3]),
@@ -2087,10 +2108,11 @@ mod ffi_tests {
         write_u32(&mut delta, 1);
         write_u32(&mut delta, 1);
         delta.extend(encoded(&[
-            Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+            Command::GuiStructuredList(GuiStructuredList {
+                surface_id: StructuredListSurface::Diagnostics,
                 offer: 5,
                 selected_id: 0,
-                ..GuiDiagnosticsDrawer::default()
+                ..GuiStructuredList::default()
             }),
             output(false, 2, &[3, 4]),
         ]));
@@ -2102,9 +2124,10 @@ mod ffi_tests {
         unsafe {
             let handle = minga_core_new();
             let empty = minga_core_chrome_snapshot(handle);
-            assert!(!minga_chrome_snapshot_diagnostics_drawer(
+            assert!(!minga_chrome_snapshot_structured_list(
                 empty,
-                &mut MingaDiagnosticsDrawer::default()
+                0,
+                &mut MingaStructuredList::default()
             ));
             assert!(!minga_chrome_snapshot_output_drawer(
                 empty,
@@ -2128,24 +2151,28 @@ mod ffi_tests {
 
             let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
 
-            let mut diagnostics = MingaDiagnosticsDrawer::default();
-            assert!(minga_chrome_snapshot_diagnostics_drawer(
+            let mut diagnostics = MingaStructuredList::default();
+            assert!(minga_chrome_snapshot_structured_list(
                 first,
+                0,
                 &mut diagnostics
             ));
             assert_eq!(
                 (
+                    diagnostics.surface_id,
                     diagnostics.offer,
                     diagnostics.focused,
+                    diagnostics.flags,
                     diagnostics.selected_id,
                     text(diagnostics.title),
                     diagnostics.hint_count,
                     diagnostics.row_count
                 ),
-                (5, 1, 2, b"Diagnostics".to_vec(), 1, 1)
+                (0, 5, 1, 0x01, 2, b"Diagnostics".to_vec(), 1, 1)
             );
-            assert!(minga_chrome_snapshot_diagnostics_drawer(
+            assert!(minga_chrome_snapshot_structured_list(
                 second,
+                0,
                 &mut diagnostics
             ));
             assert_eq!(
@@ -2156,76 +2183,95 @@ mod ffi_tests {
                 ),
                 (0, 1, 0)
             );
-            let mut row = MingaDiagnosticsDrawerRow::default();
-            assert!(minga_chrome_snapshot_diagnostics_drawer_row(
-                second, 0, &mut row
+            let mut row = MingaStructuredListRow::default();
+            assert!(minga_chrome_snapshot_structured_list_row(
+                second, 0, 0, &mut row
             ));
             assert_eq!(
                 (
                     row.id,
-                    row.severity,
-                    text(row.message),
-                    text(row.location),
-                    text(row.producer)
+                    row.glyph,
+                    row.tone,
+                    text(row.title),
+                    text(row.meta),
+                    text(row.badge)
                 ),
                 (
                     2,
                     3,
+                    4,
                     b"unused".to_vec(),
                     b"1:5".to_vec(),
                     b"elixir".to_vec()
                 )
             );
-            assert!(!minga_chrome_snapshot_diagnostics_drawer_row(
-                second, 1, &mut row
+            assert!(!minga_chrome_snapshot_structured_list_row(
+                second, 0, 1, &mut row
             ));
-            let mut hint = MingaTasksDrawerHint::default();
-            assert!(minga_chrome_snapshot_diagnostics_drawer_hint(
-                first, 0, &mut hint
+            let mut hint = MingaStructuredListHint::default();
+            assert!(minga_chrome_snapshot_structured_list_hint(
+                first, 0, 0, &mut hint
             ));
             assert_eq!(
-                (text(hint.key), text(hint.label)),
-                (b"q".to_vec(), b"close".to_vec())
+                (
+                    text(hint.key),
+                    text(hint.label),
+                    text(hint.action_id),
+                    text(hint.accessibility_label)
+                ),
+                (
+                    b"q".to_vec(),
+                    b"close".to_vec(),
+                    b"close".to_vec(),
+                    b"Close Diagnostics".to_vec()
+                )
             );
             let mut list = MingaEmptyList::default();
-            assert!(minga_chrome_snapshot_diagnostics_drawer_empty(
-                first, &mut list
+            assert!(minga_chrome_snapshot_structured_list_empty(
+                first, 0, &mut list
             ));
             assert_eq!(
                 (text(list.title), list.action_count),
                 (b"Nothing here.".to_vec(), 1)
             );
             let mut action = MingaEmptyListAction::default();
-            assert!(minga_chrome_snapshot_diagnostics_drawer_empty_action(
+            assert!(minga_chrome_snapshot_structured_list_empty_action(
                 first,
+                0,
                 0,
                 &mut action
             ));
             assert_eq!(text(action.key), b"SPC f f".to_vec());
 
-            let mut quickfix = MingaQuickfixDrawer::default();
-            assert!(minga_chrome_snapshot_quickfix_drawer(second, &mut quickfix));
+            let mut quickfix = MingaStructuredList::default();
+            assert!(minga_chrome_snapshot_structured_list(
+                second,
+                1,
+                &mut quickfix
+            ));
             assert_eq!(
                 (
+                    quickfix.surface_id,
                     quickfix.offer,
                     quickfix.focused,
+                    quickfix.flags,
                     quickfix.selected_id,
                     quickfix.current_id,
                     text(quickfix.title),
                     quickfix.hint_count,
                     quickfix.row_count
                 ),
-                (9, 0, 1, 2, b"grep".to_vec(), 1, 1)
+                (1, 9, 0, 0x06, 1, 2, b"grep".to_vec(), 1, 1)
             );
-            assert!(minga_chrome_snapshot_quickfix_drawer_hint(
-                second, 0, &mut hint
+            assert!(minga_chrome_snapshot_structured_list_hint(
+                second, 1, 0, &mut hint
             ));
-            let mut entry = MingaQuickfixDrawerRow::default();
-            assert!(minga_chrome_snapshot_quickfix_drawer_row(
-                second, 0, &mut entry
+            let mut entry = MingaStructuredListRow::default();
+            assert!(minga_chrome_snapshot_structured_list_row(
+                second, 1, 0, &mut entry
             ));
             assert_eq!(
-                (text(entry.location), text(entry.text)),
+                (text(entry.title), text(entry.subtitle)),
                 (b"lib/a.ex:3".to_vec(), b"found".to_vec())
             );
 
@@ -2285,24 +2331,32 @@ mod ffi_tests {
             ));
 
             for same in [
-                minga_chrome_snapshot_same_diagnostics_drawer,
-                minga_chrome_snapshot_same_diagnostics_drawer_rows,
-                minga_chrome_snapshot_same_quickfix_drawer,
-                minga_chrome_snapshot_same_quickfix_drawer_rows,
                 minga_chrome_snapshot_same_output_drawer,
                 minga_chrome_snapshot_same_output_drawer_rows,
             ] {
                 assert!(same(second, second) && !same(second, empty));
             }
+            for surface_id in [0u8, 1u8] {
+                assert!(
+                    minga_chrome_snapshot_same_structured_list(second, second, surface_id)
+                        && !minga_chrome_snapshot_same_structured_list(second, empty, surface_id)
+                );
+                assert!(
+                    minga_chrome_snapshot_same_structured_list_rows(second, second, surface_id)
+                        && !minga_chrome_snapshot_same_structured_list_rows(
+                            second, empty, surface_id
+                        )
+                );
+            }
             assert!(minga_chrome_snapshot_same_output_drawer(empty, ptr::null()));
             // The metadata update keeps the diagnostics rows; the delta changed the output rows; quickfix was not sent.
-            assert!(!minga_chrome_snapshot_same_diagnostics_drawer(
-                second, first
+            assert!(!minga_chrome_snapshot_same_structured_list(
+                second, first, 0
             ));
-            assert!(minga_chrome_snapshot_same_diagnostics_drawer_rows(
-                second, first
+            assert!(minga_chrome_snapshot_same_structured_list_rows(
+                second, first, 0
             ));
-            assert!(minga_chrome_snapshot_same_quickfix_drawer(second, first));
+            assert!(minga_chrome_snapshot_same_structured_list(second, first, 1));
             assert!(!minga_chrome_snapshot_same_output_drawer_rows(
                 second, first
             ));
