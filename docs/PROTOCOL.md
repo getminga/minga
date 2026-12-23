@@ -84,7 +84,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB6` | gui_task_review | variable | Commit a mounted Review pane's semantic document and exact decision offer; see [GUI protocol](GUI_PROTOCOL.md#0xb6-gui_task_review) |
 | `0xB7` | gui_drop_result | variable | Answer one `drop_files` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
 | `0xBA` | gui_install_output_drawer | variable | Commit one extension's install output drawer: its stage, hints and lines appended by id; see [GUI protocol](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) |
-| `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix) with hints, optional empty state and rows retained per offer; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
+| `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars) with controls, banner, hints, optional empty state, retention/append deltas and hierarchical rows; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
 | `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
 
 ### BEAM → Frontend (Config Commands)
@@ -1166,6 +1166,8 @@ Total size: 4 + msg_len bytes.
 ## Protocol Version Negotiation
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
+
+Version 126 (#6045, #6054, #6056, #6057) extends `gui_structured_list` (`0xBB`) to unify Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars on one resident list schema (adding `instance_id`, `sidebar`/`strip` placements, `status`/`status_label`, `height_percent`, `marked_id`/`anchor_id`/`resume_generation`/`scroll_sequence`, `subtitle`/`footer_caption`, `controls`, `banner`, `first_retained_id`, append mode `replace_rows = 2`, and row `parent_id`/`depth`/`icon`/`samples`/`actions`) and adds `surface_action_payload` (`0x8A`) for actions carrying an auxiliary id and UTF-8 payload.
 
 Version 117 widens `authoritative_scroll_seq` from u32 to u64 in `scroll_batch` (`0x09`, now `fixed:41`) and in the `gui_window_content` `ScrollPresentation` section (`0x0A`). The value is an opaque ordered token that frontends compare and echo unchanged. The BEAM packs two counts into it, the editor's in the high 32 bits and the renderer's in the low 32 bits, so that a move the editor makes always orders above any token the renderer issued before it; a frontend must not read or change either part.
 

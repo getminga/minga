@@ -802,7 +802,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       )
     ]
 
-    tasks ++ outputs ++ install_output() ++ surface_actions()
+    tasks ++ outputs ++ install_output() ++ surface_actions() ++ surface_action_payloads()
   end
 
   # From docs/GUI_PROTOCOL.md (0x89), which lands before the BEAM decodes the kind (#6045, #6046).
@@ -824,6 +824,32 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         ),
         &Protocol.decode_event/1,
         {:ok, {:gui_action, {:surface_action, surface_id, offer, action_id, row_id}}}
+      )
+    end
+  end
+
+  # From docs/GUI_PROTOCOL.md (0x8A), which lands before the BEAM decodes the kind (#6054, #6056, #6057).
+  defp surface_action_payloads do
+    for {label, surface_id, offer, action_id, row_id, aux_id, payload} <- [
+          {"output_set_query", 2, 9, "set_query", 0, 0, "error λ"},
+          {"output_scroll_away", 2, 9, "scroll_away", 42, 5, ""},
+          {"git_commit", 6, @max64, "commit", 0, 0, "fix: λ\n\nbody"}
+        ] do
+      Messages.documented_gui_action(
+        "surface_action_payload",
+        label,
+        record(
+          surface_id: u8(surface_id),
+          offer: u64(offer),
+          action_id: str8(action_id),
+          row_id: u64(row_id),
+          aux_id: u64(aux_id),
+          payload: str16(payload)
+        ),
+        &Protocol.decode_event/1,
+        {:ok,
+         {:gui_action,
+          {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}}
       )
     end
   end

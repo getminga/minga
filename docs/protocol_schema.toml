@@ -167,7 +167,8 @@ version = "2.0.0"
 # protocol_version 123 (#6045, #6046) adds gui_structured_list (0xBB, len32) and gui_action surface_action (0x89) as the shared resident list surface and semantic surface intent for native drawers.
 # protocol_version 124 (#6045, #6058) adds gui_popover_card (0xBC, len32) and disjoint popover surface IDs (128..255) on surface_action (0x89).
 # protocol_version 125 (#6045, #6046) retires gui_diagnostics_drawer (0xB3), gui_quickfix_drawer (0xB5), diagnostics_drawer_action (0x7B), quickfix_drawer_action (0x7D), diagnostics_drawer_row, and quickfix_drawer_row in favor of gui_structured_list (0xBB) and surface_action (0x89).
-protocol_version = 125
+# protocol_version 126 (#6045, #6054, #6056, #6057) extends gui_structured_list (0xBB) for Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars (instance_id, sidebar/strip placements, status, height_percent, marked/anchor/scroll state, subtitle/footer_caption, controls, banner, first_retained_id, append mode replace_rows = 2, hierarchy/icon/samples/actions on rows) and adds surface_action_payload (0x8A).
+protocol_version = 126
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1369,9 +1370,8 @@ consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; the install output drawer is a native GUI surface" }
 framing = "len32"
 
-# Generic resident structured list surface (#6045, #6046). Offer 0 hides the surface; otherwise offer names the displayed list.
-# The first packet for an offer and every keyframe set replace_rows = 1 with complete rows in strictly ascending non-zero id order; later frames update only presentation metadata while retaining resident rows for the same (surface_id, offer).
-# Not produced or drawn yet; Swift skips 0xBB through its len32 framing and Rust decodes it with the generated decoder.
+# Generic resident structured list surface (#6045, #6046, #6054, #6056, #6057). Offer 0 hides only (surface_id, instance_id); otherwise offer names the displayed list instance.
+# The first packet for an offer and every keyframe set replace_rows = 1 with complete rows in strictly ascending non-zero id order; replace_rows = 0 keeps resident rows and updates presentation metadata; replace_rows = 2 drops rows below first_retained_id and appends new rows.
 [[opcodes]]
 category = "gui_semantic"
 name = "gui_structured_list"
@@ -1890,13 +1890,22 @@ value = 0x88
 # Generic semantic intent from a shared UI surface (#6045, #6046, #6058).
 # Payload: surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64).
 # surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, and 128..255 belong to popover_card_surface.
-# For structured lists, well-known action_id values "close", "lsp_restart", "lsp_info", and "tool_manage" require row_id == 0; "visit" requires row_id > 0.
+# For structured lists, offer(u64) uniquely identifies the displayed list instance among all concurrently displayed instances sharing surface_id (because surface_action omits instance_id); well-known action_id values "close", "lsp_restart", "lsp_info", and "tool_manage" require row_id == 0, "visit" requires row_id > 0, and "resize" requires row_id in 10..60 (clamped integer height percentage for resizable surfaces such as Output).
 # For popover cards, offer(u64) uniquely identifies the displayed card instance among all concurrently displayed cards sharing surface_id (because surface_action omits card_id); well-known action_id values "open", "actions", "focus", "copy", and "close" require row_id == 0, "link" requires row_id > 0, and extension panels may send custom non-empty action_id values with optional row_id.
 # Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler unless the target surface handles them (such as extension panels).
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions.
 [[gui_actions]]
 name = "surface_action"
 value = 0x89
+
+# Payload-bearing semantic intent from a shared UI surface (#6045, #6054, #6056, #6057).
+# Payload: surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) + aux_id(u64) + payload(string16).
+# Because surface_action_payload omits instance_id (and card_id), (surface_id, offer) uniquely identifies the target instance across all concurrently displayed instances sharing surface_id.
+# Payloads with offer == 0 or an empty action_id are malformed.
+# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), and custom extension sidebars.
+[[gui_actions]]
+name = "surface_action_payload"
+value = 0x8A
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
@@ -2802,6 +2811,12 @@ default = "diagnostics"
 values = [
   { name = "diagnostics", value = 0 },
   { name = "quickfix", value = 1 },
+  { name = "output", value = 2 },
+  { name = "install_output", value = 3 },
+  { name = "observatory", value = 4 },
+  { name = "edit_timeline", value = 5 },
+  { name = "git_status", value = 6 },
+  { name = "extension_sidebar", value = 7 },
 ]
 
 # Where a structured list surface is placed in the window layout.
@@ -2811,9 +2826,37 @@ repr = "u8"
 default = "drawer"
 values = [
   { name = "drawer", value = 0 },
+  { name = "sidebar", value = 1 },
+  { name = "strip", value = 2 },
 ]
 
-# Semantic color tone carried by a structured list row.
+# High-level lifecycle status displayed in a structured list surface header.
+[[enums]]
+name = "structured_list_status"
+repr = "u8"
+default = "ready"
+values = [
+  { name = "ready", value = 0 },
+  { name = "loading", value = 1 },
+  { name = "empty", value = 2 },
+  { name = "error", value = 3 },
+  { name = "waiting", value = 4 },
+  { name = "working", value = 5 },
+]
+
+# Placement/role of a structured_list_control entry.
+[[enums]]
+name = "structured_list_control_kind"
+repr = "u8"
+default = "toolbar"
+values = [
+  { name = "toolbar", value = 0 },
+  { name = "filter", value = 1 },
+  { name = "footer", value = 2 },
+  { name = "row_action", value = 3 },
+]
+
+# Semantic color tone carried by a structured list row, banner, or control.
 [[enums]]
 name = "structured_list_tone"
 repr = "u8"
@@ -2825,6 +2868,8 @@ values = [
   { name = "warning", value = 3 },
   { name = "info", value = 4 },
   { name = "hint", value = 5 },
+  { name = "success", value = 6 },
+  { name = "muted", value = 7 },
 ]
 
 # Semantic leading glyph carried by a structured list row.
@@ -2839,6 +2884,24 @@ values = [
   { name = "info", value = 3 },
   { name = "hint", value = 4 },
   { name = "current_arrow", value = 5 },
+  { name = "waiting", value = 6 },
+  { name = "working", value = 7 },
+  { name = "done", value = 8 },
+  { name = "failed", value = 9 },
+  { name = "supervisor", value = 10 },
+  { name = "buffer", value = 11 },
+  { name = "agent_session", value = 12 },
+  { name = "lsp", value = 13 },
+  { name = "service", value = 14 },
+  { name = "worker", value = 15 },
+  { name = "git_modified", value = 16 },
+  { name = "git_added", value = 17 },
+  { name = "git_deleted", value = 18 },
+  { name = "git_renamed", value = 19 },
+  { name = "git_copied", value = 20 },
+  { name = "git_untracked", value = 21 },
+  { name = "git_conflicted", value = 22 },
+  { name = "debug", value = 23 },
 ]
 
 # One header hint of a structured list surface. Empty action_id means a passive display hint; non-empty action_id (such as "close") makes the pill a clickable button that sends surface_action with that action_id and row_id 0.
@@ -2851,19 +2914,57 @@ fields = [
   { name = "accessibility_label", type = "string16" },
 ]
 
+# One sparkline sample value (0..65535) attached to a structured list row. Wrapping u16 in a struct lets Aeneas prove encode_gui_structured_list.wrote automatically.
+[[structures]]
+name = "structured_list_sample"
+fields = [
+  { name = "value", type = "u16" },
+]
+
+# Optional inline banner displayed above a structured list surface (id == 0 means absent).
+[[structures]]
+name = "structured_list_banner"
+fields = [
+  { name = "id", type = "u64" },
+  { name = "tone", type = "enum", enum = "structured_list_tone" },
+  { name = "message", type = "string16" },
+  { name = "action_id", type = "string8" },
+  { name = "action_label", type = "string16" },
+]
+
+# One interactive control on a structured list surface or row.
+# Control flags: bit 0 (0x01) active/changed, bit 1 (0x02) disabled.
+[[structures]]
+name = "structured_list_control"
+fields = [
+  { name = "kind", type = "enum", enum = "structured_list_control_kind" },
+  { name = "key", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "value", type = "string16" },
+  { name = "action_id", type = "string8" },
+  { name = "accessibility_label", type = "string16" },
+  { name = "tone", type = "enum", enum = "structured_list_tone" },
+  { name = "flags", type = "u8" },
+]
+
 # One row of a structured list surface, in strictly ascending non-zero id order.
-# Row flags: bit 0 (0x01) title_accent, bit 1 (0x02) title_truncate_head, bit 2 (0x04) tinted, bit 3 (0x08) edge_mark.
+# Row flags: bit 0 (0x01) title_accent, bit 1 (0x02) title_truncate_head, bit 2 (0x04) tinted, bit 3 (0x08) edge_mark, bit 4 (0x10) actionable, bit 5 (0x20) expandable, bit 6 (0x40) expanded, bit 7 (0x80) section_header.
 [[structures]]
 name = "structured_list_row"
 fields = [
   { name = "id", type = "u64" },
+  { name = "parent_id", type = "u64" },
+  { name = "depth", type = "u8" },
   { name = "glyph", type = "enum", enum = "structured_list_glyph" },
   { name = "tone", type = "enum", enum = "structured_list_tone" },
   { name = "flags", type = "u8" },
+  { name = "icon", type = "string8" },
   { name = "title", type = "string32" },
   { name = "subtitle", type = "string32" },
   { name = "badge", type = "string32" },
   { name = "meta", type = "string16" },
+  { name = "samples", type = "counted_array", count_type = "u8", element = "structured_list_sample" },
+  { name = "actions", type = "counted_array", count_type = "u8", element = "structured_list_control" },
 ]
 
 # Identifies which shared popover card surface a gui_popover_card command or surface_action targets. Values are disjoint from structured_list_surface (0..127).
@@ -4349,24 +4450,38 @@ fields = [
   { name = "lines", type = "counted_array", count_type = "u32", element = "install_output_line" },
 ]
 
-# Offer 0 hides the surface; otherwise offer names the displayed list for surface_id.
-# Surface flags: bit 0 (0x01) requires_focus_for_hit_testing, bit 1 (0x02) selection_only_when_focused, bit 2 (0x04) show_current_arrow.
-# For a different offer or a keyframe, replace_rows is 1 and rows are complete in strictly ascending non-zero id order. Other frames set replace_rows = 0 and update only presentation metadata while keeping the resident rows for the same (surface_id, offer).
-# selected_id and current_id 0 mean none; empty.title empty means no empty state.
+# Offer 0 hides the surface identified by (surface_id, instance_id); otherwise offer names the displayed list for (surface_id, instance_id). Singleton surfaces use instance_id == 0; extension_sidebar may use a non-zero instance_id per sidebar.
+# Because surface_action (0x89) and surface_action_payload (0x8A) omit instance_id, the BEAM must assign distinct non-zero offer values across all concurrently displayed instances sharing the same surface_id so (surface_id, offer) uniquely identifies the target instance.
+# Surface flags: bit 0 (0x01) requires_focus_for_hit_testing, bit 1 (0x02) selection_only_when_focused, bit 2 (0x04) show_current_arrow, bit 3 (0x08) follow, bit 4 (0x10) resizable, bit 5 (0x20) contiguous_ids, bit 6 (0x40) selectable_text, bit 7 (0x80) filters_changed.
+# replace_rows values: 0 = keep (metadata-only update retaining resident rows for the same (surface_id, instance_id, offer)), 1 = replace (full snapshot in strictly ascending non-zero id order; required for a new offer or keyframe), 2 = append (requires an already-displayed resident list matching (surface_id, instance_id, offer); drop resident rows with id < first_retained_id and append rows; when contiguous_ids is set, ids must advance by 1 with no gaps). An append without a matching resident (surface_id, instance_id, offer) or any replace_rows value in 3..255 rejects the frame with decode_failure (retryable_recovery).
+# selected_id, current_id, marked_id, anchor_id, and banner.id 0 mean none; empty.title empty means no empty state.
 [[command_fields]]
 opcode = "gui_structured_list"
 fields = [
   { name = "surface_id", type = "enum", enum = "structured_list_surface" },
+  { name = "instance_id", type = "u64" },
   { name = "placement", type = "enum", enum = "structured_list_placement" },
   { name = "offer", type = "u64" },
   { name = "focused", type = "u8" },
   { name = "flags", type = "u8" },
+  { name = "status", type = "enum", enum = "structured_list_status" },
+  { name = "status_label", type = "string16" },
+  { name = "height_percent", type = "u8" },
   { name = "selected_id", type = "u64" },
   { name = "current_id", type = "u64" },
+  { name = "marked_id", type = "u64" },
+  { name = "anchor_id", type = "u64" },
+  { name = "resume_generation", type = "u32" },
+  { name = "scroll_sequence", type = "u32" },
   { name = "title", type = "string16" },
+  { name = "subtitle", type = "string16" },
+  { name = "footer_caption", type = "string16" },
   { name = "hints", type = "counted_array", count_type = "u8", element = "structured_list_hint" },
+  { name = "controls", type = "counted_array", count_type = "u8", element = "structured_list_control" },
+  { name = "banner", type = "struct", element = "structured_list_banner" },
   { name = "empty", type = "struct", element = "empty_list" },
   { name = "replace_rows", type = "u8" },
+  { name = "first_retained_id", type = "u64" },
   { name = "rows", type = "counted_array", count_type = "u32", element = "structured_list_row" },
 ]
 

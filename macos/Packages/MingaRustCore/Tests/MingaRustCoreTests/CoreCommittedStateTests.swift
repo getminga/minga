@@ -3083,7 +3083,11 @@ extension CoreCommittedStateTests {
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
-            case "gui_structured_list": Self.expectStructuredList(snapshot, golden.expected, golden.name)
+            case "gui_structured_list":
+                // v126 surfaces (surface_id >= 2, such as output_append) are decoded by minga-wire,
+                // while chrome.rs stores only diagnostics (0) and quickfix (1) until #6054/#6056 land.
+                if Self.number(golden.expected["SurfaceID"]) >= 2 { continue }
+                Self.expectStructuredList(snapshot, golden.expected, golden.name)
             default: Self.expectOutputDrawer(snapshot, golden.expected, golden.name)
             }
         }
@@ -3094,36 +3098,60 @@ extension CoreCommittedStateTests {
         out.append(contentsOf: text.utf8)
     }
 
-    /// A `gui_structured_list` command for `surfaceID` and `offer`.
+    /// A `gui_structured_list` command for `surfaceID` and `offer` (v126 wire layout).
     private static func structuredListCmd(
         surfaceID: UInt8, offer: UInt64, selectedID: UInt64 = 0, replace: UInt8? = nil,
         rows: [(id: UInt64, title: String)]? = nil
     ) -> Data {
         var body = Data()
         body.append(surfaceID)
-        body.append(0)
+        appendU64(&body, 0) // instance_id
+        body.append(0) // placement
         appendU64(&body, offer)
-        body.append(0)
-        body.append(surfaceID == 0 ? 0x01 : 0x06)
+        body.append(0) // focused
+        body.append(surfaceID == 0 ? 0x01 : 0x06) // flags
+        body.append(0) // status
+        appendString16(&body, "") // status_label
+        body.append(0) // height_percent
         appendU64(&body, selectedID)
-        appendU64(&body, 0)
+        appendU64(&body, 0) // current_id
+        appendU64(&body, 0) // marked_id
+        appendU64(&body, 0) // anchor_id
+        appendU32(&body, 0) // resume_generation
+        appendU32(&body, 0) // scroll_sequence
         appendString16(&body, offer == 0 ? "" : (surfaceID == 0 ? "Diagnostics" : "grep"))
+        appendString16(&body, "") // subtitle
+        appendString16(&body, "") // footer_caption
         body.append(0) // hints
+        body.append(0) // controls
+        // banner: id(u64), tone(u8), message(string16), action_id(string8), action_label(string16)
+        appendU64(&body, 0)
+        body.append(0)
+        appendString16(&body, "")
+        appendString8(&body, "")
+        appendString16(&body, "")
+        // empty: glyph(string8), title(string16), why(string16), selected(u8), actions(u8)
         appendString8(&body, "")
         appendString16(&body, "")
         appendString16(&body, "")
-        body.append(contentsOf: [0, 0]) // empty: selected, actions
+        body.append(contentsOf: [0, 0])
         body.append(replace ?? (rows == nil ? 0 : 1))
+        appendU64(&body, 0) // first_retained_id
         appendU32(&body, UInt32(rows?.count ?? 0))
         for row in rows ?? [] {
             appendU64(&body, row.id)
-            body.append(surfaceID == 0 ? 1 : 0)
-            body.append(surfaceID == 0 ? 2 : 1)
-            body.append(surfaceID == 0 ? 0x0C : 0x03)
+            appendU64(&body, 0) // parent_id
+            body.append(0) // depth
+            body.append(surfaceID == 0 ? 1 : 0) // glyph
+            body.append(surfaceID == 0 ? 2 : 1) // tone
+            body.append(surfaceID == 0 ? 0x0C : 0x03) // flags
+            appendString8(&body, "") // icon
             appendString32(&body, row.title)
-            appendString32(&body, "")
-            appendString32(&body, "")
-            appendString16(&body, "")
+            appendString32(&body, "") // subtitle
+            appendString32(&body, "") // badge
+            appendString16(&body, "") // meta
+            body.append(0) // samples
+            body.append(0) // actions
         }
         return len32Command(OP_GUI_STRUCTURED_LIST, body)
     }

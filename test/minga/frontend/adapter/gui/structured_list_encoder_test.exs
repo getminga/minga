@@ -79,7 +79,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     {[hide_cmd], _caches} =
       StructuredListEncoder.encode([StructuredList.hidden(:diagnostics)], caches)
 
-    assert <<0, 0, 0::64, 0, 0, 0::64, 0::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 1, 0::32>> =
+    assert <<0, 0::64, 0, 0::64, 0, 0, 0, 0::16, 0, 0::64, 0::64, 0::64, 0::64, 0::32, 0::32,
+             0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 1,
+             0::64, 0::32>> =
              decode_envelope(hide_cmd)
   end
 
@@ -141,8 +143,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     {[diag_cmd], _caches} = StructuredListEncoder.encode([diag], Caches.new())
 
-    assert <<0, 0, 3::64, 1, 0x01, 1::64, 0::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 1, 4::32,
-             diag_rows::binary>> = decode_envelope(diag_cmd)
+    assert <<0, 0::64, 0, 3::64, 1, 0x01, 0, 0::16, 0, 1::64, 0::64, 0::64, 0::64, 0::32, 0::32,
+             0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 1,
+             0::64, 4::32, diag_rows::binary>> = decode_envelope(diag_cmd)
 
     assert decode_rows(diag_rows) == [
              {1, 1, 2, 0x0C, "e"},
@@ -167,8 +170,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     {[qf_cmd], _caches} = StructuredListEncoder.encode([qf], Caches.new())
 
-    assert <<1, 0, 5::64, 1, 0x06, 1::64, 1::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 1, 1::32,
-             qf_rows::binary>> = decode_envelope(qf_cmd)
+    assert <<1, 0::64, 0, 5::64, 1, 0x06, 0, 0::16, 0, 1::64, 1::64, 0::64, 0::64, 0::32, 0::32,
+             0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 1,
+             0::64, 1::32, qf_rows::binary>> = decode_envelope(qf_cmd)
 
     assert decode_rows(qf_rows) == [{1, 0, 1, 0x03, "a.ex:1"}]
   end
@@ -195,8 +199,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     {[diag_cmd], caches} = StructuredListEncoder.encode([diag], Caches.new())
 
-    assert <<0, 0, 4::64, 1, 0x01, 1::64, 0::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 1, 2::32,
-             diag_rows::binary>> = decode_envelope(diag_cmd)
+    assert <<0, 0::64, 0, 4::64, 1, 0x01, 0, 0::16, 0, 1::64, 0::64, 0::64, 0::64, 0::32, 0::32,
+             0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 1,
+             0::64, 2::32, diag_rows::binary>> = decode_envelope(diag_cmd)
 
     assert decode_rows(diag_rows) == [
              {1, 1, 2, 0x0C, "boom"},
@@ -207,7 +212,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     {[meta_cmd], caches} =
       StructuredListEncoder.encode([%{diag | selected_id: 2}], caches)
 
-    assert <<0, 0, 4::64, 1, 0x01, 2::64, 0::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 0, 0::32>> =
+    assert <<0, 0::64, 0, 4::64, 1, 0x01, 0, 0::16, 0, 2::64, 0::64, 0::64, 0::64, 0::32, 0::32,
+             0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 0,
+             0::64, 0::32>> =
              decode_envelope(meta_cmd)
 
     qf = %StructuredList{
@@ -226,8 +233,9 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     {[qf_cmd], _caches} = StructuredListEncoder.encode([qf], caches)
 
-    assert <<1, 0, 6::64, 1, 0x06, 1::64, 1::64, 0::16, 0, 0, 0::16, 0::16, 0, 0, 1, 2::32,
-             qf_rows::binary>> = decode_envelope(qf_cmd)
+    assert <<1, 0::64, 0, 6::64, 1, 0x06, 0, 0::16, 0, 1::64, 1::64, 0::64, 0::64, 0::32, 0::32,
+             0::16, 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16, 0::16, 0, 0, 1,
+             0::64, 2::32, qf_rows::binary>> = decode_envelope(qf_cmd)
 
     assert decode_rows(qf_rows) == [
              {1, 0, 1, 0x03, "lib/a.ex:1"},
@@ -238,9 +246,10 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
   defp decode_rows(<<>>), do: []
 
   defp decode_rows(
-         <<id::64, glyph::8, tone::8, flags::8, tlen::32, title::binary-size(tlen), slen::32,
+         <<id::64, 0::64, 0::8, glyph::8, tone::8, flags::8, icon_len::8,
+           _icon::binary-size(icon_len), tlen::32, title::binary-size(tlen), slen::32,
            _sub::binary-size(slen), blen::32, _badge::binary-size(blen), mlen::16,
-           _meta::binary-size(mlen), rest::binary>>
+           _meta::binary-size(mlen), 0::8, 0::8, rest::binary>>
        ) do
     [{id, glyph, tone, flags, title} | decode_rows(rest)]
   end

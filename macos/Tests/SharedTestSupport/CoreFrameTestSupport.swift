@@ -1299,17 +1299,27 @@ final class CoreFrameHarness {
         return data
     }
 
-    /// `gui_structured_list` as the BEAM encodes it: a replacement with `list`'s rows, or with `replaceRows` false a metadata update that sends none.
+    /// `gui_structured_list` as the BEAM encodes it (v126 wire layout): a replacement with `list`'s rows, or with `replaceRows` false a metadata update that sends none.
     static func structuredList(_ list: Wire.StructuredList, replaceRows: Bool = true) -> Data {
         var body = Data()
         body.append(list.surface.rawValue)
+        appendU64(0, to: &body) // instance_id
         body.append(list.placement)
         appendU64(list.offer, to: &body)
         body.append(list.focused ? 1 : 0)
         body.append(list.flags.rawValue)
+        body.append(0) // status
+        appendString16("", to: &body) // status_label
+        body.append(0) // height_percent
         appendU64(list.selectedID, to: &body)
         appendU64(list.currentID, to: &body)
+        appendU64(0, to: &body) // marked_id
+        appendU64(0, to: &body) // anchor_id
+        appendU32(0, to: &body) // resume_generation
+        appendU32(0, to: &body) // scroll_sequence
         appendString16(list.title, to: &body)
+        appendString16("", to: &body) // subtitle
+        appendString16("", to: &body) // footer_caption
         body.append(UInt8(list.hints.count))
         for hint in list.hints {
             appendString8(hint.key, to: &body)
@@ -1317,19 +1327,32 @@ final class CoreFrameHarness {
             appendString8(hint.actionID, to: &body)
             appendString16(hint.accessibilityLabel, to: &body)
         }
+        body.append(0) // controls
+        // banner: id(u64), tone(u8), message(string16), action_id(string8), action_label(string16)
+        appendU64(0, to: &body)
+        body.append(0)
+        appendString16("", to: &body)
+        appendString8("", to: &body)
+        appendString16("", to: &body)
         appendEmptyList(list.empty, to: &body)
         body.append(replaceRows ? 1 : 0)
+        appendU64(0, to: &body) // first_retained_id
         let rows = replaceRows ? list.rows : []
         appendU32(UInt32(rows.count), to: &body)
         for row in rows {
             appendU64(row.id, to: &body)
+            appendU64(0, to: &body) // parent_id
+            body.append(0) // depth
             body.append(row.glyph.rawValue)
             body.append(row.tone.rawValue)
             body.append(row.flags.rawValue)
+            appendString8("", to: &body) // icon
             appendString32(row.title, to: &body)
             appendString32(row.subtitle, to: &body)
             appendString32(row.badge, to: &body)
             appendString16(row.meta, to: &body)
+            body.append(0) // samples
+            body.append(0) // actions
         }
         return length32(OP_GUI_STRUCTURED_LIST, body)
     }
