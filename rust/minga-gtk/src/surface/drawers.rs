@@ -798,6 +798,8 @@ fn severity_word(glyph: StructuredListGlyph) -> Option<&'static str> {
         StructuredListGlyph::Info => Some("Info"),
         StructuredListGlyph::Hint => Some("Hint"),
         StructuredListGlyph::None | StructuredListGlyph::CurrentArrow => None,
+        #[allow(unreachable_patterns)]
+        _ => None,
     }
 }
 
@@ -868,11 +870,13 @@ fn build_hint_widget(
 
 fn glyph_mark(glyph: StructuredListGlyph) -> Option<&'static str> {
     match glyph {
-        StructuredListGlyph::None | StructuredListGlyph::CurrentArrow => None,
         StructuredListGlyph::Error => Some("×"),
         StructuredListGlyph::Warning => Some("!"),
         StructuredListGlyph::Info => Some("i"),
         StructuredListGlyph::Hint => Some("○"),
+        StructuredListGlyph::None | StructuredListGlyph::CurrentArrow => None,
+        #[allow(unreachable_patterns)]
+        _ => None,
     }
 }
 
@@ -884,6 +888,8 @@ fn tone_class(tone: StructuredListTone) -> &'static str {
         StructuredListTone::None | StructuredListTone::Info | StructuredListTone::Hint => {
             "minga-structured-list-tone-muted"
         }
+        #[allow(unreachable_patterns)]
+        _ => "minga-structured-list-tone-muted",
     }
 }
 
@@ -932,9 +938,9 @@ mod tests {
             tone: StructuredListTone::Error,
             flags: ROW_TINTED | ROW_EDGE_MARK,
             title: b"undefined function foo/0".to_vec(),
-            subtitle: Vec::new(),
             badge: b"expert".to_vec(),
             meta: b"12:4".to_vec(),
+            ..StructuredListRow::default()
         };
         assert_eq!(
             row_accessible_label(&row, false),
@@ -951,8 +957,7 @@ mod tests {
             flags: ROW_TITLE_ACCENT | ROW_TITLE_TRUNCATE_HEAD,
             title: b"lib/a.ex:12".to_vec(),
             subtitle: b"bad\0text".to_vec(),
-            badge: Vec::new(),
-            meta: Vec::new(),
+            ..StructuredListRow::default()
         };
         assert_eq!(
             row_accessible_label(&row, false),

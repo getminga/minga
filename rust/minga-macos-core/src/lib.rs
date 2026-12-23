@@ -2051,7 +2051,6 @@ mod ffi_tests {
                 focused: 1,
                 flags: 0x01,
                 selected_id: 2,
-                current_id: 0,
                 title: b"Diagnostics".to_vec(),
                 hints: vec![hint.clone()],
                 empty: EmptyList {
@@ -2068,12 +2067,12 @@ mod ffi_tests {
                     id: 2,
                     glyph: StructuredListGlyph::Info,
                     tone: StructuredListTone::Info,
-                    flags: 0x00,
                     title: b"unused".to_vec(),
-                    subtitle: Vec::new(),
                     badge: b"elixir".to_vec(),
                     meta: b"1:5".to_vec(),
+                    ..StructuredListRow::default()
                 }],
+                ..GuiStructuredList::default()
             }),
             Command::GuiStructuredList(GuiStructuredList {
                 surface_id: StructuredListSurface::Quickfix,
@@ -2085,7 +2084,6 @@ mod ffi_tests {
                 current_id: 2,
                 title: b"grep".to_vec(),
                 hints: vec![hint],
-                empty: EmptyList::default(),
                 replace_rows: 1,
                 rows: vec![StructuredListRow {
                     id: 1,
@@ -2094,9 +2092,9 @@ mod ffi_tests {
                     flags: 0x03,
                     title: b"lib/a.ex:3".to_vec(),
                     subtitle: b"found".to_vec(),
-                    badge: Vec::new(),
-                    meta: Vec::new(),
+                    ..StructuredListRow::default()
                 }],
+                ..GuiStructuredList::default()
             }),
             output(true, 1, &[1, 3]),
         ]));
