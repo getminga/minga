@@ -318,26 +318,42 @@ struct AgentQuestionCard: View {
 
     private var typedRow: some View {
         let index = question.options.count
+        let isExpanded = question.editing || !question.typed.isEmpty
         return Button {
             send(.choose, index: UInt8(index))
         } label: {
-            HStack(alignment: .top, spacing: Spacing.xs) {
-                rowNumber(index)
-                    .padding(.top, Spacing.xs)
-                if question.multiSelect {
-                    Color.clear.frame(width: 18, height: 1)
-                }
-                QuestionAnswerText(text: question.typed, cursor: question.cursor,
-                                   editing: question.focused && question.editing,
-                                   textColor: theme.agentTextFg, placeholderColor: theme.agentMutedFg,
-                                   caretColor: selection)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Spacing.xs)
-                    .background(theme.editorBg, in: RoundedRectangle(cornerRadius: Radius.md))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Radius.md)
-                            .strokeBorder(question.focused && question.editing ? selection : border)
+            Group {
+                if isExpanded {
+                    HStack(alignment: .top, spacing: Spacing.xs) {
+                        rowNumber(index)
+                            .padding(.top, Spacing.xs)
+                        if question.multiSelect {
+                            Color.clear.frame(width: 18, height: 1)
+                        }
+                        QuestionAnswerText(text: question.typed, cursor: question.cursor,
+                                           editing: question.focused && question.editing,
+                                           textColor: theme.agentTextFg, placeholderColor: theme.agentMutedFg,
+                                           caretColor: selection)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Spacing.xs)
+                            .background(theme.editorBg, in: RoundedRectangle(cornerRadius: Radius.md))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: Radius.md)
+                                    .strokeBorder(question.focused && question.editing ? selection : theme.agentTextFg.opacity(0.14))
+                            }
                     }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                        rowNumber(index)
+                        if question.multiSelect {
+                            Color.clear.frame(width: 18, height: 1)
+                        }
+                        Text("Type an answer…")
+                            .font(Typography.relative(to: ConversationMetrics.questionOptionFontSize))
+                            .foregroundStyle(theme.agentMutedFg)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
             .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.xs)
@@ -355,7 +371,7 @@ struct AgentQuestionCard: View {
     var footer: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             Rectangle().fill(theme.agentTextFg.opacity(0.08)).frame(height: 1)
-            TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.xs) {
+            TasksActionFlow(horizontalSpacing: Spacing.lg, verticalSpacing: Spacing.xs) {
                 if question.editing {
                     hint("↩", "keep", .confirm)
                     hint("esc", "options", .later)
@@ -392,9 +408,9 @@ struct AgentQuestionCard: View {
                         .padding(.horizontal, Spacing.md)
                         .padding(.vertical, Spacing.hairline)
                         .foregroundStyle(selection)
-                        .background(selection.opacity(0.16), in: Capsule())
-                        .overlay(Capsule().strokeBorder(selection.opacity(0.4), lineWidth: Spacing.pixel))
-                        .contentShape(Capsule())
+                        .background(selection.opacity(0.16), in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(selection.opacity(0.4), lineWidth: Spacing.pixel))
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
@@ -413,17 +429,14 @@ struct AgentQuestionCard: View {
         } label: {
             HStack(spacing: Spacing.xs) {
                 Text(key)
-                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(theme.accent)
+                    .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                    .foregroundStyle(theme.agentSecondaryFg)
                 Text(label)
                     .font(Typography.font(.small))
-                    .foregroundStyle(theme.agentSecondaryFg)
+                    .foregroundStyle(theme.agentMutedFg)
             }
-            .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.hairline)
-            .background(theme.agentTextFg.opacity(0.06), in: Capsule())
-            .overlay(Capsule().strokeBorder(theme.agentTextFg.opacity(0.12), lineWidth: Spacing.pixel))
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusable(false)

@@ -2702,9 +2702,9 @@ struct AgentChatViewTests {
         let states = try rail.findAll(StateMark.self).map { try $0.actualView().state }
         #expect(states == [.failed, .failed])
 
-        // Quiet borderless rail body uses compact symmetric top/bottom padding and a 1.5 pt left rule.
-        #expect(ConversationMetrics.railBodyPaddingTop == Spacing.xs)
-        #expect(ConversationMetrics.railBodyPaddingBottom == Spacing.xs)
+        // Quiet borderless rail body uses symmetric top/bottom padding and a 1.5 pt left rule.
+        #expect(ConversationMetrics.railBodyPaddingTop == Spacing.sm)
+        #expect(ConversationMetrics.railBodyPaddingBottom == Spacing.sm)
         #expect(ConversationMetrics.railRuleWidth == 1.5)
         let bodyContainer = try? body.find(ViewType.VStack.self) { view in
             (try? view.padding(.bottom)) == ConversationMetrics.railBodyPaddingBottom &&

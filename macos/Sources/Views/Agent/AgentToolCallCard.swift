@@ -93,6 +93,7 @@ public struct AgentToolCallCard: View {
                         stepText
                         if insideRail, state == .done, let counts = step.diffCounts {
                             AgentLineDiffCountLabel(counts: counts, insideRail: true)
+                                .padding(.leading, Spacing.xs)
                         }
                         if hasExpandableDetail && !collapsed && sendAction != nil {
                             resultChevron
@@ -194,7 +195,7 @@ public struct AgentToolCallCard: View {
             verbColor = theme.roleColor(.failure)
             targetColor = verbColor
         case .done, .stopped, .needsYou, .waiting:
-            verbColor = theme.agentSecondaryFg
+            verbColor = insideRail ? theme.agentTextFg : theme.agentSecondaryFg
             targetColor = insideRail ? theme.agentTextFg.opacity(0.48) : theme.agentMutedFg
         }
 
@@ -370,6 +371,7 @@ public struct AgentToolCallCard: View {
             }
             if insideRail, state == .done, let counts = step.diffCounts {
                 AgentLineDiffCountLabel(counts: counts, insideRail: true)
+                    .padding(.leading, Spacing.xs)
             }
             Spacer(minLength: 0)
             rowTrailing
@@ -531,8 +533,16 @@ struct AgentLineDiffCountLabel: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        HStack(spacing: Spacing.xs) {
-            Text("+\(counts.added)").foregroundStyle(theme.roleColor(.done))
+        HStack(spacing: insideRail ? Spacing.sm : Spacing.xs) {
+            if insideRail {
+                Text("+\(counts.added)")
+                    .foregroundStyle(theme.roleColor(.done))
+                    .padding(.horizontal, Spacing.xs)
+                    .padding(.vertical, Spacing.pixel)
+                    .background(theme.roleColor(.done).opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.sm))
+            } else {
+                Text("+\(counts.added)").foregroundStyle(theme.roleColor(.done))
+            }
             Text("−\(counts.removed)").foregroundStyle(theme.roleColor(.failure))
         }
         .font(Typography.font(insideRail ? .small : .body, design: insideRail ? .monospaced : .default).monospacedDigit())

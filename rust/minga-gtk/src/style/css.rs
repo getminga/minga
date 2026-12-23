@@ -1208,12 +1208,13 @@ button.minga-question-row.minga-question-row-selected {{
   color: @minga_done;
 }}
 .minga-question-answer-box {{
-  background-color: @minga_surface;
-  border: 1px solid alpha(@minga_border, 0.65);
+  background-color: transparent;
+  border: 1px solid transparent;
   border-radius: {radius_md}px;
   padding: {xs}px {sm}px;
 }}
 .minga-question-answer-box.minga-question-editing {{
+  background-color: @minga_surface;
   border-color: @minga_focus;
 }}
 minga-question-answer {{
@@ -1237,12 +1238,12 @@ button.minga-question-hint {{
 button.minga-question-hint:hover {{ background-color: alpha(@minga_text, 0.08); }}
 .minga-question-hint-key {{
   font-size: {small}px;
-  font-weight: 600;
-  color: @minga_focus;
+  font-weight: 500;
+  color: alpha(@minga_text, 0.78);
 }}
 .minga-question-hint-label {{
   font-size: {small}px;
-  color: alpha(@minga_text, 0.78);
+  color: @minga_text_muted;
 }}
 button.minga-question-submit {{
   min-height: 0;
@@ -1610,6 +1611,7 @@ button.minga-agent-rail-toggle-btn:disabled {{ background-color: transparent; ba
 .minga-agent-step-working {{ color: @minga_focus; }}
 .minga-agent-step-failed {{ color: @minga_failure; }}
 .minga-agent-step-idle {{ color: alpha(@minga_text, 0.82); }}
+.minga-agent-rail .minga-agent-step-idle {{ color: @minga_text; }}
 
 .minga-agent-milestone-row {{ padding: {xs}px 0; }}
 .minga-agent-milestone-rule {{
@@ -1749,7 +1751,7 @@ button.minga-agent-sticky-bar:hover {{
 .minga-agent-rail-focus-hint {{
   font-size: {caption}px;
   font-family: monospace;
-  color: @minga_focus;
+  color: @minga_text_muted;
 }}
 
 .minga-agent-chat button.minga-agent-follow-pill {{

@@ -238,10 +238,10 @@ pub mod conversation {
     pub const RAIL_RULE_WIDTH_PX: &str = "1.5px";
     /// `ConversationMetrics.railHeaderPaddingV`: 4 px vertical padding inside the quiet borderless disclosure line.
     pub const RAIL_HEADER_PADDING_V_PX: u32 = spacing::XS;
-    /// `ConversationMetrics.railBodyPaddingTop`: 4 px top padding inside the expanded activity rail body.
-    pub const RAIL_BODY_PADDING_TOP_PX: u32 = spacing::XS;
-    /// `ConversationMetrics.railBodyPaddingBottom`: 4 px bottom padding inside the expanded activity rail body.
-    pub const RAIL_BODY_PADDING_BOTTOM_PX: u32 = spacing::XS;
+    /// `ConversationMetrics.railBodyPaddingTop`: 6 px top padding inside the expanded activity rail body.
+    pub const RAIL_BODY_PADDING_TOP_PX: u32 = spacing::SM;
+    /// `ConversationMetrics.railBodyPaddingBottom`: 6 px bottom padding inside the expanded activity rail body.
+    pub const RAIL_BODY_PADDING_BOTTOM_PX: u32 = spacing::SM;
     /// `ConversationMetrics.railRowMinHeight`: 24 px minimum row height for compact steps inside an activity rail.
     pub const RAIL_ROW_MIN_HEIGHT_PX: u32 = 24;
     /// `ConversationMetrics.stickyBarPaddingV`: 6 px vertical padding inside the sticky prompt anchor bar.
@@ -262,8 +262,8 @@ pub mod conversation {
     pub const FOCUS_BAR_WIDTH_PX: &str = "2.5px";
     /// `ConversationMetrics.focusWashOpacity`: 0.06 subtle focus wash opacity behind keyboard-focused transcript items.
     pub const FOCUS_WASH_OPACITY: f64 = 0.06;
-    /// `ConversationMetrics.focusRailWashOpacity`: 0.09 slightly stronger focus wash opacity behind keyboard-focused activity rails.
-    pub const FOCUS_RAIL_WASH_OPACITY: f64 = 0.09;
+    /// `ConversationMetrics.focusRailWashOpacity`: 0.06 subtle focus wash opacity behind keyboard-focused activity rails.
+    pub const FOCUS_RAIL_WASH_OPACITY: f64 = 0.06;
     /// `ConversationMetrics.focusBorderOpacity`: 0.65 focus border opacity on keyboard-focused user prompt cards.
     pub const FOCUS_BORDER_OPACITY: f64 = 0.65;
 }

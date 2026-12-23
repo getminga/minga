@@ -191,13 +191,13 @@ struct AgentActivityRailView: View {
                 HStack(spacing: isQuietFoldedDone ? Spacing.sm : ConversationMetrics.stepMarkGap) {
                     headerMark(state: info.state)
                     Text(info.title)
-                        .font(Typography.font(isQuietFoldedDone ? .small : .body, weight: isFocused ? .medium : (isQuietFoldedDone ? .regular : .medium)))
+                        .font(Typography.font(isQuietFoldedDone ? .small : .body, weight: isFocused ? .medium : (info.state == .done ? .regular : .medium)))
                         .foregroundStyle(isFocused ? theme.agentTextFg : (isQuietFoldedDone ? theme.agentTextFg.opacity(0.50) : headerTitleColor(state: info.state)))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil }
-                    if !isWorking && !info.trailing.isEmpty {
+                    if folded && !isWorking && !info.trailing.isEmpty {
                         Text("·")
                             .font(Typography.font(.small))
                             .foregroundStyle(theme.agentTextFg.opacity(isFocused ? 0.45 : 0.30))
@@ -225,11 +225,16 @@ struct AgentActivityRailView: View {
             .accessibilityHint(entries.isEmpty ? "" : (folded ? "Expands activity steps" : "Folds activity steps"))
 
             if isFocused && !entries.isEmpty {
-                Text(folded ? "↩ / za expand" : "↩ / za fold")
-                    .font(Typography.font(.caption, design: .monospaced))
-                    .foregroundStyle(theme.roleColor(.focus))
-                    .fixedSize()
-                    .accessibilityHidden(true)
+                HStack(spacing: Spacing.xs) {
+                    Text("↵ / za")
+                        .font(Typography.font(.caption, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.agentSecondaryFg)
+                    Text(folded ? "expand" : "fold")
+                        .font(Typography.font(.caption))
+                        .foregroundStyle(theme.agentMutedFg)
+                }
+                .fixedSize()
+                .accessibilityHidden(true)
             } else if folded, info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
                let step = Self.toolStep(of: runningToolEntry),
                step.startedAtUnixMs != nil || (canStop && step.stopKey != nil) {
@@ -239,7 +244,7 @@ struct AgentActivityRailView: View {
                     insideRail: true
                 )
                 .transaction { $0.animation = nil }
-            } else if isWorking && !info.trailing.isEmpty {
+            } else if (isWorking || !folded) && !info.trailing.isEmpty {
                 Text(info.trailing)
                     .font(Typography.font(.small, design: .monospaced).monospacedDigit())
                     .foregroundStyle(theme.agentMutedFg)
@@ -293,7 +298,7 @@ struct AgentActivityRailView: View {
 
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: Spacing.xs) {
+                VStack(alignment: .leading, spacing: Spacing.sm) {
                     ForEach(entries) { entry in
                         let isLive = liveThinkingEntry?.id == entry.id
                         railEntryView(entry, liveThinking: isLive)
@@ -303,7 +308,7 @@ struct AgentActivityRailView: View {
                 }
                 .padding(.top, ConversationMetrics.railBodyPaddingTop)
                 .padding(.bottom, ConversationMetrics.railBodyPaddingBottom)
-                .padding(.leading, ConversationMetrics.outerInset)
+                .padding(.leading, ConversationMetrics.outerInset + Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -312,6 +317,7 @@ struct AgentActivityRailView: View {
                 Rectangle()
                     .fill(ruleColor)
                     .frame(width: ConversationMetrics.railRuleWidth)
+                    .padding(.vertical, Spacing.xs)
                     .padding(.leading, ConversationMetrics.thinkingRuleLeadingOffset)
             }
             .onChange(of: target?.id, initial: true) { previous, id in

@@ -275,10 +275,10 @@ public enum ConversationMetrics {
     public static let railRuleWidth: CGFloat = 1.5
     /// 4pt: vertical padding inside the quiet borderless activity rail disclosure line.
     public static let railHeaderPaddingV: CGFloat = Spacing.xs
-    /// 4pt: top vertical padding inside the expanded activity rail body.
-    public static let railBodyPaddingTop: CGFloat = Spacing.xs
-    /// 4pt: bottom vertical padding inside the expanded activity rail body.
-    public static let railBodyPaddingBottom: CGFloat = Spacing.xs
+    /// 6pt: top vertical padding inside the expanded activity rail body.
+    public static let railBodyPaddingTop: CGFloat = Spacing.sm
+    /// 6pt: bottom vertical padding inside the expanded activity rail body.
+    public static let railBodyPaddingBottom: CGFloat = Spacing.sm
     /// 24pt: minimum row height for compact steps inside an activity rail.
     public static let railRowMinHeight: CGFloat = 24
     /// 6pt: vertical padding inside the sticky prompt anchor bar.
@@ -299,8 +299,8 @@ public enum ConversationMetrics {
     public static let focusBarWidth: CGFloat = 2.5
     /// 0.06: subtle focus wash opacity behind keyboard-focused transcript items.
     public static let focusWashOpacity: Double = 0.06
-    /// 0.09: slightly stronger focus wash opacity behind keyboard-focused activity rails.
-    public static let focusRailWashOpacity: Double = 0.09
+    /// 0.06: subtle focus wash opacity behind keyboard-focused activity rails.
+    public static let focusRailWashOpacity: Double = 0.06
     /// 0.65: focus border opacity on keyboard-focused user prompt cards.
     public static let focusBorderOpacity: Double = 0.65
 
