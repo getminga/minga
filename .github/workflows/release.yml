@@ -908,6 +908,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
           persist-credentials: false
       - name: Download actual immutable payload archives
         shell: bash
@@ -1074,8 +1075,10 @@ jobs:
         if: steps.tap.outputs.state != 'stale'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm
+          if ! command -v rpmbuild > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends --no-upgrade rpm
+          fi
           for arch in x86_64 aarch64; do
             scripts/build-linux-packages "bundle/minga_${VERSION}_linux_$arch.tar.gz" --version "$VERSION" \
               --source-revision "$SOURCE_SHA" --arch "$arch" --output linux-packages &
@@ -1180,6 +1183,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
           persist-credentials: false
       # The key can exist before an AUR account accepts it (new AUR accounts are currently restricted).
       # An unregistered key skips with a warning; any other SSH failure fails the job.
@@ -1302,6 +1306,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
+          sparse-checkout: |
+            scripts
+            packaging
           persist-credentials: false
       - name: Check for the signing key and R2 credentials
         id: credentials
