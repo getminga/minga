@@ -414,8 +414,9 @@ jobs:
 
           # Paths whose edits cannot affect Elixir unit tests, Dialyzer, Neovim conformance,
           # or Extension SDK tests. The two Elixir guardrail tests that scan Swift sources
-          # (frontend_token_guardrails_test.exs and picker_hint_literals_test.exs) also run
-          # inside elixir-conformance, which stays enabled whenever swift or release runs.
+          # (frontend_token_guardrails_test.exs and picker_hint_literals_test.exs) and
+          # agents_md_test.exs also run inside elixir-conformance, which stays enabled
+          # whenever swift or release runs.
           NON_ELIXIR_ONLY = [
               "macos/**",
               ".github/workflows/release.yml",
@@ -425,8 +426,6 @@ jobs:
               ".github/actions/setup-macos-beam/**",
               "packaging/**",
               "specs/**",
-              "scripts/test_macos_unit",
-              "scripts/xcode_build_settings.py",
               "scripts/install_xcodegen",
               "scripts/check_macos_bundle_linkage",
               "scripts/swiftpm_cache_mtimes.py",
@@ -763,7 +762,8 @@ jobs:
             test/minga_editor/render_pipeline/resident_incremental_test.exs \
             test/perf/production_gate_test.exs \
             test/minga/render_model/frontend_token_guardrails_test.exs \
-            test/minga/frontend/picker_hint_literals_test.exs
+            test/minga/frontend/picker_hint_literals_test.exs \
+            test/minga/docs/agents_md_test.exs
       - name: Check cross-language golden manifest is committed
         run: MIX_ENV="test" mix protocol.golden --check
       - name: Package compiled BEAM modules for macOS checks

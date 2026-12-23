@@ -148,7 +148,6 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         decisions = self.classify(
             "macos/Sources/MingaApp.swift",
             "macos/project.yml",
-            "scripts/test_macos_unit",
         )
         self.assertEqual(decisions["elixir"], "false")
         self.assertEqual(decisions["swift"], "true")
@@ -184,6 +183,8 @@ class ClassifyChangedPathsTest(unittest.TestCase):
             "scripts/release_erts_sources.json",
             "scripts/build-release-erts.py",
             "scripts/check_conformance_recovery",
+            "scripts/test_macos_unit",
+            "scripts/xcode_build_settings.py",
             "test/scripts/stamp_rolling_app_test.exs",
             "test/scripts/stamp_rolling_app_test.py",
             "test/scripts/lsp_process_cleanup_test.py",
