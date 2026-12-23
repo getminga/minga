@@ -69,11 +69,16 @@ defmodule Minga.LSP.SyncServerRestartTest do
         id: :buffer
       )
 
+    uri = SyncServer.path_to_uri(path)
     Events.broadcast(:buffer_opened, %Events.BufferEvent{buffer: buffer, path: path}, events)
     sync_server(sync)
     assert SyncServer.clients_for_buffer(buffer, sync.table) == [client]
 
-    %{sync: sync, client: client, buffer: buffer, uri: SyncServer.path_to_uri(path), dir: dir}
+    assert_receive {:minga_event, :lsp_document_synced,
+                    %{context: %{client: ^client, buffer: ^buffer, uri: ^uri, lsp_version: 1}} =
+                      synced}
+
+    %{sync: sync, client: client, buffer: buffer, uri: uri, synced: synced, dir: dir}
   end
 
   describe "SyncServer restart" do
@@ -83,7 +88,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
 
       {other, uri} =
         try do
-          {other, uri} = open_other_buffer(ctx)
+          {other, uri} = open_other_buffer(ctx, await_sync?: false)
           :ok = stop_supervised!(:sync_server)
           :ok = BufferProcess.insert_text(other, "new")
           Call.state(other)
@@ -106,8 +111,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
     end
 
     test "a queued sync event cannot reopen a buffer after its close event", ctx do
-      %{sync: sync, client: client, buffer: buffer, uri: uri} = ctx
-      assert_receive {:minga_event, :lsp_document_synced, %{context: %{buffer: ^buffer}} = synced}
+      %{sync: sync, client: client, buffer: buffer, uri: uri, synced: synced} = ctx
       :ok = :sys.suspend(client)
 
       try do
@@ -201,7 +205,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
       capture = :"sync_restart_capture_#{System.unique_integer([:positive])}"
       start_supervised!(Events.child_spec(name: capture), id: :capture_events)
       Events.subscribe(:buffer_changed, capture)
-      {other, other_uri} = open_other_buffer(ctx, capture)
+      {other, other_uri} = open_other_buffer(ctx, events: capture)
 
       :ok = BufferProcess.insert_text(buffer, "x")
       :ok = BufferProcess.break_undo_coalescing(buffer)
@@ -272,20 +276,28 @@ defmodule Minga.LSP.SyncServerRestartTest do
     end)
   end
 
-  defp open_other_buffer(%{dir: dir, sync: sync}, events \\ nil) do
+  defp open_other_buffer(%{dir: dir, sync: sync, client: client}, opts \\ []) do
+    events = Keyword.get(opts, :events, sync.events)
+    await_sync? = Keyword.get(opts, :await_sync?, true)
     path = Path.join(dir, "other.txt")
     File.write!(path, "other")
 
     buffer =
       start_supervised!(
-        {BufferProcess,
-         events_registry: events || sync.events, file_path: path, filetype: @filetype},
+        {BufferProcess, events_registry: events, file_path: path, filetype: @filetype},
         id: :other_buffer
       )
 
+    uri = SyncServer.path_to_uri(path)
     Events.broadcast(:buffer_opened, %Events.BufferEvent{buffer: buffer, path: path}, sync.events)
     sync_server(sync)
-    {buffer, SyncServer.path_to_uri(path)}
+
+    if await_sync? do
+      assert_receive {:minga_event, :lsp_document_synced,
+                      %{context: %{client: ^client, buffer: ^buffer, uri: ^uri, lsp_version: 1}}}
+    end
+
+    {buffer, uri}
   end
 
   defp start_sync_server(sync) do
