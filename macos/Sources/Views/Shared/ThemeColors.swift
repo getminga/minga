@@ -229,6 +229,15 @@ public final class ThemeColors {
     public var agentMutedFg: Color { agentTextFg.opacity(0.62) }
     public var agentDisabledFg: Color { agentTextFg.opacity(0.42) }
 
+    /// Converts a wire-encoded 8-bit RGB triple into a SwiftUI `Color`.
+    public static func wireColor(r: UInt8, g: UInt8, b: UInt8) -> Color {
+        Color(
+            red: Double(r) / 255.0,
+            green: Double(g) / 255.0,
+            blue: Double(b) / 255.0
+        )
+    }
+
     /// Apply a batch of color slot updates from the gui_theme protocol message.
     public func applySlots(_ slots: [(UInt8, UInt8, UInt8, UInt8)]) {
         hasAppliedTheme = true

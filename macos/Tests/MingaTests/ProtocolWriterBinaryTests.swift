@@ -1282,6 +1282,28 @@ struct EncoderAgentPromptTests {
         ]))
     }
 
+    @Test("proportional fit appends metric kind 1 and big-endian decipoint advances")
+    func proportionalFitLayout() {
+        let advances = (0..<95).map { UInt16(30 + $0) }
+        let metrics = PromptProportionalMetrics(
+            widthDpt: 7260,
+            fallbackNarrowDpt: 88,
+            fallbackWideDpt: 135,
+            asciiAdvances: advances
+        )
+        let payload = captureFrame {
+            $0.send(.agentPromptFit(windowID: 65534, generation: 9, columns: 93, maxRows: 8, proportional: metrics))
+        }
+        #expect(payload.count == 16 + 1 + PromptProportionalMetrics.encodedLength)
+        #expect(payload[0] == OP_GUI_ACTION && payload[1] == 0x66)
+        #expect(payload[16] == 1)
+        #expect(readU16(payload, 17) == 7260)
+        #expect(readU16(payload, 19) == 88)
+        #expect(readU16(payload, 21) == 135)
+        #expect(readU16(payload, 23) == 30)
+        #expect(readU16(payload, payload.count - 2) == 124)
+    }
+
     @Test("scroll uses signed big-endian i32 in both directions", arguments: [Int32.min, -257, 0, 257, Int32.max])
     func scrollLayout(delta: Int32) {
         let payload = captureFrame {
@@ -1298,10 +1320,15 @@ struct EncoderAgentPromptTests {
     func fitAdmission() throws {
         let pipe = Pipe()
         let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
+        let invalidMetrics = PromptProportionalMetrics(
+            widthDpt: 7260, fallbackNarrowDpt: 88, fallbackWideDpt: 135,
+            asciiAdvances: [UInt16](repeating: 0, count: 95)
+        )
         for action: OutboundAction in [
             .agentPromptFit(windowID: 1, generation: 3, columns: 80, maxRows: 8),
             .agentPromptFit(windowID: 65534, generation: 3, columns: 0, maxRows: 8),
             .agentPromptFit(windowID: 65534, generation: 3, columns: 80, maxRows: 0),
+            .agentPromptFit(windowID: 65534, generation: 3, columns: 80, maxRows: 8, proportional: invalidMetrics),
             .agentPromptScroll(windowID: 1, generation: 3, deltaRows: 1)
         ] {
             guard case .rejected(.invalidPayload) = encoder.send(action) else {

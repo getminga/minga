@@ -1266,6 +1266,7 @@ public struct ContentView<EditorSurface: View>: View {
                         Divider()
                     }
                 }
+                .modernOverlayScrollbars(isLightSurface: theme.isLightSurface)
             }
             .frame(width: width)
             .background(theme.treeBg)
@@ -1295,6 +1296,7 @@ public struct ContentView<EditorSurface: View>: View {
                         extensionPanelCard(panel, theme: theme)
                     }
                 }
+                .modernOverlayScrollbars(isLightSurface: theme.isLightSurface)
             }
             .frame(maxHeight: height)
             .background(theme.treeBg)

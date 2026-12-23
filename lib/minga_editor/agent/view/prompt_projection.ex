@@ -79,6 +79,9 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     {columns, capacity} = PromptViewport.capacity(panel.prompt_viewport, fallback_columns)
     oracle = Keyword.get(opts, :oracle, %Monospace{})
 
+    {wrap_width, wrap_oracle} =
+      PromptViewport.wrap_budget(panel.prompt_viewport, fallback_columns, oracle)
+
     rows =
       snapshot.lines
       |> Enum.with_index()
@@ -86,15 +89,15 @@ defmodule MingaEditor.Agent.View.PromptProjection do
         {text, offset_map, pill?, objects, unbreakable} = compose_line(source, line, panel)
 
         [wrapped] =
-          WrapMap.compute([text], columns,
+          WrapMap.compute([text], wrap_width,
             breakindent: false,
-            oracle: oracle,
+            oracle: wrap_oracle,
             unbreakable: unbreakable
           )
 
         wrapped =
           if line == snapshot.line_count - 1,
-            do: insertion_row(wrapped, text, columns, oracle),
+            do: insertion_row(wrapped, text, wrap_width, wrap_oracle),
             else: wrapped
 
         {segments, _end_position} =

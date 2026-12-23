@@ -83,6 +83,11 @@ package final class WindowContentRenderer {
     /// Small cache for repeated syntax color conversions.
     private var nsColorCache: [UInt32: NSColor] = [:]
 
+    /// Composer draft font (`13.5 pt` SF Pro Text) matching conversation prose, cascading to the editor's Nerd Font / fallback chain.
+    private let promptFont: CTFont
+    private let promptBaseline: CGFloat
+    private static let promptWindowID: UInt16 = 65_534
+
     /// Font for pill badge text (1.5pt smaller than primary for visual hierarchy).
     private let pillFont: CTFont
 
@@ -131,6 +136,18 @@ package final class WindowContentRenderer {
         )
         self.pillAscent = CTFontGetAscent(pillFont)
         self.pillDescent = CTFontGetDescent(pillFont)
+        let basePromptFont = NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont
+        var cascadeDescriptors: [CTFontDescriptor] = [CTFontCopyFontDescriptor(fontManager.primary.ctFont)]
+        for family in fontManager.configuredFallbackFamilies {
+            cascadeDescriptors.append(CTFontDescriptorCreateWithNameAndSize(family as CFString, ConversationMetrics.proseFontSize))
+        }
+        cascadeDescriptors.append(CTFontDescriptorCreateWithNameAndSize("SymbolsNerdFontMono-Regular" as CFString, ConversationMetrics.proseFontSize))
+        let promptDescriptor = CTFontDescriptorCreateCopyWithAttributes(
+            CTFontCopyFontDescriptor(basePromptFont),
+            [kCTFontCascadeListAttribute: cascadeDescriptors as CFArray] as CFDictionary
+        )
+        self.promptFont = CTFontCreateWithFontDescriptor(promptDescriptor, ConversationMetrics.proseFontSize, nil)
+        self.promptBaseline = max(0, (cellHeight - (CTFontGetAscent(promptFont) + CTFontGetDescent(promptFont))) * 0.5 + CTFontGetDescent(promptFont))
     }
 
     /// Creates a frame-private cache generation backed by a private raster pool.
@@ -178,7 +195,8 @@ package final class WindowContentRenderer {
             lineLayoutCache[key] = cached
             return cached.line
         }
-        let attributed = buildAttributedString(text: row.text, spans: row.spans)
+        let isPrompt = windowId == Self.promptWindowID
+        let attributed = buildAttributedString(text: row.text, spans: row.spans, baseFont: isPrompt ? promptFont : nil)
         let line = CTLineCreateWithAttributedString(
             row.inlineObjects.isEmpty ? attributed : Self.concealingInlineObjects(in: attributed, row: row))
         lineLayoutCache[key] = CachedLayout(contentHash: hash, line: line, lastUsedFrame: frameCounter)
@@ -230,7 +248,7 @@ package final class WindowContentRenderer {
             metrics.otherTexturesReused += 1
             return entry
         case .reserved(let reservation):
-            let fontPixels = CTFontGetSize(fontManager.primary.ctFont) * scale
+            let fontPixels = CTFontGetSize(windowId == Self.promptWindowID ? promptFont : fontManager.primary.ctFont) * scale
             let height = CGFloat(linePixelHeight)
             let inkColor = nsColor(from: ink)
             let backdropColor = nsColor(from: backdrop)
@@ -248,8 +266,10 @@ package final class WindowContentRenderer {
                 guard let symbol = NSImage(systemSymbolName: removing ? "xmark" : "photo", accessibilityDescription: nil)?
                     .withSymbolConfiguration(configuration) else { return false }
                 let size = symbol.size
-                symbol.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                                       width: size.width, height: size.height))
+                let fit = (size.width > bounds.width && size.width > 0) ? (bounds.width / size.width) : 1.0
+                let drawSize = NSSize(width: size.width * fit, height: size.height * fit)
+                symbol.draw(in: NSRect(x: bounds.midX - drawSize.width / 2, y: bounds.midY - drawSize.height / 2,
+                                       width: drawSize.width, height: drawSize.height))
                 return true
             }
             let result: RasterizeResult
@@ -274,7 +294,7 @@ package final class WindowContentRenderer {
         }
     }
 
-    /// Rasterizes an inline object's label, such as "Image 1", in the editor font: one slot per object and ink.
+    /// Rasterizes an inline object's label, such as "Image 1", in the composer font (window 65534) or editor font: one slot per object and ink.
     func renderInlineObjectLabel(
         _ text: String, fg: UInt32, objectId: UInt32, onCursor: Bool, windowId: UInt16,
         atlas: LineTextureAtlas, metrics: inout FrameMetrics
@@ -282,6 +302,29 @@ package final class WindowContentRenderer {
         var hash = Hasher()
         hash.combine(text)
         hash.combine(fg)
+        if windowId == Self.promptWindowID {
+            hash.combine(true)
+            guard !text.isEmpty else { return nil }
+            let key: AtlasKey = .inlineObjectLabel(windowId: windowId, objectId: objectId, onCursor: onCursor)
+            guard let lookup = atlas.lookupOrReserve(key: key, contentHash: hash.finalize()) else { return nil }
+            switch lookup {
+            case .hit(let entry):
+                metrics.otherTexturesReused += 1
+                return entry
+            case .reserved(let reservation):
+                let attrStr = NSAttributedString(string: text, attributes: [
+                    .font: promptFont,
+                    .foregroundColor: nsColor(from: fg),
+                    .ligature: 0
+                ])
+                return rasterizeSimpleLineToAtlas(
+                    CTLineCreateWithAttributedString(attrStr),
+                    maxPixelWidth: maxLinePixelWidth,
+                    baseline: promptBaseline,
+                    reservation: reservation, atlas: atlas, metrics: &metrics
+                )
+            }
+        }
         return renderSimpleText(
             text, fg: fg,
             key: .inlineObjectLabel(windowId: windowId, objectId: objectId, onCursor: onCursor),
@@ -302,7 +345,9 @@ package final class WindowContentRenderer {
             metrics.bufferRowsReused += 1
             return entry
         case .reserved(let reservation):
-            return rasterizeRowToAtlas(row: row, ctLine: ctLine, reservation: reservation, atlas: atlas, metrics: &metrics)
+            let isPrompt = windowId == Self.promptWindowID
+            return rasterizeRowToAtlas(row: row, ctLine: ctLine, baseline: isPrompt ? promptBaseline : nil,
+                                       reservation: reservation, atlas: atlas, metrics: &metrics)
         }
     }
 
@@ -310,8 +355,9 @@ package final class WindowContentRenderer {
         Int(contentHash) &* 31 &+ Int(contentEpoch)
     }
 
-    private func rasterizeRowToAtlas(row: RenderRow, ctLine: CTLine, reservation: Reservation,
-                                     atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+    private func rasterizeRowToAtlas(row: RenderRow, ctLine: CTLine, baseline: CGFloat? = nil,
+                                     reservation: Reservation, atlas: LineTextureAtlas,
+                                     metrics: inout FrameMetrics) -> AtlasEntry? {
         let lineWidth = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
 
         let pixelWidth = min(Int(ceil(lineWidth * scale)), maxLinePixelWidth)
@@ -320,7 +366,7 @@ package final class WindowContentRenderer {
         let result: RasterizeResult
         do {
             result = try rasterizer.rasterize(ctLine, width: pixelWidth, height: linePixelHeight,
-                                              scale: scale, descent: descent)
+                                              scale: scale, descent: baseline ?? descent)
         } catch let failure as NativePresentationFailure {
             nativePresentationFailure = nativePresentationFailure ?? failure
             return nil
@@ -366,10 +412,11 @@ package final class WindowContentRenderer {
             metrics.otherTexturesReused += 1
             return entry
         case .reserved(let reservation):
+            let isPrompt = marked.windowID == Self.promptWindowID
             let value = NSMutableAttributedString(string: marked.text, attributes: [
-                .font: fontManager.primary.ctFont,
+                .font: isPrompt ? promptFont : fontManager.primary.ctFont,
                 .foregroundColor: nsColor(from: defaultFgRGB),
-                .ligature: fontManager.primary.ligaturesEnabled ? 2 : 0,
+                .ligature: isPrompt ? 0 : (fontManager.primary.ligaturesEnabled ? 2 : 0),
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
             ])
             let selection = marked.selectedRange
@@ -379,6 +426,7 @@ package final class WindowContentRenderer {
             }
             return rasterizeSimpleLineToAtlas(CTLineCreateWithAttributedString(value),
                                               maxPixelWidth: maxLinePixelWidth,
+                                              baseline: isPrompt ? promptBaseline : nil,
                                               reservation: reservation, atlas: atlas, metrics: &metrics)
         }
     }
@@ -723,17 +771,18 @@ package final class WindowContentRenderer {
     ///
     /// Unlike the LineBuffer path, no gap-filling transparent spaces are needed
     /// because the BEAM sends composed text with virtual text already spliced.
-    package func buildAttributedString(text: String, spans: [GUIHighlightSpan]) -> NSAttributedString {
+    package func buildAttributedString(text: String, spans: [GUIHighlightSpan], baseFont: CTFont? = nil) -> NSAttributedString {
         let result = NSMutableAttributedString()
 
         guard !text.isEmpty else { return result }
 
+        let defaultFont = baseFont ?? fontManager.primary.ctFont
         let defaultFgColor = nsColor(from: defaultFgRGB)
-        let ligatures = fontManager.primary.ligaturesEnabled ? 2 : 0
+        let ligatures = baseFont != nil ? 0 : (fontManager.primary.ligaturesEnabled ? 2 : 0)
 
         if spans.isEmpty {
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: fontManager.primary.ctFont,
+                .font: defaultFont,
                 .foregroundColor: defaultFgColor,
                 .ligature: ligatures
             ]
@@ -742,7 +791,7 @@ package final class WindowContentRenderer {
         }
 
         if text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) {
-            return buildASCIIAttributedString(text: text, spans: spans, defaultFgColor: defaultFgColor, ligatures: ligatures)
+            return buildASCIIAttributedString(text: text, spans: spans, defaultFgColor: defaultFgColor, ligatures: ligatures, baseFont: baseFont)
         }
 
         let columnMap = buildDisplayColumnMap(for: text)
@@ -761,7 +810,7 @@ package final class WindowContentRenderer {
                 if gapStartIdx < gapEndIdx {
                     let gapText = String(text[gapStartIdx..<gapEndIdx])
                     let gapAttrs: [NSAttributedString.Key: Any] = [
-                        .font: fontManager.primary.ctFont,
+                        .font: defaultFont,
                         .foregroundColor: defaultFgColor,
                         .ligature: ligatures
                     ]
@@ -776,7 +825,7 @@ package final class WindowContentRenderer {
             guard segStartIdx < segEndIdx else { continue }
             let segText = String(text[segStartIdx..<segEndIdx])
 
-            let font = resolveFont(for: span)
+            let font = resolveFont(for: span, baseFont: baseFont)
             let fgColor = span.fg != 0 ? nsColor(from: span.fg) : defaultFgColor
 
             var attrs: [NSAttributedString.Key: Any] = [
@@ -808,7 +857,7 @@ package final class WindowContentRenderer {
             let tailText = String(text[tailStartIdx...])
             if !tailText.isEmpty {
                 let tailAttrs: [NSAttributedString.Key: Any] = [
-                    .font: fontManager.primary.ctFont,
+                    .font: defaultFont,
                     .foregroundColor: defaultFgColor,
                     .ligature: ligatures
                 ]
@@ -819,12 +868,12 @@ package final class WindowContentRenderer {
         return result
     }
 
-    private func buildASCIIAttributedString(text: String, spans: [GUIHighlightSpan], defaultFgColor: NSColor, ligatures: Int) -> NSAttributedString {
+    private func buildASCIIAttributedString(text: String, spans: [GUIHighlightSpan], defaultFgColor: NSColor, ligatures: Int, baseFont: CTFont? = nil) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let nsText = text as NSString
         let totalDisplayCols = nsText.length
         let defaultAttrs: [NSAttributedString.Key: Any] = [
-            .font: fontManager.primary.ctFont,
+            .font: baseFont ?? fontManager.primary.ctFont,
             .foregroundColor: defaultFgColor,
             .ligature: ligatures
         ]
@@ -840,7 +889,7 @@ package final class WindowContentRenderer {
 
             guard spanStart < spanEnd else { continue }
 
-            let font = resolveFont(for: span)
+            let font = resolveFont(for: span, baseFont: baseFont)
             let fgColor = span.fg != 0 ? nsColor(from: span.fg) : defaultFgColor
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
@@ -908,7 +957,14 @@ package final class WindowContentRenderer {
 
     /// Resolve CTFont for a highlight span.
     /// When bold attr is set but weight is default (0), use weight 5 (bold).
-    private func resolveFont(for span: GUIHighlightSpan) -> CTFont {
+    private func resolveFont(for span: GUIHighlightSpan, baseFont: CTFont? = nil) -> CTFont {
+        if let baseFont {
+            var traits: CTFontSymbolicTraits = []
+            if span.isBold || span.fontWeight >= 5 { traits.insert(.traitBold) }
+            if span.isItalic { traits.insert(.traitItalic) }
+            guard !traits.isEmpty else { return baseFont }
+            return CTFontCreateCopyWithSymbolicTraits(baseFont, CTFontGetSize(baseFont), nil, traits, traits) ?? baseFont
+        }
         let face = fontManager.fontFace(for: span.fontId)
         let weight: UInt8 = (span.isBold && span.fontWeight == 0) ? 5 : span.fontWeight
         return face.fontForWeight(weight, isItalic: span.isItalic)

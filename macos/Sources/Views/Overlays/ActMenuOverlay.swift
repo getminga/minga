@@ -143,7 +143,7 @@ private struct ActMenuPanel: View {
             VStack(spacing: 0) {
                 header
                 ScrollViewReader { proxy in
-                    ScrollView { list }
+                    ScrollView { list.modernOverlayScrollbars() }
                         .onChange(of: menu.selectedID, initial: true) { _, selected in
                             if selected != 0, menu.rows.contains(where: { $0.id == selected }) {
                                 proxy.scrollTo(selected)

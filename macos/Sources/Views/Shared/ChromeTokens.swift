@@ -131,22 +131,22 @@ public enum ConversationMetrics {
     public static let cardRadius: CGFloat = Spacing.md + Spacing.hairline
     /// 12pt: rounded corner radius for the composer capsule and its footer toolbar.
     public static let composerRadius: CGFloat = Radius.xl
-    /// 14pt: horizontal padding inside user prompt cards.
-    public static let turnPaddingH: CGFloat = Spacing.lg + Spacing.hairline
-    /// 9pt: top padding inside user prompt cards.
-    public static let turnPaddingTop: CGFloat = Spacing.md + Spacing.pixel
-    /// 11pt: bottom padding inside user prompt cards.
-    public static let turnPaddingBottom: CGFloat = Spacing.lg - Spacing.pixel
+    /// 16pt: horizontal padding inside user prompt cards.
+    public static let turnPaddingH: CGFloat = Spacing.xl
+    /// 12pt: top padding inside user prompt cards.
+    public static let turnPaddingTop: CGFloat = Spacing.lg
+    /// 12pt: bottom padding inside user prompt cards.
+    public static let turnPaddingBottom: CGFloat = Spacing.lg
     /// 5pt: gap between rows inside a turn container.
     public static let turnSpeakerGap: CGFloat = Spacing.xs + Spacing.pixel
-    /// 0.65: neutral `surfaceRaised` tint opacity for resting user prompt cards.
-    public static let userCardFillOpacity: Double = 0.65
+    /// 0.52: neutral `surfaceRaised` tint opacity for resting user prompt cards.
+    public static let userCardFillOpacity: Double = 0.52
     /// 0.28: softer `surfaceRaised` tint opacity for resting user prompt cards on light themes.
     public static let userCardFillOpacityLight: Double = 0.28
-    /// 0.45: hairline neutral border opacity for resting user prompt cards.
-    public static let userCardBorderOpacity: Double = 0.45
-    /// 0.35: softer hairline neutral border opacity for resting user prompt cards on light themes.
-    public static let userCardBorderOpacityLight: Double = 0.35
+    /// 0.18: hairline neutral border opacity for resting user prompt cards.
+    public static let userCardBorderOpacity: Double = 0.18
+    /// 0.24: softer hairline neutral border opacity for resting user prompt cards on light themes.
+    public static let userCardBorderOpacityLight: Double = 0.24
     /// 13.5pt: answer prose and user prompt reading size.
     public static let proseFontSize: CGFloat = 13.5
     /// 21.5pt: line height for 13.5pt conversation prose.
@@ -156,20 +156,20 @@ public enum ConversationMetrics {
         for: NSFont.systemFont(ofSize: proseFontSize, weight: .regular),
         lineHeight: proseLineHeight
     )
-    /// 0.85: regular prose foreground opacity so bold anchors and headings stand out at 100%.
-    public static let proseOpacity: Double = 0.85
-    /// 10pt: vertical gap between adjacent prose paragraphs.
-    public static let paragraphGap: CGFloat = Spacing.md + Spacing.hairline
-    /// 4pt: vertical gap between adjacent list items.
-    public static let listItemGap: CGFloat = Spacing.xs
-    /// 8pt: vertical gap before a list.
-    public static let listBeforeGap: CGFloat = Spacing.md
-    /// 12pt: vertical gap after a list.
-    public static let listAfterGap: CGFloat = Spacing.lg
-    /// 12pt: vertical gap before a heading.
-    public static let headingBeforeGap: CGFloat = Spacing.lg
-    /// 6pt: vertical gap after a heading.
-    public static let headingAfterGap: CGFloat = Spacing.sm
+    /// 0.78: regular prose foreground opacity so semibold anchors and headings stand out at 100%.
+    public static let proseOpacity: Double = 0.78
+    /// 12pt: vertical gap between adjacent prose paragraphs.
+    public static let paragraphGap: CGFloat = Spacing.lg
+    /// 6pt: vertical gap between adjacent list items.
+    public static let listItemGap: CGFloat = Spacing.sm
+    /// 10pt: vertical gap before a list.
+    public static let listBeforeGap: CGFloat = Spacing.md + Spacing.hairline
+    /// 14pt: vertical gap after a list.
+    public static let listAfterGap: CGFloat = Spacing.lg + Spacing.hairline
+    /// 16pt: vertical gap before a heading.
+    public static let headingBeforeGap: CGFloat = Spacing.xl
+    /// 8pt: vertical gap after a heading.
+    public static let headingAfterGap: CGFloat = Spacing.md
     /// 16pt: hanging-indent base marker column width and nested indent step for list items.
     public static let listIndentStep: CGFloat = Spacing.xl
     /// 0.35: muted foreground opacity for bullet and ordinal list markers.
@@ -178,16 +178,18 @@ public enum ConversationMetrics {
     public static let questionOptionFontSize: CGFloat = 12.5
     /// 2.5pt: leading needs-you accent edge width on focused approval cards.
     public static let approvalEdgeWidth: CGFloat = 2.5
-    /// 0.05: subtle needs-you fill tint for focused approval cards sitting on the canvas.
-    public static let approvalFocusedTintOpacity: Double = 0.05
+    /// 0.065: subtle needs-you fill tint for active approval cards sitting on the canvas.
+    public static let approvalFocusedTintOpacity: Double = 0.065
+    /// 0.38: warm needs-you border opacity for approval cards at rest while the composer holds focus.
+    public static let approvalBorderOpacity: Double = 0.38
     /// 0.45: muted border opacity for unfocused approval cards.
     public static let approvalUnfocusedBorderOpacity: Double = 0.45
     /// 0.55: subtle background opacity for the compact reply footer chip.
     public static let replyFooterBgOpacity: Double = 0.55
     /// 0.35: subtle border opacity for the compact reply footer chip.
     public static let replyFooterBorderOpacity: Double = 0.35
-    /// Scale factor for ~12.5pt inline code spans inside 13.5pt prose.
-    public static let inlineCodeScale: CGFloat = Typography.Step.emphasis.rawValue / Typography.Step.title.rawValue
+    /// Scale factor for 12pt inline code spans inside 13.5pt prose.
+    public static let inlineCodeScale: CGFloat = Typography.Step.body.rawValue / proseFontSize
     /// 12pt: fixed leading mark column width for tool steps and thinking headers.
     public static let stepMarkColumnWidth: CGFloat = Typography.Step.body.rawValue
     /// 10pt: gap after the status mark in tool steps and thinking headers.
@@ -231,10 +233,10 @@ public enum ConversationMetrics {
     public static let approvalSectionGap: CGFloat = Spacing.md + Spacing.hairline
     /// 22pt: compact pill height for inline trailing action chips inside a 26pt tool step row.
     public static let toolActionChipHeight: CGFloat = 22
-    /// 28pt: height of standalone approval action pills.
-    public static let pillHeight: CGFloat = 28
-    /// 11pt: horizontal padding inside standalone approval action pills.
-    public static let pillPaddingH: CGFloat = Spacing.lg - Spacing.pixel
+    /// 26pt: height of standalone approval action pills.
+    public static let pillHeight: CGFloat = 26
+    /// 10pt: horizontal padding inside standalone approval action pills.
+    public static let pillPaddingH: CGFloat = Spacing.md + Spacing.hairline
     /// 7pt: gap between icon, label, and key inside pill controls.
     public static let pillContentGap: CGFloat = Spacing.md - Spacing.pixel
     /// 22pt: height of composer controls (attachments button, model pill, and overflow menu).
@@ -273,10 +275,10 @@ public enum ConversationMetrics {
     public static let railRuleWidth: CGFloat = 1.5
     /// 4pt: vertical padding inside the quiet borderless activity rail disclosure line.
     public static let railHeaderPaddingV: CGFloat = Spacing.xs
-    /// 4pt: top vertical padding inside the expanded activity rail body.
-    public static let railBodyPaddingTop: CGFloat = Spacing.xs
-    /// 4pt: bottom vertical padding inside the expanded activity rail body.
-    public static let railBodyPaddingBottom: CGFloat = Spacing.xs
+    /// 6pt: top vertical padding inside the expanded activity rail body.
+    public static let railBodyPaddingTop: CGFloat = Spacing.sm
+    /// 6pt: bottom vertical padding inside the expanded activity rail body.
+    public static let railBodyPaddingBottom: CGFloat = Spacing.sm
     /// 24pt: minimum row height for compact steps inside an activity rail.
     public static let railRowMinHeight: CGFloat = 24
     /// 6pt: vertical padding inside the sticky prompt anchor bar.
@@ -293,10 +295,12 @@ public enum ConversationMetrics {
     public static let hoverMetaPillOpacity: Double = 0.92
     /// 0.35: hairline border opacity for the hover-only timestamp and token metadata pill.
     public static let hoverMetaBorderOpacity: Double = 0.35
-    /// 2pt: leading focus accent bar width on keyboard-focused replies, activity rails, and code blocks.
-    public static let focusBarWidth: CGFloat = Spacing.hairline
+    /// 2.5pt: leading focus accent bar width on keyboard-focused replies, activity rails, and code blocks.
+    public static let focusBarWidth: CGFloat = 2.5
     /// 0.06: subtle focus wash opacity behind keyboard-focused transcript items.
     public static let focusWashOpacity: Double = 0.06
+    /// 0.06: subtle focus wash opacity behind keyboard-focused activity rails.
+    public static let focusRailWashOpacity: Double = 0.06
     /// 0.65: focus border opacity on keyboard-focused user prompt cards.
     public static let focusBorderOpacity: Double = 0.65
 

@@ -245,7 +245,21 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        do: MingaEditor.Agent.FolderRecovery.open(state, target)
 
   defp dispatch_action(state, {:agent_prompt_fit, window_id, generation, columns, rows}),
-    do: MingaEditor.Agent.PromptInput.fit(state, window_id, generation, columns, rows)
+    do: MingaEditor.Agent.PromptInput.fit(state, window_id, generation, columns, rows, nil)
+
+  defp dispatch_action(
+         state,
+         {:agent_prompt_fit, window_id, generation, columns, rows, wrap_metrics}
+       ),
+       do:
+         MingaEditor.Agent.PromptInput.fit(
+           state,
+           window_id,
+           generation,
+           columns,
+           rows,
+           wrap_metrics
+         )
 
   defp dispatch_action(state, {:agent_prompt_scroll, window_id, generation, delta}),
     do: MingaEditor.Agent.PromptInput.scroll(state, window_id, generation, delta)

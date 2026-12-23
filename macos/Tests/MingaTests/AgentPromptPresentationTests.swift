@@ -914,13 +914,14 @@ struct AgentPromptPresentationTests {
         #expect(editor.agentPromptPlacement == nil)
     }
 
-    @Test("The prompt capsule is one opaque editor background in Normal, Insert and while a turn runs",
+    @Test("The prompt capsule is one opaque surfaceBar background in Normal, Insert and while a turn runs",
           arguments: [(AgentStatus.idle, EditorMode.normal, false), (.idle, .insert, true), (.thinking, .normal, false), (.thinking, .insert, true)])
-    func capsuleFillIsEditorBackground(status: AgentStatus, mode: EditorMode, insert: Bool) throws {
-        let editorBg: (r: Double, g: Double, b: Double) = (0x20 / 255.0, 0x40 / 255.0, 0x60 / 255.0)
+    func capsuleFillIsSurfaceBarBackground(status: AgentStatus, mode: EditorMode, insert: Bool) throws {
+        let surfaceBar: (r: Double, g: Double, b: Double) = (0x20 / 255.0, 0x40 / 255.0, 0x60 / 255.0)
         let theme = ThemeColors()
-        theme.editorBg = Color(.sRGB, red: editorBg.r, green: editorBg.g, blue: editorBg.b)
-        // Distinct colours behind and around the capsule, so a translucent or agent-input fill cannot pass.
+        theme.applySlots([(ColorRole.surfaceBar.rawValue, 0x20, 0x40, 0x60)])
+        theme.editorBg = Color(.sRGB, red: 0.1, green: 0.7, blue: 0.2)
+        // Distinct colours behind and around the capsule, so a translucent or editorBg/agentInputBg fill cannot pass.
         theme.agentInputBg = Color(.sRGB, red: 0.8, green: 0.2, blue: 0.2)
         theme.agentPanelBg = Color(.sRGB, red: 0.9, green: 0.9, blue: 0.1)
         let state = AgentChatState(status: status, promptMode: mode, promptVisibleRows: 1)
@@ -949,8 +950,163 @@ struct AgentPromptPresentationTests {
         let y = Int(Spacing.xs) + Int(ConversationMetrics.composerTextPaddingTop) / 2
         let offset = (y * width + x) * 4
         let sample = (r: Double(pixels[offset]) / 255, g: Double(pixels[offset + 1]) / 255, b: Double(pixels[offset + 2]) / 255)
-        #expect(abs(sample.r - editorBg.r) < 0.02 && abs(sample.g - editorBg.g) < 0.02 && abs(sample.b - editorBg.b) < 0.02,
-                "Capsule padding must be the opaque editor background, got \(sample)")
+        #expect(abs(sample.r - surfaceBar.r) < 0.02 && abs(sample.g - surfaceBar.g) < 0.02 && abs(sample.b - surfaceBar.b) < 0.02,
+                "Capsule padding must be the opaque surfaceBar background, got \(sample)")
+    }
+
+    @Test("Proportional composer wrapping fits wide, uppercase, prose, and Unicode text across editor font sizes",
+          arguments: [10.0, 13.0, 18.0])
+    func wrappedWideCharactersFitPromptRect(fontSize: CGFloat) throws {
+        let promptWidth: CGFloat = 728
+        let font = NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont
+        let fontManager = FontManager(name: "Menlo", size: fontSize, scale: 2)
+        let placement = AgentPromptPlacement(
+            rect: CGRect(x: 0, y: 0, width: promptWidth, height: 24),
+            maximumHeight: 200
+        )
+        let metrics = try #require(PromptProportionalMetrics.measure(rectWidth: promptWidth, font: font))
+        let action = try #require(placement.fit(
+            cellWidth: fontManager.cellWidth,
+            rowPitch: CGFloat(fontManager.cellHeight),
+            generation: 1,
+            proportional: metrics
+        ))
+        guard case .agentPromptFit(_, _, _, _, let carried) = action else {
+            Issue.record("Expected agentPromptFit, got \(action)")
+            return
+        }
+        #expect(carried == metrics)
+
+        func wrapLines(_ text: String) -> [String] {
+            var lines: [String] = []
+            var current = ""
+            var currentWidth = 0
+            var lastSpaceIndex: String.Index?
+            var widthAtLastSpace = 0
+            func measure(_ ch: Character) -> Int {
+                let s = String(ch)
+                if s.utf8.count == 1, let byte = s.utf8.first, byte >= 0x20, byte <= 0x7E {
+                    return Int(metrics.asciiAdvances[Int(byte - 0x20)])
+                }
+                let scalar = s.unicodeScalars.first!.value
+                if scalar >= 0x2E80 { return Int(metrics.fallbackWideDpt) }
+                return Int(metrics.fallbackNarrowDpt)
+            }
+            for ch in text {
+                let w = measure(ch)
+                if !current.isEmpty, currentWidth + w > Int(metrics.widthDpt) {
+                    if let spaceIdx = lastSpaceIndex {
+                        lines.append(String(current[..<spaceIdx]))
+                        current = String(current[current.index(after: spaceIdx)...])
+                        currentWidth = currentWidth - widthAtLastSpace
+                    } else {
+                        lines.append(current)
+                        current = ""
+                        currentWidth = 0
+                    }
+                    lastSpaceIndex = nil
+                    widthAtLastSpace = 0
+                }
+                current.append(ch)
+                currentWidth += w
+                if ch == " " {
+                    lastSpaceIndex = current.index(before: current.endIndex)
+                    widthAtLastSpace = currentWidth
+                }
+            }
+            if !current.isEmpty { lines.append(current) }
+            return lines
+        }
+
+        func renderedWidth(_ line: String) -> CGFloat {
+            let ctLine = CTLineCreateWithAttributedString(NSAttributedString(
+                string: line,
+                attributes: [.font: font, .ligature: 0]
+            ))
+            return CTLineGetTypographicBounds(ctLine, nil, nil, nil)
+        }
+
+        let wideSample = String(repeating: "W", count: 120)
+        for line in wrapLines(wideSample) {
+            #expect(renderedWidth(line) <= promptWidth,
+                    "Wide row at editor \(fontSize) pt measured \(renderedWidth(line)) pt > \(promptWidth) pt")
+        }
+
+        let screaming = String(repeating: "SCREAMING_CASE_LONG_IDENTIFIER_", count: 5)
+        for line in wrapLines(screaming) {
+            #expect(renderedWidth(line) <= promptWidth,
+                    "Uppercase row at editor \(fontSize) pt measured \(renderedWidth(line)) pt > \(promptWidth) pt")
+        }
+
+        let prose = "Ordinary prose should fill almost the entire composer width across every editor font size without ever clipping on the right edge."
+        let proseLines = wrapLines(prose)
+        #expect(proseLines.count >= 2)
+        #expect(renderedWidth(proseLines[0]) > promptWidth * 0.80,
+                "First prose line should fill >80% of \(promptWidth) pt, got \(renderedWidth(proseLines[0])) pt")
+        for line in proseLines {
+            #expect(renderedWidth(line) <= promptWidth)
+        }
+
+        let unicode = String(repeating: "é漢😀", count: 30)
+        for line in wrapLines(unicode) {
+            #expect(renderedWidth(line) <= promptWidth,
+                    "Unicode row at editor \(fontSize) pt measured \(renderedWidth(line)) pt > \(promptWidth) pt")
+        }
+    }
+
+    @Test("Accessibility projection exposes full narrow proportional prompt row and proportional bounds")
+    func accessibilityExposesProportionalPromptRow() throws {
+        let promptWidth: CGFloat = 728
+        let fontManager = FontManager(name: "Menlo", size: 13, scale: 2)
+        let cellW = fontManager.cellWidth
+        let cellH = CGFloat(fontManager.cellHeight)
+        let narrowText = String(repeating: "i", count: 120)
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(cols: 60, rows: 30, guiState: gui)
+        dispatcher.fontManager = fontManager
+        let snapshot = try commit(content([narrowText], cursorRow: 0), dispatcher: dispatcher, through: harness)
+        let surface = try #require(snapshot.surface(for: 65534))
+        let rowID = try #require(surface.content.renderRows.first?.rowId)
+        let placement = AgentPromptPlacement(rect: CGRect(x: 224, y: 500, width: promptWidth, height: cellH), maximumHeight: 200)
+        let transform = AgentPromptPresentationTransform(placement: placement, surface: surface, cellWidth: cellW, rowPitch: cellH)
+        let propFont = NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont
+        let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: narrowText, attributes: [.font: propFont, .ligature: 0]))
+        let presentedRow = PresentedTextLayout.Row(
+            rowIndex: 0, rowID: rowID, presentationRow: 0,
+            composedUTF16Start: 0, composedUTF16End: narrowText.utf16.count,
+            line: ctLine, origin: CGPoint(x: 224, y: 500),
+            rect: CGRect(x: 224, y: 500, width: promptWidth, height: cellH)
+        )
+        let projection = EditorAccessibilityProjection.build(
+            surface: surface, connectionID: 1, isActivePane: true, localTransform: nil,
+            cellWidth: cellW, cellHeight: cellH, promptTransform: transform, presentedRows: [presentedRow]
+        )
+        #expect(projection.value == narrowText)
+        let bounds = try #require(projection.localRect(for: NSRange(location: 0, length: 10)))
+        let expectedWidth = CTLineGetOffsetForStringIndex(ctLine, 10, nil)
+        #expect(abs(bounds.width - expectedWidth) < 0.5)
+        #expect(bounds.width < 10 * cellW)
+    }
+
+    @Test("Composer inline-object icon slot clears label across editor font sizes",
+          arguments: [10.0, 13.0, 18.0])
+    func composerInlineObjectIconSlotClearsLabel(fontSize: CGFloat) throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let scale: CGFloat = 2
+        let fontManager = FontManager(name: "Menlo", size: fontSize, scale: scale)
+        let renderer = WindowContentRenderer(device: device, fontManager: fontManager, rasterizer: BitmapRasterizer())
+        let label = "󰋩 [Image 1]"
+        let row = GUIVisualRow(kind: .normal, rowId: 42, bufLine: 0, contentHash: 42, text: label, spans: [])
+        let ctLine = renderer.textLayout(row: RenderRow(row), windowId: 65_534, contentEpoch: 0)
+        let captionOffset = (label as NSString).range(of: "Image 1").location
+        let left = CTLineGetOffsetForStringIndex(ctLine, 0, nil)
+        let labelX = CTLineGetOffsetForStringIndex(ctLine, captionOffset, nil)
+        let iconLeft = left + Spacing.xs
+        let iconSlotWidth = labelX - iconLeft - Spacing.hairline
+        #expect(iconSlotWidth >= 10,
+                "Expected icon slot >= 10 pt at editor \(fontSize) pt, got \(iconSlotWidth) pt (labelX=\(labelX))")
+        #expect(iconLeft + iconSlotWidth < labelX)
     }
 
     func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {

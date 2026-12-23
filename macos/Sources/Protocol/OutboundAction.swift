@@ -94,6 +94,48 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
 }
 
 
+/// Measured proportional composer font advances in decipoints (`0.1 pt`).
+nonisolated public struct PromptProportionalMetrics: Equatable, Sendable {
+    public static let asciiStart: UInt8 = 0x20
+    public static let asciiCount: Int = 95
+    public static let encodedLength: Int = 6 + asciiCount * 2
+
+    public let widthDpt: UInt16
+    public let fallbackNarrowDpt: UInt16
+    public let fallbackWideDpt: UInt16
+    public let asciiAdvances: [UInt16]
+
+    public init(widthDpt: UInt16, fallbackNarrowDpt: UInt16, fallbackWideDpt: UInt16, asciiAdvances: [UInt16]) {
+        self.widthDpt = widthDpt
+        self.fallbackNarrowDpt = fallbackNarrowDpt
+        self.fallbackWideDpt = fallbackWideDpt
+        self.asciiAdvances = asciiAdvances
+    }
+
+    public var isValid: Bool {
+        widthDpt > 0
+            && fallbackNarrowDpt > 0
+            && fallbackWideDpt > 0
+            && asciiAdvances.count == Self.asciiCount
+            && asciiAdvances.allSatisfy { $0 > 0 }
+    }
+
+    public var encodedBytes: Data {
+        var data = Data(capacity: Self.encodedLength)
+        func append(_ value: UInt16) {
+            data.append(UInt8(value >> 8))
+            data.append(UInt8(value & 0xFF))
+        }
+        append(widthDpt)
+        append(fallbackNarrowDpt)
+        append(fallbackWideDpt)
+        for advance in asciiAdvances {
+            append(advance)
+        }
+        return data
+    }
+}
+
 /// Every event the native frontend can send to the BEAM.
 ///
 /// This is the only production outbound action hierarchy. `OutboundWireMessage`
@@ -118,7 +160,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case editorText(target: EditorTextTarget, button: UInt8, modifiers: UInt8, eventType: UInt8, clickCount: UInt8, scrollX: Int8, scrollY: Int8, anchorRow: UInt16 = 0, anchorCol: UInt16 = 0)
     case textPresentationState(windowID: UInt16, presentationID: UInt64, state: TextPresentationState)
     /// Physical fit observed for the exact retained prompt TextPresentation.
-    case agentPromptFit(windowID: UInt16, generation: UInt64, columns: UInt16, maxRows: UInt16)
+    case agentPromptFit(windowID: UInt16, generation: UInt64, columns: UInt16, maxRows: UInt16, proportional: PromptProportionalMetrics? = nil)
     /// Wrapped viewport movement; positive rows scroll down.
     case agentPromptScroll(windowID: UInt16, generation: UInt64, deltaRows: Int32)
     case scrollBatch(

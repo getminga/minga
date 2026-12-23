@@ -613,6 +613,7 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             generation: uint(v, "Generation"),
             columns: u16_of(v, "Columns"),
             max_rows: u16_of(v, "MaxRows"),
+            proportional: None,
         },
         "agent_prompt_scroll" => GuiAction::AgentPromptScroll {
             window_id: u16_of(v, "WindowID"),

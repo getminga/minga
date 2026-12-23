@@ -203,9 +203,19 @@ defmodule MingaEditor.Agent.UIState.Panel do
   def search_query(%__MODULE__{search: search}), do: search.query
 
   @doc "Records physical fit without changing the prompt draft or its reading anchor."
-  @spec fit_prompt(t(), pos_integer(), pos_integer()) :: t()
-  def fit_prompt(%__MODULE__{prompt_viewport: viewport} = panel, columns, rows),
-    do: %{panel | prompt_viewport: PromptViewport.fit(viewport, columns, rows)}
+  @spec fit_prompt(
+          t(),
+          pos_integer(),
+          pos_integer(),
+          Minga.Core.WidthOracle.Proportional.t() | nil
+        ) :: t()
+  def fit_prompt(
+        %__MODULE__{prompt_viewport: viewport} = panel,
+        columns,
+        rows,
+        wrap_metrics \\ nil
+      ),
+      do: %{panel | prompt_viewport: PromptViewport.fit(viewport, columns, rows, wrap_metrics)}
 
   @spec scroll_prompt(t(), PromptViewport.marker(), PromptViewport.anchor()) :: t()
   def scroll_prompt(%__MODULE__{prompt_viewport: viewport} = panel, marker, anchor),

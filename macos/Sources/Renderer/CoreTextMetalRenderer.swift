@@ -811,7 +811,7 @@ package final class CoreTextMetalRenderer {
                     gutterPaddingPx: gutterPaddingPx,
                     viewportWidth: Float(sourceClipExtentPx.width)
                 )
-                let contentRightPx = windowBounds.x + windowBounds.width
+                let contentRightPx = transform.map { Float($0.sourceClip.maxX) * scale } ?? (windowBounds.x + windowBounds.width)
                 let contentTopPx = Float(surfaceBoundsPt.contentFrame.minY) * scale
                 let contentFrameBottomPx = min(Float(surfaceBoundsPt.contentFrame.maxY) * scale, Float(sourceClipExtentPx.height))
                 let visibleSlice = preparedSurface.slice
@@ -826,7 +826,17 @@ package final class CoreTextMetalRenderer {
                 // Editor background fill covers only `contentFrame` (starting below any 32 pt split header rail
                 // so `editorBg` never bleeds behind the lifted tab's 4 pt top/side corners) and stopping at `splitY`
                 // on horizontal splits or extending to the drawable bottom for bottom-edge panes.
-                if windowBounds.width > 0, contentFrameBottomPx > contentTopPx {
+                if renderingPrompt, let transform {
+                    let clip = transform.sourceClip
+                    if clip.width > 0, clip.height > 0 {
+                        var bgFill = QuadGPU()
+                        bgFill.position = SIMD2<Float>(Float(clip.minX) * scale, Float(clip.minY) * scale)
+                        bgFill.size = SIMD2<Float>(Float(clip.width) * scale, Float(clip.height) * scale)
+                        bgFill.color = themeColors?.sentRoleColorRGB(.surfaceBar).map { colorFromU24($0, default: defaultBg) } ?? defaultBg
+                        bgFill.alpha = 1.0
+                        bgQuads.append(bgFill)
+                    }
+                } else if windowBounds.width > 0, contentFrameBottomPx > contentTopPx {
                     var bgFill = QuadGPU()
                     bgFill.position = SIMD2<Float>(windowBounds.x, contentTopPx)
                     bgFill.size = SIMD2<Float>(windowBounds.width, contentFrameBottomPx - contentTopPx)
@@ -1270,6 +1280,25 @@ package final class CoreTextMetalRenderer {
         }
         let cursorSurface = resolvedCursor?.windowId.flatMap { id in surfaces.first { $0.windowId == id } }
         let caretTransform = cursorSurface?.windowId == 65534 ? promptTransform : nil
+        let promptBlockCursorWidthPx: Float? = {
+            guard cursorSurface?.windowId == 65_534,
+                  let cursorSurface,
+                  let cursor = cursorSurface.content.accessibilityCursor,
+                  let pane = candidateTextLayout.panes.first(where: { $0.windowID == 65_534 }),
+                  let row = pane.rows.first(where: { $0.presentationRow == Int(cursor.row) }),
+                  let sourceRow = cursorSurface.content.row(atPresentationRow: Int(cursor.row)),
+                  sourceRow.rowID == row.rowID else {
+                return nil
+            }
+            let localUTF16 = Int(cursor.utf16) - row.composedUTF16Start
+            let nsText = sourceRow.text as NSString
+            guard localUTF16 >= 0, localUTF16 < nsText.length else { return 7.5 * scale }
+            let charRange = nsText.rangeOfComposedCharacterSequence(at: localUTF16)
+            let startX = row.x(at: UInt32(row.composedUTF16Start + charRange.location))
+            let endX = row.x(at: UInt32(row.composedUTF16Start + NSMaxRange(charRange)))
+            let widthPt = max(endX - startX, 0)
+            return widthPt > 0 ? Float(widthPt) * scale : 7.5 * scale
+        }()
         // The composer is drawn without the editor's gutter spacing, so its caret must not be clipped to that spacing either.
         let caretGutterLeftMarginPx = caretTransform == nil ? gutterLeftMarginPx : 0
         let caretGutterPaddingPx = caretTransform == nil ? gutterPaddingPx : 0
@@ -1328,7 +1357,8 @@ package final class CoreTextMetalRenderer {
             caretGutterLeftMarginPx: caretGutterLeftMarginPx,
             caretGutterPaddingPx: caretGutterPaddingPx,
             cursorFoldShiftPx: cursorFoldShiftPx,
-            cursorFoldClipBottomPx: cursorFoldClipBottomPx
+            cursorFoldClipBottomPx: cursorFoldClipBottomPx,
+            promptBlockCursorWidthPx: promptBlockCursorWidthPx
         )
         encodeCursorAndChromePasses(
             cursorPassContext, buffers: passBuffers, uniforms: &uniforms,

@@ -404,6 +404,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:chat_visible_anchor, epoch :: non_neg_integer(), entry_id :: non_neg_integer(),
              block_index :: integer()}
           | {:agent_prompt_fit, pos_integer(), pos_integer(), pos_integer(), pos_integer()}
+          | {:agent_prompt_fit, pos_integer(), pos_integer(), pos_integer(), pos_integer(),
+             Minga.Core.WidthOracle.Proportional.t()}
           | {:agent_prompt_scroll, pos_integer(), pos_integer(), integer()}
           | {:file_dialog_result, request_id :: non_neg_integer(),
              :cancel | {:open, [String.t()]} | {:save_as, String.t()}}
@@ -750,6 +752,26 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       )
       when generation > 0 and columns > 0 and max_rows > 0,
       do: {:ok, {:agent_prompt_fit, 65_534, generation, columns, max_rows}}
+
+  def decode_gui_action(
+        @gui_action_agent_prompt_fit,
+        <<65_534::16, generation::64, columns::16, max_rows::16, 1::8, width_dpt::16,
+          fallback_narrow_dpt::16, fallback_wide_dpt::16, ascii_advances::binary-size(190)>>
+      )
+      when generation > 0 and columns > 0 and max_rows > 0 do
+    case Minga.Core.WidthOracle.Proportional.from_wire(
+           width_dpt,
+           fallback_narrow_dpt,
+           fallback_wide_dpt,
+           ascii_advances
+         ) do
+      {:ok, metrics} ->
+        {:ok, {:agent_prompt_fit, 65_534, generation, columns, max_rows, metrics}}
+
+      :error ->
+        :error
+    end
+  end
 
   def decode_gui_action(
         @gui_action_agent_prompt_scroll,

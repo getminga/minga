@@ -52,6 +52,7 @@ public struct AgentToolCallCard: View {
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.motionPaused) private var motionPaused
+    @State private var isRowHovered = false
     public let sendAction: ViewActionHandler<Action>?
 
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
@@ -87,9 +88,13 @@ public struct AgentToolCallCard: View {
                 sourceStepRow(sourceOffer)
             } else {
                 HStack(alignment: .center, spacing: Spacing.sm) {
-                    HStack(alignment: .center, spacing: ConversationMetrics.stepMarkGap) {
+                    HStack(alignment: .center, spacing: insideRail ? Spacing.sm : ConversationMetrics.stepMarkGap) {
                         stepMark
                         stepText
+                        if insideRail, state == .done, let counts = step.diffCounts {
+                            AgentLineDiffCountLabel(counts: counts, insideRail: true)
+                                .padding(.leading, Spacing.xs)
+                        }
                         if hasExpandableDetail && !collapsed && sendAction != nil {
                             resultChevron
                         }
@@ -99,9 +104,17 @@ public struct AgentToolCallCard: View {
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(state.word): \(sentence)")
+                    .accessibilityActions {
+                        if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
+                            Button("Read retained output") {
+                                sendAction(.readRetainedOutput(messageID: id, offer: offer))
+                            }
+                        }
+                    }
                     .onTapGesture { toggleResult() }
                     rowTrailing
                 }
+                .onHover { isRowHovered = $0 }
                 .background {
                     if state == .working && insideRail {
                         RoundedRectangle(cornerRadius: Radius.md)
@@ -146,8 +159,8 @@ public struct AgentToolCallCard: View {
         Group {
             if state == .done && insideRail {
                 Image(systemName: "checkmark")
-                    .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.agentMutedFg)
+                    .font(Typography.font(.caption, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.done).opacity(0.65))
                     .accessibilityLabel(state.accessibilityLabel)
             } else {
                 StateMark(state: state)
@@ -170,7 +183,7 @@ public struct AgentToolCallCard: View {
 
     static func styledSentence(_ sentence: String, state: SpineState, theme: ThemeColors, insideRail: Bool = false) -> AttributedString {
         let (verb, target) = Self.splitSentence(sentence)
-        let verbWeight: Font.Weight = (state == .working || state == .failed) ? .medium : .regular
+        let verbWeight: Font.Weight = (insideRail || state == .working || state == .failed) ? .medium : .regular
         let verbColor: Color
         let targetColor: Color
 
@@ -182,8 +195,8 @@ public struct AgentToolCallCard: View {
             verbColor = theme.roleColor(.failure)
             targetColor = verbColor
         case .done, .stopped, .needsYou, .waiting:
-            verbColor = theme.agentSecondaryFg
-            targetColor = theme.agentMutedFg
+            verbColor = insideRail ? theme.agentTextFg : theme.agentSecondaryFg
+            targetColor = insideRail ? theme.agentTextFg.opacity(0.48) : theme.agentMutedFg
         }
 
         var result = AttributedString(verb)
@@ -356,29 +369,54 @@ public struct AgentToolCallCard: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(collapsed ? "Expand result" : "Collapse result")
             }
+            if insideRail, state == .done, let counts = step.diffCounts {
+                AgentLineDiffCountLabel(counts: counts, insideRail: true)
+                    .padding(.leading, Spacing.xs)
+            }
             Spacer(minLength: 0)
             rowTrailing
         }
         .frame(minHeight: insideRail ? ConversationMetrics.railRowMinHeight : ConversationMetrics.toolStepMinHeight)
+        .onHover { isRowHovered = $0 }
+        .accessibilityActions {
+            if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
+                Button("Read retained output") {
+                    sendAction(.readRetainedOutput(messageID: id, offer: offer))
+                }
+            }
+        }
     }
 
     /// Both the plain and source-linked rows reserve the trailing edge for status and line counts.
     @ViewBuilder
     private var rowTrailing: some View {
         if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
-            Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
-                Image(systemName: "doc.text.magnifyingglass")
-                    .font(Typography.font(insideRail ? .small : .body))
-                    .foregroundStyle(theme.agentSecondaryFg)
-                    .padding(.horizontal, Spacing.sm)
-                    .frame(height: ConversationMetrics.toolActionChipHeight)
-                    .background(Capsule().fill(theme.agentTextFg.opacity(0.08)))
-                    .overlay(Capsule().strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel))
-                    .contentShape(Capsule())
+            if !insideRail {
+                Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.agentSecondaryFg)
+                        .padding(.horizontal, Spacing.sm)
+                        .frame(height: ConversationMetrics.toolActionChipHeight)
+                        .background(Capsule().fill(theme.agentTextFg.opacity(0.08)))
+                        .overlay(Capsule().strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Read retained output")
+                .accessibilityLabel("Read retained output")
+            } else if isRowHovered {
+                Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.agentMutedFg)
+                        .frame(width: ConversationMetrics.railRowMinHeight, height: ConversationMetrics.toolActionChipHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Read retained output")
+                .accessibilityLabel("Read retained output")
             }
-            .buttonStyle(.plain)
-            .help("Read retained output")
-            .accessibilityLabel("Read retained output")
         }
         if state == .working {
             AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil, insideRail: insideRail)
@@ -389,8 +427,8 @@ public struct AgentToolCallCard: View {
                 .fixedSize()
                 .accessibilityLabel("took \(duration)")
         }
-        if state == .done, let counts = step.diffCounts {
-            AgentLineDiffCountLabel(counts: counts, insideRail: insideRail)
+        if !insideRail, state == .done, let counts = step.diffCounts {
+            AgentLineDiffCountLabel(counts: counts, insideRail: false)
         }
     }
 
@@ -429,6 +467,7 @@ public struct AgentToolCallCard: View {
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         }
+                        .modernOverlayScrollbars()
                     }
                 }
 
@@ -436,9 +475,11 @@ public struct AgentToolCallCard: View {
                     ViewThatFits(in: .vertical) {
                         ScrollView(.horizontal) {
                             resultContent
+                                .modernOverlayScrollbars()
                         }
                         ScrollView([.horizontal, .vertical]) {
                             resultContent
+                                .modernOverlayScrollbars()
                         }
                         .frame(maxHeight: ConversationMetrics.toolOutputMaxHeight)
                     }
@@ -495,8 +536,16 @@ struct AgentLineDiffCountLabel: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        HStack(spacing: Spacing.xs) {
-            Text("+\(counts.added)").foregroundStyle(theme.roleColor(.done))
+        HStack(spacing: insideRail ? Spacing.sm : Spacing.xs) {
+            if insideRail {
+                Text("+\(counts.added)")
+                    .foregroundStyle(theme.roleColor(.done))
+                    .padding(.horizontal, Spacing.xs)
+                    .padding(.vertical, Spacing.pixel)
+                    .background(theme.roleColor(.done).opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.sm))
+            } else {
+                Text("+\(counts.added)").foregroundStyle(theme.roleColor(.done))
+            }
             Text("−\(counts.removed)").foregroundStyle(theme.roleColor(.failure))
         }
         .font(Typography.font(insideRail ? .small : .body, design: insideRail ? .monospaced : .default).monospacedDigit())

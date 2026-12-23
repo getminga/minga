@@ -188,6 +188,27 @@ defmodule Minga.Credo.ExplicitTargetCheck do
       unsigned_integer_width(rows_type) == 16
   end
 
+  defp physical_capacity?(:gui_action_agent_prompt_fit, [
+         {:"::", _, [65_534, window_type]},
+         {:"::", _, [{:generation, _, _}, generation_type]},
+         {:"::", _, [{:columns, _, _}, columns_type]},
+         {:"::", _, [{:max_rows, _, _}, rows_type]},
+         {:"::", _, [1, kind_type]},
+         {:"::", _, [{:width_dpt, _, _}, width_type]},
+         {:"::", _, [{:fallback_narrow_dpt, _, _}, narrow_type]},
+         {:"::", _, [{:fallback_wide_dpt, _, _}, wide_type]},
+         {:"::", _, [{:ascii_advances, _, _}, {:-, _, [{:binary, _, _}, {:size, _, [190]}]}]}
+       ]) do
+    unsigned_integer_width(window_type) == 16 and
+      unsigned_integer_width(generation_type) == 64 and
+      unsigned_integer_width(columns_type) == 16 and
+      unsigned_integer_width(rows_type) == 16 and
+      unsigned_integer_width(kind_type) == 8 and
+      unsigned_integer_width(width_type) == 16 and
+      unsigned_integer_width(narrow_type) == 16 and
+      unsigned_integer_width(wide_type) == 16
+  end
+
   defp physical_capacity?(:gui_action_picker_fit, [
          {:"::", _, [{:generation, _, _}, generation_type]},
          {:"::", _, [{:rows, _, _}, rows_type]}

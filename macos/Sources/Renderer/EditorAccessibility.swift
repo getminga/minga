@@ -20,6 +20,7 @@ package struct EditorAccessibilityProjection: Sendable {
         package let localOrigin: CGPoint
         let cellWidth: CGFloat
         let cellHeight: CGFloat
+        let xOffsets: [CGFloat]?
 
         package func valueRange(forSourceUTF16Range sourceRange: Range<Int>) -> NSRange? {
             let lower = max(sourceRange.lowerBound, exposedUTF16Range.lowerBound)
@@ -53,6 +54,12 @@ package struct EditorAccessibilityProjection: Sendable {
                   range.length == 0 || intersection.length > 0 else { return nil }
             let localStart = intersection.location - valueRange.location
             let localEnd = localStart + intersection.length
+            if let xOffsets, localStart >= 0, localEnd < xOffsets.count {
+                let x = localOrigin.x + xOffsets[localStart]
+                let endX = localOrigin.x + xOffsets[localEnd]
+                let width = max(endX - x, range.length == 0 ? 2 : 1)
+                return CGRect(x: x, y: localOrigin.y, width: width, height: cellHeight)
+            }
             let sourceStart = sourceMap.displayColumn(atUTF16Offset: exposedUTF16Range.lowerBound + localStart)
             let sourceEnd = sourceMap.displayColumn(atUTF16Offset: exposedUTF16Range.lowerBound + localEnd)
             let x = localOrigin.x + CGFloat(sourceStart - sourceDisplayRange.lowerBound) * cellWidth
@@ -125,7 +132,8 @@ package struct EditorAccessibilityProjection: Sendable {
         cellWidth: CGFloat,
         cellHeight: CGFloat,
         promptTransform: AgentPromptPresentationTransform? = nil,
-        sourceFrameOverride: CGRect? = nil
+        sourceFrameOverride: CGRect? = nil,
+        presentedRows: [PresentedTextLayout.Row]? = nil
     ) -> EditorAccessibilityProjection {
         let content = surface.content
         let geometry = surface.paneGeometry
@@ -156,8 +164,10 @@ package struct EditorAccessibilityProjection: Sendable {
             let sourceMap: GUIDisplayColumnMap
             let exposedUTF16Range: Range<Int>
             let localOrigin: CGPoint
+            let xOffsets: [CGFloat]?
         }
 
+        let presentedByRowID = presentedRows.map { Dictionary($0.map { ($0.rowID, $0) }, uniquingKeysWith: { first, _ in first }) }
         var pending: [PendingRow] = []
         pending.reserveCapacity(Int(geometry.viewport.rows))
         for (offsetIndex, row) in resident.rows.enumerated() {
@@ -166,14 +176,40 @@ package struct EditorAccessibilityProjection: Sendable {
             let y = sourceFrame.minY + (promptTransform?.offset.y ?? 0) + CGFloat(viewportRow) * cellHeight - offset.y
             guard y < paneFrame.maxY, y + cellHeight > paneFrame.minY else { continue }
             let rowText = row.text
-            let map = GUIDisplayColumnMap(rowText, limitedTo: max(clipStart, 0)..<max(clipEnd, 0))
-            let exposedLower = min(max(clipStart, 0), map.displayWidth)
-            let exposedUpper = min(max(clipEnd, exposedLower), map.displayWidth)
+            let map: GUIDisplayColumnMap
+            let exposedLower: Int
+            let exposedUpper: Int
+            if promptTransform != nil {
+                // Proportional prompt rows wrap by measured font width, so expose the full row instead of clipping by monospaced columns.
+                map = GUIDisplayColumnMap(rowText)
+                exposedLower = 0
+                exposedUpper = map.displayWidth
+            } else {
+                map = GUIDisplayColumnMap(rowText, limitedTo: max(clipStart, 0)..<max(clipEnd, 0))
+                exposedLower = min(max(clipStart, 0), map.displayWidth)
+                exposedUpper = min(max(clipEnd, exposedLower), map.displayWidth)
+            }
             let exposedColumns = exposedLower..<exposedUpper
             let exposedUTF16 = map.utf16Range(intersecting: exposedColumns) ?? 0..<0
             let text = (rowText as NSString).substring(with: NSRange(location: exposedUTF16.lowerBound, length: exposedUTF16.count))
             let sourceStart = map.displayColumn(atUTF16Offset: exposedUTF16.lowerBound)
             let sourceEnd = map.displayColumn(atUTF16Offset: exposedUTF16.upperBound)
+            let xOffsets: [CGFloat]?
+            let rowOriginX: CGFloat
+            if promptTransform != nil, let presentedRow = presentedByRowID?[row.rowID] {
+                let baseUTF16 = presentedRow.composedUTF16Start + exposedUTF16.lowerBound
+                let baseX = presentedRow.x(at: UInt32(baseUTF16))
+                rowOriginX = baseX
+                var offsets: [CGFloat] = []
+                offsets.reserveCapacity(exposedUTF16.count + 1)
+                for step in 0...exposedUTF16.count {
+                    offsets.append(presentedRow.x(at: UInt32(baseUTF16 + step)) - baseX)
+                }
+                xOffsets = offsets
+            } else {
+                rowOriginX = textOriginX + CGFloat(sourceStart) * cellWidth
+                xOffsets = nil
+            }
             pending.append(PendingRow(
                 absoluteRow: residentIndex,
                 viewportRow: viewportRow,
@@ -183,7 +219,8 @@ package struct EditorAccessibilityProjection: Sendable {
                 sourceDisplayRange: sourceStart..<sourceEnd,
                 sourceMap: map,
                 exposedUTF16Range: exposedUTF16,
-                localOrigin: CGPoint(x: textOriginX + CGFloat(sourceStart) * cellWidth, y: y)
+                localOrigin: CGPoint(x: rowOriginX, y: y),
+                xOffsets: xOffsets
             ))
         }
 
@@ -217,7 +254,8 @@ package struct EditorAccessibilityProjection: Sendable {
                 exposedUTF16Range: row.exposedUTF16Range,
                 localOrigin: row.localOrigin,
                 cellWidth: cellWidth,
-                cellHeight: cellHeight
+                cellHeight: cellHeight,
+                xOffsets: row.xOffsets
             ))
             valueOffset += length
         }

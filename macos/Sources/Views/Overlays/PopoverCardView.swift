@@ -344,6 +344,7 @@ public struct PopoverCardView: View {
                     )
                     .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.md)
+                    .modernOverlayScrollbars()
                 }
                 .mask {
                     VStack(spacing: 0) {
@@ -364,6 +365,7 @@ public struct PopoverCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, Spacing.md)
+                .modernOverlayScrollbars()
             }
         }
     }

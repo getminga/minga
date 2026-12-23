@@ -301,7 +301,12 @@ package final class EditorNSView: MTKView {
         guard let placement = agentPromptPlacement,
               snapshot.surface(for: 65534) != nil,
               let generation = snapshot.metadata.textPresentations[65534],
-              let action = placement.fit(cellWidth: cellWidth, rowPitch: cellHeight * CGFloat(snapshot.frameState.lineSpacing), generation: generation),
+              let action = placement.fit(
+                cellWidth: cellWidth,
+                rowPitch: cellHeight * CGFloat(snapshot.frameState.lineSpacing),
+                generation: generation,
+                proportional: PromptProportionalMetrics.measure(rectWidth: placement.rect.width)
+              ),
               action != lastPromptFit else { return }
         if encoder.send(action) == .accepted { lastPromptFit = action }
     }
@@ -1372,7 +1377,7 @@ package final class EditorNSView: MTKView {
     package var reportedPromptFit: (cols: UInt16, rows: UInt16)? {
         guard let placement = agentPromptPlacement,
               let snapshot = dispatcher.committedEditorSnapshot,
-              case let .agentPromptFit(_, _, columns, maxRows)? = placement.fit(
+              case let .agentPromptFit(_, _, columns, maxRows, _)? = placement.fit(
                   cellWidth: cellWidth, rowPitch: cellHeight * CGFloat(snapshot.frameState.lineSpacing), generation: 0)
         else { return nil }
         return (columns, maxRows)

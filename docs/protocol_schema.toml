@@ -1691,7 +1691,11 @@ name = "semantic_item_activate"
 value = 0x65
 
 # window_id(u16, exactly 65534) + source presentation generation(u64) +
-# inner columns(u16, positive) + maximum physical rows(u16, positive).
+# inner columns(u16, positive) + maximum physical rows(u16, positive) +
+# optional proportional metrics suffix (211 bytes total):
+# metric_kind(u8, 1 = proportional decipoints) + width_dpt(u16, positive) +
+# fallback_narrow_dpt(u16, positive) + fallback_wide_dpt(u16, positive) +
+# ascii_advances(95 × big-endian u16, positive, for ASCII 0x20..0x7E).
 [[gui_actions]]
 name = "agent_prompt_fit"
 value = 0x66

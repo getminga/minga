@@ -749,6 +749,19 @@ impl SubagentPeekAction {
     }
 }
 
+/// Measured proportional width metrics appended to `agent_prompt_fit` (`0x66`) in decipoints (`0.1 pt`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptProportionalMetrics {
+    pub width_dpt: u16,
+    pub fallback_narrow_dpt: u16,
+    pub fallback_wide_dpt: u16,
+    pub ascii_advances: [u16; 95],
+}
+
+impl PromptProportionalMetrics {
+    pub const ENCODED_LEN: usize = 6 + 95 * 2;
+}
+
 /// One `gui_action` kind with its payload. A variant exists for every kind the BEAM decodes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GuiAction {
@@ -932,6 +945,7 @@ pub enum GuiAction {
         generation: u64,
         columns: u16,
         max_rows: u16,
+        proportional: Option<Box<PromptProportionalMetrics>>,
     },
     AgentPromptScroll {
         window_id: u16,
@@ -1400,11 +1414,21 @@ impl GuiAction {
                 generation,
                 columns,
                 max_rows,
+                proportional,
             } => {
                 write_u16(out, *window_id);
                 write_u64(out, *generation);
                 write_u16(out, *columns);
                 write_u16(out, *max_rows);
+                if let Some(metrics) = proportional {
+                    out.push(1);
+                    write_u16(out, metrics.width_dpt);
+                    write_u16(out, metrics.fallback_narrow_dpt);
+                    write_u16(out, metrics.fallback_wide_dpt);
+                    for advance in metrics.ascii_advances {
+                        write_u16(out, advance);
+                    }
+                }
             }
             GuiAction::AgentPromptScroll {
                 window_id,

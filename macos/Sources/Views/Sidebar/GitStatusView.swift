@@ -195,6 +195,7 @@ public struct GitStatusView: View {
                 }
                 .padding(.top, Spacing.hairline)
                 .animation(.easeInOut(duration: animDuration), value: snapshot.entriesRevision)
+                .modernOverlayScrollbars()
             }
         }
     }

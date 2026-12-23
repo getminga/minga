@@ -1897,6 +1897,7 @@ fn maybe_report_fit(state: &mut SharedState, sink: &IntentSink) {
         generation,
         columns: grid.cols,
         max_rows: u16::from(MAX_VISIBLE_ROWS),
+        proportional: None,
     });
 }
 

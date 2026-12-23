@@ -66,6 +66,7 @@ public struct ObservatoryView: View {
                 }
             }
             .padding(.vertical, Spacing.sm)
+            .modernOverlayScrollbars()
         }
         .focusable(false)
         .focusEffectDisabled()

@@ -174,6 +174,7 @@ struct SubagentPeekView: View {
                                 .accessibilityAddTraits(pane.token == sibling.token ? .isSelected : [])
                             }
                         }
+                        .modernOverlayScrollbars()
                     }
                     Text("\(pane.index) of \(pane.siblings.count)")
                         .font(Typography.font(.body))
@@ -295,6 +296,7 @@ struct SubagentPeekView: View {
                             }
                         }
                         .padding(Spacing.sm)
+                        .modernOverlayScrollbars()
                     }
                     .frame(minHeight: Self.draftViewportMinimumHeight(scrollerStyle: draftScrollerStyle), maxHeight: 80)
                     .task { @MainActor in
@@ -407,6 +409,7 @@ private struct SubagentPeekDetailBox: View {
                         AgentHelpScrollProbe(attachment: scrollAttachment)
                     }
                 }
+                .modernOverlayScrollbars()
         }
         .defaultScrollAnchor(.top)
         .frame(height: min(max(contentHeight, 44), 120))

@@ -473,9 +473,11 @@ struct AgentConversationList: View {
                         olderMessagesOmittedIndicator
                     }
 
-                    ForEach(segmentation.segments) { segment in
+                    ForEach(Array(segmentation.segments.enumerated()), id: \.element.id) { index, segment in
+                        let previousKind = index > 0 ? segmentation.segments[index - 1].kind : nil
                         segmentRow(
                             segment,
+                            previousKind: previousKind,
                             messages: messages,
                             activeUserID: segmentation.activeUserID,
                             focusedTarget: focusedTarget
@@ -487,6 +489,7 @@ struct AgentConversationList: View {
                 .padding(.top, Spacing.lg)
                 .padding(.bottom, Spacing.xl)
                 .conversationColumn()
+                .modernOverlayScrollbars()
                 .animation(liveRailID != nil && !animationsDisabled ? AgentActivityRailView.liveAnimation : nil, value: liveRailID)
             }
             .coordinateSpace(name: "transcriptScroll")
@@ -662,8 +665,8 @@ struct AgentConversationList: View {
                 .animation(animationsDisabled ? nil : .easeOut(duration: 0.14), value: activePromptScrolledPastTop)
             }
 
-            // Keep the latest-output action available after generation finishes.
-            if userHasScrolledUp {
+            // Keep the latest-output action available only when the transcript overflows.
+            if userHasScrolledUp && isTranscriptOverflowing {
                 VStack {
                     Spacer()
                     Button {
@@ -709,6 +712,7 @@ struct AgentConversationList: View {
     @ViewBuilder
     private func segmentRow(
         _ segment: AgentTranscriptSegment,
+        previousKind: AgentTranscriptSegment.Kind? = nil,
         messages: AgentTranscriptMessages,
         activeUserID: Int?,
         focusedTarget: AgentTranscriptSegmentation.FocusedTranscriptTarget
@@ -827,6 +831,18 @@ struct AgentConversationList: View {
                 guard isReplyFocused, case .message(let offset) = segment.kind else { return false }
                 return Self.messageHasCodeBlocks(messages[offset])
             }()
+            let isRailSegment: Bool = {
+                if case .rail = segment.kind { return true }
+                if case .workingPlaceholder = segment.kind { return true }
+                return false
+            }()
+            let previousWasRail: Bool = {
+                if case .rail = previousKind { return true }
+                if case .workingPlaceholder = previousKind { return true }
+                return false
+            }()
+            let nonOpeningTopGap: CGFloat = (isRailSegment || previousWasRail) ? Spacing.lg : Spacing.md
+            let replyShape = RoundedRectangle(cornerRadius: Radius.md)
             VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 switch segment.kind {
                 case .message(let offset):
@@ -867,16 +883,15 @@ struct AgentConversationList: View {
                 }
                 if let footer = segment.footer {
                     AgentReplyFooterView(footer: footer, state: state, sendAction: sendAction)
-                        .padding(.top, Spacing.xs)
+                        .padding(.top, Spacing.lg)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, isReplyFocused ? Spacing.sm : 0)
-            .padding(.top, placement.opens ? placement.gap.height : Spacing.xs)
-            .padding(.bottom, placement.closes ? Spacing.xs : 0)
+            .padding(.horizontal, isReplyFocused ? Spacing.lg : 0)
+            .padding(.vertical, isReplyFocused ? Spacing.md : 0)
             .background {
                 if isReplyFocused {
-                    RoundedRectangle(cornerRadius: Radius.sm)
+                    replyShape
                         .fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -894,6 +909,7 @@ struct AgentConversationList: View {
                         .accessibilityHidden(true)
                 }
             }
+            .clipShape(isReplyFocused ? AnyShape(replyShape) : AnyShape(Rectangle()))
             .overlay(alignment: .bottomTrailing) {
                 if !isReplyFocused,
                    placement.closes,
@@ -906,6 +922,8 @@ struct AgentConversationList: View {
                     )
                 }
             }
+            .padding(.top, placement.opens ? placement.gap.height : nonOpeningTopGap)
+            .padding(.bottom, placement.closes ? Spacing.xs : 0)
             .onHover { hovering in
                 guard let groupID = segment.replyGroupID else { return }
                 if hovering {
@@ -947,7 +965,7 @@ struct AgentConversationList: View {
             milestoneRule
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, Spacing.xs)
+        .padding(.vertical, Spacing.md + Spacing.hairline)
     }
 
     private var milestoneRule: some View {
@@ -971,7 +989,8 @@ struct AgentConversationList: View {
             }
         } label: {
             HStack(spacing: Spacing.md) {
-                Text(AgentInlineCode.attributedString(firstLine, step: .body, color: theme.agentSecondaryFg, theme: theme))
+                AgentInlineCode.text(firstLine, step: .body, color: theme.agentSecondaryFg, theme: theme)
+                    .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1108,7 +1127,8 @@ struct AgentConversationList: View {
     private func userMessage(_ text: String) -> some View {
         // The enclosing card provides the VoiceOver "You" label. Overriding the label on
         // selectable Text can recurse through its AppKit view when a row is recreated.
-        Text(AgentInlineCode.attributedString(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme))
+        AgentInlineCode.text(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme)
+            .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
             .textSelection(.enabled)
             .lineSpacing(ConversationMetrics.proseLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1132,7 +1152,8 @@ struct AgentConversationList: View {
                 .foregroundStyle(theme.roleColor(.warning))
             }
             .accessibilityHidden(true)
-            Text(AgentInlineCode.attributedString(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme))
+            AgentInlineCode.text(text, fontSize: ConversationMetrics.proseFontSize, color: theme.agentTextFg, theme: theme)
+                .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
                 .textSelection(.enabled)
                 .lineSpacing(ConversationMetrics.proseLineSpacing)
         }
@@ -1200,7 +1221,7 @@ struct AgentConversationList: View {
         case (.listItem, _):
             return ConversationMetrics.listAfterGap
         case (_, .codeBlock), (_, .blockquote), (_, .rule):
-            return Spacing.md
+            return Spacing.lg
         default:
             return ConversationMetrics.paragraphGap
         }
@@ -1333,7 +1354,7 @@ struct AgentConversationList: View {
             markdownLines(bodyLines, baseFontSize: ConversationMetrics.proseFontSize, monospaced: false, softenProse: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, CGFloat(block.indent) * ConversationMetrics.listIndentStep)
+        .padding(.leading, (Spacing.xs - Spacing.pixel) + CGFloat(block.indent) * ConversationMetrics.listIndentStep)
     }
 
     static func extractListMarker(from runs: [Wire.StyledTextRun], fallback: String) -> (marker: String, runs: [Wire.StyledTextRun]) {
@@ -1421,6 +1442,7 @@ struct AgentConversationList: View {
                     }
                 }
                 .padding(.vertical, Spacing.hairline)
+                .modernOverlayScrollbars()
             }
 
             if isFocused {
@@ -1431,7 +1453,8 @@ struct AgentConversationList: View {
                 )
             }
         }
-        .padding(Spacing.md)
+        .padding(.horizontal, Spacing.lg)
+        .padding(.vertical, Spacing.md + Spacing.hairline)
         .background {
             shape.fill(theme.agentCodeBg)
                 .overlay {
@@ -1444,7 +1467,7 @@ struct AgentConversationList: View {
             shape.strokeBorder(
                 isFocused
                     ? theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity)
-                    : theme.agentCodeBorder.opacity(0.35),
+                    : theme.agentTextFg.opacity(0.09),
                 lineWidth: Spacing.pixel
             )
         )
@@ -1825,17 +1848,32 @@ private struct AgentFocusedMetaStrip: View {
 
     var body: some View {
         let meta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: occurredAtUnixMs, usage: usage)
-        let combined = (meta + keys).joined(separator: " · ")
-        if !combined.isEmpty {
-            Text(combined)
-                .font(Typography.font(.caption, design: .monospaced))
-                .foregroundStyle(theme.roleColor(.textMuted))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.top, Spacing.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+        if !meta.isEmpty || !keys.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                Rectangle()
+                    .fill(theme.roleColor(.focus).opacity(0.16))
+                    .frame(height: Spacing.pixel)
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+                    if !keys.isEmpty {
+                        Text(keys.joined(separator: "  ·  "))
+                            .font(Typography.font(.caption, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.focus))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: Spacing.sm)
+                    if !meta.isEmpty {
+                        Text(meta.joined(separator: " · "))
+                            .font(Typography.font(.caption, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+            }
+            .padding(.top, Spacing.sm)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -2013,7 +2051,7 @@ struct AgentTurnPlacement: Equatable {
         var height: CGFloat {
             switch self {
             case .none: 0
-            case .withinExchange: Spacing.md
+            case .withinExchange: Spacing.xl
             case .betweenExchanges: Spacing.section
             }
         }

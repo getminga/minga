@@ -113,9 +113,21 @@ extension CoreTextMetalRenderer {
             quad.paint = (capsule.whole ? QuadPaint.capsule : .solid).rawValue
             quads.append(quad)
 
-            // The icon slot is the two cells after the capsule's leading padding cell; the label keeps the place the row text gives it.
-            let iconLeft = left + pass.cellWidth
-            let iconWidth = Int((2 * pass.cellWidth).rounded())
+            let caption = Self.inlineObjectCaption(object.label)
+            let labelX = Float(pass.textRow.x(at: UInt32(startUTF16 + caption.utf16Offset))) * pass.scale
+            let isPrompt = pass.windowID == 65_534
+            let iconLeft: Float
+            let iconSlotWidth: Float
+            if isPrompt, labelX > left {
+                let pad = Float(Spacing.xs) * pass.scale
+                iconLeft = left + pad
+                iconSlotWidth = max(labelX - iconLeft - Float(Spacing.hairline) * pass.scale, 1)
+            } else {
+                // Non-prompt rows use the editor grid: two cells after the capsule's leading padding cell.
+                iconLeft = left + pass.cellWidth
+                iconSlotWidth = 2 * pass.cellWidth
+            }
+            let iconWidth = Int(iconSlotWidth.rounded())
             let icon: WindowContentRenderer.InlineObjectIcon = if hovered {
                 hover?.onRemove == true ? .removeArmed : .remove
             } else {
@@ -131,8 +143,6 @@ extension CoreTextMetalRenderer {
             ) {
                 lines.append(line)
             }
-            let caption = Self.inlineObjectCaption(object.label)
-            let labelX = Float(pass.textRow.x(at: UInt32(startUTF16 + caption.utf16Offset))) * pass.scale
             if !caption.text.isEmpty, let entry = wcr.renderInlineObjectLabel(
                 caption.text, fg: onCursor ? defaultBgRGB : labelRGB, objectId: object.objectId, onCursor: onCursor,
                 windowId: pass.windowID, atlas: atlas, metrics: &frameMetrics
@@ -145,7 +155,7 @@ extension CoreTextMetalRenderer {
 
             var rect = CGRect(x: capsule.rect.minX / points, y: capsule.rect.minY / points,
                               width: capsule.rect.width / points, height: capsule.rect.height / points)
-            var iconRect = CGRect(x: CGFloat(iconLeft) / points, y: rect.minY, width: CGFloat(2 * pass.cellWidth) / points, height: rect.height)
+            var iconRect = CGRect(x: CGFloat(iconLeft) / points, y: rect.minY, width: CGFloat(iconSlotWidth) / points, height: rect.height)
             if let transform = pass.transform {
                 rect = transform.rect(rect)
                 iconRect = transform.rect(iconRect)
