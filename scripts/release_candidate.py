@@ -55,6 +55,7 @@ MANIFEST_PAYLOADS[ROLLING_MANIFEST_VERSION] = {
 }
 MANIFEST_PAYLOADS[QUALIFIED_ROLLING_MANIFEST_VERSION] = MANIFEST_PAYLOADS[ROLLING_MANIFEST_VERSION]
 LEGACY_PINS = {"elixir": "1.20.5-otp-29", "otp": "29.1.2", "go": "1.26.4", "native_zig": "0.16.0"}
+VALIDATION_JOB = "Validate immutable reviewed source and trusted workflow"
 CONTEXT_KEYS = {"repository", "source_sha", "version", "workflow_path", "workflow_sha", "run_id", "run_attempt", "run_started_at"}
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -167,6 +168,54 @@ def artifact_inventory(artifacts, context):
         ids.add(identity)
         by_name[name] = artifact
     return by_name
+
+
+def newest_by_name(artifacts):
+    """Drop uploads that a partial rerun superseded.
+
+    Overwriting is best effort, so a job's earlier upload can stay listed under the same name. Artifact IDs do not increase over time; only created_at orders them.
+    """
+    newest = {}
+    for artifact in artifacts:
+        current = newest.get(artifact["name"])
+        if current is not None:
+            order = timestamp(artifact["created_at"]), timestamp(current["created_at"])
+            require(order[0] != order[1], "ambiguous same-named artifacts")
+            if order[0] < order[1]:
+                continue
+        newest[artifact["name"]] = artifact
+    return list(newest.values())
+
+
+def select_artifacts(artifacts, context, exclude=()):
+    """Keep this generation's artifacts, newest per name. Every other check still runs on what remains."""
+    prefix = artifact_name(context, "")
+    excluded = {artifact_name(context, label) for label in exclude}
+    return newest_by_name([item for item in artifacts if item["name"].startswith(prefix) and item["name"] not in excluded])
+
+
+def select_gtk_artifacts(artifacts, context):
+    """Choose this generation's newest GTK package artifact for each architecture."""
+    names = {f'linux-gtk-{context["run_id"]}-{context["run_attempt"]}-{arch}' for arch in ("amd64", "arm64")}
+    selected = newest_by_name([item for item in artifacts if item["name"] in names])
+    require({item["name"] for item in selected} == names, "missing GTK package artifacts")
+    require(all(item["expired"] is False for item in selected), "GTK package artifact expired")
+    return selected
+
+
+def generation_succeeded(attempts):
+    """Whether the newest attempt of a generation succeeded, given (run, jobs) from the producing attempt onwards.
+
+    A partial rerun lists the inherited validation job with its original start time and can replace the manifest, so an earlier success proves nothing about the current one. Re-running all jobs starts validation again, which is a different generation.
+    """
+    def validation_start(jobs):
+        starts = [job["started_at"] for job in jobs if job["name"] == VALIDATION_JOB]
+        require(len(starts) == 1 and starts[0], "missing or ambiguous validation job")
+        return starts[0]
+
+    starts = [validation_start(jobs) for _run, jobs in attempts]
+    newest = [run for (run, _jobs), start in zip(attempts, starts) if start == starts[0]][-1]
+    return newest["status"] == "completed" and newest["conclusion"] == "success"
 
 
 def validate_artifacts(artifacts, context, labels):
@@ -400,8 +449,20 @@ def main(argv=None):
             command.add_argument("--receipt", required=True, type=Path)
         else:
             command.add_argument("--output", required=True, type=Path)
+    select = commands.add_parser("select", help="choose the payload artifacts to finalize from a run's full artifact listing")
+    select.add_argument("--context", required=True, type=Path)
+    select.add_argument("--artifacts", required=True, type=Path)
+    select.add_argument("--gtk", action="store_true", help="choose the GTK package artifacts instead")
+    select.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command == "select":
+            context = validate_context(read_json(args.context))
+            listing = read_json(args.artifacts)
+            # Finalization writes the checksums and manifest itself, so a repeated finalize must ignore its earlier ones.
+            write_json(args.output, select_gtk_artifacts(listing, context) if args.gtk
+                       else select_artifacts(listing, context, exclude=("checksums", "manifest")))
+            return 0
         # Never leave an old success receipt behind on a failed invocation.
         if args.command == "verify":
             args.receipt.unlink(missing_ok=True)
