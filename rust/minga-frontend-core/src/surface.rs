@@ -152,9 +152,6 @@ impl SurfaceKind {
                 };
                 (kind, Some(d.offer != 0))
             }
-            Command::GuiDiagnosticsDrawer(_) | Command::GuiQuickfixDrawer(_) => {
-                (K::DiagnosticsDrawer, None)
-            }
             Command::GuiInstallOutputDrawer(d) => (K::InstallOutputDrawer, Some(d.offer != 0)),
             Command::GuiOutputDrawer(d) => (K::OutputDrawer, Some(d.offer != 0)),
             Command::GuiTasksDrawer(d) => (K::TasksDrawer, open(d.visible)),

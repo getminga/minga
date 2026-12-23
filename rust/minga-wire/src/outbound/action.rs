@@ -250,23 +250,6 @@ pub enum ActMenuTarget {
     },
 }
 
-/// What the diagnostics drawer was asked to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DiagnosticsDrawerCommand {
-    Close,
-    Visit { row: u64 },
-    LspRestart,
-    ToolManage,
-    LspInfo,
-}
-
-/// What the quickfix drawer was asked to do. `row` is 1-based on the wire.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QuickfixDrawerCommand {
-    Close,
-    Visit { row: u32 },
-}
-
 /// What the Show output drawer was asked to do. `line` is the 1-based line id on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallOutputDrawerCommand {
@@ -1035,18 +1018,10 @@ pub enum GuiAction {
         screen_column: u16,
     },
     ActMenuTarget(ActMenuTarget),
-    DiagnosticsDrawerAction {
-        offer: u64,
-        command: DiagnosticsDrawerCommand,
-    },
     OutputDrawerAction {
         offer: u64,
         stream_instance: u32,
         command: OutputDrawerCommand,
-    },
-    QuickfixDrawerAction {
-        offer: u64,
-        command: QuickfixDrawerCommand,
     },
     SurfaceAction {
         surface_id: u8,
@@ -1176,9 +1151,7 @@ impl GuiAction {
             GuiAction::ActMenuAction(_) => op::GUI_ACTION_ACT_MENU_ACTION,
             GuiAction::ReviewRibbonAct { .. } => op::GUI_ACTION_REVIEW_RIBBON_ACT,
             GuiAction::ActMenuTarget(_) => op::GUI_ACTION_ACT_MENU_TARGET,
-            GuiAction::DiagnosticsDrawerAction { .. } => op::GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION,
             GuiAction::OutputDrawerAction { .. } => op::GUI_ACTION_OUTPUT_DRAWER_ACTION,
-            GuiAction::QuickfixDrawerAction { .. } => op::GUI_ACTION_QUICKFIX_DRAWER_ACTION,
             GuiAction::SurfaceAction { .. } => op::GUI_ACTION_SURFACE_ACTION,
             GuiAction::InstallOutputDrawerAction { .. } => {
                 op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION
@@ -1661,31 +1634,6 @@ impl GuiAction {
                     write_u64(out, *approval_offer);
                 }
             },
-            GuiAction::DiagnosticsDrawerAction { offer, command } => {
-                write_u64(out, *offer);
-                match command {
-                    DiagnosticsDrawerCommand::Close => {
-                        out.push(0);
-                        write_u64(out, 0);
-                    }
-                    DiagnosticsDrawerCommand::Visit { row } => {
-                        out.push(1);
-                        write_u64(out, *row);
-                    }
-                    DiagnosticsDrawerCommand::LspRestart => {
-                        out.push(2);
-                        write_u64(out, 0);
-                    }
-                    DiagnosticsDrawerCommand::ToolManage => {
-                        out.push(3);
-                        write_u64(out, 0);
-                    }
-                    DiagnosticsDrawerCommand::LspInfo => {
-                        out.push(4);
-                        write_u64(out, 0);
-                    }
-                }
-            }
             GuiAction::OutputDrawerAction {
                 offer,
                 stream_instance,
@@ -1694,19 +1642,6 @@ impl GuiAction {
                 write_u64(out, *offer);
                 write_u32(out, *stream_instance);
                 check!(command.encode(out));
-            }
-            GuiAction::QuickfixDrawerAction { offer, command } => {
-                write_u64(out, *offer);
-                match command {
-                    QuickfixDrawerCommand::Close => {
-                        out.push(0);
-                        write_u32(out, 0);
-                    }
-                    QuickfixDrawerCommand::Visit { row } => {
-                        out.push(1);
-                        write_u32(out, *row);
-                    }
-                }
             }
             GuiAction::SurfaceAction {
                 surface_id,
