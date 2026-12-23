@@ -292,6 +292,85 @@ class RecoveryEvidenceTest(unittest.TestCase):
                     self.assertFalse((existing_dst / "partial.txt").exists())
                     self.assertFalse((existing_dst / source.name).exists())
 
+    def test_load_producer_replay_validates_manifest_and_copies_corpora(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            producer = root / "producer"
+            output = root / "output"
+            baseline = root / "checkout-baseline"
+            output.mkdir()
+            entry = {"name": evidence.TARGET, "file": "recovery/" + evidence.TARGET + ".json"}
+            (baseline / "recovery").mkdir(parents=True)
+            (baseline / entry["file"]).write_text('{"ok": true}\n')
+
+            def make_producer(**overrides):
+                import shutil
+                if producer.exists():
+                    shutil.rmtree(producer)
+                for d in ("baseline-corpus", "without-recovery-corpus", "named-control-corpus", "mutant-replay-corpus"):
+                    (producer / d / "recovery").mkdir(parents=True)
+                (producer / "baseline-corpus" / entry["file"]).write_text('{"ok": true}\n')
+                (producer / "without-recovery-corpus/index.json").write_text("{}\n")
+                (producer / "named-control-corpus/index.json").write_text("{}\n")
+                (producer / "mutant-replay-corpus/index.json").write_text("{}\n")
+                (producer / "recovery_decision.baseline.ex").write_text("base\n")
+                (producer / "recovery_decision.mutant.ex").write_text("mutant\n")
+                manifest = {
+                    "revision": "abc123",
+                    "collector_sha256": "deadbeef",
+                    "producer_status": "killed_by_focused_generation_policy_and_corpus_check",
+                    "source": {"path": evidence.SOURCE},
+                    "generation_contract": {"baseline": 2, "mutant_producer": 3},
+                    "overlay": {"native_selected_case": evidence.TARGET},
+                    "runs": {
+                        "pure-control": {"exit_code": 0},
+                        "generator-control": {"exit_code": 0},
+                        "pure-mutant": {"exit_code": 2},
+                        "generator-mutant": {"exit_code": 1},
+                    },
+                }
+                manifest.update(overrides)
+                (producer / "evidence.json").write_text(json.dumps(manifest))
+
+            def fresh_evidence():
+                return {"revision": "abc123", "collector_sha256": "deadbeef", "runs": {}}
+
+            # Reject mismatched revision, collector hash, status, missing corpus, and drifted baseline file.
+            for label, overrides in [
+                ("revision", {"revision": "other"}),
+                ("collector", {"collector_sha256": "other"}),
+                ("status", {"producer_status": "inconclusive"}),
+            ]:
+                with self.subTest(reject=label):
+                    make_producer(**overrides)
+                    with self.assertRaises(RuntimeError):
+                        evidence.load_producer_replay(producer, output, fresh_evidence(), baseline, [entry])
+
+            with self.subTest(reject="missing-corpus"):
+                make_producer()
+                import shutil
+                shutil.rmtree(producer / "mutant-replay-corpus")
+                with self.assertRaises(RuntimeError):
+                    evidence.load_producer_replay(producer, output, fresh_evidence(), baseline, [entry])
+
+            with self.subTest(reject="drifted-baseline"):
+                make_producer()
+                (producer / "baseline-corpus" / entry["file"]).write_text('{"drifted": true}\n')
+                with self.assertRaises(RuntimeError):
+                    evidence.load_producer_replay(producer, output, fresh_evidence(), baseline, [entry])
+
+            # Accept valid producer directory and copy all corpora + producer run fields.
+            make_producer()
+            ev = fresh_evidence()
+            evidence.load_producer_replay(producer, output, ev, baseline, [entry])
+            self.assertEqual(ev["producer_status"], "killed_by_focused_generation_policy_and_corpus_check")
+            self.assertEqual(ev["generation_contract"], {"baseline": 2, "mutant_producer": 3})
+            self.assertEqual(set(ev["runs"]), {"pure-control", "generator-control", "pure-mutant", "generator-mutant"})
+            self.assertTrue((output / "without-recovery-corpus/index.json").is_file())
+            self.assertTrue((output / "named-control-corpus/index.json").is_file())
+            self.assertTrue((output / "mutant-replay-corpus/index.json").is_file())
+            self.assertEqual((output / "recovery_decision.mutant.ex").read_text(), "mutant\n")
+
 
 if __name__ == "__main__":
     unittest.main()

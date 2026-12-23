@@ -2,6 +2,7 @@
 """Run bare units, isolated hosted focus suites, and external approval geometry."""
 
 import argparse
+import concurrent.futures
 import hashlib
 import math
 import os
@@ -1023,7 +1024,7 @@ def run_focused_tests(root, common, products, run, output, raw_selectors, skip_b
     only_flags = [f"-only-testing:{selector}" for selector in selectors]
     command = [
         "xcodebuild", "test-without-building", "-xctestrun", str(plans[0]),
-        "-destination", "platform=macOS", *only_flags, "-resultBundlePath", str(bundle),
+        "-destination", "platform=macOS", "-enableCodeCoverage", "NO", *only_flags, "-resultBundlePath", str(bundle),
     ]
     started = time.monotonic()
     with log.open("w") as stream:
@@ -1094,7 +1095,7 @@ def main():
         for name, selectors, input_plan in selections:
             bundle = run / f"{name}.xcresult"
             log = run / f"{name}.log"
-            command = ["xcodebuild", "test-without-building", "-xctestrun", str(input_plan), "-destination", "platform=macOS", *selectors, "-resultBundlePath", str(bundle)]
+            command = ["xcodebuild", "test-without-building", "-xctestrun", str(input_plan), "-destination", "platform=macOS", "-enableCodeCoverage", "NO", *selectors, "-resultBundlePath", str(bundle)]
             action_started = time.monotonic()
             receipt = dict(unit_receipt)
             focus_policy = next((item for item in actions if item["name"] == "focus-policy"), {})
@@ -1128,8 +1129,15 @@ def main():
             if executed:
                 action["command_seconds"] = time.monotonic() - command_started
                 print(f"[timing] Native {name} execution: {action['command_seconds']:.1f}s (exit {exit_code})", flush=True)
-            summary = extract_result(bundle, "summary", run / f"{name}.summary.json") if bundle.is_dir() else None
-            tests = extract_result(bundle, "tests", run / f"{name}.tests.json") if bundle.is_dir() else None
+            if bundle.is_dir():
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    summary_future = pool.submit(extract_result, bundle, "summary", run / f"{name}.summary.json")
+                    tests_future = pool.submit(extract_result, bundle, "tests", run / f"{name}.tests.json")
+                    summary = summary_future.result()
+                    tests = tests_future.result()
+            else:
+                summary = None
+                tests = None
             errors, pids = validate_action(name, summary, tests, log.read_text(errors="replace"), exit_code)
             errors = list(preparation_errors) + errors
             if not executed:

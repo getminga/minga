@@ -118,6 +118,27 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         decisions = self.classify(".github/workflows/elixir-suite.yml")
         self.assertEqual(decisions["swift"], "false")
 
+    def test_release_erts_mix_file_skips_swift_and_runs_release(self):
+        decisions = self.classify("mix/release_erts.ex")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["release"], "true")
+
+    def test_dialyzer_mix_task_skips_swift(self):
+        decisions = self.classify("mix/tasks/dialyzer.incremental.ex")
+        self.assertEqual(decisions["swift"], "false")
+
+    def test_protocol_generator_runs_swift(self):
+        decisions = self.classify("mix/protocol_generator.ex")
+        self.assertEqual(decisions["swift"], "true")
+
+    def test_conformance_gen_task_runs_swift(self):
+        decisions = self.classify("lib/mix/tasks/conformance.gen.ex")
+        self.assertEqual(decisions["swift"], "true")
+
+    def test_app_assemble_task_runs_release(self):
+        decisions = self.classify("mix/tasks/app.assemble.ex")
+        self.assertEqual(decisions["release"], "true")
+
 
 if __name__ == "__main__":
     unittest.main()
