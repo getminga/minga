@@ -12,6 +12,7 @@ defmodule MingaEditor.Extension.EventDispatcher do
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CallbackRegistry
   alias Minga.Extension.CodeLease
+  alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.EventDispatchResult
   alias MingaEditor.Extension.EventHandler
   alias MingaEditor.Extension.RepositoryJob
@@ -142,16 +143,16 @@ defmodule MingaEditor.Extension.EventDispatcher do
   @spec accumulate_fanout_result(EventDispatchResult.t(), EventDispatchResult.t()) ::
           EventDispatchResult.t()
   defp accumulate_fanout_result(
-         %EventDispatchResult{status: :handled, state: state},
-         %EventDispatchResult{failures: []}
+         %EventDispatchResult{status: :handled, state: state, jobs: incoming_jobs},
+         %EventDispatchResult{failures: [], jobs: existing_jobs}
        ),
-       do: EventDispatchResult.handled(state)
+       do: EventDispatchResult.handled(state, incoming_jobs ++ existing_jobs)
 
   defp accumulate_fanout_result(
-         %EventDispatchResult{status: :handled, state: state},
-         %EventDispatchResult{failures: failures}
+         %EventDispatchResult{status: :handled, state: state, jobs: incoming_jobs},
+         %EventDispatchResult{failures: failures, jobs: existing_jobs}
        ),
-       do: EventDispatchResult.callback_failed(state, failures)
+       do: EventDispatchResult.callback_failed(state, failures, incoming_jobs ++ existing_jobs)
 
   defp accumulate_fanout_result(
          %EventDispatchResult{status: :not_matched},
@@ -163,16 +164,20 @@ defmodule MingaEditor.Extension.EventDispatcher do
          %EventDispatchResult{status: :callback_failed, failures: [failure]},
          %EventDispatchResult{} = result
        ) do
-    EventDispatchResult.callback_failed(result.state, [failure | result.failures])
+    EventDispatchResult.callback_failed(result.state, [failure | result.failures], result.jobs)
   end
 
   @spec order_failures(EventDispatchResult.t()) :: EventDispatchResult.t()
   defp order_failures(%EventDispatchResult{
          status: :callback_failed,
          state: state,
-         failures: failures
+         failures: failures,
+         jobs: jobs
        }),
-       do: EventDispatchResult.callback_failed(state, Enum.reverse(failures))
+       do: EventDispatchResult.callback_failed(state, Enum.reverse(failures), Enum.reverse(jobs))
+
+  defp order_failures(%EventDispatchResult{status: :handled, state: state, jobs: jobs}),
+    do: EventDispatchResult.handled(state, Enum.reverse(jobs))
 
   defp order_failures(%EventDispatchResult{} = result), do: result
 
@@ -232,8 +237,8 @@ defmodule MingaEditor.Extension.EventDispatcher do
            admission
          ) do
       {:ok, {:schedule, %EditorState{} = updated, proposal} = result}
-      when elem(event, 0) == :editor_action ->
-        case RepositoryJob.cast(proposal) do
+      when elem(event, 0) in [:editor_action, :buffer_saved] ->
+        case cast_job(proposal) do
           {:ok, job} -> EventDispatchResult.schedule(updated, source, job)
           :error -> validate_result(source, callback, state, result)
         end
@@ -287,4 +292,12 @@ defmodule MingaEditor.Extension.EventDispatcher do
   @spec event_kind(EventHandler.event()) :: EventHandler.event_kind()
   defp event_kind({:buffer_saved, _buffer}), do: :buffer_saved
   defp event_kind({:editor_action, _action, _arguments}), do: :editor_action
+
+  @spec cast_job(term()) :: {:ok, EventDispatchResult.job()} | :error
+  defp cast_job(proposal) do
+    case AsyncJob.cast(proposal) do
+      {:ok, job} -> {:ok, job}
+      :error -> RepositoryJob.cast(proposal)
+    end
+  end
 end

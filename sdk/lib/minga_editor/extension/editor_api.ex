@@ -19,6 +19,14 @@ defmodule MingaEditor.Extension.EditorAPI do
   @spec project_root(state()) :: String.t() | nil
   def project_root(_state), do: raise("minga_sdk is compile-time only")
 
+  @doc "Returns the active frontend viewport width in columns."
+  @spec viewport_cols(state()) :: pos_integer()
+  def viewport_cols(_state), do: raise("minga_sdk is compile-time only")
+
+  @doc "Returns whether the active frontend is a native GUI."
+  @spec gui?(state()) :: boolean()
+  def gui?(_state), do: raise("minga_sdk is compile-time only")
+
   @doc "Resolves Git for the selected project, or the active file when no project is open."
   @spec git_root(state()) :: {:ok, String.t()} | :not_git
   def git_root(_state), do: raise("minga_sdk is compile-time only")

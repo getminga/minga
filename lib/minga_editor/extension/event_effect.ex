@@ -15,9 +15,11 @@ defmodule MingaEditor.Extension.EventEffect do
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
+  alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.EventEffect.Result
   alias MingaEditor.Extension.EventDispatcher
   alias MingaEditor.Extension.EventHandler
+  alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -188,13 +190,13 @@ defmodule MingaEditor.Extension.EventEffect do
   defp commit_result(
          current,
          base,
-         %Result{state: base, job: {source, job}, failures: failures},
+         %Result{state: base, jobs: [_ | _] = jobs, failures: failures},
          outcome,
          event
        ) do
     report_callback_failures(event, failures)
-    # No editor transition to merge. The job checks the selected repository, buffer, and source.
-    {MingaEditor.Extension.RepositoryJob.submit(current, source, job), outcome}
+    # No editor transition to merge. Each job checks its captured scope and source.
+    {submit_jobs(current, jobs), outcome}
   end
 
   defp commit_result(current, base_state, result, outcome, event) do
@@ -203,14 +205,7 @@ defmodule MingaEditor.Extension.EventEffect do
     case EditorState.accept_extension_event_result(current, base_state, result.state) do
       {:ok, state} ->
         state = result_feedback(state, result, event)
-
-        case result.job do
-          nil ->
-            {state, outcome}
-
-          {source, job} ->
-            {MingaEditor.Extension.RepositoryJob.submit(state, source, job), outcome}
-        end
+        {submit_jobs(state, result.jobs), outcome}
 
       :stale ->
         request_id = outcome.request.id
@@ -223,6 +218,15 @@ defmodule MingaEditor.Extension.EventEffect do
         state = stale_feedback(current, result, event)
         {state, Outcome.stale(outcome, :editor_state_changed)}
     end
+  end
+
+  @spec submit_jobs(EditorState.t(), [MingaEditor.Extension.EventDispatchResult.scheduled_job()]) ::
+          EditorState.t()
+  defp submit_jobs(state, jobs) do
+    Enum.reduce(jobs, state, fn
+      {source, %AsyncJob{} = job}, acc -> AsyncJob.submit(acc, source, job)
+      {source, %RepositoryJob{} = job}, acc -> RepositoryJob.submit(acc, source, job)
+    end)
   end
 
   @spec stale_feedback(EditorState.t(), Result.resolved(), EventHandler.event()) ::

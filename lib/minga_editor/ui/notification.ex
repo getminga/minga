@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Notification do
   `style` is how the card's actions read. `:standard` cards end with a Messages button and show each action's leader key. `:chips` cards (the error card anatomy from #5792 on) show their actions as button chips with the short `SPC !` keys and no Messages button; a click on the card still opens `*Messages*`.
   """
 
+  alias Minga.Extension.ContributionCleanup
   alias MingaEditor.UI.Notification.Action
 
   @type level :: :info | :warning | :error | :success | :progress
@@ -31,6 +32,7 @@ defmodule MingaEditor.UI.Notification do
     :updated_at,
     :dismiss_ref,
     :message,
+    :owner_source,
     repeat_count: 1,
     actions: [],
     dismissable: true,
@@ -50,6 +52,7 @@ defmodule MingaEditor.UI.Notification do
           updated_at: integer() | nil,
           dismiss_ref: reference() | nil,
           message: String.t() | nil,
+          owner_source: ContributionCleanup.contribution_source() | nil,
           repeat_count: pos_integer(),
           style: style()
         }
@@ -74,6 +77,7 @@ defmodule MingaEditor.UI.Notification do
       updated_at: Map.get(attrs, :updated_at),
       dismiss_ref: nil,
       message: optional_string(Map.get(attrs, :message)),
+      owner_source: Map.get(attrs, :owner_source),
       repeat_count: Map.get(attrs, :repeat_count, 1),
       style: validate_style!(Map.get(attrs, :style, :standard))
     }

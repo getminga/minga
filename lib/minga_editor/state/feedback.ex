@@ -124,6 +124,17 @@ defmodule MingaEditor.State.Feedback do
   def dismiss_notification(%__MODULE__{} = feedback, id) when is_binary(id),
     do: %{feedback | notifications: NotificationCenter.dismiss(feedback.notifications, id)}
 
+  @doc "Removes all native notifications owned by `source`."
+  @spec remove_notification_source(
+          t(),
+          Minga.Extension.ContributionCleanup.contribution_source()
+        ) :: t()
+  def remove_notification_source(%__MODULE__{} = feedback, source),
+    do: %{
+      feedback
+      | notifications: NotificationCenter.remove_source(feedback.notifications, source)
+    }
+
   @doc "Dismisses a notification only when its timer correlation still matches."
   @spec dismiss_notification(t(), String.t(), reference()) :: t()
   def dismiss_notification(%__MODULE__{} = feedback, id, dismiss_ref) when is_binary(id),

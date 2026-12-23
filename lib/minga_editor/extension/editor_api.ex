@@ -36,6 +36,19 @@ defmodule MingaEditor.Extension.EditorAPI do
   def project_root(%EditorState{workspace: %{file_tree: tree}}),
     do: tree.original_root || tree.project_root
 
+  @doc "Returns the active frontend viewport width in columns."
+  @spec viewport_cols(state()) :: pos_integer()
+  def viewport_cols(%EditorState{frontend: %{terminal_viewport: %{cols: cols}}})
+      when is_integer(cols) and cols > 0,
+      do: cols
+
+  def viewport_cols(%EditorState{}), do: 80
+
+  @doc "Returns whether the active frontend is a native GUI."
+  @spec gui?(state()) :: boolean()
+  def gui?(%EditorState{frontend: %{capabilities: capabilities}}),
+    do: MingaEditor.Frontend.gui?(capabilities)
+
   @doc "Resolves the active file's Git worktree, falling back to the selected project."
   @spec git_root(state()) :: {:ok, String.t()} | :not_git
   def git_root(state) do

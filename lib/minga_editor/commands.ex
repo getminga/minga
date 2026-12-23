@@ -27,6 +27,7 @@ defmodule MingaEditor.Commands do
   alias Minga.Buffer
   alias Minga.Mode.CommandState
   alias Minga.Extension.CallbackInvoker
+  alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.EventWorkflow, as: ExtensionEventWorkflow
   alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
@@ -934,10 +935,17 @@ defmodule MingaEditor.Commands do
          {:extension_callback, source, module, function, {:ok, returned}},
          original_state
        ) do
-    with {:schedule, %EditorState{} = state, proposal} <- returned,
-         {:ok, job} <- RepositoryJob.cast(proposal) do
-      RepositoryJob.submit(state, source, job)
-    else
+    case returned do
+      {:schedule, %EditorState{} = state, proposal} ->
+        case submit_scheduled_proposal(state, source, proposal) do
+          {:ok, updated} ->
+            updated
+
+          :error ->
+            _failure = CallbackInvoker.invalid_return(source, module, function, returned)
+            original_state
+        end
+
       _invalid ->
         _failure = CallbackInvoker.invalid_return(source, module, function, returned)
         original_state
@@ -961,6 +969,21 @@ defmodule MingaEditor.Commands do
   defp normalize_registered_command_result(returned, _original_state) do
     raise ArgumentError,
           "registered core command returned invalid state: #{inspect(returned, limit: 20)}"
+  end
+
+  @spec submit_scheduled_proposal(EditorState.t(), CallbackInvoker.source(), term()) ::
+          {:ok, EditorState.t()} | :error
+  defp submit_scheduled_proposal(state, source, proposal) do
+    case AsyncJob.cast(proposal) do
+      {:ok, job} ->
+        {:ok, AsyncJob.submit(state, source, job)}
+
+      :error ->
+        case RepositoryJob.cast(proposal) do
+          {:ok, job} -> {:ok, RepositoryJob.submit(state, source, job)}
+          :error -> :error
+        end
+    end
   end
 
   # Bumps the active window's authoritative-scroll marker before an
