@@ -5,7 +5,6 @@
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES"
-      buildArchitectures = "Automatic"
       runPostActionsOnFailure = "NO">
       <BuildActionEntries>
          <BuildActionEntry
@@ -19,6 +18,34 @@
                BlueprintIdentifier = "D96277718552247F338DD197"
                BuildableName = "Minga.app"
                BlueprintName = "Minga"
+               ReferencedContainer = "container:Minga.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "1ABDDDBA9F06B51AB07E9F0F"
+               BuildableName = "MingaApprovalGeometry"
+               BlueprintName = "MingaApprovalGeometry"
+               ReferencedContainer = "container:Minga.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7138E00F1738EF5E7007536E"
+               BuildableName = "MingaApprovalHost.app"
+               BlueprintName = "MingaApprovalHost"
                ReferencedContainer = "container:Minga.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
