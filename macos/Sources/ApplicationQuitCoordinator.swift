@@ -44,6 +44,8 @@ package final class ApplicationQuitCoordinator {
     private let sendRequest: (UInt32) -> Bool
     private let replyToAppKit: (Bool) -> Void
     private let quitApplication: () -> Void
+    private let beginFarewell: () -> Void
+    private let cancelFarewell: () -> Void
     private let presentFailure: (String) -> Void
     private let restoreFocus: () -> Void
 
@@ -52,6 +54,8 @@ package final class ApplicationQuitCoordinator {
         sendRequest: @escaping (UInt32) -> Bool,
         replyToAppKit: @escaping (Bool) -> Void,
         quitApplication: @escaping () -> Void = {},
+        beginFarewell: @escaping () -> Void = {},
+        cancelFarewell: @escaping () -> Void = {},
         presentFailure: @escaping (String) -> Void,
         restoreFocus: @escaping () -> Void
     ) {
@@ -59,6 +63,8 @@ package final class ApplicationQuitCoordinator {
         self.sendRequest = sendRequest
         self.replyToAppKit = replyToAppKit
         self.quitApplication = quitApplication
+        self.beginFarewell = beginFarewell
+        self.cancelFarewell = cancelFarewell
         self.presentFailure = presentFailure
         self.restoreFocus = restoreFocus
     }
@@ -88,7 +94,10 @@ package final class ApplicationQuitCoordinator {
             bufferName: response.bufferName,
             detail: response.detail
         ) else { return nil }
-        return perform(directives).disposition
+        let disposition = perform(directives).disposition
+        // The core has approved and is exiting. AppKit still waits for that exit, but the user sees the quit now.
+        if case .proceeding = state { beginFarewell() }
+        return disposition
     }
 
     /// Completes AppKit termination only after the matching core actually exits.
@@ -134,6 +143,8 @@ package final class ApplicationQuitCoordinator {
     }
 
     private func perform(effectsOf directives: MingaQuitDirectives) {
+        // Every withdrawn attempt restores focus. The window must be back before a failure is shown on it.
+        if directives.restoreFocus { cancelFarewell() }
         if let approved = directives.replyToHost {
             replyToAppKit(approved)
         } else if directives.quitApplication {

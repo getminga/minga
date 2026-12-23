@@ -620,7 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var applicationQuitCoordinator: ApplicationQuitCoordinator?
     /// Set once the editor core approved a quit that AppKit no longer waits for, so the app's own terminate goes through.
     private var coreApprovedQuit = false
-    private var farewellStarted = false
+    private lazy var quitFarewell = makeQuitFarewell()
     private var activeFilePanel: NSSavePanel?
 #if DEBUG
     private var drivenPanelDirectory: URL?
@@ -737,7 +737,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             manager.onNormalExit = { [weak self] in
                 guard let self, self.beamManager?.isShuttingDown != true else { return }
-                self.sayFarewell { NSApp.terminate(nil) }
+                self.quitFarewell.complete { NSApp.terminate(nil) }
             }
             manager.start(onStartupFailure: { [weak self] in self?.presentStartupProcessFailure($0) })
             if let input = manager.readHandle, let output = manager.writeHandle {
@@ -844,13 +844,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     NSApp.reply(toApplicationShouldTerminate: approved)
                     return
                 }
-                self.sayFarewell { NSApp.reply(toApplicationShouldTerminate: true) }
+                self.quitFarewell.complete { NSApp.reply(toApplicationShouldTerminate: true) }
             },
             quitApplication: { [weak self] in
                 self?.coreApprovedQuit = true
                 guard let self else { return NSApp.terminate(nil) }
-                self.sayFarewell { NSApp.terminate(nil) }
+                self.quitFarewell.complete { NSApp.terminate(nil) }
             },
+            beginFarewell: { [weak self] in self?.quitFarewell.begin() },
+            cancelFarewell: { [weak self] in self?.quitFarewell.cancel() },
             presentFailure: { [weak self] message in
                 self?.presentApplicationQuitFailure(message)
             },
@@ -867,7 +869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             presentCoreStopped: { [weak self] in self?.presentEditorCoreStoppedRecovery() },
             terminateApplication: { [weak self] in
                 guard let self else { return NSApp.terminate(nil) }
-                self.sayFarewell { NSApp.terminate(nil) }
+                self.quitFarewell.complete { NSApp.terminate(nil) }
             }
         )
         self.coreLifecycle = lifecycle
@@ -1134,33 +1136,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
 
-    /// The farewell (docs/design/surfaces.md, "Quitting"): after the editor core has quit, the modeline says "Ciao." while the window fades, then `finish` closes the app.
-    /// Reduce Motion keeps the line and skips the fade. The delays use the native run loop so they also run inside AppKit's terminateLater wait.
-    private func sayFarewell(then finish: @escaping @MainActor @Sendable () -> Void) {
-        guard !farewellStarted, let window = editorNSView?.window, window.isVisible else {
-            finish()
-            return
-        }
-        farewellStarted = true
-        let statusBar = appState.gui.statusBarState
-        statusBar.message = Voice.farewell
-        statusBar.messageActions = []
-        let fade: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.3
-        Self.afterDelay(0.45) {
-            if fade > 0 {
+    private func makeQuitFarewell() -> QuitFarewell {
+        QuitFarewell(
+            // Reduce Motion keeps the line and skips the fade.
+            fadeDuration: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.3 },
+            show: { [weak self] in
+                guard let self, let window = self.editorNSView?.window, window.isVisible else { return false }
+                self.appState.gui.statusBarState.beginFarewell(Voice.farewell)
+                return true
+            },
+            fade: { [weak self] duration in
+                guard let window = self?.editorNSView?.window else { return }
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = fade
+                    context.duration = duration
                     window.animator().alphaValue = 0
                 }
+            },
+            restore: { [weak self] in
+                guard let self else { return }
+                if let window = self.editorNSView?.window {
+                    // An animation to the final value replaces a fade that is still running.
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0
+                        window.animator().alphaValue = 1
+                    }
+                }
+                self.appState.gui.statusBarState.endFarewell()
             }
-            Self.afterDelay(fade, finish)
-        }
-    }
-
-    private nonisolated static func afterDelay(_ delay: TimeInterval, _ action: @escaping @MainActor @Sendable () -> Void) {
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) {
-            MainRunLoopAction(action).enqueue()
-        }
+        )
     }
 
     private func presentApplicationQuitFailure(_ message: String) {

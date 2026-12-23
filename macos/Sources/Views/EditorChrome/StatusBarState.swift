@@ -102,8 +102,12 @@ public final class StatusBarState {
         if self.flags != data.flags { self.flags = data.flags }
         if self.lspStatus != data.lspStatus { self.lspStatus = data.lspStatus }
         if self.gitBranch != data.gitBranch { self.gitBranch = data.gitBranch }
-        if self.message != data.message { self.message = data.message }
-        if self.messageActions != data.messageActions { self.messageActions = data.messageActions }
+        if messageBehindFarewell != nil {
+            messageBehindFarewell = (data.message, data.messageActions)
+        } else {
+            if self.message != data.message { self.message = data.message }
+            if self.messageActions != data.messageActions { self.messageActions = data.messageActions }
+        }
         if self.filetype != data.filetype { self.filetype = data.filetype }
         if self.errorCount != data.errorCount { self.errorCount = data.errorCount }
         if self.warningCount != data.warningCount { self.warningCount = data.warningCount }
@@ -140,6 +144,25 @@ public final class StatusBarState {
         }
     }
 
+    /// The core's newest message while the farewell covers it. The core can still send frames after it approves a quit, and they must not replace the farewell.
+    private var messageBehindFarewell: (text: String, actions: [Wire.EmptyListAction])?
+
+    /// Shows the quit farewell in place of the core's message until `endFarewell`.
+    public func beginFarewell(_ text: String) {
+        guard messageBehindFarewell == nil else { return }
+        messageBehindFarewell = (message, messageActions)
+        message = text
+        messageActions = []
+    }
+
+    /// Shows the core's newest message again after a quit was withdrawn.
+    public func endFarewell() {
+        guard let covered = messageBehindFarewell else { return }
+        messageBehindFarewell = nil
+        message = covered.text
+        messageActions = covered.actions
+    }
+
     /// Posts a VoiceOver announcement. Tests replace it to observe what would be said.
     @ObservationIgnored public var announce: @MainActor (String) -> Void = { message in
         AccessibilityNotification.Announcement(message).post()
@@ -166,8 +189,12 @@ public final class StatusBarState {
         flags = []
         lspStatus = 0
         gitBranch = ""
-        message = ""
-        messageActions = []
+        if messageBehindFarewell != nil {
+            messageBehindFarewell = ("", [])
+        } else {
+            message = ""
+            messageActions = []
+        }
         filetype = ""
         errorCount = 0
         warningCount = 0

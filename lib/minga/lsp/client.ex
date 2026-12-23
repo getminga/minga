@@ -1056,9 +1056,9 @@ defmodule Minga.LSP.Client do
   defp shutdown_server(%{status: :ready, port: port, next_id: id, buffer: buffer}) do
     deadline = System.monotonic_time(:millisecond) + @shutdown_timeout
 
-    with :ok <- shutdown_port_command(port, JsonRpc.encode_request(id, "shutdown", %{})),
+    with :ok <- shutdown_port_command(port, JsonRpc.encode_request(id, "shutdown")),
          :ok <- await_shutdown_response(port, id, buffer, deadline),
-         :ok <- shutdown_port_command(port, JsonRpc.encode_notification("exit", %{})) do
+         :ok <- shutdown_port_command(port, JsonRpc.encode_notification("exit")) do
       receive do
         {^port, {:exit_status, _code}} -> :ok
         {:EXIT, ^port, _reason} -> :ok

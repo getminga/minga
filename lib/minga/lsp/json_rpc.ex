@@ -54,7 +54,14 @@ defmodule Minga.LSP.JsonRpc do
       iex> msg = Minga.LSP.JsonRpc.encode_request(1, "initialize", %{})
       iex> IO.iodata_to_binary(msg) =~ "Content-Length:"
       true
+
+  Omit `params` for a method the LSP defines without them, such as `shutdown`. A strict server rejects even an empty object.
   """
+  @spec encode_request(integer(), String.t()) :: iodata()
+  def encode_request(id, method) when is_integer(id) and is_binary(method) do
+    encode(%{"jsonrpc" => "2.0", "id" => id, "method" => method})
+  end
+
   @spec encode_request(integer(), String.t(), map()) :: iodata()
   def encode_request(id, method, params)
       when is_integer(id) and is_binary(method) and is_map(params) do
@@ -74,7 +81,14 @@ defmodule Minga.LSP.JsonRpc do
       iex> msg = Minga.LSP.JsonRpc.encode_notification("initialized", %{})
       iex> IO.iodata_to_binary(msg) =~ "initialized"
       true
+
+  Omit `params` for a method the LSP defines without them, such as `exit`. A strict server rejects even an empty object.
   """
+  @spec encode_notification(String.t()) :: iodata()
+  def encode_notification(method) when is_binary(method) do
+    encode(%{"jsonrpc" => "2.0", "method" => method})
+  end
+
   @spec encode_notification(String.t(), map()) :: iodata()
   def encode_notification(method, params)
       when is_binary(method) and is_map(params) do

@@ -25,6 +25,53 @@ struct ApplicationQuitCoordinatorTests {
         #expect(replies == [true])
     }
 
+    @Test("approval begins the farewell before the core exits")
+    @MainActor func approvalBeginsFarewell() {
+        var events: [String] = []
+        let coordinator = farewellCoordinator { events.append($0) }
+
+        #expect(coordinator.begin() == .pending)
+        #expect(events.isEmpty)
+        coordinator.receive(response(requestID: 1, outcome: .proceeding))
+        #expect(events == ["farewell"])
+        #expect(coordinator.coreDidExit() == .approvedTermination)
+        #expect(events == ["farewell", "reply true"])
+    }
+
+    @Test("the quit prompt shows no farewell until the user approves")
+    @MainActor func promptDelaysFarewell() {
+        var events: [String] = []
+        let coordinator = farewellCoordinator { events.append($0) }
+
+        #expect(coordinator.begin() == .pending)
+        coordinator.receive(response(requestID: 1, outcome: .needsDecision, dirtyCount: 1))
+        #expect(events == ["reply false"])
+        coordinator.receive(response(requestID: 1, outcome: .proceeding))
+        #expect(events == ["reply false", "farewell"])
+    }
+
+    @Test("a core that restarts after approving brings the window back before the failure shows")
+    @MainActor func withdrawnApprovalCancelsFarewell() {
+        var events: [String] = []
+        let coordinator = farewellCoordinator { events.append($0) }
+
+        #expect(coordinator.begin() == .pending)
+        coordinator.receive(response(requestID: 1, outcome: .proceeding))
+        coordinator.replaceConnection()
+        #expect(events == ["farewell", "cancel farewell", "reply false", "failure"])
+    }
+
+    @MainActor private func farewellCoordinator(record: @escaping (String) -> Void) -> ApplicationQuitCoordinator {
+        ApplicationQuitCoordinator(core: EditorCoreSession(),
+            sendRequest: { _ in true },
+            replyToAppKit: { record("reply \($0)") },
+            beginFarewell: { record("farewell") },
+            cancelFarewell: { record("cancel farewell") },
+            presentFailure: { _ in record("failure") },
+            restoreFocus: {}
+        )
+    }
+
     @Test("Needs decision releases AppKit at once, and the core's cancel ends the attempt and permits another")
     @MainActor func needsDecisionReleasesAppKitThenCancel() {
         var requests: [UInt32] = []
