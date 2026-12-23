@@ -933,26 +933,6 @@ fn read_array_u32_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Res
     Ok(items)
 }
 
-fn read_array_u32_diagnostics_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<DiagnosticsDrawerRow>, ErrorKind> {
-    let count = match cursor.read_u32() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 19 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_diagnostics_drawer_row(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
 fn read_array_u32_hidden_row_range(cursor: &mut Cursor<'_>) -> Result<Vec<HiddenRowRange>, ErrorKind> {
     let count = match cursor.read_u32() {
         Ok(v) => v as usize,
@@ -1025,26 +1005,6 @@ fn read_array_u32_popover_block(cursor: &mut Cursor<'_>) -> Result<Vec<PopoverBl
     let mut index = 0;
     while index < count {
         match decode_popover_block(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
-fn read_array_u32_quickfix_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<QuickfixDrawerRow>, ErrorKind> {
-    let count = match cursor.read_u32() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 6 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_quickfix_drawer_row(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -2893,53 +2853,6 @@ pub fn decode_tasks_drawer_hint(cursor: &mut Cursor<'_>) -> Result<TasksDrawerHi
     Ok(TasksDrawerHint {
         key: f_key,
         label: f_label,
-    })
-}
-
-/// Decodes one `DiagnosticsDrawerRow`.
-pub fn decode_diagnostics_drawer_row(cursor: &mut Cursor<'_>) -> Result<DiagnosticsDrawerRow, ErrorKind> {
-    let f_id = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_severity = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_message = match cursor.read_string32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_location = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_producer = match cursor.read_string32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(DiagnosticsDrawerRow {
-        id: f_id,
-        severity: f_severity,
-        message: f_message,
-        location: f_location,
-        producer: f_producer,
-    })
-}
-
-/// Decodes one `QuickfixDrawerRow`.
-pub fn decode_quickfix_drawer_row(cursor: &mut Cursor<'_>) -> Result<QuickfixDrawerRow, ErrorKind> {
-    let f_location = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_text = match cursor.read_string32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(QuickfixDrawerRow {
-        location: f_location,
-        text: f_text,
     })
 }
 
@@ -5991,98 +5904,6 @@ pub fn decode_gui_tasks_drawer(cursor: &mut Cursor<'_>) -> Result<GuiTasksDrawer
         has_empty: f_has_empty,
         empty: f_empty,
         key_offer: f_key_offer,
-    })
-}
-
-/// Decodes one `GuiDiagnosticsDrawer`.
-pub fn decode_gui_diagnostics_drawer(cursor: &mut Cursor<'_>) -> Result<GuiDiagnosticsDrawer, ErrorKind> {
-    let f_offer = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_focused = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_selected_id = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_title = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_hints = match read_array_u8_tasks_drawer_hint(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_empty = match decode_empty_list(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_replace_rows = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_rows = match read_array_u32_diagnostics_drawer_row(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiDiagnosticsDrawer {
-        offer: f_offer,
-        focused: f_focused,
-        selected_id: f_selected_id,
-        title: f_title,
-        hints: f_hints,
-        empty: f_empty,
-        replace_rows: f_replace_rows,
-        rows: f_rows,
-    })
-}
-
-/// Decodes one `GuiQuickfixDrawer`.
-pub fn decode_gui_quickfix_drawer(cursor: &mut Cursor<'_>) -> Result<GuiQuickfixDrawer, ErrorKind> {
-    let f_offer = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_focused = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_selected_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_current_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_title = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_hints = match read_array_u8_tasks_drawer_hint(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_replace_rows = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_rows = match read_array_u32_quickfix_drawer_row(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiQuickfixDrawer {
-        offer: f_offer,
-        focused: f_focused,
-        selected_id: f_selected_id,
-        current_id: f_current_id,
-        title: f_title,
-        hints: f_hints,
-        replace_rows: f_replace_rows,
-        rows: f_rows,
     })
 }
 

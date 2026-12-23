@@ -409,23 +409,6 @@ pub fn golden_tasks_drawer_hint(value: &TasksDrawerHint) -> GoldenValue {
     ])
 }
 
-pub fn golden_diagnostics_drawer_row(value: &DiagnosticsDrawerRow) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("ID", GoldenValue::Int(value.id)),
-        ("Severity", GoldenValue::Int(u64::from(value.severity))),
-        ("Message", GoldenValue::Bytes(value.message.clone())),
-        ("Location", GoldenValue::Bytes(value.location.clone())),
-        ("Producer", GoldenValue::Bytes(value.producer.clone())),
-    ])
-}
-
-pub fn golden_quickfix_drawer_row(value: &QuickfixDrawerRow) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Location", GoldenValue::Bytes(value.location.clone())),
-        ("Text", GoldenValue::Bytes(value.text.clone())),
-    ])
-}
-
 pub fn golden_task_review_field(value: &TaskReviewField) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Role", GoldenValue::Int(u64::from(value.role.to_wire()))),
@@ -1424,32 +1407,6 @@ pub fn golden_gui_tasks_drawer(value: &GuiTasksDrawer) -> GoldenValue {
     ])
 }
 
-pub fn golden_gui_diagnostics_drawer(value: &GuiDiagnosticsDrawer) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Offer", GoldenValue::Int(value.offer)),
-        ("Focused", GoldenValue::Int(u64::from(value.focused))),
-        ("SelectedID", GoldenValue::Int(value.selected_id)),
-        ("Title", GoldenValue::Bytes(value.title.clone())),
-        ("Hints", GoldenValue::List(value.hints.iter().map(golden_tasks_drawer_hint).collect())),
-        ("Empty", golden_empty_list(&value.empty)),
-        ("ReplaceRows", GoldenValue::Int(u64::from(value.replace_rows))),
-        ("Rows", GoldenValue::List(value.rows.iter().map(golden_diagnostics_drawer_row).collect())),
-    ])
-}
-
-pub fn golden_gui_quickfix_drawer(value: &GuiQuickfixDrawer) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Offer", GoldenValue::Int(value.offer)),
-        ("Focused", GoldenValue::Int(u64::from(value.focused))),
-        ("SelectedID", GoldenValue::Int(u64::from(value.selected_id))),
-        ("CurrentID", GoldenValue::Int(u64::from(value.current_id))),
-        ("Title", GoldenValue::Bytes(value.title.clone())),
-        ("Hints", GoldenValue::List(value.hints.iter().map(golden_tasks_drawer_hint).collect())),
-        ("ReplaceRows", GoldenValue::Int(u64::from(value.replace_rows))),
-        ("Rows", GoldenValue::List(value.rows.iter().map(golden_quickfix_drawer_row).collect())),
-    ])
-}
-
 pub fn golden_gui_install_output_drawer(value: &GuiInstallOutputDrawer) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Offer", GoldenValue::Int(value.offer)),
@@ -1746,7 +1703,6 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentTranscriptDetailsFields" => decode_gui_agent_transcript_details(&mut cursor).map(|v| golden_gui_agent_transcript_details(&v)),
         "GuiCompletionFields" => decode_gui_completion(&mut cursor).map(|v| golden_gui_completion(&v)),
         "GuiCursorlineFields" => decode_gui_cursorline(&mut cursor).map(|v| golden_gui_cursorline(&v)),
-        "GuiDiagnosticsDrawerFields" => decode_gui_diagnostics_drawer(&mut cursor).map(|v| golden_gui_diagnostics_drawer(&v)),
         "GuiEditTimelineFields" => decode_gui_edit_timeline_prefix(&mut cursor).map(|v| golden_gui_edit_timeline_prefix(&v)),
         "GuiExtensionOverlayFields" => decode_gui_extension_overlay(&mut cursor).map(|v| golden_gui_extension_overlay(&v)),
         "GuiExtensionPanelFields" => decode_gui_extension_panel_prefix(&mut cursor).map(|v| golden_gui_extension_panel_prefix(&v)),
@@ -1784,7 +1740,6 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiPickerPreviewFields" => decode_gui_picker_preview_prefix(&mut cursor).map(|v| golden_gui_picker_preview_prefix(&v)),
         "GuiPickerQuery" => decode_gui_picker_query(&mut cursor).map(|v| golden_gui_picker_query(&v)),
         "GuiPopoverCardFields" => decode_gui_popover_card(&mut cursor).map(|v| golden_gui_popover_card(&v)),
-        "GuiQuickfixDrawerFields" => decode_gui_quickfix_drawer(&mut cursor).map(|v| golden_gui_quickfix_drawer(&v)),
         "GuiSearchStateFields" => decode_gui_search_state(&mut cursor).map(|v| golden_gui_search_state(&v)),
         "GuiSidebarsFields" => decode_gui_sidebars_prefix(&mut cursor).map(|v| golden_gui_sidebars_prefix(&v)),
         "GuiSignatureHelpFields" => decode_gui_signature_help_prefix(&mut cursor).map(|v| golden_gui_signature_help_prefix(&v)),
@@ -2118,18 +2073,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_cursorline(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiDiagnosticsDrawerFields" => Some(match decode_gui_diagnostics_drawer(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_diagnostics_drawer(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_diagnostics_drawer(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2574,18 +2517,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_popover_card(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiQuickfixDrawerFields" => Some(match decode_gui_quickfix_drawer(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_quickfix_drawer(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_quickfix_drawer(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

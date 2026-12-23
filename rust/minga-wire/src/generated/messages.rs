@@ -395,23 +395,6 @@ pub struct TasksDrawerHint {
     pub label: Vec<u8>,
 }
 
-/// The `diagnostics_drawer_row` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DiagnosticsDrawerRow {
-    pub id: u64,
-    pub severity: u8,
-    pub message: Vec<u8>,
-    pub location: Vec<u8>,
-    pub producer: Vec<u8>,
-}
-
-/// The `quickfix_drawer_row` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QuickfixDrawerRow {
-    pub location: Vec<u8>,
-    pub text: Vec<u8>,
-}
-
 /// The `task_review_field` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskReviewField {
@@ -1408,32 +1391,6 @@ pub struct GuiTasksDrawer {
     pub has_empty: u8,
     pub empty: EmptyList,
     pub key_offer: u64,
-}
-
-/// The `gui_diagnostics_drawer` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiDiagnosticsDrawer {
-    pub offer: u64,
-    pub focused: u8,
-    pub selected_id: u64,
-    pub title: Vec<u8>,
-    pub hints: Vec<TasksDrawerHint>,
-    pub empty: EmptyList,
-    pub replace_rows: u8,
-    pub rows: Vec<DiagnosticsDrawerRow>,
-}
-
-/// The `gui_quickfix_drawer` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiQuickfixDrawer {
-    pub offer: u64,
-    pub focused: u8,
-    pub selected_id: u32,
-    pub current_id: u32,
-    pub title: Vec<u8>,
-    pub hints: Vec<TasksDrawerHint>,
-    pub replace_rows: u8,
-    pub rows: Vec<QuickfixDrawerRow>,
 }
 
 /// The `gui_install_output_drawer` command.

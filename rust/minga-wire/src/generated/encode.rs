@@ -458,22 +458,6 @@ fn write_array_u32_agent_transcript_entry_details(out: &mut Vec<u8>, items: &[Ag
     Ok(())
 }
 
-fn write_array_u32_diagnostics_drawer_row(out: &mut Vec<u8>, items: &[DiagnosticsDrawerRow]) -> Result<(), TooLarge> {
-    match write_count_u32(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_diagnostics_drawer_row(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
 fn write_array_u32_hidden_row_range(out: &mut Vec<u8>, items: &[HiddenRowRange]) -> Result<(), TooLarge> {
     match write_count_u32(out, items.len()) {
         Ok(()) => {}
@@ -530,22 +514,6 @@ fn write_array_u32_popover_block(out: &mut Vec<u8>, items: &[PopoverBlock]) -> R
     let mut index = 0;
     while index < items.len() {
         match encode_popover_block(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
-fn write_array_u32_quickfix_drawer_row(out: &mut Vec<u8>, items: &[QuickfixDrawerRow]) -> Result<(), TooLarge> {
-    match write_count_u32(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_quickfix_drawer_row(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1850,38 +1818,6 @@ pub fn encode_tasks_drawer_hint(value: &TasksDrawerHint, out: &mut Vec<u8>) -> R
         Err(e) => return Err(e),
     }
     match write_string16(out, &value.label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-/// Encodes one `DiagnosticsDrawerRow`.
-pub fn encode_diagnostics_drawer_row(value: &DiagnosticsDrawerRow, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u64(out, value.id);
-    out.push(value.severity);
-    match write_string32(out, &value.message) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.location) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string32(out, &value.producer) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-/// Encodes one `QuickfixDrawerRow`.
-pub fn encode_quickfix_drawer_row(value: &QuickfixDrawerRow, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    match write_string16(out, &value.location) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string32(out, &value.text) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -3519,53 +3455,6 @@ pub fn encode_gui_tasks_drawer(value: &GuiTasksDrawer, out: &mut Vec<u8>) -> Res
         Err(e) => return Err(e),
     }
     write_u64(out, value.key_offer);
-    Ok(())
-}
-
-/// Encodes one `GuiDiagnosticsDrawer`.
-pub fn encode_gui_diagnostics_drawer(value: &GuiDiagnosticsDrawer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u64(out, value.offer);
-    out.push(value.focused);
-    write_u64(out, value.selected_id);
-    match write_string16(out, &value.title) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u8_tasks_drawer_hint(out, &value.hints) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match encode_empty_list(&value.empty, out) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.replace_rows);
-    match write_array_u32_diagnostics_drawer_row(out, &value.rows) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-/// Encodes one `GuiQuickfixDrawer`.
-pub fn encode_gui_quickfix_drawer(value: &GuiQuickfixDrawer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u64(out, value.offer);
-    out.push(value.focused);
-    write_u32(out, value.selected_id);
-    write_u32(out, value.current_id);
-    match write_string16(out, &value.title) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u8_tasks_drawer_hint(out, &value.hints) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.replace_rows);
-    match write_array_u32_quickfix_drawer_row(out, &value.rows) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
     Ok(())
 }
 

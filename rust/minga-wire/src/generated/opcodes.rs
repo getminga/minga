@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 124;
+pub const PROTOCOL_VERSION: u16 = 125;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -271,12 +271,8 @@ pub const GUI_SUBAGENT_PEEK_TRANSCRIPT: u8 = 0xB0;
 pub const GUI_ACT_MENU: u8 = 0xB1;
 /// `gui_file_location_action`, beam_to_frontend.
 pub const GUI_FILE_LOCATION_ACTION: u8 = 0xB2;
-/// `gui_diagnostics_drawer`, beam_to_frontend.
-pub const GUI_DIAGNOSTICS_DRAWER: u8 = 0xB3;
 /// `gui_output_drawer`, beam_to_frontend.
 pub const GUI_OUTPUT_DRAWER: u8 = 0xB4;
-/// `gui_quickfix_drawer`, beam_to_frontend.
-pub const GUI_QUICKFIX_DRAWER: u8 = 0xB5;
 /// `gui_task_review`, beam_to_frontend.
 pub const GUI_TASK_REVIEW: u8 = 0xB6;
 /// `gui_drop_result`, beam_to_frontend.
@@ -450,12 +446,8 @@ pub const GUI_ACTION_ACT_MENU_ACTION: u8 = 0x78;
 pub const GUI_ACTION_REVIEW_RIBBON_ACT: u8 = 0x79;
 /// The `act_menu_target` GUI action.
 pub const GUI_ACTION_ACT_MENU_TARGET: u8 = 0x7A;
-/// The `diagnostics_drawer_action` GUI action.
-pub const GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION: u8 = 0x7B;
 /// The `output_drawer_action` GUI action.
 pub const GUI_ACTION_OUTPUT_DRAWER_ACTION: u8 = 0x7C;
-/// The `quickfix_drawer_action` GUI action.
-pub const GUI_ACTION_QUICKFIX_DRAWER_ACTION: u8 = 0x7D;
 /// The `hover_focus` GUI action.
 pub const GUI_ACTION_HOVER_FOCUS: u8 = 0x7E;
 /// The `agent_folder_recovery` GUI action.
@@ -478,7 +470,7 @@ pub const GUI_ACTION_CHAT_VISIBLE_ANCHOR: u8 = 0x88;
 pub const GUI_ACTION_SURFACE_ACTION: u8 = 0x89;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 79] = [
+pub const BEAM_TO_FRONTEND: [u8; 77] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -548,9 +540,7 @@ pub const BEAM_TO_FRONTEND: [u8; 79] = [
     GUI_SUBAGENT_PEEK_TRANSCRIPT,
     GUI_ACT_MENU,
     GUI_FILE_LOCATION_ACTION,
-    GUI_DIAGNOSTICS_DRAWER,
     GUI_OUTPUT_DRAWER,
-    GUI_QUICKFIX_DRAWER,
     GUI_TASK_REVIEW,
     GUI_DROP_RESULT,
     GUI_WHICH_KEY_PANEL,
@@ -690,9 +680,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_SUBAGENT_PEEK_TRANSCRIPT => Some("gui_subagent_peek_transcript"),
         GUI_ACT_MENU => Some("gui_act_menu"),
         GUI_FILE_LOCATION_ACTION => Some("gui_file_location_action"),
-        GUI_DIAGNOSTICS_DRAWER => Some("gui_diagnostics_drawer"),
         GUI_OUTPUT_DRAWER => Some("gui_output_drawer"),
-        GUI_QUICKFIX_DRAWER => Some("gui_quickfix_drawer"),
         GUI_TASK_REVIEW => Some("gui_task_review"),
         GUI_DROP_RESULT => Some("gui_drop_result"),
         GUI_WHICH_KEY_PANEL => Some("gui_which_key_panel"),
@@ -776,9 +764,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_SUBAGENT_PEEK_TRANSCRIPT => Some(Framing::Len32),
         GUI_ACT_MENU => Some(Framing::Len32),
         GUI_FILE_LOCATION_ACTION => Some(Framing::Len16),
-        GUI_DIAGNOSTICS_DRAWER => Some(Framing::Len32),
         GUI_OUTPUT_DRAWER => Some(Framing::Len32),
-        GUI_QUICKFIX_DRAWER => Some(Framing::Len32),
         GUI_TASK_REVIEW => Some(Framing::Len32),
         GUI_DROP_RESULT => Some(Framing::Len32),
         GUI_WHICH_KEY_PANEL => Some(Framing::Len32),
