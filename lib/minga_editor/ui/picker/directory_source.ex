@@ -251,29 +251,36 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   defp create_file(state, path) do
     case File.stat(path) do
       {:ok, %File.Stat{type: :regular}} ->
-        case open_canonical_file(state, path, path) do
-          {:ok, new_state} -> new_state
-          {:error, new_state, _message} -> new_state
-        end
+        open_created_file(state, path)
 
       {:ok, %File.Stat{}} ->
         NoticeWorkflow.publish(state, "#{path} is not a file")
 
       {:error, :enoent} ->
-        backend = state.interaction.file_tree_new_file_backend
-
-        with :ok <- backend.mkdir_p(Path.dirname(path)),
-             :ok <- backend.touch(path) do
-          case open_canonical_file(state, path, path) do
-            {:ok, new_state} -> new_state
-            {:error, new_state, _message} -> new_state
-          end
-        else
-          {:error, reason} -> could_not_create(state, path, reason)
-        end
+        create_new_file(state, path)
 
       {:error, reason} ->
         could_not_create(state, path, reason)
+    end
+  end
+
+  @spec create_new_file(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
+  defp create_new_file(state, path) do
+    backend = state.interaction.file_tree_new_file_backend
+
+    with :ok <- backend.mkdir_p(Path.dirname(path)),
+         :ok <- backend.touch(path) do
+      open_created_file(state, path)
+    else
+      {:error, reason} -> could_not_create(state, path, reason)
+    end
+  end
+
+  @spec open_created_file(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
+  defp open_created_file(state, path) do
+    case open_canonical_file(state, path, path) do
+      {:ok, new_state} -> new_state
+      {:error, new_state, _message} -> new_state
     end
   end
 

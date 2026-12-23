@@ -868,8 +868,10 @@ defmodule MingaEditor.PickerUI do
   defp listing_reusable?(
          %PickerState{load_status: :ready, context: %FilesystemContext{query: current}},
          next_query
-       ),
-       do: FilesystemQuery.same_directory?(current, next_query)
+       ) do
+    not String.starts_with?(FilesystemQuery.filter_text(next_query), ".") and
+      FilesystemQuery.same_directory?(current, next_query)
+  end
 
   defp listing_reusable?(%PickerState{}, _next_query), do: false
 
