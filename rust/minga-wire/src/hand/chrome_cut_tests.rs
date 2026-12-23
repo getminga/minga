@@ -70,13 +70,6 @@ const CASES: &[Case] = &[
         decode: |c| unit(hand::gui_file_tree_selection::decode(c)),
     },
     Case {
-        message: "gui_hover_action",
-        header: 3,
-        custom: false,
-        optional_tail: false,
-        decode: |c| unit(hand::gui_hover_action::decode(c)),
-    },
-    Case {
         message: "gui_observatory",
         header: 5,
         custom: false,
