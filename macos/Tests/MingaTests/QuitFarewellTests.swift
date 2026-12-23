@@ -11,10 +11,8 @@ struct QuitFarewellTests {
     func slowCoreExit() {
         let fixture = Fixture()
         fixture.farewell.begin()
-        #expect(fixture.events == ["show"])
-        fixture.runTimer()
-        fixture.runTimer()
         #expect(fixture.events == ["show", "fade"])
+        fixture.runTimer()
 
         fixture.farewell.complete { fixture.events.append("close") }
         #expect(fixture.events == ["show", "fade", "close"])
@@ -25,7 +23,6 @@ struct QuitFarewellTests {
         let fixture = Fixture()
         fixture.farewell.begin()
         fixture.farewell.complete { fixture.events.append("close") }
-        fixture.runTimer()
         #expect(fixture.events == ["show", "fade"])
         fixture.runTimer()
         #expect(fixture.events == ["show", "fade", "close"])
@@ -35,32 +32,31 @@ struct QuitFarewellTests {
     func completeStartsFarewell() {
         let fixture = Fixture()
         fixture.farewell.complete { fixture.events.append("close") }
-        #expect(fixture.events == ["show"])
-        fixture.runTimer()
+        #expect(fixture.events == ["show", "fade"])
         fixture.runTimer()
         #expect(fixture.events == ["show", "fade", "close"])
     }
 
-    @Test("a withdrawn approval restores the window, and its timers cannot fade the next attempt")
+    @Test("a withdrawn approval restores the window, and its timer cannot end the next attempt")
     func cancelRetiresTimers() {
         let fixture = Fixture()
         fixture.farewell.begin()
-        fixture.farewell.complete { fixture.events.append("close") }
+        fixture.farewell.complete { fixture.events.append("cancelled close") }
         fixture.farewell.cancel()
-        #expect(fixture.events == ["show", "restore"])
+        #expect(fixture.events == ["show", "fade", "restore"])
 
-        fixture.farewell.begin()
+        // The first timer belongs to the cancelled attempt, so only the second closes the app.
+        fixture.farewell.complete { fixture.events.append("close") }
         fixture.runTimer()
-        #expect(fixture.events == ["show", "restore", "show"])
+        #expect(fixture.events == ["show", "fade", "restore", "show", "fade"])
         fixture.runTimer()
-        #expect(fixture.events == ["show", "restore", "show", "fade"])
+        #expect(fixture.events == ["show", "fade", "restore", "show", "fade", "close"])
     }
 
     @Test("a window that already faded comes back when the approval is withdrawn")
     func cancelAfterFade() {
         let fixture = Fixture()
         fixture.farewell.begin()
-        fixture.runTimer()
         fixture.runTimer()
         fixture.farewell.cancel()
         #expect(fixture.events == ["show", "fade", "restore"])
@@ -71,13 +67,11 @@ struct QuitFarewellTests {
         let fixture = Fixture()
         fixture.farewell.begin()
         fixture.runTimer()
-        fixture.runTimer()
         #expect(fixture.events == ["show", "fade"])
         fixture.runTimer()
         #expect(fixture.events == ["show", "fade", "restore"])
 
         fixture.farewell.complete { fixture.events.append("close") }
-        fixture.runTimer()
         fixture.runTimer()
         #expect(fixture.events == ["show", "fade", "restore", "show", "fade", "close"])
     }
@@ -86,7 +80,6 @@ struct QuitFarewellTests {
     func completionRetiresLimit() {
         let fixture = Fixture()
         fixture.farewell.begin()
-        fixture.runTimer()
         fixture.runTimer()
         fixture.farewell.complete { fixture.events.append("close") }
         fixture.runTimer()
@@ -115,7 +108,6 @@ struct QuitFarewellTests {
     func reduceMotion() {
         let fixture = Fixture(fadeDuration: 0)
         fixture.farewell.complete { fixture.events.append("close") }
-        fixture.runTimer()
         fixture.runTimer()
         #expect(fixture.events == ["show", "close"])
     }

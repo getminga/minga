@@ -11,7 +11,8 @@ package final class QuitFarewell {
         case finished
     }
 
-    package static let messageDuration: TimeInterval = 0.45
+    /// How long the line shows when Reduce Motion skips the fade.
+    package static let stillDuration: TimeInterval = 0.3
     /// How long the faded window may wait for the core. It exceeds the 5 seconds a supervisor gives each worker to stop.
     package static let coreExitLimit: TimeInterval = 10
 
@@ -47,14 +48,12 @@ package final class QuitFarewell {
         state = .showing
         attempt &+= 1
         let current = attempt
-        schedule(Self.messageDuration) { [weak self] in
+        let fadeTime = fadeDuration()
+        // The fade starts with the line, so the window responds to the quit at once.
+        if fadeTime > 0 { fade(fadeTime) }
+        schedule(fadeTime > 0 ? fadeTime : Self.stillDuration) { [weak self] in
             guard let self, self.isShowing(current) else { return }
-            let duration = self.fadeDuration()
-            if duration > 0 { self.fade(duration) }
-            self.schedule(duration) { [weak self] in
-                guard let self, self.isShowing(current) else { return }
-                self.finish()
-            }
+            self.finish()
         }
     }
 
