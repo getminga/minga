@@ -400,9 +400,64 @@ def suite_seconds(text):
     return float(match[1])
 
 
+def load_producer_replay(producer_dir, output, evidence, baseline_dir, recovery_entries):
+    """Validate and copy producer-only recovery evidence into the native replay output dir."""
+    producer_dir = Path(producer_dir).resolve()
+    manifest_path = producer_dir / "evidence.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Missing producer evidence manifest: {manifest_path}")
+    producer = json.loads(manifest_path.read_text())
+    if not isinstance(producer, dict):
+        raise RuntimeError(f"Invalid producer evidence manifest: {manifest_path}")
+    if producer.get("revision") != evidence["revision"]:
+        raise RuntimeError(
+            f"Producer evidence revision mismatch: {producer.get('revision')} != {evidence['revision']}"
+        )
+    if producer.get("collector_sha256") != evidence["collector_sha256"]:
+        raise RuntimeError("Producer evidence collector_sha256 does not match this script")
+    if producer.get("producer_status") != "killed_by_focused_generation_policy_and_corpus_check":
+        raise RuntimeError(f"Unexpected producer_status: {producer.get('producer_status')}")
+
+    producer_baseline = producer_dir / "baseline-corpus"
+    if not producer_baseline.is_dir():
+        raise RuntimeError(f"Missing producer baseline corpus: {producer_baseline}")
+    for entry in recovery_entries:
+        rel = entry["file"]
+        expected_file = baseline_dir / rel
+        actual_file = producer_baseline / rel
+        if not actual_file.is_file() or actual_file.read_bytes() != expected_file.read_bytes():
+            raise RuntimeError(f"Producer baseline corpus differs from checkout at {rel}")
+
+    for name in ("without-recovery-corpus", "named-control-corpus", "mutant-replay-corpus"):
+        src = producer_dir / name
+        if not src.is_dir():
+            raise RuntimeError(f"Missing producer corpus directory: {src}")
+        dst = output / name
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+
+    for name in ("recovery_decision.baseline.ex", "recovery_decision.mutant.ex"):
+        src = producer_dir / name
+        if src.is_file():
+            shutil.copy2(src, output / name)
+
+    for key in ("source", "generation_contract", "overlay", "producer_status"):
+        if key in producer:
+            evidence[key] = producer[key]
+    producer_runs = producer.get("runs")
+    if isinstance(producer_runs, dict):
+        for name in ("pure-control", "generator-control", "pure-mutant", "generator-mutant"):
+            if name in producer_runs:
+                evidence["runs"][name] = producer_runs[name]
+    evidence["producer_replay_source"] = str(producer_dir)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--producer-only", action="store_true", help="collect pure-test/generator proof without native claims")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--producer-only", action="store_true", help="collect pure-test/generator proof without native claims")
+    mode.add_argument("--replay-from", type=Path, default=None, help="reuse producer-only evidence directory for native replay")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "conformance-recovery-evidence")
     parser.add_argument("--derived-data", type=Path, default=ROOT / "macos/DerivedData")
     args = parser.parse_args()
@@ -455,83 +510,87 @@ def main():
         target_entry = next(entry for entry in recovery_entries if entry["name"] == TARGET)
         without_recovery = [entry for entry in index["transcripts"] if entry["category"] != "recovery"]
         before_dir = output / "without-recovery-corpus"
-        shutil.copytree(baseline_dir, before_dir)
-        (before_dir / "index.json").write_text(json.dumps({**index, "transcripts": without_recovery}) + "\n")
-        with tempfile.TemporaryDirectory(prefix="minga-recovery-mutation-") as directory:
-            worktree = Path(directory) / "source"
-            added = command(["git", "worktree", "add", "--detach", worktree, evidence["revision"]], ROOT, "worktree-add")
-            if added["exit_code"] != 0:
-                raise RuntimeError("Cannot create disposable committed-HEAD worktree")
-            try:
-                # Clone caches into private files: no shared mutable build/deps.
-                cache_copy_started = time.monotonic()
-                for source, destination in [(ROOT / "deps", worktree / "deps"),
-                                            (ROOT / "_build/test", worktree / "_build/test")]:
-                    if source.exists():
-                        clone_cache(source, destination)
-                sync_source_mtimes(ROOT, worktree)
-                evidence["cache_copy_seconds"] = time.monotonic() - cache_copy_started
-                environment = dict(os.environ, MIX_ENV="test", MIX_DEPS_PATH=str(worktree / "deps"),
-                                   MIX_BUILD_PATH=str(worktree / "_build/test"), NO_COLOR="1")
-                pure_command = ["mix", "test.llm", "--no-compile", PURE_TEST, "--seed", "0"]
-                compile_producer(worktree, "producer-control-build", environment)
-                pure = command(pure_command, worktree, "pure-control", environment)
-                evidence["runs"]["pure-control"] = pure
-                pure_summary = re.search(r"(\d+) tests?, 0 failures?", log_text(output, pure))
-                if pure["exit_code"] != 0 or pure_summary is None or int(pure_summary[1]) == 0:
-                    raise RuntimeError("Focused no-process control failed or ran zero tests")
-                generation = command(["mix", "conformance.gen", "--check"], worktree, "generator-control", environment)
-                evidence["runs"]["generator-control"] = generation
-                if generation["exit_code"] != 0 or "conformance.gen: wrote " not in log_text(output, generation):
-                    raise RuntimeError("Unmutated deterministic generation control failed")
-                captured = producer_capture(worktree, output, "baseline-producer", evidence["commands"],
-                                            environment, recovery_names)
-                if captured != baseline:
-                    raise RuntimeError("Actual baseline producer differs from committed consumer fixtures")
-                source = worktree / SOURCE
-                before = source.read_text()
-                after = inverse(before)
-                evidence["source"] = {"path": SOURCE, "before": OLD, "after": NEW,
-                                      "before_sha256": sha256(source), "scope": "pure keyframe generation policy"}
-                (output / "recovery_decision.baseline.ex").write_text(before)
-                source.write_text(after)
-                evidence["source"]["after_sha256"] = sha256(source)
-                (output / "recovery_decision.mutant.ex").write_text(after)
-                compile_producer(worktree, "producer-mutant-build", environment)
-                pure = command(pure_command, worktree, "pure-mutant", environment)
-                evidence["runs"]["pure-mutant"] = pure
-                if not exunit_generation_failure(pure, log_text(output, pure)):
-                    raise RuntimeError("Pure mutant did not fail the named generation-policy assertion")
-                generation = command(["mix", "conformance.gen", "--check"], worktree, "generator-mutant", environment)
-                evidence["runs"]["generator-mutant"] = generation
-                if not corpus_generation_failure(generation, log_text(output, generation)):
-                    raise RuntimeError("Mutant generation check did not fail on baseline committed generation")
-                mutant = producer_capture(worktree, output, "mutant-producer", evidence["commands"],
-                                          environment, recovery_names)
-                evidence["generation_contract"] = {
-                    "baseline": baseline[TARGET]["steps"][2]["expect"]["last_committed"]["generation"],
-                    "mutant_producer": mutant[TARGET]["steps"][2]["expect"]["last_committed"]["generation"]}
-                if evidence["generation_contract"]["mutant_producer"] != evidence["generation_contract"]["baseline"] + 1:
-                    raise RuntimeError("Actual producer generation did not reflect the approved +1 to +2 inverse")
-                if mutant[TARGET]["steps"][2]["payload_base64"] == baseline[TARGET]["steps"][2]["payload_base64"]:
-                    raise RuntimeError("The approved inverse did not change actual recovery wire bytes")
-                control_dir, mutant_dir = output / "named-control-corpus", output / "mutant-replay-corpus"
-                for replay_dir in (control_dir, mutant_dir):
-                    (replay_dir / "recovery").mkdir(parents=True)
-                    (replay_dir / "index.json").write_text(json.dumps({**index, "transcripts": [target_entry]}) + "\n")
-                for entry in recovery_entries:
-                    name = entry["name"]
-                    (control_dir / entry["file"]).write_bytes((baseline_dir / entry["file"]).read_bytes())
-                    replay = overlay_transcripts(baseline[name], mutant[name])
-                    (mutant_dir / entry["file"]).write_text(json.dumps(replay, indent=2) + "\n")
-                evidence["overlay"] = {"fields": list(WIRE_FIELDS), "captured_scenarios": sorted(mutant),
-                                       "native_selected_case": TARGET, "consumer_expectations": "unchanged baseline"}
-                save()
-            finally:
-                removed = command(["git", "worktree", "remove", "--force", worktree], ROOT, "worktree-remove")
-                if removed["exit_code"] != 0:
-                    raise RuntimeError("Cannot remove disposable mutant worktree")
-        evidence["producer_status"] = "killed_by_focused_generation_policy_and_corpus_check"
+        control_dir, mutant_dir = output / "named-control-corpus", output / "mutant-replay-corpus"
+        if args.replay_from is not None:
+            load_producer_replay(args.replay_from, output, evidence, baseline_dir, recovery_entries)
+            save()
+        else:
+            shutil.copytree(baseline_dir, before_dir)
+            (before_dir / "index.json").write_text(json.dumps({**index, "transcripts": without_recovery}) + "\n")
+            with tempfile.TemporaryDirectory(prefix="minga-recovery-mutation-") as directory:
+                worktree = Path(directory) / "source"
+                added = command(["git", "worktree", "add", "--detach", worktree, evidence["revision"]], ROOT, "worktree-add")
+                if added["exit_code"] != 0:
+                    raise RuntimeError("Cannot create disposable committed-HEAD worktree")
+                try:
+                    # Clone caches into private files: no shared mutable build/deps.
+                    cache_copy_started = time.monotonic()
+                    for source, destination in [(ROOT / "deps", worktree / "deps"),
+                                                (ROOT / "_build/test", worktree / "_build/test")]:
+                        if source.exists():
+                            clone_cache(source, destination)
+                    sync_source_mtimes(ROOT, worktree)
+                    evidence["cache_copy_seconds"] = time.monotonic() - cache_copy_started
+                    environment = dict(os.environ, MIX_ENV="test", MIX_DEPS_PATH=str(worktree / "deps"),
+                                       MIX_BUILD_PATH=str(worktree / "_build/test"), NO_COLOR="1")
+                    pure_command = ["mix", "test.llm", "--no-compile", PURE_TEST, "--seed", "0"]
+                    compile_producer(worktree, "producer-control-build", environment)
+                    pure = command(pure_command, worktree, "pure-control", environment)
+                    evidence["runs"]["pure-control"] = pure
+                    pure_summary = re.search(r"(\d+) tests?, 0 failures?", log_text(output, pure))
+                    if pure["exit_code"] != 0 or pure_summary is None or int(pure_summary[1]) == 0:
+                        raise RuntimeError("Focused no-process control failed or ran zero tests")
+                    generation = command(["mix", "conformance.gen", "--check"], worktree, "generator-control", environment)
+                    evidence["runs"]["generator-control"] = generation
+                    if generation["exit_code"] != 0 or "conformance.gen: wrote " not in log_text(output, generation):
+                        raise RuntimeError("Unmutated deterministic generation control failed")
+                    captured = producer_capture(worktree, output, "baseline-producer", evidence["commands"],
+                                                environment, recovery_names)
+                    if captured != baseline:
+                        raise RuntimeError("Actual baseline producer differs from committed consumer fixtures")
+                    source = worktree / SOURCE
+                    before = source.read_text()
+                    after = inverse(before)
+                    evidence["source"] = {"path": SOURCE, "before": OLD, "after": NEW,
+                                          "before_sha256": sha256(source), "scope": "pure keyframe generation policy"}
+                    (output / "recovery_decision.baseline.ex").write_text(before)
+                    source.write_text(after)
+                    evidence["source"]["after_sha256"] = sha256(source)
+                    (output / "recovery_decision.mutant.ex").write_text(after)
+                    compile_producer(worktree, "producer-mutant-build", environment)
+                    pure = command(pure_command, worktree, "pure-mutant", environment)
+                    evidence["runs"]["pure-mutant"] = pure
+                    if not exunit_generation_failure(pure, log_text(output, pure)):
+                        raise RuntimeError("Pure mutant did not fail the named generation-policy assertion")
+                    generation = command(["mix", "conformance.gen", "--check"], worktree, "generator-mutant", environment)
+                    evidence["runs"]["generator-mutant"] = generation
+                    if not corpus_generation_failure(generation, log_text(output, generation)):
+                        raise RuntimeError("Mutant generation check did not fail on baseline committed generation")
+                    mutant = producer_capture(worktree, output, "mutant-producer", evidence["commands"],
+                                              environment, recovery_names)
+                    evidence["generation_contract"] = {
+                        "baseline": baseline[TARGET]["steps"][2]["expect"]["last_committed"]["generation"],
+                        "mutant_producer": mutant[TARGET]["steps"][2]["expect"]["last_committed"]["generation"]}
+                    if evidence["generation_contract"]["mutant_producer"] != evidence["generation_contract"]["baseline"] + 1:
+                        raise RuntimeError("Actual producer generation did not reflect the approved +1 to +2 inverse")
+                    if mutant[TARGET]["steps"][2]["payload_base64"] == baseline[TARGET]["steps"][2]["payload_base64"]:
+                        raise RuntimeError("The approved inverse did not change actual recovery wire bytes")
+                    for replay_dir in (control_dir, mutant_dir):
+                        (replay_dir / "recovery").mkdir(parents=True)
+                        (replay_dir / "index.json").write_text(json.dumps({**index, "transcripts": [target_entry]}) + "\n")
+                    for entry in recovery_entries:
+                        name = entry["name"]
+                        (control_dir / entry["file"]).write_bytes((baseline_dir / entry["file"]).read_bytes())
+                        replay = overlay_transcripts(baseline[name], mutant[name])
+                        (mutant_dir / entry["file"]).write_text(json.dumps(replay, indent=2) + "\n")
+                    evidence["overlay"] = {"fields": list(WIRE_FIELDS), "captured_scenarios": sorted(mutant),
+                                           "native_selected_case": TARGET, "consumer_expectations": "unchanged baseline"}
+                    save()
+                finally:
+                    removed = command(["git", "worktree", "remove", "--force", worktree], ROOT, "worktree-remove")
+                    if removed["exit_code"] != 0:
+                        raise RuntimeError("Cannot remove disposable mutant worktree")
+            evidence["producer_status"] = "killed_by_focused_generation_policy_and_corpus_check"
         if args.producer_only:
             evidence["status"] = "producer_proof_only_native_not_run"
             return
