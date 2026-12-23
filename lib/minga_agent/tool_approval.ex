@@ -197,7 +197,7 @@ defmodule MingaAgent.ToolApproval do
 
     diff_preview(
       path,
-      file_diff(before_text, content, 1, @approval_context_lines),
+      file_diff(before_text, content, @approval_context_lines),
       @approval_diff_lines,
       creates_file?: before == :absent
     )
@@ -406,12 +406,12 @@ defmodule MingaAgent.ToolApproval do
 
   # A final newline ends a line; it never creates another one. If only the terminator
   # changed, show that fact without counting a line that neither version has.
-  @spec file_diff(String.t(), String.t(), non_neg_integer(), non_neg_integer()) :: [numbered()]
-  defp file_diff(before, after_text, first \\ 1, context_lines \\ 0)
-  defp file_diff(same, same, _first, _context_lines), do: []
+  @spec file_diff(String.t(), String.t(), non_neg_integer()) :: [numbered()]
+  defp file_diff(before, after_text, context_lines \\ 0)
+  defp file_diff(same, same, _context_lines), do: []
 
-  defp file_diff(before, after_text, first, context_lines) do
-    case numbered_hunks(FileDiff.lines(before), FileDiff.lines(after_text), first, context_lines) do
+  defp file_diff(before, after_text, context_lines) do
+    case numbered_hunks(FileDiff.lines(before), FileDiff.lines(after_text), context_lines) do
       [] ->
         note =
           if :binary.last(after_text) == ?\n,
@@ -426,40 +426,32 @@ defmodule MingaAgent.ToolApproval do
   end
 
   @typep diff_chunk ::
-           {:eq | :del | :ins, [String.t()], non_neg_integer(), non_neg_integer(),
-            non_neg_integer()}
+           {:eq | :del | :ins, [String.t()], pos_integer(), pos_integer(), non_neg_integer()}
 
-  @spec numbered_hunks([String.t()], [String.t()], non_neg_integer(), non_neg_integer()) ::
-          [numbered()]
-  defp numbered_hunks([], after_lines, first, _context_lines),
-    do: numbered_changes([], after_lines, first)
+  @spec numbered_hunks([String.t()], [String.t()], non_neg_integer()) :: [numbered()]
+  defp numbered_hunks([], after_lines, _context_lines),
+    do: numbered_changes([], after_lines, 1)
 
-  defp numbered_hunks(before_lines, [], first, _context_lines),
-    do: numbered_changes(before_lines, [], first)
+  defp numbered_hunks(before_lines, [], _context_lines),
+    do: numbered_changes(before_lines, [], 1)
 
-  defp numbered_hunks(before_lines, after_lines, first, 0),
-    do: numbered_changes(before_lines, after_lines, first)
+  defp numbered_hunks(before_lines, after_lines, 0),
+    do: numbered_changes(before_lines, after_lines, 1)
 
-  defp numbered_hunks(before_lines, after_lines, first, context_lines) do
+  defp numbered_hunks(before_lines, after_lines, context_lines) do
     chunks = List.myers_difference(before_lines, after_lines)
 
     if Enum.any?(chunks, &match?({tag, _} when tag in [:del, :ins], &1)) do
-      number = line_numberer(first)
-      annotated = annotate_chunks(chunks, first)
-      emit_hunks(annotated, false, context_lines, number, [])
+      chunks |> annotate_chunks() |> emit_hunks(false, context_lines, [])
     else
       []
     end
   end
 
-  @spec line_numberer(non_neg_integer()) :: (non_neg_integer() -> non_neg_integer())
-  defp line_numberer(0), do: fn _line -> 0 end
-  defp line_numberer(_first), do: fn line -> line end
-
-  @spec annotate_chunks([{:eq | :del | :ins, [String.t()]}], non_neg_integer()) :: [diff_chunk()]
-  defp annotate_chunks(chunks, first) do
+  @spec annotate_chunks([{:eq | :del | :ins, [String.t()]}]) :: [diff_chunk()]
+  defp annotate_chunks(chunks) do
     {annotated, _} =
-      Enum.map_reduce(chunks, {first, first}, fn
+      Enum.map_reduce(chunks, {1, 1}, fn
         {:eq, lines}, {old, new} ->
           len = length(lines)
           {{:eq, lines, old, new, len}, {old + len, new + len}}
@@ -476,72 +468,49 @@ defmodule MingaAgent.ToolApproval do
     annotated
   end
 
-  @spec emit_hunks(
-          [diff_chunk()],
-          boolean(),
-          non_neg_integer(),
-          (non_neg_integer() -> non_neg_integer()),
-          [numbered()]
-        ) :: [numbered()]
-  defp emit_hunks([], _seen_change?, _context_lines, _number, acc), do: Enum.reverse(acc)
+  @spec emit_hunks([diff_chunk()], boolean(), non_neg_integer(), [numbered()]) :: [numbered()]
+  defp emit_hunks([], _seen_change?, _context_lines, acc), do: Enum.reverse(acc)
 
-  defp emit_hunks([{:eq, lines, _old, new, len} | rest], false, context_lines, number, acc) do
+  defp emit_hunks([{:eq, lines, _old, new, len} | rest], false, context_lines, acc) do
     skip = max(len - context_lines, 0)
-    leading = lines |> Enum.drop(skip) |> format_lines(new + skip, " ", number)
-    emit_hunks(rest, false, context_lines, number, prepend_reversed(leading, acc))
+    leading = lines |> Enum.drop(skip) |> format_lines(new + skip, " ")
+    emit_hunks(rest, false, context_lines, prepend_reversed(leading, acc))
   end
 
-  defp emit_hunks([{:eq, lines, _old, new, _len}], true, context_lines, number, acc) do
-    trailing = lines |> Enum.take(context_lines) |> format_lines(new, " ", number)
+  defp emit_hunks([{:eq, lines, _old, new, _len}], true, context_lines, acc) do
+    trailing = lines |> Enum.take(context_lines) |> format_lines(new, " ")
     Enum.reverse(prepend_reversed(trailing, acc))
   end
 
-  defp emit_hunks([{:eq, lines, _old, new, len} | rest], true, context_lines, number, acc)
+  defp emit_hunks([{:eq, lines, _old, new, len} | rest], true, context_lines, acc)
        when len <= 2 * context_lines do
-    merged = format_lines(lines, new, " ", number)
-    emit_hunks(rest, true, context_lines, number, prepend_reversed(merged, acc))
+    merged = format_lines(lines, new, " ")
+    emit_hunks(rest, true, context_lines, prepend_reversed(merged, acc))
   end
 
-  defp emit_hunks([{:eq, lines, _old, new, len} | rest], true, context_lines, number, acc) do
-    trailing = lines |> Enum.take(context_lines) |> format_lines(new, " ", number)
+  defp emit_hunks([{:eq, lines, _old, new, len} | rest], true, context_lines, acc) do
+    trailing = lines |> Enum.take(context_lines) |> format_lines(new, " ")
     skip = len - context_lines
-    leading = lines |> Enum.drop(skip) |> format_lines(new + skip, " ", number)
+    leading = lines |> Enum.drop(skip) |> format_lines(new + skip, " ")
     next_acc = prepend_reversed(leading, [{0, "…"} | prepend_reversed(trailing, acc)])
-    emit_hunks(rest, true, context_lines, number, next_acc)
+    emit_hunks(rest, true, context_lines, next_acc)
   end
 
-  defp emit_hunks(
-         [{:del, lines, old, _new, _len} | rest],
-         _seen_change?,
-         context_lines,
-         number,
-         acc
-       ) do
-    deleted = format_lines(lines, old, "-", number)
-    emit_hunks(rest, true, context_lines, number, prepend_reversed(deleted, acc))
+  defp emit_hunks([{:del, lines, old, _new, _len} | rest], _seen_change?, context_lines, acc) do
+    deleted = format_lines(lines, old, "-")
+    emit_hunks(rest, true, context_lines, prepend_reversed(deleted, acc))
   end
 
-  defp emit_hunks(
-         [{:ins, lines, _old, new, _len} | rest],
-         _seen_change?,
-         context_lines,
-         number,
-         acc
-       ) do
-    inserted = format_lines(lines, new, "+", number)
-    emit_hunks(rest, true, context_lines, number, prepend_reversed(inserted, acc))
+  defp emit_hunks([{:ins, lines, _old, new, _len} | rest], _seen_change?, context_lines, acc) do
+    inserted = format_lines(lines, new, "+")
+    emit_hunks(rest, true, context_lines, prepend_reversed(inserted, acc))
   end
 
-  @spec format_lines(
-          [String.t()],
-          non_neg_integer(),
-          String.t(),
-          (non_neg_integer() -> non_neg_integer())
-        ) :: [numbered()]
-  defp format_lines(lines, start, prefix, number) do
+  @spec format_lines([String.t()], pos_integer(), String.t()) :: [numbered()]
+  defp format_lines(lines, start, prefix) do
     lines
     |> Enum.with_index(start)
-    |> Enum.map(fn {line, n} -> {number.(n), prefix <> line} end)
+    |> Enum.map(fn {line, n} -> {n, prefix <> line} end)
   end
 
   @spec prepend_reversed([numbered()], [numbered()]) :: [numbered()]

@@ -1089,6 +1089,26 @@ struct AgentPromptPresentationTests {
         #expect(bounds.width < 10 * cellW)
     }
 
+    @Test("Composer inline-object icon slot clears label across editor font sizes",
+          arguments: [10.0, 13.0, 18.0])
+    func composerInlineObjectIconSlotClearsLabel(fontSize: CGFloat) throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let scale: CGFloat = 2
+        let fontManager = FontManager(name: "Menlo", size: fontSize, scale: scale)
+        let renderer = WindowContentRenderer(device: device, fontManager: fontManager, rasterizer: BitmapRasterizer())
+        let label = "󰋩 [Image 1]"
+        let row = GUIVisualRow(kind: .normal, rowId: 42, bufLine: 0, contentHash: 42, text: label, spans: [])
+        let ctLine = renderer.textLayout(row: RenderRow(row), windowId: 65_534, contentEpoch: 0)
+        let captionOffset = (label as NSString).range(of: "Image 1").location
+        let left = CTLineGetOffsetForStringIndex(ctLine, 0, nil)
+        let labelX = CTLineGetOffsetForStringIndex(ctLine, captionOffset, nil)
+        let iconLeft = left + Spacing.xs
+        let iconSlotWidth = labelX - iconLeft - Spacing.hairline
+        #expect(iconSlotWidth >= 10,
+                "Expected icon slot >= 10 pt at editor \(fontSize) pt, got \(iconSlotWidth) pt (labelX=\(labelX))")
+        #expect(iconLeft + iconSlotWidth < labelX)
+    }
+
     func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {
         state.update(visible: true, status: status, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows, promptCompletion: nil, stopTarget: target)
     }

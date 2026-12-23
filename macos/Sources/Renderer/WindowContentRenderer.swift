@@ -141,6 +141,7 @@ package final class WindowContentRenderer {
         for family in fontManager.configuredFallbackFamilies {
             cascadeDescriptors.append(CTFontDescriptorCreateWithNameAndSize(family as CFString, ConversationMetrics.proseFontSize))
         }
+        cascadeDescriptors.append(CTFontDescriptorCreateWithNameAndSize("SymbolsNerdFontMono-Regular" as CFString, ConversationMetrics.proseFontSize))
         let promptDescriptor = CTFontDescriptorCreateCopyWithAttributes(
             CTFontCopyFontDescriptor(basePromptFont),
             [kCTFontCascadeListAttribute: cascadeDescriptors as CFArray] as CFDictionary
@@ -265,8 +266,10 @@ package final class WindowContentRenderer {
                 guard let symbol = NSImage(systemSymbolName: removing ? "xmark" : "photo", accessibilityDescription: nil)?
                     .withSymbolConfiguration(configuration) else { return false }
                 let size = symbol.size
-                symbol.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                                       width: size.width, height: size.height))
+                let fit = (size.width > bounds.width && size.width > 0) ? (bounds.width / size.width) : 1.0
+                let drawSize = NSSize(width: size.width * fit, height: size.height * fit)
+                symbol.draw(in: NSRect(x: bounds.midX - drawSize.width / 2, y: bounds.midY - drawSize.height / 2,
+                                       width: drawSize.width, height: drawSize.height))
                 return true
             }
             let result: RasterizeResult
