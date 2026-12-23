@@ -524,6 +524,40 @@ pub fn golden_structured_list_row(value: &StructuredListRow) -> GoldenValue {
     ])
 }
 
+pub fn golden_popover_action(value: &PopoverAction) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ActionID", GoldenValue::Bytes(value.action_id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("AccessibilityLabel", GoldenValue::Bytes(value.accessibility_label.clone())),
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+    ])
+}
+
+pub fn golden_popover_span(value: &PopoverSpan) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("LinkID", GoldenValue::Int(value.link_id)),
+        ("Text", GoldenValue::Bytes(value.text.clone())),
+    ])
+}
+
+pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("Level", GoldenValue::Int(u64::from(value.level))),
+        ("Value", GoldenValue::Int(u64::from(value.value))),
+        ("ID", GoldenValue::Int(value.id)),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Text", GoldenValue::Bytes(value.text.clone())),
+        ("Spans", GoldenValue::List(value.spans.iter().map(golden_popover_span).collect())),
+        ("Cells", GoldenValue::List(value.cells.iter().map(|e| GoldenValue::Bytes(e.clone())).collect())),
+    ])
+}
+
 pub fn golden_agent_queue_hint(value: &AgentQueueHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Action", GoldenValue::Int(u64::from(value.action.to_wire()))),
@@ -1445,6 +1479,28 @@ pub fn golden_gui_structured_list(value: &GuiStructuredList) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_popover_card(value: &GuiPopoverCard) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("SurfaceID", GoldenValue::Int(u64::from(value.surface_id.to_wire()))),
+        ("CardID", GoldenValue::Int(value.card_id)),
+        ("Offer", GoldenValue::Int(value.offer)),
+        ("Placement", GoldenValue::Int(u64::from(value.placement.to_wire()))),
+        ("SizeHint", GoldenValue::Int(u64::from(value.size_hint.to_wire()))),
+        ("ExtentKind", GoldenValue::Int(u64::from(value.extent_kind.to_wire()))),
+        ("ExtentValue", GoldenValue::Int(u64::from(value.extent_value))),
+        ("AnchorRow", GoldenValue::Int(u64::from(value.anchor_row))),
+        ("AnchorCol", GoldenValue::Int(u64::from(value.anchor_col))),
+        ("Focused", GoldenValue::Int(u64::from(value.focused))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("ScrollOffset", GoldenValue::Int(u64::from(value.scroll_offset))),
+        ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("Subtitle", GoldenValue::Bytes(value.subtitle.clone())),
+        ("Badge", GoldenValue::Bytes(value.badge.clone())),
+        ("Actions", GoldenValue::List(value.actions.iter().map(golden_popover_action).collect())),
+        ("Blocks", GoldenValue::List(value.blocks.iter().map(golden_popover_block).collect())),
+    ])
+}
+
 pub fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1721,6 +1777,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiPickerModePrefix" => decode_gui_picker_mode_prefix(&mut cursor).map(|v| golden_gui_picker_mode_prefix(&v)),
         "GuiPickerPreviewFields" => decode_gui_picker_preview_prefix(&mut cursor).map(|v| golden_gui_picker_preview_prefix(&v)),
         "GuiPickerQuery" => decode_gui_picker_query(&mut cursor).map(|v| golden_gui_picker_query(&v)),
+        "GuiPopoverCardFields" => decode_gui_popover_card(&mut cursor).map(|v| golden_gui_popover_card(&v)),
         "GuiQuickfixDrawerFields" => decode_gui_quickfix_drawer(&mut cursor).map(|v| golden_gui_quickfix_drawer(&v)),
         "GuiSearchStateFields" => decode_gui_search_state(&mut cursor).map(|v| golden_gui_search_state(&v)),
         "GuiSidebarsFields" => decode_gui_sidebars_prefix(&mut cursor).map(|v| golden_gui_sidebars_prefix(&v)),
@@ -2499,6 +2556,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_picker_query(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiPopoverCardFields" => Some(match decode_gui_popover_card(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_popover_card(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_popover_card(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

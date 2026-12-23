@@ -510,6 +510,40 @@ pub struct StructuredListRow {
     pub meta: Vec<u8>,
 }
 
+/// The `popover_action` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopoverAction {
+    pub action_id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub key: Vec<u8>,
+    pub accessibility_label: Vec<u8>,
+    pub tone: PopoverTone,
+}
+
+/// The `popover_span` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopoverSpan {
+    pub tone: PopoverTone,
+    pub flags: u8,
+    pub link_id: u64,
+    pub text: Vec<u8>,
+}
+
+/// The `popover_block` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopoverBlock {
+    pub kind: PopoverBlockKind,
+    pub tone: PopoverTone,
+    pub flags: u8,
+    pub level: u8,
+    pub value: u16,
+    pub id: u64,
+    pub label: Vec<u8>,
+    pub text: Vec<u8>,
+    pub spans: Vec<PopoverSpan>,
+    pub cells: Vec<Vec<u8>>,
+}
+
 /// The `agent_queue_hint` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentQueueHint {
@@ -1429,6 +1463,28 @@ pub struct GuiStructuredList {
     pub empty: EmptyList,
     pub replace_rows: u8,
     pub rows: Vec<StructuredListRow>,
+}
+
+/// The `gui_popover_card` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiPopoverCard {
+    pub surface_id: PopoverCardSurface,
+    pub card_id: u64,
+    pub offer: u64,
+    pub placement: PopoverPlacement,
+    pub size_hint: PopoverSize,
+    pub extent_kind: PopoverExtentKind,
+    pub extent_value: u16,
+    pub anchor_row: u16,
+    pub anchor_col: u16,
+    pub focused: u8,
+    pub flags: u8,
+    pub scroll_offset: u16,
+    pub title: Vec<u8>,
+    pub subtitle: Vec<u8>,
+    pub badge: Vec<u8>,
+    pub actions: Vec<PopoverAction>,
+    pub blocks: Vec<PopoverBlock>,
 }
 
 /// The `gui_task_review` command.

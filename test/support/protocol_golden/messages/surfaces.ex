@@ -76,6 +76,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       quickfix_drawer_fixtures() ++
       install_output_drawer_fixtures() ++
       structured_list_fixtures() ++
+      popover_card_fixtures() ++
       task_review_fixtures()
   end
 
@@ -1723,6 +1724,362 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         "gui_structured_list",
         label,
         Schema.command_fields("gui_structured_list", value)
+      )
+    end
+  end
+
+  # ── gui_popover_card ──────────────────────────────────────────────────────
+
+  defp popover_card_fixtures do
+    hover_actions = [
+      %{
+        action_id: "open",
+        label: "Open",
+        key: "gd",
+        accessibility_label: "Open definition",
+        tone: 1
+      },
+      %{
+        action_id: "actions",
+        label: "Actions",
+        key: "SPC c a",
+        accessibility_label: "",
+        tone: 0
+      },
+      %{
+        action_id: "copy",
+        label: "Copy",
+        key: "y",
+        accessibility_label: "Copy documentation",
+        tone: 2
+      },
+      %{
+        action_id: "close",
+        label: "Close",
+        key: "q",
+        accessibility_label: "Close hover",
+        tone: 2
+      }
+    ]
+
+    for {label, value} <- [
+          {"hidden",
+           %{
+             surface_id: 128,
+             card_id: 0,
+             offer: 0,
+             placement: 0,
+             size_hint: 1,
+             extent_kind: 0,
+             extent_value: 0,
+             anchor_row: 0,
+             anchor_col: 0,
+             focused: 0,
+             flags: 0,
+             scroll_offset: 0,
+             title: "",
+             subtitle: "",
+             badge: "",
+             actions: [],
+             blocks: []
+           }},
+          {"hover_rich_links",
+           %{
+             surface_id: 128,
+             card_id: 0,
+             offer: 17,
+             placement: 0,
+             size_hint: 1,
+             extent_kind: 0,
+             extent_value: 0,
+             anchor_row: 12,
+             anchor_col: 8,
+             focused: 1,
+             # no_shadow (0x10) | protect_caret (0x02) | selectable_text (0x01)
+             flags: 0x13,
+             scroll_offset: 3,
+             title: "Enum.map/2",
+             subtitle: "elixir · Elixir.Enum",
+             badge: "",
+             actions: hover_actions,
+             blocks: [
+               %{
+                 kind: 3,
+                 tone: 2,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "elixir",
+                 text: "spec",
+                 spans: [],
+                 cells: []
+               },
+               %{
+                 kind: 2,
+                 tone: 0,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "",
+                 text: "",
+                 spans: [
+                   %{tone: 16, flags: 0x05, link_id: 0, text: "@spec "},
+                   %{tone: 17, flags: 0x04, link_id: 0, text: "map"},
+                   %{tone: 25, flags: 0x04, link_id: 0, text: "("},
+                   %{tone: 18, flags: 0x1C, link_id: 42, text: "Enumerable.t()"},
+                   %{tone: 25, flags: 0x04, link_id: 0, text: ", "},
+                   %{tone: 24, flags: 0x02, link_id: 0, text: "fun"},
+                   %{tone: 25, flags: 0x04, link_id: 0, text: ") :: "},
+                   %{tone: 18, flags: 0x04, link_id: 0, text: "list()"}
+                 ],
+                 cells: []
+               },
+               %{
+                 kind: 0,
+                 tone: 0,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "",
+                 text: "",
+                 spans: [
+                   %{
+                     tone: 0,
+                     flags: 0,
+                     link_id: 0,
+                     text: "Returns a list where each element is the result of invoking "
+                   },
+                   %{tone: 1, flags: 0x01, link_id: 0, text: "fun"},
+                   %{tone: 0, flags: 0x08, link_id: 7, text: "café λ"}
+                 ],
+                 cells: []
+               }
+             ]
+           }},
+          {"signature_help",
+           %{
+             surface_id: 129,
+             card_id: 0,
+             offer: 23,
+             placement: 1,
+             size_hint: 0,
+             extent_kind: 0,
+             extent_value: 0,
+             anchor_row: 14,
+             anchor_col: 18,
+             focused: 0,
+             # occlude_pointer (0x08)
+             flags: 0x08,
+             scroll_offset: 0,
+             title: "Map.put(map, key, value)",
+             subtitle: "",
+             badge: "1/3",
+             actions: [],
+             blocks: [
+               %{
+                 kind: 0,
+                 tone: 2,
+                 # compact_hide (0x08)
+                 flags: 0x08,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "",
+                 text: "Puts the given value under key in map.",
+                 spans: [],
+                 cells: []
+               }
+             ]
+           }},
+          {"float_popup",
+           %{
+             surface_id: 130,
+             card_id: 0,
+             offer: 31,
+             placement: 2,
+             size_hint: 2,
+             extent_kind: 2,
+             extent_value: 18,
+             anchor_row: 4,
+             anchor_col: 10,
+             focused: 1,
+             # dismiss_on_outside_click (0x04) | selectable_text (0x01)
+             flags: 0x05,
+             scroll_offset: 0,
+             title: "Help",
+             subtitle: "Keys",
+             badge: "λ",
+             actions: [
+               %{
+                 action_id: "close",
+                 label: "Close",
+                 key: "Esc",
+                 accessibility_label: "Close popup",
+                 tone: 2
+               }
+             ],
+             blocks: [
+               %{
+                 kind: 1,
+                 tone: 8,
+                 flags: 0,
+                 level: 2,
+                 value: 0,
+                 id: 0,
+                 label: "",
+                 text: "Navigation",
+                 spans: [],
+                 cells: []
+               },
+               %{
+                 kind: 4,
+                 tone: 5,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "",
+                 text: "Press Esc to close.",
+                 spans: [],
+                 cells: []
+               },
+               %{
+                 kind: 5,
+                 tone: 0,
+                 flags: 0,
+                 level: 1,
+                 value: 0,
+                 id: 0,
+                 label: "•",
+                 text: "j / k scroll",
+                 spans: [],
+                 cells: []
+               }
+             ]
+           }},
+          {"extension_panel_blocks",
+           %{
+             surface_id: 131,
+             card_id: 0xFFFF_FFFF_FFFF_FFFF,
+             offer: 0xFFFF_FFFF_FFFF_FFFF,
+             placement: 3,
+             size_hint: 2,
+             extent_kind: 1,
+             extent_value: 0xFFFF,
+             anchor_row: 0xFFFF,
+             anchor_col: 0xFFFF,
+             focused: 1,
+             flags: 0x1F,
+             scroll_offset: 0xFFFF,
+             title: "Extension Status",
+             subtitle: @invalid_utf8,
+             badge: "done",
+             actions: [
+               %{
+                 action_id: "refresh",
+                 label: "Refresh",
+                 key: "r",
+                 accessibility_label: "Refresh panel",
+                 tone: 7
+               }
+             ],
+             blocks: [
+               %{
+                 kind: 8,
+                 tone: 2,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 1,
+                 label: "",
+                 text: "",
+                 spans: [],
+                 cells: ["Service", "State", "Latency"]
+               },
+               %{
+                 kind: 9,
+                 tone: 3,
+                 # selected (0x01)
+                 flags: 0x01,
+                 level: 0,
+                 value: 0,
+                 id: 2,
+                 label: "",
+                 text: "",
+                 spans: [],
+                 cells: ["indexer", "error", "12ms"]
+               },
+               %{
+                 kind: 7,
+                 tone: 4,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 3,
+                 label: "Warning",
+                 text: @invalid_utf8,
+                 spans: [],
+                 cells: []
+               },
+               %{
+                 kind: 10,
+                 tone: 6,
+                 flags: 0,
+                 level: 0,
+                 value: 0xFFFF,
+                 id: 4,
+                 label: "Indexing",
+                 text: "75%",
+                 spans: [],
+                 cells: []
+               },
+               %{
+                 kind: 11,
+                 tone: 1,
+                 # expanded (0x04) | expandable (0x02)
+                 flags: 0x06,
+                 level: 2,
+                 value: 0,
+                 id: 0xFFFF_FFFF_FFFF_FFFF,
+                 label: "lib/",
+                 text: "2 files",
+                 spans: [],
+                 cells: []
+               },
+               %{
+                 kind: 6,
+                 tone: 2,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "",
+                 text: "",
+                 spans: [],
+                 cells: []
+               },
+               %{
+                 kind: 12,
+                 tone: 0,
+                 flags: 0,
+                 level: 0,
+                 value: 0,
+                 id: 0,
+                 label: "No issues",
+                 text: "Everything is up to date.",
+                 spans: [],
+                 cells: []
+               }
+             ]
+           }}
+        ] do
+      Messages.documented_inbound(
+        "gui_popover_card",
+        label,
+        Schema.command_fields("gui_popover_card", value)
       )
     end
   end

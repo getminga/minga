@@ -87,6 +87,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB7` | gui_drop_result | variable | Answer one `drop_files` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
 | `0xBA` | gui_install_output_drawer | variable | Commit one extension's install output drawer: its stage, hints and lines appended by id; see [GUI protocol](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) |
 | `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix) with hints, optional empty state and rows retained per offer; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
+| `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
 
 ### BEAM → Frontend (Config Commands)
 
