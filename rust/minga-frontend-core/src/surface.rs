@@ -149,6 +149,8 @@ impl SurfaceKind {
                     minga_wire::generated::enums::StructuredListSurface::Quickfix => {
                         K::QuickfixDrawer
                     }
+                    #[allow(unreachable_patterns)]
+                    _ => return None,
                 };
                 (kind, Some(d.offer != 0))
             }

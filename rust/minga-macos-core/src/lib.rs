@@ -2068,11 +2068,10 @@ mod ffi_tests {
                     id: 2,
                     glyph: StructuredListGlyph::Info,
                     tone: StructuredListTone::Info,
-                    flags: 0x00,
                     title: b"unused".to_vec(),
-                    subtitle: Vec::new(),
                     badge: b"elixir".to_vec(),
                     meta: b"1:5".to_vec(),
+                    ..StructuredListRow::default()
                 }],
             }),
             Command::GuiStructuredList(GuiStructuredList {
@@ -2094,8 +2093,7 @@ mod ffi_tests {
                     flags: 0x03,
                     title: b"lib/a.ex:3".to_vec(),
                     subtitle: b"found".to_vec(),
-                    badge: Vec::new(),
-                    meta: Vec::new(),
+                    ..StructuredListRow::default()
                 }],
             }),
             output(true, 1, &[1, 3]),
