@@ -1,9 +1,9 @@
 import CMingaMacosCore
 import Foundation
 
-// The editor popups of a chrome snapshot: completion (0x73) with its selection (0xA6), the hover popup (0x81) with its offer (0x96), signature help (0x82) and the float popup (0x83).
+// The editor popups of a chrome snapshot: completion (0x73) with its selection (0xA6).
 //
-// Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` while the popup is hidden or no frame since the last keyframe sent it. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a popup only when it does not. Completion keeps the selection merged into it under the identity of its `gui_completion` command, and `completionSelection` with `hasSameCompletionSelection(as:)` is the selection as sent, landed or not, so the shell reconciles its local navigation preview with each selection once. The hover holds the offer the core paired with it. `nil` for `previous` stands for the empty chrome before any frame.
+// Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` while the popup is hidden or no frame since the last keyframe sent it. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a popup only when it does not. Completion keeps the selection merged into it under the identity of its `gui_completion` command, and `completionSelection` with `hasSameCompletionSelection(as:)` is the selection as sent, landed or not, so the shell reconciles its local navigation preview with each selection once. `nil` for `previous` stands for the empty chrome before any frame.
 
 extension MingaChromeSnapshot {
     private func richLines(source: UInt8, count: Int) -> [MingaRichLine] {
@@ -69,79 +69,6 @@ extension MingaChromeSnapshot {
     public func hasSameCompletionSelection(as previous: MingaChromeSnapshot?) -> Bool {
         minga_chrome_snapshot_same_completion_selection(handle, previous?.handle)
     }
-
-    // MARK: Hover
-
-    /// The visible hover popup with the offer the core paired with it, or `nil` while it is hidden.
-    public var hover: MingaHoverPopup? {
-        var raw = CMingaMacosCore.MingaHoverPopup()
-        guard minga_chrome_snapshot_hover(handle, &raw) else { return nil }
-        let offer = raw.has_offer
-            ? MingaHoverOffer(
-                id: raw.offer_id, flags: raw.offer_flags, openLabel: MingaText.string(raw.open_label),
-                openKey: MingaText.string(raw.open_key), actionsKey: MingaText.string(raw.actions_key)
-            )
-            : nil
-        return MingaHoverPopup(
-            anchorRow: raw.anchor_row, anchorCol: raw.anchor_col, focused: raw.focused != 0,
-            scrollOffset: raw.scroll_offset,
-            lines: richLines(source: UInt8(MINGA_RICH_LINES_HOVER), count: raw.line_count), offer: offer
-        )
-    }
-
-    /// Whether this snapshot holds the very hover `previous` holds, its offer included.
-    public func hasSameHover(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_hover(handle, previous?.handle)
-    }
-
-    // MARK: Signature help
-
-    /// The visible signature help, or `nil` while it is hidden.
-    public var signatureHelp: MingaSignatureHelp? {
-        var raw = CMingaMacosCore.MingaSignatureHelp()
-        guard minga_chrome_snapshot_signature_help(handle, &raw) else { return nil }
-        let signatures = (0..<raw.signature_count).compactMap { index -> MingaSignature? in
-            var signature = CMingaMacosCore.MingaSignature()
-            guard minga_chrome_snapshot_signature(handle, index, &signature) else { return nil }
-            let parameters = (0..<signature.parameter_count).compactMap { item -> MingaSignatureParameter? in
-                var parameter = CMingaMacosCore.MingaSignature()
-                guard minga_chrome_snapshot_signature_parameter(handle, index, item, &parameter) else { return nil }
-                return MingaSignatureParameter(label: MingaText.string(parameter.label), documentation: MingaText.string(parameter.documentation))
-            }
-            return MingaSignature(
-                label: MingaText.string(signature.label), documentation: MingaText.string(signature.documentation),
-                parameters: parameters
-            )
-        }
-        return MingaSignatureHelp(
-            anchorRow: raw.anchor_row, anchorCol: raw.anchor_col, activeSignature: raw.active_signature,
-            activeParameter: raw.active_parameter, signatures: signatures
-        )
-    }
-
-    /// Whether this snapshot holds the very signature help `previous` holds.
-    public func hasSameSignatureHelp(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_signature_help(handle, previous?.handle)
-    }
-
-    // MARK: Float popup
-
-    /// The visible float popup, or `nil` while it is hidden.
-    public var floatPopup: MingaFloatPopup? {
-        var raw = CMingaMacosCore.MingaFloatPopup()
-        guard minga_chrome_snapshot_float_popup(handle, &raw) else { return nil }
-        let lines = (0..<raw.line_count).compactMap { index -> String? in
-            var line = CMingaMacosCore.MingaBytes()
-            guard minga_chrome_snapshot_float_popup_line(handle, index, &line) else { return nil }
-            return MingaText.string(line)
-        }
-        return MingaFloatPopup(width: raw.width, height: raw.height, title: MingaText.string(raw.title), lines: lines)
-    }
-
-    /// Whether this snapshot holds the very float popup `previous` holds.
-    public func hasSameFloatPopup(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_float_popup(handle, previous?.handle)
-    }
 }
 
 /// One styled run of documentation. `style` is the wire byte; `rgb` and `flags` (bit 0 bold, 1 italic, 2 underline) are set for style 13, `linkID` for styles 14 and 15, and are 0 otherwise.
@@ -194,53 +121,4 @@ public struct MingaCompletionSelection: Sendable, Equatable {
     public let generation: UInt32
     public let selectedItemID: String
     public let documentation: [MingaRichLine]
-}
-
-/// The offer a hover footer shows. `flags`: 0x01 Actions, 0x02 Focus, 0x04 Copy, 0x08 Close, 0x10 links navigate.
-public struct MingaHoverOffer: Sendable, Equatable {
-    public let id: UInt64
-    public let flags: UInt8
-    public let openLabel: String
-    public let openKey: String
-    public let actionsKey: String
-}
-
-/// The visible hover popup and its offer.
-public struct MingaHoverPopup: Sendable, Equatable {
-    public let anchorRow: UInt16
-    public let anchorCol: UInt16
-    public let focused: Bool
-    public let scrollOffset: UInt16
-    public let lines: [MingaRichLine]
-    public let offer: MingaHoverOffer?
-}
-
-/// One parameter of a signature.
-public struct MingaSignatureParameter: Sendable, Equatable {
-    public let label: String
-    public let documentation: String
-}
-
-/// One function signature.
-public struct MingaSignature: Sendable, Equatable {
-    public let label: String
-    public let documentation: String
-    public let parameters: [MingaSignatureParameter]
-}
-
-/// The visible signature help.
-public struct MingaSignatureHelp: Sendable, Equatable {
-    public let anchorRow: UInt16
-    public let anchorCol: UInt16
-    public let activeSignature: UInt8
-    public let activeParameter: UInt8
-    public let signatures: [MingaSignature]
-}
-
-/// The visible float popup, in cells.
-public struct MingaFloatPopup: Sendable, Equatable {
-    public let width: UInt16
-    public let height: UInt16
-    public let title: String
-    public let lines: [String]
 }

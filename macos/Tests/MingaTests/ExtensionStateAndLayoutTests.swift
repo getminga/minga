@@ -30,26 +30,6 @@ func overlayEntry(
     )
 }
 
-func panelEntry(
-    id: String = "p",
-    title: String = "",
-    position: UInt8,
-    visible: Bool = true,
-    blocks: [Wire.PanelContentBlock] = []
-) -> Wire.ExtensionPanelEntry {
-    Wire.ExtensionPanelEntry(
-        extensionName: "ext",
-        panelID: id,
-        title: title,
-        position: position,
-        sizeType: 0,
-        sizeValue: 30,
-        visible: visible,
-        blocks: blocks
-    )
-}
-
-
 // MARK: - ExtensionOverlayState
 
 @Suite("ExtensionOverlayState")

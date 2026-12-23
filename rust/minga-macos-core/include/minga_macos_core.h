@@ -1150,7 +1150,6 @@ bool minga_chrome_snapshot_same_task_review(const MingaChromeSnapshot *snapshot,
 bool minga_chrome_snapshot_same_task_review_nodes(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
 /** Sources of styled documentation lines for `minga_chrome_snapshot_rich_line`. */
-#define MINGA_RICH_LINES_HOVER 0
 #define MINGA_RICH_LINES_COMPLETION 1
 #define MINGA_RICH_LINES_COMPLETION_SELECTION 2
 
@@ -1205,44 +1204,6 @@ typedef struct MingaRichSegment {
     MingaBytes text;
 } MingaRichSegment;
 
-/** The visible hover popup and, when `has_offer`, its footer offer. Its lines are read from `MINGA_RICH_LINES_HOVER`. */
-typedef struct MingaHoverPopup {
-    uint16_t anchor_row;
-    uint16_t anchor_col;
-    uint8_t focused;
-    uint16_t scroll_offset;
-    size_t line_count;
-    bool has_offer;
-    uint64_t offer_id;
-    uint8_t offer_flags;
-    MingaBytes open_label;
-    MingaBytes open_key;
-    MingaBytes actions_key;
-} MingaHoverPopup;
-
-typedef struct MingaSignatureHelp {
-    uint16_t anchor_row;
-    uint16_t anchor_col;
-    uint8_t active_signature;
-    uint8_t active_parameter;
-    size_t signature_count;
-} MingaSignatureHelp;
-
-/** One signature, or one of its parameters with `parameter_count` 0. */
-typedef struct MingaSignature {
-    MingaBytes label;
-    MingaBytes documentation;
-    size_t parameter_count;
-} MingaSignature;
-
-/** The visible float popup, in cells. */
-typedef struct MingaFloatPopup {
-    uint16_t width;
-    uint16_t height;
-    MingaBytes title;
-    size_t line_count;
-} MingaFloatPopup;
-
 bool minga_chrome_snapshot_completion(const MingaChromeSnapshot *snapshot, MingaCompletion *out);
 bool minga_chrome_snapshot_completion_item(const MingaChromeSnapshot *snapshot, size_t index, MingaCompletionItem *out);
 bool minga_chrome_snapshot_completion_item_match_range(const MingaChromeSnapshot *snapshot, size_t item, size_t index, MingaCompletionMatchRange *out);
@@ -1252,16 +1213,6 @@ bool minga_chrome_snapshot_completion_selection(const MingaChromeSnapshot *snaps
 bool minga_chrome_snapshot_same_completion_selection(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_rich_line(const MingaChromeSnapshot *snapshot, uint8_t source, size_t index, MingaRichLine *out);
 bool minga_chrome_snapshot_rich_segment(const MingaChromeSnapshot *snapshot, uint8_t source, size_t line, size_t index, MingaRichSegment *out);
-bool minga_chrome_snapshot_hover(const MingaChromeSnapshot *snapshot, MingaHoverPopup *out);
-/** Whether both hold the very hover one frame committed, its offer included. */
-bool minga_chrome_snapshot_same_hover(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-bool minga_chrome_snapshot_signature_help(const MingaChromeSnapshot *snapshot, MingaSignatureHelp *out);
-bool minga_chrome_snapshot_signature(const MingaChromeSnapshot *snapshot, size_t index, MingaSignature *out);
-bool minga_chrome_snapshot_signature_parameter(const MingaChromeSnapshot *snapshot, size_t signature, size_t index, MingaSignature *out);
-bool minga_chrome_snapshot_same_signature_help(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-bool minga_chrome_snapshot_float_popup(const MingaChromeSnapshot *snapshot, MingaFloatPopup *out);
-bool minga_chrome_snapshot_float_popup_line(const MingaChromeSnapshot *snapshot, size_t index, MingaBytes *out);
-bool minga_chrome_snapshot_same_float_popup(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
 /** The last file tree command, hidden or not. `tree_flags` and `tree_state` are the wire bytes; `selected_id` and `focused` are the command's, replaced by a selection merged since. */
 typedef struct MingaFileTree {
@@ -1749,7 +1700,7 @@ bool minga_chrome_snapshot_theme_color(const MingaChromeSnapshot *snapshot, size
 /** Whether both hold the very theme one gui_theme set; a theme sent again, even unchanged, is a new one. */
 bool minga_chrome_snapshot_same_theme(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
-/* --- Extension overlays (0x9C) and panels (0x9D) --- */
+/* --- Extension overlays (0x9C) --- */
 
 /** The last extension overlay list since the last keyframe: how many overlays it holds. */
 typedef struct MingaExtensionOverlay {
@@ -1769,60 +1720,9 @@ typedef struct MingaExtensionOverlayEntry {
     MingaBytes content;
 } MingaExtensionOverlayEntry;
 
-/** The last extension panel list since the last keyframe: how many panels it holds, visible or not. */
-typedef struct MingaExtensionPanels {
-    size_t count;
-} MingaExtensionPanels;
-
-/** One extension panel. `position` is the wire byte (0 bottom, 1 right, 2 floating), `size_type` 0 percent and 1 lines, `visible` 1 when it shows. */
-typedef struct MingaExtensionPanel {
-    MingaBytes extension;
-    MingaBytes panel_id;
-    MingaBytes title;
-    uint8_t position;
-    uint8_t size_type;
-    uint8_t size_value;
-    uint8_t visible;
-    size_t block_count;
-} MingaExtensionPanel;
-
-/** One panel content block. `kind` is the wire byte: 0 text (`text`), 1 styled text (`item_count` runs), 2 table (`item_count` columns, `row_count` rows of that many cells, `selected` 0xFFFF for none), 3 key-value (`item_count` pairs), 4 separator, 5 progress (`text` the label, `percent` hundredths), 6 tree (`item_count` nodes, content not exposed), 255 unknown. */
-typedef struct MingaExtensionPanelBlock {
-    uint8_t kind;
-    MingaBytes text;
-    uint16_t percent;
-    size_t item_count;
-    uint16_t row_count;
-    uint16_t selected;
-} MingaExtensionPanelBlock;
-
-/** One styled run; `fg` is 0xRRGGBB, `bold` and `italic` 1 when set. */
-typedef struct MingaExtensionStyledRun {
-    MingaBytes text;
-    uint32_t fg;
-    uint8_t bold;
-    uint8_t italic;
-} MingaExtensionStyledRun;
-
-/** One key-value pair. */
-typedef struct MingaExtensionKeyValue {
-    MingaBytes key;
-    MingaBytes value;
-} MingaExtensionKeyValue;
-
 bool minga_chrome_snapshot_extension_overlay(const MingaChromeSnapshot *snapshot, MingaExtensionOverlay *out);
 bool minga_chrome_snapshot_extension_overlay_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaExtensionOverlayEntry *out);
 bool minga_chrome_snapshot_same_extension_overlay(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-bool minga_chrome_snapshot_extension_panels(const MingaChromeSnapshot *snapshot, MingaExtensionPanels *out);
-bool minga_chrome_snapshot_extension_panel(const MingaChromeSnapshot *snapshot, size_t index, MingaExtensionPanel *out);
-bool minga_chrome_snapshot_extension_panel_block(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, MingaExtensionPanelBlock *out);
-bool minga_chrome_snapshot_extension_panel_styled_run(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t run, MingaExtensionStyledRun *out);
-/** Writes a column title of a table block. */
-bool minga_chrome_snapshot_extension_panel_table_column(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t column, MingaBytes *out);
-/** Writes a table cell, counting the rows one after another, each as many cells long as the table has columns. */
-bool minga_chrome_snapshot_extension_panel_table_cell(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t cell, MingaBytes *out);
-bool minga_chrome_snapshot_extension_panel_key_value(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t pair, MingaExtensionKeyValue *out);
-bool minga_chrome_snapshot_same_extension_panels(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
 /* --- Agent conversation (gui_agent_chat 0x78) --- */
 

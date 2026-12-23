@@ -83,33 +83,6 @@ impl ConfigValue {
     }
 }
 
-/// What an extension panel action was invoked on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PanelActionContext {
-    None,
-    /// A row index.
-    Index(u16),
-    /// A node id, at most 255 bytes.
-    Node(Vec<u8>),
-}
-
-impl PanelActionContext {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-        match self {
-            PanelActionContext::None => {}
-            PanelActionContext::Index(index) => {
-                out.push(1);
-                write_u16(out, *index);
-            }
-            PanelActionContext::Node(id) => {
-                out.push(2);
-                check!(write_string8(out, id));
-            }
-        }
-        Ok(())
-    }
-}
-
 /// The outcome of a native file dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDialogOutcome {
@@ -815,10 +788,6 @@ pub enum GuiAction {
     GitPullAndRetry {
         toast_id: u64,
     },
-    HoverOpenAction {
-        offer_id: u64,
-        action_id: u16,
-    },
     FileTreeDrop {
         target_index: u16,
         target_path_hash: u32,
@@ -857,11 +826,6 @@ pub enum GuiAction {
     FontSizeAdjust {
         adjustment: FontSizeAdjustment,
     },
-    ExtensionPanelAction {
-        extension: Vec<u8>,
-        action: Vec<u8>,
-        context: PanelActionContext,
-    },
     SearchQuery {
         session_id: u32,
         edit_seq: u32,
@@ -883,7 +847,6 @@ pub enum GuiAction {
         /// Written after the action with no length of its own.
         payload: Vec<u8>,
     },
-    FloatPopupDismiss,
     SystemWillUnmount {
         path: Vec<u8>,
     },
@@ -1033,9 +996,6 @@ pub enum GuiAction {
         offer: u64,
         command: InstallOutputDrawerCommand,
     },
-    HoverFocus {
-        offer_id: u64,
-    },
     AgentFolderRecovery {
         message_id: u32,
         folder_recovery_offer: [u8; 16],
@@ -1098,7 +1058,6 @@ impl GuiAction {
             GuiAction::GitFetch { .. } => op::GUI_ACTION_GIT_FETCH,
             GuiAction::GitCommitAmend { .. } => op::GUI_ACTION_GIT_COMMIT_AMEND,
             GuiAction::GitPullAndRetry { .. } => op::GUI_ACTION_GIT_PULL_AND_RETRY,
-            GuiAction::HoverOpenAction { .. } => op::GUI_ACTION_HOVER_OPEN_ACTION,
             GuiAction::FileTreeDrop { .. } => op::GUI_ACTION_FILE_TREE_DROP,
             GuiAction::FoldToggleAtLine { .. } => op::GUI_ACTION_FOLD_TOGGLE_AT_LINE,
             GuiAction::GitOpenDiff(_) => op::GUI_ACTION_GIT_OPEN_DIFF,
@@ -1109,7 +1068,6 @@ impl GuiAction {
             GuiAction::PowerThermalState { .. } => op::GUI_ACTION_POWER_THERMAL_STATE,
             GuiAction::ObservatoryInspect { .. } => op::GUI_ACTION_OBSERVATORY_INSPECT,
             GuiAction::FontSizeAdjust { .. } => op::GUI_ACTION_FONT_SIZE_ADJUST,
-            GuiAction::ExtensionPanelAction { .. } => op::GUI_ACTION_EXTENSION_PANEL_ACTION,
             GuiAction::SearchQuery { .. } => op::GUI_ACTION_SEARCH_QUERY,
             GuiAction::SearchNext => op::GUI_ACTION_SEARCH_NEXT,
             GuiAction::SearchPrev => op::GUI_ACTION_SEARCH_PREV,
@@ -1117,7 +1075,6 @@ impl GuiAction {
             GuiAction::SearchReplaceAll { .. } => op::GUI_ACTION_SEARCH_REPLACE_ALL,
             GuiAction::SearchDismiss => op::GUI_ACTION_SEARCH_DISMISS,
             GuiAction::ExtensionAction { .. } => op::GUI_ACTION_EXTENSION_ACTION,
-            GuiAction::FloatPopupDismiss => op::GUI_ACTION_FLOAT_POPUP_DISMISS,
             GuiAction::SystemWillUnmount { .. } => op::GUI_ACTION_SYSTEM_WILL_UNMOUNT,
             GuiAction::EmptyStateActivate { .. } => op::GUI_ACTION_EMPTY_STATE_ACTIVATE,
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
@@ -1156,7 +1113,6 @@ impl GuiAction {
             GuiAction::InstallOutputDrawerAction { .. } => {
                 op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION
             }
-            GuiAction::HoverFocus { .. } => op::GUI_ACTION_HOVER_FOCUS,
             GuiAction::AgentFolderRecovery { .. } => op::GUI_ACTION_AGENT_FOLDER_RECOVERY,
             GuiAction::TaskReviewAction { .. } => op::GUI_ACTION_TASK_REVIEW_ACTION,
             GuiAction::AgentOpenTranscriptSource { .. } => {
@@ -1186,7 +1142,6 @@ impl GuiAction {
             | GuiAction::SearchNext
             | GuiAction::SearchPrev
             | GuiAction::SearchDismiss
-            | GuiAction::FloatPopupDismiss
             | GuiAction::ChatScrolledAwayFromBottom
             | GuiAction::ChatReturnedToBottom => {}
             GuiAction::ChatVisibleAnchor {
@@ -1241,13 +1196,6 @@ impl GuiAction {
                 check!(write_string16(out, message));
             }
             GuiAction::GitPullAndRetry { toast_id } => write_u64(out, *toast_id),
-            GuiAction::HoverOpenAction {
-                offer_id,
-                action_id,
-            } => {
-                write_u64(out, *offer_id);
-                write_u16(out, *action_id);
-            }
             GuiAction::FileTreeDrop {
                 target_index,
                 target_path_hash,
@@ -1297,15 +1245,6 @@ impl GuiAction {
                 FontSizeAdjustment::Increase => out.push(1),
                 FontSizeAdjustment::Reset => out.push(2),
             },
-            GuiAction::ExtensionPanelAction {
-                extension,
-                action,
-                context,
-            } => {
-                check!(write_string8(out, extension));
-                check!(write_string8(out, action));
-                check!(context.encode(out));
-            }
             GuiAction::SearchQuery {
                 session_id,
                 edit_seq,
@@ -1664,7 +1603,6 @@ impl GuiAction {
                 out.push(kind);
                 write_u32(out, line);
             }
-            GuiAction::HoverFocus { offer_id } => write_u64(out, *offer_id),
             GuiAction::TaskReviewAction {
                 window_id,
                 generation,

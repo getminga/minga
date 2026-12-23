@@ -38,15 +38,11 @@ use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
 use minga_wire::hand::gui_completion_selection::GuiCompletionSelection;
 use minga_wire::hand::gui_drop_result::{DropOutcome, GuiDropResult};
 use minga_wire::hand::gui_file_location_action::{FileLocationKind, GuiFileLocationAction};
-use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
-use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
-use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine, PreviewSegment};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_request::{GuiRequest, RequestType};
-use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, Signature, SignatureHelp};
 use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
 };
@@ -58,7 +54,6 @@ use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
 use minga_wire::hand::presentation_operation::{Postcondition, PresentationOperation};
 use minga_wire::hand::register_font::RegisterFont;
-use minga_wire::hand::rich_lines;
 use minga_wire::hand::set_link_cursor::SetLinkCursor;
 use minga_wire::hand::set_title::SetTitle;
 use minga_wire::hand::window_rows::{RowBuffer, RowSplices, WindowSections};
@@ -2352,9 +2347,8 @@ fn picker_stages_selection_by_generation_and_item_id_and_clears_on_close_or_keyf
 }
 
 #[test]
-fn extension_overlay_and_panel_visibility_track_independently() {
+fn extension_overlay_visibility_tracks_entries() {
     use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
-    use minga_wire::hand::gui_extension_panel::{ExtensionPanel, GuiExtensionPanel};
 
     let mut model = Model::new();
     let mut chrome = Chrome::default();
@@ -2364,21 +2358,11 @@ fn extension_overlay_and_panel_visibility_track_independently() {
         })
     };
     let empty_overlay = || Command::GuiExtensionOverlay(GuiExtensionOverlay::default());
-    let non_empty_panel = || {
-        Command::GuiExtensionPanel(GuiExtensionPanel {
-            panels: vec![ExtensionPanel::default()],
-        })
-    };
-    let empty_panel = || Command::GuiExtensionPanel(GuiExtensionPanel::default());
 
-    // Non-empty overlay followed by empty panel in one frame keeps Extension open.
     publish(
         &mut model,
         &mut chrome,
-        &keyframe(
-            1,
-            vec![resident_window(1), non_empty_overlay(), empty_panel()],
-        ),
+        &keyframe(1, vec![resident_window(1), non_empty_overlay()]),
     )
     .unwrap();
     assert!(chrome.is_open(SurfaceKind::Extension));
@@ -2387,22 +2371,24 @@ fn extension_overlay_and_panel_visibility_track_independently() {
         0
     );
 
-    // Non-empty panel followed by empty overlay keeps Extension open.
+    publish(&mut model, &mut chrome, &delta(2, vec![empty_overlay()])).unwrap();
+    assert!(!chrome.is_open(SurfaceKind::Extension));
+    assert_eq!(
+        chrome.open_surfaces_mask() & SurfaceKind::Extension.bit(),
+        0
+    );
+
     publish(
         &mut model,
         &mut chrome,
-        &delta(2, vec![non_empty_panel(), empty_overlay()]),
+        &delta(3, vec![non_empty_overlay()]),
     )
     .unwrap();
     assert!(chrome.is_open(SurfaceKind::Extension));
-
-    // Re-opening overlay while closing panel keeps Extension open.
-    publish(
-        &mut model,
-        &mut chrome,
-        &delta(3, vec![non_empty_overlay(), empty_panel()]),
-    )
-    .unwrap();
+    assert_ne!(
+        chrome.open_surfaces_mask() & SurfaceKind::Extension.bit(),
+        0
+    );
     assert!(chrome.is_open(SurfaceKind::Extension));
 
     // Closing the last open sub-surface closes Extension.
@@ -2805,12 +2791,9 @@ fn chrome_resource_budget_counts_task_review_nodes_and_retained_copies() {
 }
 
 #[test]
-fn extension_overlay_and_panel_are_held_until_a_keyframe_leaves_them_out() {
+fn extension_overlay_is_held_until_a_keyframe_leaves_it_out() {
     use minga_wire::generated::enums::ExtensionOverlayShape;
     use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
-    use minga_wire::hand::gui_extension_panel::{
-        Block, ExtensionPanel, GuiExtensionPanel, PanelPosition, PanelSize,
-    };
 
     let overlay = GuiExtensionOverlay {
         entries: vec![ExtensionOverlayEntry {
@@ -2825,18 +2808,6 @@ fn extension_overlay_and_panel_are_held_until_a_keyframe_leaves_them_out() {
             content: b"\xFFab".to_vec(),
         }],
     };
-    let panel = GuiExtensionPanel {
-        panels: vec![ExtensionPanel {
-            extension: b"todo".to_vec(),
-            panel_id: b"list".to_vec(),
-            title: b"Todo".to_vec(),
-            position: PanelPosition::Right,
-            size: PanelSize::Lines(12),
-            // A hidden panel is held as sent; the shell decides not to draw it.
-            visible: 0,
-            blocks: vec![Block::Text(b"one".to_vec()), Block::Separator],
-        }],
-    };
     let mut model = Model::new();
     let mut chrome = Chrome::default();
     publish(
@@ -2847,22 +2818,19 @@ fn extension_overlay_and_panel_are_held_until_a_keyframe_leaves_them_out() {
             vec![
                 resident_window(1),
                 Command::GuiExtensionOverlay(overlay.clone()),
-                Command::GuiExtensionPanel(panel.clone()),
             ],
         ),
     )
     .unwrap();
     assert_eq!(chrome.extension_overlay(), Some(&overlay));
-    assert_eq!(chrome.extension_panel(), Some(&panel));
     assert!(chrome.is_open(SurfaceKind::Extension));
 
-    // A delta that sends neither keeps the very commands the keyframe sent.
+    // A delta that sends none keeps the very command the keyframe sent.
     let before = chrome.clone();
     publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
     assert!(chrome.same_extension_overlay_command(&before));
-    assert!(chrome.same_extension_panel_command(&before));
 
-    // Sending the same overlay again is a new command; the panel stays the one the keyframe sent.
+    // Sending the same overlay again is a new command.
     publish(
         &mut model,
         &mut chrome,
@@ -2870,10 +2838,9 @@ fn extension_overlay_and_panel_are_held_until_a_keyframe_leaves_them_out() {
     )
     .unwrap();
     assert!(!chrome.same_extension_overlay_command(&before));
-    assert!(chrome.same_extension_panel_command(&before));
     assert_eq!(chrome.extension_overlay(), Some(&overlay));
 
-    // A keyframe that leaves them out starts without them.
+    // A keyframe that leaves it out starts without it.
     publish(
         &mut model,
         &mut chrome,
@@ -2881,7 +2848,6 @@ fn extension_overlay_and_panel_are_held_until_a_keyframe_leaves_them_out() {
     )
     .unwrap();
     assert_eq!(chrome.extension_overlay(), None);
-    assert_eq!(chrome.extension_panel(), None);
     assert!(!chrome.is_open(SurfaceKind::Extension));
     assert!(chrome.same_extension_overlay_command(&Chrome::default()));
 }
@@ -3928,220 +3894,6 @@ fn completion_selection_lands_only_on_the_completion_of_its_generation_that_hold
             assert!(cleared.completion().is_none() && cleared.completion_selection().is_none());
         }
     }
-}
-
-fn hover_popup(text: &[u8]) -> Command {
-    Command::GuiHoverPopup(GuiHoverPopup::Visible(HoverPopup {
-        anchor_row: 2,
-        anchor_col: 5,
-        lines: rich_lines::decode_lines(&rich_line(0, None, text)).unwrap(),
-        ..HoverPopup::default()
-    }))
-}
-
-fn hover_offer(offer_id: u64) -> Command {
-    Command::GuiHoverAction(GuiHoverAction::Offer(HoverOffer {
-        offer_id,
-        flags: 0x01,
-        open_label: b"Open".to_vec(),
-        ..HoverOffer::default()
-    }))
-}
-
-#[test]
-fn hover_action_merges_into_the_open_popup_whatever_its_place_in_the_frame() {
-    let mut model = Model::new();
-    let empty = Chrome::default();
-    let offer_of = |chrome: &Chrome| {
-        chrome
-            .hover()
-            .and_then(|h| h.offer.as_ref().map(|o| o.offer_id))
-    };
-
-    // An action with no popup open is ignored.
-    let alone = stage(
-        &mut model,
-        &empty,
-        &keyframe(1, vec![resident_window(1), hover_offer(5)]),
-    )
-    .unwrap()
-    .chrome;
-    assert!(alone.hover().is_none() && alone.same_hover_command(&empty));
-
-    // An action before its popup in one frame still lands on it.
-    let shown = stage(
-        &mut model,
-        &alone,
-        &delta(2, vec![hover_offer(9), hover_popup(b"one")]),
-    )
-    .unwrap()
-    .chrome;
-    assert!(shown.is_open(SurfaceKind::Hover));
-    assert_eq!(offer_of(&shown), Some(9));
-    assert_eq!(
-        shown.hover().unwrap().popup.lines[0].segments[0].text,
-        b"one"
-    );
-
-    // A popup command without an action keeps the earlier offer.
-    let moved = stage(&mut model, &shown, &delta(3, vec![hover_popup(b"two")]))
-        .unwrap()
-        .chrome;
-    assert!(!moved.same_hover_command(&shown));
-    assert_eq!(offer_of(&moved), Some(9));
-
-    // An action alone replaces the offer on the open popup; no offer clears it.
-    let replaced = stage(&mut model, &moved, &delta(4, vec![hover_offer(11)]))
-        .unwrap()
-        .chrome;
-    assert_eq!(offer_of(&replaced), Some(11));
-    assert_eq!(
-        replaced.hover().unwrap().popup,
-        moved.hover().unwrap().popup
-    );
-    let cleared = stage(
-        &mut model,
-        &replaced,
-        &delta(5, vec![Command::GuiHoverAction(GuiHoverAction::NoOffer)]),
-    )
-    .unwrap()
-    .chrome;
-    assert!(cleared.hover().is_some() && offer_of(&cleared).is_none());
-
-    // A frame with no hover command keeps the very hover.
-    let kept = stage(&mut model, &cleared, &delta(6, vec![]))
-        .unwrap()
-        .chrome;
-    assert!(kept.same_hover_command(&cleared));
-
-    // A hidden popup hides it, its offer with it, and a later popup starts without one.
-    let hidden = stage(
-        &mut model,
-        &kept,
-        &delta(
-            7,
-            vec![
-                hover_offer(12),
-                Command::GuiHoverPopup(GuiHoverPopup::Hidden),
-            ],
-        ),
-    )
-    .unwrap()
-    .chrome;
-    assert!(hidden.hover().is_none() && !hidden.is_open(SurfaceKind::Hover));
-    let reopened = stage(&mut model, &hidden, &delta(8, vec![hover_popup(b"three")]))
-        .unwrap()
-        .chrome;
-    assert!(offer_of(&reopened).is_none());
-
-    // A link to a footer action refuses the frame: link ids start at 2, and 0 and 1 name Open and Actions.
-    let footer_link = Command::GuiHoverPopup(GuiHoverPopup::Visible(HoverPopup {
-        lines: rich_lines::decode_lines(&rich_line(15, Some(0), b"x")).unwrap(),
-        ..HoverPopup::default()
-    }));
-    assert_eq!(
-        stage(&mut model, &reopened, &delta(9, vec![footer_link])).unwrap_err(),
-        FrameRejectionReason::DecodeFailure
-    );
-
-    // Offer 0 and an unknown flag are accepted and held as sent: only Swift's retired decoder refused them.
-    let unknown_flag = Command::GuiHoverAction(GuiHoverAction::Offer(HoverOffer {
-        offer_id: 3,
-        flags: 0x20,
-        ..HoverOffer::default()
-    }));
-    let zero = stage(&mut model, &reopened, &delta(9, vec![hover_offer(0)]))
-        .unwrap()
-        .chrome;
-    assert_eq!(offer_of(&zero), Some(0));
-    let flagged = stage(&mut model, &zero, &delta(10, vec![unknown_flag]))
-        .unwrap()
-        .chrome;
-    assert_eq!(
-        flagged
-            .hover()
-            .and_then(|h| h.offer.as_ref())
-            .map(|o| o.flags),
-        Some(0x20)
-    );
-
-    // A keyframe that sends no hover clears it.
-    let after = stage(
-        &mut model,
-        &flagged,
-        &keyframe(11, vec![resident_window(1)]),
-    )
-    .unwrap()
-    .chrome;
-    assert!(after.hover().is_none());
-}
-
-#[test]
-fn signature_help_and_float_popup_replace_per_command_and_clear_on_keyframe() {
-    let mut model = Model::new();
-    let help = || {
-        Command::GuiSignatureHelp(GuiSignatureHelp::Visible(SignatureHelp {
-            anchor_row: 1,
-            active_parameter: 1,
-            signatures: vec![Signature {
-                label: b"f(a, b)".to_vec(),
-                ..Signature::default()
-            }],
-            ..SignatureHelp::default()
-        }))
-    };
-    let popup = || {
-        Command::GuiFloatPopup(GuiFloatPopup::Visible(FloatPopup {
-            width: 40,
-            height: 10,
-            title: b"*Help*".to_vec(),
-            lines: vec![b"line".to_vec()],
-        }))
-    };
-    let first = stage(
-        &mut model,
-        &Chrome::default(),
-        &keyframe(1, vec![resident_window(1), help(), popup()]),
-    )
-    .unwrap()
-    .chrome;
-    assert!(first.is_open(SurfaceKind::SignatureHelp) && first.is_open(SurfaceKind::FloatPopup));
-    assert_eq!(
-        first.signature_help().unwrap().signatures[0].label,
-        b"f(a, b)"
-    );
-    assert_eq!(first.float_popup().unwrap().title, b"*Help*");
-
-    let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
-    assert!(kept.same_signature_help_command(&first) && kept.same_float_popup_command(&first));
-
-    let resent = stage(&mut model, &kept, &delta(3, vec![help(), popup()]))
-        .unwrap()
-        .chrome;
-    assert!(!resent.same_signature_help_command(&kept) && !resent.same_float_popup_command(&kept));
-
-    let hidden = stage(
-        &mut model,
-        &resent,
-        &delta(
-            4,
-            vec![
-                Command::GuiSignatureHelp(GuiSignatureHelp::Hidden),
-                Command::GuiFloatPopup(GuiFloatPopup::Hidden),
-            ],
-        ),
-    )
-    .unwrap()
-    .chrome;
-    assert!(hidden.signature_help().is_none() && hidden.float_popup().is_none());
-    assert!(
-        !hidden.is_open(SurfaceKind::SignatureHelp) && !hidden.is_open(SurfaceKind::FloatPopup)
-    );
-
-    let cleared = stage(&mut model, &resent, &keyframe(5, vec![resident_window(1)]))
-        .unwrap()
-        .chrome;
-    assert!(cleared.signature_help().is_none() && cleared.float_popup().is_none());
 }
 
 mod sidebar {

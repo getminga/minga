@@ -23,7 +23,7 @@ struct OutboundWireMessageTests {
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
         case paste, textCommit, log, emptyStateActivate, tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction
-        case installOutputDrawerAction, outputDrawerAction, agentNotificationOpen, hoverOpen, hoverFocus, pickerQueryChanged, pickerItemActivate
+        case installOutputDrawerAction, outputDrawerAction, agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
         case fileTreeDrop, fileTreeCollapseAll, fileTreeRefresh, semanticItemActivate, togglePanel, extensionAction, systemWillSleep
         case systemDidWake, systemWillUnmount, powerThermalState, commandCopy, commandCut, agentToolApproval, agentToolToggle
@@ -71,8 +71,6 @@ struct OutboundWireMessageTests {
             case .installOutputDrawerAction: self = .installOutputDrawerAction
             case .outputDrawerAction: self = .outputDrawerAction
             case .agentNotificationOpen: self = .agentNotificationOpen
-            case .hoverOpen: self = .hoverOpen
-            case .hoverFocus: self = .hoverFocus
             case .pickerQueryChanged: self = .pickerQueryChanged
             case .pickerItemActivate: self = .pickerItemActivate
             case .actMenuAction: self = .actMenuAction
@@ -256,8 +254,6 @@ struct OutboundWireMessageTests {
         (.outputDrawerAction(offer: 9, streamInstance: 2, intent: .openSubsystems), .fixture("gui_action.output_drawer_action.open_subsystems")),
         (.outputDrawerAction(offer: 9, streamInstance: 2, intent: .viewport(7, resumeGeneration: 0)), .fixture("gui_action.output_drawer_action.observe_viewport")),
         (.agentNotificationOpen(alert: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))), .fixture("gui_action.agent_notification_open.typical")),
-        (.hoverOpen(offer: 4, action: 0), .fixture("gui_action.hover_open_action.open")),
-        (.hoverFocus(offer: maxU64), .fixture("gui_action.hover_focus.typical")),
         (.pickerQueryChanged(generation: 4, editSequence: 9, text: multibyte), .fixture("gui_action.picker_query_changed.typical")),
         (.pickerItemActivate(generation: 4, activationID: 17), .fixture("gui_action.picker_item_activate.typical")),
         (.actMenuAction(offerID: 9, actionID: 65535), .fixture("gui_action.act_menu_action.pointer")),

@@ -1,15 +1,13 @@
-//! The editor popups of a [`MingaChromeSnapshot`]: completion (`gui_completion`, 0x80) with its selection (`gui_completion_selection`, 0xA6), the hover popup (`gui_hover_popup`, 0x81) with its offer (`gui_hover_action`, 0x96), signature help (`gui_signature_help`, 0x82) and the float popup (`gui_float_popup`, 0x83).
+//! The editor popups of a [`MingaChromeSnapshot`]: completion (`gui_completion`, 0x80) with its selection (`gui_completion_selection`, 0xA6).
 //!
-//! Each surface has a header accessor that writes its scalars and child counts, indexed child accessors for its rows, and a `same_*` check that says whether two snapshots hold the very command one frame sent (Arc identity), so the shell applies each command once. Completion also has [`minga_chrome_snapshot_same_completion_selection`], which says whether two snapshots hold the very selection one frame sent, so the shell reconciles its local preview with each selection once. Styled documentation lines, which hover and completion share, are read with [`minga_chrome_snapshot_rich_line`] and [`minga_chrome_snapshot_rich_segment`] from the source a `MINGA_RICH_LINES_*` constant names. Every byte pointer borrows from the snapshot and stays valid until `minga_chrome_snapshot_free`. Strings are the bytes the BEAM sent, unchecked.
+//! Each surface has a header accessor that writes its scalars and child counts, indexed child accessors for its rows, and a `same_*` check that says whether two snapshots hold the very command one frame sent (Arc identity), so the shell applies each command once. Completion also has [`minga_chrome_snapshot_same_completion_selection`], which says whether two snapshots hold the very selection one frame sent, so the shell reconciles its local preview with each selection once. Styled documentation lines are read with [`minga_chrome_snapshot_rich_line`] and [`minga_chrome_snapshot_rich_segment`] from the source a `MINGA_RICH_LINES_*` constant names. Every byte pointer borrows from the snapshot and stays valid until `minga_chrome_snapshot_free`. Strings are the bytes the BEAM sent, unchecked.
 
 use minga_frontend_core::Chrome;
 use minga_wire::hand::rich_lines::{Line, LineType, Segment, SegmentStyle};
 
-use super::overlays::{NO_BYTES, bytes, read_into, same};
+use super::overlays::{bytes, read_into, same};
 use super::{MingaBytes, MingaChromeSnapshot};
 
-/// The open hover popup's lines.
-pub const MINGA_RICH_LINES_HOVER: u8 = 0;
 /// The documentation merged into the open completion.
 pub const MINGA_RICH_LINES_COMPLETION: u8 = 1;
 /// The documentation of the selection sent since the last completion command.
@@ -79,56 +77,8 @@ pub struct MingaRichSegment {
     pub text: MingaBytes,
 }
 
-/// The visible hover popup and its footer offer. `focused` is the wire byte; the offer fields are set when `has_offer`. Its lines are read from `MINGA_RICH_LINES_HOVER`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaHoverPopup {
-    pub anchor_row: u16,
-    pub anchor_col: u16,
-    pub focused: u8,
-    pub scroll_offset: u16,
-    pub line_count: usize,
-    pub has_offer: bool,
-    pub offer_id: u64,
-    pub offer_flags: u8,
-    pub open_label: MingaBytes,
-    pub open_key: MingaBytes,
-    pub actions_key: MingaBytes,
-}
-
-/// The visible signature help. Its signatures are read by index.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaSignatureHelp {
-    pub anchor_row: u16,
-    pub anchor_col: u16,
-    pub active_signature: u8,
-    pub active_parameter: u8,
-    pub signature_count: usize,
-}
-
-/// One signature, or one of its parameters when `parameter_count` is unused.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaSignature {
-    pub label: MingaBytes,
-    pub documentation: MingaBytes,
-    pub parameter_count: usize,
-}
-
-/// The visible float popup, in cells. Its lines are read by index.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaFloatPopup {
-    pub width: u16,
-    pub height: u16,
-    pub title: MingaBytes,
-    pub line_count: usize,
-}
-
 fn rich_lines(chrome: &Chrome, source: u8) -> Option<&[Line]> {
     match source {
-        MINGA_RICH_LINES_HOVER => Some(&chrome.hover()?.popup.lines),
         MINGA_RICH_LINES_COMPLETION => Some(&chrome.completion()?.documentation),
         MINGA_RICH_LINES_COMPLETION_SELECTION => {
             Some(&chrome.completion_selection()?.documentation)
@@ -375,198 +325,4 @@ pub unsafe extern "C" fn minga_chrome_snapshot_rich_segment(
                 .map(segment)
         })
     }
-}
-
-// --- Hover ---
-
-/// Writes the visible hover popup and its offer. Returns false while it is hidden.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_hover(
-    snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaHoverPopup,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let hover = c.hover()?;
-            let popup = &hover.popup;
-            let offer = hover.offer.as_ref();
-            Some(MingaHoverPopup {
-                anchor_row: popup.anchor_row,
-                anchor_col: popup.anchor_col,
-                focused: popup.focused,
-                scroll_offset: popup.scroll_offset,
-                line_count: popup.lines.len(),
-                has_offer: offer.is_some(),
-                offer_id: offer.map_or(0, |o| o.offer_id),
-                offer_flags: offer.map_or(0, |o| o.flags),
-                open_label: offer.map_or(NO_BYTES, |o| bytes(&o.open_label)),
-                open_key: offer.map_or(NO_BYTES, |o| bytes(&o.open_key)),
-                actions_key: offer.map_or(NO_BYTES, |o| bytes(&o.actions_key)),
-            })
-        })
-    }
-}
-
-/// Whether both hold the very hover one frame committed, its offer included. A NULL `previous` stands for the empty chrome before any frame.
-///
-/// # Safety
-/// Both must be live snapshots or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_hover(
-    snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_hover_command) }
-}
-
-// --- Signature help ---
-
-/// Writes the visible signature help. Returns false while it is hidden.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_signature_help(
-    snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaSignatureHelp,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let help = c.signature_help()?;
-            Some(MingaSignatureHelp {
-                anchor_row: help.anchor_row,
-                anchor_col: help.anchor_col,
-                active_signature: help.active_signature,
-                active_parameter: help.active_parameter,
-                signature_count: help.signatures.len(),
-            })
-        })
-    }
-}
-
-/// Writes signature `index`. Returns false when there is no such signature.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_signature(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaSignature,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let signature = c.signature_help()?.signatures.get(index)?;
-            Some(MingaSignature {
-                label: bytes(&signature.label),
-                documentation: bytes(&signature.documentation),
-                parameter_count: signature.parameters.len(),
-            })
-        })
-    }
-}
-
-/// Writes parameter `index` of signature `signature`, with `parameter_count` 0. Returns false when there is no such parameter.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_signature_parameter(
-    snapshot: *const MingaChromeSnapshot,
-    signature: usize,
-    index: usize,
-    out: *mut MingaSignature,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let parameter = c
-                .signature_help()?
-                .signatures
-                .get(signature)?
-                .parameters
-                .get(index)?;
-            Some(MingaSignature {
-                label: bytes(&parameter.label),
-                documentation: bytes(&parameter.documentation),
-                parameter_count: 0,
-            })
-        })
-    }
-}
-
-/// Whether both hold the very signature help one frame committed. A NULL `previous` stands for the empty chrome before any frame.
-///
-/// # Safety
-/// Both must be live snapshots or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_signature_help(
-    snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_signature_help_command) }
-}
-
-// --- Float popup ---
-
-/// Writes the visible float popup. Returns false while it is hidden.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_float_popup(
-    snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaFloatPopup,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let popup = c.float_popup()?;
-            Some(MingaFloatPopup {
-                width: popup.width,
-                height: popup.height,
-                title: bytes(&popup.title),
-                line_count: popup.lines.len(),
-            })
-        })
-    }
-}
-
-/// Writes float popup line `index`. Returns false when there is no such line.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_float_popup_line(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaBytes,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            c.float_popup()?.lines.get(index).map(|line| bytes(line))
-        })
-    }
-}
-
-/// Whether both hold the very float popup one frame committed. A NULL `previous` stands for the empty chrome before any frame.
-///
-/// # Safety
-/// Both must be live snapshots or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_float_popup(
-    snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_float_popup_command) }
 }

@@ -1751,35 +1751,6 @@ public enum Wire {
 
     // MARK: - Hover popup
 
-    /// Exact semantic actions from one BEAM hover offer. ID zero clears the footer.
-    public struct HoverOffer: Sendable, Equatable {
-        public let id: UInt64
-        public let showsActions: Bool
-        public let canFocusDocument: Bool
-        public let canCopyDocument: Bool
-        public let canCloseDocument: Bool
-        public let hasDocumentLinks: Bool
-        /// The Open action's verb, for example "Open conversation". Empty means no Open action.
-        public let openLabel: String
-        /// The key that runs the Open action, for example "↩". Empty means no key runs it.
-        public let openKey: String
-        public let actionsKey: String
-
-        public init(id: UInt64, showsActions: Bool, canFocusDocument: Bool = false, canCopyDocument: Bool = false, canCloseDocument: Bool = false, hasDocumentLinks: Bool = false, openLabel: String, openKey: String = "", actionsKey: String = "") {
-            self.id = id
-            self.showsActions = showsActions
-            self.canFocusDocument = canFocusDocument
-            self.canCopyDocument = canCopyDocument
-            self.canCloseDocument = canCloseDocument
-            self.hasDocumentLinks = hasDocumentLinks
-            self.openLabel = openLabel
-            self.openKey = openKey
-            self.actionsKey = actionsKey
-        }
-
-        public static let hidden = HoverOffer(id: 0, showsActions: false, openLabel: "")
-    }
-
     /// Markdown style for a hover text segment.
     public enum HoverStyle: UInt8, Sendable {
         case plain = 0
@@ -2496,58 +2467,6 @@ public enum Wire {
             self.colorB = colorB
             self.opacity = opacity
             self.content = content
-        }
-    }
-
-    // MARK: - Extension panels
-
-    /// A content block in an extension panel.
-    public enum PanelContentBlock: Sendable {
-        case text(String)
-        case styledText(runs: [(text: String, r: UInt8, g: UInt8, b: UInt8, bold: Bool, italic: Bool)])
-        case table(columns: [String], rows: [[String]], selected: UInt16)
-        case keyValue(pairs: [(key: String, value: String)])
-        case separator
-        case progress(label: String, percent: Float)
-        case tree(nodes: [PanelTreeNode])
-        case unknown
-    }
-
-    /// A tree node in an extension panel.
-    public struct PanelTreeNode: Sendable {
-        public let label: String
-        public let expanded: Bool
-        public let children: [PanelTreeNode]
-
-        public init(label: String, expanded: Bool, children: [PanelTreeNode]) {
-            self.label = label
-            self.expanded = expanded
-            self.children = children
-        }
-    }
-
-    /// A panel registered by an extension.
-    public struct ExtensionPanelEntry: Sendable, Identifiable {
-        public let extensionName: String
-        public let panelID: String
-        public let title: String
-        public let position: UInt8
-        public let sizeType: UInt8
-        public let sizeValue: UInt8
-        public let visible: Bool
-        public let blocks: [PanelContentBlock]
-
-        public var id: String { "\(extensionName):\(panelID)" }
-
-        public init(extensionName: String, panelID: String, title: String, position: UInt8, sizeType: UInt8, sizeValue: UInt8, visible: Bool, blocks: [PanelContentBlock]) {
-            self.extensionName = extensionName
-            self.panelID = panelID
-            self.title = title
-            self.position = position
-            self.sizeType = sizeType
-            self.sizeValue = sizeValue
-            self.visible = visible
-            self.blocks = blocks
         }
     }
 }
