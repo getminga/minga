@@ -6038,3 +6038,94 @@ fn the_cursor_shape_is_a_setting_the_gutter_separator_goes_with_a_keyframe_and_a
     assert_eq!(chrome.cursor_shape(), Some(CursorShape::Beam));
     assert!(chrome.gutter_separator().is_none());
 }
+
+#[test]
+fn popover_cards_isolate_extension_panels_and_clear_on_keyframe() {
+    use minga_wire::generated::enums::PopoverCardSurface;
+    use minga_wire::generated::messages::GuiPopoverCard;
+
+    let mut model = Model::new();
+    let card = |surface_id, card_id, offer, title: &[u8]| {
+        Command::GuiPopoverCard(GuiPopoverCard {
+            surface_id,
+            card_id,
+            offer,
+            title: title.to_vec(),
+            ..GuiPopoverCard::default()
+        })
+    };
+
+    let open = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                card(PopoverCardSurface::Hover, 0, 5, b"Hover"),
+                card(PopoverCardSurface::ExtensionPanel, 10, 10, b"A"),
+                card(PopoverCardSurface::ExtensionPanel, 20, 20, b"B"),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+
+    assert!(open.is_open(SurfaceKind::Hover));
+    assert!(open.is_open(SurfaceKind::Extension));
+    assert_eq!(
+        open.popover_card_count(PopoverCardSurface::ExtensionPanel),
+        2
+    );
+    assert!(open.popover_card(PopoverCardSurface::Hover, 0).is_some());
+
+    // Hiding panel 10 leaves panel 20 open and SurfaceKind::Extension open.
+    let one_hidden = stage(
+        &mut model,
+        &open,
+        &delta(
+            2,
+            vec![card(PopoverCardSurface::ExtensionPanel, 10, 0, b"ignored")],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(one_hidden.is_open(SurfaceKind::Extension));
+    assert!(
+        one_hidden
+            .popover_card(PopoverCardSurface::ExtensionPanel, 10)
+            .is_none()
+    );
+    assert!(
+        one_hidden
+            .popover_card(PopoverCardSurface::ExtensionPanel, 20)
+            .is_some()
+    );
+    assert!(one_hidden.same_popover_card_command(&open, PopoverCardSurface::Hover, 0));
+    assert!(!one_hidden.same_popover_cards_surface(&open, PopoverCardSurface::ExtensionPanel));
+
+    // Hiding panel 20 closes SurfaceKind::Extension.
+    let all_ext_hidden = stage(
+        &mut model,
+        &one_hidden,
+        &delta(
+            3,
+            vec![card(PopoverCardSurface::ExtensionPanel, 20, 0, b"")],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!all_ext_hidden.is_open(SurfaceKind::Extension));
+    assert_eq!(
+        all_ext_hidden.popover_card_count(PopoverCardSurface::ExtensionPanel),
+        0
+    );
+
+    // Keyframe clears all popover cards.
+    let cleared = stage(&mut model, &open, &keyframe(4, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert!(!cleared.is_open(SurfaceKind::Hover));
+    assert!(!cleared.is_open(SurfaceKind::Extension));
+    assert_eq!(cleared.popover_card_count(PopoverCardSurface::Hover), 0);
+}

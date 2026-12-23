@@ -509,7 +509,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
                 || searchQuery.map { hasFocus($0, in: window) } == true)
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
-            && HoverPopupOverlay.isNativeDocumentResponder(window.firstResponder)
+            && PopoverCardView.isNativeDocumentResponder(window.firstResponder)
         return FocusResolution.resolve(
             committed: decodedOwner,
             lifecycle: FocusLifecycleState(

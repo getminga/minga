@@ -69,8 +69,11 @@ mod drawers;
 mod extensions;
 mod install_output_drawer;
 mod output_drawer;
+mod popover_cards;
 mod shell;
 pub use install_output_drawer::InstallOutputDrawer;
+pub use popover_cards::PopoverCardChrome;
+use popover_cards::stage_popover_card;
 pub use shell::NOTIFICATIONS_VERSION;
 mod sidebar;
 
@@ -224,6 +227,7 @@ pub struct Chrome {
     sidebars: Option<Arc<GuiSidebars>>,
     observatory: Option<Arc<ObservatoryChrome>>,
     structured_lists: [Option<Arc<StructuredListChrome>>; 2],
+    popover_cards: BTreeMap<(u8, u64), Arc<PopoverCardChrome>>,
     /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
     notifications: Option<Arc<[NotificationCard]>>,
     edit_timeline: Option<Arc<GuiEditTimeline>>,
@@ -1273,6 +1277,9 @@ impl Chrome {
                         };
                         chrome.open.insert(kind, open);
                     }
+                }
+                Command::GuiPopoverCard(card) => {
+                    stage_popover_card(&mut chrome, card);
                 }
                 Command::GuiNotifications(notifications) => {
                     check_notifications(notifications)?;

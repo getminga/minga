@@ -2281,96 +2281,107 @@ struct CommandDispatcherRoutingTests {
         #expect(snapshot.gutterCol == 5) // 4 + 1
     }
 
-    @Test("the hover popup exposes lines after scroll offset")
+    @Test("the hover popover card exposes scroll offset and actions")
     @MainActor func guiHoverPopupScrollOffset() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
-        let lines = ["one", "two", "three"].map { text in
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text)])
-        }
+        let card = Wire.PopoverCard(
+            surface: .hover, offer: 11, placement: .anchoredAbove,
+            anchorRow: 4, anchorCol: 8, focused: true,
+            flags: [.selectableText, .protectCaret, .noShadow], scrollOffset: 1,
+            blocks: ["one", "two", "three"].map { Wire.PopoverBlock(kind: .paragraph, text: $0) }
+        )
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
-                     coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 4, anchorCol: 8, focused: true, scrollOffset: 1, lines: lines))
+                     coreOnly: CoreFrameHarness.popoverCard(card))
 
-        #expect(gui.hoverPopupState.content?.scrollOffset == 1)
-        #expect(gui.hoverPopupState.content?.visibleLines.map { $0.segments.first?.text } == ["two", "three"])
+        #expect(gui.hoverCardState.card.scrollOffset == 1)
+        #expect(gui.hoverCardState.card.blocks.map(\.text) == ["one", "two", "three"])
     }
 
-    @Test("a hover action lands on its popup before or after it in the frame, and no offer clears it")
+    @Test("hover popover card replaces actions cleanly and clears on offer zero")
     @MainActor func guiHoverActionOrdering() throws {
-        let line = Wire.HoverLine(lineType: .text, segments: [
-            Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "hover"),
-        ])
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let withAction = Wire.PopoverCard(
+            surface: .hover, offer: 32, placement: .anchoredAbove,
+            anchorRow: 1, anchorCol: 2, flags: [.selectableText, .protectCaret, .noShadow],
+            actions: [Wire.PopoverAction(actionID: "open", label: "Open docs", tone: .accent)],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "hover")]
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.popoverCard(withAction))
+        #expect(gui.hoverCardState.card.offer == 32)
+        #expect(gui.hoverCardState.card.actions.first?.label == "Open docs")
 
-        let (actionFirstHarness, actionFirstDispatcher, actionFirstGUI) = makeCoreDispatcher()
-        actionFirstHarness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: actionFirstDispatcher, coreOnly:
-            CoreFrameHarness.hoverAction(.init(id: 32, showsActions: true, openLabel: "Open docs"))
-            + CoreFrameHarness.hoverPopup(anchorRow: 1, anchorCol: 2, lines: [line]))
-        #expect(actionFirstGUI.hoverPopupState.content?.offer == .init(id: 32, showsActions: true, openLabel: "Open docs"))
+        let replaced = Wire.PopoverCard(
+            surface: .hover, offer: 33, placement: .anchoredAbove,
+            anchorRow: 5, anchorCol: 6, flags: [.selectableText, .protectCaret, .noShadow],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "hover")]
+        )
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.popoverCard(replaced))
+        #expect(gui.hoverCardState.card.anchorRow == 5)
+        #expect(gui.hoverCardState.card.offer == 33)
+        #expect(gui.hoverCardState.card.actions.isEmpty)
 
-        let (payloadFirstHarness, payloadFirstDispatcher, payloadFirstGUI) = makeCoreDispatcher()
-        payloadFirstHarness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: payloadFirstDispatcher, coreOnly:
-            CoreFrameHarness.hoverPopup(anchorRow: 3, anchorCol: 4, lines: [line])
-            + CoreFrameHarness.hoverAction(.init(id: 33, showsActions: false, openLabel: "Open source")))
-        #expect(payloadFirstGUI.hoverPopupState.content?.offer == .init(id: 33, showsActions: false, openLabel: "Open source"))
-
-        // A popup sent again without an action keeps the offer.
-        payloadFirstHarness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: payloadFirstDispatcher,
-                                 coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 5, anchorCol: 6, lines: [line]))
-        #expect(payloadFirstGUI.hoverPopupState.content?.anchorRow == 5)
-        #expect(payloadFirstGUI.hoverPopupState.content?.offer?.id == 33)
-
-        payloadFirstHarness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: payloadFirstDispatcher,
-                                 coreOnly: CoreFrameHarness.hoverAction(.hidden))
-        #expect(payloadFirstGUI.hoverPopupState.content?.offer == nil)
-        #expect(payloadFirstGUI.hoverPopupState.content?.lines.count == 1)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+                     coreOnly: CoreFrameHarness.popoverCard(.hidden(surface: .hover)))
+        #expect(!gui.hoverCardState.isVisible)
     }
 
-    @Test("unmatched hover action cannot attach to a later popup lifecycle")
+    @Test("hidden hover card leaves no stale actions on a later popup")
     @MainActor func unmatchedHoverActionIsDiscarded() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
-        let line = Wire.HoverLine(lineType: .text, segments: [
-            Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "later hover"),
-        ])
-
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
-                     coreOnly: CoreFrameHarness.hoverAction(.init(id: 32, showsActions: true, openLabel: "Stale action")))
-        #expect(gui.hoverPopupState.content == nil)
+                     coreOnly: CoreFrameHarness.popoverCard(.hidden(surface: .hover)))
+        #expect(!gui.hoverCardState.isVisible)
 
+        let later = Wire.PopoverCard(
+            surface: .hover, offer: 40, placement: .anchoredAbove,
+            anchorRow: 6, anchorCol: 7, flags: [.selectableText, .protectCaret, .noShadow],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "later hover")]
+        )
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
-                     coreOnly: CoreFrameHarness.hoverPopup(anchorRow: 6, anchorCol: 7, lines: [line]))
+                     coreOnly: CoreFrameHarness.popoverCard(later))
 
-        #expect(gui.hoverPopupState.content?.lines.first?.segments.first?.text == "later hover")
-        #expect(gui.hoverPopupState.content?.offer == nil)
+        #expect(gui.hoverCardState.card.blocks.first?.text == "later hover")
+        #expect(gui.hoverCardState.card.actions.isEmpty)
     }
 
     @Test("signature help and float popup route complete visible content")
     @MainActor func completeOverlayRouting() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
-        let signature = Wire.Signature(label: "call(value)", documentation: "docs", parameters: [
-            Wire.SignatureParameter(label: "value", documentation: "parameter docs"),
-        ])
+        let sig = Wire.PopoverCard(
+            surface: .signatureHelp, offer: 5, placement: .anchoredAbove,
+            anchorRow: 5, anchorCol: 6, flags: [.protectCaret, .occludePointer],
+            title: "call(value)", subtitle: "Argument 1 · value",
+            blocks: [Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "parameter docs")]
+        )
+        let float = Wire.PopoverCard(
+            surface: .floatPopup, offer: 6, placement: .floating,
+            extentKind: .lines, extentValue: 12,
+            flags: [.selectableText, .dismissOnOutsideClick],
+            title: "Help", blocks: [Wire.PopoverBlock(kind: .paragraph, text: "line")]
+        )
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
-            CoreFrameHarness.signatureHelp(anchorRow: 5, anchorCol: 6, signatures: [signature])
-            + CoreFrameHarness.floatPopup(width: 40, height: 12, title: "Help", lines: ["line"]))
+            CoreFrameHarness.popoverCard(sig) + CoreFrameHarness.popoverCard(float))
 
-        #expect(gui.signatureHelpState.content?.anchorRow == 5)
-        #expect(gui.signatureHelpState.content?.signatures.first?.label == "call(value)")
-        #expect(gui.signatureHelpState.content?.signatures.first?.parameters.first?.documentation == "parameter docs")
-        #expect(gui.floatPopupState.content?.title == "Help")
-        #expect(gui.floatPopupState.content?.lines == ["line"])
+        #expect(gui.signatureHelpCardState.card.anchorRow == 5)
+        #expect(gui.signatureHelpCardState.card.title == "call(value)")
+        #expect(gui.signatureHelpCardState.card.blocks.first?.text == "parameter docs")
+        #expect(gui.floatPopupCardState.card.title == "Help")
+        #expect(gui.floatPopupCardState.card.blocks.map(\.text) == ["line"])
 
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly:
-            CoreFrameHarness.signatureHelp(visible: false) + CoreFrameHarness.floatPopup(visible: false))
-        #expect(gui.signatureHelpState.content == nil)
-        #expect(gui.floatPopupState.content == nil)
+            CoreFrameHarness.popoverCard(.hidden(surface: .signatureHelp)) + CoreFrameHarness.popoverCard(.hidden(surface: .floatPopup)))
+        #expect(!gui.signatureHelpCardState.isVisible)
+        #expect(!gui.floatPopupCardState.isVisible)
 
-        // A keyframe that sends neither hides both.
         harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly:
-            CoreFrameHarness.signatureHelp(anchorRow: 1, signatures: [signature]) + CoreFrameHarness.floatPopup(title: "Again"))
-        #expect(gui.signatureHelpState.content != nil && gui.floatPopupState.content != nil)
+            CoreFrameHarness.popoverCard(sig) + CoreFrameHarness.popoverCard(float))
+        #expect(gui.signatureHelpCardState.isVisible && gui.floatPopupCardState.isVisible)
         harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
-        #expect(gui.signatureHelpState.content == nil && gui.floatPopupState.content == nil)
+        #expect(!gui.signatureHelpCardState.isVisible && !gui.floatPopupCardState.isVisible)
     }
 
     @Test("failed frame preparation preserves last-good overlay content")
@@ -2378,24 +2389,30 @@ struct CommandDispatcherRoutingTests {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
-        func hoverLine(_ text: String) -> [Wire.HoverLine] {
-            [Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text)])]
-        }
 
+        let goodHover = Wire.PopoverCard(
+            surface: .hover, offer: 30, placement: .anchoredAbove,
+            anchorRow: 4, anchorCol: 5, flags: [.selectableText, .protectCaret, .noShadow],
+            actions: [Wire.PopoverAction(actionID: "open", label: "Open last good", tone: .accent)],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "last good hover")]
+        )
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
             CoreFrameHarness.completion(anchorRow: 2, anchorCol: 3, items: [Wire.CompletionItem(kind: 1, label: "last good", detail: "", id: "good")], generation: 1)
             + CoreFrameHarness.completionSelection(generation: 1, selectedItemID: "good", documentation: docLines("published"))
-            + CoreFrameHarness.hoverPopup(anchorRow: 4, anchorCol: 5, lines: hoverLine("last good hover"))
-            + CoreFrameHarness.hoverAction(.init(id: 30, showsActions: true, openLabel: "Open last good")))
+            + CoreFrameHarness.popoverCard(goodHover))
         #expect(gui.completionState.content?.items.first?.label == "last good")
-        #expect(gui.hoverPopupState.content?.offer?.id == 30)
+        #expect(gui.hoverCardState.card.offer == 30)
 
+        let badHover = Wire.PopoverCard(
+            surface: .hover, offer: 31, placement: .anchoredAbove,
+            anchorRow: 9, anchorCol: 10, focused: true,
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "rejected hover")]
+        )
         harness.send(
             CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiWindowContent(data: try editorContentRequiringFont(fontId: 7))]),
             to: dispatcher,
             coreOnly: CoreFrameHarness.completion(anchorRow: 9, anchorCol: 10, items: [Wire.CompletionItem(kind: 2, label: "rejected", detail: "")], generation: 2)
-                + CoreFrameHarness.hoverAction(.init(id: 31, showsActions: false, openLabel: "Rejected action"))
-                + CoreFrameHarness.hoverPopup(anchorRow: 9, anchorCol: 10, focused: true, lines: hoverLine("rejected hover"))
+                + CoreFrameHarness.popoverCard(badHover)
         )
 
         #expect(results.last == .rejected(
@@ -2405,8 +2422,8 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.completionState.content?.items.first?.label == "last good")
         #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["published"])
         #expect(gui.completionState.content?.anchorRow == 2)
-        #expect(gui.hoverPopupState.content?.lines.first?.segments.first?.text == "last good hover")
-        #expect(gui.hoverPopupState.content?.offer == .init(id: 30, showsActions: true, openLabel: "Open last good"))
+        #expect(gui.hoverCardState.card.blocks.first?.text == "last good hover")
+        #expect(gui.hoverCardState.card.offer == 30)
     }
 
     // MARK: - Batch lifecycle
@@ -4713,7 +4730,7 @@ struct CommandDispatcherStagingTests {
             decoder: { message in
                 events.append("\(message.channel) \(message.payload.map(String.init).joined(separator: ","))")
                 // A message runs after its frame published, so it sees that frame's chrome.
-                if gui.extensionPanelState.panels.map(\.title) != ["Runs"] { events.append("before publication") }
+                if gui.extensionPanelsState.cards.map(\.title) != ["Runs"] { events.append("before publication") }
             },
             view: { _ in AnyView(EmptyView()) }
         )
@@ -4724,17 +4741,21 @@ struct CommandDispatcherStagingTests {
             extensionName: "jump", overlayID: "hint", windowID: 1, row: 2, col: 3, shape: 2,
             colorR: 0x11, colorG: 0x22, colorB: 0x33, opacity: 200, content: "a"
         )
-        let panel = Wire.ExtensionPanelEntry(
-            extensionName: "tasks", panelID: "runs", title: "Runs", position: 1, sizeType: 1, sizeValue: 12, visible: true,
-            blocks: [.text("3 runs"), .keyValue(pairs: [(key: "Branch", value: "main")]), .progress(label: "Indexing", percent: 0.42)]
+        let panel = Wire.PopoverCard(
+            surface: .extensionPanel, cardID: 101, offer: 101,
+            placement: .dockRight, extentKind: .lines, extentValue: 12,
+            title: "Runs", subtitle: "tasks",
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, text: "3 runs"),
+                Wire.PopoverBlock(kind: .keyValue, label: "Branch", text: "main"),
+                Wire.PopoverBlock(kind: .progress, value: 4200, label: "Indexing", text: "42%"),
+            ]
         )
-        let hidden = Wire.ExtensionPanelEntry(
-            extensionName: "tasks", panelID: "hidden", title: "Hidden", position: 0, sizeType: 0, sizeValue: 30, visible: false, blocks: []
-        )
+        let hidden = Wire.PopoverCard.hidden(surface: .extensionPanel, cardID: 202)
 
         harness.send(
             CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("one")]), to: dispatcher,
-            coreOnly: CoreFrameHarness.extensionOverlay([overlay]) + CoreFrameHarness.extensionPanels([panel, hidden])
+            coreOnly: CoreFrameHarness.extensionOverlay([overlay]) + CoreFrameHarness.popoverCard(panel) + CoreFrameHarness.popoverCard(hidden)
                 + runtime("a", [1]) + runtime("a", [1]) + runtime("b", [0, 0xFF])
         )
 
@@ -4742,16 +4763,13 @@ struct CommandDispatcherStagingTests {
         #expect(events == ["title one", "a 1", "a 1", "b 0,255"])
         let drawn = gui.extensionOverlayState.entries.map { [$0.extensionName, $0.overlayID, $0.content, "\($0.windowID) \($0.row) \($0.col) \($0.shape) \($0.colorR) \($0.colorG) \($0.colorB) \($0.opacity)"] }
         #expect(drawn == [["jump", "hint", "a", "1 2 3 2 17 34 51 200"]])
-        let shown = try #require(gui.extensionPanelState.panels.first)
-        #expect(gui.extensionPanelState.panels.map(\.title) == ["Runs"])
-        #expect([shown.position, shown.sizeType, shown.sizeValue] == [1, 1, 12])
-        guard shown.blocks.count == 3,
-              case .text("3 runs") = shown.blocks[0],
-              case .keyValue(let pairs) = shown.blocks[1], pairs.map(\.key) == ["Branch"], pairs.map(\.value) == ["main"],
-              case .progress("Indexing", let percent) = shown.blocks[2], abs(percent - 0.42) < 0.0001 else {
-            Issue.record("the panel's blocks did not publish as sent: \(shown.blocks)")
-            return
-        }
+        let shown = try #require(gui.extensionPanelsState.cards.first)
+        #expect(gui.extensionPanelsState.cards.map(\.title) == ["Runs"])
+        #expect(shown.placement == .dockRight && shown.extentKind == .lines && shown.extentValue == 12)
+        #expect(shown.blocks.count == 3)
+        #expect(shown.blocks[0].text == "3 runs")
+        #expect(shown.blocks[1].label == "Branch" && shown.blocks[1].text == "main")
+        #expect(shown.blocks[2].value == 4200)
 
         // A frame the core refuses delivers none of its messages and changes no chrome.
         events = []
@@ -4768,13 +4786,13 @@ struct CommandDispatcherStagingTests {
         #expect(results.last == .applied(generation: 1, frameSeq: 3))
         #expect(events.isEmpty)
         #expect(gui.extensionOverlayState.entries.map(\.content) == ["a"])
-        #expect(gui.extensionPanelState.panels.map(\.title) == ["Runs"])
+        #expect(gui.extensionPanelsState.cards.map(\.title) == ["Runs"])
 
         // A keyframe that leaves them out clears both.
         harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
         #expect(results.last == .applied(generation: 1, frameSeq: 4))
         #expect(gui.extensionOverlayState.entries.isEmpty)
-        #expect(gui.extensionPanelState.panels.isEmpty)
+        #expect(gui.extensionPanelsState.cards.isEmpty)
     }
 
     @Test("prepared effects replay once in canonical order, then the core's shell effects, in one turn")

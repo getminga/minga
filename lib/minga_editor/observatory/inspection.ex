@@ -4,14 +4,15 @@ defmodule MingaEditor.Observatory.Inspection do
   """
 
   @enforce_keys [:visible, :title, :lines, :width, :height]
-  defstruct [:visible, :title, :lines, :width, :height]
+  defstruct [:visible, :title, :lines, :width, :height, offer_id: nil]
 
   @type t :: %__MODULE__{
           visible: boolean(),
           title: String.t(),
           lines: [String.t()],
           width: pos_integer(),
-          height: pos_integer()
+          height: pos_integer(),
+          offer_id: pos_integer() | nil
         }
 
   @doc "Builds a visible process inspection popup."
@@ -22,7 +23,8 @@ defmodule MingaEditor.Observatory.Inspection do
       title: title,
       lines: lines,
       width: 82,
-      height: min(max(Enum.count(lines) + 4, 10), 30)
+      height: min(max(Enum.count(lines) + 4, 10), 30),
+      offer_id: System.unique_integer([:monotonic, :positive])
     }
   end
 end

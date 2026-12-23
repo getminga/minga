@@ -284,11 +284,13 @@ enum PreviewRegistry {
     private static func hoverEditorAppState() -> AppState? {
         guard let appState = productionPreviewAppState(agentVisible: false) else { return nil }
         appState.gui.completionState.hide()
-        appState.gui.hoverPopupState.update(
-            visible: true, anchorRow: 4, anchorCol: 10,
-            focused: false, scrollOffset: 0,
-            rawLines: previewHoverLines()
-        )
+        appState.gui.hoverCardState.update(Wire.PopoverCard(
+            surface: .hover, offer: 1, placement: .anchoredAbove, sizeHint: .medium,
+            anchorRow: 4, anchorCol: 10, flags: [.selectableText, .protectCaret, .noShadow],
+            blocks: previewHoverLines().map { line in
+                Wire.PopoverBlock(kind: .paragraph, text: line.segments.map(\.text).joined())
+            }
+        ))
         return appState
     }
 
@@ -309,11 +311,16 @@ enum PreviewRegistry {
     private static func signatureHelpEditorAppState() -> AppState? {
         guard let appState = productionPreviewAppState(agentVisible: false) else { return nil }
         appState.gui.completionState.hide()
-        appState.gui.signatureHelpState.update(
-            visible: true, anchorRow: 5, anchorCol: 10,
-            activeSignature: 0, activeParameter: 1,
-            rawSignatures: previewSignatures()
-        )
+        appState.gui.signatureHelpCardState.update(Wire.PopoverCard(
+            surface: .signatureHelp, offer: 1, placement: .anchoredAbove, sizeHint: .large,
+            anchorRow: 5, anchorCol: 10, flags: [.protectCaret, .occludePointer],
+            title: "GenServer.start_link(module, init_arg, options)",
+            subtitle: "Argument 2 · init_arg",
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "The argument passed to init/1."),
+                Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "Starts a GenServer process linked to the current process."),
+            ]
+        ))
         return appState
     }
 

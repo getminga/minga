@@ -237,44 +237,36 @@ extension PreviewRegistry {
 
     static func hoverPopupPreview() -> some View {
         let theme = PreviewFixtures.theme()
-        let state = HoverPopupState()
-        state.update(
-            visible: true, anchorRow: 8, anchorCol: 4,
-            focused: false, scrollOffset: 0,
-            rawLines: [
-                Wire.HoverLine(lineType: .header, segments: [
-                    Wire.HoverSegment(style: .header2, fgColor: nil, flags: 0, text: "Buffer.open/1"),
+        let state = PopoverCardState(surface: .hover)
+        state.update(Wire.PopoverCard(
+            surface: .hover, offer: 1, placement: .anchoredAbove, sizeHint: .medium,
+            anchorRow: 8, anchorCol: 4, flags: [.selectableText, .protectCaret, .noShadow],
+            blocks: [
+                Wire.PopoverBlock(kind: .heading, level: 2, spans: [
+                    Wire.PopoverSpan(flags: [.bold], text: "Buffer.open/1"),
                 ]),
-                Wire.HoverLine(lineType: .empty, segments: []),
-                Wire.HoverLine(lineType: .text, segments: [
-                    Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Opens a file from disk and returns a managed buffer process."),
+                Wire.PopoverBlock(kind: .empty),
+                Wire.PopoverBlock(kind: .paragraph, text: "Opens a file from disk and returns a managed buffer process."),
+                Wire.PopoverBlock(kind: .paragraph, text: "The buffer is registered under the given path and will be reused"),
+                Wire.PopoverBlock(kind: .paragraph, text: "on subsequent calls with the same path."),
+                Wire.PopoverBlock(kind: .empty),
+                Wire.PopoverBlock(kind: .codeHeader, label: "elixir"),
+                Wire.PopoverBlock(kind: .code, spans: [
+                    Wire.PopoverSpan(tone: .syntaxKeyword, flags: [.bold, .monospace], text: "@spec "),
+                    Wire.PopoverSpan(tone: .syntaxFunction, flags: [.monospace], text: "open"),
+                    Wire.PopoverSpan(tone: .syntaxPunctuation, flags: [.monospace], text: "("),
+                    Wire.PopoverSpan(tone: .syntaxType, flags: [.monospace], text: "String.t()"),
+                    Wire.PopoverSpan(tone: .syntaxPunctuation, flags: [.monospace], text: ") :: "),
+                    Wire.PopoverSpan(tone: .syntaxType, flags: [.monospace], text: "{:ok, pid()}"),
                 ]),
-                Wire.HoverLine(lineType: .text, segments: [
-                    Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "The buffer is registered under the given path and will be reused"),
-                ]),
-                Wire.HoverLine(lineType: .text, segments: [
-                    Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "on subsequent calls with the same path."),
-                ]),
-                Wire.HoverLine(lineType: .empty, segments: []),
-                Wire.HoverLine(lineType: .codeHeader, segments: [
-                    Wire.HoverSegment(style: .codeBlock, fgColor: nil, flags: 0, text: "elixir"),
-                ]),
-                Wire.HoverLine(lineType: .code, segments: [
-                    Wire.HoverSegment(style: .syntaxHighlighted, fgColor: 0xC678DD, flags: 1, text: "@spec "),
-                    Wire.HoverSegment(style: .syntaxHighlighted, fgColor: 0x61AFEF, flags: 0, text: "open"),
-                    Wire.HoverSegment(style: .syntaxHighlighted, fgColor: 0xBBC2CF, flags: 0, text: "("),
-                    Wire.HoverSegment(style: .syntaxHighlighted, fgColor: 0xE5C07B, flags: 0, text: "String.t()"),
-                    Wire.HoverSegment(style: .syntaxHighlighted, fgColor: 0xBBC2CF, flags: 0, text: ") :: "),
-                    Wire.HoverSegment(style: .syntaxHighlighted, fgColor: 0xE5C07B, flags: 0, text: "{:ok, pid()}"),
-                ]),
-                Wire.HoverLine(lineType: .empty, segments: []),
-                Wire.HoverLine(lineType: .blockquote, segments: [
-                    Wire.HoverSegment(style: .blockquote, fgColor: nil, flags: 0, text: "Since: v0.4.0"),
+                Wire.PopoverBlock(kind: .empty),
+                Wire.PopoverBlock(kind: .blockquote, spans: [
+                    Wire.PopoverSpan(tone: .muted, flags: [.italic], text: "Since: v0.4.0"),
                 ]),
             ]
-        )
+        ))
 
-        return HoverPopupOverlay(state: state, sendAction: { _ in })
+        return PopoverCardView(card: state.card, scrollState: state, sendAction: { _ in })
             .frame(width: 500, height: 300)
             .background(theme.editorBg)
             .environment(theme)
@@ -284,24 +276,19 @@ extension PreviewRegistry {
 
     static func signatureHelpPreview() -> some View {
         let theme = PreviewFixtures.theme()
-        let state = SignatureHelpState()
-        state.update(
-            visible: true, anchorRow: 8, anchorCol: 6,
-            activeSignature: 0, activeParameter: 1,
-            rawSignatures: [
-                Wire.Signature(
-                    label: "GenServer.start_link(module, init_arg, options)",
-                    documentation: "Starts a GenServer process linked to the current process.",
-                    parameters: [
-                        Wire.SignatureParameter(label: "module", documentation: "The module implementing the GenServer callbacks."),
-                        Wire.SignatureParameter(label: "init_arg", documentation: "The argument passed to init/1."),
-                        Wire.SignatureParameter(label: "options", documentation: "Options such as :name, :timeout, and :hibernate_after."),
-                    ]
-                ),
+        let state = PopoverCardState(surface: .signatureHelp)
+        state.update(Wire.PopoverCard(
+            surface: .signatureHelp, offer: 1, placement: .anchoredAbove, sizeHint: .large,
+            anchorRow: 8, anchorCol: 6, flags: [.protectCaret, .occludePointer],
+            title: "GenServer.start_link(module, init_arg, options)",
+            subtitle: "Argument 2 · init_arg",
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "The argument passed to init/1."),
+                Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "Starts a GenServer process linked to the current process."),
             ]
-        )
+        ))
 
-        return SignatureHelpOverlay(state: state)
+        return PopoverCardView(card: state.card, scrollState: state)
             .frame(width: 500, height: 200)
             .background(theme.editorBg)
             .environment(theme)

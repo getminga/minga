@@ -1761,6 +1761,101 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert {_cols, _rows, false, 18} = updated.row_fit
     assert updated.viewport.rows == 18
   end
+
+  describe "popover card surface_action dispatch (129..131)" do
+    test "signature help (129) closes only when the offered ID matches", %{
+      sidebar_registry: table
+    } do
+      sh =
+        MingaEditor.SignatureHelp.from_response(
+          %{"signatures" => [%{"label" => "foo(x)", "parameters" => [%{"label" => "x"}]}]},
+          2,
+          4
+        )
+
+      state =
+        table
+        |> base_state()
+        |> MingaEditor.Shell.Traditional.SignatureHelpWorkflow.show(sh)
+
+      stale =
+        GuiActionHandler.dispatch(state, {:surface_action, 129, sh.offer_id + 1, "close", 0})
+
+      assert Runtime.state(stale.shell_runtime).signature_help == sh
+
+      closed = GuiActionHandler.dispatch(state, {:surface_action, 129, sh.offer_id, "close", 0})
+      assert Runtime.state(closed.shell_runtime).signature_help == nil
+    end
+
+    test "float popup (130) closes observatory inspection only when the offer matches", %{
+      sidebar_registry: table
+    } do
+      inspection = MingaEditor.Observatory.Inspection.visible("Process", ["line 1"])
+
+      state =
+        table
+        |> base_state()
+        |> SidebarWorkflow.inspect_observatory(inspection)
+
+      stale =
+        GuiActionHandler.dispatch(
+          state,
+          {:surface_action, 130, inspection.offer_id + 1, "close", 0}
+        )
+
+      assert SidebarWorkflow.observatory(stale)
+             |> MingaEditor.Shell.Traditional.Observatory.inspection() ==
+               inspection
+
+      closed =
+        GuiActionHandler.dispatch(state, {:surface_action, 130, inspection.offer_id, "close", 0})
+
+      assert SidebarWorkflow.observatory(closed)
+             |> MingaEditor.Shell.Traditional.Observatory.inspection() ==
+               nil
+    end
+
+    test "extension panel (131) routes actions only for matching card_id offers", %{
+      sidebar_registry: table,
+      semantic_registry: semantic_table
+    } do
+      :ok =
+        SemanticUIRegistry.register(semantic_table, {:bundle, :gui_action_popover}, %{
+          id: "gui-action-popover",
+          surface: :dashboard_section,
+          payload: [%Text{text: "Popover panel action test"}],
+          actions: [
+            %{
+              id: "choose_register",
+              label: "Choose register",
+              editor_action: {:select_register, "p"}
+            }
+          ]
+        })
+
+      state = base_state(table, agent_semantic_ui_registry: semantic_table)
+      surfaces = ExtensionSurfaces.of(state)
+
+      [panel] =
+        MingaEditor.RenderModel.UI.ExtensionPanelBuilder.build(
+          surfaces.extension_panel_registry,
+          surfaces.agent_semantic_ui_registry
+        ).panels
+
+      offer =
+        Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+
+      stale =
+        GuiActionHandler.dispatch(state, {:surface_action, 131, offer + 1, "choose_register", 0})
+
+      assert Editing.active_register(stale) != "p"
+
+      handled =
+        GuiActionHandler.dispatch(state, {:surface_action, 131, offer, "choose_register", 0})
+
+      assert Editing.active_register(handled) == "p"
+    end
+  end
 end
 
 defmodule MingaEditor.Handlers.GuiActionHandlerPublicTargetTest do

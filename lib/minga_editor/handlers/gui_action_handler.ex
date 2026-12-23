@@ -14,6 +14,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.Buffer
   alias Minga.Mode.CommandState
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -350,6 +351,74 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
       _unknown ->
         state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 128, offer, action_id, row_id}) do
+    case {action_id, row_id} do
+      {"open", 0} ->
+        HoverPopupWorkflow.activate_offer(state, offer, :open)
+
+      {"actions", 0} ->
+        HoverPopupWorkflow.activate_offer(state, offer, :actions)
+
+      {"focus", 0} ->
+        HoverPopupWorkflow.activate_offer(state, offer, :focus)
+
+      {"copy", 0} ->
+        HoverPopupWorkflow.activate_offer(state, offer, :copy)
+
+      {"close", 0} ->
+        HoverPopupWorkflow.activate_offer(state, offer, :close)
+
+      {"link", link_id} when link_id > 0 ->
+        HoverPopupWorkflow.activate_offer(
+          state,
+          offer,
+          {:link, link_id}
+        )
+
+      _unknown ->
+        state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 129, offer, "close", 0}) do
+    case state.shell_runtime do
+      %MingaEditor.Shell.Runtime{
+        state: %MingaEditor.Shell.Traditional.State{signature_help: sh}
+      }
+      when sh != nil ->
+        if (Map.get(sh, :offer_id) || 1) == offer do
+          MingaEditor.Shell.Traditional.SignatureHelpWorkflow.dismiss(state)
+        else
+          state
+        end
+
+      _ ->
+        state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 129, _offer, _action_id, _row_id}), do: state
+
+  defp dispatch_action(state, {:surface_action, 130, offer, "close", 0}) do
+    if current_float_popup_offer(state) == offer do
+      dismiss_float_popup(state)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 130, _offer, _action_id, _row_id}), do: state
+
+  defp dispatch_action(state, {:surface_action, 131, offer, action_id, row_id}) do
+    case find_extension_panel_by_offer(state, offer) do
+      nil ->
+        state
+
+      ext_name ->
+        route_panel_action_to_extension(state, ext_name, action_id, %{row_id: row_id})
     end
   end
 
@@ -1751,6 +1820,62 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   # sources FloatPopupBuilder reads. Observatory inspection takes precedence
   # (the builder checks it first); otherwise close the :float popup window via
   # the popup lifecycle. Returns state unchanged when neither is present.
+  @spec current_float_popup_offer(state()) :: pos_integer() | nil
+  defp current_float_popup_offer(state) do
+    inspection =
+      case SidebarWorkflow.observatory(state) do
+        %ObservatoryState{} = observatory -> ObservatoryState.inspection(observatory)
+        nil -> nil
+      end
+
+    case inspection do
+      %{visible: true} = insp ->
+        Map.get(insp, :offer_id) || 1
+
+      _hidden ->
+        case find_float_popup_window_meta(state) do
+          nil -> nil
+          meta -> Map.get(meta, :offer_id) || 1
+        end
+    end
+  end
+
+  @spec find_float_popup_window_meta(state()) :: MingaEditor.UI.Popup.Active.t() | nil
+  defp find_float_popup_window_meta(%{workspace: %{windows: %{map: map}}}) when is_map(map) do
+    Enum.find_value(map, fn
+      {_id,
+       %{
+         popup_meta:
+           %MingaEditor.UI.Popup.Active{
+             rule: %Minga.Popup.Rule{display: :float}
+           } = meta
+       }} ->
+        meta
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp find_float_popup_window_meta(_state), do: nil
+
+  @spec find_extension_panel_by_offer(state(), pos_integer()) :: String.t() | nil
+  defp find_extension_panel_by_offer(state, offer) do
+    surfaces = MingaEditor.State.ExtensionSurfaces.of(state)
+
+    MingaEditor.RenderModel.UI.ExtensionPanelBuilder.build(
+      surfaces.extension_panel_registry,
+      surfaces.agent_semantic_ui_registry
+    )
+    |> Map.fetch!(:panels)
+    |> Enum.find_value(fn panel ->
+      card_id =
+        Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
+
+      if panel.visible? and card_id == offer, do: panel.extension
+    end)
+  end
+
   @spec dismiss_float_popup(state()) :: state()
   defp dismiss_float_popup(state) do
     case SidebarWorkflow.observatory(state) do

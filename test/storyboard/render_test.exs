@@ -14,6 +14,7 @@ defmodule Minga.Storyboard.RenderTest do
   alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Inventory
+  alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.QuestionProvider
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Render
@@ -136,13 +137,15 @@ defmodule Minga.Storyboard.RenderTest do
       caret = Minga.Buffer.cursor(buffer)
       Session.press(session, [{:key, 57_363, 0}])
       model = Session.model(session)
-      assert %{visible?: false} = model.ui.signature_help
-      assert %{visible?: true, focused?: true, content_lines: [first | _]} = model.ui.hover_popup
-      assert Enum.map_join(first.segments, & &1.text) =~ "strings argument detail line 1"
+      assert %{offer: 0} = Model.popover_card(model, :signature_help)
+      hover = Model.popover_card(model, :hover)
+      assert %{offer: offer, focused?: true, blocks: [first | _]} = hover
+      assert offer > 0
+      assert Model.popover_block_text(first) =~ "strings argument detail line 1"
       capture_signature_state(session, target, "code.signature_help.details")
 
       Session.press(session, "q")
-      assert %{visible?: false} = Session.model(session).ui.hover_popup
+      assert %{offer: 0} = Model.popover_card(Session.model(session), :hover)
       assert Minga.Buffer.cursor(buffer) == caret
       Session.stop(session)
     end

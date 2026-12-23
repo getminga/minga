@@ -445,6 +445,253 @@ public enum Wire {
         case quickfix = 1
     }
 
+    /// Disjoint surface ID carried on `surface_action` (`0x89`): `0..127` structured lists, `128..255` popover cards.
+    public enum SurfaceID: Equatable, Hashable, Sendable {
+        case structuredList(StructuredListSurface)
+        case popoverCard(PopoverCardSurface)
+
+        public var rawValue: UInt8 {
+            switch self {
+            case .structuredList(let surface): return surface.rawValue
+            case .popoverCard(let surface): return surface.rawValue
+            }
+        }
+    }
+
+    /// Identifies which shared popover card surface a `gui_popover_card` command or `surface_action` targets.
+    public enum PopoverCardSurface: UInt8, Equatable, Hashable, Sendable {
+        case hover = 128
+        case signatureHelp = 129
+        case floatPopup = 130
+        case extensionPanel = 131
+    }
+
+    /// Where a popover card surface is placed relative to the anchor or window.
+    public enum PopoverPlacement: UInt8, Equatable, Sendable {
+        case anchoredAbove = 0
+        case anchoredBelow = 1
+        case floating = 2
+        case dockBottom = 3
+        case dockRight = 4
+    }
+
+    /// Preferred sizing tier for a popover card.
+    public enum PopoverSize: UInt8, Equatable, Sendable {
+        case compact = 0
+        case medium = 1
+        case large = 2
+    }
+
+    /// How a docked or sized popover card specifies its primary extent.
+    public enum PopoverExtentKind: UInt8, Equatable, Sendable {
+        case auto = 0
+        case percent = 1
+        case lines = 2
+    }
+
+    /// Semantic and syntax color tone for popover card actions, spans, and blocks.
+    public enum PopoverTone: UInt8, Equatable, Sendable {
+        case none = 0
+        case accent = 1
+        case muted = 2
+        case error = 3
+        case warning = 4
+        case info = 5
+        case hint = 6
+        case done = 7
+        case minga = 8
+        case syntaxKeyword = 16
+        case syntaxFunction = 17
+        case syntaxType = 18
+        case syntaxString = 19
+        case syntaxNumber = 20
+        case syntaxComment = 21
+        case syntaxOperator = 22
+        case syntaxConstant = 23
+        case syntaxVariable = 24
+        case syntaxPunctuation = 25
+        case syntaxAttribute = 26
+        case syntaxModule = 27
+    }
+
+    /// Content block kind inside a popover card body.
+    public enum PopoverBlockKind: UInt8, Equatable, Sendable {
+        case paragraph = 0
+        case heading = 1
+        case code = 2
+        case codeHeader = 3
+        case blockquote = 4
+        case listItem = 5
+        case rule = 6
+        case keyValue = 7
+        case tableHeader = 8
+        case tableRow = 9
+        case progress = 10
+        case treeRow = 11
+        case empty = 12
+    }
+
+    /// Behavior flags on a popover card surface (`docs/protocol_schema.toml`, `gui_popover_card`).
+    public struct PopoverCardFlags: OptionSet, Equatable, Sendable {
+        public let rawValue: UInt8
+        public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        public static let selectableText = PopoverCardFlags(rawValue: 0x01)
+        public static let protectCaret = PopoverCardFlags(rawValue: 0x02)
+        public static let dismissOnOutsideClick = PopoverCardFlags(rawValue: 0x04)
+        public static let occludePointer = PopoverCardFlags(rawValue: 0x08)
+        public static let noShadow = PopoverCardFlags(rawValue: 0x10)
+    }
+
+    /// Presentation flags on a popover block (`docs/protocol_schema.toml`, `popover_block`).
+    public struct PopoverBlockFlags: OptionSet, Equatable, Sendable {
+        public let rawValue: UInt8
+        public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        public static let selected = PopoverBlockFlags(rawValue: 0x01)
+        public static let expandable = PopoverBlockFlags(rawValue: 0x02)
+        public static let expanded = PopoverBlockFlags(rawValue: 0x04)
+        public static let compactHide = PopoverBlockFlags(rawValue: 0x08)
+    }
+
+    /// Presentation flags on a popover inline span (`docs/protocol_schema.toml`, `popover_span`).
+    public struct PopoverSpanFlags: OptionSet, Equatable, Sendable {
+        public let rawValue: UInt8
+        public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        public static let bold = PopoverSpanFlags(rawValue: 0x01)
+        public static let italic = PopoverSpanFlags(rawValue: 0x02)
+        public static let monospace = PopoverSpanFlags(rawValue: 0x04)
+        public static let underline = PopoverSpanFlags(rawValue: 0x08)
+        public static let selectedLink = PopoverSpanFlags(rawValue: 0x10)
+    }
+
+    /// One footer or header action offered by a popover card.
+    public struct PopoverAction: Equatable, Sendable {
+        public let actionID: String
+        public let label: String
+        public let key: String
+        public let accessibilityLabel: String
+        public let tone: PopoverTone
+
+        public init(
+            actionID: String, label: String, key: String = "",
+            accessibilityLabel: String = "", tone: PopoverTone = .none
+        ) {
+            self.actionID = actionID
+            self.label = label
+            self.key = key
+            self.accessibilityLabel = accessibilityLabel
+            self.tone = tone
+        }
+    }
+
+    /// One styled inline span inside a popover block.
+    public struct PopoverSpan: Equatable, Sendable {
+        public let tone: PopoverTone
+        public let flags: PopoverSpanFlags
+        public let linkID: UInt64
+        public let text: String
+
+        public init(
+            tone: PopoverTone = .none, flags: PopoverSpanFlags = [],
+            linkID: UInt64 = 0, text: String
+        ) {
+            self.tone = tone
+            self.flags = flags
+            self.linkID = linkID
+            self.text = text
+        }
+    }
+
+    /// One content block inside a popover card body.
+    public struct PopoverBlock: Equatable, Sendable {
+        public let kind: PopoverBlockKind
+        public let tone: PopoverTone
+        public let flags: PopoverBlockFlags
+        public let level: UInt8
+        public let value: UInt16
+        public let id: UInt64
+        public let label: String
+        public let text: String
+        public let spans: [PopoverSpan]
+        public let cells: [String]
+
+        public init(
+            kind: PopoverBlockKind, tone: PopoverTone = .none, flags: PopoverBlockFlags = [],
+            level: UInt8 = 0, value: UInt16 = 0, id: UInt64 = 0,
+            label: String = "", text: String = "",
+            spans: [PopoverSpan] = [], cells: [String] = []
+        ) {
+            self.kind = kind
+            self.tone = tone
+            self.flags = flags
+            self.level = level
+            self.value = value
+            self.id = id
+            self.label = label
+            self.text = text
+            self.spans = spans
+            self.cells = cells
+        }
+    }
+
+    /// One committed popover card surface as the shared Rust core holds it.
+    public struct PopoverCard: Equatable, Sendable, Identifiable {
+        public let surface: PopoverCardSurface
+        public let cardID: UInt64
+        public let offer: UInt64
+        public let placement: PopoverPlacement
+        public let sizeHint: PopoverSize
+        public let extentKind: PopoverExtentKind
+        public let extentValue: UInt16
+        public let anchorRow: UInt16
+        public let anchorCol: UInt16
+        public let focused: Bool
+        public let flags: PopoverCardFlags
+        public let scrollOffset: UInt16
+        public let title: String
+        public let subtitle: String
+        public let badge: String
+        public let actions: [PopoverAction]
+        public let blocks: [PopoverBlock]
+
+        public var id: UInt64 { cardID }
+        public var isVisible: Bool { offer != 0 }
+
+        public init(
+            surface: PopoverCardSurface, cardID: UInt64 = 0, offer: UInt64,
+            placement: PopoverPlacement = .anchoredAbove, sizeHint: PopoverSize = .medium,
+            extentKind: PopoverExtentKind = .auto, extentValue: UInt16 = 0,
+            anchorRow: UInt16 = 0, anchorCol: UInt16 = 0, focused: Bool = false,
+            flags: PopoverCardFlags = [], scrollOffset: UInt16 = 0,
+            title: String = "", subtitle: String = "", badge: String = "",
+            actions: [PopoverAction] = [], blocks: [PopoverBlock] = []
+        ) {
+            self.surface = surface
+            self.cardID = cardID
+            self.offer = offer
+            self.placement = placement
+            self.sizeHint = sizeHint
+            self.extentKind = extentKind
+            self.extentValue = extentValue
+            self.anchorRow = anchorRow
+            self.anchorCol = anchorCol
+            self.focused = focused
+            self.flags = flags
+            self.scrollOffset = scrollOffset
+            self.title = title
+            self.subtitle = subtitle
+            self.badge = badge
+            self.actions = actions
+            self.blocks = blocks
+        }
+
+        public static func hidden(surface: PopoverCardSurface, cardID: UInt64 = 0) -> PopoverCard {
+            PopoverCard(surface: surface, cardID: cardID, offer: 0)
+        }
+    }
+
     /// Semantic color tone carried by a structured list row.
     public enum StructuredListTone: UInt8, Equatable, Sendable {
         case none = 0

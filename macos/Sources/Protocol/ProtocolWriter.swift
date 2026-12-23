@@ -221,15 +221,25 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
         case .tasksDrawerAction(let rowID, let action, _, _):
             guard !action.isEmpty else { return .invalidPayload("Tasks actions need a verb") }
             return oversizedString(rowID, limit: Int(UInt8.max)) ?? oversizedString(action, limit: Int(UInt8.max))
-        case .surfaceAction(_, let offer, let actionID, let rowID):
+        case .surfaceAction(let surface, let offer, let actionID, let rowID):
             guard offer != 0, !actionID.isEmpty, actionID.utf8.count <= Int(UInt8.max) else {
                 return .invalidPayload("Surface actions need a displayed offer and a 1..255 byte action id")
             }
-            if ["close", "lsp_restart", "lsp_info", "tool_manage"].contains(actionID), rowID != 0 {
-                return .invalidPayload("Close and remedy surface actions must carry row id 0")
-            }
-            if actionID == "visit", rowID == 0 {
-                return .invalidPayload("Visit surface actions need a non-zero row id")
+            switch surface {
+            case .structuredList:
+                if ["close", "lsp_restart", "lsp_info", "tool_manage"].contains(actionID), rowID != 0 {
+                    return .invalidPayload("Close and remedy surface actions must carry row id 0")
+                }
+                if actionID == "visit", rowID == 0 {
+                    return .invalidPayload("Visit surface actions need a non-zero row id")
+                }
+            case .popoverCard:
+                if ["open", "actions", "focus", "copy", "close"].contains(actionID), rowID != 0 {
+                    return .invalidPayload("Known popover surface actions must carry row id 0")
+                }
+                if actionID == "link", rowID == 0 {
+                    return .invalidPayload("Link popover surface actions need a non-zero row id")
+                }
             }
             return nil
         case .installOutputDrawerAction(let offer, let kind, let line):

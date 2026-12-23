@@ -202,33 +202,42 @@ struct CompletionOverlayViewTests {
 
 @Suite("Semantic popup view structure")
 struct SemanticPopupViewTests {
-    @Test("Hover popup keeps its committed footer actions")
+    @Test("Hover popover card keeps its committed footer actions")
     @MainActor func hoverContent() throws {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: false, scrollOffset: 0, rawLines: [
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Minga · Task writer"),
-            ]),
-        ])
-        state.updateOpenAction(.init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩", actionsKey: "g."))
+        let state = PopoverCardState(surface: .hover)
+        state.update(Wire.PopoverCard(
+            surface: .hover, offer: 45, placement: .anchoredAbove,
+            anchorRow: 2, anchorCol: 3, flags: [.selectableText, .protectCaret, .noShadow],
+            actions: [
+                Wire.PopoverAction(actionID: "open", label: "Open conversation", key: "↩", accessibilityLabel: "Open conversation", tone: .accent),
+                Wire.PopoverAction(actionID: "actions", label: "Actions", key: "g.", accessibilityLabel: "Actions", tone: .accent),
+            ],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "Minga · Task writer")]
+        ))
 
         let strings = try footerStrings(state)
-
         #expect(strings.contains("Open conversation"))
         #expect(strings.contains("↩"))
         #expect(strings.contains("Actions"))
         #expect(strings.contains("g."))
         #expect(!strings.contains("Focus"))
 
-        // When the active bindings leave Actions unbound, the BEAM sends no key and the footer teaches none.
-        state.updateOpenAction(.init(id: 46, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        state.update(Wire.PopoverCard(
+            surface: .hover, offer: 46, placement: .anchoredAbove,
+            anchorRow: 2, anchorCol: 3, flags: [.selectableText, .protectCaret, .noShadow],
+            actions: [
+                Wire.PopoverAction(actionID: "open", label: "Open conversation", key: "↩", accessibilityLabel: "Open conversation", tone: .accent),
+                Wire.PopoverAction(actionID: "actions", label: "Actions", key: "", accessibilityLabel: "Actions", tone: .accent),
+            ],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "Minga · Task writer")]
+        ))
         let unbound = try footerStrings(state)
         #expect(unbound.contains("Actions"))
         #expect(!unbound.contains("g."))
     }
 
-    @MainActor private func footerStrings(_ state: HoverPopupState) throws -> [String] {
-        try HoverPopupOverlay(state: state, sendAction: nil)
+    @MainActor private func footerStrings(_ state: PopoverCardState) throws -> [String] {
+        try PopoverCardView(card: state.card, scrollState: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
             .findAll(ViewInspectorQuery.text)
@@ -237,102 +246,131 @@ struct SemanticPopupViewTests {
 
     @Test("Each hover footer label runs the action its key runs")
     @MainActor func hoverFooterLabelsActivateTheirActions() throws {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: false, scrollOffset: 0, rawLines: [
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Current hover"),
-            ]),
-        ])
-        state.updateOpenAction(.init(id: 45, showsActions: true, canFocusDocument: true, openLabel: "Open conversation", openKey: "↩"))
-        var actions: [HoverPopupOverlay.Action] = []
-        let overlay = HoverPopupOverlay(state: state, sendAction: { actions.append($0) })
+        let state = PopoverCardState(surface: .hover)
+        state.update(Wire.PopoverCard(
+            surface: .hover, offer: 45, placement: .anchoredAbove,
+            anchorRow: 2, anchorCol: 3, flags: [.selectableText, .protectCaret, .noShadow],
+            actions: [
+                Wire.PopoverAction(actionID: "open", label: "Open conversation", key: "↩", accessibilityLabel: "Open conversation", tone: .accent),
+                Wire.PopoverAction(actionID: "focus", label: "Details", key: "K", accessibilityLabel: "Focus", tone: .accent),
+                Wire.PopoverAction(actionID: "actions", label: "Actions", key: "", accessibilityLabel: "Actions", tone: .accent),
+            ],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "Current hover")]
+        ))
+        var actions: [PopoverCardView.Action] = []
+        let overlay = PopoverCardView(card: state.card, scrollState: state, sendAction: { actions.append($0) })
             .environment(\.themeColors, ThemeColors())
 
         let buttons = try overlay.inspect().findAll(ViewType.Button.self)
         #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Open conversation", "Focus", "Actions"])
         for button in buttons { try button.tap() }
-        #expect(actions == [.activate(offer: 45, action: 0), .focus(offer: 45), .activate(offer: 45, action: 1)])
+        #expect(actions == [
+            .trigger(surface: .hover, offer: 45, actionID: "open", rowID: 0),
+            .trigger(surface: .hover, offer: 45, actionID: "focus", rowID: 0),
+            .trigger(surface: .hover, offer: 45, actionID: "actions", rowID: 0),
+        ])
     }
 
     @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")
     @MainActor func focusedHoverControls() throws {
         for hasLinks in [false, true] {
-            let state = HoverPopupState()
-            state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
-                Wire.HoverLine(lineType: .text, segments: [
-                    Wire.HoverSegment(style: hasLinks ? .link : .plain, fgColor: nil, flags: 0, text: "Guide", linkID: hasLinks ? 2 : nil),
-                ]),
-            ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: hasLinks, openLabel: ""))
-            var actions: [HoverPopupOverlay.Action] = []
-            let overlay = HoverPopupOverlay(state: state, sendAction: { actions.append($0) })
+            let state = PopoverCardState(surface: .hover)
+            let span = Wire.PopoverSpan(
+                tone: hasLinks ? .accent : .none,
+                flags: hasLinks ? [.underline] : [],
+                linkID: hasLinks ? 2 : 0,
+                text: "Guide"
+            )
+            state.update(Wire.PopoverCard(
+                surface: .hover, offer: 45, placement: .anchoredAbove,
+                anchorRow: 2, anchorCol: 3, focused: true,
+                flags: [.selectableText, .protectCaret, .noShadow],
+                actions: [
+                    Wire.PopoverAction(actionID: "copy", label: "Copy", key: "y", accessibilityLabel: "Copy", tone: .accent),
+                    Wire.PopoverAction(actionID: "close", label: "Close", key: "q/Esc", accessibilityLabel: "Close", tone: .accent),
+                    Wire.PopoverAction(actionID: "actions", label: "Actions", key: "", accessibilityLabel: "Actions", tone: .accent),
+                ],
+                blocks: [Wire.PopoverBlock(kind: .paragraph, spans: [span])]
+            ))
+            var actions: [PopoverCardView.Action] = []
+            let overlay = PopoverCardView(card: state.card, scrollState: state, sendAction: { actions.append($0) })
                 .environment(\.themeColors, ThemeColors())
             let texts = try overlay.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
             #expect(texts.contains(hasLinks ? "Focused · j/k scroll · Tab/↩ link" : "Focused · j/k scroll"))
             let buttons = try overlay.inspect().findAll(ViewType.Button.self)
             #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Copy", "Close", "Actions"])
             for button in buttons { try button.tap() }
-            #expect(actions == [.activate(offer: 45, action: 65534), .activate(offer: 45, action: 65535), .activate(offer: 45, action: 1)])
+            #expect(actions == [
+                .trigger(surface: .hover, offer: 45, actionID: "copy", rowID: 0),
+                .trigger(surface: .hover, offer: 45, actionID: "close", rowID: 0),
+                .trigger(surface: .hover, offer: 45, actionID: "actions", rowID: 0),
+            ])
         }
     }
 
     @Test("Selecting a documentation link retains the preceding selectable text")
     @MainActor func focusedHoverKeepsDocumentAboveLink() throws {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 1, rawLines: [
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "First paragraph"),
-            ]),
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Guide", linkID: 2),
-            ]),
-        ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: ""))
-        let content = try #require(state.content)
-        let document = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 320, sendAction: nil).document(foreground: .labelColor)
+        let card = Wire.PopoverCard(
+            surface: .hover, offer: 45, focused: true,
+            flags: [.selectableText, .protectCaret, .noShadow], scrollOffset: 1,
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, spans: [Wire.PopoverSpan(text: "First paragraph")]),
+                Wire.PopoverBlock(kind: .paragraph, spans: [
+                    Wire.PopoverSpan(tone: .accent, flags: [.underline, .selectedLink], linkID: 2, text: "Guide"),
+                ]),
+            ]
+        )
+        let document = PopoverCardSelectableDocument(card: card, blocks: card.blocks, theme: ThemeColors(), maximumWidth: 320, sendAction: nil, scrollState: nil)
+            .buildDocument(foreground: .labelColor)
         #expect(document.text.string == "First paragraph\nGuide")
         #expect(document.anchorRange?.location == "First paragraph\n".utf16.count)
-        #expect(document.selectedLink == URL(string: "minga-hover://45/2"))
+        #expect(document.selectedLinkID == 2)
     }
 
     @Test("An inline-only hover renders the same selected action across fragments without a footer")
     @MainActor func inlineHoverAction() throws {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Long filename", linkID: 6),
-            ]),
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Qualifier", linkID: 6),
-            ]),
-        ], openAction: .init(id: 71, showsActions: false, openLabel: ""))
-        let content = try #require(state.content)
-        let result = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 160, sendAction: nil)
-            .document(foreground: .labelColor)
-        let url = try #require(URL(string: "minga-hover://71/6"))
-        #expect(result.selectedLink == url)
+        let card = Wire.PopoverCard(
+            surface: .hover, offer: 71, focused: true,
+            flags: [.selectableText, .protectCaret, .noShadow],
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, spans: [
+                    Wire.PopoverSpan(tone: .accent, flags: [.underline, .selectedLink], linkID: 6, text: "Long filename"),
+                ]),
+                Wire.PopoverBlock(kind: .paragraph, spans: [
+                    Wire.PopoverSpan(tone: .accent, flags: [.underline, .selectedLink], linkID: 6, text: "Qualifier"),
+                ]),
+            ]
+        )
+        let result = PopoverCardSelectableDocument(card: card, blocks: card.blocks, theme: ThemeColors(), maximumWidth: 160, sendAction: nil, scrollState: nil)
+            .buildDocument(foreground: .labelColor)
+        let url = try #require(URL(string: "minga-popover://128/71/6"))
+        #expect(result.selectedLinkID == 6)
         #expect(result.text.attribute(.link, at: 0, effectiveRange: nil) as? URL == url)
         #expect(result.text.attribute(.link, at: result.text.length - 1, effectiveRange: nil) as? URL == url)
-        let overlay = HoverPopupOverlay(state: state, sendAction: nil).environment(\.themeColors, ThemeColors())
+        let overlay = PopoverCardView(card: card, sendAction: nil).environment(\.themeColors, ThemeColors())
         #expect(try overlay.inspect().findAll(ViewType.Button.self).isEmpty)
     }
 
     @Test("Native hover selection copies across logical lines, styling and link text")
     @MainActor func hoverSelectionAcrossRichText() throws {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "zzalpha "),
-                Wire.HoverSegment(style: .bold, fgColor: nil, flags: 0, text: "BOLD"),
-            ]),
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .code, fgColor: nil, flags: 0, text: "x🙂 "),
-                Wire.HoverSegment(style: .link, fgColor: nil, flags: 0, text: "Guide", linkID: 2),
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: " omegaqq"),
-            ]),
-        ], openAction: .init(id: 45, showsActions: true, openLabel: ""))
-        let content = try #require(state.content)
-        let document = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 320, sendAction: nil)
-            .document(foreground: .labelColor).text
-        let view = HoverDocumentTextView(usingTextLayoutManager: false)
+        let card = Wire.PopoverCard(
+            surface: .hover, offer: 45, focused: true,
+            flags: [.selectableText, .protectCaret, .noShadow],
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, spans: [
+                    Wire.PopoverSpan(text: "zzalpha "),
+                    Wire.PopoverSpan(flags: [.bold], text: "BOLD"),
+                ]),
+                Wire.PopoverBlock(kind: .paragraph, spans: [
+                    Wire.PopoverSpan(flags: [.monospace], text: "x🙂 "),
+                    Wire.PopoverSpan(tone: .accent, flags: [.underline], linkID: 2, text: "Guide"),
+                    Wire.PopoverSpan(text: " omegaqq"),
+                ]),
+            ]
+        )
+        let document = PopoverCardSelectableDocument(card: card, blocks: card.blocks, theme: ThemeColors(), maximumWidth: 320, sendAction: nil, scrollState: nil)
+            .buildDocument(foreground: .labelColor).text
+        let view = PopoverCardDocumentTextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.install(document, offerID: 45)
@@ -342,7 +380,6 @@ struct SemanticPopupViewTests {
 
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        // TextKit's writer expects the native alias; consumers read it using the current plain-text type.
         let nativeString = NSPasteboard.PasteboardType("NSStringPboardType")
         #expect(view.writeSelection(to: pasteboard, types: [nativeString]))
         #expect(pasteboard.string(forType: .string) == expected)
@@ -361,8 +398,8 @@ struct SemanticPopupViewTests {
 
     @Test("The native accessibility links reflect the BEAM-selected link without changing the text range")
     @MainActor func hoverAccessibilityLinkSelection() throws {
-        let state = HoverPopupState()
-        let view = HoverDocumentTextView(usingTextLayoutManager: false)
+        let view = PopoverCardDocumentTextView(usingTextLayoutManager: false)
+        view.surface = .hover
         view.isEditable = false
         view.isSelectable = true
         view.frame = NSRect(x: 0, y: 0, width: 320, height: 120)
@@ -371,17 +408,19 @@ struct SemanticPopupViewTests {
         window.contentView?.addSubview(view)
         defer { window.close() }
 
-        let links: [(UInt16, String)] = [(2, "One"), (3, "Two")]
+        let links: [(UInt64, String)] = [(2, "One"), (3, "Two")]
         for (selectedID, label) in links {
-            let segments = links.map { id, text in
-                Wire.HoverSegment(style: id == selectedID ? .selectedLink : .link, fgColor: nil, flags: 0, text: text, linkID: id)
+            let spans = links.map { id, text in
+                Wire.PopoverSpan(tone: .accent, flags: id == selectedID ? [.underline, .selectedLink] : [.underline], linkID: id, text: text)
             }
-            state.update(visible: true, anchorRow: 0, anchorCol: 0, focused: true, scrollOffset: 0, rawLines: [
-                Wire.HoverLine(lineType: .text, segments: segments),
-            ], openAction: .init(id: 45, showsActions: true, openLabel: ""))
-            let content = try #require(state.content)
-            let document = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 320, sendAction: nil).document(foreground: .labelColor)
-            view.install(document.text, offerID: 45, selectedLink: document.selectedLink)
+            let card = Wire.PopoverCard(
+                surface: .hover, offer: 45, focused: true,
+                flags: [.selectableText, .protectCaret, .noShadow],
+                blocks: [Wire.PopoverBlock(kind: .paragraph, spans: spans)]
+            )
+            let document = PopoverCardSelectableDocument(card: card, blocks: card.blocks, theme: ThemeColors(), maximumWidth: 320, sendAction: nil, scrollState: nil)
+                .buildDocument(foreground: .labelColor)
+            view.install(document.text, offerID: 45, selectedLinkID: document.selectedLinkID)
             let selected = (view.accessibilitySelectedChildren() ?? []).compactMap {
                 ($0 as? NSAccessibilityElement)?.accessibilityTitle()
             }
@@ -392,16 +431,16 @@ struct SemanticPopupViewTests {
 
     @Test("A short review preview fits its content inside a narrow hover")
     @MainActor func shortReviewPreviewFits() {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 1, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
-            "Minga’s change", "sticky.txt:2", "− gamma", "+ GAMMA",
-        ].map { line in
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: line)])
-        })
+        let card = Wire.PopoverCard(
+            surface: .hover, offer: 1, focused: true,
+            flags: [.selectableText, .protectCaret, .noShadow],
+            blocks: ["Minga’s change", "sticky.txt:2", "− gamma", "+ GAMMA"].map {
+                Wire.PopoverBlock(kind: .paragraph, text: $0)
+            }
+        )
 
-        let hover = HoverPopupOverlay(state: state, maxWidth: 320, sendAction: nil)
+        let hover = PopoverCardView(card: card, maxWidth: 320, maxHeight: 300, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-            .frame(maxHeight: 300)
         let size = NSHostingView(rootView: hover).fittingSize
 
         #expect((60..<280).contains(size.width))
@@ -410,42 +449,41 @@ struct SemanticPopupViewTests {
 
     @Test("Hover lays out trailing rules and wraps long lines at its width cap")
     @MainActor func styledHoverExtent() {
-        let state = HoverPopupState()
-        func line(_ text: String) -> Wire.HoverLine {
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: text)])
-        }
-        func measure(_ lines: [Wire.HoverLine]) -> CGSize {
-            state.update(visible: true, anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, rawLines: lines)
-            let hover = HoverPopupOverlay(state: state, maxWidth: 180, sendAction: nil)
+        func measure(_ blocks: [Wire.PopoverBlock]) -> CGSize {
+            let card = Wire.PopoverCard(
+                surface: .hover, offer: 1,
+                flags: [.selectableText, .protectCaret, .noShadow],
+                blocks: blocks
+            )
+            let hover = PopoverCardView(card: card, maxWidth: 180, maxHeight: 300, sendAction: nil)
                 .environment(\.themeColors, ThemeColors())
-                .frame(maxHeight: 300)
             return NSHostingView(rootView: hover).fittingSize
         }
 
-        let short = measure([line("Short")])
-        let rule = Wire.HoverLine(lineType: .rule, segments: [])
-        let trailingRule = measure([line("Short"), rule])
+        let short = measure([Wire.PopoverBlock(kind: .paragraph, text: "Short")])
+        let rule = Wire.PopoverBlock(kind: .rule)
+        let trailingRule = measure([Wire.PopoverBlock(kind: .paragraph, text: "Short"), rule])
         #expect(trailingRule.height >= short.height + Spacing.xs)
         #expect((170...180).contains(measure([rule]).width))
 
-        let long = measure([line(String(repeating: "A wrapped documentation line. ", count: 30))])
+        let long = measure([Wire.PopoverBlock(kind: .paragraph, text: String(repeating: "A wrapped documentation line. ", count: 30))])
         #expect((150...180).contains(long.width))
         #expect((short.height * 2...300).contains(long.height))
     }
 
     @Test("Signature help renders current signature and parameter documentation")
     @MainActor func signatureHelpContent() throws {
-        let state = SignatureHelpState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, activeSignature: 0, activeParameter: 0, rawSignatures: [
-            Wire.Signature(label: "call(value)", documentation: "function docs", parameters: [
-                Wire.SignatureParameter(label: "value", documentation: "Current parameter docs"),
-            ]),
-            Wire.Signature(label: "call(value, extra)", documentation: "", parameters: [
-                Wire.SignatureParameter(label: "value", documentation: ""),
-            ]),
-        ])
+        let card = Wire.PopoverCard(
+            surface: .signatureHelp, offer: 1, placement: .anchoredAbove, sizeHint: .large,
+            flags: [.protectCaret, .occludePointer],
+            title: "call(value)", subtitle: "Argument 1 · value", badge: "1/2",
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "Current parameter docs"),
+                Wire.PopoverBlock(kind: .paragraph, flags: [.compactHide], text: "function docs"),
+            ]
+        )
 
-        let inspected = try SignatureHelpOverlay(state: state)
+        let inspected = try PopoverCardView(card: card)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = inspected
@@ -464,14 +502,18 @@ struct SemanticPopupViewTests {
 
     @Test("Hover popup uses 12 pt focused guidance and footer actions and keys")
     @MainActor func hoverChromeTypography() throws {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
-            Wire.HoverLine(lineType: .text, segments: [
-                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Documentation line"),
-            ]),
-        ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: false, openLabel: ""))
+        let card = Wire.PopoverCard(
+            surface: .hover, offer: 45, focused: true,
+            flags: [.selectableText, .protectCaret, .noShadow],
+            actions: [
+                Wire.PopoverAction(actionID: "copy", label: "Copy", key: "y", accessibilityLabel: "Copy", tone: .accent),
+                Wire.PopoverAction(actionID: "close", label: "Close", key: "q/Esc", accessibilityLabel: "Close", tone: .accent),
+                Wire.PopoverAction(actionID: "actions", label: "Actions", key: "", accessibilityLabel: "Actions", tone: .accent),
+            ],
+            blocks: [Wire.PopoverBlock(kind: .paragraph, text: "Documentation line")]
+        )
 
-        let inspected = try HoverPopupOverlay(state: state, sendAction: nil)
+        let inspected = try PopoverCardView(card: card, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
 
@@ -484,7 +526,7 @@ struct SemanticPopupViewTests {
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }
-        let host = NSHostingView(rootView: HoverPopupOverlay(state: state, sendAction: nil)
+        let host = NSHostingView(rootView: PopoverCardView(card: card, sendAction: nil)
             .environment(\.themeColors, ThemeColors()))
         host.frame = CGRect(x: 0, y: 0, width: 420, height: 180)
         host.layoutSubtreeIfNeeded()
@@ -499,10 +541,17 @@ struct SemanticPopupViewTests {
 
     @Test("Float popup renders current title and lines")
     @MainActor func floatPopupContent() throws {
-        let state = FloatPopupState()
-        state.update(visible: true, width: 40, height: 12, title: "Current help", lines: ["first", "second"])
+        let card = Wire.PopoverCard(
+            surface: .floatPopup, offer: 1, placement: .floating,
+            flags: [.selectableText, .dismissOnOutsideClick],
+            title: "Current help",
+            blocks: [
+                Wire.PopoverBlock(kind: .paragraph, text: "first"),
+                Wire.PopoverBlock(kind: .paragraph, text: "second"),
+            ]
+        )
 
-        let strings = try FloatPopupOverlay(state: state, cellWidth: 8, cellHeight: 16)
+        let strings = try PopoverCardView(card: card)
             .environment(\.themeColors, ThemeColors())
             .inspect()
             .findAll(ViewInspectorQuery.text)

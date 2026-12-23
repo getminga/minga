@@ -1,10 +1,12 @@
-//! Popup fallbacks. Keys still go to the BEAM, and close buttons use the same dismiss actions as the drawn popups on macOS.
+//! Popup surfaces: Hover, SignatureHelp, and FloatPopup use the shared `PopoverCardSurfaceView`; Completion stays on its fallback until migrated.
+
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
-use minga_wire::outbound::GuiAction;
 
-use super::fallback::{Fallback, WHY};
+use super::fallback::Fallback;
+use super::popover_card::PopoverCardSurfaceView;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 
 /// The surfaces this module owns.
@@ -15,30 +17,55 @@ pub const KINDS: [SurfaceKind; 4] = [
     SurfaceKind::Completion,
 ];
 
+enum PopupInner {
+    Card(Box<PopoverCardSurfaceView>),
+    Fallback(Fallback),
+}
+
 pub struct Popup {
     kind: SurfaceKind,
-    fallback: Fallback,
+    inner: PopupInner,
 }
 
 impl Popup {
     /// One of [`KINDS`].
     pub fn new(kind: SurfaceKind, sink: IntentSink) -> Popup {
         debug_assert!(KINDS.contains(&kind));
-        let fallback = match kind {
-            SurfaceKind::FloatPopup => {
-                let close = close_button("Close popup");
-                close.connect_clicked(move |_| {
-                    sink.action(GuiAction::FloatPopupDismiss);
-                });
-                Fallback::popup_card(kind, WHY, Some(&close))
+        let inner = match kind {
+            SurfaceKind::Hover | SurfaceKind::SignatureHelp | SurfaceKind::FloatPopup => {
+                PopupInner::Card(Box::new(PopoverCardSurfaceView::new(kind, sink)))
             }
-            _ => Fallback::popup_card(
+            _ => PopupInner::Fallback(Fallback::popup_card(
                 kind,
                 "The Linux app does not draw it yet. Press Esc to close.",
                 None,
-            ),
+            )),
         };
-        Popup { kind, fallback }
+        Popup { kind, inner }
+    }
+    /// Sets the anchor metrics provider for anchored popover cards.
+    pub fn set_anchor_provider(
+        &self,
+        provider: impl Fn() -> super::popover_card::AnchorMetrics + 'static,
+    ) {
+        if let PopupInner::Card(card) = &self.inner {
+            card.set_anchor_provider(provider);
+        }
+    }
+
+    /// Computes a clamped overlay rectangle for an anchored card inside `(width, height)`.
+    pub fn position_in_overlay(&self, width: i32, height: i32) -> Option<gtk::gdk::Rectangle> {
+        match &self.inner {
+            PopupInner::Card(card) => card.position_in_overlay(width, height),
+            PopupInner::Fallback(_) => None,
+        }
+    }
+
+    /// Updates available height for extent calculations.
+    pub fn set_available_height(&self, height: i32) {
+        if let PopupInner::Card(card) = &self.inner {
+            card.set_available_height(height);
+        }
     }
 }
 
@@ -48,11 +75,31 @@ impl Surface for Popup {
     }
 
     fn widget(&self) -> gtk::Widget {
-        self.fallback.widget()
+        match &self.inner {
+            PopupInner::Card(card) => card.widget(),
+            PopupInner::Fallback(fallback) => fallback.widget(),
+        }
     }
 
     fn present(&self, model: Presented<'_>) {
-        self.fallback.set_open(model.chrome.is_open(self.kind));
+        match &self.inner {
+            PopupInner::Card(card) => card.present(model),
+            PopupInner::Fallback(fallback) => fallback.set_open(model.chrome.is_open(self.kind)),
+        }
+    }
+}
+
+impl Surface for Rc<Popup> {
+    fn kind(&self) -> SurfaceKind {
+        Popup::kind(self)
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        Popup::widget(self)
+    }
+
+    fn present(&self, model: Presented<'_>) {
+        Popup::present(self, model);
     }
 }
 

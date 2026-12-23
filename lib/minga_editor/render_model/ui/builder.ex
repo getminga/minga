@@ -12,19 +12,16 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.EditTimelineBuilder
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.RenderModel.UI.ExtensionOverlayBuilder
-  alias MingaEditor.RenderModel.UI.ExtensionPanelBuilder
   alias MingaEditor.RenderModel.UI.FileTreeBuilder
-  alias MingaEditor.RenderModel.UI.FloatPopupBuilder
   alias MingaEditor.RenderModel.UI.GitStatusBuilder
   alias MingaEditor.RenderModel.UI.GutterSeparatorBuilder
-  alias MingaEditor.RenderModel.UI.HoverPopupBuilder
   alias MingaEditor.RenderModel.UI.MinibufferBuilder
   alias MingaEditor.RenderModel.UI.NotificationsBuilder
   alias MingaEditor.RenderModel.UI.ObservatoryBuilder
   alias MingaEditor.RenderModel.UI.PickerBuilder
+  alias MingaEditor.RenderModel.UI.PopoverCardBuilder
   alias MingaEditor.RenderModel.UI.SearchStateBuilder
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
-  alias MingaEditor.RenderModel.UI.SignatureHelpBuilder
   alias MingaEditor.RenderModel.UI.SplitSeparatorsBuilder
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
@@ -56,7 +53,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       minibuffer: MinibufferBuilder.build(minibuffer_data),
       act_menu: ctx.intent.frame.act_menu,
       completion: CompletionBuilder.build(ctx),
-      signature_help: SignatureHelpBuilder.build(ctx),
       agent_chat: agent_chat,
       agent_queue: QueueBuilder.build(ctx, agent_chat.visible?),
       subagent_peek: SubagentPeekBuilder.build(ctx),
@@ -70,9 +66,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       task_review: ctx.workspace.task_review,
       output_drawer: ctx.intent.frame.output_drawer || RenderModel.UI.OutputDrawer.hidden(),
       extension_overlay: ExtensionOverlayBuilder.build(ctx),
-      extension_panel: ExtensionPanelBuilder.build(ctx),
-      hover_popup: HoverPopupBuilder.build(ctx),
-      float_popup: FloatPopupBuilder.build(ctx),
+      popover_cards: PopoverCardBuilder.build(ctx),
       gutter_separator: GutterSeparatorBuilder.build(ctx),
       split_separators: SplitSeparatorsBuilder.build(ctx),
       # GUI config settings carried in-frame (#2119). All three are GUI-only and

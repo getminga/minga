@@ -323,9 +323,9 @@ defmodule Minga.Test.Storyboard.Model do
       act_menu: match?(%Minga.RenderModel.UI.ActMenu{}, ui.act_menu),
       minibuffer: visible?(ui.minibuffer),
       completion: visible?(ui.completion),
-      signature_help: visible?(ui.signature_help),
-      hover_popup: visible?(ui.hover_popup),
-      float_popup: visible?(ui.float_popup),
+      signature_help: popover_card_open?(ui.popover_cards, :signature_help),
+      hover_popup: popover_card_open?(ui.popover_cards, :hover),
+      float_popup: popover_card_open?(ui.popover_cards, :float_popup),
       file_tree: match?(%{status: status} when status != :hidden, ui.file_tree),
       git_status: match?(%{panel_id: id} when id != 0, ui.git_status),
       agent_chat: visible?(ui.agent_chat),
@@ -348,6 +348,38 @@ defmodule Minga.Test.Storyboard.Model do
   @spec visible?(term()) :: boolean()
   defp visible?(%{visible?: true}), do: true
   defp visible?(_part), do: false
+
+  @doc "Returns the popover card for `surface_id` from a render model UI struct."
+  @spec popover_card(UI.t() | t(), atom()) :: Minga.RenderModel.UI.PopoverCard.t() | nil
+  def popover_card(%__MODULE__{ui: ui}, surface_id), do: popover_card(ui, surface_id)
+
+  def popover_card(%UI{popover_cards: cards}, surface_id) when is_list(cards) do
+    Enum.find(cards, &(&1.surface_id == surface_id))
+  end
+
+  def popover_card(_ui, _surface_id), do: nil
+
+  @doc "Returns one block's rendered text (joining spans when present, otherwise `text`)."
+  @spec popover_block_text(Minga.RenderModel.UI.PopoverCard.Block.t()) :: String.t()
+  def popover_block_text(%{kind: :code_header, label: label}), do: label
+  def popover_block_text(%{spans: [_ | _] = spans}), do: Enum.map_join(spans, "", & &1.text)
+  def popover_block_text(%{text: text}), do: text
+
+  @doc "Returns one popover card action matching `action_id`, if present."
+  @spec popover_action(Minga.RenderModel.UI.PopoverCard.t() | nil, String.t()) ::
+          Minga.RenderModel.UI.PopoverCard.Action.t() | nil
+  def popover_action(%{actions: actions}, action_id) do
+    Enum.find(actions, &(&1.action_id == action_id))
+  end
+
+  def popover_action(_card, _action_id), do: nil
+
+  @spec popover_card_open?(term(), atom()) :: boolean()
+  defp popover_card_open?(cards, surface_id) when is_list(cards) do
+    match?(%{offer: offer} when offer > 0, Enum.find(cards, &(&1.surface_id == surface_id)))
+  end
+
+  defp popover_card_open?(_cards, _surface_id), do: false
 
   @spec structured_list_open?(term(), atom()) :: boolean()
   defp structured_list_open?(lists, surface_id) when is_list(lists) do

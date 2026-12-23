@@ -36,7 +36,7 @@ impl Chrome {
         )
     }
 
-    /// Whether the extension surface is open: some overlay or some panel is held.
+    /// Whether the extension surface is open: some overlay, some legacy panel, or some extension-panel popover card is held.
     pub(super) fn extension_open(&self) -> bool {
         self.extension_overlay
             .as_ref()
@@ -45,5 +45,6 @@ impl Chrome {
                 .extension_panel
                 .as_ref()
                 .is_some_and(|panel| !panel.panels.is_empty())
+            || self.has_extension_panel_cards()
     }
 }

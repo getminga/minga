@@ -63,6 +63,7 @@ pub fn rules() -> String {
     css.push_str(&task_review());
     css.push_str(&pane_header());
     css.push_str(&act_menu());
+    css.push_str(&popover_card());
     css
 }
 
@@ -3562,6 +3563,138 @@ entry.minga-picker-query text selection {{
 .minga-picker-preview {{ background-color: @minga_surface; padding: {md}px; }}
 .minga-picker-preview-line {{ font-size: {small}px; color: @minga_text; }}
 .minga-picker-surface:backdrop .minga-picker-preview-line {{ color: @minga_text_muted; }}
+"
+    )
+}
+
+fn popover_card() -> String {
+    let (lg, md, sm, xs, hairline) = (
+        spacing::LG,
+        spacing::MD,
+        spacing::SM,
+        spacing::XS,
+        spacing::HAIRLINE,
+    );
+    let (card_radius, btn_radius) = (radius::LG, radius::SM);
+    format!(
+        "
+.minga-popover-card {{
+  padding: {md}px {lg}px;
+  color: @minga_text;
+  background-color: @minga_surface_raised;
+  border: 1px solid alpha(@minga_border, 0.55);
+  border-radius: {card_radius}px;
+  box-shadow: 0 4px 14px alpha(@minga_surface, 0.55);
+}}
+.minga-popover-card.minga-popover-no-shadow {{
+  box-shadow: none;
+}}
+.minga-popover-card.minga-popover-focused {{
+  border: 2px solid alpha(@minga_focus, 0.8);
+}}
+.minga-popover-header {{
+  padding-bottom: {xs}px;
+}}
+.minga-popover-title {{
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-popover-subtitle {{
+  color: @minga_text_muted;
+}}
+.minga-popover-badge {{
+  color: @minga_text_muted;
+  padding: {hairline}px {xs}px;
+  border-radius: {btn_radius}px;
+  background-color: alpha(@minga_border, 0.25);
+}}
+.minga-popover-code-header {{
+  color: @minga_text_muted;
+  padding-top: {xs}px;
+}}
+.minga-popover-code {{
+  padding: {xs}px {md}px;
+  border-radius: {btn_radius}px;
+  background-color: alpha(@minga_surface, 0.65);
+}}
+.minga-popover-blockquote {{
+  border-left: 3px solid @minga_border;
+  padding-left: {md}px;
+  color: @minga_text_muted;
+}}
+.minga-popover-rule {{
+  min-height: 1px;
+  background-color: alpha(@minga_border, 0.45);
+  margin: {xs}px 0;
+}}
+.minga-popover-table-header {{
+  font-weight: 600;
+  border-bottom: 1px solid alpha(@minga_border, 0.45);
+  padding: {xs}px 0;
+}}
+.minga-popover-table-row {{
+  padding: {hairline}px 0;
+}}
+.minga-popover-block-selected {{
+  background-color: alpha(@minga_focus, 0.16);
+  border-radius: {btn_radius}px;
+}}
+.minga-popover-progress {{
+  min-height: 6px;
+  border-radius: {btn_radius}px;
+  background-color: alpha(@minga_border, 0.35);
+}}
+.minga-popover-progress progress {{
+  min-height: 6px;
+  border-radius: {btn_radius}px;
+  background-color: @minga_focus;
+}}
+.minga-popover-footer {{
+  padding-top: {sm}px;
+}}
+button.minga-popover-action {{
+  padding: {hairline}px {xs}px;
+  border-radius: {btn_radius}px;
+  color: @minga_focus;
+}}
+button.minga-popover-action:hover {{
+  background-color: alpha(@minga_focus, 0.14);
+}}
+.minga-popover-action-key {{
+  color: @minga_text_muted;
+}}
+button.minga-popover-link {{
+  color: @minga_focus;
+  text-decoration: underline;
+}}
+button.minga-popover-link.minga-popover-link-selected {{
+  background-color: alpha(@minga_focus, 0.22);
+  border-radius: {btn_radius}px;
+  font-weight: 600;
+}}
+.minga-italic {{ font-style: italic; }}
+.minga-underline {{ text-decoration: underline; }}
+.minga-tone-none {{ color: @minga_text; }}
+.minga-tone-accent {{ color: @minga_focus; }}
+.minga-tone-muted {{ color: @minga_text_muted; }}
+.minga-tone-error {{ color: @minga_failure; }}
+.minga-tone-warning {{ color: @minga_warning; }}
+.minga-tone-info {{ color: @minga_info; }}
+.minga-tone-hint {{ color: @minga_info; }}
+.minga-tone-done {{ color: @minga_done; }}
+.minga-tone-minga {{ color: @minga_minga; }}
+.minga-tone-syntax-keyword {{ color: @minga_minga; }}
+.minga-tone-syntax-function {{ color: @minga_info; }}
+.minga-tone-syntax-type {{ color: @minga_warning; }}
+.minga-tone-syntax-string {{ color: @minga_done; }}
+.minga-tone-syntax-number {{ color: @minga_needs_you; }}
+.minga-tone-syntax-comment {{ color: @minga_text_muted; }}
+.minga-tone-syntax-operator {{ color: @minga_text; }}
+.minga-tone-syntax-constant {{ color: @minga_needs_you; }}
+.minga-tone-syntax-variable {{ color: @minga_text; }}
+.minga-tone-syntax-punctuation {{ color: @minga_text_muted; }}
+.minga-tone-syntax-attribute {{ color: @minga_waiting; }}
+.minga-tone-syntax-module {{ color: @minga_group; }}
 "
     )
 }
