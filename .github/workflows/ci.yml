@@ -32,6 +32,7 @@ jobs:
       native_detection: ${{ steps.classify.outcome }}
       full_suite: ${{ steps.classify.outputs.full_suite }}
       swift: ${{ steps.classify.outputs.swift }}
+      swift_release_link: ${{ steps.classify.outputs.swift_release_link }}
       gtk: ${{ steps.classify.outputs.gtk }}
       swift_performance: ${{ steps.classify.outputs.swift_performance }}
       recovery: ${{ steps.classify.outputs.recovery }}
@@ -106,6 +107,7 @@ jobs:
           python3 - <<'PY'
           import fnmatch
           import os
+          import re
           import subprocess
           import sys
           import tomllib
@@ -114,7 +116,7 @@ jobs:
           import aeneas_results
 
           # fnmatch's "*" also matches "/", so "dir/**" covers every file below dir.
-          ALWAYS = [".github/workflows/ci.yml", ".github/workflows/elixir-suite.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
+          ALWAYS = [".github/workflows/ci.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
 
           # Every input of the macOS core static library that the app links: the minga-macos-core crate, each crate it links through path dependencies, on any target (read from the manifests, so a new dependency is covered without editing this list), and the workspace files every crate builds with.
           def macos_core_inputs():
@@ -166,8 +168,18 @@ jobs:
               "macos/**",
               "docs/protocol_schema.toml",
               "generated/**",
-              "mix/**",
-              "lib/mix/tasks/**",
+              "mix/compiler_manifest.ex",
+              "mix/compilers/minga_rust_helpers.ex",
+              "mix/design_token_generator.ex",
+              "mix/protocol_generator.ex",
+              "mix/tasks/codegen.ex",
+              "mix/tasks/native_build_apple.ex",
+              "mix/tasks/native_build_support.ex",
+              "mix/tasks/native_build/result.ex",
+              "mix/tasks/protocol.gen.ex",
+              "lib/mix/tasks/conformance*.ex",
+              "lib/mix/tasks/conformance/**",
+              "lib/mix/tasks/swift.build.ex",
               "lib/minga/frontend/**",
               "lib/minga/render_model/**",
               "lib/minga_editor/frontend/**",
@@ -180,14 +192,27 @@ jobs:
               "test/scripts/macos_document_types_test.py",
               "test/scripts/xcode_build_settings_test.py",
               "test/scripts/install_xcodegen_test.py",
+              "test/scripts/swiftpm_cache_mtimes_test.py",
               "scripts/install_xcodegen",
               "scripts/check_macos_release_optimization",
               "scripts/test_macos_unit",
               "scripts/xcode_build_settings.py",
+              "scripts/swiftpm_cache_mtimes.py",
               "scripts/check_conformance_recovery",
               "lib/minga/clipboard.ex",
               "lib/minga/clipboard/**",
               "test/minga/clipboard/system_test.exs",
+          ]
+
+          # Full Release (-O whole-module) link + arch verification runs on PRs that touch build configuration, Rust core inputs, release paths, or Swift files with #if DEBUG guards; scheduled main runs still verify it hourly.
+          SWIFT_RELEASE_LINK = ALWAYS + [
+              ".github/actions/swift-correctness/**",
+              "macos/project.yml",
+              "macos/Entitlements.plist",
+              "macos/Info.plist",
+              "scripts/check_macos_release_optimization",
+              "scripts/xcode_build_settings.py",
+              *MACOS_CORE,
           ]
 
           RECOVERY = ALWAYS + [
@@ -261,6 +286,7 @@ jobs:
               "test/scripts/fetch_run_artifact_test.py",
               "mix/release_erts.ex",
               "mix/compilers/minga_rust_helpers.ex",
+              "mix/tasks/app.assemble.ex",
               "mix/tasks/native_build*.ex",
               "mix/tasks/release.headless.ex",
               "rel/**",
@@ -436,6 +462,18 @@ jobs:
               result = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
               return result.stdout.decode(errors="replace") if result.returncode == 0 else ""
 
+          DEBUG_GUARD_RE = re.compile(r"^\s*#if\b.*\bDEBUG\b", re.MULTILINE)
+
+          def swift_changes_use_debug_guard(paths, base_rev):
+              if paths is None:
+                  return False
+              for path in paths:
+                  if not path.endswith(".swift") or not (path.startswith("macos/Sources/") or path.startswith("macos/Packages/")):
+                      continue
+                  if DEBUG_GUARD_RE.search(read_blob("HEAD", path)) or DEBUG_GUARD_RE.search(read_blob(base_rev, path)):
+                      return True
+              return False
+
           workspace_proof_deps_changed = False
           if changed is not None and ("rust/Cargo.toml" in changed or "rust/Cargo.lock" in changed):
               base_rev = parents[0]
@@ -452,6 +490,11 @@ jobs:
           decisions = {
               "full_suite": changed is None,
               "swift": recovery or required_without_rust_generators(SWIFT),
+              "swift_release_link": (
+                  required(SWIFT_RELEASE_LINK)
+                  or required(RELEASE)
+                  or (changed is not None and swift_changes_use_debug_guard(changed, parents[0]))
+              ),
               "gtk": required_without_rust_generators(GTK),
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
@@ -538,6 +581,7 @@ jobs:
           python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
           python3 -m unittest discover -s test/scripts -p xcode_build_settings_test.py
           python3 -m unittest discover -s test/scripts -p install_xcodegen_test.py
+          python3 -m unittest discover -s test/scripts -p swiftpm_cache_mtimes_test.py
 
       # site_check.py reads lib/, macos/Sources, and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
       - name: Check site copy against the keymap and design docs
@@ -635,6 +679,28 @@ jobs:
             test/perf/production_gate_test.exs
       - name: Check cross-language golden manifest is committed
         run: MIX_ENV="test" mix protocol.golden --check
+      - name: Package compiled BEAM modules for macOS checks
+        run: tar -cf "$RUNNER_TEMP/minga-test-ebin.tar" _build/test/lib/minga
+      - name: Publish compiled BEAM modules for this checkout
+        uses: actions/upload-artifact@v4
+        with:
+          name: minga-test-ebin-${{ github.sha }}
+          path: ${{ runner.temp }}/minga-test-ebin.tar
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt != '1' }}
+          retention-days: 30
+      - name: Prove recovery producer inverse on Linux
+        if: needs.changes.outputs.recovery == 'true'
+        run: scripts/check_conformance_recovery --producer-only --output-dir conformance-recovery-producer
+      - name: Publish recovery producer evidence for macOS replay
+        if: needs.changes.outputs.recovery == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-recovery-producer-${{ github.sha }}
+          path: conformance-recovery-producer/
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt != '1' }}
+          retention-days: 30
 
   elixir-native-support:
     name: Build Linux Elixir test artifacts
@@ -1065,24 +1131,6 @@ jobs:
           test -n "$macos_build"
           printf 'macos-build=%s\n' "$macos_build" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-macos-beam
-      - name: Restore compiled macOS test dependencies
-        id: macos-test-deps
-        uses: actions/cache/restore@v6
-        with: &macos-test-deps-cache
-          path: |
-            deps
-            _build/test/lib
-          key: beam-test-deps-macos-v1-${{ runner.arch }}-${{ steps.xcode.outputs.macos-build }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**/*.exs') }}
-      - name: Load or compile test dependencies for the Swift checks
-        id: beam-deps
-        run: |
-          mix deps.get
-          mix deps.loadpaths
-      # Save before compiling Minga, so only dependencies enter the shared cache.
-      - name: Save compiled macOS test dependencies
-        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.macos-test-deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with: *macos-test-deps-cache
       - name: Require Linux corpus verification for this checkout
         env:
           CHECKED_SHA: ${{ needs.elixir-conformance.outputs.conformance_sha }}
@@ -1098,6 +1146,7 @@ jobs:
           xcode-build: ${{ steps.xcode.outputs.build }}
           macos-build: ${{ steps.xcode.outputs.macos-build }}
           recovery: ${{ needs.changes.outputs.recovery }}
+          link-release: ${{ needs.changes.outputs.swift_release_link }}
       - name: Native release prerequisites
         if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
         uses: ./.github/actions/native-release-prerequisites

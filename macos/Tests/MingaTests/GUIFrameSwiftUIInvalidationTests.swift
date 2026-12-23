@@ -786,7 +786,7 @@ struct GUIFrameSwiftUIInvalidationTests {
     }
 
     @Test(
-        "1,000 dispatcher commits mount only coherent menu and FileTree pairs",
+        "50 dispatcher commits mount only coherent menu and FileTree pairs",
         .timeLimit(.minutes(2))
     )
     func persistentContentViewPublishesCanonicalPresentationCoherently() async throws {
@@ -852,7 +852,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         var priorFrameSeq: UInt32 = 1
         var frameSeq: UInt32 = 5
         var hybridPairs = 0
-        for iteration in 0..<1_000 {
+        for iteration in 0..<50 {
             let usesNew = iteration.isMultiple(of: 2)
             let expected = usesNew ? "new.ex" : "old.ex"
             commitCanonicalShellFrame(

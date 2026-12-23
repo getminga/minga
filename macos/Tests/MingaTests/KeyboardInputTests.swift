@@ -72,7 +72,8 @@ struct KeyboardInputTests {
         let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         guard let ctRenderer = CoreTextMetalRenderer(factories: factories) else { return nil }
         ctRenderer.setupRenderers(fontManager: fm)

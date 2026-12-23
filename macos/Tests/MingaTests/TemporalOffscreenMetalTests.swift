@@ -103,12 +103,21 @@ struct TemporalOffscreenMetalTests {
         )
     }
 
-    private func requireDevice() -> (MTLDevice, MTLCommandQueue)? {
+    @MainActor private static let sharedFontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+
+    private static let sharedDeviceAndQueue: (MTLDevice, MTLCommandQueue)? = {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-            Issue.record("A Metal device and command queue are required for temporal offscreen pixel acceptance tests; none available in this environment")
             return nil
         }
         return (device, queue)
+    }()
+
+    private func requireDevice() -> (MTLDevice, MTLCommandQueue)? {
+        guard let pair = Self.sharedDeviceAndQueue else {
+            Issue.record("A Metal device and command queue are required for temporal offscreen pixel acceptance tests; none available in this environment")
+            return nil
+        }
+        return pair
     }
 
     private func blankRows(startingAt firstRowId: UInt64, count: UInt16) -> [GUIVisualRow] {
@@ -1257,7 +1266,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func horizontalPredictionRevealsWindowedCaret() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let font = Self.sharedFontManager
         let cellW = Float(font.cellWidth)
         let cols: UInt16 = 26
         let width = Int(ceil(Float(cols) * cellW))
@@ -1316,7 +1325,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func horizontalPanClipsResidentSelectionAtPresentedEdges(direction: Int) async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let font = Self.sharedFontManager
         let cellW = Float(font.cellWidth)
         let cols: UInt16 = 18, rowCount: UInt16 = 1, left: UInt16 = 4
         let paneRight = Int(Float(cols) * cellW)
@@ -1379,7 +1388,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func saturatedInlineObjects() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let font = Self.sharedFontManager
         let cols: UInt16 = 64, visible: UInt16 = 12
         let perRow = 4
         let rows = (0..<80).map { index -> GUIVisualRow in
@@ -1437,7 +1446,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func residentGutterScroll(visible: UInt16) async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let font = Self.sharedFontManager
         let cols: UInt16 = 64
         let total: UInt32 = 10_000
         let rect = GUICellRect(row: 0, col: 0, width: cols, height: visible)
@@ -1575,7 +1584,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func residentScrollFillsViewport(offsetRows: Int) async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
         let cellW = Float(fontManager.cellWidth)
         let cellH = Float(fontManager.cellHeight)
         let cols: UInt16 = 80
@@ -1685,7 +1694,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func cursorlineReachesPaneEdge(activeWindow: UInt16, resizeInFlight: Bool) async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
         let cellW = Float(fontManager.cellWidth)
         let cellH = Float(fontManager.cellHeight)
         let paneCols: UInt16 = 18
@@ -1782,7 +1791,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func splitVerticalSeparatorRunsUnbrokenThroughHeaderRail() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
         let cellW = Float(fontManager.cellWidth)
         let cellH = Float(fontManager.cellHeight)
         let paneCols: UInt16 = 18
@@ -2068,7 +2077,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func scrollAndSettleSequenceIsNonblankWithGutter() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
         let waiter = PresentationWaiter()
         var factories = nativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -2151,7 +2160,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func scrollbarOverviewMarksDiagnostics() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
         let waiter = PresentationWaiter()
         var factories = nativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -2233,7 +2242,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func scrollbarTrackMasksEditorContent() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
         let waiter = PresentationWaiter()
         var factories = nativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
@@ -2333,7 +2342,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func outOfOrderABCompletionIsCoherent() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
 
         let width = 64, height = 64
         let coordinator = QueuedCompletionCoordinator()
@@ -2428,7 +2437,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func splitPanesClipAndAlign() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
 
         let cellW = Float(fontManager.cellWidth)
         let cellH = Float(fontManager.cellHeight)
@@ -2603,7 +2612,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func cursorBlinkTogglesOnlyCursorROI() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
 
         let cellW = Float(fontManager.cellWidth)
         let cellH = Float(fontManager.cellHeight)
@@ -2705,7 +2714,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func accessibilityRangesPaintSelection() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
         let cellW = Float(fontManager.cellWidth)
         let cellH = Float(fontManager.cellHeight)
         let cols: UInt16 = 12, rowCount: UInt16 = 3
@@ -2799,7 +2808,7 @@ struct TemporalOffscreenMetalTests {
     @MainActor
     func nilDrawablePreservesThenRecovers() async throws {
         guard let (device, queue) = requireDevice() else { return }
-        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let fontManager = Self.sharedFontManager
 
         let width = 64, height = 64
         // A single renderer preserves last-good state across frames; its

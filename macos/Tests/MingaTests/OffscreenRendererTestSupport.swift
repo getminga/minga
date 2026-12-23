@@ -8,7 +8,8 @@ import Metal
 func offscreenNativeTestFactories() -> NativeRenderFactories {
     var factories = NativeRenderFactories.production
     factories.makeLibrary = { device in
-        Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+        (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+            ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
     }
     return factories
 }

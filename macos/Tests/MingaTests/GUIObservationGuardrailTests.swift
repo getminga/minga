@@ -3,10 +3,21 @@ import Testing
 
 @Suite("GUI Observation source guardrails")
 struct GUIObservationGuardrailTests {
-    private struct ProductionSource {
+    private struct ProductionSource: Sendable {
         let path: String
         let contents: String
         let sanitized: String
+        let tokens: [String]
+        let tokenSet: Set<String>
+
+        init(path: String, contents: String, sanitized: String) {
+            self.path = path
+            self.contents = contents
+            self.sanitized = sanitized
+            let tokens = GUIObservationGuardrailTests.identifierTokens(in: sanitized)
+            self.tokens = tokens
+            self.tokenSet = Set(tokens)
+        }
     }
 
     private static let bannedTerms: Set<String> = [
@@ -118,8 +129,7 @@ struct GUIObservationGuardrailTests {
         var reviewActionIdentities: [String] = []
 
         for source in try productionSources() {
-            let identifiers = Set(identifierTokens(in: source.sanitized))
-            for term in Self.bannedTerms.intersection(identifiers).sorted() {
+            for term in Self.bannedTerms.intersection(source.tokenSet).sorted() {
                 violations.append("\(source.path): banned identifier `\(term)`")
             }
             for read in try discardedCorrelationReads(in: source.sanitized) {
@@ -177,13 +187,18 @@ struct GUIObservationGuardrailTests {
                 violations.append("\(source.path): banned editor presentation fragment `\(fragment)`")
             }
 
-            let range = NSRange(source.sanitized.startIndex..<source.sanitized.endIndex, in: source.sanitized)
-            for banned in removedFieldPatterns
-            where banned.regex.firstMatch(in: source.sanitized, range: range) != nil {
-                violations.append("\(source.path): banned removed FrameState authority `frameState.\(banned.field)`")
+            if source.sanitized.contains("frameState") {
+                let range = NSRange(source.sanitized.startIndex..<source.sanitized.endIndex, in: source.sanitized)
+                for banned in removedFieldPatterns
+                where banned.regex.firstMatch(in: source.sanitized, range: range) != nil {
+                    violations.append("\(source.path): banned removed FrameState authority `frameState.\(banned.field)`")
+                }
             }
-            if preparedWindowUpdatesPattern.firstMatch(in: source.sanitized, range: range) != nil {
-                violations.append("\(source.path): banned fragmented authority `PreparedWindowUpdates`")
+            if source.sanitized.contains("PreparedWindowUpdates") {
+                let range = NSRange(source.sanitized.startIndex..<source.sanitized.endIndex, in: source.sanitized)
+                if preparedWindowUpdatesPattern.firstMatch(in: source.sanitized, range: range) != nil {
+                    violations.append("\(source.path): banned fragmented authority `PreparedWindowUpdates`")
+                }
             }
         }
 
@@ -251,9 +266,8 @@ struct GUIObservationGuardrailTests {
 
         let sources = try productionSources()
         for source in sources {
-            let identifiers = Set(identifierTokens(in: source.sanitized))
             for term in allowedPaths.keys.sorted()
-            where identifiers.contains(term) && !allowedPaths[term, default: []].contains(source.path) {
+            where source.tokenSet.contains(term) && !allowedPaths[term, default: []].contains(source.path) {
                 violations.append("\(source.path): `\(term)` is outside its correlation boundary")
             }
         }
@@ -265,8 +279,9 @@ struct GUIObservationGuardrailTests {
             ],
         ]
         for (accessor, expected) in exactAccessorOccurrences {
-            let actual = Dictionary(uniqueKeysWithValues: sources.compactMap { source in
-                let count = identifierTokens(in: source.sanitized).count { $0 == accessor }
+            let actual = Dictionary(uniqueKeysWithValues: sources.compactMap { source -> (String, Int)? in
+                guard source.tokenSet.contains(accessor) else { return nil }
+                let count = source.tokens.count { $0 == accessor }
                 return count == 0 ? nil : (source.path, count)
             })
             if actual != expected {
@@ -298,9 +313,9 @@ struct GUIObservationGuardrailTests {
         rows.id(model.generation)
         let MyObservableObjectFactory = 1
         """##
-        let sanitizedAllowed = sanitizeSwiftSource(allowed)
+        let sanitizedAllowed = Self.sanitizeSwiftSource(allowed)
         #expect(try revisionDrivenIdentityCalls(in: sanitizedAllowed).isEmpty)
-        #expect(!Set(identifierTokens(in: sanitizedAllowed)).contains("ObservableObject"))
+        #expect(!Set(Self.identifierTokens(in: sanitizedAllowed)).contains("ObservableObject"))
 
         let rejected = """
         view.id(revision)
@@ -328,7 +343,7 @@ struct GUIObservationGuardrailTests {
         view.id(#"\\#(revision)"#)
         view.id("\\(revision /* ( */)")
         """
-        #expect(try revisionDrivenIdentityCalls(in: sanitizeSwiftSource(rejected), original: rejected).count == 16)
+        #expect(try revisionDrivenIdentityCalls(in: Self.sanitizeSwiftSource(rejected), original: rejected).count == 16)
 
         let discarded = """
         let _ = frameToken
@@ -340,8 +355,8 @@ struct GUIObservationGuardrailTests {
         // _ = renderGeneration
         let example = "_ = frameID"
         """
-        #expect(try discardedCorrelationReads(in: sanitizeSwiftSource(discarded)).count == 4)
-        #expect(try discardedCorrelationReads(in: sanitizeSwiftSource("_ = item.id")).isEmpty)
+        #expect(try discardedCorrelationReads(in: Self.sanitizeSwiftSource(discarded)).count == 4)
+        #expect(try discardedCorrelationReads(in: Self.sanitizeSwiftSource("_ = item.id")).isEmpty)
     }
 
     @Test("presentation metrics remain passive frame-correlated telemetry")
@@ -353,18 +368,21 @@ struct GUIObservationGuardrailTests {
         #expect(source.sanitized.contains("private var pending: [GUIFrameImpact: Pending] = [:]"))
         #expect(source.sanitized.contains("expectedFrame: metrics.expectedNativeDrawFrame(domain: domain)"))
         #expect(source.sanitized.contains("func frameNativeDrawProbe("))
-        #expect(identifierTokens(in: source.sanitized).count { $0 == "pending" } == 12)
+        #expect(source.tokens.count { $0 == "pending" } == 12)
     }
 
-    private func productionSources() throws -> [ProductionSource] {
-        let sourcesRoot = Self.macosRoot.appendingPathComponent("Sources", isDirectory: true)
+    private static let cachedProductionSources: Result<[ProductionSource], Error> = Result {
+        let sourcesRoot = macosRoot.appendingPathComponent("Sources", isDirectory: true)
         guard let enumerator = FileManager.default.enumerator(
             at: sourcesRoot,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) else {
-            Issue.record("Unable to enumerate production Swift sources at \(sourcesRoot.path)")
-            return []
+            throw NSError(
+                domain: "GUIObservationGuardrailTests",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Unable to enumerate production Swift sources at \(sourcesRoot.path)"]
+            )
         }
 
         var urls: [URL] = []
@@ -373,9 +391,8 @@ struct GUIObservationGuardrailTests {
             if values.isRegularFile == true { urls.append(url) }
         }
         let sortedURLs = urls.sorted { $0.path < $1.path }
-        #expect(!sortedURLs.isEmpty)
         return try sortedURLs.map { url in
-            let relativePath = String(url.resolvingSymlinksInPath().path.dropFirst(Self.macosRoot.path.count + 1))
+            let relativePath = String(url.resolvingSymlinksInPath().path.dropFirst(macosRoot.path.count + 1))
             let contents = try String(contentsOf: url, encoding: .utf8)
             return ProductionSource(
                 path: relativePath,
@@ -385,10 +402,19 @@ struct GUIObservationGuardrailTests {
         }
     }
 
+    private func productionSources() throws -> [ProductionSource] {
+        let sources = try Self.cachedProductionSources.get()
+        #expect(!sources.isEmpty)
+        return sources
+    }
+
     private func source(at path: String) throws -> ProductionSource {
+        if let cached = try? Self.cachedProductionSources.get().first(where: { $0.path == path }) {
+            return cached
+        }
         let url = Self.macosRoot.appendingPathComponent(path)
         let contents = try String(contentsOf: url, encoding: .utf8)
-        return ProductionSource(path: path, contents: contents, sanitized: sanitizeSwiftSource(contents))
+        return ProductionSource(path: path, contents: contents, sanitized: Self.sanitizeSwiftSource(contents))
     }
 
     private func observableDeclarations(in source: ProductionSource) throws -> [String] {
@@ -406,7 +432,7 @@ struct GUIObservationGuardrailTests {
         let originalLines = source.contents.split(separator: "\n", omittingEmptySubsequences: false)
         let sanitizedLines = source.sanitized.split(separator: "\n", omittingEmptySubsequences: false)
         return zip(originalLines, sanitizedLines).compactMap { original, sanitized in
-            guard identifierTokens(in: String(sanitized)).contains("ObservationIgnored") else { return nil }
+            guard Self.identifierTokens(in: String(sanitized)).contains("ObservationIgnored") else { return nil }
             return "\(source.path): \(original.trimmingCharacters(in: .whitespaces))"
         }
     }
@@ -447,13 +473,13 @@ struct GUIObservationGuardrailTests {
                 .map { interpolationBodies(in: String($0)) }
                 .map { bodies in
                     bodies.contains { body in
-                        let sanitizedBody = sanitizeSwiftSource(body)
+                        let sanitizedBody = Self.sanitizeSwiftSource(body)
                         return containsCorrelationIdentity(in: sanitizedBody)
-                            || identifierTokens(in: sanitizedBody).contains(where: aliases.contains)
+                            || Self.identifierTokens(in: sanitizedBody).contains(where: aliases.contains)
                     }
                 } ?? false
             guard containsCorrelationIdentity(in: argument)
-                    || identifierTokens(in: argument).contains(where: aliases.contains)
+                    || Self.identifierTokens(in: argument).contains(where: aliases.contains)
                     || interpolationViolation else { return nil }
             let callRange = matchRange.lowerBound..<cursor
             let reported = original.flatMap { correspondingSlice(callRange, from: source, in: $0) }
@@ -600,7 +626,7 @@ struct GUIObservationGuardrailTests {
                       let valueRange = Range(match.range(at: 2), in: source) else { continue }
                 let name = String(source[nameRange])
                 let value = String(source[valueRange])
-                let aliasesCorrelation = identifierTokens(in: value).contains(where: aliases.contains)
+                let aliasesCorrelation = Self.identifierTokens(in: value).contains(where: aliases.contains)
                 if containsCorrelationIdentity(in: value) || aliasesCorrelation {
                     changed = aliases.insert(name).inserted || changed
                 }
@@ -614,7 +640,7 @@ struct GUIObservationGuardrailTests {
     }
 
     private func containsCorrelationIdentity(in expression: String) -> Bool {
-        let identifiers = identifierTokens(in: expression).map { $0.lowercased() }
+        let identifiers = Self.identifierTokens(in: expression).map { $0.lowercased() }
         guard !identifiers.isEmpty else { return false }
         if identifiers.contains(where: {
             $0 == "frameid"
@@ -634,12 +660,12 @@ struct GUIObservationGuardrailTests {
         return compact.range(of: #"(?:^|[^.A-Za-z0-9_])generation\b"#, options: .regularExpression) != nil
     }
 
-    private func identifierTokens(in source: String) -> [String] {
+    private static func identifierTokens(in source: String) -> [String] {
         source.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
     }
 
     /// Blanks comments and all Swift string forms while retaining byte positions and newlines.
-    private func sanitizeSwiftSource(_ source: String) -> String {
+    private static func sanitizeSwiftSource(_ source: String) -> String {
         let bytes = Array(source.utf8)
         var result = bytes
         var index = 0

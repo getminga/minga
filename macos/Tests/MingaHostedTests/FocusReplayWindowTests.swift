@@ -755,7 +755,8 @@ private final class FocusReplayWindowContext {
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         let renderer = try #require(CoreTextMetalRenderer(factories: factories))
         renderer.setupRenderers(fontManager: font)

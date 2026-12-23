@@ -10,6 +10,10 @@ inputs:
   recovery:
     description: Run the recovery mutation and timing proof after ordinary native correctness
     required: true
+  link-release:
+    description: Run Release optimization check and Apple Silicon Release app link
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -56,6 +60,12 @@ runs:
         key: swift-rust-core-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/Packages/MingaRustCore/**', 'macos/Packages/MingaProtocol/**', 'docs/protocol_schema.toml') }}
         restore-keys: swift-rust-core-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-
 
+    - name: Restore SwiftPM package source mtimes for cached builds
+      shell: bash
+      run: |
+        python3 scripts/swiftpm_cache_mtimes.py restore macos/Packages/MingaProtocol macos/Packages/MingaProtocol/.build/.swiftpm-source-manifest.json
+        python3 scripts/swiftpm_cache_mtimes.py restore macos/Packages/MingaRustCore macos/Packages/MingaRustCore/.build/.swiftpm-source-manifest.json
+
     - name: Configure compiler cache for correctness builds
       shell: bash
       run: |
@@ -76,6 +86,7 @@ runs:
       run: cd macos && xcodegen generate
 
     - name: Verify Release optimization
+      if: inputs.link-release == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
@@ -91,12 +102,25 @@ runs:
         key: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**') }}
         restore-keys: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-
 
-    - name: Build BEAM for native helper tests
+    - name: Download compiled BEAM modules from Linux conformance
+      uses: actions/download-artifact@v4
+      with:
+        name: minga-test-ebin-${{ github.sha }}
+        path: ${{ runner.temp }}
+
+    - name: Prepare BEAM for native helper tests
       id: native-helper-beam
       shell: bash
       run: |
-        TIMEFORMAT='[timing] Native helper BEAM build: %3Rs'
-        time env MIX_ENV=test mix compile || exit $?
+        set -euo pipefail
+        TIMEFORMAT='[timing] Native helper BEAM setup: %3Rs'
+        time bash -c '
+          set -euo pipefail
+          mix deps.get
+          MIX_ENV=test mix deps.loadpaths
+          rm -rf _build/test/lib/minga
+          tar -xf "$RUNNER_TEMP/minga-test-ebin.tar"
+        '
 
     - name: Save BEAM test build cache
       if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
@@ -168,6 +192,7 @@ runs:
         key: ${{ steps.rust-macos-core.outputs.cache-primary-key }}
 
     - name: Link the Apple Silicon Release app
+      if: inputs.link-release == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
@@ -211,6 +236,17 @@ runs:
         path: macos/DerivedData/SourcePackages
         key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
 
+    - name: Record SwiftPM source mtimes for package build caches
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (steps.swift-protocol-build.outputs.cache-hit != 'true' || steps.swift-rust-core-build.outputs.cache-hit != 'true')
+      shell: bash
+      run: |
+        if [ "${{ steps.swift-protocol-build.outputs.cache-hit }}" != "true" ]; then
+          python3 scripts/swiftpm_cache_mtimes.py save macos/Packages/MingaProtocol macos/Packages/MingaProtocol/.build/.swiftpm-source-manifest.json
+        fi
+        if [ "${{ steps.swift-rust-core-build.outputs.cache-hit }}" != "true" ]; then
+          python3 scripts/swiftpm_cache_mtimes.py save macos/Packages/MingaRustCore macos/Packages/MingaRustCore/.build/.swiftpm-source-manifest.json
+        fi
+
     - name: Save built MingaProtocol package
       if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swift-protocol-build.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
@@ -232,16 +268,28 @@ runs:
       shell: bash
       run: |
         codesign --force --sign - --identifier minga-hook-runner priv/minga-hook-runner
-        mix test --warnings-as-errors --trace test/minga/clipboard/system_test.exs --only native_clipboard_contract
+        mix test --no-compile --warnings-as-errors --trace test/minga/clipboard/system_test.exs --only native_clipboard_contract
 
-    - name: Upload native unit test evidence
-      if: ${{ !cancelled() }}
+    - name: Upload native unit test summary and logs
+      if: ${{ success() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: macos-unit-evidence
+        overwrite: ${{ github.run_attempt != '1' }}
+        path: |
+          macos-unit-evidence/
+          !macos-unit-evidence/**/*.xcresult
+          !macos-unit-evidence/**/*.xcresult/**
+        if-no-files-found: error
+
+    - name: Upload full native unit test evidence on failure
+      if: ${{ failure() }}
       uses: actions/upload-artifact@v4
       with:
         name: macos-unit-evidence
         overwrite: ${{ github.run_attempt != '1' }}
         path: macos-unit-evidence/
-        if-no-files-found: error
+        if-no-files-found: warn
 
     # MingaUnitTests already builds and signs the shipping app with its packaged helper.
     - name: Build the packaged IPC app when native units did not pass
@@ -274,12 +322,19 @@ runs:
           test/macos/native_ipc_helper_integration_test.exs \
           --include macos_ipc_helper || exit $?
 
+    - name: Download recovery producer evidence from Linux conformance
+      if: inputs.recovery == 'true'
+      uses: actions/download-artifact@v4
+      with:
+        name: conformance-recovery-producer-${{ github.sha }}
+        path: ${{ runner.temp }}/conformance-recovery-producer
+
     - name: Prove recovery generation policy reaches native commits
       if: inputs.recovery == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
-      run: scripts/check_conformance_recovery
+      run: scripts/check_conformance_recovery --replay-from "$RUNNER_TEMP/conformance-recovery-producer"
 
     - name: Upload recovery generation evidence
       if: ${{ !cancelled() && inputs.recovery == 'true' }}
@@ -291,7 +346,7 @@ runs:
         if-no-files-found: warn
 
     - name: Save Xcode compiler results
-      if: steps.compiler-cache.outputs.cache-hit != 'true'
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.compiler-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/swift-compiler-cas

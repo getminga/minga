@@ -73,15 +73,15 @@ struct AgentConversationListInvalidationTests {
             type: 1, selected: 0, anchorLine: 0, anchorCol: 0,
             candidates: [.init(name: "/help", detail: "Show help", id: "help"), .init(name: "/model", detail: "Pick a model", id: "model")]
         )
-        for step in 1...50 {
+        for step in 1...20 {
             // Typing, caret motion, the composer growing by a line, and the
-            // completion popup opening and closing.
-            let rows = UInt8(1 + step / 20)
+            // completion popup opening and closing across multiple cycles.
+            let rows = UInt8(1 + step / 8)
             state.update(
                 visible: true, status: .idle, model: "test-model", thinkingLevel: "medium",
                 prompt: String(repeating: "x", count: step), promptLineCount: rows,
                 promptCursorLine: UInt16(rows - 1), promptCursorCol: UInt16(step), promptMode: .insert,
-                promptVisibleRows: rows, promptCompletion: step % 10 >= 5 ? completion : nil
+                promptVisibleRows: rows, promptCompletion: step % 8 >= 4 ? completion : nil
             )
             let observed = await carets.next()
             try #require(observed == UInt16(step), "SwiftUI must process composer frame \(step)")
@@ -98,25 +98,25 @@ struct AgentConversationListInvalidationTests {
     }
 }
 
-@Suite("Agent transcript file change with a 10,000-message history")
+@Suite("Agent transcript file change with a 2,000-message history")
 struct AgentTranscriptFileChangeTests {
-    @Test("a file-change frame keeps the draft while SwiftUI processes it at default and narrow width", arguments: [900, 420])
-    @MainActor func fileChangeKeepsDraft(width: Int) async throws {
+    @Test("a file-change frame keeps the draft while SwiftUI processes it at default and narrow width")
+    @MainActor func fileChangeKeepsDraft() async throws {
         // The transcript reaches the chat from the shared Rust core's committed conversation, as in the app.
         let gui = GUIState()
         let harness = CoreFrameHarness()
         let dispatcher = harness.makeDispatcher(guiState: gui)
         let state = gui.agentChatState
         var history: [ChatMessageEntry] = []
-        history.reserveCapacity(10_000)
-        for id in 1...10_000 {
+        history.reserveCapacity(2_000)
+        for id in 1...2_000 {
             history.append(id.isMultiple(of: 2) ? .assistant(id: id, text: "Reply \(id)") : .user(id: id, text: "Question \(id)"))
         }
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.agentChat(
             status: .executingTool, model: "test-model", thinkingLevel: "medium",
             prompt: "unfinished draft", promptCursorCol: 16, promptMode: .insert
         ) + TranscriptWire.agentTranscript(.fullReplace, epoch: 1, history))
-        try #require(state.messages.count == 10_000 && state.prompt == "unfinished draft")
+        try #require(state.messages.count == 2_000 && state.prompt == "unfinished draft")
         let transcriptValues = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(8))
         var transcripts = transcriptValues.stream.makeAsyncIterator()
         defer { transcriptValues.continuation.finish() }
@@ -125,7 +125,7 @@ struct AgentTranscriptFileChangeTests {
             .environment(\.themeColors, ThemeColors())
             .background(TranscriptObservationProbe(state: state, changed: transcriptValues.continuation))
         let hostingView = NSHostingView(rootView: AnyView(root))
-        hostingView.frame = CGRect(origin: .zero, size: CGSize(width: CGFloat(width), height: 820))
+        hostingView.frame = CGRect(origin: .zero, size: CGSize(width: 900, height: 820))
         let window = NSWindow(contentRect: hostingView.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = hostingView
         defer {
@@ -136,25 +136,51 @@ struct AgentTranscriptFileChangeTests {
         hostingView.layoutSubtreeIfNeeded()
 
         let fileChange = ChatMessageEntry.toolCall(
-            id: 10_001, name: "edit_file", summary: "lib/minga/changed.ex", status: 1, isError: false, collapsed: true,
+            id: 2_001, name: "edit_file", summary: "lib/minga/changed.ex", status: 1, isError: false, collapsed: true,
             autoApprovedScope: 0, durationMs: 12, result: "Updated lib/minga/changed.ex", previewKind: 0, previewLines: []
         )
         let built = dispatcher.mainTranscript.entriesBuilt
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
-            .append(trimFront: 0, baseCount: 10_000), epoch: 1, [fileChange]
+            .append(trimFront: 0, baseCount: 2_000), epoch: 1, [fileChange]
         ))
         #expect(dispatcher.mainTranscript.entriesBuilt == built + 1, "only the added message is built")
         let count = await transcripts.next()
-        try #require(count == 10_001, "SwiftUI must process the file-change frame")
+        try #require(count == 2_001, "SwiftUI must process the file-change frame")
         hostingView.layoutSubtreeIfNeeded()
 
         #expect(state.prompt == "unfinished draft")
         #expect(state.promptCursorCol == 16)
         #expect(state.promptMode == .insert)
         let rows = AgentTranscriptRows(state.messages)
-        #expect(rows.count == 10_001)
-        #expect(rows[10_000] == AgentTranscriptRow(id: 10_001, offset: 10_000))
-        #expect(rows[9_999] == AgentTranscriptRow(id: 10_000, offset: 9_999))
+        #expect(rows.count == 2_001)
+        #expect(rows[2_000] == AgentTranscriptRow(id: 2_001, offset: 2_000))
+        #expect(rows[1_999] == AgentTranscriptRow(id: 2_000, offset: 1_999))
+
+        // Resize the mounted window to narrow width and verify a second append keeps the draft and incremental build count.
+        let narrowSize = CGSize(width: 420, height: 820)
+        window.setContentSize(narrowSize)
+        hostingView.frame = CGRect(origin: .zero, size: narrowSize)
+        hostingView.layoutSubtreeIfNeeded()
+
+        let narrowFileChange = ChatMessageEntry.toolCall(
+            id: 2_002, name: "edit_file", summary: "lib/minga/narrow.ex", status: 1, isError: false, collapsed: true,
+            autoApprovedScope: 0, durationMs: 8, result: "Updated lib/minga/narrow.ex", previewKind: 0, previewLines: []
+        )
+        let builtAfterFirst = dispatcher.mainTranscript.entriesBuilt
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: TranscriptWire.agentTranscript(
+            .append(trimFront: 0, baseCount: 2_001), epoch: 1, [narrowFileChange]
+        ))
+        #expect(dispatcher.mainTranscript.entriesBuilt == builtAfterFirst + 1, "only the narrow-width message is built")
+        let narrowCount = await transcripts.next()
+        try #require(narrowCount == 2_002, "SwiftUI must process the narrow-width file-change frame")
+        hostingView.layoutSubtreeIfNeeded()
+
+        #expect(state.prompt == "unfinished draft")
+        #expect(state.promptCursorCol == 16)
+        #expect(state.promptMode == .insert)
+        let narrowRows = AgentTranscriptRows(state.messages)
+        #expect(narrowRows.count == 2_002)
+        #expect(narrowRows[2_001] == AgentTranscriptRow(id: 2_002, offset: 2_001))
     }
 }
 

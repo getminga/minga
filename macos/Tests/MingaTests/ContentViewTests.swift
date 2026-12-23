@@ -203,7 +203,8 @@ struct ContentViewTests {
         var factories = overrideFactories ?? NativeRenderFactories.production
         if overrideFactories == nil {
             factories.makeLibrary = { device in
-                Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+                (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
             }
         }
         let renderer = try #require(CoreTextMetalRenderer(factories: factories))
@@ -1040,7 +1041,8 @@ struct ContentViewTests {
         let completions = QueuedCompletionCoordinator()
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         factories.observeCompletion = { completions.observeCompletion($0, $1) }
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, factories: factories, makeRedrawDisplayLink: { _, _, _ in nil })
@@ -1528,7 +1530,8 @@ struct ContentViewTests {
         let completions = QueuedCompletionCoordinator()
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         factories.observeCompletion = { completions.observeCompletion($0, $1) }
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, factories: factories)
@@ -2115,7 +2118,8 @@ struct ContentViewTests {
         let completions = NativeCompletionQueue()
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
-            Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
+            (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+                ?? Bundle.allBundles.lazy.compactMap { try? device.makeDefaultLibrary(bundle: $0) }.first
         }
         factories.observeCompletion = { _, completion in completions.append(completion) }
         factories.present = { completions.present($0) }
