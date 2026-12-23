@@ -45,6 +45,7 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       rust_loom: ${{ steps.classify.outputs.rust_loom }}
       rust_only: ${{ steps.classify.outputs.rust_only }}
+      elixir: ${{ steps.classify.outputs.elixir }}
     steps:
       - name: Skip no-op scheduled runs when main HEAD already passed CI
         id: skip_check
@@ -411,6 +412,85 @@ jobs:
                   affected([path], RUST_ONLY) and not affected([path], RUST_ONLY_EXCEPT) for path in paths
               )
 
+          # Paths whose edits cannot affect Elixir unit tests, Dialyzer, Neovim conformance,
+          # or Extension SDK tests. The two Elixir guardrail tests that scan Swift sources
+          # (frontend_token_guardrails_test.exs and picker_hint_literals_test.exs) also run
+          # inside elixir-conformance, which stays enabled whenever swift or release runs.
+          NON_ELIXIR_ONLY = [
+              "macos/**",
+              ".github/workflows/release.yml",
+              ".github/actions/swift-correctness/**",
+              ".github/actions/swift-performance/**",
+              ".github/actions/native-release-prerequisites/**",
+              ".github/actions/setup-macos-beam/**",
+              "packaging/**",
+              "specs/**",
+              "scripts/test_macos_unit",
+              "scripts/xcode_build_settings.py",
+              "scripts/install_xcodegen",
+              "scripts/check_macos_bundle_linkage",
+              "scripts/swiftpm_cache_mtimes.py",
+              "scripts/find_macho_files.py",
+              "scripts/prune_gh_caches.py",
+              "scripts/rust_cache_mtimes.py",
+              "scripts/release_candidate.py",
+              "scripts/release_ci_coverage.py",
+              "scripts/check-release-contents",
+              "scripts/build-linux-packages",
+              "scripts/build-package-repos",
+              "scripts/test-package-repos",
+              "scripts/upload-package-repos",
+              "scripts/smoke-linux-packages",
+              "scripts/smoke-linux-gtk-package",
+              "scripts/smoke-fedora-gtk-package",
+              "scripts/smoke-installed-linux-gtk",
+              "scripts/render-tui-formula",
+              "scripts/render-aur-pkgbuild",
+              "scripts/publish-homebrew-release",
+              "scripts/publish-homebrew-tap",
+              "scripts/stage-homebrew-publication.py",
+              "scripts/qualify-homebrew-upgrade",
+              "scripts/cut_release.py",
+              "scripts/fetch-run-artifact",
+              "scripts/linux-packaging-toolchain",
+              # Only Python test files covered by lint or release-scripts (never ExUnit .exs suites or tests whose only runner is an Elixir wrapper).
+              "test/scripts/ci_classify_test.py",
+              "test/scripts/macos_unit_results_test.py",
+              "test/scripts/macos_document_types_test.py",
+              "test/scripts/xcode_build_settings_test.py",
+              "test/scripts/install_xcodegen_test.py",
+              "test/scripts/swiftpm_cache_mtimes_test.py",
+              "test/scripts/find_macho_files_test.py",
+              "test/scripts/prune_gh_caches_test.py",
+              "test/scripts/rust_cache_mtimes_test.py",
+              "test/scripts/release_erts_producer_test.py",
+              "test/scripts/release_contents_test.py",
+              "test/scripts/release_candidate_test.py",
+              "test/scripts/release_ci_coverage_test.py",
+              "test/scripts/cut_release_test.py",
+              "test/scripts/fetch_run_artifact_test.py",
+              "test/scripts/render_tui_formula_test.py",
+              "test/scripts/render_aur_pkgbuild_test.py",
+              "test/scripts/upload_package_repos_test.py",
+              "test/scripts/build_linux_packages_test.py",
+              "test/scripts/frontend_launcher_test.py",
+              "test/scripts/*homebrew*test.py",
+          ]
+          # Files under macos/ that Elixir tests read directly (launcher_test.exs and agents_md_test.exs).
+          NON_ELIXIR_ONLY_EXCEPT = [
+              "macos/Resources/bin/**",
+              "macos/AGENTS.md",
+          ]
+
+          def needs_elixir(paths):
+              if paths is None or not paths:
+                  return True
+              return not all(
+                  (affected([path], NON_ELIXIR_ONLY) and not affected([path], NON_ELIXIR_ONLY_EXCEPT))
+                  or (affected([path], RUST_ONLY) and not affected([path], RUST_ONLY_EXCEPT))
+                  for path in paths
+              )
+
           # A TLA+ model runs when its own directory, the runner or this workflow changes, or when any source file it describes changes. Each model lists those sources in specs/<protocol>/sources.txt (docs/agents/protocol-models.md).
           TLA_ALWAYS = [".github/workflows/ci.yml", "scripts/tlc", "scripts/tla_results.py", "test/scripts/tla_results_test.py"]
 
@@ -509,6 +589,7 @@ jobs:
               "rust": required(RUST),
               "rust_loom": required(RUST_LOOM),
               "rust_only": changed is not None and only_rust(changed),
+              "elixir": needs_elixir(changed),
           }
 
           # Space-separated model names, "all", or empty when no model is affected.
@@ -623,7 +704,7 @@ jobs:
   elixir-conformance:
     name: Elixir conformance and render gates
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && (needs.changes.outputs.elixir == 'true' || needs.changes.outputs.swift == 'true' || needs.changes.outputs.release == 'true') }}
     runs-on: ubuntu-latest
     outputs:
       conformance_sha: ${{ steps.conformance.outputs.sha }}
@@ -680,7 +761,9 @@ jobs:
         run: |
           mix test --include perf test/conformance/production_render_corpus_test.exs \
             test/minga_editor/render_pipeline/resident_incremental_test.exs \
-            test/perf/production_gate_test.exs
+            test/perf/production_gate_test.exs \
+            test/minga/render_model/frontend_token_guardrails_test.exs \
+            test/minga/frontend/picker_hint_literals_test.exs
       - name: Check cross-language golden manifest is committed
         run: MIX_ENV="test" mix protocol.golden --check
       - name: Package compiled BEAM modules for macOS checks
@@ -709,7 +792,7 @@ jobs:
   elixir-native-support:
     name: Build Linux Elixir test artifacts
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -810,8 +893,8 @@ jobs:
       - elixir-partition-2
       - elixir-isolated
       - elixir-highlight
-    # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is Rust-only.
-    if: ${{ always() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
+    # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is Rust-only or skips Elixir.
+    if: ${{ always() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
@@ -841,7 +924,7 @@ jobs:
   test-extensions:
     name: Test (Extension SDK and GitExtended)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir == 'true' }}
     runs-on: ubuntu-latest
     steps:
       # Keep the workspace root free of mix.exs while setup-beam installs Hex.
@@ -1177,7 +1260,7 @@ jobs:
   dialyzer:
     name: Dialyzer
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir == 'true' }}
     runs-on: ubuntu-latest
     # Incremental runs finish in about 1 minute; cold start builds the dependency PLTs once. The bound turns a hang into an explicit timeout.
     timeout-minutes: 40
@@ -1823,6 +1906,7 @@ jobs:
     needs:
       - changes
       - lint
+      - elixir-conformance
       - test
       - test-extensions
       - keystroke-latency-baseline
@@ -1867,8 +1951,9 @@ jobs:
           no_rust_fuzz = native_valid and decisions.get("rust_fuzz") == "false"
           no_rust = native_valid and decisions.get("rust") == "false"
           rust_only = native_valid and decisions.get("rust_only") == "true"
-          rust_only_skips = (
-              "lint", "test", "test-extensions", "conformance", "dialyzer",
+          no_elixir = native_valid and decisions.get("elixir") == "false"
+          elixir_skips = (
+              "test", "test-extensions", "conformance", "dialyzer",
           )
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
@@ -1885,7 +1970,9 @@ jobs:
               "rust-proofs-anneal": no_rust_proofs,
               "rust-wire-fuzz": no_rust_fuzz,
               "test-rust": no_rust,
-              **dict.fromkeys(rust_only_skips, rust_only),
+              "lint": rust_only,
+              "elixir-conformance": rust_only or (no_elixir and no_swift and no_release),
+              **dict.fromkeys(elixir_skips, rust_only or no_elixir),
           }
           failed = {
               job: details.get("result")
