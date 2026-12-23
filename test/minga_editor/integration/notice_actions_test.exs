@@ -502,7 +502,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
     try do
       send(editor.editor, {:minga_input, {:resize, 64, 24}})
-      editor_view = :sys.get_state(editor.editor, 1_000)
+      editor_view = Call.state(editor.editor)
       assert editor_view.frontend.terminal_viewport.cols == 64
 
       Call.replace_state(editor.editor, fn state ->
@@ -532,7 +532,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       }
 
       send(editor.editor, {:minga_input, {:scroll_batch, batch}})
-      handled = :sys.get_state(editor.editor, 1_000)
+      handled = Call.state(editor.editor)
       resynced = Map.fetch!(handled.workspace.windows.map, window.id)
       assert Window.scroll_ack(resynced) == ack
 
@@ -544,13 +544,13 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
       pan_seq = resynced.horizontal_pan_ack + 1
       send(editor.editor, {:minga_input, {:horizontal_pan, window.id, 5, pan_seq}})
-      panned = :sys.get_state(editor.editor, 1_000).workspace.windows.map[window.id]
+      panned = Call.state(editor.editor).workspace.windows.map[window.id]
       assert panned.horizontal_pan_ack == pan_seq
       assert panned.viewport == resynced.viewport
 
       send(editor.editor, {:file_changed_on_disk, path})
       send(editor.editor, {:file_changed_on_disk, path <> ".unrelated"})
-      assert {:error, :review_in_progress} = GenServer.call(editor.editor, :api_save, 1_000)
+      assert {:error, :review_in_progress} = Call.call(editor.editor, :api_save)
 
       disk_message = "External change detected: #{Path.basename(path)}"
       refute Enum.any?(message_store_entries(editor), &(&1.text == disk_message))
@@ -559,7 +559,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         :gen_server.reqids_to_list(editor_view.interaction.keep_requests)
 
       send(editor.editor, {:blocker_reject_deadline, id})
-      timed_out = :sys.get_state(editor.editor, 1_000)
+      timed_out = Call.state(editor.editor)
       assert NoticeWorkflow.message(timed_out) =~ "Could not confirm the Reject write for #{path}"
       send_keys_async(editor, "0")
       send(editor.editor, {:minga_input, {:paste_event, "pasted "}})
@@ -575,7 +575,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       # An in-place reset before the new connection gets its first frame
       # must not replace the mandatory new-connection recovery.
       send(editor.editor, {:minga_input, {:ready, 65, 24, 0, :in_place_reset}})
-      assert :sys.get_state(editor.editor, 1_000).frontend.terminal_viewport.cols == 65
+      assert Call.state(editor.editor).frontend.terminal_viewport.cols == 65
       assert HeadlessPort.frame_count(editor.port) == frames
       assert File.read!(path) == "hello there"
     after
@@ -731,7 +731,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(editor.editor, {:minga_input, {:key_press, ?0, 0}})
       send(editor.editor, {:minga_input, {:paste_event, "saved "}})
       send(editor.editor, {:minga_input, {:key_press, ?s, 0x02}})
-      _responsive = :sys.get_state(editor.editor, 1_000)
+      _responsive = Call.state(editor.editor)
       assert File.read!(path) == "hello there"
     after
       send(buffer, :continue_local_save_commit)
@@ -885,7 +885,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(editor.editor, :save_session)
       send(editor.editor, {:minga_input, {:application_quit_request, 521}})
 
-      state = :sys.get_state(editor.editor, 1_000)
+      state = Call.state(editor.editor)
       assert state.session.application_quit == {:requesting, 521}
       assert state.session.pending_quit == nil
       assert {:error, :enoent} = Minga.Session.load(store)
@@ -957,7 +957,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
       reply = if response == :edits, do: {:ok, [edit]}, else: {:error, :request_failed}
       send(editor.editor, {:lsp_response, launch, reply})
-      state = :sys.get_state(editor.editor, 1_000)
+      state = Call.state(editor.editor)
       assert MingaEditor.State.LSP.fetch_format(state.lsp, launch) == :error
       assert NoticeWorkflow.message(state) =~ "Save skipped"
       assert File.read!(path) == "hello there"
@@ -995,7 +995,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     hold_inspector_reject(editor, path)
 
     try do
-      viewport = :sys.get_state(editor.editor, 1_000).workspace.windows.map[window_id].viewport
+      viewport = Call.state(editor.editor).workspace.windows.map[window_id].viewport
 
       for action <- [
             {:text_commit, {:document, window_id, presentation_id}, "not inserted"},
@@ -1006,7 +1006,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         send(editor.editor, {:minga_input, {:gui_action, action}})
       end
 
-      state = :sys.get_state(editor.editor, 1_000)
+      state = Call.state(editor.editor)
       assert state.workspace.windows.map[window_id].viewport == viewport
       assert NoticeWorkflow.message(state) =~ "Reject is writing this file"
       assert File.read!(path) == "hello there"
@@ -1065,7 +1065,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
           send(editor.editor, {:minga_input, {:paste_event, "later paste "}})
       end
 
-      assert :sys.get_state(editor.editor, 1_000).frontend.file_dialog == :idle
+      assert Call.state(editor.editor).frontend.file_dialog == :idle
       refute File.exists?(destination)
     after
       send(buffer, :continue_local_save_commit)
@@ -1100,13 +1100,13 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     try do
       send_keys_async(editor, "0%x")
       send(editor.editor, {:minga_input, {:application_quit_request, 522}})
-      assert :sys.get_state(editor.editor, 1_000).session.application_quit == {:requesting, 522}
+      assert Call.state(editor.editor).session.application_quit == {:requesting, 522}
     after
       send(buffer, :continue_local_save_commit)
     end
 
     assert_receive {:parser_query, reply, ^buffer, _, {:match_item, {0, 0}}, _}
-    assert :sys.get_state(editor.editor, 1_000).session.application_quit == {:requesting, 522}
+    assert Call.state(editor.editor).session.application_quit == {:requesting, 522}
     GenServer.reply(reply, {:ok, {0, 6}})
 
     wait_until(
@@ -1135,7 +1135,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       switched = send_gui_action_sync(editor, {:execute_command, "buffer_next"})
       refute switched.workspace.buffers.active == editor.buffer
       send(editor.editor, {:minga_input, {:application_quit_request, 523}})
-      assert :sys.get_state(editor.editor, 1_000).session.application_quit == {:requesting, 523}
+      assert Call.state(editor.editor).session.application_quit == {:requesting, 523}
     after
       send(editor.buffer, :continue_local_save_commit)
     end
@@ -1156,7 +1156,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     try do
       send(editor.editor, {:minga_input, {:paste_event, "pasted "}})
       send(editor.editor, {:minga_input, {:gui_action, {:execute_command, "select_all"}}})
-      assert :sys.get_state(editor.editor, 1_000).workspace.editing.mode == :normal
+      assert Call.state(editor.editor).workspace.editing.mode == :normal
     after
       send(editor.buffer, :continue_local_save_commit)
     end
@@ -1254,7 +1254,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
          {:gui_action, {:text_commit, {:document, window_id, presentation_id}, "日本"}}}
       )
 
-      _state = :sys.get_state(editor.editor, 1_000)
+      _state = Call.state(editor.editor)
       assert File.read!(path) == "hello there"
     after
       send(editor.buffer, :continue_local_save_commit)
@@ -1288,7 +1288,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       {:minga_input, {:gui_action, {:file_dialog_result, request_id, {:save_as, destination}}}}
     )
 
-    assert :sys.get_state(editor.editor, 1_000).frontend.file_dialog == :idle
+    assert Call.state(editor.editor).frontend.file_dialog == :idle
     refute File.exists?(destination)
     GenServer.reply(reply, {:ok, {0, 6}})
 
@@ -1335,7 +1335,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         {:minga_input, {:gui_action, {:file_dialog_result, request, {:save_as, destination}}}}
       )
 
-      inactive = :sys.get_state(editor.editor, 1_000)
+      inactive = Call.state(editor.editor)
       refute inactive.workspace.buffers.active == buffer
       assert inactive.frontend.file_dialog == :idle
       assert buffer_content(editor) == "hello world"
@@ -1388,7 +1388,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
           {:minga_input, {:gui_action, {:file_dialog_result, request, {:save_as, destination}}}}
         )
 
-        assert :sys.get_state(editor.editor, 1_000).frontend.file_dialog == :idle
+        assert Call.state(editor.editor).frontend.file_dialog == :idle
         refute File.exists?(destination)
         worker
       after
@@ -1429,9 +1429,12 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
     try do
       send(editor.editor, {:minga_input, {:gui_action, {:execute_command, "quickfix_next"}}})
-      state = :sys.get_state(editor.editor, 1_000)
+      state = Call.state(editor.editor)
       assert NoticeWorkflow.message(state) == "The quickfix location is unavailable"
       assert File.read!(real) == "hello there"
+      editor_pid = editor.editor
+      {:messages, messages} = Process.info(buffer, :messages)
+      refute Enum.any?(messages, &match?({:"$gen_call", {^editor_pid, _}, _}, &1))
     after
       send(buffer, :continue_local_save_commit)
     end
@@ -1465,12 +1468,15 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     try do
       send(editor.editor, {:minga_input, {:gui_action, {:execute_command, "quickfix_next"}}})
 
-      state = :sys.get_state(editor.editor, 1_000)
+      state = Call.state(editor.editor)
       visited = state.workspace.buffers.active
       refute visited == buffer
       assert Buffer.file_path(visited) == other
       assert Buffer.cursor(visited) == {0, 5}
       assert File.read!(path) == "hello there"
+      editor_pid = editor.editor
+      {:messages, messages} = Process.info(buffer, :messages)
+      refute Enum.any?(messages, &match?({:"$gen_call", {^editor_pid, _}, _}, &1))
     after
       send(buffer, :continue_local_save_commit)
     end
@@ -1502,7 +1508,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
   defp send_held_return(editor) do
     send(editor.editor, {:minga_input, {:key_press, 13, 0}})
-    :sys.get_state(editor.editor, 1_000)
+    Call.state(editor.editor)
   catch
     :exit, {:timeout, _} -> flunk(inspect(Process.info(editor.editor, :current_stacktrace)))
   end

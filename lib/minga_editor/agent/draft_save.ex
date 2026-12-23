@@ -8,7 +8,7 @@ defmodule MingaEditor.Agent.DraftSave do
   @type target :: {pid(), String.t()}
   @type marker :: {non_neg_integer(), DraftSnapshot.position()}
   @type revision :: non_neg_integer()
-  @type queue_admission :: {pos_integer(), String.t(), TurnExecution.prompt_kind()}
+  @type queue_admission :: {pos_integer(), String.t(), TurnExecution.prompt_kind(), String.t()}
 
   @typedoc """
   What a key press took from the composer: the text to send (pasted blocks expanded), the raw composer text it covers (pasted blocks as their placeholders), and the composer marker at the press.
@@ -60,7 +60,7 @@ defmodule MingaEditor.Agent.DraftSave do
           held_presses: [held_press()],
           sending: {reference(), String.t()} | nil,
           queued_raw: String.t() | nil,
-          next_input: pos_integer() | nil,
+          next_input: {String.t(), pos_integer()} | nil,
           submission_revision: {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()} | nil,
           rearm_on_save_failure: boolean(),
           attachments: [DraftSnapshot.attachment()]
@@ -413,7 +413,9 @@ defmodule MingaEditor.Agent.DraftSave do
   @doc "Clears only the attachment identities admitted by this acknowledged queue operation."
   @spec queue_saved(t(), reference(), revision(), marker() | nil) :: t()
   def queue_saved(
-        %__MODULE__{request: {:queueing, ref, _, _, _, {sequence, _token, _kind}}} = save,
+        %__MODULE__{
+          request: {:queueing, ref, _, _, _, {sequence, _token, _kind, request_id}}
+        } = save,
         ref,
         revision,
         marker
@@ -423,14 +425,15 @@ defmodule MingaEditor.Agent.DraftSave do
         | request: {:ready, revision, marker},
           attachments: [],
           offer: next_offer(),
-          next_input: sequence + 1
+          next_input: {request_id, sequence + 1}
       }
 
   @doc """
-  The turn's next input number after the queues this composer has seen confirmed, or `nil` before the first. A press held behind a queue takes the later of this and the number the turn shows.
+  The turn's next input number after the queues this composer has seen confirmed for `request_id`, or `nil` when none was confirmed for that turn. A press for a turn takes the later of this and the number the turn shows.
   """
-  @spec next_input(t()) :: pos_integer() | nil
-  def next_input(%__MODULE__{next_input: next}), do: next
+  @spec next_input(t(), String.t()) :: pos_integer() | nil
+  def next_input(%__MODULE__{next_input: {request_id, next}}, request_id), do: next
+  def next_input(%__MODULE__{}, _request_id), do: nil
 
   @doc "Retires a refused submission without erasing the original live draft."
   @spec queue_refused(t(), reference(), :retryable | :blocked) :: t()

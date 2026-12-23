@@ -123,9 +123,15 @@ defmodule MingaEditor.Agent.DraftSaveTest do
       |> DraftSave.loaded(1, @marker, nil)
     end
 
-    defp queueing(raw) do
+    defp queueing(raw, request_id \\ "request", sequence \\ 1) do
       {:ok, 1, queueing} =
-        DraftSave.begin_queue(ready(), make_ref(), {0, {0, 4}}, {1, "t", :follow_up}, raw)
+        DraftSave.begin_queue(
+          ready(),
+          make_ref(),
+          {0, {0, 4}},
+          {sequence, "t", :follow_up, request_id},
+          raw
+        )
 
       queueing
     end
@@ -292,7 +298,13 @@ defmodule MingaEditor.Agent.DraftSaveTest do
         assert :pending = DraftSave.begin_send(sending, make_ref(), "again")
 
         assert :pending =
-                 DraftSave.begin_queue(sending, make_ref(), @marker, {1, "t", :steering}, "q")
+                 DraftSave.begin_queue(
+                   sending,
+                   make_ref(),
+                   @marker,
+                   {1, "t", :steering, "request"},
+                   "q"
+                 )
 
         assert :stale = DraftSave.send_answered(held, make_ref())
 
@@ -353,6 +365,15 @@ defmodule MingaEditor.Agent.DraftSaveTest do
       {:ok, held} = DraftSave.hold_press(saving, queue_press("p"))
       rebound = DraftSave.rebind_writer(held, spawn(fn -> :ok end))
       assert {:run, _, _} = DraftSave.release_held_press(rebound)
+    end
+
+    test "next_input/2 returns the next sequence only for the confirmed turn's request_id" do
+      save = queueing("first", "turn-1", 3)
+      {:queueing, ref, _, _, _, _} = save.request
+      answered = DraftSave.queue_saved(save, ref, 2, nil)
+
+      assert DraftSave.next_input(answered, "turn-1") == 4
+      assert DraftSave.next_input(answered, "turn-2") == nil
     end
   end
 end

@@ -36,9 +36,16 @@ defmodule MingaEditor.UI.Popup.LifecycleTest do
         GenServer.reply(from, {{0, 0}, 0})
         fake_pid_loop()
 
+      {:"$gen_call", from, :sync_revision} ->
+        GenServer.reply(from, {0, 0})
+        fake_pid_loop()
+
       {:"$gen_call", from, {operation, _target}} when operation in [:move_to, :restore_cursor] ->
         GenServer.reply(from, :ok)
         fake_pid_loop()
+
+      {:"$gen_call", _from, request} ->
+        raise "unexpected fake buffer call: #{inspect(request)}"
 
       _ ->
         fake_pid_loop()
