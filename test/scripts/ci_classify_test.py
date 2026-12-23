@@ -105,9 +105,14 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         self.assert_stays_rust_only(self.classify("rust/reference/Cargo.toml"))
 
     def test_ordinary_swift_file_skips_release_link(self):
-        decisions = self.classify("macos/Sources/MingaApp.swift")
+        decisions = self.classify("macos/Sources/Views/Shared/ThemeColors.swift")
         self.assertEqual(decisions["swift"], "true")
         self.assertEqual(decisions["swift_release_link"], "false")
+
+    def test_swift_file_with_if_debug_runs_release_link(self):
+        decisions = self.classify("macos/Sources/MingaApp.swift")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["swift_release_link"], "true")
 
     def test_macos_project_yml_runs_release_link(self):
         decisions = self.classify("macos/project.yml")
