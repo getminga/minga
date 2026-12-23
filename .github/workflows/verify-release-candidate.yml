@@ -109,14 +109,12 @@ jobs:
           check(run["id"] == run_id and run["run_attempt"] == attempt, "Wrong producing generation")
           check(run["event"] in ("workflow_dispatch", "push", "workflow_run") and run["head_branch"] == "main", "Wrong preparation provenance")
           check(run["path"] == ".github/workflows/release.yml" and run["head_sha"] == workflow, "Wrong producing workflow revision")
-          # Re-run failed jobs finishes the same generation in a later attempt, so accept success there only if validation was inherited, not repeated.
-          def jobs(number):
-              return api(f"{root}/actions/runs/{run_id}/attempts/{number}/jobs?per_page=100")["jobs"]
-
-          producing_jobs = jobs(attempt)
+          # Re-run failed jobs continues the same generation in later attempts, so its newest attempt must have succeeded.
           latest = api(f"{root}/actions/runs/{run_id}")["run_attempt"]
-          check(any(release_candidate.generation_succeeded(producing_jobs, api(f"{root}/actions/runs/{run_id}/attempts/{number}"), jobs(number))
-                    for number in range(attempt, latest + 1)), "Preparation generation is incomplete/failed")
+          attempts = [(api(f"{root}/actions/runs/{run_id}/attempts/{number}"),
+                       api(f"{root}/actions/runs/{run_id}/attempts/{number}/jobs?per_page=100")["jobs"])
+                      for number in range(attempt, latest + 1)]
+          check(release_candidate.generation_succeeded(attempts), "Preparation generation is incomplete/failed")
           context = {
               "repository": repository, "source_sha": source,
               "version": os.environ["EXPECTED_VERSION"],

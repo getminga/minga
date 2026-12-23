@@ -1033,11 +1033,22 @@ jobs:
             --aarch64-sha256 "$(sha "bundle/minga_${VERSION}_linux_aarch64.tar.gz")" > "$smoke/PKGBUILD"
           scripts/smoke-linux-packages "$smoke" "$VERSION"
           cp linux-packages/* bundle/
+      - name: Select this candidate's newest native GTK4 desktop packages
+        id: gtk
+        if: needs.validate.outputs.has_gtk == 'true' && steps.tap.outputs.state != 'stale'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$CANDIDATE_CONTEXT" > "$RUNNER_TEMP/gtk-context.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" | jq '[.[].artifacts[]]' > "$RUNNER_TEMP/run-artifacts.json"
+          python3 scripts/release_candidate.py select --gtk --context "$RUNNER_TEMP/gtk-context.json" --artifacts "$RUNNER_TEMP/run-artifacts.json" --output "$RUNNER_TEMP/gtk-artifacts.json"
+          printf 'artifact_ids=%s\n' "$(jq -er 'map(.id | tostring) | join(",")' "$RUNNER_TEMP/gtk-artifacts.json")" >> "$GITHUB_OUTPUT"
       - name: Download the installed and tested native GTK4 desktop packages
         if: needs.validate.outputs.has_gtk == 'true' && steps.tap.outputs.state != 'stale'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: linux-gtk-${{ github.run_id }}-${{ needs.validate.outputs.run_attempt }}-*
+          artifact-ids: ${{ steps.gtk.outputs.artifact_ids }}
           path: tested-gtk
           merge-multiple: true
       - name: Stage the exact tested GTK4 desktop package bytes

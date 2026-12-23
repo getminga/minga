@@ -547,10 +547,11 @@ class ReleaseCandidateTest(unittest.TestCase):
         payloads = [self.artifact(label) for label in candidate.PAYLOADS]
         rerun = self.artifact("Minga.dmg")
         rerun["created_at"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-        stale = {**rerun, "id": 1, "digest": "sha256:" + "0" * 64}
+        # Real artifact IDs are not chronological, so the stale copy has the higher one.
+        stale = {**rerun, "id": 999, "created_at": self.created, "digest": "sha256:" + "0" * 64}
         other_attempt = {**rerun, "id": 900, "name": rerun["name"].replace("-123-2-", "-123-3-")}
         unrelated = {**rerun, "id": 901, "name": "linux-gtk-123-2-amd64"}
-        selected = self.select([rerun, stale, other_attempt, unrelated, *self.metadata])
+        selected = self.select([stale, other_attempt, unrelated, *self.metadata])
         self.assertEqual({item["id"] for item in selected}, {item["id"] for item in payloads})
         self.metadata = selected
         self.call("checksums", "--output", str(self.root / "again.txt"), success=True)
@@ -566,17 +567,35 @@ class ReleaseCandidateTest(unittest.TestCase):
                 result = self.call("checksums", "--output", str(self.root / "again.txt"))
                 self.assertIn("missing, duplicate or unexpected artifacts", result.stderr)
 
-    def test_later_attempt_proves_a_generation_only_when_validation_was_inherited(self):
-        def jobs(start):
-            return [{"name": candidate.VALIDATION_JOB, "started_at": start}, {"name": "Prepare macos_aarch64", "started_at": "later"}]
+    def test_same_named_artifacts_created_together_are_ambiguous(self):
+        with self.assertRaisesRegex(candidate.CandidateError, "ambiguous"):
+            candidate.select_artifacts([self.metadata[0], {**self.metadata[0], "id": 999}], self.context)
 
-        success = {"status": "completed", "conclusion": "success"}
-        producing = jobs("2026-12-23T02:47:19Z")
-        self.assertTrue(candidate.generation_succeeded(producing, success, producing))
-        self.assertFalse(candidate.generation_succeeded(producing, success, jobs("2026-12-23T04:05:00Z")))
-        self.assertFalse(candidate.generation_succeeded(producing, {**success, "conclusion": "failure"}, producing))
+    def test_gtk_selection_takes_the_newest_upload_per_architecture(self):
+        def gtk(identity, arch, created):
+            return {"id": identity, "name": f"linux-gtk-123-2-{arch}", "created_at": created, "expired": False}
+
+        amd64 = gtk(5, "amd64", "2026-12-23T03:52:00Z")
+        arm64 = gtk(7, "arm64", "2026-12-23T02:57:00Z")
+        stale = gtk(9, "amd64", "2026-12-23T02:56:00Z")
+        self.assertEqual({item["id"] for item in candidate.select_gtk_artifacts([stale, amd64, arm64, *self.metadata], self.context)}, {5, 7})
+        with self.assertRaisesRegex(candidate.CandidateError, "missing GTK"):
+            candidate.select_gtk_artifacts([amd64], self.context)
+
+    def test_generation_is_judged_by_its_newest_attempt(self):
+        def attempt(conclusion, validated="original", status="completed"):
+            return {"status": status, "conclusion": conclusion}, [{"name": candidate.VALIDATION_JOB, "started_at": validated}]
+
+        success, failure = attempt("success"), attempt("failure")
+        running = attempt(None, status="in_progress")
+        for attempts, expected in (
+            ([success], True), ([failure], False), ([failure, success], True), ([success, failure], False), ([success, running], False),
+            ([success, attempt("failure", "revalidated")], True), ([failure, attempt("success", "revalidated")], False),
+        ):
+            with self.subTest(attempts=attempts):
+                self.assertEqual(candidate.generation_succeeded(attempts), expected)
         with self.assertRaises(candidate.CandidateError):
-            candidate.generation_succeeded(producing, success, [])
+            candidate.generation_succeeded([success, ({"status": "queued", "conclusion": None}, [])])
 
     def test_workflow_names_artifacts_by_the_inherited_generation(self):
         workflow = (SCRIPT.parents[1] / ".github/workflows/release.yml").read_text()
