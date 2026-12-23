@@ -1270,8 +1270,8 @@ struct PreparedChrome: Sendable {
     var gitStatus: GitStatusProjection?
     var sidebarHost: SidebarHostProjection?
     var observatory: [Wire.ObservatoryNode]??
-    var diagnosticsDrawer: Wire.DiagnosticsDrawer??
-    var quickfixDrawer: Wire.QuickfixDrawer??
+    var diagnosticsDrawer: Wire.StructuredList??
+    var quickfixDrawer: Wire.StructuredList??
     var outputDrawer: OutputDrawerProjection??
     var installOutputDrawer: InstallOutputDrawerProjection??
     var notifications: [Wire.EditorNotification]?
@@ -1319,11 +1319,11 @@ struct PreparedChrome: Sendable {
         if !chrome.hasSameSidebars(as: previous) { out.sidebarHost = SidebarHostProjection.projected(from: chrome) }
         if !chrome.hasSameObservatory(as: previous) { out.observatory = .some(Wire.ObservatoryNode.projected(from: chrome)) }
         // List drawers: rows are read again only when a frame changed them.
-        if !chrome.hasSameDiagnosticsDrawer(as: previous) {
-            out.diagnosticsDrawer = .some(Wire.DiagnosticsDrawer.projected(from: chrome, previous: previous, heldRows: base.diagnosticsRows))
+        if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.diagnostics.rawValue, as: previous) {
+            out.diagnosticsDrawer = .some(Wire.StructuredList.projected(surface: .diagnostics, from: chrome, previous: previous, heldRows: base.diagnosticsRows))
         }
-        if !chrome.hasSameQuickfixDrawer(as: previous) {
-            out.quickfixDrawer = .some(Wire.QuickfixDrawer.projected(from: chrome, previous: previous, heldRows: base.quickfixRows))
+        if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.quickfix.rawValue, as: previous) {
+            out.quickfixDrawer = .some(Wire.StructuredList.projected(surface: .quickfix, from: chrome, previous: previous, heldRows: base.quickfixRows))
         }
         if !chrome.hasSameOutputDrawer(as: previous) { out.outputDrawer = .some(OutputDrawerProjection.projected(from: chrome, previous: previous)) }
         if !chrome.hasSameInstallOutputDrawer(as: previous) {
@@ -2355,40 +2355,32 @@ extension CommandDispatcher {
     }
 }
 
-extension Wire.DiagnosticsDrawer {
-    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
+extension Wire.StructuredList {
+    /// The structured list `chrome` holds for `surface`, or nil while none landed. `heldRows` are kept when `chrome` holds the very rows `previous` does.
     nonisolated static func projected(
-        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.DiagnosticDrawerRow]
-    ) -> Wire.DiagnosticsDrawer? {
-        guard let drawer = chrome.diagnosticsDrawer else { return nil }
-        let rows = chrome.hasSameDiagnosticsDrawerRows(as: previous)
+        surface: Wire.StructuredListSurface, from chrome: MingaChromeSnapshot,
+        previous: MingaChromeSnapshot?, heldRows: [Wire.StructuredListRow]
+    ) -> Wire.StructuredList? {
+        guard let list = chrome.structuredList(for: surface.rawValue) else { return nil }
+        let rows = chrome.hasSameStructuredListRows(for: surface.rawValue, as: previous)
             ? heldRows
-            : chrome.diagnosticsDrawerRows.map {
-                Wire.DiagnosticDrawerRow(id: $0.id, severity: $0.severity, message: $0.message, location: $0.location, producer: $0.producer)
+            : chrome.structuredListRows(for: surface.rawValue).map {
+                Wire.StructuredListRow(
+                    id: $0.id,
+                    glyph: Wire.StructuredListGlyph(rawValue: $0.glyph) ?? .none,
+                    tone: Wire.StructuredListTone(rawValue: $0.tone) ?? .none,
+                    flags: Wire.StructuredListRowFlags(rawValue: $0.flags),
+                    title: $0.title, subtitle: $0.subtitle, badge: $0.badge, meta: $0.meta
+                )
             }
-        return Wire.DiagnosticsDrawer(
-            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, title: drawer.title,
-            hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
-            empty: drawer.empty.title.isEmpty ? nil : Wire.EmptyList(drawer.empty), rows: rows
-        )
-    }
-}
-
-extension Wire.QuickfixDrawer {
-    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
-    nonisolated static func projected(
-        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.QuickfixDrawerRow]
-    ) -> Wire.QuickfixDrawer? {
-        guard let drawer = chrome.quickfixDrawer else { return nil }
-        // A quickfix row's id is its index plus one.
-        let rows = chrome.hasSameQuickfixDrawerRows(as: previous)
-            ? heldRows
-            : chrome.quickfixDrawerRows.enumerated().map {
-                Wire.QuickfixDrawerRow(id: UInt32($0.offset + 1), location: $0.element.location, text: $0.element.text)
-            }
-        return Wire.QuickfixDrawer(
-            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, currentID: drawer.currentID,
-            title: drawer.title, hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) }, rows: rows
+        return Wire.StructuredList(
+            surface: surface, placement: list.placement, offer: list.offer, focused: list.focused != 0,
+            flags: Wire.StructuredListFlags(rawValue: list.flags),
+            selectedID: list.selectedID, currentID: list.currentID, title: list.title,
+            hints: list.hints.map {
+                Wire.StructuredListHint(key: $0.key, label: $0.label, actionID: $0.actionID, accessibilityLabel: $0.accessibilityLabel)
+            },
+            empty: list.empty.title.isEmpty ? nil : Wire.EmptyList(list.empty), rows: rows
         )
     }
 }

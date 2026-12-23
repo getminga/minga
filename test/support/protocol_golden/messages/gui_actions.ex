@@ -837,16 +837,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
     tasks ++ diagnostics ++ quickfix ++ outputs ++ install_output() ++ surface_actions()
   end
 
-  # From docs/GUI_PROTOCOL.md (0x89), which lands before the BEAM decodes the kind (#6045, #6046, #6058).
+  # From docs/GUI_PROTOCOL.md (0x89), which lands before the BEAM decodes the kind (#6045, #6046).
   defp surface_actions do
     for {label, surface_id, offer, action_id, row_id} <- [
           {"close", 0, 9, "close", 0},
           {"visit", 0, 9, "visit", 42},
           {"remedy", 0, 9, "lsp_restart", 0},
-          {"quickfix_visit_limits", 1, @max64, "visit", @max64},
-          {"popover_close", 128, 17, "close", 0},
-          {"popover_link", 128, 17, "link", 42},
-          {"popover_panel_limits", 131, @max64, "select_row", @max64}
+          {"quickfix_visit_limits", 1, @max64, "visit", @max64}
         ] do
       Messages.documented_gui_action(
         "surface_action",

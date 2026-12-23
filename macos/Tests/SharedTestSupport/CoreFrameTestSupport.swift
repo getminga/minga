@@ -1366,45 +1366,39 @@ final class CoreFrameHarness {
         return data
     }
 
-    /// `gui_diagnostics_drawer` as the BEAM encodes it: a replacement with `drawer`'s rows, or with `replaceRows` false a metadata update that sends none.
-    static func diagnosticsDrawer(_ drawer: Wire.DiagnosticsDrawer, replaceRows: Bool = true) -> Data {
+    /// `gui_structured_list` as the BEAM encodes it: a replacement with `list`'s rows, or with `replaceRows` false a metadata update that sends none.
+    static func structuredList(_ list: Wire.StructuredList, replaceRows: Bool = true) -> Data {
         var body = Data()
-        appendU64(drawer.offer, to: &body)
-        body.append(drawer.focused ? 1 : 0)
-        appendU64(drawer.selectedID, to: &body)
-        appendString16(drawer.title, to: &body)
-        appendDrawerHints(drawer.hints, to: &body)
-        appendEmptyList(drawer.empty, to: &body)
+        body.append(list.surface.rawValue)
+        body.append(list.placement)
+        appendU64(list.offer, to: &body)
+        body.append(list.focused ? 1 : 0)
+        body.append(list.flags.rawValue)
+        appendU64(list.selectedID, to: &body)
+        appendU64(list.currentID, to: &body)
+        appendString16(list.title, to: &body)
+        body.append(UInt8(list.hints.count))
+        for hint in list.hints {
+            appendString8(hint.key, to: &body)
+            appendString16(hint.label, to: &body)
+            appendString8(hint.actionID, to: &body)
+            appendString16(hint.accessibilityLabel, to: &body)
+        }
+        appendEmptyList(list.empty, to: &body)
         body.append(replaceRows ? 1 : 0)
-        let rows = replaceRows ? drawer.rows : []
+        let rows = replaceRows ? list.rows : []
         appendU32(UInt32(rows.count), to: &body)
         for row in rows {
             appendU64(row.id, to: &body)
-            body.append(row.severity)
-            appendString32(row.message, to: &body)
-            appendString16(row.location, to: &body)
-            appendString32(row.producer, to: &body)
+            body.append(row.glyph.rawValue)
+            body.append(row.tone.rawValue)
+            body.append(row.flags.rawValue)
+            appendString32(row.title, to: &body)
+            appendString32(row.subtitle, to: &body)
+            appendString32(row.badge, to: &body)
+            appendString16(row.meta, to: &body)
         }
-        return length32(OP_GUI_DIAGNOSTICS_DRAWER, body)
-    }
-
-    /// `gui_quickfix_drawer` as the BEAM encodes it: a replacement with `drawer`'s rows, whose ids are their index plus one, or with `replaceRows` false a metadata update that sends none.
-    static func quickfixDrawer(_ drawer: Wire.QuickfixDrawer, replaceRows: Bool = true) -> Data {
-        var body = Data()
-        appendU64(drawer.offer, to: &body)
-        body.append(drawer.focused ? 1 : 0)
-        appendU32(drawer.selectedID, to: &body)
-        appendU32(drawer.currentID, to: &body)
-        appendString16(drawer.title, to: &body)
-        appendDrawerHints(drawer.hints, to: &body)
-        body.append(replaceRows ? 1 : 0)
-        let rows = replaceRows ? drawer.rows : []
-        appendU32(UInt32(rows.count), to: &body)
-        for row in rows {
-            appendString16(row.location, to: &body)
-            appendString32(row.text, to: &body)
-        }
-        return length32(OP_GUI_QUICKFIX_DRAWER, body)
+        return length32(OP_GUI_STRUCTURED_LIST, body)
     }
 
     /// One `gui_output_drawer` command as the BEAM sends it: a replacement of the rows, or a delta that prunes below `firstRetainedID` and appends.

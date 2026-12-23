@@ -118,12 +118,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
           Check.new(
             "the focused drawer names the count and source and offers its keys",
             fn model ->
-              drawer = model.ui.quickfix_drawer
+              drawer = Enum.find(model.ui.structured_lists, &(&1.surface_id == :quickfix))
               assert drawer.focused?
               assert drawer.title =~ ~r/^Quickfix 2 · from /
-              assert drawer.selected == 1
+              assert drawer.selected_id == 1
 
-              assert drawer.rows |> Tuple.to_list() |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
+              assert drawer
+                     |> Minga.RenderModel.UI.StructuredList.rows()
+                     |> Enum.map(& &1.title)
+                     |> Enum.sort() ==
                        ["lib/retry_one.ex:1", "lib/retry_two.ex:1"]
 
               assert_focus(model, :quickfix)
@@ -139,8 +142,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
   end
 
   @spec quickfix_drawer?(Model.t()) :: boolean()
-  defp quickfix_drawer?(%Model{ui: %{quickfix_drawer: %{offer: offer, focused?: true}}}),
-    do: offer > 0
+  defp quickfix_drawer?(%Model{ui: %{structured_lists: lists}}) when is_list(lists) do
+    match?(
+      %{offer: offer, focused?: true} when offer > 0,
+      Enum.find(lists, &(&1.surface_id == :quickfix))
+    )
+  end
 
   defp quickfix_drawer?(_model), do: false
 end

@@ -6,9 +6,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.EffectScheduler
   alias MingaEditor.RenderPipeline.WorkspaceIntent
-  alias MingaEditor.RenderModel.UI.DiagnosticsDrawerBuilder
   alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
-  alias MingaEditor.RenderModel.UI.QuickfixDrawerBuilder
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.State, as: ShellState
@@ -60,8 +59,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     transcript_source_scope: nil,
     agent_stop_key_hint: nil,
     tasks_drawer: nil,
-    diagnostics_drawer: nil,
-    quickfix_drawer: nil,
+    structured_lists: nil,
     install_output_drawer: nil,
     output_drawer: nil,
     quit_prompt: nil,
@@ -125,8 +123,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           task_titles: %{String.t() => String.t()},
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
-          diagnostics_drawer: Minga.RenderModel.UI.DiagnosticsDrawer.t() | nil,
-          quickfix_drawer: Minga.RenderModel.UI.QuickfixDrawer.t() | nil,
+          structured_lists: [Minga.RenderModel.UI.StructuredList.t()] | nil,
           install_output_drawer: Minga.RenderModel.UI.InstallOutputDrawer.t() | nil,
           output_drawer: OutputDrawer.t() | nil,
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil
@@ -199,8 +196,10 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       task_titles: task_titles(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
       tasks_drawer: tasks_drawer,
-      diagnostics_drawer: diagnostics_drawer(state, focus_owner.surface == :diagnostics),
-      quickfix_drawer: quickfix_drawer(state, focus_owner.surface == :quickfix),
+      structured_lists: [
+        diagnostics_list(state, focus_owner.surface == :diagnostics),
+        quickfix_list(state, focus_owner.surface == :quickfix)
+      ],
       install_output_drawer: install_output_drawer(state, focus_owner.surface == :install_output),
       output_drawer: output_drawer(state),
       quit_prompt: state.session.pending_quit,
@@ -274,32 +273,32 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   defp tasks_drawer(state, focused?),
     do: MingaEditor.RenderModel.UI.TasksDrawerBuilder.build_for_editor(state, focused?)
 
-  @spec diagnostics_drawer(EditorState.t(), boolean()) ::
-          Minga.RenderModel.UI.DiagnosticsDrawer.t()
-  defp diagnostics_drawer(
+  @spec diagnostics_list(EditorState.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
+  defp diagnostics_list(
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}},
          focused?
        ) do
     drawer = ShellState.diagnostics_drawer(shell)
-    DiagnosticsDrawerBuilder.build(drawer, focused?)
+    StructuredListBuilder.build_diagnostics(drawer, focused?)
   end
 
-  defp diagnostics_drawer(%EditorState{}, _focused?),
-    do: %Minga.RenderModel.UI.DiagnosticsDrawer{}
+  defp diagnostics_list(%EditorState{}, _focused?),
+    do: Minga.RenderModel.UI.StructuredList.hidden(:diagnostics)
 
-  @spec quickfix_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.QuickfixDrawer.t()
-  defp quickfix_drawer(
+  @spec quickfix_list(EditorState.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
+  defp quickfix_list(
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
          focused?
        ) do
-    QuickfixDrawerBuilder.build(
+    StructuredListBuilder.build_quickfix(
       ShellState.quickfix_drawer(shell),
       state.interaction.quickfix,
       focused?
     )
   end
 
-  defp quickfix_drawer(%EditorState{}, _focused?), do: %Minga.RenderModel.UI.QuickfixDrawer{}
+  defp quickfix_list(%EditorState{}, _focused?),
+    do: Minga.RenderModel.UI.StructuredList.hidden(:quickfix)
 
   @spec install_output_drawer(EditorState.t(), boolean()) ::
           Minga.RenderModel.UI.InstallOutputDrawer.t()

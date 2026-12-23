@@ -172,10 +172,10 @@ struct FocusReplayWindowTests {
             context.gui.tasksDrawerState.resizePresentation(to: 0.6)
         case .diagnostics:
             title = "Diagnostics"
-            hidden = DrawerFrame(chrome: CoreFrameHarness.diagnosticsDrawer(.hidden))
+            hidden = DrawerFrame(chrome: CoreFrameHarness.structuredList(.hidden(surface: .diagnostics)))
         case .quickfix:
             title = "Quickfix"
-            hidden = DrawerFrame(chrome: CoreFrameHarness.quickfixDrawer(.hidden))
+            hidden = DrawerFrame(chrome: CoreFrameHarness.structuredList(.hidden(surface: .quickfix)))
         }
         func drawerCommand(selected: Int) -> DrawerFrame {
             switch covered {
@@ -193,25 +193,28 @@ struct FocusReplayWindowTests {
                     rows: taskRows
                 )))
             case .diagnostics:
-                let diagRows: [Wire.DiagnosticDrawerRow] = (1...80).map { (index: Int) -> Wire.DiagnosticDrawerRow in
-                    Wire.DiagnosticDrawerRow(
-                        id: UInt64(index), severity: 1, message: "Diagnostic \(index)",
-                        location: "\(index):1", producer: "test"
+                let diagRows: [Wire.StructuredListRow] = (1...80).map { (index: Int) -> Wire.StructuredListRow in
+                    Wire.StructuredListRow(
+                        id: UInt64(index), glyph: .error, tone: .error, flags: [.tinted, .edgeMark],
+                        title: "Diagnostic \(index)", badge: "test", meta: "\(index):1"
                     )
                 }
-                return DrawerFrame(chrome: CoreFrameHarness.diagnosticsDrawer(.init(
-                    offer: 41, focused: true, selectedID: UInt64(selected), title: title,
-                    hints: [], empty: nil,
-                    rows: diagRows
+                return DrawerFrame(chrome: CoreFrameHarness.structuredList(.init(
+                    surface: .diagnostics, offer: 41, focused: true, flags: [.requiresFocusForHitTesting],
+                    selectedID: UInt64(selected), currentID: 0, title: title,
+                    hints: [], empty: nil, rows: diagRows
                 )))
             case .quickfix:
-                let qfRows: [Wire.QuickfixDrawerRow] = (1...80).map { (index: Int) -> Wire.QuickfixDrawerRow in
-                    Wire.QuickfixDrawerRow(id: UInt32(index), location: "file.txt:\(index)", text: "Match \(index)")
+                let qfRows: [Wire.StructuredListRow] = (1...80).map { (index: Int) -> Wire.StructuredListRow in
+                    Wire.StructuredListRow(
+                        id: UInt64(index), glyph: .none, tone: .accent, flags: [.titleAccent, .titleTruncateHead],
+                        title: "file.txt:\(index)", subtitle: "Match \(index)"
+                    )
                 }
-                return DrawerFrame(chrome: CoreFrameHarness.quickfixDrawer(.init(
-                    offer: 42, focused: true, selectedID: UInt32(selected), currentID: 1, title: title,
-                    hints: [],
-                    rows: qfRows
+                return DrawerFrame(chrome: CoreFrameHarness.structuredList(.init(
+                    surface: .quickfix, offer: 42, focused: true, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
+                    selectedID: UInt64(selected), currentID: 1, title: title,
+                    hints: [], empty: nil, rows: qfRows
                 )))
             }
         }
@@ -219,8 +222,8 @@ struct FocusReplayWindowTests {
             switch covered {
             case .tasks:
                 return context.gui.tasksDrawerState.drawer.rows.firstIndex(where: \.isSelected).map { $0 + 1 }
-            case .diagnostics: return Int(context.gui.diagnosticsDrawerState.drawer.selectedID)
-            case .quickfix: return Int(context.gui.quickfixDrawerState.drawer.selectedID)
+            case .diagnostics: return Int(context.gui.diagnosticsDrawerState.list.selectedID)
+            case .quickfix: return Int(context.gui.quickfixDrawerState.list.selectedID)
             }
         }
         let editorOwner = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)

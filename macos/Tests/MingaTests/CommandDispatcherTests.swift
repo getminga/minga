@@ -164,32 +164,37 @@ struct CommandDispatcherRoutingTests {
     @MainActor func quickfixReplacementThenSelection() {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         let rows = [
-            Wire.QuickfixDrawerRow(id: 1, location: "lib/a.ex:4", text: "Minga change"),
-            Wire.QuickfixDrawerRow(id: 2, location: "lib/b.ex:9", text: "")
+            Wire.StructuredListRow(id: 1, tone: .accent, flags: [.titleAccent, .titleTruncateHead], title: "lib/a.ex:4", subtitle: "Minga change"),
+            Wire.StructuredListRow(id: 2, tone: .accent, flags: [.titleAccent, .titleTruncateHead], title: "lib/b.ex:9", subtitle: "")
         ]
-        let installed = Wire.QuickfixDrawer(
-            offer: 8, focused: true, selectedID: 1, currentID: 0, title: "Quickfix 2", hints: [], rows: rows
+        let installed = Wire.StructuredList(
+            surface: .quickfix, offer: 8, focused: true, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
+            selectedID: 1, currentID: 0, title: "Quickfix 2", hints: [], empty: nil, rows: rows
         )
-        let highlighted = Wire.QuickfixDrawer(
-            offer: 8, focused: false, selectedID: 2, currentID: 2, title: "Quickfix 2", hints: [], rows: []
+        let highlighted = Wire.StructuredList(
+            surface: .quickfix, offer: 8, focused: false, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
+            selectedID: 2, currentID: 2, title: "Quickfix 2", hints: [], empty: nil, rows: []
         )
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(installed)
-            + CoreFrameHarness.quickfixDrawer(highlighted, replaceRows: false))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(installed)
+            + CoreFrameHarness.structuredList(highlighted, replaceRows: false))
 
-        #expect(gui.quickfixDrawerState.drawer.rows == rows)
-        #expect(gui.quickfixDrawerState.drawer.currentID == 2)
-        #expect(!gui.quickfixDrawerState.drawer.focused)
+        #expect(gui.quickfixDrawerState.list.rows == rows)
+        #expect(gui.quickfixDrawerState.list.currentID == 2)
+        #expect(!gui.quickfixDrawerState.list.focused)
 
         // A metadata update for another list shows that list, with no rows: rows are kept only for the same offer.
-        let other = Wire.QuickfixDrawer(offer: 9, focused: true, selectedID: 1, currentID: 1, title: "Quickfix 3", hints: [], rows: [])
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(other, replaceRows: false))
-        #expect(gui.quickfixDrawerState.drawer.offer == 9 && gui.quickfixDrawerState.drawer.title == "Quickfix 3")
-        #expect(gui.quickfixDrawerState.drawer.rows.isEmpty)
+        let other = Wire.StructuredList(
+            surface: .quickfix, offer: 9, focused: true, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
+            selectedID: 1, currentID: 1, title: "Quickfix 3", hints: [], empty: nil, rows: []
+        )
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(other, replaceRows: false))
+        #expect(gui.quickfixDrawerState.list.offer == 9 && gui.quickfixDrawerState.list.title == "Quickfix 3")
+        #expect(gui.quickfixDrawerState.list.rows.isEmpty)
 
         // Offer 0 hides the drawer even without a replace flag.
-        let hidden = Wire.QuickfixDrawer(offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [], rows: [])
-        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(hidden, replaceRows: false))
-        #expect(gui.quickfixDrawerState.drawer.offer == 0)
+        let hidden = Wire.StructuredList.hidden(surface: .quickfix)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(hidden, replaceRows: false))
+        #expect(gui.quickfixDrawerState.list.offer == 0)
     }
 
     @Test("A notification card with flag bit 1 reaches the notification center as a dismissable chip-action card")
@@ -218,38 +223,42 @@ struct CommandDispatcherRoutingTests {
     @MainActor func diagnosticsReplacementThenSelection() {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
         let rows = [
-            Wire.DiagnosticDrawerRow(id: 27, severity: 1, message: "Undefined function", location: "4:5", producer: "Expert"),
-            Wire.DiagnosticDrawerRow(id: 28, severity: 2, message: "Unused binding", location: "5:7", producer: "Expert")
+            Wire.StructuredListRow(id: 27, glyph: .error, tone: .error, flags: [.tinted, .edgeMark], title: "Undefined function", badge: "Expert", meta: "4:5"),
+            Wire.StructuredListRow(id: 28, glyph: .warning, tone: .warning, flags: [.tinted, .edgeMark], title: "Unused binding", badge: "Expert", meta: "5:7")
         ]
-        let installed = Wire.DiagnosticsDrawer(
-            offer: 5, focused: true, selectedID: 27, title: "Diagnostics", hints: [], empty: nil, rows: rows
+        let installed = Wire.StructuredList(
+            surface: .diagnostics, offer: 5, focused: true, flags: [.requiresFocusForHitTesting],
+            selectedID: 27, currentID: 0, title: "Diagnostics", hints: [], empty: nil, rows: rows
         )
-        let selected = Wire.DiagnosticsDrawer(
-            offer: 5, focused: true, selectedID: 28, title: "Diagnostics", hints: [], empty: nil, rows: []
+        let selected = Wire.StructuredList(
+            surface: .diagnostics, offer: 5, focused: true, flags: [.requiresFocusForHitTesting],
+            selectedID: 28, currentID: 0, title: "Diagnostics", hints: [], empty: nil, rows: []
         )
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(installed)
-            + CoreFrameHarness.diagnosticsDrawer(selected, replaceRows: false))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(installed)
+            + CoreFrameHarness.structuredList(selected, replaceRows: false))
 
-        #expect(gui.diagnosticsDrawerState.drawer.rows == rows)
-        #expect(gui.diagnosticsDrawerState.drawer.selectedID == 28)
+        #expect(gui.diagnosticsDrawerState.list.rows == rows)
+        #expect(gui.diagnosticsDrawerState.list.selectedID == 28)
 
         // A later frame's metadata update for the same offer keeps the rows; one for another offer shows that offer with no rows.
-        let unfocused = Wire.DiagnosticsDrawer(
-            offer: 5, focused: false, selectedID: 27, title: "Diagnostics", hints: [], empty: nil, rows: []
+        let unfocused = Wire.StructuredList(
+            surface: .diagnostics, offer: 5, focused: false, flags: [.requiresFocusForHitTesting],
+            selectedID: 27, currentID: 0, title: "Diagnostics", hints: [], empty: nil, rows: []
         )
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(unfocused, replaceRows: false))
-        #expect(gui.diagnosticsDrawerState.drawer.rows == rows)
-        #expect(!gui.diagnosticsDrawerState.drawer.focused)
-        let other = Wire.DiagnosticsDrawer(
-            offer: 6, focused: true, selectedID: 1, title: "Diagnostics", hints: [], empty: nil, rows: []
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(unfocused, replaceRows: false))
+        #expect(gui.diagnosticsDrawerState.list.rows == rows)
+        #expect(!gui.diagnosticsDrawerState.list.focused)
+        let other = Wire.StructuredList(
+            surface: .diagnostics, offer: 6, focused: true, flags: [.requiresFocusForHitTesting],
+            selectedID: 1, currentID: 0, title: "Diagnostics", hints: [], empty: nil, rows: []
         )
-        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(other, replaceRows: false))
-        #expect(gui.diagnosticsDrawerState.drawer.offer == 6 && gui.diagnosticsDrawerState.drawer.focused)
-        #expect(gui.diagnosticsDrawerState.drawer.rows.isEmpty)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(other, replaceRows: false))
+        #expect(gui.diagnosticsDrawerState.list.offer == 6 && gui.diagnosticsDrawerState.list.focused)
+        #expect(gui.diagnosticsDrawerState.list.rows.isEmpty)
 
         // A keyframe that sends no drawer hides it.
         harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
-        #expect(gui.diagnosticsDrawerState.drawer == .hidden)
+        #expect(gui.diagnosticsDrawerState.list == .hidden(surface: .diagnostics))
     }
 
     @Test("Independent Help commits while Chat is hidden without changing draft or focus")
@@ -1670,14 +1679,20 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.outputDrawerState.presentation?.selectedID == 1)
         #expect(superseded(by: 2) == [.shell, .windowOverlay])
 
-        let diagnostics = Wire.DiagnosticsDrawer(offer: 5, focused: true, selectedID: 0, title: "Diagnostics", hints: [], empty: nil, rows: [])
-        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(diagnostics))
-        #expect(gui.diagnosticsDrawerState.drawer.offer == 5)
+        let diagnostics = Wire.StructuredList(
+            surface: .diagnostics, offer: 5, focused: true, flags: [.requiresFocusForHitTesting],
+            selectedID: 0, currentID: 0, title: "Diagnostics", hints: [], empty: nil, rows: []
+        )
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(diagnostics))
+        #expect(gui.diagnosticsDrawerState.list.offer == 5)
         #expect(superseded(by: 3) == [.shell])
 
-        let quickfix = Wire.QuickfixDrawer(offer: 8, focused: true, selectedID: 0, currentID: 0, title: "Quickfix", hints: [], rows: [])
-        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(quickfix))
-        #expect(gui.quickfixDrawerState.drawer.offer == 8)
+        let quickfix = Wire.StructuredList(
+            surface: .quickfix, offer: 8, focused: true, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
+            selectedID: 0, currentID: 0, title: "Quickfix", hints: [], empty: nil, rows: []
+        )
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher, coreOnly: CoreFrameHarness.structuredList(quickfix))
+        #expect(gui.quickfixDrawerState.list.offer == 8)
         #expect(superseded(by: 4) == [.shell])
 
         // A frame that sends no drawer affects none of these domains.

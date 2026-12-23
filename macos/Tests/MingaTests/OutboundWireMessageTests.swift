@@ -22,8 +22,8 @@ struct OutboundWireMessageTests {
         case ready, keyPress, resize, frontendForeground, requestKeyframe, frameApplied, frameRejected, windowReferenceMiss
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
-        case paste, textCommit, log, emptyStateActivate, tasksDrawerAction, tasksDrawerKey, taskReviewAction, diagnosticsDrawerAction
-        case quickfixDrawerAction, installOutputDrawerAction, outputDrawerAction, agentNotificationOpen, hoverOpen, hoverFocus, pickerQueryChanged, pickerItemActivate
+        case paste, textCommit, log, emptyStateActivate, tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction
+        case installOutputDrawerAction, outputDrawerAction, agentNotificationOpen, hoverOpen, hoverFocus, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
         case fileTreeDrop, fileTreeCollapseAll, fileTreeRefresh, semanticItemActivate, togglePanel, extensionAction, systemWillSleep
         case systemDidWake, systemWillUnmount, powerThermalState, commandCopy, commandCut, agentToolApproval, agentToolToggle
@@ -67,8 +67,7 @@ struct OutboundWireMessageTests {
             case .tasksDrawerAction: self = .tasksDrawerAction
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
-            case .diagnosticsDrawerAction: self = .diagnosticsDrawerAction
-            case .quickfixDrawerAction: self = .quickfixDrawerAction
+            case .surfaceAction: self = .surfaceAction
             case .installOutputDrawerAction: self = .installOutputDrawerAction
             case .outputDrawerAction: self = .outputDrawerAction
             case .agentNotificationOpen: self = .agentNotificationOpen
@@ -235,9 +234,10 @@ struct OutboundWireMessageTests {
         (.taskReviewAction(windowID: 2, generation: 3, offer: 4, intent: .reject), .fixture("gui_action.task_review_action.task_review_reject")),
         (.taskReviewAction(windowID: 2, generation: 3, offer: 4, intent: .keepAll), .fixture("gui_action.task_review_action.task_review_keep_all")),
         (.taskReviewAction(windowID: 2, generation: 3, offer: 0, intent: .fit(columns: 80, rows: 30)), .fixture("gui_action.task_review_action.fit")),
-        (.diagnosticsDrawerAction(offer: 3, kind: 1, row: maxU64), .fixture("gui_action.diagnostics_drawer_action.visit")),
-        (.diagnosticsDrawerAction(offer: 3, kind: 4, row: 0), .fixture("gui_action.diagnostics_drawer_action.lsp_info")),
-        (.quickfixDrawerAction(offer: 3, kind: 1, row: 1), .fixture("gui_action.quickfix_drawer_action.visit")),
+        (.surfaceAction(surface: .diagnostics, offer: 9, actionID: "close", rowID: 0), .fixture("gui_action.surface_action.close")),
+        (.surfaceAction(surface: .diagnostics, offer: 9, actionID: "visit", rowID: 42), .fixture("gui_action.surface_action.visit")),
+        (.surfaceAction(surface: .diagnostics, offer: 9, actionID: "lsp_restart", rowID: 0), .fixture("gui_action.surface_action.remedy")),
+        (.surfaceAction(surface: .quickfix, offer: maxU64, actionID: "visit", rowID: maxU64), .fixture("gui_action.surface_action.quickfix_visit_limits")),
         (.installOutputDrawerAction(offer: 7, kind: 0, line: 0), .fixture("gui_action.install_output_drawer_action.close")),
         (.installOutputDrawerAction(offer: 7, kind: 1, line: 0), .fixture("gui_action.install_output_drawer_action.retry")),
         (.installOutputDrawerAction(offer: 7, kind: 2, line: 4), .fixture("gui_action.install_output_drawer_action.select")),

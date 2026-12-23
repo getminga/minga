@@ -830,16 +830,16 @@ public struct ContentView<EditorSurface: View>: View {
                         )
                     }
 
-                    if input.diagnosticsDrawerState.drawer.offer != 0 {
-                        DiagnosticsDrawerView(
+                    if input.diagnosticsDrawerState.list.offer != 0 {
+                        StructuredListView(
                             state: input.diagnosticsDrawerState,
                             sendAction: translatedAction(FrontendActionComposition.outbound),
                             availableHeight: rightPaneHeight
                         )
                     }
 
-                    if input.quickfixDrawerState.drawer.offer != 0 {
-                        QuickfixDrawerView(
+                    if input.quickfixDrawerState.list.offer != 0 {
+                        StructuredListView(
                             state: input.quickfixDrawerState,
                             sendAction: translatedAction(FrontendActionComposition.outbound),
                             availableHeight: rightPaneHeight
