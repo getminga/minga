@@ -72,13 +72,17 @@ const TONE_CLASSES: [&str; 6] = [
     "minga-structured-list-tone-muted",
 ];
 
+type BeforeFollowLatest = Option<Box<dyn Fn(u64)>>;
+type RowWidgetEntry = (RowWidgets, Rc<RefCell<Option<ListRow>>>);
+type RowWidgetMap = Rc<RefCell<HashMap<usize, RowWidgetEntry>>>;
+
 struct Actions {
     sink: IntentSink,
     surface: StructuredListSurface,
     offer: Cell<u64>,
     allows_hits: Cell<bool>,
     resizable: Cell<bool>,
-    on_before_follow_latest: RefCell<Option<Box<dyn Fn(u64)>>>,
+    on_before_follow_latest: RefCell<BeforeFollowLatest>,
 }
 
 impl Actions {
@@ -635,9 +639,8 @@ pub struct StructuredListDrawer {
     footer_caption: gtk::Label,
     footer_controls: gtk::Box,
     store: gio::ListStore,
-    widgets: Rc<RefCell<HashMap<usize, (RowWidgets, Rc<RefCell<Option<ListRow>>>)>>>,
+    widgets: RowWidgetMap,
     realized: Rc<RefCell<HashMap<u64, usize>>>,
-    realized_widgets: RealizedWidgets,
     view_state: Rc<Cell<RowViewState>>,
     actions: Rc<Actions>,
     current: Rc<RefCell<Option<Arc<StructuredListChrome>>>>,
@@ -717,8 +720,7 @@ impl StructuredListDrawer {
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::NoSelection::new(Some(store.clone()));
-        let widgets: Rc<RefCell<HashMap<usize, (RowWidgets, Rc<RefCell<Option<ListRow>>>)>>> =
-            Rc::new(RefCell::new(HashMap::new()));
+        let widgets: RowWidgetMap = Rc::new(RefCell::new(HashMap::new()));
         let realized: Rc<RefCell<HashMap<u64, usize>>> = Rc::new(RefCell::new(HashMap::new()));
         let realized_widgets = RealizedWidgets::default();
         let view_state = Rc::new(Cell::new(RowViewState::default()));
@@ -960,7 +962,6 @@ impl StructuredListDrawer {
             store,
             widgets,
             realized,
-            realized_widgets,
             view_state,
             actions,
             current,
