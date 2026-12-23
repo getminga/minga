@@ -104,6 +104,20 @@ class ClassifyChangedPathsTest(unittest.TestCase):
     def test_a_crate_the_linked_crates_use_only_in_their_tests_stays_rust_only(self):
         self.assert_stays_rust_only(self.classify("rust/reference/Cargo.toml"))
 
+    def test_ordinary_swift_file_skips_release_link(self):
+        decisions = self.classify("macos/Sources/MingaApp.swift")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["swift_release_link"], "false")
+
+    def test_macos_project_yml_runs_release_link(self):
+        decisions = self.classify("macos/project.yml")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["swift_release_link"], "true")
+
+    def test_elixir_suite_workflow_does_not_trigger_swift(self):
+        decisions = self.classify(".github/workflows/elixir-suite.yml")
+        self.assertEqual(decisions["swift"], "false")
+
 
 if __name__ == "__main__":
     unittest.main()

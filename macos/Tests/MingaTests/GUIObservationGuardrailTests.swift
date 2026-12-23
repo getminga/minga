@@ -3,7 +3,7 @@ import Testing
 
 @Suite("GUI Observation source guardrails")
 struct GUIObservationGuardrailTests {
-    private struct ProductionSource {
+    private struct ProductionSource: Sendable {
         let path: String
         let contents: String
         let sanitized: String
@@ -300,7 +300,7 @@ struct GUIObservationGuardrailTests {
         rows.id(model.generation)
         let MyObservableObjectFactory = 1
         """##
-        let sanitizedAllowed = sanitizeSwiftSource(allowed)
+        let sanitizedAllowed = Self.sanitizeSwiftSource(allowed)
         #expect(try revisionDrivenIdentityCalls(in: sanitizedAllowed).isEmpty)
         #expect(!Set(identifierTokens(in: sanitizedAllowed)).contains("ObservableObject"))
 
@@ -330,7 +330,7 @@ struct GUIObservationGuardrailTests {
         view.id(#"\\#(revision)"#)
         view.id("\\(revision /* ( */)")
         """
-        #expect(try revisionDrivenIdentityCalls(in: sanitizeSwiftSource(rejected), original: rejected).count == 16)
+        #expect(try revisionDrivenIdentityCalls(in: Self.sanitizeSwiftSource(rejected), original: rejected).count == 16)
 
         let discarded = """
         let _ = frameToken
@@ -342,8 +342,8 @@ struct GUIObservationGuardrailTests {
         // _ = renderGeneration
         let example = "_ = frameID"
         """
-        #expect(try discardedCorrelationReads(in: sanitizeSwiftSource(discarded)).count == 4)
-        #expect(try discardedCorrelationReads(in: sanitizeSwiftSource("_ = item.id")).isEmpty)
+        #expect(try discardedCorrelationReads(in: Self.sanitizeSwiftSource(discarded)).count == 4)
+        #expect(try discardedCorrelationReads(in: Self.sanitizeSwiftSource("_ = item.id")).isEmpty)
     }
 
     @Test("presentation metrics remain passive frame-correlated telemetry")
@@ -358,15 +358,18 @@ struct GUIObservationGuardrailTests {
         #expect(identifierTokens(in: source.sanitized).count { $0 == "pending" } == 12)
     }
 
-    private func productionSources() throws -> [ProductionSource] {
-        let sourcesRoot = Self.macosRoot.appendingPathComponent("Sources", isDirectory: true)
+    private static let cachedProductionSources: Result<[ProductionSource], Error> = Result {
+        let sourcesRoot = macosRoot.appendingPathComponent("Sources", isDirectory: true)
         guard let enumerator = FileManager.default.enumerator(
             at: sourcesRoot,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) else {
-            Issue.record("Unable to enumerate production Swift sources at \(sourcesRoot.path)")
-            return []
+            throw NSError(
+                domain: "GUIObservationGuardrailTests",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Unable to enumerate production Swift sources at \(sourcesRoot.path)"]
+            )
         }
 
         var urls: [URL] = []
@@ -375,9 +378,8 @@ struct GUIObservationGuardrailTests {
             if values.isRegularFile == true { urls.append(url) }
         }
         let sortedURLs = urls.sorted { $0.path < $1.path }
-        #expect(!sortedURLs.isEmpty)
         return try sortedURLs.map { url in
-            let relativePath = String(url.resolvingSymlinksInPath().path.dropFirst(Self.macosRoot.path.count + 1))
+            let relativePath = String(url.resolvingSymlinksInPath().path.dropFirst(macosRoot.path.count + 1))
             let contents = try String(contentsOf: url, encoding: .utf8)
             return ProductionSource(
                 path: relativePath,
@@ -387,10 +389,19 @@ struct GUIObservationGuardrailTests {
         }
     }
 
+    private func productionSources() throws -> [ProductionSource] {
+        let sources = try Self.cachedProductionSources.get()
+        #expect(!sources.isEmpty)
+        return sources
+    }
+
     private func source(at path: String) throws -> ProductionSource {
+        if let cached = try? Self.cachedProductionSources.get().first(where: { $0.path == path }) {
+            return cached
+        }
         let url = Self.macosRoot.appendingPathComponent(path)
         let contents = try String(contentsOf: url, encoding: .utf8)
-        return ProductionSource(path: path, contents: contents, sanitized: sanitizeSwiftSource(contents))
+        return ProductionSource(path: path, contents: contents, sanitized: Self.sanitizeSwiftSource(contents))
     }
 
     private func observableDeclarations(in source: ProductionSource) throws -> [String] {
@@ -449,7 +460,7 @@ struct GUIObservationGuardrailTests {
                 .map { interpolationBodies(in: String($0)) }
                 .map { bodies in
                     bodies.contains { body in
-                        let sanitizedBody = sanitizeSwiftSource(body)
+                        let sanitizedBody = Self.sanitizeSwiftSource(body)
                         return containsCorrelationIdentity(in: sanitizedBody)
                             || identifierTokens(in: sanitizedBody).contains(where: aliases.contains)
                     }
@@ -641,7 +652,7 @@ struct GUIObservationGuardrailTests {
     }
 
     /// Blanks comments and all Swift string forms while retaining byte positions and newlines.
-    private func sanitizeSwiftSource(_ source: String) -> String {
+    private static func sanitizeSwiftSource(_ source: String) -> String {
         let bytes = Array(source.utf8)
         var result = bytes
         var index = 0

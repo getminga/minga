@@ -10,6 +10,10 @@ inputs:
   recovery:
     description: Run the recovery mutation and timing proof after ordinary native correctness
     required: true
+  link-release:
+    description: Run Release optimization check and Apple Silicon Release app link
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -76,6 +80,7 @@ runs:
       run: cd macos && xcodegen generate
 
     - name: Verify Release optimization
+      if: inputs.link-release == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
@@ -96,7 +101,7 @@ runs:
       shell: bash
       run: |
         TIMEFORMAT='[timing] Native helper BEAM build: %3Rs'
-        time env MIX_ENV=test mix compile || exit $?
+        time bash -c 'mix deps.get && env MIX_ENV=test mix compile' || exit $?
 
     - name: Save BEAM test build cache
       if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
@@ -168,6 +173,7 @@ runs:
         key: ${{ steps.rust-macos-core.outputs.cache-primary-key }}
 
     - name: Link the Apple Silicon Release app
+      if: inputs.link-release == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
@@ -234,14 +240,26 @@ runs:
         codesign --force --sign - --identifier minga-hook-runner priv/minga-hook-runner
         mix test --warnings-as-errors --trace test/minga/clipboard/system_test.exs --only native_clipboard_contract
 
-    - name: Upload native unit test evidence
-      if: ${{ !cancelled() }}
+    - name: Upload native unit test summary and logs
+      if: ${{ success() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: macos-unit-evidence
+        overwrite: ${{ github.run_attempt != '1' }}
+        path: |
+          macos-unit-evidence/
+          !macos-unit-evidence/**/*.xcresult
+          !macos-unit-evidence/**/*.xcresult/**
+        if-no-files-found: error
+
+    - name: Upload full native unit test evidence on failure
+      if: ${{ failure() }}
       uses: actions/upload-artifact@v4
       with:
         name: macos-unit-evidence
         overwrite: ${{ github.run_attempt != '1' }}
         path: macos-unit-evidence/
-        if-no-files-found: error
+        if-no-files-found: warn
 
     # MingaUnitTests already builds and signs the shipping app with its packaged helper.
     - name: Build the packaged IPC app when native units did not pass
@@ -291,7 +309,7 @@ runs:
         if-no-files-found: warn
 
     - name: Save Xcode compiler results
-      if: steps.compiler-cache.outputs.cache-hit != 'true'
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.compiler-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/swift-compiler-cas
