@@ -70,6 +70,7 @@ public struct HoverPopupOverlay: View {
                     document.fixedSize(horizontal: false, vertical: true)
                     ScrollView(.vertical, showsIndicators: showsScrollIndicators(content)) {
                         popupContent(content, scrollState: state)
+                            .modernOverlayScrollbars()
                     }
                     .mask {
                         // The document's bottom inset keeps its last line fully visible at the end of the scroll.

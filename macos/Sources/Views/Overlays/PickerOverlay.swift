@@ -258,6 +258,7 @@ public struct PickerOverlay: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Spacing.md)
             .textSelection(.enabled)
+            .modernOverlayScrollbars()
         }
         .frame(maxHeight: maxHeight)
         .accessibilityLabel("Selected result preview")
@@ -436,6 +437,7 @@ public struct PickerOverlay: View {
                                 }
                             }
                         }
+                        .modernOverlayScrollbars()
                     }
                     .frame(maxHeight: maxListHeight)
                     .onScrollGeometryChange(for: CGRect.self) { geometry in

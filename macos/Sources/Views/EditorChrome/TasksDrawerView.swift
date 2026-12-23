@@ -56,6 +56,7 @@ public struct TasksDrawerView: View {
                             }
                         }
                         .padding(.vertical, Spacing.sm)
+                        .modernOverlayScrollbars()
                     }
                     .modifier(RetainListDrawerViewport(
                         viewport: state.viewport,

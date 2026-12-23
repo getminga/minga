@@ -147,6 +147,7 @@ private struct StartupOverlay: View {
         "M-x start-editor",
     ]
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var quip = StartupOverlay.quips.randomElement() ?? "Starting Minga…"
     @State private var showsQuit = false
 
@@ -215,6 +216,7 @@ private struct StartupOverlay: View {
                 .frame(maxWidth: 440)
                 .padding(Spacing.panel)
                 .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                .modernOverlayScrollbars(isLightSurface: colorScheme == .light)
             }
             .scrollBounceBehavior(.basedOnSize)
         }

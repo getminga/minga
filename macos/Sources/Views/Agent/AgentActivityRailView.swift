@@ -310,6 +310,7 @@ struct AgentActivityRailView: View {
                 .padding(.bottom, ConversationMetrics.railBodyPaddingBottom)
                 .padding(.leading, ConversationMetrics.outerInset + Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .modernOverlayScrollbars()
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: ConversationMetrics.railMaxHeight)

@@ -238,6 +238,7 @@ struct AgentQueueView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .modernOverlayScrollbars()
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in

@@ -48,6 +48,7 @@ public struct AgentHelpView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Spacing.md)
                 .background(AgentHelpScrollProbe(attachment: state.scrollAttachment))
+                .modernOverlayScrollbars()
             }
         }
         .foregroundStyle(theme.agentTextFg)

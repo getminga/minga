@@ -27,6 +27,7 @@ struct AgentStyledLine: View {
                     .lineSpacing(spacing)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: false)
+                    .modernOverlayScrollbars()
             }
         } else if !monospaced {
             buildProseText(runs, baseFontSize: baseFontSize)

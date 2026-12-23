@@ -159,6 +159,7 @@ struct AgentQuestionCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, Spacing.xs)
+                .modernOverlayScrollbars()
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.visible)

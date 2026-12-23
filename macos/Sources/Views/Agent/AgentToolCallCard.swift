@@ -467,6 +467,7 @@ public struct AgentToolCallCard: View {
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         }
+                        .modernOverlayScrollbars()
                     }
                 }
 
@@ -474,9 +475,11 @@ public struct AgentToolCallCard: View {
                     ViewThatFits(in: .vertical) {
                         ScrollView(.horizontal) {
                             resultContent
+                                .modernOverlayScrollbars()
                         }
                         ScrollView([.horizontal, .vertical]) {
                             resultContent
+                                .modernOverlayScrollbars()
                         }
                         .frame(maxHeight: ConversationMetrics.toolOutputMaxHeight)
                     }

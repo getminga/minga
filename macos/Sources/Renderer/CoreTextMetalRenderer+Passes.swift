@@ -1419,6 +1419,7 @@ extension CoreTextMetalRenderer {
             // Use gutter fg color at reduced alpha for the indicator.
             scrollQuad.color = colorFromU24(frameState.scrollIndicatorColor, default: SIMD3<Float>(0.4, 0.4, 0.4))
             scrollQuad.alpha = 0.4 * scrollIndicatorAlpha
+            scrollQuad.paint = QuadPaint.capsule.rawValue
 
             encoder.setVertexBytes(&scrollQuad, length: MemoryLayout<QuadGPU>.stride, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<CTUniformsGPU>.size, index: 1)

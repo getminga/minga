@@ -50,6 +50,7 @@ public struct InstallOutputDrawerView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, Spacing.sm)
+                    .modernOverlayScrollbars()
                 }
                 .onAppear { reveal(RevealKey(drawer, newest: lines.lastID), drawer, proxy) }
                 .onChange(of: RevealKey(drawer, newest: lines.lastID)) { _, key in reveal(key, drawer, proxy) }

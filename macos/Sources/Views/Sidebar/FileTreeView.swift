@@ -143,6 +143,7 @@ public struct FileTreeView: View {
                         }
                     }
                     .padding(.top, Spacing.hairline)
+                    .modernOverlayScrollbars()
                 }
                 .onScrollGeometryChange(for: Int.self) { [topPadding = Spacing.hairline, rowHeight = Self.rowHeight] geometry in
                     Self.topRow(contentOffsetY: geometry.contentOffset.y, contentInsetTop: geometry.contentInsets.top, topPadding: topPadding, rowHeight: rowHeight)

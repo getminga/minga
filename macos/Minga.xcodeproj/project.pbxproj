@@ -281,6 +281,7 @@
 		95B0C819C8F94DF1579EA59F /* CoreTextShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 48E21C30D142028698027567 /* CoreTextShaders.metal */; };
 		9655CF2FF7D888824CDD6BDE /* FocusWriterGuardrailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E044272E18086A0797FABC0 /* FocusWriterGuardrailTests.swift */; };
 		9758BF46BB0EC7FEEB14FBA3 /* SwiftUIViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86478D5660213F165B7E1E35 /* SwiftUIViewTests.swift */; };
+		978F5E3DC753131008A948E8 /* OverlayScrollbarModifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8327005F7B8EB0BD49CF6068 /* OverlayScrollbarModifier.swift */; };
 		98F28F8F9BE89048A0CD25D9 /* DriverCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04D8DEE346F3CEEF50532A9A /* DriverCapture.swift */; };
 		9916B58B1B3AA32F063D2901 /* EmptyStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F41F2EB3E50F072FC68B88 /* EmptyStateView.swift */; };
 		9A31C42C4CD4E0ABF419B074 /* EditorAccessibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1853926D4D2E146BD66ED498 /* EditorAccessibility.swift */; };
@@ -924,6 +925,7 @@
 		80EA8C68F821B15E3CC4A419 /* ChromeTokenGuardrailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeTokenGuardrailTests.swift; sourceTree = "<group>"; };
 		817A4D72AEFE8518879290FA /* TaskReviewPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskReviewPaneView.swift; sourceTree = "<group>"; };
 		82B744449C852E13511FFE8D /* MinibufferStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MinibufferStateTests.swift; sourceTree = "<group>"; };
+		8327005F7B8EB0BD49CF6068 /* OverlayScrollbarModifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayScrollbarModifier.swift; sourceTree = "<group>"; };
 		83769A78F1562BB9FB5F1F95 /* DriverWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverWindows.swift; sourceTree = "<group>"; };
 		83C3F924A5D086BEB3EDBDF3 /* StructuredListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StructuredListView.swift; sourceTree = "<group>"; };
 		85523C303BC2833D1B874277 /* DriverSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverSession.swift; sourceTree = "<group>"; };
@@ -1362,6 +1364,7 @@
 				6F9FE79436F64015AD281EDE /* AnatomyPart.swift */,
 				E57C2A0CC1BBE8702A87B77C /* CompressibleIdealWidth.swift */,
 				5760C65BF6C1379A1A576D73 /* MinimumAsIdealWidth.swift */,
+				8327005F7B8EB0BD49CF6068 /* OverlayScrollbarModifier.swift */,
 				FA51F390E49935563AB0AEB6 /* PointingHandModifier.swift */,
 			);
 			path = Modifiers;
@@ -2576,6 +2579,7 @@
 				AD46BC63564682FAFEEDD9A4 /* OutboundAction.swift in Sources */,
 				2277BA825B175604C9A42FB6 /* OutputDrawerState.swift in Sources */,
 				C130A0E1C42DF48964998426 /* OutputDrawerView.swift in Sources */,
+				978F5E3DC753131008A948E8 /* OverlayScrollbarModifier.swift in Sources */,
 				B215CFD8C30AA26BAA9C5448 /* PickerOverlay.swift in Sources */,
 				6A2F6CEFE2775E2872C4759C /* PickerQueryField.swift in Sources */,
 				569B5AC209C6D76E75E30A62 /* PickerQueryReconciler.swift in Sources */,

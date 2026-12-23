@@ -296,6 +296,7 @@ private struct OutputDrawerRows: View {
                 }
                 .scrollTargetLayout()
                 .padding(.vertical, Spacing.xs)
+                .modernOverlayScrollbars()
             }
             .scrollPosition($position, anchor: .top)
             .onChange(of: target, initial: true, applyScrollTarget)

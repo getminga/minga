@@ -56,6 +56,7 @@ public struct FloatPopupOverlay: View {
                     }
                     .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.md)
+                    .modernOverlayScrollbars()
                 }
             }
             .frame(maxWidth: CGFloat(content.width) * cellWidth, maxHeight: CGFloat(content.height) * cellHeight)

@@ -624,6 +624,7 @@ public struct TaskReviewPaneView: View {
             .frame(minWidth: availableWidth, alignment: .leading)
             .padding(.top, Spacing.hairline)
             .padding(.bottom, Spacing.sm)
+            .modernOverlayScrollbars()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: TaskReviewMetrics.diffContainerRadius))

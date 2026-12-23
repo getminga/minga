@@ -147,16 +147,19 @@ public struct AgentChatControls: View {
             showModelPopover = false
             sendAction?(.executeCommand(name: "agent_pick_model"))
         } label: {
-            HStack(spacing: ConversationMetrics.pillContentGap) {
+            HStack(spacing: Spacing.sm) {
                 Image(systemName: "cpu")
                     .font(Typography.font(.body))
                     .foregroundStyle(theme.agentMutedFg)
-                Text(pillAttributedLabel)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(Typography.font(.micro, weight: .semibold))
-                    .foregroundStyle(theme.agentMutedFg.opacity(0.8))
+                HStack(alignment: .center, spacing: Spacing.xs) {
+                    Text(pillAttributedLabel)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.down")
+                        .font(Typography.font(.micro, weight: .semibold))
+                        .foregroundStyle(theme.agentMutedFg.opacity(0.8))
+                        .offset(y: -Spacing.pixel)
+                }
             }
             .padding(.horizontal, ConversationMetrics.composerPillPaddingH)
             .frame(height: ConversationMetrics.composerControlHeight)

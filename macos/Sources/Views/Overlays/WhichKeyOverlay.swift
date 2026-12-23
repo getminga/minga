@@ -151,6 +151,7 @@ public struct WhichKeyOverlay: View {
                         .padding(.top, Spacing.lg)
                         .padding(.bottom, WhichKeyMetrics.sideInset)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .modernOverlayScrollbars()
                 }
                 .id(state.path)
             }

@@ -44,6 +44,7 @@ public struct StructuredListView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, Spacing.sm)
+                    .modernOverlayScrollbars()
                 }
                 .modifier(RetainListDrawerViewport(
                     viewport: state.viewport,

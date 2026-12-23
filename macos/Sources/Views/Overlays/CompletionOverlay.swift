@@ -45,6 +45,7 @@ public struct CompletionOverlay: View {
                                 }
                             }
                             .padding(.vertical, listVerticalPadding)
+                            .modernOverlayScrollbars()
                         }
                         .onChange(of: content.effectiveSelectedItemID) { _, newID in
                             withAnimation(nil) {
@@ -98,6 +99,7 @@ public struct CompletionOverlay: View {
                     .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.md)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { docTextHeight = $0 }
+                    .modernOverlayScrollbars()
             }
             // A scroll view takes all the height it is offered, so size it to its text.
             .frame(height: min(docTextHeight, maxDocHeight))

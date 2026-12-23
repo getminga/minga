@@ -9,6 +9,7 @@ public struct ExternalToolsSettingsView: View {
     }
 
     @Bindable var state: SettingsState
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showManualSetup: Bool = false
     @State private var copiedLabel: String?
 
@@ -242,6 +243,7 @@ public struct ExternalToolsSettingsView: View {
                                 .font(.caption.monospaced())
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .modernOverlayScrollbars(isLightSurface: colorScheme == .light)
                         }
                         .frame(maxHeight: 140)
                         .padding(Spacing.sm)

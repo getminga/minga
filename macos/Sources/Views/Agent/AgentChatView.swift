@@ -489,6 +489,7 @@ struct AgentConversationList: View {
                 .padding(.top, Spacing.lg)
                 .padding(.bottom, Spacing.xl)
                 .conversationColumn()
+                .modernOverlayScrollbars()
                 .animation(liveRailID != nil && !animationsDisabled ? AgentActivityRailView.liveAnimation : nil, value: liveRailID)
             }
             .coordinateSpace(name: "transcriptScroll")
@@ -1441,6 +1442,7 @@ struct AgentConversationList: View {
                     }
                 }
                 .padding(.vertical, Spacing.hairline)
+                .modernOverlayScrollbars()
             }
 
             if isFocused {
