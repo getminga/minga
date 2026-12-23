@@ -356,6 +356,19 @@ jobs:
         with:
           path: *release-mix-deps-paths
           key: *release-mix-deps-key
+      - name: Restore compiled Mix prod app
+        id: release-mix-app
+        uses: actions/cache/restore@v6
+        with:
+          path: &release-mix-app-paths |
+            source/_build/prod/lib/minga
+            source/priv/minga-apple-inference
+          key: &release-mix-app-key release-mix-prod-app-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('source/mix.exs', 'source/mix.lock', 'source/config/**/*.exs') }}-${{ hashFiles('source/lib/**', 'source/generated/elixir/**', 'source/sdk/lib/declarations/**', 'source/sdk/mix.exs', 'source/docs/protocol_schema.toml', 'source/docs/CONFIGURATION.md', 'source/config/language_aliases.json', 'source/macos/AppleInference/**', 'source/mix/tasks/native_build_apple.ex') }}
+          restore-keys: |
+            release-mix-prod-app-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('source/mix.exs', 'source/mix.lock', 'source/config/**/*.exs') }}-
+      - name: Refresh mix.exs mtime for rolling version metadata
+        if: steps.release-mix-app.outputs.cache-matched-key != ''
+        run: touch mix.exs
       - name: Restore Rust release target
         id: release-rust-target
         uses: actions/cache/restore@v6
@@ -448,7 +461,7 @@ jobs:
           XCODE_XCCONFIG_FILE: ${{ env.CANDIDATE_ROOT }}/release-swift-cache.xcconfig
         run: |
           set -euo pipefail
-          mix app.assemble --output-path-file "$CANDIDATE_ROOT/app-path"
+          mix app.assemble --no-sign --output-path-file "$CANDIDATE_ROOT/app-path"
           IFS= read -r app < "$CANDIDATE_ROOT/app-path"
           [[ "$app" = /*/Minga.app ]]
           if [ -n "${MINGA_ROLLING_VERSION:-}" ]; then
@@ -459,33 +472,6 @@ jobs:
           "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$app/Contents/Resources/release" "${version_args[@]}"
           xcodebuild -version > "$CANDIDATE_ROOT/xcode.txt"
           jq --arg xcode "$(cat "$CANDIDATE_ROOT/xcode.txt")" '. + {xcode:$xcode}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains-dmg.json"
-      - name: Record Rust input mtimes for macOS target cache
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
-        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
-      - name: Save downloaded Rust crates (macOS)
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-crates.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *release-rust-crates-paths
-          key: *release-rust-crates-key
-      - name: Save Rust release target (macOS)
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: source/rust/target
-          key: *release-rust-target-key
-      - name: Save SwiftPM packages
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *release-swiftpm-path
-          key: *release-swiftpm-key
-      - name: Save Xcode compiler results
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
-          key: *release-xcode-cas-key
       # Apple credentials exist only in these trusted, reviewed signing/notary steps.
       - name: Import temporary Developer ID signing identity
         if: matrix.gui
@@ -532,12 +518,7 @@ jobs:
 
           entitlements="$GITHUB_WORKSPACE/source/macos/Entitlements.plist"
           macho_list="$RUNNER_TEMP/macho-files.bin"
-          : > "$macho_list"
-          while IFS= read -r -d '' file; do
-            if file -b "$file" | grep -q 'Mach-O'; then
-              printf '%s\0' "$file" >> "$macho_list"
-            fi
-          done < <(find "$app/Contents" -type f -not -path "$app/Contents/MacOS/Minga" -print0)
+          python3 "$GITHUB_WORKSPACE/trusted/scripts/find_macho_files.py" "$app/Contents" --exclude "$app/Contents/MacOS/Minga" > "$macho_list"
           if [ -s "$macho_list" ]; then
             xargs -0 -P 6 -n 1 bash -euo pipefail -c '
               keychain=$1; entitlements=$2; identity=$3; app=$4; file=$5
@@ -555,7 +536,7 @@ jobs:
           dmg_created=false
           for attempt in 1 2 3 4 5; do
             rm -f "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
-            if hdiutil create -volname Minga -srcfolder "$app" -ov -format UDZO "$CANDIDATE_ROOT/out-dmg/Minga.dmg"; then
+            if hdiutil create -volname Minga -srcfolder "$app" -ov -format UDZO -imagekey zlib-level=1 "$CANDIDATE_ROOT/out-dmg/Minga.dmg"; then
               dmg_created=true
               break
             fi
@@ -566,6 +547,18 @@ jobs:
           echo "Signing Minga.dmg"
           /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
           codesign --verify --strict "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+      - name: Submit DMG for notarization
+        if: matrix.gui
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          xcrun notarytool submit "$CANDIDATE_ROOT/out-dmg/Minga.dmg" \
+            --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --output-format json > "$CANDIDATE_ROOT/notary-submit.json"
+          jq -er '.id | select(type == "string" and length > 0)' "$CANDIDATE_ROOT/notary-submit.json" > "$CANDIDATE_ROOT/notary-submission-id.txt"
       - name: Package and verify standalone headless release (Linux)
         if: '!matrix.gui'
         run: |
@@ -607,26 +600,15 @@ jobs:
           "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'
           evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"package-runtime-abi","result":"passed"}]'
           jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
-      - name: Notarize and staple DMG while packaging standalone macOS release
+      - name: Package and verify standalone macOS release
         if: matrix.gui
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          xcrun notarytool submit "$CANDIDATE_ROOT/out-dmg/Minga.dmg" --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > "$CANDIDATE_ROOT/notary.json" 2> "$CANDIDATE_ROOT/notary.stderr" &
-          notary_pid=$!
-
-          set +e
-          (
-            set -euo pipefail
-            unset APPLE_ID APPLE_ID_PASSWORD APPLE_TEAM_ID
-            mix release.headless --no-compile --overwrite
-            COPYFILE_DISABLE=1 tar -C _build/prod/rel -czf "$CANDIDATE_ROOT/out-headless/$PAYLOAD" minga
-            unpacked="$CANDIDATE_ROOT/unpacked release"
-            mkdir "$unpacked"
-            python3 - "$CANDIDATE_ROOT/out-headless/$PAYLOAD" "$unpacked" <<'PY'
+          mix release.headless --no-compile --overwrite
+          COPYFILE_DISABLE=1 tar -C _build/prod/rel -czf "$CANDIDATE_ROOT/out-headless/$PAYLOAD" minga
+          unpacked="$CANDIDATE_ROOT/unpacked release"
+          mkdir "$unpacked"
+          python3 - "$CANDIDATE_ROOT/out-headless/$PAYLOAD" "$unpacked" <<'PY'
           import sys
           import tarfile
           from pathlib import PurePosixPath
@@ -642,35 +624,20 @@ jobs:
           with tarfile.open(sys.argv[1], "r:gz") as archive:
               archive.extractall(sys.argv[2], filter=package_member)
           PY
-            package="$unpacked/minga"
-            "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-tree "$GITHUB_WORKSPACE/source" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT"
-            cd "$CANDIDATE_ROOT"
-            smoke_env=(env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR"
-              XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME"
-              XDG_CACHE_HOME="$XDG_CACHE_HOME" XDG_STATE_HOME="$XDG_STATE_HOME")
-            "${smoke_env[@]}" "$package/launchers/minga" --version > version.txt
-            grep -Fx "minga $(jq -r .version context.json)" version.txt
-            export RELEASE_DISTRIBUTION=none
-            RELEASE_COOKIE=$(openssl rand -hex 32)
-            export RELEASE_COOKIE
-            "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'
-            evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"package-runtime-abi","result":"passed"}]'
-            jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
-          )
-          headless_status=$?
-          notary_status=0
-          wait "$notary_pid"
-          notary_status=$?
-          set -e
-          if [ -s "$CANDIDATE_ROOT/notary.stderr" ]; then
-            cat "$CANDIDATE_ROOT/notary.stderr" >&2
-          fi
-          test "$headless_status" -eq 0
-          test "$notary_status" -eq 0
-          jq -e '.status == "Accepted"' "$CANDIDATE_ROOT/notary.json"
-          xcrun stapler staple "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
-          xcrun stapler validate "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
-          spctl --assess --type open --context context:primary-signature --verbose=2 "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+          package="$unpacked/minga"
+          "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$package" --source-tree "$GITHUB_WORKSPACE/source" --target "${TARGET_OS}_${TARGET_ARCH}" --runtime-receipt "$MINGA_RELEASE_ERTS_RECEIPT"
+          cd "$CANDIDATE_ROOT"
+          smoke_env=(env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR"
+            XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME"
+            XDG_CACHE_HOME="$XDG_CACHE_HOME" XDG_STATE_HOME="$XDG_STATE_HOME")
+          "${smoke_env[@]}" "$package/launchers/minga" --version > version.txt
+          grep -Fx "minga $(jq -r .version context.json)" version.txt
+          export RELEASE_DISTRIBUTION=none
+          RELEASE_COOKIE=$(openssl rand -hex 32)
+          export RELEASE_COOKIE
+          "$package/bin/minga" eval 'erts = to_string(:erlang.system_info(:version)); arch = to_string(:erlang.system_info(:system_architecture)); if erts != System.fetch_env!("EXPECTED_ERTS") or not String.starts_with?(arch, System.fetch_env!("TARGET_ARCH") <> "-"), do: raise("Packaged ERTS version/architecture mismatch"); {:ok, _} = Application.ensure_all_started(:crypto); if :crypto.hash(:sha256, "minga-package-probe") != <<0x1b45baf6461706ab791b75f5a031660a827efc4f51980372da69e5217d1d5257::256>>, do: raise("Packaged crypto NIF result mismatch"); {:ok, db} = Exqlite.Sqlite3.open(":memory:"); :ok = Exqlite.Sqlite3.close(db); IO.puts("packaged ERTS, crypto and SQLite NIFs " <> erts <> " " <> arch)'
+          evidence='[{"id":"package-contents","result":"passed"},{"id":"native-architecture","result":"passed"},{"id":"package-boot","result":"passed","scope":"version command, packaged ERTS eval, fixed-result OTP crypto hash and in-memory SQLite NIF open/close; not installed/UI/X0 qualification"},{"id":"package-runtime-abi","result":"passed"}]'
+          jq -n --slurpfile context "$CANDIDATE_ROOT/context.json" --slurpfile tools "$CANDIDATE_ROOT/toolchains-headless.json" --arg filename "$PAYLOAD" --arg os "$TARGET_OS" --arg arch "$TARGET_ARCH" --argjson evidence "$evidence" '{schema_version:1,context:$context[0],filename:$filename,target:{os:$os,arch:$arch},toolchains:$tools[0],evidence:$evidence}' > "$CANDIDATE_ROOT/out-headless/$PAYLOAD.build.json"
       - name: Upload immutable headless payload and sanitized evidence
         uses: actions/upload-artifact@v4
         with:
@@ -680,6 +647,58 @@ jobs:
           retention-days: ${{ env.RETENTION_DAYS }}
           compression-level: 0
           overwrite: true
+      - name: Record Rust input mtimes for macOS target cache
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
+      - name: Save downloaded Rust crates (macOS)
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-rust-crates-paths
+          key: *release-rust-crates-key
+      - name: Save Rust release target (macOS)
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: source/rust/target
+          key: *release-rust-target-key
+      - name: Save SwiftPM packages
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-swiftpm-path
+          key: *release-swiftpm-key
+      - name: Save Xcode compiler results
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
+          key: *release-xcode-cas-key
+      - name: Save compiled Mix prod app (macOS)
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-mix-app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-mix-app-paths
+          key: *release-mix-app-key
+      - name: Wait for notarization and staple DMG
+        if: matrix.gui
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          submission_id=$(cat "$CANDIDATE_ROOT/notary-submission-id.txt")
+          xcrun notarytool wait "$submission_id" \
+            --apple-id "$APPLE_ID" --password "$APPLE_ID_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --output-format json > "$CANDIDATE_ROOT/notary.json"
+          if ! jq -e '.status == "Accepted"' "$CANDIDATE_ROOT/notary.json"; then
+            cat "$CANDIDATE_ROOT/notary.json" >&2
+            exit 1
+          fi
+          xcrun stapler staple "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+          xcrun stapler validate "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$CANDIDATE_ROOT/out-dmg/Minga.dmg"
       - name: Build, install, and drive the native Linux GTK4 companion
         if: matrix.gtk_debarch && needs.validate.outputs.has_gtk == 'true'
         env:
@@ -806,6 +825,12 @@ jobs:
         with:
           path: source/rust/target
           key: *release-rust-target-key
+      - name: Save compiled Mix prod app (Linux)
+        if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-mix-app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-mix-app-paths
+          key: *release-mix-app-key
       - name: Preserve sanitized partial diagnostics only
         if: failure()
         uses: actions/upload-artifact@v4
@@ -828,6 +853,42 @@ jobs:
           keychain="$RUNNER_TEMP/candidate-signing.keychain-db"
           if [ -f "$keychain" ]; then security delete-keychain "$keychain"; fi
           rm -f "$RUNNER_TEMP/candidate-certificate.p12"
+
+  prune-caches:
+    name: Prune superseded release and Xcode caches
+    if: needs.validate.outputs.should_run == 'true' && github.ref == 'refs/heads/main' && github.repository == 'getminga/minga'
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Prune superseded cache entries on main
+        run: |
+          set -euo pipefail
+          for prefix in \
+            release-xcode-cas-v1-ARM64- \
+            xcode-cas-v1-macOS-ARM64- \
+            release-cargo-target-v2-macos-aarch64- \
+            release-mix-prod-app-v1-macos-aarch64- \
+            release-cargo-target-v2-linux-x86_64- \
+            release-mix-prod-app-v1-linux-x86_64- \
+            release-cargo-target-v2-linux-aarch64- \
+            release-mix-prod-app-v1-linux-aarch64-; do
+            python3 scripts/prune_gh_caches.py \
+              --repo "$GITHUB_REPOSITORY" \
+              --prefix "$prefix" \
+              --keep 1 \
+              --ref refs/heads/main
+          done
 
   finalize:
     name: Verify uploaded final bytes and bind immutable candidate handle
