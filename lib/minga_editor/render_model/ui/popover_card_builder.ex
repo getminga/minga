@@ -291,47 +291,39 @@ defmodule MingaEditor.RenderModel.UI.PopoverCardBuilder do
   def syntax_face_tone("muted"), do: :muted
 
   def syntax_face_tone(name) when is_binary(name) do
-    normalized = String.trim_leading(name, "@lsp.type.")
+    name
+    |> String.trim_leading("@lsp.type.")
+    |> normalized_face_tone()
+  end
 
-    cond do
-      normalized == "keyword.operator" ->
-        :syntax_operator
+  @spec normalized_face_tone(String.t()) :: PopoverCard.tone()
+  defp normalized_face_tone(name) when name in ["keyword.operator", "string.escape"],
+    do: :syntax_operator
 
-      normalized == "string.escape" ->
-        :syntax_operator
+  defp normalized_face_tone("string.special.key"), do: :syntax_function
 
-      normalized == "string.special.key" ->
-        :syntax_function
+  defp normalized_face_tone(name)
+       when name in [
+              "string.special.symbol",
+              "string.special.regex",
+              "string.regex",
+              "string.regexp"
+            ],
+       do: :syntax_constant
 
-      normalized in [
-        "string.special.symbol",
-        "string.special.regex",
-        "string.regex",
-        "string.regexp"
-      ] ->
-        :syntax_constant
+  defp normalized_face_tone(name)
+       when name in ["error", "tag.error", "diff.minus", "variable.builtin"],
+       do: :error
 
-      normalized in ["error", "tag.error", "diff.minus", "variable.builtin"] ->
-        :error
+  defp normalized_face_tone("warning"), do: :warning
+  defp normalized_face_tone("diff.plus"), do: :done
+  defp normalized_face_tone("markup.link"), do: :accent
+  defp normalized_face_tone("markup.link." <> _rest), do: :accent
+  defp normalized_face_tone("markup.quote"), do: :syntax_comment
+  defp normalized_face_tone("markup.raw" <> _rest), do: :syntax_string
 
-      normalized == "warning" ->
-        :warning
-
-      normalized == "diff.plus" ->
-        :done
-
-      normalized == "markup.link" or String.starts_with?(normalized, "markup.link.") ->
-        :accent
-
-      normalized == "markup.quote" ->
-        :syntax_comment
-
-      String.starts_with?(normalized, "markup.raw") ->
-        :syntax_string
-
-      true ->
-        syntax_root_tone(normalized |> String.split(".") |> hd())
-    end
+  defp normalized_face_tone(name) do
+    name |> String.split(".") |> hd() |> syntax_root_tone()
   end
 
   @spec syntax_root_tone(String.t()) :: PopoverCard.tone()

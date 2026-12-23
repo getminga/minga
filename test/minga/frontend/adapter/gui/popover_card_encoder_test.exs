@@ -57,7 +57,7 @@ defmodule Minga.Frontend.Adapter.GUI.PopoverCardEncoderTest do
       panel_b = %PopoverCard{surface_id: :extension_panel, card_id: 20, offer: 20, title: "B"}
 
       {cmds1, caches} = PopoverCardEncoder.encode([panel_a, panel_b], Caches.new())
-      assert length(cmds1) == 2
+      assert [_, _] = cmds1
 
       {cmds2, caches} = PopoverCardEncoder.encode([panel_b], caches)
       assert [<<@op_gui_popover_card, _len::32, 131::8, 10::64, 0::64, _rest::binary>>] = cmds2

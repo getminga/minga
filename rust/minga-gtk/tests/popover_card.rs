@@ -59,7 +59,7 @@ fn main() {
 
 fn verify_popover_cards() {
     let _stylesheet = Stylesheet::install(
-        &gtk::gdk::Display::default().expect("private display"),
+        &gdk::Display::default().expect("private display"),
         &bundled_themes().expect("bundled themes")[1].roles,
     );
     let actions = Rc::new(RefCell::new(Vec::new()));
