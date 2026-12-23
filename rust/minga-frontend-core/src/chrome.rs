@@ -33,14 +33,10 @@ use minga_wire::hand::gui_config_state::GuiConfigState;
 use minga_wire::hand::gui_drop_result::GuiDropResult;
 use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
-use minga_wire::hand::gui_extension_panel::GuiExtensionPanel;
 use minga_wire::hand::gui_extension_runtime::GuiExtensionRuntime;
 use minga_wire::hand::gui_file_location_action::GuiFileLocationAction;
 use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
-use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
-use minga_wire::hand::gui_hover_action::{GuiHoverAction, HoverOffer};
-use minga_wire::hand::gui_hover_popup::{GuiHoverPopup, HoverPopup};
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_menu_bar::GuiMenuBar;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
@@ -48,7 +44,6 @@ use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_request::GuiRequest;
 use minga_wire::hand::gui_sidebars::GuiSidebars;
-use minga_wire::hand::gui_signature_help::{GuiSignatureHelp, SignatureHelp};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
@@ -163,14 +158,6 @@ pub struct CompletionSelection {
     pub documentation: Vec<Line>,
 }
 
-/// The visible hover popup and the footer offer merged into it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HoverChrome {
-    pub popup: HoverPopup,
-    /// The offer of the last `gui_hover_action` that named one, or `None` once one cleared it or before any did.
-    pub offer: Option<HoverOffer>,
-}
-
 /// The chrome a published frame left.
 #[derive(Clone, Debug, Default)]
 pub struct Chrome {
@@ -217,9 +204,6 @@ pub struct Chrome {
     completion_command: Option<Arc<()>>,
     /// The `gui_completion_selection` the BEAM sent since the last completion command, whether or not it landed.
     completion_selection: Option<Arc<CompletionSelection>>,
-    hover: Option<Arc<HoverChrome>>,
-    signature_help: Option<Arc<SignatureHelp>>,
-    float_popup: Option<Arc<FloatPopup>>,
     file_tree: Option<Arc<FileTreeChrome>>,
     /// The `gui_file_tree_selection` the BEAM sent since the last file tree command, whether or not it landed.
     file_tree_selection: Option<Arc<GuiFileTreeSelection>>,
@@ -237,7 +221,6 @@ pub struct Chrome {
     /// A setting, kept across keyframes until a frame sends it again.
     menu_bar: Option<Arc<GuiMenuBar>>,
     extension_overlay: Option<Arc<GuiExtensionOverlay>>,
-    extension_panel: Option<Arc<GuiExtensionPanel>>,
     /// The committed model's theme, shared with it.
     theme: Theme,
 }
@@ -399,21 +382,6 @@ impl Chrome {
         )
     }
 
-    /// Whether `self` and `other` hold the very hover one frame committed, its offer included: a frame that sends the popup or its action again holds a new one.
-    pub fn same_hover_command(&self, other: &Chrome) -> bool {
-        same_arc(self.hover.as_ref(), other.hover.as_ref())
-    }
-
-    /// Whether `self` and `other` hold the very signature help one frame committed.
-    pub fn same_signature_help_command(&self, other: &Chrome) -> bool {
-        same_arc(self.signature_help.as_ref(), other.signature_help.as_ref())
-    }
-
-    /// Whether `self` and `other` hold the very float popup one frame committed.
-    pub fn same_float_popup_command(&self, other: &Chrome) -> bool {
-        same_arc(self.float_popup.as_ref(), other.float_popup.as_ref())
-    }
-
     /// Whether `self` and `other` hold the file tree of the very same `gui_file_tree` command. A selection merged into it since does not make it a new command.
     pub fn same_file_tree_command(&self, other: &Chrome) -> bool {
         match (self.file_tree.as_deref(), other.file_tree.as_deref()) {
@@ -551,21 +519,6 @@ impl Chrome {
     /// The `gui_completion_selection` sent since the last completion command, as sent.
     pub fn completion_selection(&self) -> Option<&CompletionSelection> {
         self.completion_selection.as_deref()
-    }
-
-    /// The visible hover popup and its offer.
-    pub fn hover(&self) -> Option<&HoverChrome> {
-        self.hover.as_deref()
-    }
-
-    /// The visible signature help.
-    pub fn signature_help(&self) -> Option<&SignatureHelp> {
-        self.signature_help.as_deref()
-    }
-
-    /// The visible float popup.
-    pub fn float_popup(&self) -> Option<&FloatPopup> {
-        self.float_popup.as_deref()
     }
 
     pub fn cursor_animation(&self) -> Option<bool> {
@@ -845,9 +798,6 @@ impl Chrome {
         chrome.presentation_target = None;
         let mut effects = Vec::new();
         let mut gutters_seen = HashSet::new();
-        // The frame's last hover popup and last hover action pair once the frame is read, so their order in the frame does not decide what the popup shows.
-        let mut hover_popup: Option<&GuiHoverPopup> = None;
-        let mut hover_action: Option<&GuiHoverAction> = None;
         for command in frame.commands {
             match command {
                 Command::GuiGutter(gutter) => {
@@ -1197,38 +1147,6 @@ impl Chrome {
                     }
                     chrome.completion_selection = Some(Arc::new(selection));
                 }
-                Command::GuiHoverPopup(popup) => {
-                    if let GuiHoverPopup::Visible(visible) = popup {
-                        check_rich_lines(&visible.lines)?;
-                    }
-                    chrome.open.insert(
-                        SurfaceKind::Hover,
-                        matches!(popup, GuiHoverPopup::Visible(_)),
-                    );
-                    hover_popup = Some(popup);
-                }
-                // Every offer is accepted: an offer id of 0 is drawn as sent, since the BEAM refuses an activation for an offer it did not make, and flag bits the shell does not know are ignored.
-                Command::GuiHoverAction(action) => hover_action = Some(action),
-                Command::GuiSignatureHelp(help) => match help {
-                    GuiSignatureHelp::Hidden => {
-                        chrome.open.insert(SurfaceKind::SignatureHelp, false);
-                        chrome.signature_help = None;
-                    }
-                    GuiSignatureHelp::Visible(help) => {
-                        chrome.open.insert(SurfaceKind::SignatureHelp, true);
-                        chrome.signature_help = Some(Arc::new(help.clone()));
-                    }
-                },
-                Command::GuiFloatPopup(popup) => match popup {
-                    GuiFloatPopup::Hidden => {
-                        chrome.open.insert(SurfaceKind::FloatPopup, false);
-                        chrome.float_popup = None;
-                    }
-                    GuiFloatPopup::Visible(popup) => {
-                        chrome.open.insert(SurfaceKind::FloatPopup, true);
-                        chrome.float_popup = Some(Arc::new(popup.clone()));
-                    }
-                },
                 Command::GuiFileTree(tree) => {
                     check_file_tree(tree)?;
                     chrome
@@ -1316,11 +1234,6 @@ impl Chrome {
                     let open = chrome.extension_open();
                     chrome.open.insert(SurfaceKind::Extension, open);
                 }
-                Command::GuiExtensionPanel(panel) => {
-                    chrome.extension_panel = held(panel);
-                    let open = chrome.extension_open();
-                    chrome.open.insert(SurfaceKind::Extension, open);
-                }
                 Command::GuiExtensionRuntime(message) => {
                     effects.push(Effect::ExtensionRuntime(message.clone()));
                 }
@@ -1335,7 +1248,6 @@ impl Chrome {
                 }
             }
         }
-        stage_hover(&mut chrome, hover_popup, hover_action);
         chrome.theme = next.theme().clone();
         // Chrome for a window the model no longer holds goes with it.
         chrome
@@ -1549,39 +1461,6 @@ fn check_task_review_nodes(review: &GuiTaskReview) -> Result<(), FrameRejectionR
         }
     }
     Ok(())
-}
-
-/// Pairs the frame's last hover popup and last hover action (`docs/GUI_PROTOCOL.md`, 0x81 and 0x96). A visible popup keeps the offer the hover showed unless the frame's action replaces it; a hidden popup clears both; an action alone updates the open hover's offer and is ignored while none is open. A `NoOffer` action clears the offer.
-fn stage_hover(
-    chrome: &mut Chrome,
-    popup: Option<&GuiHoverPopup>,
-    action: Option<&GuiHoverAction>,
-) {
-    let offer = |current: Option<&HoverChrome>| match action {
-        Some(GuiHoverAction::Offer(offer)) => Some(offer.clone()),
-        Some(GuiHoverAction::NoOffer) => None,
-        None => current.and_then(|hover| hover.offer.clone()),
-    };
-    match popup {
-        Some(GuiHoverPopup::Hidden) => chrome.hover = None,
-        Some(GuiHoverPopup::Visible(popup)) => {
-            let offer = offer(chrome.hover.as_deref());
-            chrome.hover = Some(Arc::new(HoverChrome {
-                popup: popup.clone(),
-                offer,
-            }));
-        }
-        None if action.is_some() => {
-            if let Some(current) = chrome.hover.as_deref() {
-                let offer = offer(Some(current));
-                chrome.hover = Some(Arc::new(HoverChrome {
-                    popup: current.popup.clone(),
-                    offer,
-                }));
-            }
-        }
-        None => {}
-    }
 }
 
 /// The smallest documentation link id; `0` and `1` are the Open and Actions footer actions.

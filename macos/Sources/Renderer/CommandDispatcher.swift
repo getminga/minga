@@ -2030,17 +2030,6 @@ private extension Wire.HoverLine {
     }
 }
 
-private extension Wire.HoverOffer {
-    init(_ offer: MingaHoverOffer) {
-        self.init(
-            id: offer.id, showsActions: offer.flags & 0x01 != 0, canFocusDocument: offer.flags & 0x02 != 0,
-            canCopyDocument: offer.flags & 0x04 != 0, canCloseDocument: offer.flags & 0x08 != 0,
-            hasDocumentLinks: offer.flags & 0x10 != 0,
-            openLabel: offer.openLabel, openKey: offer.openKey, actionsKey: offer.actionsKey
-        )
-    }
-}
-
 // MARK: - Sidebar surfaces from the chrome snapshot
 
 extension CommandDispatcher {
@@ -2607,13 +2596,6 @@ extension Wire.ExtensionOverlayEntry {
     }
 }
 
-extension Wire.ExtensionPanelEntry {
-    /// The extension panels `chrome` holds, or none when no frame sent them.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ExtensionPanelEntry] {
-        (chrome.extensionPanels ?? []).map(Wire.ExtensionPanelEntry.init)
-    }
-}
-
 private extension Wire.ExtensionOverlayEntry {
     init(_ entry: MingaExtensionOverlayEntry) {
         self.init(
@@ -2622,40 +2604,6 @@ private extension Wire.ExtensionOverlayEntry {
             colorR: UInt8((entry.fg >> 16) & 0xFF), colorG: UInt8((entry.fg >> 8) & 0xFF), colorB: UInt8(entry.fg & 0xFF),
             opacity: entry.opacity, content: entry.content
         )
-    }
-}
-
-private extension Wire.ExtensionPanelEntry {
-    init(_ panel: MingaExtensionPanel) {
-        self.init(
-            extensionName: panel.extensionName, panelID: panel.panelID, title: panel.title,
-            position: panel.position, sizeType: panel.sizeType, sizeValue: panel.sizeValue,
-            visible: panel.visible, blocks: panel.blocks.map(Wire.PanelContentBlock.init)
-        )
-    }
-}
-
-private extension Wire.PanelContentBlock {
-    init(_ block: MingaExtensionPanelBlock) {
-        switch block {
-        case .text(let text):
-            self = .text(text)
-        case .styledText(let runs):
-            self = .styledText(runs: runs.map {
-                (text: $0.text, r: UInt8(($0.fg >> 16) & 0xFF), g: UInt8(($0.fg >> 8) & 0xFF), b: UInt8($0.fg & 0xFF), bold: $0.bold, italic: $0.italic)
-            })
-        case .table(let columns, let rows, let selected):
-            self = .table(columns: columns, rows: rows, selected: selected)
-        case .keyValue(let pairs):
-            self = .keyValue(pairs: pairs.map { (key: $0.key, value: $0.value) })
-        case .separator:
-            self = .separator
-        case .progress(let label, let percent):
-            self = .progress(label: label, percent: Float(percent) / 100.0)
-        case .tree, .unknown:
-            // The panel has never drawn a tree from the wire; it shows nothing for one, as for content the BEAM could not map.
-            self = .unknown
-        }
     }
 }
 

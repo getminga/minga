@@ -5,10 +5,7 @@ use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_edit_timeline::TimelineVisibility;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_file_tree::TreeState;
-use minga_wire::hand::gui_float_popup::GuiFloatPopup;
-use minga_wire::hand::gui_hover_popup::GuiHoverPopup;
 use minga_wire::hand::gui_minibuffer::GuiMinibuffer;
-use minga_wire::hand::gui_signature_help::GuiSignatureHelp;
 use minga_wire::hand::gui_which_key::GuiWhichKey;
 
 /// Every surface the BEAM can send, in the order their placeholders stack (later is on top).
@@ -45,17 +42,17 @@ pub enum SurfaceKind {
     TaskReview = 13,
     /// The edit timeline (`gui_edit_timeline`).
     EditTimeline = 14,
-    /// Extension overlays and panels (`gui_extension_overlay`, `gui_extension_panel`).
+    /// Extension overlays and panels (`gui_extension_overlay`, `gui_popover_card`).
     Extension = 15,
     /// The settings panel's data (`gui_config_state`); the BEAM opens no panel by sending it.
     Settings = 16,
     /// Notifications (`gui_notifications`).
     Notifications = 17,
-    /// Hover (`gui_hover_popup`, `gui_hover_action`).
+    /// Hover (`gui_popover_card`).
     Hover = 18,
-    /// Signature help (`gui_signature_help`).
+    /// Signature help (`gui_popover_card`).
     SignatureHelp = 19,
-    /// A floating popup (`gui_float_popup`).
+    /// A floating popup (`gui_popover_card`).
     FloatPopup = 20,
     /// Completion (`gui_completion`, `gui_completion_selection`).
     Completion = 21,
@@ -191,17 +188,9 @@ impl SurfaceKind {
                 Some(matches!(t.visibility, TimelineVisibility::Visible { .. })),
             ),
             Command::GuiExtensionOverlay(o) => (K::Extension, Some(!o.entries.is_empty())),
-            Command::GuiExtensionPanel(p) => (K::Extension, Some(!p.panels.is_empty())),
             Command::GuiConfigState(_) => (K::Settings, None),
             // The first byte is the payload version, not a flag: a notification on the list is what makes the surface open.
             Command::GuiNotifications(n) => (K::Notifications, Some(!n.notifications.is_empty())),
-            Command::GuiHoverPopup(h) => (K::Hover, Some(!matches!(h, GuiHoverPopup::Hidden))),
-            Command::GuiHoverAction(_) => (K::Hover, None),
-            Command::GuiSignatureHelp(s) => (
-                K::SignatureHelp,
-                Some(!matches!(s, GuiSignatureHelp::Hidden)),
-            ),
-            Command::GuiFloatPopup(f) => (K::FloatPopup, Some(!matches!(f, GuiFloatPopup::Hidden))),
             Command::GuiCompletion(c) => (K::Completion, open(c.visible)),
             Command::GuiCompletionSelection(_) => (K::Completion, None),
             Command::GuiActMenu(m) => (K::ActMenu, open(m.visible)),

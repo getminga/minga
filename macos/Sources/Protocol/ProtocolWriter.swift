@@ -397,8 +397,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return sequence > 0 ? nil : .invalidPayload("Input barrier requires a positive input sequence")
         case .gitPullAndRetry(let toastID):
             return toastID > 0 ? nil : .invalidPayload("Git retry requires a positive toast identity")
-        case .hoverFocus(let offer):
-            return offer > 0 ? nil : .invalidPayload("Hover focus requires a positive offer identity")
         case .actMenuTarget(.fileTree(_, let itemID)), .actMenuTarget(.tasksDrawer(let itemID, _)):
             return oversizedString(itemID, limit: Int(UInt16.max))
         case .actMenuTarget(.approval(let sessionID, let requestID, let toolCallID)):
@@ -408,7 +406,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
         case .ready, .keyPress, .resize, .frontendForeground, .requestKeyframe, .frameApplied, .frameRejected,
              .windowReferenceMiss, .operationNativeResult, .nativePresentationObservation,
              .applicationQuitRequest, .applicationQuitDecision, .mouse, .editorText, .textPresentationState, .scrollBatch,
-             .hoverOpen, .pickerItemActivate, .tasksDrawerKey,
+             .pickerItemActivate, .tasksDrawerKey,
              .actMenuAction, .actMenuKey, .reviewRibbonAct, .actMenuTarget(.picker), .actMenuTarget(.fold),
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,

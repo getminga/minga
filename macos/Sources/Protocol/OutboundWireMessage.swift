@@ -135,10 +135,6 @@ extension OutboundAction {
         case .agentNotificationOpen(let alert):
             let identity = withUnsafeBytes(of: alert.uuid) { Data($0) }
             return .guiAction(GUI_ACTION_AGENT_NOTIFICATION_OPEN, bytes: [identity])
-        case .hoverOpen(let offer, let action):
-            return .guiAction(GUI_ACTION_HOVER_OPEN_ACTION, u16s: [action], u64s: [offer])
-        case .hoverFocus(let offer):
-            return .guiAction(GUI_ACTION_HOVER_FOCUS, u64s: [offer])
         case .pickerQueryChanged(let generation, let editSequence, let text):
             return .guiAction(GUI_ACTION_PICKER_QUERY_CHANGED, u32s: [generation, editSequence], bytes: [Data(text.utf8)])
         case .pickerItemActivate(let generation, let activationID):

@@ -327,18 +327,6 @@ struct CoreCommittedStateTests {
         return len16Command(OP_GUI_EXTENSION_OVERLAY, body)
     }
 
-    private static func guiExtensionPanelCmd(panels: [(ext: String, id: String, title: String)]) -> Data {
-        var body = Data([UInt8(panels.count)])
-        for panel in panels {
-            appendString8(&body, panel.ext)
-            appendString8(&body, panel.id)
-            appendString8(&body, panel.title)
-            body.append(contentsOf: [0, 0, 30, 1]) // pos, size_type, size_val, visible
-            body.append(0) // block_count = 0
-        }
-        return len16Command(OP_GUI_EXTENSION_PANEL, body)
-    }
-
     private static func guiStatusBarNeedsYouCmd(needsYouCount: UInt16) -> Data {
         var nyBody = Data()
         appendU16(&nyBody, needsYouCount)
@@ -405,27 +393,6 @@ struct CoreCommittedStateTests {
         return out
     }
 
-    private static func guiHoverPopupCmd(visible: Bool) -> Data {
-        guard visible else { return Data([OP_GUI_HOVER_POPUP, 0]) }
-        var out = Data([OP_GUI_HOVER_POPUP, 1])
-        appendU16(&out, 3) // anchor_row
-        appendU16(&out, 4) // anchor_col
-        out.append(0) // focused
-        appendU16(&out, 0) // scroll_offset
-        appendU16(&out, 0) // line_count
-        return out
-    }
-
-    private static func guiFloatPopupCmd(visible: Bool) -> Data {
-        guard visible else { return Data([OP_GUI_FLOAT_POPUP, 0]) }
-        var out = Data([OP_GUI_FLOAT_POPUP, 1])
-        appendU16(&out, 40)
-        appendU16(&out, 10)
-        appendString16(&out, "Info")
-        appendU16(&out, 0) // line_count
-        return out
-    }
-
     private static func guiNotificationsCmd(active: Bool) -> Data {
         var body = Data([2]) // version 2
         if !active {
@@ -482,7 +449,7 @@ struct CoreCommittedStateTests {
         return len16Command(OP_GUI_SEARCH_STATE, body)
     }
 
-    @Test("Suite 2: chrome surfaces open and close with the frames that send them, and the extension surface stays open while an overlay or a panel shows")
+    @Test("Suite 2: chrome surfaces open and close with the frames that send them")
     func chromeSurfaceLifecycle() throws {
         var rust = MingaCoreSession()
 
@@ -507,7 +474,7 @@ struct CoreCommittedStateTests {
         let winCmd = Self.windowContentCmd(windowID: 1, rows: [(100, 0, "let x = 1")])
         let gutterCmd = Self.guiGutterCmd(windowID: 1, resident: (epoch: 1, lineCount: 1, retainOverrides: 0))
 
-        // Frame 1: open overlay + panel + all tracked chrome surfaces + metadata.
+        // Frame 1: open overlay + all tracked chrome surfaces + metadata.
         try runFrame(seq: 1, base: 0, inputSeq: 12, [
             winCmd,
             gutterCmd,
@@ -517,11 +484,8 @@ struct CoreCommittedStateTests {
             Self.guiCursorAnimationCmd(false),
             Self.guiStatusBarNeedsYouCmd(needsYouCount: 3),
             Self.guiExtensionOverlayCmd(entries: [("extA", "ov1", "hint")]),
-            Self.guiExtensionPanelCmd(panels: [("extB", "p1", "Panel")]),
             Self.guiWhichKeyPanelCmd(visible: true),
             Self.guiMinibufferCmd(visible: true),
-            Self.guiHoverPopupCmd(visible: true),
-            Self.guiFloatPopupCmd(visible: true),
             Self.guiNotificationsCmd(active: true),
             Self.guiEditTimelineCmd(visible: true),
             Self.guiEmptyStateCmd(visible: true),
@@ -537,8 +501,6 @@ struct CoreCommittedStateTests {
         #expect(chrome1.isOpen(.extension))
         #expect(chrome1.isOpen(.whichKey))
         #expect(chrome1.isOpen(.minibuffer))
-        #expect(chrome1.isOpen(.hover))
-        #expect(chrome1.isOpen(.floatPopup))
         #expect(chrome1.isOpen(.notifications))
         #expect(chrome1.isOpen(.editTimeline))
         #expect(chrome1.isOpen(.emptyState))
@@ -551,25 +513,21 @@ struct CoreCommittedStateTests {
             sessionID: 11, acknowledgedEditSeq: 2, status: 0
         ))
 
-        // Frame 2: close extension overlay while extension panel stays open -> .extension stays open.
+        // Frame 2: close which-key while extension overlay remains retained -> .extension stays open.
         try runFrame(seq: 2, base: 1, inputSeq: 13, [
-            Self.guiExtensionOverlayCmd(entries: []),
             Self.guiWhichKeyPanelCmd(visible: false),
-            Self.guiHoverPopupCmd(visible: false),
         ])
         let chrome2 = rust.chromeSummary
         #expect(chrome2.isOpen(.extension))
         #expect(!chrome2.isOpen(.whichKey))
-        #expect(!chrome2.isOpen(.hover))
 
-        // Frame 3: close extension panel too -> .extension now closes, plus remaining surfaces close.
+        // Frame 3: close extension overlay and remaining surfaces.
         try runFrame(seq: 3, base: 2, inputSeq: 14, [
-            Self.guiExtensionPanelCmd(panels: []),
+            Self.guiExtensionOverlayCmd(entries: []),
             Self.guiStatusBarNeedsYouCmd(needsYouCount: 0),
             Self.guiCursorAnimationCmd(true),
             Self.guiLineSpacingCmd(100),
             Self.guiMinibufferCmd(visible: false),
-            Self.guiFloatPopupCmd(visible: false),
             Self.guiNotificationsCmd(active: false),
             Self.guiEditTimelineCmd(visible: false),
             Self.guiEmptyStateCmd(visible: false),
@@ -2351,11 +2309,10 @@ extension CoreCommittedStateTests {
 
 extension CoreCommittedStateTests {
     private static let popupMessages: Set<String> = [
-        "gui_completion", "gui_completion_selection", "gui_hover_popup", "gui_hover_action",
-        "gui_signature_help", "gui_float_popup",
+        "gui_completion", "gui_completion_selection",
     ]
 
-    /// The BEAM's golden fixtures for the editor popups, with the values the BEAM gave its encoder.
+    /// The BEAM's golden fixtures for completion, with the values the BEAM gave its encoder.
     private static func loadPopupGoldens() throws -> [OverlayGolden] {
         let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
         let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
@@ -2365,16 +2322,6 @@ extension CoreCommittedStateTests {
                   let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
                   let expected = fixture["expected"] as? [String: Any] else { return nil }
             return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
-        }
-    }
-
-    private static func expectRichLines(_ lines: [MingaRichLine], _ expected: [[String: Any]], _ label: String) {
-        #expect(lines.map { UInt64($0.lineType) } == expected.map { number($0["LineType"]) }, "\(label) line types")
-        for (line, want) in zip(lines, expected) {
-            let segments = list(want["Segments"])
-            #expect(line.segments.map { [UInt64($0.style), UInt64($0.rgb), UInt64($0.flags), UInt64($0.linkID)] }
-                == segments.map { [number($0["Style"]), number($0["FG"]), number($0["Flags"]), number($0["LinkID"])] }, "\(label) segment styles")
-            for (segment, item) in zip(line.segments, segments) { expectText(segment.text, item["Text"], "\(label) segment text") }
         }
     }
 
@@ -2400,50 +2347,6 @@ extension CoreCommittedStateTests {
         #expect(completion.documentation.isEmpty, "\(label): no selection has merged documentation yet")
     }
 
-    private static func expectHover(_ hover: MingaHoverPopup?, _ expected: [String: Any], _ label: String) {
-        guard number(expected["Visible"]) == 1 else {
-            #expect(hover == nil, "\(label): hidden"); return
-        }
-        guard let hover else { Issue.record("\(label): hover missing"); return }
-        #expect([UInt64(hover.anchorRow), UInt64(hover.anchorCol), hover.focused ? 1 : 0, UInt64(hover.scrollOffset)]
-            == [number(expected["AnchorRow"]), number(expected["AnchorCol"]), number(expected["Focused"]), number(expected["ScrollOffset"])], "\(label) scalars")
-        #expect(hover.offer == nil, "\(label): no action has been sent")
-        expectRichLines(hover.lines, list(expected["Lines"]), label)
-    }
-
-    private static func expectSignatureHelp(_ help: MingaSignatureHelp?, _ expected: [String: Any], _ label: String) {
-        guard number(expected["Visible"]) == 1 else {
-            #expect(help == nil, "\(label): hidden"); return
-        }
-        guard let help else { Issue.record("\(label): signature help missing"); return }
-        #expect([UInt64(help.anchorRow), UInt64(help.anchorCol), UInt64(help.activeSignature), UInt64(help.activeParameter)]
-            == [number(expected["AnchorRow"]), number(expected["AnchorCol"]), number(expected["ActiveSignature"]), number(expected["ActiveParameter"])], "\(label) scalars")
-        let signatures = list(expected["Signatures"])
-        #expect(help.signatures.count == signatures.count, "\(label) signature count")
-        for (signature, want) in zip(help.signatures, signatures) {
-            expectText(signature.label, want["Label"], "\(label) label")
-            expectText(signature.documentation, want["Documentation"], "\(label) documentation")
-            let parameters = list(want["Parameters"])
-            #expect(signature.parameters.count == parameters.count, "\(label) parameter count")
-            for (parameter, item) in zip(signature.parameters, parameters) {
-                expectText(parameter.label, item["Label"], "\(label) parameter label")
-                expectText(parameter.documentation, item["Documentation"], "\(label) parameter documentation")
-            }
-        }
-    }
-
-    private static func expectFloatPopup(_ popup: MingaFloatPopup?, _ expected: [String: Any], _ label: String) {
-        guard number(expected["Visible"]) == 1 else {
-            #expect(popup == nil, "\(label): hidden"); return
-        }
-        guard let popup else { Issue.record("\(label): float popup missing"); return }
-        #expect([UInt64(popup.width), UInt64(popup.height)] == [number(expected["Width"]), number(expected["Height"])], "\(label) size")
-        expectText(popup.title, expected["Title"], "\(label) title")
-        let lines = expected["Lines"] as? [Any] ?? []
-        #expect(popup.lines.count == lines.count, "\(label) line count")
-        for (line, want) in zip(popup.lines, lines) { expectText(line, want, "\(label) line") }
-    }
-
     /// The documentation each `gui_completion_selection` golden sends, as its styled lines decode: line type, style and text of each segment.
     private static let selectionDocumentation: [String: [String]] = [
         "gui_completion_selection.multibyte_id_with_docs": ["0 0 Returns λ.", "1 4 foo()"],
@@ -2454,18 +2357,16 @@ extension CoreCommittedStateTests {
         lines.flatMap { line in line.segments.map { "\(line.lineType) \($0.style) \($0.text)" } }
     }
 
-    @Test("Suite 3f: completion, hover with its action, signature help and the float popup come from the snapshot byte for byte as the BEAM encoded them")
+    @Test("Suite 3f: completion and its selection come from the snapshot byte for byte as the BEAM encoded them")
     func popupGoldenParity() throws {
         let goldens = try Self.loadPopupGoldens()
-        #expect(Set(goldens.map(\.message)) == Self.popupMessages, "every editor popup has golden fixtures")
+        #expect(Set(goldens.map(\.message)) == Self.popupMessages, "every completion message has golden fixtures")
         // The completion every selection golden belongs to: generation u32::MAX, holding both items they name.
         let completion = try Self.golden("gui_completion.typical", in: goldens)
-        let hover = try Self.golden("gui_hover_popup.typical", in: goldens)
         for golden in goldens {
             var rust = MingaCoreSession()
             let commands: [Data] = switch golden.message {
             case "gui_completion_selection": [completion, golden.payload]
-            case "gui_hover_action": [hover, golden.payload]
             default: [golden.payload]
             }
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe(commands)))
@@ -2473,19 +2374,6 @@ extension CoreCommittedStateTests {
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
             case "gui_completion": Self.expectCompletion(snapshot.completion, golden.expected, golden.name)
-            case "gui_hover_popup": Self.expectHover(snapshot.hover, golden.expected, golden.name)
-            case "gui_signature_help": Self.expectSignatureHelp(snapshot.signatureHelp, golden.expected, golden.name)
-            case "gui_float_popup": Self.expectFloatPopup(snapshot.floatPopup, golden.expected, golden.name)
-            case "gui_hover_action":
-                let offer = snapshot.hover?.offer
-                if Self.number(golden.expected["Valid"]) == 1 {
-                    #expect([offer?.id ?? 0, UInt64(offer?.flags ?? 0)] == [Self.number(golden.expected["OfferID"]), Self.number(golden.expected["Flags"])], "\(golden.name) offer")
-                    for (actual, key) in [(offer?.openLabel, "OpenLabel"), (offer?.openKey, "OpenKey"), (offer?.actionsKey, "ActionsKey")] {
-                        Self.expectText(actual ?? "", golden.expected[key], "\(golden.name) \(key)")
-                    }
-                } else {
-                    #expect(snapshot.hover != nil && offer == nil, "\(golden.name): the popup shows no offer")
-                }
             default:
                 let selection = try #require(snapshot.completionSelection, "\(golden.name): selection held")
                 #expect(UInt64(selection.generation) == Self.number(golden.expected["Generation"]), "\(golden.name) generation")
@@ -2497,33 +2385,6 @@ extension CoreCommittedStateTests {
                 #expect(snapshot.hasSameCompletion(as: nil) == false)
             }
         }
-    }
-
-    /// A `gui_hover_action` offer as the BEAM frames it.
-    private static func hoverActionCmd(offer: UInt64, flags: UInt8) -> Data {
-        var body = Data([1])
-        appendU64(&body, offer)
-        body.append(flags)
-        for text in ["Open", "gd", ""] { appendString16(&body, text) }
-        var out = Data([OP_GUI_HOVER_ACTION])
-        appendU16(&out, UInt16(body.count))
-        out.append(body)
-        return out
-    }
-
-    /// A visible `gui_hover_popup` with one line of one link segment.
-    private static func hoverLinkCmd(linkID: UInt16) -> Data {
-        var out = Data([OP_GUI_HOVER_POPUP, 1])
-        for value: UInt16 in [1, 2] { appendU16(&out, value) }
-        out.append(0)
-        appendU16(&out, 0)
-        appendU16(&out, 1)
-        out.append(0)
-        appendU16(&out, 1)
-        out.append(14)
-        appendU16(&out, linkID)
-        appendString16(&out, "docs")
-        return out
     }
 
     /// A `gui_completion_selection` with no documentation.
@@ -2538,13 +2399,10 @@ extension CoreCommittedStateTests {
         return out
     }
 
-    @Test("Suite 3f: each popup keeps its identity until a frame sends it again; a selection or action merges, and a keyframe clears them")
+    @Test("Suite 3f: completion keeps its identity until a frame sends it again; a selection merges, and a keyframe clears them")
     func popupIdentityMergesAndRefusals() throws {
         let goldens = try Self.loadPopupGoldens()
         let completion = try Self.golden("gui_completion.typical", in: goldens)
-        let hover = try Self.golden("gui_hover_popup.typical", in: goldens)
-        let help = try Self.golden("gui_signature_help.typical", in: goldens)
-        let popup = try Self.golden("gui_float_popup.typical", in: goldens)
 
         var rust = MingaCoreSession()
         func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
@@ -2555,68 +2413,41 @@ extension CoreCommittedStateTests {
             return rust.feedData(Self.packet4(frame))
         }
         func same(_ a: MingaChromeSnapshot, _ b: MingaChromeSnapshot) -> [Bool] {
-            [a.hasSameCompletion(as: b), a.hasSameCompletionSelection(as: b), a.hasSameHover(as: b),
-             a.hasSameSignatureHelp(as: b), a.hasSameFloatPopup(as: b)]
+            [a.hasSameCompletion(as: b), a.hasSameCompletionSelection(as: b)]
         }
 
         let empty = rust.chromeSnapshot()
-        #expect(empty.completion == nil && empty.completionSelection == nil && empty.hover == nil && empty.signatureHelp == nil && empty.floatPopup == nil)
-        // An action with no hover open is ignored.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([Self.hoverActionCmd(offer: 4, flags: 1), completion, help, popup]))).framesCommitted == 1)
+        #expect(empty.completion == nil && empty.completionSelection == nil)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([completion]))).framesCommitted == 1)
         _ = rust.drainOutbound()
         let first = rust.chromeSnapshot()
-        #expect(first.hover == nil)
-        #expect(same(first, empty) == [false, true, true, false, false])
+        #expect(same(first, empty) == [false, true])
 
         // A frame that sends none keeps every command; the same bytes sent again are new commands.
         #expect(delta(2, []).framesCommitted == 1)
         let retained = rust.chromeSnapshot()
-        #expect(same(retained, first) == Array(repeating: true, count: 5))
-        #expect(delta(3, [completion, help, popup]).framesCommitted == 1)
+        #expect(same(retained, first) == [true, true])
+        #expect(delta(3, [completion]).framesCommitted == 1)
         let resent = rust.chromeSnapshot()
-        #expect(same(resent, retained) == [false, true, true, false, false])
-        #expect(resent.completion == first.completion && resent.signatureHelp == first.signatureHelp && resent.floatPopup == first.floatPopup)
+        #expect(same(resent, retained) == [false, true])
+        #expect(resent.completion == first.completion)
 
         // A selection of the completion's generation for an item it holds lands and keeps the completion command; one that does not is held but changes nothing shown.
         #expect(delta(4, [Self.completionSelectionCmd(generation: .max, itemID: "foo-id")]).framesCommitted == 1)
         let selected = rust.chromeSnapshot()
-        #expect(same(selected, resent) == [true, false, true, true, true])
+        #expect(same(selected, resent) == [true, false])
         #expect(selected.completion?.selectedItemID == "foo-id")
         #expect(delta(5, [Self.completionSelectionCmd(generation: 1, itemID: "foo-id")]).framesCommitted == 1)
         let stale = rust.chromeSnapshot()
         #expect(!stale.hasSameCompletionSelection(as: selected) && stale.completion == selected.completion)
         #expect(stale.completionSelection?.generation == 1)
 
-        // An action before its popup in one frame lands on it; a popup without an action keeps the offer; an action alone replaces it.
-        #expect(delta(6, [Self.hoverActionCmd(offer: 9, flags: 0x03), hover]).framesCommitted == 1)
-        let shown = rust.chromeSnapshot()
-        #expect(shown.hover?.offer?.id == 9 && shown.hover?.offer?.flags == 0x03)
-        #expect(delta(7, [hover]).framesCommitted == 1)
-        let moved = rust.chromeSnapshot()
-        #expect(!moved.hasSameHover(as: shown) && moved.hover?.offer?.id == 9)
-        #expect(delta(8, [Self.hoverActionCmd(offer: 11, flags: 0)]).framesCommitted == 1)
-        let replaced = rust.chromeSnapshot()
-        #expect(replaced.hover?.offer?.id == 11 && replaced.hover?.lines == moved.hover?.lines)
-
-        // A link to a footer action is refused (docs/GUI_PROTOCOL.md 0x96: link ids start at 2, and 0 and 1 name Open and Actions), and changes nothing.
-        let footerLink = delta(9, [Self.hoverLinkCmd(linkID: 1)])
-        #expect(footerLink.framesCommitted == 0 && footerLink.framesRejected == 1)
-        #expect(same(rust.chromeSnapshot(), replaced) == Array(repeating: true, count: 5))
-        #expect(delta(9, [Self.hoverLinkCmd(linkID: 2)]).framesCommitted == 1, "the first link id is accepted")
-
-        // Offer 0 and a flag the shell does not know are accepted and held as sent: only Swift's retired decoder refused them.
-        #expect(delta(10, [Self.hoverActionCmd(offer: 0, flags: 0), hover]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().hover?.offer?.id == 0)
-        #expect(delta(11, [Self.hoverActionCmd(offer: 3, flags: 0x21)]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().hover?.offer?.flags == 0x21)
-
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 12))).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 6))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
-        #expect(cleared.completion == nil && cleared.completionSelection == nil && cleared.hover == nil
-            && cleared.signatureHelp == nil && cleared.floatPopup == nil)
+        #expect(cleared.completion == nil && cleared.completionSelection == nil)
         rust = MingaCoreSession()
-        #expect(replaced.hover?.offer?.id == 11 && first.completion?.items.count == 3)
+        #expect(first.completion?.items.count == 3)
     }
 }
 
@@ -3856,12 +3687,12 @@ extension CoreCommittedStateTests {
     }
 }
 
-// MARK: - Suite 3j: Extension overlays, panels and runtime messages from the core
+// MARK: - Suite 3j: Extension overlays and runtime messages from the core
 
 extension CoreCommittedStateTests {
-    private static let extensionMessages: Set<String> = ["gui_extension_overlay", "gui_extension_panel", "gui_extension_runtime"]
+    private static let extensionMessages: Set<String> = ["gui_extension_overlay", "gui_extension_runtime"]
 
-    /// The BEAM's golden fixtures for the extension surfaces and runtime messages, with the values the BEAM gave its encoder.
+    /// The BEAM's golden fixtures for the extension overlays and runtime messages, with the values the BEAM gave its encoder.
     private static func loadExtensionGoldens() throws -> [OverlayGolden] {
         let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
         let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
@@ -3882,11 +3713,6 @@ extension CoreCommittedStateTests {
         }
     }
 
-    /// How many nodes a fixture tree holds, counting every child.
-    private static func treeNodeCount(_ nodes: [[String: Any]]) -> Int {
-        nodes.reduce(0) { $0 + 1 + treeNodeCount(list($1["Children"])) }
-    }
-
     private static func expectExtensionOverlay(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
         guard let entries = snapshot.extensionOverlay else { Issue.record("\(label): overlay missing"); return }
         let want = list(expected["Entries"])
@@ -3896,66 +3722,6 @@ extension CoreCommittedStateTests {
                 == ["WindowID", "Row", "Col", "Shape", "FG", "Opacity"].map { number(item[$0]) }, "\(label) scalars")
             for (actual, key) in [(entry.extensionName, "Extension"), (entry.overlayID, "OverlayID")] { expectText(actual, item[key], "\(label) \(key)") }
             expectDisplayText(entry.content, item["Content"], "\(label) Content")
-        }
-    }
-
-    private static func expectExtensionBlock(_ block: MingaExtensionPanelBlock, _ want: [String: Any], _ label: String) {
-        switch (block, number(want["Kind"])) {
-        case (.text(let text), 0):
-            expectDisplayText(text, want["Text"], "\(label) text")
-        case (.styledText(let runs), 1):
-            let wantRuns = list(want["Runs"])
-            #expect(runs.count == wantRuns.count, "\(label) run count")
-            for (run, wantRun) in zip(runs, wantRuns) {
-                #expect([UInt64(run.fg), run.bold ? 1 : 0, run.italic ? 1 : 0] == ["FG", "Bold", "Italic"].map { number(wantRun[$0]) }, "\(label) run style")
-                expectDisplayText(run.text, wantRun["Text"], "\(label) run text")
-            }
-        case (.table(let columns, let rows, let selected), 2):
-            #expect(UInt64(selected) == number(want["Selected"]), "\(label) selected")
-            let wantColumns = want["Columns"] as? [Any] ?? []
-            #expect(columns.count == wantColumns.count, "\(label) column count")
-            for (column, wantColumn) in zip(columns, wantColumns) { expectDisplayText(column, wantColumn, "\(label) column") }
-            let wantRows = want["Rows"] as? [[Any]] ?? []
-            #expect(rows.count == wantRows.count, "\(label) row count")
-            for (row, wantRow) in zip(rows, wantRows) {
-                #expect(row.count == wantRow.count, "\(label) cells in a row")
-                for (cell, wantCell) in zip(row, wantRow) { expectDisplayText(cell, wantCell, "\(label) cell") }
-            }
-        case (.keyValue(let pairs), 3):
-            let wantPairs = list(want["Pairs"])
-            #expect(pairs.count == wantPairs.count, "\(label) pair count")
-            for (pair, wantPair) in zip(pairs, wantPairs) {
-                expectDisplayText(pair.key, wantPair["Key"], "\(label) key")
-                expectDisplayText(pair.value, wantPair["Value"], "\(label) value")
-            }
-        case (.separator, 4):
-            break
-        case (.progress(let label2, let percent), 5):
-            #expect(UInt64(percent) == number(want["Percent"]), "\(label) percent")
-            expectDisplayText(label2, want["Label"], "\(label) progress label")
-        case (.tree(let nodeCount), 6):
-            #expect(nodeCount == treeNodeCount(list(want["Nodes"])), "\(label) tree nodes")
-        case (.unknown, 255):
-            break
-        default:
-            Issue.record("\(label): block \(block) is not kind \(number(want["Kind"]))")
-        }
-    }
-
-    private static func expectExtensionPanels(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
-        guard let panels = snapshot.extensionPanels else { Issue.record("\(label): panels missing"); return }
-        let want = list(expected["Panels"])
-        #expect(panels.count == want.count, "\(label) count")
-        for (panel, item) in zip(panels, want) {
-            #expect([UInt64(panel.position), UInt64(panel.sizeType), UInt64(panel.sizeValue), panel.visible ? 1 : 0]
-                == ["Position", "SizeType", "SizeValue", "Visible"].map { number(item[$0]) }, "\(label) scalars")
-            for (actual, key) in [(panel.extensionName, "Extension"), (panel.panelID, "PanelID")] { expectText(actual, item[key], "\(label) \(key)") }
-            expectDisplayText(panel.title, item["Title"], "\(label) Title")
-            let blocks = list(item["Blocks"])
-            #expect(panel.blocks.count == blocks.count, "\(label) block count")
-            for (index, (block, wantBlock)) in zip(panel.blocks, blocks).enumerated() {
-                expectExtensionBlock(block, wantBlock, "\(label) block \(index)")
-            }
         }
     }
 
@@ -3973,7 +3739,7 @@ extension CoreCommittedStateTests {
         #expect(payload == fixtureBytes(expected["Payload"]), "\(label) payload")
     }
 
-    @Test("Suite 3j: extension overlays, panels and runtime messages come from the core byte for byte as the BEAM encoded them")
+    @Test("Suite 3j: extension overlays and runtime messages come from the core byte for byte as the BEAM encoded them")
     func extensionGoldenParity() throws {
         let goldens = try Self.loadExtensionGoldens()
         #expect(Set(goldens.map(\.message)) == Self.extensionMessages, "every extension message has golden fixtures")
@@ -3984,7 +3750,6 @@ extension CoreCommittedStateTests {
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
             case "gui_extension_overlay": Self.expectExtensionOverlay(snapshot, golden.expected, golden.name)
-            case "gui_extension_panel": Self.expectExtensionPanels(snapshot, golden.expected, golden.name)
             default: Self.expectExtensionRuntime(rust.drainEffects(), golden.expected, golden.name)
             }
         }
@@ -4002,7 +3767,7 @@ extension CoreCommittedStateTests {
         return out
     }
 
-    @Test("Suite 3j: extension chrome keeps its identity until a frame sends it again and a keyframe clears it; runtime messages are delivered once each, in wire order, only from a published frame")
+    @Test("Suite 3j: extension overlays keep their identity until a frame sends them again and a keyframe clears them; runtime messages are delivered once each, in wire order, only from a published frame")
     func extensionIdentityKeyframesAndRuntimeOrder() throws {
         var rust = MingaCoreSession()
         func delta(_ seq: UInt32, base: UInt32? = nil, _ commands: [Data]) -> MingaFeedStatus {
@@ -4020,19 +3785,18 @@ extension CoreCommittedStateTests {
         }
 
         let empty = rust.chromeSnapshot()
-        #expect(empty.extensionOverlay == nil && empty.extensionPanels == nil)
-        #expect(empty.hasSameExtensionOverlay(as: nil) && empty.hasSameExtensionPanels(as: nil))
+        #expect(empty.extensionOverlay == nil)
+        #expect(empty.hasSameExtensionOverlay(as: nil))
         #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([
             Self.guiExtensionOverlayCmd(entries: [("extA", "ov1", "hint")]),
-            Self.guiExtensionPanelCmd(panels: [("extB", "p1", "Panel")]),
         ]))).framesCommitted == 1)
         _ = rust.drainOutbound()
         _ = rust.drainEffects()
         let first = rust.chromeSnapshot()
-        #expect(first.extensionOverlay?.map(\.content) == ["hint"] && first.extensionPanels?.map(\.title) == ["Panel"])
-        #expect(!first.hasSameExtensionOverlay(as: empty) && !first.hasSameExtensionPanels(as: nil))
+        #expect(first.extensionOverlay?.map(\.content) == ["hint"])
+        #expect(!first.hasSameExtensionOverlay(as: empty))
 
-        // A frame that sends neither keeps both; its runtime messages are its effects, in wire order among its other effects, two identical ones delivered twice.
+        // A frame that sends none keeps the overlay; its runtime messages are its effects, in wire order among its other effects, two identical ones delivered twice.
         let title = { (text: String) -> Data in
             var out = Data([OP_SET_TITLE])
             Self.appendU16(&out, UInt16(text.utf8.count))
@@ -4051,7 +3815,7 @@ extension CoreCommittedStateTests {
         }
         #expect(order == ["a", "between", "a", "b"])
         let retained = rust.chromeSnapshot()
-        #expect(retained.hasSameExtensionOverlay(as: first) && retained.hasSameExtensionPanels(as: first))
+        #expect(retained.hasSameExtensionOverlay(as: first))
 
         // The messages are not retained: a frame that sends none delivers none.
         #expect(delta(3, []).framesCommitted == 1)
@@ -4067,27 +3831,19 @@ extension CoreCommittedStateTests {
         _ = rust.feedData(Self.packet4(Self.runtimeCmd("loose", [])))
         #expect(runtime(rust.drainEffects()).isEmpty)
 
-        // Sending the overlay again, even unchanged, is a new command; the panel keeps its identity.
+        // Sending the overlay again, even unchanged, is a new command.
         #expect(delta(4, [Self.guiExtensionOverlayCmd(entries: [("extA", "ov1", "hint")])]).framesCommitted == 1)
         let resent = rust.chromeSnapshot()
-        #expect(!resent.hasSameExtensionOverlay(as: retained) && resent.hasSameExtensionPanels(as: retained))
+        #expect(!resent.hasSameExtensionOverlay(as: retained))
 
-        // A keyframe that sends neither clears both.
+        // A keyframe that sends none clears it.
         #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 5))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
-        #expect(cleared.extensionOverlay == nil && cleared.extensionPanels == nil && !rust.chromeSummary.isOpen(.extension))
-
-        // A panel position the protocol does not name is refused, as before, and changes nothing.
-        var badPanel = Self.guiExtensionPanelCmd(panels: [("extB", "p1", "Panel")])
-        // opcode and length (3), panel count (1), then "extB", "p1" and "Panel" as string8, then the position byte.
-        badPanel[badPanel.startIndex + 3 + 1 + (1 + 4) + (1 + 2) + (1 + 5)] = 0xFF
-        let refused = delta(6, [badPanel])
-        #expect(refused.framesCommitted == 0 && refused.framesRejected == 1)
-        #expect(rust.chromeSnapshot().hasSameExtensionPanels(as: cleared))
+        #expect(cleared.extensionOverlay == nil && !rust.chromeSummary.isOpen(.extension))
 
         // Earlier snapshots keep what they held.
         rust = MingaCoreSession()
-        #expect(first.extensionOverlay?.first?.extensionName == "extA" && retained.extensionPanels?.first?.panelID == "p1")
+        #expect(first.extensionOverlay?.first?.extensionName == "extA")
     }
 
     @Test("Suite 3j: the core holds extension text that is not UTF-8 as sent and never refuses the frame; identities read as empty and display text shows U+FFFD")
@@ -4100,26 +3856,6 @@ extension CoreCommittedStateTests {
         for value: UInt16 in [1, 0, 0] { Self.appendU16(&overlay, value) }
         overlay.append(contentsOf: [2, 0xAA, 0xBB, 0xCC, 0xFF])
         Self.appendBytes16(&overlay, bad)
-        // One panel whose extension, id and title are not UTF-8, with every block kind that carries text holding text that is not UTF-8.
-        var panel = Data([1])
-        for _ in 0..<3 { Self.appendBytes8(&panel, bad) }
-        panel.append(contentsOf: [0, 0, 30, 1, 5])
-        panel.append(0)
-        Self.appendBytes16(&panel, bad)
-        panel.append(contentsOf: [1, 1])
-        Self.appendBytes16(&panel, bad)
-        panel.append(contentsOf: [1, 2, 3, 0, 1])
-        panel.append(contentsOf: [2, 1])
-        Self.appendU16(&panel, 1)
-        Self.appendU16(&panel, 0)
-        Self.appendBytes16(&panel, bad)
-        Self.appendBytes16(&panel, bad)
-        panel.append(contentsOf: [3, 1])
-        Self.appendBytes16(&panel, bad)
-        Self.appendBytes16(&panel, bad)
-        panel.append(5)
-        Self.appendBytes16(&panel, bad)
-        Self.appendU16(&panel, 50)
         var runtime = Data()
         Self.appendBytes16(&runtime, bad)
         Self.appendBytes16(&runtime, bad)
@@ -4131,7 +3867,6 @@ extension CoreCommittedStateTests {
         var rust = MingaCoreSession()
         let status = rust.feedData(Self.packet4(Self.overlayKeyframe([
             Self.len16Command(OP_GUI_EXTENSION_OVERLAY, overlay),
-            Self.len16Command(OP_GUI_EXTENSION_PANEL, panel),
             runtimeCommand,
         ])))
         #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0, "extension text that is not UTF-8 commits")
@@ -4140,24 +3875,6 @@ extension CoreCommittedStateTests {
         let entry = try #require(snapshot.extensionOverlay?.first)
         #expect(entry.extensionName == "" && entry.overlayID == "", "overlay identities read as empty")
         #expect(entry.content == shown)
-        let held = try #require(snapshot.extensionPanels?.first)
-        #expect(held.extensionName == "" && held.panelID == "", "panel identities read as empty")
-        #expect(held.title == shown)
-        #expect(held.blocks.count == 5)
-        var texts: [String] = []
-        for block in held.blocks {
-            switch block {
-            case .text(let text): texts.append(text)
-            case .styledText(let runs): texts += runs.map(\.text)
-            case .table(let columns, let rows, _): texts += columns + rows.flatMap { $0 }
-            case .keyValue(let pairs): texts += pairs.flatMap { [$0.key, $0.value] }
-            case .progress(let label, let percent):
-                texts.append(label)
-                #expect(percent == 50)
-            default: Issue.record("unexpected block \(block)")
-            }
-        }
-        #expect(texts == Array(repeating: shown, count: 7), "every block's display text shows U+FFFD")
 
         // The runtime message is delivered; its extension id and channel read as empty, so no registered runtime is addressed by them, and its payload is the BEAM's bytes.
         let delivered = rust.drainEffects().compactMap { effect -> (String, String, Data)? in

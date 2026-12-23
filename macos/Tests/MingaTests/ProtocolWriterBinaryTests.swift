@@ -614,59 +614,6 @@ struct EncoderGUIActionTests {
         }
     }
 
-    @Test("hover activation sends the drawn offer and selected footer action")
-    func hoverOfferActionLayout() {
-        let offer: UInt64 = 0xE102_0304_0506_0708
-        let payload = captureFrame { $0.send(.hoverOpen(offer: offer, action: 1)) }
-        #expect(payload.count == 12)
-        #expect(payload[0] == OP_GUI_ACTION)
-        #expect(payload[1] == GUI_ACTION_HOVER_OPEN_ACTION)
-        #expect(readU64(payload, 2) == offer)
-        #expect(readU16(payload, 10) == 1)
-    }
-
-    @Test("hover Focus has its own action and carries the drawn offer")
-    func hoverFocusLayout() {
-        let offer: UInt64 = 0xE102_0304_0506_0708
-        let payload = captureFrame { $0.send(.hoverFocus(offer: offer)) }
-        #expect(payload.count == 10)
-        #expect(payload[0] == OP_GUI_ACTION)
-        #expect(payload[1] == GUI_ACTION_HOVER_FOCUS)
-        #expect(readU64(payload, 2) == offer)
-    }
-
-    @Test("the core keeps the hover footer's independent Actions and Focus bits")
-    @MainActor func hoverOfferLayout() throws {
-        let popup = CoreFrameHarness.hoverPopup(lines: [])
-        let data = Data([OP_GUI_HOVER_ACTION, 0, 18, 1, 0xE1, 2, 3, 4, 5, 6, 7, 8, 0x03, 0, 0, 0, 0, 0, 2, 0x67, 0x2E])
-        let offer = try #require(CoreFrameHarness.committedChrome(popup + data).hover?.offer)
-        #expect(offer.id == 0xE102_0304_0506_0708 && offer.flags == 0x03 && offer.openLabel == "" && offer.openKey == "" && offer.actionsKey == "g.")
-        var focused = data
-        focused[12] = 0x1d
-        let focusedOffer = try #require(CoreFrameHarness.committedChrome(popup + focused).hover?.offer)
-        #expect(focusedOffer.flags == 0x1d && focusedOffer.actionsKey == "g.")
-    }
-
-    @Test("the core keeps the hover footer's Open verb and its key apart")
-    @MainActor func hoverOfferOpenKeyLayout() throws {
-        var data = Data([OP_GUI_HOVER_ACTION, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0])
-        data.append(contentsOf: [0, 4] + Array("Open".utf8))
-        data.append(contentsOf: [0, 3] + Array("↩".utf8))
-        data.append(contentsOf: [0, 0])
-        data[2] = UInt8(data.count - 3)
-        let offer = try #require(CoreFrameHarness.committedChrome(CoreFrameHarness.hoverPopup(lines: []) + data).hover?.offer)
-        #expect(offer.id == 9 && offer.flags == 0 && offer.openLabel == "Open" && offer.openKey == "↩" && offer.actionsKey == "")
-    }
-
-    @Test("hover links carry a selected style and action ID without sending the URL")
-    @MainActor func hoverLinkLayout() throws {
-        let data = Data([OP_GUI_HOVER_POPUP, 1, 0, 1, 0, 2, 1, 0, 0, 0, 1, 0, 0, 1, 15, 0, 9, 0, 1, 76])
-        let segment = try #require(CoreFrameHarness.committedChrome(data).hover?.lines.first?.segments.first)
-        #expect(segment.style == 15)
-        #expect(segment.linkID == 9)
-        #expect(segment.text == "L")
-    }
-
     @Test("file_tree_drop encodes stable target identity and sources")
     func fileTreeDropLayout() {
         let payload = captureFrame {

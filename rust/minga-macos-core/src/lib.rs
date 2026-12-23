@@ -1639,16 +1639,6 @@ mod ffi_tests {
 
         let keyframe = build_valid_keyframe();
         let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
-        // gui_hover_action, offer 77 with Actions and Focus: an action before its popup still lands on it.
-        let mut action = vec![1];
-        write_u64(&mut action, 77);
-        action.push(0x03);
-        for text in [&b"Open"[..], b"gd", b"SPC a"] {
-            write_string16(&mut action, text).unwrap();
-        }
-        frame.push(opcodes::GUI_HOVER_ACTION);
-        write_u16(&mut frame, action.len() as u16);
-        frame.extend(action);
         frame.extend(encode(&[Command::GuiCompletion(GuiCompletion {
             visible: 1,
             cursor_row: 3,
@@ -1677,40 +1667,6 @@ mod ffi_tests {
             incomplete: 1,
             generation: 6,
         })]));
-        // gui_hover_popup: one code line with a bold, underlined syntax run and a selected link.
-        frame.extend_from_slice(&[opcodes::GUI_HOVER_POPUP, 1]);
-        for value in [2, 4] {
-            write_u16(&mut frame, value);
-        }
-        frame.push(1);
-        write_u16(&mut frame, 1);
-        write_u16(&mut frame, 1);
-        frame.push(1);
-        write_u16(&mut frame, 2);
-        frame.extend_from_slice(&[13, 0x11, 0x22, 0x33, 0b101]);
-        write_string16(&mut frame, b"def").unwrap();
-        frame.push(15);
-        write_u16(&mut frame, 4);
-        write_string16(&mut frame, b"\xCEx").unwrap();
-        // gui_signature_help: one signature with two parameters.
-        frame.extend_from_slice(&[opcodes::GUI_SIGNATURE_HELP, 1]);
-        write_u16(&mut frame, 5);
-        write_u16(&mut frame, 6);
-        frame.extend_from_slice(&[0, 1, 1]);
-        write_string16(&mut frame, b"f(a, b)").unwrap();
-        write_string16(&mut frame, b"docs").unwrap();
-        frame.push(2);
-        for text in [&b""[..], b"", b"b", b"the b"] {
-            write_string16(&mut frame, text).unwrap();
-        }
-        // gui_float_popup: 40x10 with two lines.
-        frame.extend_from_slice(&[opcodes::GUI_FLOAT_POPUP, 1]);
-        write_u16(&mut frame, 40);
-        write_u16(&mut frame, 10);
-        write_string16(&mut frame, b"*Help*").unwrap();
-        write_u16(&mut frame, 2);
-        write_string16(&mut frame, b"one").unwrap();
-        write_string16(&mut frame, b"two").unwrap();
         frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
 
         // A delta that selects item b with documentation.
@@ -1737,10 +1693,6 @@ mod ffi_tests {
             assert!(!minga_chrome_snapshot_completion(
                 empty,
                 &mut MingaCompletion::default()
-            ));
-            assert!(!minga_chrome_snapshot_hover(
-                empty,
-                &mut MingaHoverPopup::default()
             ));
             let mut status = MingaFeedStatus::default();
             let mut snapshots = Vec::new();
@@ -1841,132 +1793,18 @@ mod ffi_tests {
             }
             assert!(!minga_chrome_snapshot_rich_line(selected, 9, 0, &mut line));
 
-            let mut hover = MingaHoverPopup::default();
-            assert!(minga_chrome_snapshot_hover(selected, &mut hover));
-            assert_eq!(
-                (
-                    hover.anchor_row,
-                    hover.anchor_col,
-                    hover.focused,
-                    hover.scroll_offset,
-                    hover.line_count,
-                    hover.has_offer,
-                    hover.offer_id,
-                    hover.offer_flags
-                ),
-                (2, 4, 1, 1, 1, true, 77, 3)
-            );
-            assert_eq!(
-                (
-                    text(hover.open_label),
-                    text(hover.open_key),
-                    text(hover.actions_key)
-                ),
-                (b"Open".to_vec(), b"gd".to_vec(), b"SPC a".to_vec())
-            );
-            assert!(minga_chrome_snapshot_rich_line(
-                selected,
-                MINGA_RICH_LINES_HOVER,
-                0,
-                &mut line
-            ));
-            assert_eq!((line.line_type, line.segment_count), (1, 2));
-            assert!(minga_chrome_snapshot_rich_segment(
-                selected,
-                MINGA_RICH_LINES_HOVER,
-                0,
-                0,
-                &mut segment
-            ));
-            assert_eq!(
-                (
-                    segment.style,
-                    segment.rgb,
-                    segment.flags,
-                    text(segment.text)
-                ),
-                (13, 0x112233, 0b101, b"def".to_vec())
-            );
-            assert!(minga_chrome_snapshot_rich_segment(
-                selected,
-                MINGA_RICH_LINES_HOVER,
-                0,
-                1,
-                &mut segment
-            ));
-            assert_eq!(
-                (segment.style, segment.link_id, text(segment.text)),
-                (15, 4, b"\xCEx".to_vec())
-            );
-
-            let mut help = MingaSignatureHelp::default();
-            assert!(minga_chrome_snapshot_signature_help(selected, &mut help));
-            assert_eq!(
-                (
-                    help.anchor_row,
-                    help.anchor_col,
-                    help.active_signature,
-                    help.active_parameter,
-                    help.signature_count
-                ),
-                (5, 6, 0, 1, 1)
-            );
-            let mut signature = MingaSignature::default();
-            assert!(minga_chrome_snapshot_signature(selected, 0, &mut signature));
-            assert_eq!(
-                (
-                    text(signature.label),
-                    text(signature.documentation),
-                    signature.parameter_count
-                ),
-                (b"f(a, b)".to_vec(), b"docs".to_vec(), 2)
-            );
-            assert!(minga_chrome_snapshot_signature_parameter(
-                selected,
-                0,
-                1,
-                &mut signature
-            ));
-            assert_eq!(
-                (text(signature.label), text(signature.documentation)),
-                (b"b".to_vec(), b"the b".to_vec())
-            );
-
-            let mut popup = MingaFloatPopup::default();
-            assert!(minga_chrome_snapshot_float_popup(selected, &mut popup));
-            assert_eq!(
-                (
-                    popup.width,
-                    popup.height,
-                    text(popup.title),
-                    popup.line_count
-                ),
-                (40, 10, b"*Help*".to_vec(), 2)
-            );
-            let mut popup_line = MingaBytes::default();
-            assert!(minga_chrome_snapshot_float_popup_line(
-                selected,
-                1,
-                &mut popup_line
-            ));
-            assert_eq!(text(popup_line), b"two".to_vec());
-
             for same in [
                 minga_chrome_snapshot_same_completion,
                 minga_chrome_snapshot_same_completion_selection,
-                minga_chrome_snapshot_same_hover,
-                minga_chrome_snapshot_same_signature_help,
-                minga_chrome_snapshot_same_float_popup,
             ] {
                 assert!(same(selected, selected) && !same(selected, empty));
             }
             assert!(minga_chrome_snapshot_same_completion(empty, ptr::null()));
-            // The merged selection keeps the completion command; the popups the delta did not send are the very same.
+            // The merged selection keeps the completion command.
             assert!(minga_chrome_snapshot_same_completion(selected, first));
             assert!(!minga_chrome_snapshot_same_completion_selection(
                 selected, first
             ));
-            assert!(minga_chrome_snapshot_same_hover(selected, first));
             let mut before = MingaCompletion::default();
             assert!(minga_chrome_snapshot_completion(first, &mut before));
             assert_eq!(
@@ -3176,14 +3014,11 @@ mod ffi_tests {
 
     #[test]
     fn ffi_extension_accessors_borrow_from_the_snapshot() {
-        use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
+        use minga_wire::codec::{write_string16, write_u32};
         use minga_wire::generated::enums::ExtensionOverlayShape;
         use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
         use minga_wire::{Command, encode_command};
 
-        fn s8(out: &mut Vec<u8>, text: &[u8]) {
-            write_string8(out, text).unwrap();
-        }
         fn s16(out: &mut Vec<u8>, text: &[u8]) {
             write_string16(out, text).unwrap();
         }
@@ -3206,47 +3041,6 @@ mod ffi_tests {
             &mut frame_commands,
         )
         .unwrap();
-
-        // gui_extension_panel as the BEAM lays it out (`docs/GUI_PROTOCOL.md`): one right-hand panel, 12 lines, visible, with one block of each kind.
-        let mut panel = vec![1];
-        s8(&mut panel, b"todo");
-        s8(&mut panel, b"list");
-        s8(&mut panel, b"Todo");
-        panel.extend_from_slice(&[1, 1, 12, 1, 9]);
-        panel.push(0);
-        s16(&mut panel, b"plain");
-        panel.extend_from_slice(&[1, 1]);
-        s16(&mut panel, b"bold");
-        panel.extend_from_slice(&[0xAA, 0xBB, 0xCC, 1, 0]);
-        // A table of two columns and two rows, the second selected.
-        panel.extend_from_slice(&[2, 2]);
-        write_u16(&mut panel, 2);
-        write_u16(&mut panel, 1);
-        for text in [&b"Name"[..], b"Size", b"a", b"1", b"b", b"2"] {
-            s16(&mut panel, text);
-        }
-        panel.extend_from_slice(&[3, 1]);
-        s16(&mut panel, b"key");
-        s16(&mut panel, b"value");
-        panel.push(4);
-        panel.push(5);
-        s16(&mut panel, b"Loading");
-        write_u16(&mut panel, 42);
-        // A tree of one leaf node.
-        panel.push(6);
-        let mut tree = vec![1];
-        s16(&mut tree, b"root");
-        tree.extend_from_slice(&[1, 0, 0]);
-        write_u16(&mut panel, tree.len() as u16);
-        panel.extend(tree);
-        panel.push(255);
-        // A table with no columns has its rows and no cells.
-        panel.extend_from_slice(&[2, 0]);
-        write_u16(&mut panel, 3);
-        write_u16(&mut panel, 0xFFFF);
-        frame_commands.push(opcodes::GUI_EXTENSION_PANEL);
-        write_u16(&mut frame_commands, panel.len() as u16);
-        frame_commands.extend(panel);
 
         // gui_extension_runtime: extension id, channel, payload.
         let mut runtime = Vec::new();
@@ -3278,10 +3072,6 @@ mod ffi_tests {
             assert!(!minga_chrome_snapshot_extension_overlay(
                 empty,
                 &mut MingaExtensionOverlay::default()
-            ));
-            assert!(!minga_chrome_snapshot_extension_panels(
-                empty,
-                &mut MingaExtensionPanels::default()
             ));
             let text = |b: MingaBytes| {
                 if b.len == 0 {
@@ -3371,137 +3161,18 @@ mod ffi_tests {
                 second, 1, &mut entry
             ));
 
-            let mut panels = MingaExtensionPanels::default();
-            assert!(minga_chrome_snapshot_extension_panels(second, &mut panels));
-            assert_eq!(panels.count, 1);
-            let mut p = MingaExtensionPanel::default();
-            assert!(minga_chrome_snapshot_extension_panel(second, 0, &mut p));
-            assert_eq!(
-                (
-                    p.position,
-                    p.size_type,
-                    p.size_value,
-                    p.visible,
-                    p.block_count
-                ),
-                (1, 1, 12, 1, 9)
-            );
-            assert_eq!(
-                (text(p.extension), text(p.panel_id), text(p.title)),
-                (b"todo".to_vec(), b"list".to_vec(), b"Todo".to_vec())
-            );
-            assert!(!minga_chrome_snapshot_extension_panel(second, 1, &mut p));
-
-            let mut kinds = Vec::new();
-            let mut block = MingaExtensionPanelBlock::default();
-            for index in 0..9 {
-                assert!(minga_chrome_snapshot_extension_panel_block(
-                    second, 0, index, &mut block
-                ));
-                kinds.push(block.kind);
-            }
-            assert_eq!(kinds, vec![0, 1, 2, 3, 4, 5, 6, 255, 2]);
-            assert!(!minga_chrome_snapshot_extension_panel_block(
-                second, 0, 9, &mut block
+            assert!(minga_chrome_snapshot_same_extension_overlay(second, second));
+            assert!(!minga_chrome_snapshot_same_extension_overlay(second, empty));
+            assert!(!minga_chrome_snapshot_same_extension_overlay(
+                second,
+                ptr::null()
             ));
-
-            assert!(minga_chrome_snapshot_extension_panel_block(
-                second, 0, 0, &mut block
+            // The delta sent none.
+            assert!(minga_chrome_snapshot_same_extension_overlay(second, first));
+            assert!(minga_chrome_snapshot_same_extension_overlay(
+                empty,
+                ptr::null()
             ));
-            assert_eq!(text(block.text), b"plain".to_vec());
-
-            assert!(minga_chrome_snapshot_extension_panel_block(
-                second, 0, 1, &mut block
-            ));
-            assert_eq!(block.item_count, 1);
-            let mut run = MingaExtensionStyledRun::default();
-            assert!(minga_chrome_snapshot_extension_panel_styled_run(
-                second, 0, 1, 0, &mut run
-            ));
-            assert_eq!(
-                (text(run.text), run.fg, run.bold, run.italic),
-                (b"bold".to_vec(), 0xAABBCC, 1, 0)
-            );
-            // A run of a block that is not styled text is no run.
-            assert!(!minga_chrome_snapshot_extension_panel_styled_run(
-                second, 0, 0, 0, &mut run
-            ));
-
-            assert!(minga_chrome_snapshot_extension_panel_block(
-                second, 0, 2, &mut block
-            ));
-            assert_eq!(
-                (block.item_count, block.row_count, block.selected),
-                (2, 2, 1)
-            );
-            let mut cell = MingaBytes::default();
-            let mut columns = Vec::new();
-            for column in 0..2 {
-                assert!(minga_chrome_snapshot_extension_panel_table_column(
-                    second, 0, 2, column, &mut cell
-                ));
-                columns.push(text(cell));
-            }
-            assert_eq!(columns, vec![b"Name".to_vec(), b"Size".to_vec()]);
-            let mut cells = Vec::new();
-            for index in 0..4 {
-                assert!(minga_chrome_snapshot_extension_panel_table_cell(
-                    second, 0, 2, index, &mut cell
-                ));
-                cells.push(text(cell));
-            }
-            assert_eq!(
-                cells,
-                vec![b"a".to_vec(), b"1".to_vec(), b"b".to_vec(), b"2".to_vec()]
-            );
-            assert!(!minga_chrome_snapshot_extension_panel_table_cell(
-                second, 0, 2, 4, &mut cell
-            ));
-            assert!(!minga_chrome_snapshot_extension_panel_table_column(
-                second, 0, 3, 0, &mut cell
-            ));
-
-            assert!(minga_chrome_snapshot_extension_panel_block(
-                second, 0, 3, &mut block
-            ));
-            assert_eq!(block.item_count, 1);
-            let mut pair = MingaExtensionKeyValue::default();
-            assert!(minga_chrome_snapshot_extension_panel_key_value(
-                second, 0, 3, 0, &mut pair
-            ));
-            assert_eq!(
-                (text(pair.key), text(pair.value)),
-                (b"key".to_vec(), b"value".to_vec())
-            );
-            assert!(!minga_chrome_snapshot_extension_panel_key_value(
-                second, 0, 2, 0, &mut pair
-            ));
-
-            assert!(minga_chrome_snapshot_extension_panel_block(
-                second, 0, 5, &mut block
-            ));
-            assert_eq!((text(block.text), block.percent), (b"Loading".to_vec(), 42));
-            assert!(minga_chrome_snapshot_extension_panel_block(
-                second, 0, 6, &mut block
-            ));
-            assert_eq!(block.item_count, 1);
-            assert!(minga_chrome_snapshot_extension_panel_block(
-                second, 0, 8, &mut block
-            ));
-            assert_eq!(
-                (block.item_count, block.row_count, block.selected),
-                (0, 3, 0xFFFF)
-            );
-
-            for same in [
-                minga_chrome_snapshot_same_extension_overlay,
-                minga_chrome_snapshot_same_extension_panels,
-            ] {
-                assert!(same(second, second) && !same(second, empty) && !same(second, ptr::null()));
-                // The delta sent neither.
-                assert!(same(second, first));
-                assert!(same(empty, ptr::null()));
-            }
 
             minga_chrome_snapshot_free(first);
             minga_chrome_snapshot_free(second);
@@ -3571,7 +3242,6 @@ mod ffi_tests {
         use crate::MingaCore;
         use minga_frontend_core::Effect;
         use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
-        use minga_wire::hand::gui_extension_panel::Block;
 
         const BAD: &[u8] = b"bad \xFF\xFE text \xC0";
         let s8 = |out: &mut Vec<u8>| write_string8(out, BAD).unwrap();
@@ -3586,28 +3256,6 @@ mod ffi_tests {
         write_u16(&mut overlay, 0);
         overlay.extend_from_slice(&[2, 0xAA, 0xBB, 0xCC, 0xFF]);
         s16(&mut overlay);
-        // gui_extension_panel: one panel whose extension, id and title are BAD, with every text-bearing block kind holding BAD.
-        let mut panel = vec![1];
-        s8(&mut panel);
-        s8(&mut panel);
-        s8(&mut panel);
-        panel.extend_from_slice(&[0, 0, 30, 1, 5]);
-        panel.push(0);
-        s16(&mut panel);
-        panel.extend_from_slice(&[1, 1]);
-        s16(&mut panel);
-        panel.extend_from_slice(&[1, 2, 3, 0, 1]);
-        panel.extend_from_slice(&[2, 1]);
-        write_u16(&mut panel, 1);
-        write_u16(&mut panel, 0);
-        s16(&mut panel);
-        s16(&mut panel);
-        panel.extend_from_slice(&[3, 1]);
-        s16(&mut panel);
-        s16(&mut panel);
-        panel.push(5);
-        s16(&mut panel);
-        write_u16(&mut panel, 50);
         // gui_extension_runtime: extension id and channel are BAD.
         let mut runtime = Vec::new();
         s16(&mut runtime);
@@ -3617,9 +3265,6 @@ mod ffi_tests {
         let mut commands = vec![opcodes::GUI_EXTENSION_OVERLAY];
         write_u16(&mut commands, overlay.len() as u16);
         commands.extend(overlay);
-        commands.push(opcodes::GUI_EXTENSION_PANEL);
-        write_u16(&mut commands, panel.len() as u16);
-        commands.extend(panel);
         commands.push(opcodes::GUI_EXTENSION_RUNTIME);
         write_u32(&mut commands, runtime.len() as u32);
         commands.extend(runtime);
@@ -3650,30 +3295,6 @@ mod ffi_tests {
         for text in [&entry.extension, &entry.overlay_id, &entry.content] {
             assert_eq!(&text[..], BAD);
         }
-        let held = &chrome.extension_panel().unwrap().panels[0];
-        for text in [&held.extension, &held.panel_id, &held.title] {
-            assert_eq!(&text[..], BAD);
-        }
-        let mut texts: Vec<&[u8]> = Vec::new();
-        for block in &held.blocks {
-            match block {
-                Block::Text(text) => texts.push(text),
-                Block::StyledText(runs) => texts.extend(runs.iter().map(|run| &run.text[..])),
-                Block::Table(table) => {
-                    texts.extend(table.columns.iter().map(|c| &c[..]));
-                    texts.extend(table.cells.iter().map(|c| &c[..]));
-                }
-                Block::KeyValue(pairs) => {
-                    for pair in pairs {
-                        texts.push(&pair.key);
-                        texts.push(&pair.value);
-                    }
-                }
-                Block::Progress { label, .. } => texts.push(label),
-                other => panic!("unexpected block {other:?}"),
-            }
-        }
-        assert_eq!(texts, vec![BAD; 7]);
     }
 
     #[test]

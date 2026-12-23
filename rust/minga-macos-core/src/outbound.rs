@@ -424,11 +424,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         op::GUI_ACTION_SYSTEM_DID_WAKE => GuiAction::SystemDidWake,
         op::GUI_ACTION_CMD_COPY => GuiAction::CmdCopy,
         op::GUI_ACTION_CMD_CUT => GuiAction::CmdCut,
-        // hover_open_action: u64s[0] offer, u16s[0] action.
-        op::GUI_ACTION_HOVER_OPEN_ACTION => GuiAction::HoverOpenAction {
-            offer_id: s.u64s[0],
-            action_id: s.u16s[0],
-        },
         // file_tree_drop: u16s[0] target index, u32s[0] target path hash, flags[0] target is a directory, u8s[0] modifiers, bytes[0] target id, bytes[1] target path, list sources, u32s[1] generation.
         op::GUI_ACTION_FILE_TREE_DROP => GuiAction::FileTreeDrop {
             target_index: s.u16s[0],
@@ -505,7 +500,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             action: s.bytes(1),
             payload: s.bytes(2),
         },
-        op::GUI_ACTION_FLOAT_POPUP_DISMISS => GuiAction::FloatPopupDismiss,
         // system_will_unmount: bytes[0] path.
         op::GUI_ACTION_SYSTEM_WILL_UNMOUNT => GuiAction::SystemWillUnmount { path: s.bytes(0) },
         // empty_state_activate: bytes[0] item id.
@@ -806,10 +800,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             offer: s.u64s[0],
             stream_instance: s.u32s[0],
             command: output_command(s)?,
-        },
-        // hover_focus: u64s[0] offer.
-        op::GUI_ACTION_HOVER_FOCUS => GuiAction::HoverFocus {
-            offer_id: s.u64s[0],
         },
         // task_review_action: u16s[0] window, u64s[0] generation; kind 0 a field press (u64s[1] offer, u32s[0] line, u16s[1] field), 1 keep, 2 reject, 3 keep all, 5 diff (each u64s[1] offer), 4 fit (u16s[1] columns, u16s[2] rows).
         op::GUI_ACTION_TASK_REVIEW_ACTION => GuiAction::TaskReviewAction {

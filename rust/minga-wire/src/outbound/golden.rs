@@ -469,10 +469,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "git_pull_and_retry" => GuiAction::GitPullAndRetry {
             toast_id: uint(v, "ToastID"),
         },
-        "hover_open_action" => GuiAction::HoverOpenAction {
-            offer_id: uint(v, "OfferID"),
-            action_id: u16_of(v, "ActionID"),
-        },
         "file_tree_drop" => GuiAction::FileTreeDrop {
             target_index: u16_of(v, "TargetIndex"),
             target_path_hash: u32_of(v, "TargetPathHash"),
@@ -521,18 +517,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
                 other => panic!("unknown font size Adjustment {other}"),
             },
         },
-        "extension_panel_action" => GuiAction::ExtensionPanelAction {
-            extension: bytes(v, "Extension"),
-            action: bytes(v, "Action"),
-            context: match v.get("ContextKind") {
-                None => PanelActionContext::None,
-                Some(_) => match uint(v, "ContextKind") {
-                    1 => PanelActionContext::Index(u16_of(v, "Index")),
-                    2 => PanelActionContext::Node(bytes(v, "NodeID")),
-                    other => panic!("unknown ContextKind {other}"),
-                },
-            },
-        },
         "search_query" => GuiAction::SearchQuery {
             session_id: u32_of(v, "SessionID"),
             edit_seq: u32_of(v, "EditSeq"),
@@ -553,7 +537,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             action: bytes(v, "Action"),
             payload: bytes(v, "ExtensionPayload"),
         },
-        "float_popup_dismiss" => GuiAction::FloatPopupDismiss,
         "system_will_unmount" => GuiAction::SystemWillUnmount {
             path: bytes(v, "Path"),
         },
@@ -821,9 +804,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             offer: uint(v, "Offer"),
             action_id: bytes(v, "ActionID"),
             row_id: uint(v, "RowID"),
-        },
-        "hover_focus" => GuiAction::HoverFocus {
-            offer_id: uint(v, "OfferID"),
         },
         "agent_folder_recovery" => GuiAction::AgentFolderRecovery {
             message_id: u32_of(v, "MessageID"),
