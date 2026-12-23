@@ -776,19 +776,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             },
             other => panic!("unknown act menu target Kind {other}"),
         }),
-        "diagnostics_drawer_action" => GuiAction::DiagnosticsDrawerAction {
-            offer: uint(v, "Offer"),
-            command: match uint(v, "Kind") {
-                0 => DiagnosticsDrawerCommand::Close,
-                1 => DiagnosticsDrawerCommand::Visit {
-                    row: uint(v, "Target"),
-                },
-                2 => DiagnosticsDrawerCommand::LspRestart,
-                3 => DiagnosticsDrawerCommand::ToolManage,
-                4 => DiagnosticsDrawerCommand::LspInfo,
-                other => panic!("unknown diagnostics drawer Kind {other}"),
-            },
-        },
         "output_drawer_action" => GuiAction::OutputDrawerAction {
             offer: uint(v, "Offer"),
             stream_instance: u32_of(v, "StreamInstance"),
@@ -826,16 +813,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
                     resume_generation: u32_of(v, "ResumeGeneration"),
                 },
                 other => panic!("unknown output drawer Kind {other}"),
-            },
-        },
-        "quickfix_drawer_action" => GuiAction::QuickfixDrawerAction {
-            offer: uint(v, "Offer"),
-            command: match uint(v, "Kind") {
-                0 => QuickfixDrawerCommand::Close,
-                1 => QuickfixDrawerCommand::Visit {
-                    row: u32_of(v, "Row"),
-                },
-                other => panic!("unknown quickfix drawer Kind {other}"),
             },
         },
         "surface_action" => GuiAction::SurfaceAction {

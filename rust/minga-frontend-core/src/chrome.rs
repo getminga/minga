@@ -1269,7 +1269,6 @@ impl Chrome {
                     };
                     chrome.open.insert(kind, open);
                 }
-                Command::GuiDiagnosticsDrawer(_) | Command::GuiQuickfixDrawer(_) => {}
                 Command::GuiNotifications(notifications) => {
                     check_notifications(notifications)?;
                     chrome.open.insert(
