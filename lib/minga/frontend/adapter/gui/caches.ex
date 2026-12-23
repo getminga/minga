@@ -27,8 +27,6 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_agent_queue: Minga.RenderModel.UI.Queue.t() | nil,
           last_agent_help_fp: integer() | nil,
           last_tasks_drawer_fp: integer() | nil,
-          last_diagnostics_drawer: term(),
-          last_quickfix_drawer: term(),
           last_structured_lists: %{
             optional(Minga.RenderModel.UI.StructuredList.surface_id()) => tuple()
           },
@@ -92,8 +90,6 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_agent_queue: nil,
             last_agent_help_fp: nil,
             last_tasks_drawer_fp: nil,
-            last_diagnostics_drawer: nil,
-            last_quickfix_drawer: nil,
             last_structured_lists: %{},
             last_install_output_drawer: nil,
             last_task_review: nil,

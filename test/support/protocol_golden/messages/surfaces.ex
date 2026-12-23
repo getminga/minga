@@ -13,13 +13,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.Frontend.Adapter.GUI.AgentQueueEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.CompletionEncoder
-  alias Minga.Frontend.Adapter.GUI.DiagnosticsDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
   alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
   alias Minga.Frontend.Adapter.GUI.GutterSeparatorEncoder
   alias Minga.Frontend.Adapter.GUI.OutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
-  alias Minga.Frontend.Adapter.GUI.QuickfixDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
   alias Minga.Frontend.Adapter.GUI.SubagentPeekEncoder
   alias Minga.Frontend.Adapter.GUI.SurfaceLayoutEncoder
@@ -29,14 +27,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.RenderModel.UI.ActMenu
   alias Minga.RenderModel.UI.ActMenu.Row, as: ActMenuRow
   alias Minga.RenderModel.UI.Completion
-  alias Minga.RenderModel.UI.DiagnosticsDrawer
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.FocusOwner
   alias Minga.RenderModel.UI.GutterSeparator
   alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.RenderModel.UI.Picker
-  alias Minga.RenderModel.UI.QuickfixDrawer
   alias Minga.RenderModel.UI.Queue
   alias Minga.RenderModel.UI.SearchState
   alias Minga.RenderModel.UI.SubagentPeek
@@ -71,9 +67,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       agent_queue_fixtures() ++
       subagent_peek_fixtures() ++
       act_menu_fixtures() ++
-      diagnostics_drawer_fixtures() ++
       output_drawer_fixtures() ++
-      quickfix_drawer_fixtures() ++
       install_output_drawer_fixtures() ++
       structured_list_fixtures() ++
       popover_card_fixtures() ++
@@ -1218,90 +1212,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
     ]
   end
 
-  # ── gui_diagnostics_drawer ────────────────────────────────────────────────
-
-  @drawer_hints [
-    %{key: "j/k", label: "move"},
-    %{key: "↩", label: "open"},
-    %{key: "q", label: "close"}
-  ]
-
-  defp diagnostics_drawer_fixtures do
-    model = %DiagnosticsDrawer{
-      offer: 0x1_0000_0001,
-      focused?: true,
-      selected: 2,
-      rows: {
-        {1, {0, 4}, :error, "undefined function café/0", "elixir"},
-        {2, {9, 0}, :warning, @invalid_utf8, nil},
-        {3, {10, 1}, :info, "info", "credo"},
-        {0xFFFF_FFFF_FFFF_FFFF, {0xFFFF, 0xFFFE}, :hint, "hint λ", ""}
-      }
-    }
-
-    rows = [
-      %{
-        id: 1,
-        severity: 1,
-        message: "undefined function café/0",
-        location: "1:5",
-        producer: "elixir"
-      },
-      %{id: 2, severity: 2, message: @invalid_utf8, location: "10:1", producer: ""},
-      %{id: 3, severity: 3, message: "info", location: "11:2", producer: "credo"},
-      %{
-        id: 0xFFFF_FFFF_FFFF_FFFF,
-        severity: 4,
-        message: "hint λ",
-        location: "65536:65535",
-        producer: ""
-      }
-    ]
-
-    for {label, drawer, value} <- [
-          {"hidden", %DiagnosticsDrawer{},
-           %{
-             offer: 0,
-             focused: 0,
-             selected_id: 0,
-             title: "",
-             hints: [],
-             empty: blank_empty(),
-             replace_rows: 1,
-             rows: []
-           }},
-          {"rows", model,
-           %{
-             offer: model.offer,
-             focused: 1,
-             selected_id: 2,
-             title: "Diagnostics",
-             hints: @drawer_hints,
-             empty: blank_empty(),
-             replace_rows: 1,
-             rows: rows
-           }},
-          {"empty_state", %DiagnosticsDrawer{offer: 5, empty: empty_list()},
-           %{
-             offer: 5,
-             focused: 0,
-             selected_id: 0,
-             title: "Diagnostics",
-             hints: @drawer_hints,
-             empty: empty_value(empty_list()),
-             replace_rows: 1,
-             rows: []
-           }}
-        ] do
-      Messages.inbound(
-        "gui_diagnostics_drawer",
-        label,
-        encoded(DiagnosticsDrawerEncoder.encode(drawer, Caches.new())),
-        Schema.command_fields("gui_diagnostics_drawer", value)
-      )
-    end
-  end
-
   # ── gui_output_drawer ─────────────────────────────────────────────────────
 
   defp output_drawer_fixtures do
@@ -1366,60 +1276,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         })
       )
     ]
-  end
-
-  # ── gui_quickfix_drawer ───────────────────────────────────────────────────
-
-  @quickfix_hints [
-    %{key: "↩", label: "jump"},
-    %{key: "]q [q", label: "next / prev"},
-    %{key: "q", label: "close"}
-  ]
-
-  defp quickfix_drawer_fixtures do
-    model = %QuickfixDrawer{
-      offer: 9,
-      title: "grep: café",
-      rows: {{"lib/a.ex:3", "café λ"}, {"lib/b.ex:10", @invalid_utf8}},
-      selected: 2,
-      current: 1,
-      focused?: true
-    }
-
-    for {label, drawer, value} <- [
-          {"hidden", %QuickfixDrawer{},
-           %{
-             offer: 0,
-             focused: 0,
-             selected_id: 0,
-             current_id: 0,
-             title: "",
-             hints: [],
-             replace_rows: 1,
-             rows: []
-           }},
-          {"rows", model,
-           %{
-             offer: 9,
-             focused: 1,
-             selected_id: 2,
-             current_id: 1,
-             title: "grep: café",
-             hints: @quickfix_hints,
-             replace_rows: 1,
-             rows: [
-               %{location: "lib/a.ex:3", text: "café λ"},
-               %{location: "lib/b.ex:10", text: @invalid_utf8}
-             ]
-           }}
-        ] do
-      Messages.inbound(
-        "gui_quickfix_drawer",
-        label,
-        encoded(QuickfixDrawerEncoder.encode(drawer, Caches.new())),
-        Schema.command_fields("gui_quickfix_drawer", value)
-      )
-    end
   end
 
   # ── gui_install_output_drawer ─────────────────────────────────────────────

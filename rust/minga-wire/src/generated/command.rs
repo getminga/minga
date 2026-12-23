@@ -149,12 +149,8 @@ pub enum Command {
     GuiActMenu(messages::GuiActMenu),
     /// `gui_file_location_action` (0xB2).
     GuiFileLocationAction(hand::gui_file_location_action::GuiFileLocationAction),
-    /// `gui_diagnostics_drawer` (0xB3).
-    GuiDiagnosticsDrawer(messages::GuiDiagnosticsDrawer),
     /// `gui_output_drawer` (0xB4).
     GuiOutputDrawer(messages::GuiOutputDrawer),
-    /// `gui_quickfix_drawer` (0xB5).
-    GuiQuickfixDrawer(messages::GuiQuickfixDrawer),
     /// `gui_task_review` (0xB6).
     GuiTaskReview(messages::GuiTaskReview),
     /// `gui_drop_result` (0xB7).
@@ -244,9 +240,7 @@ impl Command {
             Command::GuiSubagentPeekTranscript(_) => opcodes::GUI_SUBAGENT_PEEK_TRANSCRIPT,
             Command::GuiActMenu(_) => opcodes::GUI_ACT_MENU,
             Command::GuiFileLocationAction(_) => opcodes::GUI_FILE_LOCATION_ACTION,
-            Command::GuiDiagnosticsDrawer(_) => opcodes::GUI_DIAGNOSTICS_DRAWER,
             Command::GuiOutputDrawer(_) => opcodes::GUI_OUTPUT_DRAWER,
-            Command::GuiQuickfixDrawer(_) => opcodes::GUI_QUICKFIX_DRAWER,
             Command::GuiTaskReview(_) => opcodes::GUI_TASK_REVIEW,
             Command::GuiDropResult(_) => opcodes::GUI_DROP_RESULT,
             Command::GuiWhichKeyPanel(_) => opcodes::GUI_WHICH_KEY_PANEL,
@@ -329,9 +323,7 @@ impl Command {
             Command::GuiSubagentPeekTranscript(_) => "gui_subagent_peek_transcript",
             Command::GuiActMenu(_) => "gui_act_menu",
             Command::GuiFileLocationAction(_) => "gui_file_location_action",
-            Command::GuiDiagnosticsDrawer(_) => "gui_diagnostics_drawer",
             Command::GuiOutputDrawer(_) => "gui_output_drawer",
-            Command::GuiQuickfixDrawer(_) => "gui_quickfix_drawer",
             Command::GuiTaskReview(_) => "gui_task_review",
             Command::GuiDropResult(_) => "gui_drop_result",
             Command::GuiWhichKeyPanel(_) => "gui_which_key_panel",
@@ -360,9 +352,7 @@ macro_rules! schema_text_bytes {
             $crate::Command::GuiAgentQueue(value) => value.record_id.len().saturating_add(value.title.len()).saturating_add(value.summary.len()).saturating_add(value.removed_note.len()).saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.pending.iter().map(|entry| entry.label.len().saturating_add(entry.preview.len()).saturating_add(entry.attachments.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)).saturating_add(value.removed.iter().map(|entry| entry.label.len().saturating_add(entry.preview.len()).saturating_add(entry.attachments.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiSubagentPeek(value) => value.steps.iter().map(|entry| entry.token.len().saturating_add(entry.label.len()).saturating_add(entry.report.len())).fold(0usize, usize::saturating_add).saturating_add(value.panes.iter().map(|entry| entry.token.len().saturating_add(entry.parent.len()).saturating_add(entry.title.len()).saturating_add(entry.elapsed.len()).saturating_add(entry.siblings.iter().map(|entry| entry.token.len().saturating_add(entry.title.len())).fold(0usize, usize::saturating_add)).saturating_add(entry.brief.len()).saturating_add(entry.result.len()).saturating_add(entry.prompt.len()).saturating_add(entry.notice.len())).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiActMenu(value) => value.title.len().saturating_add(value.query.len()).saturating_add(value.lead.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.hint.len()).saturating_add(entry.detail.len()).saturating_add(entry.section.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.hint.len()).saturating_add(entry.detail.len()).saturating_add(entry.section.len())).fold(0usize, usize::saturating_add)),
-            $crate::Command::GuiDiagnosticsDrawer(value) => value.title.len().saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.message.len().saturating_add(entry.location.len()).saturating_add(entry.producer.len())).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiOutputDrawer(value) => value.title.len().saturating_add(value.query.len()).saturating_add(value.rows.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).saturating_add(value.level_label.len()).saturating_add(value.subsystem_label.len()),
-            $crate::Command::GuiQuickfixDrawer(value) => value.title.len().saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.location.len().saturating_add(entry.text.len())).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiTaskReview(value) => value.nodes.iter().map(|entry| entry.id.len().saturating_add(entry.parent_id.len()).saturating_add(entry.fields.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add),
             $crate::Command::GuiWhichKeyPanel(value) => value.path.len().saturating_add(value.crumbs.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.path.len())).fold(0usize, usize::saturating_add)).saturating_add(value.count.len()).saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.entries.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.section.len()).saturating_add(entry.count.len()).saturating_add(entry.platform_key.len()).saturating_add(entry.icon.len())).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiAgentTranscriptDetails(value) => value.entries.iter().map(|entry| entry.edit_filename.len().saturating_add(entry.stop_key.len()).saturating_add(entry.timestamp.len()).saturating_add(entry.footer_label.len()).saturating_add(entry.footer_duration.len())).fold(0usize, usize::saturating_add),
@@ -476,9 +466,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_SUBAGENT_PEEK_TRANSCRIPT => decode_gui_subagent_peek_transcript_command(packet, offset, opcode),
         opcodes::GUI_ACT_MENU => decode_gui_act_menu_command(packet, offset, opcode),
         opcodes::GUI_FILE_LOCATION_ACTION => decode_gui_file_location_action_command(packet, offset, opcode),
-        opcodes::GUI_DIAGNOSTICS_DRAWER => decode_gui_diagnostics_drawer_command(packet, offset, opcode),
         opcodes::GUI_OUTPUT_DRAWER => decode_gui_output_drawer_command(packet, offset, opcode),
-        opcodes::GUI_QUICKFIX_DRAWER => decode_gui_quickfix_drawer_command(packet, offset, opcode),
         opcodes::GUI_TASK_REVIEW => decode_gui_task_review_command(packet, offset, opcode),
         opcodes::GUI_DROP_RESULT => decode_gui_drop_result_command(packet, offset, opcode),
         opcodes::GUI_WHICH_KEY_PANEL => decode_gui_which_key_panel_command(packet, offset, opcode),
@@ -1534,22 +1522,6 @@ fn decode_gui_file_location_action_command(packet: &[u8], offset: usize, opcode:
     }
 }
 
-/// Decodes the `gui_diagnostics_drawer` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_diagnostics_drawer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let mut body = Cursor {
-        bytes: &packet[..end],
-        pos: offset + 5,
-    };
-    match decode::decode_gui_diagnostics_drawer(&mut body) {
-        Ok(message) => finish(Command::GuiDiagnosticsDrawer(message), opcode, &body),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
 /// Decodes the `gui_output_drawer` command whose opcode byte is at `offset` in `packet`.
 fn decode_gui_output_drawer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
     let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
@@ -1562,22 +1534,6 @@ fn decode_gui_output_drawer_command(packet: &[u8], offset: usize, opcode: u8) ->
     };
     match decode::decode_gui_output_drawer(&mut body) {
         Ok(message) => finish(Command::GuiOutputDrawer(message), opcode, &body),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
-/// Decodes the `gui_quickfix_drawer` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_quickfix_drawer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let mut body = Cursor {
-        bytes: &packet[..end],
-        pos: offset + 5,
-    };
-    match decode::decode_gui_quickfix_drawer(&mut body) {
-        Ok(message) => finish(Command::GuiQuickfixDrawer(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
 }
@@ -2027,32 +1983,10 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
             }
             Ok(())
         }
-        Command::GuiDiagnosticsDrawer(message) => {
-            out.push(opcode);
-            out.extend_from_slice(&[0, 0, 0, 0]);
-            if encode::encode_gui_diagnostics_drawer(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            if crate::codec::patch_len32(out, start + 1).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
         Command::GuiOutputDrawer(message) => {
             out.push(opcode);
             out.extend_from_slice(&[0, 0, 0, 0]);
             if encode::encode_gui_output_drawer(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            if crate::codec::patch_len32(out, start + 1).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
-        Command::GuiQuickfixDrawer(message) => {
-            out.push(opcode);
-            out.extend_from_slice(&[0, 0, 0, 0]);
-            if encode::encode_gui_quickfix_drawer(message, out).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len32(out, start + 1).is_err() {

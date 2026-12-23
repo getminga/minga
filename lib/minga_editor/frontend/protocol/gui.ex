@@ -132,8 +132,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_agent_composer_queue Opcodes.gui_action_agent_composer_queue()
   @gui_action_agent_start_remedy Opcodes.gui_action_agent_start_remedy()
   @gui_action_tasks_drawer_action Opcodes.gui_action_tasks_drawer_action()
-  @gui_action_diagnostics_drawer_action Opcodes.gui_action_diagnostics_drawer_action()
-  @gui_action_quickfix_drawer_action Opcodes.gui_action_quickfix_drawer_action()
   @gui_action_install_output_drawer_action Opcodes.gui_action_install_output_drawer_action()
   @gui_action_surface_action Opcodes.gui_action_surface_action()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
@@ -302,10 +300,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {:click, row_id :: String.t(), action :: String.t()}
              | {:key, codepoint :: non_neg_integer(), modifiers :: byte()},
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
-          | {:diagnostics_drawer_action, pos_integer(),
-             MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow.action()}
-          | {:quickfix_drawer_action, pos_integer(),
-             MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.action()}
           | {:install_output_drawer_action, non_neg_integer(),
              MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
           | {:surface_action, 0 | 1 | 128 | 129 | 130 | 131, pos_integer(), binary(),
@@ -856,28 +850,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       )
       when flags in [1, 3],
       do: {:ok, {:tasks_drawer_action, {:key, codepoint, modifiers}, {offer, flags == 3}}}
-
-  def decode_gui_action(@gui_action_diagnostics_drawer_action, <<offer::64, 0, 0::64>>)
-      when offer > 0,
-      do: {:ok, {:diagnostics_drawer_action, offer, :close}}
-
-  def decode_gui_action(@gui_action_diagnostics_drawer_action, <<offer::64, 1, row::64>>)
-      when offer > 0 and row > 0,
-      do: {:ok, {:diagnostics_drawer_action, offer, {:visit, row}}}
-
-  def decode_gui_action(@gui_action_diagnostics_drawer_action, <<offer::64, kind, 0::64>>)
-      when offer > 0 and kind in 2..4 do
-    command = elem({:lsp_restart, :tool_manage, :lsp_info}, kind - 2)
-    {:ok, {:diagnostics_drawer_action, offer, {:remedy, command}}}
-  end
-
-  def decode_gui_action(@gui_action_quickfix_drawer_action, <<offer::64, 0, 0::32>>)
-      when offer > 0,
-      do: {:ok, {:quickfix_drawer_action, offer, :close}}
-
-  def decode_gui_action(@gui_action_quickfix_drawer_action, <<offer::64, 1, row::32>>)
-      when offer > 0 and row > 0,
-      do: {:ok, {:quickfix_drawer_action, offer, {:visit, row - 1}}}
 
   # A close or a retry carries no line, and a select names a line by its id; any other shape is malformed. A close is
   # honoured whatever its offer, so it decodes for every offer.

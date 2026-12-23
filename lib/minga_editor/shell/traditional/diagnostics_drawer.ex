@@ -8,11 +8,12 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
   alias Minga.Buffer.TextSnapshot
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
-  alias Minga.RenderModel.UI.DiagnosticsDrawer, as: DrawerModel
   alias MingaEditor.Window
 
   @type offer_id :: pos_integer()
   @type row_id :: pos_integer()
+  @type row ::
+          {row_id(), Diagnostic.position(), Diagnostic.severity(), String.t(), String.t() | nil}
   @type source ::
           {{Window.id(), pos_integer()}, pid(), non_neg_integer(), Diagnostics.uri() | nil,
            Diagnostics.revision()}
@@ -34,7 +35,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
   defstruct [:id, :source, :rows, :row_indices, :check, snapshot: nil, selected: 0]
 
   @doc "Offers a captured publication with rows in document order and an ID unique to the offer."
-  @spec new(offer_id(), source(), [DrawerModel.row()], check()) :: t()
+  @spec new(offer_id(), source(), [row()], check()) :: t()
   def new(id, source, rows, check \\ :no_server) do
     indices =
       Enum.reduce(rows, %{}, fn {row_id, _point, _severity, _message, _producer}, indices ->
