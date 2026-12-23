@@ -183,7 +183,8 @@ extension EditorNSView {
                     cellWidth: cellWidth,
                     cellHeight: effectiveCellHeight,
                     promptTransform: surface.windowId == 65534 ? presentation.textLayout?.promptTransform : nil,
-                    sourceFrameOverride: sourceFrameOverride
+                    sourceFrameOverride: sourceFrameOverride,
+                    presentedRows: surface.windowId == 65534 ? presentation.textLayout?.panes.first(where: { $0.windowID == 65534 })?.rows : nil
                 )
             }
     }

@@ -41,6 +41,94 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert PromptInput.focus_presentation(state, 65_534, 101) == state
   end
 
+  test "proportional agent_prompt_fit decodes, validates, and wraps by measured width while preserving display columns" do
+    advances =
+      for code <- 0x20..0x7E do
+        cond do
+          code in [?i, ?l, ?I] -> 35
+          code in [?W, ?M] -> 125
+          code == ?\s -> 36
+          true -> 70
+        end
+      end
+
+    ascii_bin = for a <- advances, into: <<>>, do: <<a::big-unsigned-16>>
+
+    packet =
+      <<0x07, 0x66, 65_534::16, 123::64, 12::16, 3::16, 1::8, 500::16, 85::16, 135::16,
+        ascii_bin::binary>>
+
+    assert {:ok, {:gui_action, {:agent_prompt_fit, 65_534, 123, 12, 3, metrics}}} =
+             Protocol.decode_event(packet)
+
+    assert metrics.width == 500
+
+    # Reject unknown metric kind, truncated advances, and zero advance.
+    assert {:error, :malformed} =
+             Protocol.decode_event(
+               <<0x07, 0x66, 65_534::16, 123::64, 12::16, 3::16, 2::8, 500::16, 85::16, 135::16,
+                 ascii_bin::binary>>
+             )
+
+    assert {:error, :malformed} =
+             Protocol.decode_event(
+               <<0x07, 0x66, 65_534::16, 123::64, 12::16, 3::16, 1::8, 500::16, 85::16, 135::16,
+                 binary_part(ascii_bin, 0, 188)::binary>>
+             )
+
+    zero_adv = <<0::big-unsigned-16, binary_part(ascii_bin, 2, 188)::binary>>
+
+    assert {:error, :malformed} =
+             Protocol.decode_event(
+               <<0x07, 0x66, 65_534::16, 123::64, 12::16, 3::16, 1::8, 500::16, 85::16, 135::16,
+                 zero_adv::binary>>
+             )
+
+    # Apply proportional fit and confirm W wraps at 4 chars (500 dpt) while i stays on 1 row
+    # and display columns remain Unicode columns.
+    {wide_state, _} = prompt_state("WWWWWW")
+    {wide_state, _output, _model, _lease, _registry} = present(wide_state, 12, 901)
+
+    wide_state =
+      GuiActionHandler.dispatch(wide_state, {:agent_prompt_fit, 65_534, 901, 12, 3, metrics})
+
+    wide_projection = PromptProjection.build(wide_state.workspace.agent_ui.panel, 12)
+    assert Enum.map(wide_projection.rows, & &1.text) == ["WWWW", "WW"]
+    assert wide_projection.columns == 12
+    assert {1, 2} == PromptProjection.position(wide_projection, {0, 6})
+
+    {narrow_state, _} = prompt_state(String.duplicate("i", 14))
+    {narrow_state, _output, _model, _lease, _registry} = present(narrow_state, 12, 902)
+
+    narrow_state =
+      GuiActionHandler.dispatch(narrow_state, {:agent_prompt_fit, 65_534, 902, 12, 3, metrics})
+
+    narrow_projection = PromptProjection.build(narrow_state.workspace.agent_ui.panel, 12)
+    assert [_] = narrow_projection.rows
+    assert narrow_projection.columns == 12
+    assert {0, 14} == PromptProjection.position(narrow_projection, {0, 14})
+
+    # Verify invalid /slash diagnostic stays in exact display columns after proportional wrap.
+    {slash_state, _} = prompt_state("/bogus WWWWW")
+    {slash_state, _output, _model, _lease, _registry} = present(slash_state, 12, 903)
+
+    slash_state =
+      GuiActionHandler.dispatch(slash_state, {:agent_prompt_fit, 65_534, 903, 12, 3, metrics})
+
+    slash_proj = PromptProjection.build(slash_state.workspace.agent_ui.panel, 12)
+
+    {slash_model, _lease} =
+      PromptRenderWindow.build_presented(ViewContext.from_editor_state(slash_state), 12, nil,
+        projection: slash_proj,
+        submission_owner: PromptInput.current_owner(slash_state),
+        presentation_id: 904,
+        project_files: [],
+        project_root: nil
+      )
+
+    assert [%{start_col: 0, end_col: 6}] = slash_model.diagnostic_ranges
+  end
+
   test "fit and scroll decode exact positive retained-presentation targets" do
     assert Protocol.decode_event(<<0x07, 0x66, 65_534::16, 123::64, 12::16, 3::16>>) ==
              {:ok, {:gui_action, {:agent_prompt_fit, 65_534, 123, 12, 3}}}

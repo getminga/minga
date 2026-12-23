@@ -370,8 +370,8 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return oversizedString(query, limit: Int(UInt16.max))
         case .searchReplace(let replacement), .searchReplaceAll(let replacement):
             return oversizedString(replacement, limit: Int(UInt16.max))
-        case .agentPromptFit(let windowID, _, let columns, let maxRows):
-            guard windowID == 65534, columns > 0, maxRows > 0 else {
+        case .agentPromptFit(let windowID, _, let columns, let maxRows, let proportional):
+            guard windowID == 65534, columns > 0, maxRows > 0, proportional?.isValid ?? true else {
                 return .invalidPayload("Invalid agent prompt fit")
             }
             return nil

@@ -229,6 +229,21 @@ defmodule Minga.Credo.ExplicitTargetCheckTest do
 
       assert Enum.sort(Enum.map(issues, & &1.trigger)) == triggers
     end
+
+    valid_extended =
+      """
+      defmodule MingaEditor.Frontend.Protocol.GUI do
+        def decode_gui_action(
+              @gui_action_agent_prompt_fit,
+              <<65_534::16, generation::64, columns::16, max_rows::16, 1::8, width_dpt::16,
+                fallback_narrow_dpt::16, fallback_wide_dpt::16, ascii_advances::binary-size(190)>>
+            ),
+            do: :ok
+      end
+      """
+      |> check()
+
+    assert valid_extended == []
   end
 
   test "absolute visual scroll accepts only the exact pane and presentation identity" do

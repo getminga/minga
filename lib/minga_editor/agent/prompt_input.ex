@@ -135,13 +135,22 @@ defmodule MingaEditor.Agent.PromptInput do
   defp stale_submission(state),
     do: NoticeWorkflow.publish(state, "The draft changed. Review it and send again.")
 
-  @spec fit(state(), pos_integer(), pos_integer(), pos_integer(), pos_integer()) :: state()
-  def fit(state, window_id, generation, columns, rows)
+  @spec fit(
+          state(),
+          pos_integer(),
+          pos_integer(),
+          pos_integer(),
+          pos_integer(),
+          Minga.Core.WidthOracle.Proportional.t() | nil
+        ) :: state()
+  def fit(state, window_id, generation, columns, rows, wrap_metrics \\ nil)
+
+  def fit(state, window_id, generation, columns, rows, wrap_metrics)
       when columns > 0 and columns <= 0xFFFF and rows > 0 and rows <= 0xFFFF do
     case admit(state, window_id, generation, :fit) do
       {:ok, panel, _id} ->
         if fits_resource_policy?(state, rows),
-          do: install_panel(state, Panel.fit_prompt(panel, columns, rows)),
+          do: install_panel(state, Panel.fit_prompt(panel, columns, rows, wrap_metrics)),
           else: state
 
       {:error, _reason} ->
@@ -149,7 +158,7 @@ defmodule MingaEditor.Agent.PromptInput do
     end
   end
 
-  def fit(state, _window_id, _generation, _columns, _rows), do: state
+  def fit(state, _window_id, _generation, _columns, _rows, _wrap_metrics), do: state
 
   @spec scroll(state(), pos_integer(), pos_integer(), integer()) :: state()
   def scroll(state, window_id, generation, delta) do

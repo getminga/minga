@@ -14,7 +14,8 @@ use minga_wire::outbound::{
     FrontendForeground, GitFileRef, GitSection, GuiAction, HorizontalPan, InlineObjectOperation,
     InputBarrier, InstallOutputDrawerCommand, KeyPress, LogMessage, MouseEvent, NativeOutcome,
     NativePresentationObservation, OperationNativeResult, Outbound, OutputDrawerCommand,
-    PasteEvent, PresentationLifetime, QuestionActionId, QuestionIndex, QuestionStep, QueueKind,
+    PasteEvent, PresentationLifetime, PromptProportionalMetrics, QuestionActionId, QuestionIndex,
+    QuestionStep, QueueKind,
     QueueRow, QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch,
     ScrollDirection, SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction,
     TaskReviewCommand, TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition,
@@ -562,13 +563,21 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             generation: s.u32s[0],
             item_id: s.bytes(0),
         },
-        // agent_prompt_fit: u16s[0] window, u64s[0] generation, u16s[1] columns, u16s[2] max rows.
-        op::GUI_ACTION_AGENT_PROMPT_FIT => GuiAction::AgentPromptFit {
-            window_id: s.u16s[0],
-            generation: s.u64s[0],
-            columns: s.u16s[1],
-            max_rows: s.u16s[2],
-        },
+        // agent_prompt_fit: u16s[0] window, u64s[0] generation, u16s[1] columns, u16s[2] max rows, optional bytes[0] (196 bytes) proportional metrics.
+        op::GUI_ACTION_AGENT_PROMPT_FIT => {
+            let proportional = if s.bytes[0].is_empty() {
+                None
+            } else {
+                Some(Box::new(parse_prompt_proportional_metrics(s.bytes[0])?))
+            };
+            GuiAction::AgentPromptFit {
+                window_id: s.u16s[0],
+                generation: s.u64s[0],
+                columns: s.u16s[1],
+                max_rows: s.u16s[2],
+                proportional,
+            }
+        }
         // agent_prompt_scroll: u16s[0] window, u64s[0] generation, i32s[0] delta rows.
         op::GUI_ACTION_AGENT_PROMPT_SCROLL => GuiAction::AgentPromptScroll {
             window_id: s.u16s[0],
@@ -1001,6 +1010,29 @@ fn output_command(s: &OutboundSlots<'_>) -> Option<OutputDrawerCommand> {
     Some(command)
 }
 
+fn parse_prompt_proportional_metrics(bytes: &[u8]) -> Option<PromptProportionalMetrics> {
+    if bytes.len() != PromptProportionalMetrics::ENCODED_LEN {
+        return None;
+    }
+    let read_nonzero_u16 = |offset: usize| -> Option<u16> {
+        let value = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
+        (value > 0).then_some(value)
+    };
+    let width_dpt = read_nonzero_u16(0)?;
+    let fallback_narrow_dpt = read_nonzero_u16(2)?;
+    let fallback_wide_dpt = read_nonzero_u16(4)?;
+    let mut ascii_advances = [0u16; 95];
+    for (i, slot) in ascii_advances.iter_mut().enumerate() {
+        *slot = read_nonzero_u16(6 + i * 2)?;
+    }
+    Some(PromptProportionalMetrics {
+        width_dpt,
+        fallback_narrow_dpt,
+        fallback_wide_dpt,
+        ascii_advances,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1103,5 +1135,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn agent_prompt_fit_encodes_monospaced_and_proportional_and_rejects_invalid_metrics() {
+        let mono = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_AGENT_PROMPT_FIT,
+            u16s: [65_534, 80, 12, 0],
+            u64s: [3, 0, 0, 0],
+            ..OutboundSlots::default()
+        };
+        let mono_bytes = encoded(&mono);
+        // opcode(1) + action(1) + window(2) + generation(8) + columns(2) + max_rows(2)
+        assert_eq!(mono_bytes.len(), 16);
+
+        let mut metrics_bytes = Vec::with_capacity(PromptProportionalMetrics::ENCODED_LEN);
+        metrics_bytes.extend_from_slice(&7260u16.to_be_bytes());
+        metrics_bytes.extend_from_slice(&88u16.to_be_bytes());
+        metrics_bytes.extend_from_slice(&135u16.to_be_bytes());
+        for i in 0..95u16 {
+            metrics_bytes.extend_from_slice(&(30 + i).to_be_bytes());
+        }
+        let prop = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_AGENT_PROMPT_FIT,
+            u16s: [65_534, 93, 8, 0],
+            u64s: [9, 0, 0, 0],
+            bytes: [&metrics_bytes, &[], &[]],
+            ..OutboundSlots::default()
+        };
+        let prop_bytes = encoded(&prop);
+        assert_eq!(prop_bytes.len(), 16 + 1 + PromptProportionalMetrics::ENCODED_LEN);
+        assert_eq!(prop_bytes[16], 1);
+        assert_eq!(&prop_bytes[17..19], &7260u16.to_be_bytes());
+        assert_eq!(&prop_bytes[23..25], &30u16.to_be_bytes());
+        assert_eq!(&prop_bytes[prop_bytes.len() - 2..], &124u16.to_be_bytes());
+
+        let truncated = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_AGENT_PROMPT_FIT,
+            bytes: [&metrics_bytes[..10], &[], &[]],
+            ..OutboundSlots::default()
+        };
+        assert!(build(&truncated).is_none());
+
+        let mut zero_advance = metrics_bytes;
+        zero_advance[6] = 0;
+        zero_advance[7] = 0;
+        let zeroed = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_AGENT_PROMPT_FIT,
+            bytes: [&zero_advance, &[], &[]],
+            ..OutboundSlots::default()
+        };
+        assert!(build(&zeroed).is_none());
     }
 }

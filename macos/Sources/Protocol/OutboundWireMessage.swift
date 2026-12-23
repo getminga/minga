@@ -76,8 +76,13 @@ extension OutboundAction {
             return message
         case .textPresentationState(let windowID, let presentationID, let state):
             return MingaOutboundMessage(opcode: OP_TEXT_PRESENTATION_STATE, kind: state.rawValue, u16s: [windowID], u64s: [presentationID])
-        case .agentPromptFit(let windowID, let generation, let columns, let maxRows):
-            return .guiAction(GUI_ACTION_AGENT_PROMPT_FIT, u16s: [windowID, columns, maxRows], u64s: [generation])
+        case .agentPromptFit(let windowID, let generation, let columns, let maxRows, let proportional):
+            return .guiAction(
+                GUI_ACTION_AGENT_PROMPT_FIT,
+                u16s: [windowID, columns, maxRows],
+                u64s: [generation],
+                bytes: proportional.map { [$0.encodedBytes] } ?? []
+            )
         case .agentPromptScroll(let windowID, let generation, let deltaRows):
             return .guiAction(GUI_ACTION_AGENT_PROMPT_SCROLL, u16s: [windowID], i32s: [deltaRows], u64s: [generation])
         case .scrollBatch(let windowID, let flags, let deltaLines, let direction, let seq, let anchorLine, let anchorOffset, let bufferSequence, let authoritativeScrollSeq, let foldGeneration, let contentEpoch):

@@ -1598,7 +1598,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x63 | file_dialog_result | request_id(4) + outcome(1) + path_count(2) + paths | Complete a correlated native file-dialog request |
 | 0x64 | focus_window | window_id(2) + generation(8) | Request semantic activation of the exact accessible pane; the BEAM ignores a stale pane generation |
 | 0x65 | semantic_item_activate | surface(1) + intent(1) + generation(4) + item_id_len(2) + item_id | Activate an exact completion, picker, file-tree, command-completion, timeline or Review item |
-| 0x66 | agent_prompt_fit | window_id(2) + generation(8) + columns(2) + max_rows(2) | Report the maximum physical inner text allocation for committed prompt window 65534 |
+| 0x66 | agent_prompt_fit | window_id(2) + generation(8) + columns(2) + max_rows(2) [+ metric_kind(1 = 1) + width_dpt(2) + fallback_narrow_dpt(2) + fallback_wide_dpt(2) + ascii_advances(190)] | Report the maximum physical inner text allocation for committed prompt window 65534; frontends rendering proportional composer text append decipoint width metrics (211 bytes total) so the BEAM wraps to measured text width while keeping display columns unchanged |
 | 0x67 | agent_prompt_scroll | window_id(2) + generation(8) + delta_rows(4, signed) | Scroll the committed prompt by wrapped visual rows; positive is down |
 | 0x68 | agent_tool_approval | session_id(string16) + request_id(string16) + tool_call_id(string16) + decision(1) | Resolve only the displayed session's admitted request and pending tool call |
 | 0x69 | scroll_to_visual_rank | window_id(2) + presentation_id(8) + rank(4) | Scroll the named wrapped resident pane to a visual row without moving its cursor or focus. The BEAM ignores stale presentations. |

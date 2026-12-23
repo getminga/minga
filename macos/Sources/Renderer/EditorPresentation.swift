@@ -1,3 +1,5 @@
+import AppKit
+import CoreText
 import Foundation
 import MingaProtocol
 import MingaRustCore
@@ -422,6 +424,70 @@ package struct PresentedEditorGeometry: Sendable {
     }
 }
 
+package extension PromptProportionalMetrics {
+    private struct CacheKey: Hashable {
+        let fontName: String
+        let fontSize: Int
+    }
+
+    private struct CachedTable {
+        let fallbackNarrowDpt: UInt16
+        let fallbackWideDpt: UInt16
+        let asciiAdvances: [UInt16]
+    }
+
+    @MainActor private static var tableCache: [CacheKey: CachedTable] = [:]
+
+    /// Measures exact decipoint advances for printable ASCII plus narrow/wide fallbacks using the composer font.
+    @MainActor static func measure(rectWidth: CGFloat, font: CTFont? = nil) -> PromptProportionalMetrics? {
+        guard rectWidth.isFinite, rectWidth >= 2 else { return nil }
+        let resolvedFont = font ?? (NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont)
+        let key = CacheKey(
+            fontName: CTFontCopyPostScriptName(resolvedFont) as String,
+            fontSize: Int((CTFontGetSize(resolvedFont) * 100.0).rounded())
+        )
+        let table: CachedTable
+        if let cached = tableCache[key] {
+            table = cached
+        } else {
+            func measureDpt(_ text: String) -> UInt16 {
+                let attributed = NSAttributedString(string: text, attributes: [
+                    .font: resolvedFont,
+                    .ligature: 0
+                ])
+                let line = CTLineCreateWithAttributedString(attributed)
+                let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
+                return UInt16(clamping: max(1, Int(ceil(max(advance, 0) * 10.0))))
+            }
+            var asciiAdvances: [UInt16] = []
+            asciiAdvances.reserveCapacity(Self.asciiCount)
+            var fallbackNarrow: UInt16 = 1
+            for code in Self.asciiStart..<(Self.asciiStart + UInt8(Self.asciiCount)) {
+                let width = measureDpt(String(UnicodeScalar(code)))
+                asciiAdvances.append(width)
+                fallbackNarrow = max(fallbackNarrow, width)
+            }
+            let fallbackWide = max(fallbackNarrow, max(measureDpt("漢"), measureDpt("😀")))
+            let built = CachedTable(
+                fallbackNarrowDpt: fallbackNarrow,
+                fallbackWideDpt: fallbackWide,
+                asciiAdvances: asciiAdvances
+            )
+            tableCache[key] = built
+            table = built
+        }
+        // Leave a 2 pt safety margin so subpixel rounding never clips the last glyph or caret.
+        let widthDpt = UInt16(clamping: max(1, Int(floor(max(rectWidth - 2.0, 1.0) * 10.0))))
+        let metrics = PromptProportionalMetrics(
+            widthDpt: widthDpt,
+            fallbackNarrowDpt: table.fallbackNarrowDpt,
+            fallbackWideDpt: table.fallbackWideDpt,
+            asciiAdvances: table.asciiAdvances
+        )
+        return metrics.isValid ? metrics : nil
+    }
+}
+
 /// Discardable app-layer allocation in the continuously mounted editor's coordinates.
 package struct AgentPromptPlacement: Equatable, Sendable {
     package let rect: CGRect
@@ -432,13 +498,14 @@ package struct AgentPromptPlacement: Equatable, Sendable {
         self.maximumHeight = maximumHeight
     }
 
-    package func fit(cellWidth: CGFloat, rowPitch: CGFloat, generation: UInt64) -> OutboundAction? {
+    package func fit(cellWidth: CGFloat, rowPitch: CGFloat, generation: UInt64, proportional: PromptProportionalMetrics? = nil) -> OutboundAction? {
         guard cellWidth > 0, rowPitch > 0, rect.width.isFinite, maximumHeight.isFinite,
               rect.width >= cellWidth, maximumHeight >= rowPitch else { return nil }
         return .agentPromptFit(
             windowID: 65534, generation: generation,
             columns: UInt16(clamping: Int(floor(rect.width / cellWidth))),
-            maxRows: UInt16(clamping: Int(floor(maximumHeight / rowPitch)))
+            maxRows: UInt16(clamping: Int(floor(maximumHeight / rowPitch))),
+            proportional: proportional
         )
     }
 }
