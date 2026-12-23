@@ -297,7 +297,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   defp source_uri?(drawer, uri),
     do: match?({_, _, _, ^uri, _}, DiagnosticsDrawer.source(drawer))
 
-  @spec diagnostic_rows(pid(), [Diagnostic.t()]) :: [Minga.RenderModel.UI.DiagnosticsDrawer.row()]
+  @spec diagnostic_rows(pid(), [Diagnostic.t()]) :: [DiagnosticsDrawer.row()]
   defp diagnostic_rows(buffer, diagnostics) do
     needed =
       for %Diagnostic{encoding: encoding, range: %{start_line: line}} <- diagnostics,

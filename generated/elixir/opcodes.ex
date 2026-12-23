@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 124
+  def protocol_version, do: 125
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -286,12 +286,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_act_menu, do: 0xB1
   @spec gui_file_location_action() :: non_neg_integer()
   def gui_file_location_action, do: 0xB2
-  @spec gui_diagnostics_drawer() :: non_neg_integer()
-  def gui_diagnostics_drawer, do: 0xB3
   @spec gui_output_drawer() :: non_neg_integer()
   def gui_output_drawer, do: 0xB4
-  @spec gui_quickfix_drawer() :: non_neg_integer()
-  def gui_quickfix_drawer, do: 0xB5
   @spec gui_task_review() :: non_neg_integer()
   def gui_task_review, do: 0xB6
   @spec gui_drop_result() :: non_neg_integer()
@@ -467,12 +463,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_review_ribbon_act, do: 0x79
   @spec gui_action_act_menu_target() :: non_neg_integer()
   def gui_action_act_menu_target, do: 0x7A
-  @spec gui_action_diagnostics_drawer_action() :: non_neg_integer()
-  def gui_action_diagnostics_drawer_action, do: 0x7B
   @spec gui_action_output_drawer_action() :: non_neg_integer()
   def gui_action_output_drawer_action, do: 0x7C
-  @spec gui_action_quickfix_drawer_action() :: non_neg_integer()
-  def gui_action_quickfix_drawer_action, do: 0x7D
   @spec gui_action_hover_focus() :: non_neg_integer()
   def gui_action_hover_focus, do: 0x7E
   @spec gui_action_agent_folder_recovery() :: non_neg_integer()

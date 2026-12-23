@@ -77,9 +77,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xAB | gui_agent_help | Independent Agent Help groups. Uses a 32-bit payload length and remains available while Chat is hidden. |
 | 0xB1 | gui_act_menu | Shared menu offer and its current filter, selection, and rows. |
 | 0xB2 | gui_file_location_action | macOS-only effect, outside frame transactions. Reveals a path in Finder or opens a directory in Terminal after validating the exact file-tree offer. |
-| 0xB3 | gui_diagnostics_drawer | The Diagnostics drawer's offered rows, selection and recovery actions. |
 | 0xB4 | gui_output_drawer | Messages or Warnings with matching retained rows and an exact source action. |
-| 0xB5 | gui_quickfix_drawer | The shared quickfix list in the `*quickfix*` drawer: its rows, highlight and current entry. |
 | 0xB6 | gui_task_review | The Review pane's structured task, file tree, actions and stable logical row mappings. |
 | 0xB7 | gui_drop_result | The BEAM's answer to one `drop_files` action: what happened to the drop and the sentence a screen reader speaks. |
 | 0xB8 | gui_which_key_panel | Schema-described which-key panel (`len32`) with BEAM-authored semantic icon names per entry, emitted alongside legacy `gui_which_key` (`0x72`). |
@@ -646,16 +644,6 @@ Help overlays the existing body without reserving editor rows or changing the dr
 The Help button sends named command `agent_toggle_help`; Close Help sends directional command `agent_dismiss_help`. They do not synthesize question-mark or Escape typing. Covered editing input cannot change or submit the draft, and dismissal restores the same underlying context.
 
 
-### 0xB3 `gui_diagnostics_drawer`
-
-The Diagnostics drawer shows the current file's published diagnostics in document order. Treat the offer as the identity of that publication in its editor pane. A selection or focus update must not replace the rows or move the editor cursor.
-
-The command is `len32` framed. Its payload is `offer(u64) + focused(u8) + selected_id(u64) + title(string16) + hints + empty_list + replace_rows(u8) + rows`. An offer of zero hides the drawer. A selected ID of zero means no diagnostic is selected. A blank empty-list title means no empty-state controls.
-
-With `replace_rows = 1`, install all rows for the named offer. A keyframe always replaces them. With `replace_rows = 0`, the array is empty and the frontend retains only the rows it already has for the same offer. The array carries a `u32` count. Each row is `id(u64) + severity(u8) + message(string32) + location(string16) + producer(string32)`. IDs increase in document order. Severity values are 1 error, 2 warning, 3 info, and 4 hint.
-
-Focus surface 17 uses the editor responder. The terminal placement has surface ID 29. The `diagnostics_drawer_action` GUI action (0x7B) carries `offer(u64) + kind(u8) + target(u64)`. Kind 0 closes, 1 visits the exact row ID, and 2, 3 and 4 choose Restart language server, Install a language server and Show what ran. Only a visit carries a nonzero target. The BEAM rejects stale offers and unavailable remedies.
-
 ### 0xB4 `gui_output_drawer`
 
 Open Messages to see editor activity, or Warnings to see warnings and errors. Both commands focus the same drawer. Log traffic never opens it. Closing it returns to the surface it covered without changing the daemon's raw message history.
@@ -673,16 +661,6 @@ After the scroll sequence come `level_label` and `subsystem_label` (`string16` e
 Focus surface 18 uses the editor responder. Placement ID 12 identifies the output drawer in the terminal grid. Every pointer action includes the displayed offer and stream. A source action adds the row ID. The editor checks that the row still belongs to the offered view and resolves its own source. If the row expired, nothing opens. The generic bottom-panel opcode and its dismiss/resize actions are retired.
 
 The `output_drawer_action` GUI action (0x7C) starts with `offer(u64) + stream_instance(u32) + kind(u8)`. Close (0), reset filters (5), follow latest (7), open query (10), open level chooser (11), and open subsystem chooser (12) have no payload. Visit (1) and select (9) carry a row ID (`u32`). Scroll away (6) carries the first visible row ID and a positive scroll sequence (`u32` each). Observe viewport (13) carries the first visible row ID and the committed resume generation (`u32` each); it never changes follow state. Toggle level (2) and toggle subsystem (3) carry a zero-based index (`u8`). Set query (4) carries a `string16`. Resize (8) carries a height percentage (`u8`, 10 to 60).
-
-### 0xB5 `gui_quickfix_drawer`
-
-The quickfix drawer shows the editor's shared quickfix list, which `⌃Q` in a picker, **Send to quickfix** on result rows and `:Minga review` fill. The offer is the identity of one published list. A producer that replaces the list sends a new offer; stepping with `]q` / `[q`, moving the highlight, or a change of keyboard focus only updates metadata. The drawer stays on screen after a jump, without the keyboard, so its rows keep answering clicks.
-
-The command is `len32` framed. Its payload is `offer(u64) + focused(u8) + selected_id(u32) + current_id(u32) + title(string16) + hints + replace_rows(u8) + rows`. An offer of zero hides the drawer. Rows carry no ID: a row's ID is its index plus one, and a selected or current ID of zero means none. The title names the count and the source ("Quickfix 4 · from :Minga review").
-
-With `replace_rows = 1`, install all rows for the named offer. A keyframe always replaces them. With `replace_rows = 0`, the array is empty and the frontend keeps only the rows it already has for the same offer. The array carries a `u32` count. Each row is `location(string16) + text(string32)`: the location as `path:line`, relative to the project when it is inside it, and the text found there, which may be empty.
-
-Focus surface 19 uses the editor responder. The terminal placement has surface ID 30. The `quickfix_drawer_action` GUI action (0x7D) carries `offer(u64) + kind(u8) + row(u32)`. Kind 0 closes the drawer and 1 visits the row with that ID; only a visit carries a nonzero row. The BEAM ignores an action whose offer is no longer the current list, so a click on a replaced list never visits another entry. Closing the drawer never clears the list.
 
 ### 0xB6 `gui_task_review`
 
