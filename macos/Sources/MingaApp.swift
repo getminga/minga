@@ -1137,16 +1137,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 
     private func makeQuitFarewell() -> QuitFarewell {
-        var replaced: (message: String, actions: [Wire.EmptyListAction])?
-        return QuitFarewell(
+        QuitFarewell(
             // Reduce Motion keeps the line and skips the fade.
             fadeDuration: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.3 },
             show: { [weak self] in
                 guard let self, let window = self.editorNSView?.window, window.isVisible else { return false }
-                let statusBar = self.appState.gui.statusBarState
-                replaced = (statusBar.message, statusBar.messageActions)
-                statusBar.message = Voice.farewell
-                statusBar.messageActions = []
+                self.appState.gui.statusBarState.beginFarewell(Voice.farewell)
                 return true
             },
             fade: { [weak self] duration in
@@ -1165,12 +1161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         window.animator().alphaValue = 1
                     }
                 }
-                if let previous = replaced {
-                    let statusBar = self.appState.gui.statusBarState
-                    statusBar.message = previous.message
-                    statusBar.messageActions = previous.actions
-                    replaced = nil
-                }
+                self.appState.gui.statusBarState.endFarewell()
             }
         )
     }

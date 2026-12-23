@@ -2,7 +2,7 @@ import Foundation
 
 /// Sequences the farewell (docs/design/surfaces.md, "Quitting"): the modeline says "Ciao." and the window fades as soon as the editor core approves the quit, while the core is still exiting.
 ///
-/// The app closes once both the farewell and the core are done, so a slow core exit happens behind a window that has already gone instead of one that looks frozen. An approval that is withdrawn, because the core restarted or its connection broke, brings the window back.
+/// The app closes once both the farewell and the core are done, so a slow core exit happens behind a window that has already gone instead of one that looks frozen. An approval that is withdrawn, because the core restarted or its connection broke, brings the window back. So does a core that is still running long after the fade, because an app must not stay open without a window.
 @MainActor
 package final class QuitFarewell {
     private enum State {
@@ -12,6 +12,8 @@ package final class QuitFarewell {
     }
 
     package static let messageDuration: TimeInterval = 0.45
+    /// How long the faded window may wait for the core. It exceeds the 5 seconds a supervisor gives each worker to stop.
+    package static let coreExitLimit: TimeInterval = 10
 
     private let fadeDuration: () -> TimeInterval
     private let show: () -> Bool
@@ -62,6 +64,8 @@ package final class QuitFarewell {
         if state == .showing {
             completions.append(completion)
         } else {
+            // Retires the core exit limit: the app is closing.
+            attempt &+= 1
             completion()
         }
     }
@@ -82,7 +86,12 @@ package final class QuitFarewell {
         state = .finished
         let pending = completions
         completions.removeAll()
-        pending.forEach { $0() }
+        guard pending.isEmpty else { return pending.forEach { $0() } }
+        let current = attempt
+        schedule(Self.coreExitLimit) { [weak self] in
+            guard let self, self.state == .finished, self.attempt == current else { return }
+            self.cancel()
+        }
     }
 
     /// The delays use the native run loop so they also run inside AppKit's terminateLater wait.
