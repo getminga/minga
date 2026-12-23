@@ -339,6 +339,10 @@ private enum InvestigationError: Error {
 @MainActor
 private func investigationFactories(_ probe: InvestigationProbe) -> NativeRenderFactories {
     var factories = NativeRenderFactories.production
+    factories.makeLibrary = { device in
+        (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
+            ?? NativeRenderFactories.production.makeLibrary(device)
+    }
     factories.makeTexture = { device, descriptor in
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
         probe.recordTexture(texture, descriptor: descriptor)

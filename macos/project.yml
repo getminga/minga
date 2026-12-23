@@ -315,6 +315,16 @@ targets:
         embed: true
       - target: MingaUI
       - target: MingaCore
+    postCompileScripts:
+      - name: Copy Metal shader library
+        script: |
+          mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          cp "${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib
 
   MingaApprovalHost:
     type: application
@@ -332,6 +342,17 @@ targets:
       - package: MingaProtocol
         embed: true
       - target: MingaUI
+      - target: MingaCore
+    postCompileScripts:
+      - name: Copy Metal shader library
+        script: |
+          mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          cp "${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib
 
   MingaTests:
     type: bundle.unit-test
@@ -526,6 +547,16 @@ targets:
         embed: true
       - target: MingaUI
       - target: MingaCore
+    postCompileScripts:
+      - name: Copy Metal shader library
+        script: |
+          mkdir -p "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          cp "${BUILT_PRODUCTS_DIR}/MingaCore.framework/Versions/A/Resources/default.metallib" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/MingaCore.framework/Versions/A/Resources/default.metallib
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/default.metallib
 
 schemes:
   Minga:
