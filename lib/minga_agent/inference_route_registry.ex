@@ -740,8 +740,11 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
     next_state = %{state | routes: Map.put(state.routes, spec.id, entry)}
 
-    if previous.models != entry.models or previous.status != entry.status do
+    if previous != entry do
       sync_route_statuses(next_state)
+    end
+
+    if previous.models != entry.models or previous.status != entry.status do
       discovery_changed(next_state, :result)
     end
 

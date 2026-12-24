@@ -1287,29 +1287,37 @@ defmodule MingaAgent.ModelDiscovery do
   @spec publish_context(state(), term()) :: state()
   defp publish_context(state, :shared) do
     context = Map.fetch!(state.contexts, :shared)
-    write_shared_configured(context)
-    write_snapshot(:shared, context, context.candidates, session_notice(context, nil))
+    configured_changed? = write_shared_configured(context)
+
+    broadcasted? =
+      write_snapshot(:shared, context, context.candidates, session_notice(context, nil))
+
+    if configured_changed? and not broadcasted? do
+      broadcast_shared_change(context)
+    end
+
     publish_registered_sessions(state, :shared)
   end
 
   defp publish_context(state, key), do: publish_registered_sessions(state, key)
 
-  @spec write_shared_configured(context()) :: :ok
+  @spec write_shared_configured(context()) :: boolean()
   defp write_shared_configured(%{configured: {model_spec, result}} = context) do
     versions = {context.version, context.oauth_version, context.api_version}
 
-    :ets.insert(
-      @table,
+    row =
       {:shared_configured, context.generation, versions, context.route_revision,
        context.route_version, context.route_guards, model_spec, result}
-    )
 
-    :ok
+    existing = :ets.lookup(@table, :shared_configured)
+    :ets.insert(@table, row)
+    existing != [row]
   end
 
   defp write_shared_configured(_context) do
+    existing = :ets.lookup(@table, :shared_configured)
     :ets.delete(@table, :shared_configured)
-    :ok
+    existing != []
   end
 
   @spec publish_registered_sessions(state(), term()) :: state()
@@ -1332,7 +1340,7 @@ defmodule MingaAgent.ModelDiscovery do
     candidates = Enum.map(current, &%{&1 | current: true}) ++ remaining
 
     notice = session_notice(context, selection)
-    write_snapshot(session, context, candidates, notice)
+    _ = write_snapshot(session, context, candidates, notice)
     state
   end
 
@@ -1356,7 +1364,8 @@ defmodule MingaAgent.ModelDiscovery do
     end
   end
 
-  @spec write_snapshot(pid() | :shared, context(), [ModelCandidate.t()], String.t() | nil) :: :ok
+  @spec write_snapshot(pid() | :shared, context(), [ModelCandidate.t()], String.t() | nil) ::
+          boolean()
   defp write_snapshot(target, context, candidates, notice) do
     versions = {context.version, context.oauth_version, context.api_version}
 
@@ -1368,6 +1377,8 @@ defmodule MingaAgent.ModelDiscovery do
           {target, context.generation, versions, context.route_revision, context.route_version,
            candidates, notice, validity, context.route_guards, publication}
         )
+
+        false
 
       old ->
         for {^target, _, _, _, _, _, _, validity, _, _} <- old, do: :atomics.put(validity, 1, 0)
@@ -1381,12 +1392,13 @@ defmodule MingaAgent.ModelDiscovery do
            candidates, notice, validity, context.route_guards, publication}
         )
 
-        unless old == [] and candidates == [] and is_nil(notice) do
+        if old == [] and candidates == [] and is_nil(notice) do
+          false
+        else
           broadcast_snapshot_change(target, context, publication)
+          true
         end
     end
-
-    :ok
   end
 
   @spec broadcast_snapshot_change(pid() | :shared, context(), pos_integer()) :: :ok

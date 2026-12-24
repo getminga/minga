@@ -344,6 +344,111 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     end
   end
 
+  test "ModelDiscovery broadcasts :agent_shared_model_discovery_changed when only :shared_configured changes and invalidates ETS on credential_file_changed" do
+    terminate_shared_discovery = fn ->
+      case Process.whereis(MingaAgent.ModelDiscovery) do
+        pid when is_pid(pid) ->
+          _ =
+            DynamicSupervisor.terminate_child(MingaAgent.ModelDiscovery.Supervisor, pid)
+
+          :ok
+
+        nil ->
+          :ok
+      end
+    end
+
+    terminate_shared_discovery.()
+
+    prev_model = Minga.Config.Options.get(:agent_model)
+    prev_thinking = Minga.Config.Options.get(:agent_thinking_level)
+    credentials_path = MingaAgent.Credentials.credentials_path([])
+    had_credentials? = File.exists?(credentials_path)
+    prev_credentials = if had_credentials?, do: File.read!(credentials_path), else: nil
+
+    on_exit(fn ->
+      {:ok, _} = Minga.Config.Options.set(:agent_model, prev_model)
+      {:ok, _} = Minga.Config.Options.set(:agent_thinking_level, prev_thinking)
+
+      if had_credentials? do
+        File.write!(credentials_path, prev_credentials)
+      else
+        File.rm(credentials_path)
+      end
+
+      terminate_shared_discovery.()
+    end)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+
+    assert :ok = MingaAgent.Credentials.store("openai", "sk-shared-discovery-test")
+
+    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+
+    assert {:ok, candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+
+    assert {:ok, %MingaAgent.Credentials.Snapshot{}} =
+             MingaAgent.ModelDiscovery.cached_shared_credentials()
+
+    reasoning_candidate =
+      Enum.find(candidates, fn candidate ->
+        candidate.selection.route.request_provider == :openai and
+          Enum.count(candidate.selection.policy.reasoning.options, &(&1 != "default")) >= 2
+      end)
+
+    assert reasoning_candidate != nil
+    model_spec = MingaAgent.ModelSelection.id(reasoning_candidate.selection)
+
+    [level1, level2 | _] =
+      Enum.reject(reasoning_candidate.selection.policy.reasoning.options, &(&1 == "default"))
+
+    drain_shared_discovery_events()
+    {:ok, _} = Minga.Config.Options.set(:agent_model, model_spec)
+    {:ok, _} = Minga.Config.Options.set(:agent_thinking_level, level1)
+    assert_receive {:minga_event, :agent_shared_model_discovery_changed, %{}}
+
+    assert {:ok, {:ok, %{policy: %{reasoning: %{effort: ^level1}}}}} =
+             await_shared_configured(model_spec, level1)
+
+    # Flush any prior broadcasts before changing only :agent_thinking_level.
+    drain_shared_discovery_events()
+
+    {:ok, _} = Minga.Config.Options.set(:agent_thinking_level, level2)
+    assert_receive {:minga_event, :agent_shared_model_discovery_changed, %{}}
+
+    assert {:ok, ^candidates, _notice, _token} = MingaAgent.ModelDiscovery.cached_shared()
+
+    assert {:ok, {:ok, %{policy: %{reasoning: %{effort: ^level2}}}}} =
+             MingaAgent.ModelDiscovery.cached_shared_configured(model_spec)
+
+    File.rm!(credentials_path)
+    :ok = MingaAgent.ModelDiscovery.credential_file_changed(credentials_path, :api_key)
+
+    assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_credentials()
+    assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_configured(model_spec)
+  end
+
+  defp await_shared_configured(model_spec, effort) do
+    case MingaAgent.ModelDiscovery.cached_shared_configured(model_spec) do
+      {:ok, {:ok, %{policy: %{reasoning: %{effort: ^effort}}}}} = result ->
+        result
+
+      _waiting ->
+        assert_receive {:minga_event, :agent_shared_model_discovery_changed, %{}}
+        await_shared_configured(model_spec, effort)
+    end
+  end
+
+  defp drain_shared_discovery_events do
+    receive do
+      {:minga_event, :agent_shared_model_discovery_changed, %{}} ->
+        drain_shared_discovery_events()
+    after
+      0 -> :ok
+    end
+  end
+
   defp collect_credential_calls(owner, calls) do
     receive do
       {:trace, _pid, :call, call} ->

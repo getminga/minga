@@ -651,5 +651,55 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
       assert_receive {:observed_on_event, {:unavailable, :unregistered, _msg}, {:ok, %{}}}
       assert_receive {:DOWN, ^sub_ref, :process, ^subscriber, :normal}
     end
+
+    test "syncs ETS :route_entries when install_initial_catalog clears models_pending? with unchanged empty models and unknown status",
+         %{registry: registry} do
+      defmodule DeferredCatalogRoute do
+        @behaviour MingaAgent.InferenceRoute
+
+        @impl true
+        @spec models(keyword()) :: [MingaAgent.InferenceRoute.Model.t()]
+        def models(config), do: FixtureInferenceRoute.models(config)
+
+        @impl true
+        @spec saved_catalog(keyword()) :: {Status.t(), [MingaAgent.InferenceRoute.Model.t()]}
+        def saved_catalog(_config), do: {Status.unknown(), []}
+
+        @impl true
+        @spec availability(String.t(), MingaAgent.InferenceRoute.route_credential()) ::
+                MingaAgent.InferenceRoute.availability()
+        def availability(id, cred), do: FixtureInferenceRoute.availability(id, cred)
+
+        @impl true
+        @spec stream(MingaAgent.InferenceRoute.Request.t()) ::
+                {:ok, MingaAgent.InferenceRoute.Response.t()} | {:error, term()}
+        def stream(request), do: FixtureInferenceRoute.stream(request)
+
+        @impl true
+        @spec classify_error(term()) :: {MingaAgent.Event.Error.kind(), String.t()}
+        def classify_error(reason), do: FixtureInferenceRoute.classify_error(reason)
+      end
+
+      {:ok, _reporter} =
+        InferenceRouteRegistry.register(registry,
+          source: {:extension, :deferred_sync},
+          id: "deferred-sync",
+          module: DeferredCatalogRoute,
+          display_name: "Deferred Sync"
+        )
+
+      assert {:ok, %Entry{models_pending?: true} = pending} =
+               InferenceRouteRegistry.cached_lookup(registry, "deferred-sync")
+
+      assert {:ok, %Entry{models_pending?: false}} =
+               InferenceRouteRegistry.install_initial_catalog(
+                 registry,
+                 pending,
+                 {Status.unknown(), []}
+               )
+
+      assert {:ok, %Entry{models_pending?: false}} =
+               InferenceRouteRegistry.cached_lookup(registry, "deferred-sync")
+    end
   end
 end
