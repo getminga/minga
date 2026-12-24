@@ -313,11 +313,11 @@ defmodule Minga.Config.Writer do
   @spec flush_state(state()) :: state()
   defp flush_state(%{reloading?: true} = state), do: state
 
-  defp flush_state(%{path: path, values: values} = state) do
-    case write_values(path, values) do
-      :ok ->
-        %{state | dirty?: false}
-
+  defp flush_state(%{path: path, values: values, load_error: load_error} = state) do
+    with :ok <- verify_loaded_overlay(load_error),
+         :ok <- write_values(path, values) do
+      %{state | dirty?: false}
+    else
       {:error, reason} ->
         Minga.Log.warning(
           :config,
@@ -677,8 +677,8 @@ defmodule Minga.Config.Writer do
 
   @spec preflight_missing_parent_ancestor(String.t(), binary()) :: :ok | {:error, term()}
   defp preflight_missing_parent_ancestor(dir, bytes) do
-    with {:ok, ancestor} <- nearest_existing_ancestor(dir) do
-      probe_target = unique_probe_target(ancestor)
+    with {:ok, ancestor} <- nearest_existing_ancestor(dir),
+         {:ok, probe_target} <- unique_probe_target(ancestor) do
       run_native_preflight_probe(probe_target, bytes)
     end
   end
@@ -701,14 +701,20 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec unique_probe_target(String.t()) :: String.t()
-  defp unique_probe_target(ancestor) do
+  @spec unique_probe_target(String.t(), non_neg_integer()) :: {:ok, String.t()} | {:error, term()}
+  defp unique_probe_target(ancestor, attempts_left \\ 8)
+
+  defp unique_probe_target(_ancestor, 0), do: {:error, :eexist}
+
+  defp unique_probe_target(ancestor, attempts_left) do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
     candidate = Path.join(ancestor, ".minga-preflight-#{suffix}")
 
-    if File.lstat(candidate) == {:error, :enoent},
-      do: candidate,
-      else: unique_probe_target(ancestor)
+    case File.lstat(candidate) do
+      {:error, :enoent} -> {:ok, candidate}
+      {:error, reason} -> {:error, reason}
+      {:ok, _stat} -> unique_probe_target(ancestor, attempts_left - 1)
+    end
   end
 
   @spec run_native_preflight_probe(String.t(), binary()) :: :ok | {:error, term()}

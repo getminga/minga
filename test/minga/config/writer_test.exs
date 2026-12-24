@@ -263,6 +263,10 @@ defmodule Minga.Config.WriterTest do
       assert {:error, :eacces} = Writer.clear_options(wo_writer, [:theme])
       assert band(File.stat!(wo_path).mode, 0o7777) == 0o200
       File.chmod!(wo_path, 0o600)
+
+      # Even after chmod 0o600, a writer that failed initial read must not clobber existing settings on flush.
+      assert :ok = Writer.persist(wo_writer, :font_size, 14)
+      assert :ok = Writer.flush(wo_writer)
       assert File.read!(wo_path) == wo_original
 
       # Hard-linked file
@@ -357,6 +361,23 @@ defmodule Minga.Config.WriterTest do
                Writer.preflight_clear(unsafe_writer, [:theme], missing_gui)
 
       refute File.exists?(missing_sub)
+
+      # Missing parent under a 0o200 (no +x) ancestor returns :eacces promptly without hanging
+      no_exec_ancestor = Path.join(root, "no_exec_0200_ancestor")
+      File.mkdir_p!(no_exec_ancestor)
+      File.chmod!(no_exec_ancestor, 0o200)
+      on_exit(fn -> File.chmod(no_exec_ancestor, 0o755) end)
+      no_exec_missing_gui = Path.join(no_exec_ancestor, "missing_sub/gui_settings.exs")
+
+      no_exec_writer =
+        start_supervised!({Writer, name: nil, path: no_exec_missing_gui, debounce_ms: 10_000},
+          id: :no_exec_missing_parent
+        )
+
+      assert :ok = Writer.persist(no_exec_writer, :wrap, true)
+
+      assert {:error, :eacces} =
+               Writer.preflight_clear(no_exec_writer, [:theme], no_exec_missing_gui)
     end
 
     test "NativeAtomicSave commit_observer reports participant and confirmed abort when owner exits mid-check" do
