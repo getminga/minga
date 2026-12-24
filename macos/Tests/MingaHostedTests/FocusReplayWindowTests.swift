@@ -475,7 +475,7 @@ struct FocusReplayWindowTests {
         if !prefix.isEmpty {
             #expect(wide["drawer.modePrefix"]?.text == "[\(prefix)]")
         }
-        #expect(recorder.frames.contains { $0.name == "drawer.hint" && $0.text == "⌃T pin" })
+        #expect(recorder.frames.contains { $0.name == "drawer.hint" && $0.text == "pin ⌃T" })
         let wideQueryWidth = try #require(wide["prompt.query"]).frame.width
         #expect(wideQueryWidth > 80)
 

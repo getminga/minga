@@ -250,7 +250,7 @@ public struct AgentApprovalCard: View {
         Button {
             sendAction?(.decide(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: action.decision))
         } label: {
-            HStack(spacing: ConversationMetrics.pillContentGap) {
+            HStack(spacing: Spacing.md) {
                 if prominent {
                     Image(systemName: "checkmark")
                         .font(Typography.font(.body, weight: .semibold))
@@ -284,32 +284,16 @@ public struct AgentApprovalCard: View {
 
     // MARK: - Key hint
 
-    /// How to reach the card's keys from the composer, split into individual keycap pills so repeated tokens like "esc esc" read clearly instead of as a typo.
+    /// How to reach the card's keys from the composer, rendered as plain monospaced glyphs separated by spacing.
     private func approvalKeyHint(_ hint: AgentComposerHint) -> some View {
         let keyTokens = hint.keys.split(whereSeparator: \.isWhitespace).map(String.init)
-        let keycapShape = RoundedRectangle(cornerRadius: Radius.sm)
-        let keycapFillOpacity = theme.isLightSurface
-            ? ConversationMetrics.userCardFillOpacityLight
-            : ConversationMetrics.userCardFillOpacity
-        let keycapBorderOpacity = theme.isLightSurface
-            ? ConversationMetrics.userCardBorderOpacityLight
-            : ConversationMetrics.userCardBorderOpacity
 
         return HStack(spacing: Spacing.sm) {
             HStack(spacing: Spacing.xs) {
                 ForEach(Array(keyTokens.enumerated()), id: \.offset) { _, token in
                     Text(token)
-                        .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                        .font(Typography.font(.small, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.agentTextFg)
-                        .padding(.horizontal, Spacing.sm)
-                        .padding(.vertical, Spacing.hairline)
-                        .background(keycapShape.fill(theme.roleColor(.surfaceRaised).opacity(keycapFillOpacity)))
-                        .overlay(
-                            keycapShape.strokeBorder(
-                                theme.roleColor(.border).opacity(keycapBorderOpacity),
-                                lineWidth: Spacing.pixel
-                            )
-                        )
                 }
             }
             Text(hint.action)

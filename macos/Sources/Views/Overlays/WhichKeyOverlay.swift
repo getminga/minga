@@ -208,28 +208,28 @@ public struct WhichKeyOverlay: View {
     @ViewBuilder
     private func hintButton(_ hint: Wire.WhichKeyHint) -> some View {
         let offered = state.model
-        let pill = HStack(alignment: .center, spacing: Spacing.xs) {
-            hintKey(hint.key)
+        let pill = HStack(alignment: .center, spacing: Spacing.md) {
             Text(hint.label)
                 .font(Typography.font(.body))
                 .foregroundStyle(theme.roleColor(.textMuted))
+            hintKey(hint.key)
         }
         .padding(.horizontal, WhichKeyMetrics.pillSidePadding)
         .frame(height: WhichKeyMetrics.pillHeight)
         .background(
-            Capsule()
+            RoundedRectangle(cornerRadius: Radius.md)
                 .fill(isLightTheme ? theme.editorBg.opacity(0.80) : theme.editorFg.opacity(0.09))
         )
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: Radius.md)
                 .strokeBorder(
                     isLightTheme ? theme.roleColor(.border).opacity(0.45) : theme.editorFg.opacity(0.16),
                     lineWidth: Spacing.pixel
                 )
         )
-        .contentShape(Capsule())
+        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         .fixedSize(horizontal: true, vertical: false)
-        .anatomyPart("whichKey.hint", text: "\(hint.key) \(hint.label)", font: .body)
+        .anatomyPart("whichKey.hint", text: "\(hint.label) \(hint.key)", font: .body)
 
         if let action = hintAction(for: hint.key, offered: offered) {
             Button(action: {
@@ -272,12 +272,12 @@ public struct WhichKeyOverlay: View {
     private func hintKey(_ key: String) -> some View {
         if key == "⌫" {
             Image(systemName: "delete.left")
-                .font(Typography.font(.body, weight: .semibold))
+                .font(Typography.font(.small, weight: .semibold))
                 .foregroundStyle(theme.roleColor(.focus))
                 .accessibilityLabel("Backspace")
         } else {
             Text(key)
-                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
                 .foregroundStyle(theme.roleColor(.focus))
         }
     }
@@ -323,7 +323,7 @@ public struct WhichKeyOverlay: View {
         .padding(.horizontal, Spacing.md)
         .frame(height: WhichKeyMetrics.pillHeight)
         .background(
-            Capsule()
+            RoundedRectangle(cornerRadius: Radius.md)
                 .fill(
                     isCurrent
                         ? theme.roleColor(.focus).opacity(ListDrawerFill.tint)
@@ -331,7 +331,7 @@ public struct WhichKeyOverlay: View {
                 )
         )
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: Radius.md)
                 .strokeBorder(
                     isCurrent
                         ? theme.roleColor(.focus).opacity(0.28)
@@ -339,7 +339,7 @@ public struct WhichKeyOverlay: View {
                     lineWidth: Spacing.pixel
                 )
         )
-        .contentShape(Capsule())
+        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
 
         if isCurrent {
             chip

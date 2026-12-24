@@ -94,14 +94,8 @@ box, grid, overlay, scrolledwindow, viewport {{ background-color: transparent; }
 }
 
 fn notifications() -> String {
-    let (lg, md, sm, xs, hairline) = (
-        spacing::LG,
-        spacing::MD,
-        spacing::SM,
-        spacing::XS,
-        spacing::HAIRLINE,
-    );
-    let (card_radius, action_radius) = (radius::LG, radius::SM);
+    let (lg, md, xs, hairline) = (spacing::LG, spacing::MD, spacing::XS, spacing::HAIRLINE);
+    let (card_radius, button_radius) = (radius::LG, radius::MD);
     // The error card's button chips are 24 pt tall (docs/design/anatomy.md, "Error card").
     let chip_height = 24;
     format!(
@@ -132,7 +126,7 @@ fn notifications() -> String {
 .minga-notification-close {{ padding: {hairline}px {xs}px; color: @minga_text_muted; }}
 button.minga-notification-action {{
   padding: {hairline}px {md}px;
-  border-radius: {action_radius}px;
+  border-radius: {button_radius}px;
   color: @minga_focus;
   background: alpha(@minga_focus, 0.14);
 }}
@@ -141,22 +135,17 @@ button.minga-notification-action:hover {{ background: alpha(@minga_focus, 0.24);
 separator.minga-notification-rule {{ margin: 0 -{lg}px; background: @minga_border; min-height: 1px; }}
 button.minga-notification-chip {{
   min-height: {chip_height}px;
-  padding: 0 {sm}px;
-  border-radius: {action_radius}px;
+  padding: 0 {md}px;
+  border-radius: {button_radius}px;
   background: alpha(@minga_focus, 0.14);
 }}
 button.minga-notification-chip:hover {{ background: alpha(@minga_focus, 0.24); }}
 .minga-notification-chip-label {{ color: @minga_focus; font-weight: 500; }}
-.minga-notification-keycap {{
-  padding: 0 {xs}px;
-  border-radius: {action_radius}px;
-  background: @minga_surface_bar;
-  color: @minga_text_muted;
-}}
+.minga-notification-key {{ color: @minga_text_muted; font-weight: 600; }}
 button.minga-notification-more {{
   padding: {xs}px {md}px;
   border: 1px solid @minga_border;
-  border-radius: {card_radius}px;
+  border-radius: {button_radius}px;
   background: @minga_surface_raised;
 }}
 button.minga-notification-more:hover {{ background: mix(@minga_surface_raised, @minga_text, 0.08); }}
@@ -452,7 +441,7 @@ fn shell() -> String {
         spacing::LG,
         spacing::MD,
     );
-    let (radius_lg, radius_md, radius_sm) = (radius::LG, radius::MD, radius::SM);
+    let (radius_lg, radius_md) = (radius::LG, radius::MD);
     let emphasis = TypeStep::Emphasis.px();
     let body = TypeStep::Body.px();
     let small = TypeStep::Small.px();
@@ -493,7 +482,7 @@ minga-editor:focus:focus-visible {{ outline: none; }}
 .minga-resync-label {{ font-size: {small}px; color: @minga_text; }}
 .minga-resync-retry {{
   padding: {xs}px {sm}px;
-  border-radius: {radius_sm}px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_border, 0.25);
   color: @minga_text;
 }}
@@ -520,7 +509,7 @@ fn which_key() -> String {
         spacing::LG,
         spacing::XL,
     );
-    let radius_lg = radius::LG;
+    let (radius_md, radius_lg) = (radius::MD, radius::LG);
     format!(
         "
 .minga-which-key {{
@@ -555,7 +544,7 @@ fn which_key() -> String {
 button.minga-wk-crumb, .minga-wk-crumb {{
   min-height: {pitch}px;
   padding: 0 {md}px;
-  border-radius: 999px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_text, 0.09);
   border: 1px solid alpha(@minga_text, 0.16);
 }}
@@ -588,7 +577,7 @@ button.minga-wk-crumb:backdrop, .minga-wk-crumb:backdrop,
 button.minga-wk-hint {{
   min-height: {pitch}px;
   padding: 0 {pill_pad_h}px;
-  border-radius: 999px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_text, 0.09);
   border: 1px solid alpha(@minga_text, 0.16);
 }}
@@ -750,7 +739,6 @@ pub fn agent_composer() -> String {
     let pad14 = lg + hairline;
     let row_pad3 = xs - pixel;
     let ctrl_h = pitch - hairline;
-    let pill_r = ctrl_h / 2;
     let action_sz = pitch;
     let action_r = action_sz / 2;
     let comp_row_h = pitch + xs;
@@ -785,7 +773,7 @@ button.minga-composer-attach:hover {{ background-color: alpha(@minga_text, 0.08)
 button.minga-composer-attach:active {{ background-color: alpha(@minga_text, 0.14); }}
 button.minga-composer-attach.minga-composer-attach-active {{
   padding: 0 {sm}px;
-  border-radius: {pill_r}px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_focus, 0.14);
   color: @minga_focus;
 }}
@@ -797,7 +785,7 @@ button.minga-composer-attach:backdrop {{ color: @minga_text_muted; }}
 button.minga-model-pill {{
   min-height: {ctrl_h}px;
   padding: 0 {md}px;
-  border-radius: {pill_r}px;
+  border-radius: {radius_md}px;
   background-color: transparent;
   color: mix(@minga_text, @minga_text_muted, 0.45);
 }}
@@ -927,7 +915,7 @@ fn agent_approvals_questions() -> String {
     let pad14 = lg + hairline;
     let pill_h = 26;
     let pill_r = radius_md;
-    let question_pill_r = (pitch + xs) / 2;
+    let question_pill_r = radius_md;
     let small = TypeStep::Small.px();
     let body = TypeStep::Body.px();
     let emphasis = TypeStep::Emphasis.px();
@@ -938,7 +926,6 @@ fn agent_approvals_questions() -> String {
     let approval_border = conversation::APPROVAL_BORDER_OPACITY;
     let user_fill = conversation::USER_CARD_FILL_OPACITY;
     let user_fill_light = conversation::USER_CARD_FILL_OPACITY_LIGHT;
-    let user_border = conversation::USER_CARD_BORDER_OPACITY;
     let user_border_light = conversation::USER_CARD_BORDER_OPACITY_LIGHT;
     format!(
         "
@@ -1080,19 +1067,10 @@ button.minga-approval-btn.minga-approval-btn-deny:disabled {{
   border-color: alpha(@minga_focus, 0.45);
   color: @minga_text;
 }}
-.minga-approval-hint-keycap {{
+.minga-approval-hint-key {{
   font-size: {small}px;
-  font-weight: 500;
+  font-weight: 600;
   color: @minga_text;
-  padding: {hairline}px {sm}px;
-  border-radius: {radius_sm}px;
-  background-color: alpha(@minga_surface_raised, {user_fill});
-  border: 1px solid alpha(@minga_border, {user_border});
-}}
-.minga-agent-chat.minga-light-theme .minga-approval-hint-keycap,
-.minga-subagent-peek.minga-light-theme .minga-approval-hint-keycap {{
-  background-color: alpha(@minga_surface_raised, {user_fill_light});
-  border-color: alpha(@minga_border, {user_border_light});
 }}
 .minga-approval-hint-action {{
   font-size: {body}px;
@@ -1286,8 +1264,7 @@ fn agent_conversation() -> String {
         spacing::LG,
         spacing::XL,
     );
-    let (radius_sm, radius_md, radius_lg, radius_xl) =
-        (radius::SM, radius::MD, radius::LG, radius::XL);
+    let (radius_sm, radius_md, radius_lg) = (radius::SM, radius::MD, radius::LG);
     let (rail_rule_w, rail_hdr_v, rail_body_top, rail_body_bot, rail_row_min, sticky_v, sticky_h) = (
         conversation::RAIL_RULE_WIDTH_PX,
         conversation::RAIL_HEADER_PADDING_V_PX,
@@ -1305,7 +1282,6 @@ fn agent_conversation() -> String {
     let pad11 = lg - pixel;
     let tool_h = pitch + hairline;
     let pill_h = pitch + xs;
-    let pill_r = pill_h / 2;
     let detail_ml = xl + sm;
     let caption = TypeStep::Caption.px();
     let small = TypeStep::Small.px();
@@ -1369,7 +1345,7 @@ fn agent_conversation() -> String {
 .minga-agent-chat button.minga-agent-remedy-btn {{
   min-height: {pill_h}px;
   padding: 0 {pad11}px;
-  border-radius: {pill_r}px;
+  border-radius: {radius_md}px;
   background-image: none;
   box-shadow: none;
   border: 1px solid alpha(@minga_focus, 0.45);
@@ -1430,7 +1406,7 @@ fn agent_conversation() -> String {
 .minga-agent-chat button.minga-agent-earlier-btn {{
   min-height: {pitch}px;
   padding: {xs}px {md}px;
-  border-radius: {radius_xl}px;
+  border-radius: {radius_md}px;
   background-image: none;
   box-shadow: none;
   background-color: {raised_card};
@@ -1662,7 +1638,7 @@ button.minga-agent-sticky-bar:hover {{
 .minga-agent-chat button.minga-agent-approval-primary {{
   min-height: {pill_h}px;
   padding: 0 {pad11}px;
-  border-radius: {pill_r}px;
+  border-radius: {radius_md}px;
   background-image: none;
   border: none;
   box-shadow: none;
@@ -1675,7 +1651,7 @@ button.minga-agent-sticky-bar:hover {{
 .minga-agent-chat button.minga-agent-approval-action {{
   min-height: {pill_h}px;
   padding: 0 {pad11}px;
-  border-radius: {pill_r}px;
+  border-radius: {radius_md}px;
   background-image: none;
   border: 1px solid alpha(@minga_border, 0.55);
   box-shadow: none;
@@ -1756,7 +1732,7 @@ button.minga-agent-sticky-bar:hover {{
   min-height: {pitch}px;
   margin-bottom: {md}px;
   padding: {sm}px {lg}px;
-  border-radius: {radius_xl}px;
+  border-radius: {radius_md}px;
   background-image: none;
   box-shadow: none;
   background-color: alpha({raised_card}, 0.96);
@@ -1878,7 +1854,7 @@ button.minga-agent-queue-circle-btn.minga-agent-queue-circle-primary:hover {{
 button.minga-agent-queue-send-pill {{
   min-height: {pitch}px;
   padding: 0 {md}px;
-  border-radius: {circle_r}px;
+  border-radius: {radius_md}px;
   background-image: none;
   border: none;
   box-shadow: none;
@@ -1974,6 +1950,7 @@ button.minga-subagent-close-btn {{
 button.minga-subagent-close-btn.minga-subagent-close-pill {{
   min-width: 0;
   padding: 0 {pad11}px;
+  border-radius: {radius_md}px;
 }}
 button.minga-subagent-close-btn:hover {{
   background-color: alpha(@minga_text, 0.14);
@@ -2047,7 +2024,7 @@ button.minga-subagent-compose-btn {{
 button.minga-subagent-send-btn {{
   min-height: {pill_h}px;
   padding: 0 {pad11}px;
-  border-radius: {pill_r}px;
+  border-radius: {radius_md}px;
   background-image: none;
   border: none;
   box-shadow: none;
@@ -2194,10 +2171,6 @@ fn task_review() -> String {
         metrics::task_review::PILL_PADDING_H_PX,
         metrics::task_review::PILL_GAP_PX,
         metrics::task_review::OVERFLOW_BUTTON_SIZE_PX,
-        metrics::task_review::KEYCAP_MIN_WIDTH_PX,
-        metrics::task_review::KEYCAP_HEIGHT_PX,
-        metrics::task_review::KEYCAP_PADDING_H_PX,
-        metrics::task_review::KEYCAP_RADIUS_PX,
         metrics::task_review::HUNK_LEADING_PX,
         metrics::task_review::DIFF_CONTAINER_RADIUS_PX,
         metrics::task_review::DIFF_LINE_HEIGHT_PX,
@@ -2213,7 +2186,7 @@ fn task_review() -> String {
     );
     let radius_sm = radius::SM;
     let row_pad_lead = tr.1 - md;
-    let row_pad_change = tr.15 - md;
+    let row_pad_change = tr.11 - md;
     let caption = TypeStep::Caption.px();
     let small = TypeStep::Small.px();
     let completion = TypeStep::Completion.px();
@@ -2331,18 +2304,18 @@ button.minga-review-close-pill:hover {{
 button.minga-review-close-pill:active {{
   background-color: alpha(@minga_text, 0.14);
 }}
-.minga-review-keycap {{
-  min-width: {keycap_w}px;
-  min-height: {keycap_h}px;
-  padding: 0 {keycap_pad_h}px;
-  border-radius: {keycap_r}px;
-  background-color: @minga_surface_bar;
-  border: {pixel}px solid alpha(@minga_border, 0.45);
+.minga-review-key-glyph {{
   color: @minga_text_muted;
-  font-size: {caption}px;
+  font-size: {small}px;
   font-weight: 600;
 }}
-.minga-task-review:backdrop .minga-review-keycap {{
+button.minga-review-decision-pill.minga-review-pill-keep .minga-review-key-glyph {{
+  color: alpha(@minga_done, 0.75);
+}}
+button.minga-review-decision-pill.minga-review-pill-diff-active .minga-review-key-glyph {{
+  color: alpha(@minga_minga, 0.75);
+}}
+.minga-task-review:backdrop .minga-review-key-glyph {{
   color: alpha(@minga_text_muted, 0.72);
 }}
 .minga-review-summary-card {{
@@ -2530,13 +2503,9 @@ button.minga-review-row-btn:disabled {{ background-color: transparent; opacity: 
         pill_pad_h = tr.8,
         pill_gap = tr.9,
         overflow_sz = tr.10,
-        keycap_w = tr.11,
-        keycap_h = tr.12,
-        keycap_pad_h = tr.13,
-        keycap_r = tr.14,
-        pill_r = tr.16,
-        diff_line_h = tr.17,
-        pill_bottom = tr.18,
+        pill_r = tr.12,
+        diff_line_h = tr.13,
+        pill_bottom = tr.14,
     )
 }
 
@@ -2577,9 +2546,10 @@ fn tasks_drawer() -> String {
         spacing::XXL,
         spacing::PANEL,
     );
-    let (radius_sm, radius_xl) = (radius::SM, radius::XL);
+    let (radius_sm, radius_md) = (radius::SM, radius::MD);
     let pitch = metrics::ROW_PITCH;
     let inner_lead = side.saturating_sub(edge);
+    let small = TypeStep::Small.px();
     let body = TypeStep::Body.px();
     let emphasis = TypeStep::Emphasis.px();
     format!(
@@ -2645,7 +2615,7 @@ fn tasks_drawer() -> String {
 button.minga-tasks-hint-btn.minga-tasks-hint-pill {{
   min-height: {pill_h}px;
   padding: 0 {pill_side}px;
-  border-radius: {radius_xl}px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_text, {fill_chip});
   background-image: none;
   box-shadow: none;
@@ -2656,8 +2626,8 @@ button.minga-tasks-hint-btn.minga-tasks-hint-pill:active {{ background-color: al
 .minga-tasks-drawer:backdrop button.minga-tasks-hint-btn.minga-tasks-hint-pill {{
   background-color: alpha(@minga_text, 0.045);
 }}
-.minga-tasks-hint-key {{ font-size: {body}px; font-weight: 600; color: @minga_focus; }}
-.minga-tasks-hint-key-filter {{ font-size: {body}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-hint-key {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-hint-key-filter {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
 .minga-tasks-hint-label {{ font-size: {body}px; color: @minga_text; }}
 .minga-tasks-hint-label-filter {{ font-size: {body}px; color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-hint-key,
@@ -2747,14 +2717,14 @@ button.minga-tasks-action-btn:active {{ background-color: alpha(@minga_text, 0.1
 button.minga-tasks-action-btn.minga-tasks-action-pill {{
   min-height: {pill_h}px;
   padding: 0 {pill_side}px;
-  border-radius: {radius_xl}px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_text, {fill_chip});
 }}
 button.minga-tasks-action-btn.minga-tasks-action-pill:hover {{ background-color: alpha(@minga_text, 0.14); }}
 button.minga-tasks-action-btn.minga-tasks-action-pill:active {{ background-color: alpha(@minga_text, 0.20); }}
-.minga-tasks-action-key {{ font-size: {body}px; font-weight: 600; }}
-.minga-tasks-action-key-focus {{ font-size: {body}px; font-weight: 600; color: @minga_focus; }}
-.minga-tasks-action-key-failure {{ font-size: {body}px; font-weight: 600; color: @minga_failure; }}
+.minga-tasks-action-key {{ font-size: {small}px; font-weight: 600; }}
+.minga-tasks-action-key-focus {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-action-key-failure {{ font-size: {small}px; font-weight: 600; color: @minga_failure; }}
 .minga-tasks-action-key.minga-tasks-readable {{ color: @minga_text; }}
 .minga-tasks-action-label {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-tasks-row-selected .minga-tasks-action-label,
@@ -2878,7 +2848,7 @@ button.minga-structured-list-pill:hover {{ background-color: alpha(@minga_text, 
 button.minga-structured-list-pill:active {{ background-color: alpha(@minga_text, 0.22); }}
 .minga-structured-list-pill-icon {{ color: @minga_text_muted; }}
 .minga-structured-list-pill-active .minga-structured-list-pill-icon {{ color: @minga_focus; }}
-.minga-structured-list-key {{ font-family: monospace; font-weight: 600; color: @minga_focus; }}
+.minga-structured-list-key {{ font-family: monospace; font-size: {small}px; font-weight: 600; color: @minga_focus; }}
 .minga-structured-list-row-container {{ background-color: alpha(@minga_text, {row_fill}); }}
 .minga-structured-list-row-container.minga-structured-list-tinted.minga-structured-list-tone-error {{
   background-color: alpha(@minga_failure, {tint_fill});
@@ -2980,7 +2950,7 @@ button.minga-structured-list-footer-pill:hover {{ background-color: alpha(@minga
         icon_width = drawer::ICON_WIDTH_PX,
         pill_height = drawer::PILL_HEIGHT_PX,
         pill_side = drawer::PILL_SIDE_PX,
-        pill_radius = radius::XL,
+        pill_radius = radius::MD,
         sm_radius = radius::SM,
         md_radius = radius::MD,
         md = spacing::MD,
@@ -3000,9 +2970,7 @@ fn act_menu() -> String {
     let sm = spacing::SM;
     let md = spacing::MD;
     let lg = spacing::LG;
-    let radius_sm = radius::SM;
-    let radius_md = radius::MD;
-    let radius_lg = radius::LG;
+    let (radius_md, radius_lg) = (radius::MD, radius::LG);
     let small = TypeStep::Small.px();
     let body = TypeStep::Body.px();
     let emphasis = TypeStep::Emphasis.px();
@@ -3042,7 +3010,7 @@ fn act_menu() -> String {
 button.minga-act-filter {{
   min-height: 0;
   padding: {pixel}px {xs}px;
-  border-radius: {radius_sm}px;
+  border-radius: {radius_md}px;
   background-color: transparent;
   color: alpha(@minga_text, 0.72);
   font-size: {small}px;
@@ -3147,7 +3115,7 @@ fn picker() -> String {
         spacing::PANEL,
     );
     let card_r = conversation::CARD_RADIUS_PX;
-    let (radius_accent, radius_sm, radius_xl) = (radius::ACCENT, radius::SM, radius::XL);
+    let (radius_accent, radius_sm, radius_md) = (radius::ACCENT, radius::SM, radius::MD);
     let pad10 = md + hairline;
     let row_h = metrics::ROW_PITCH + xs;
     let stacked_h = row_h + xxl;
@@ -3157,12 +3125,9 @@ fn picker() -> String {
     let pill_h = metrics::list_drawer::PILL_HEIGHT_PX;
     let pill_side = metrics::list_drawer::PILL_SIDE_PX;
     let edge_w = metrics::list_drawer::SELECTION_EDGE_WIDTH_PX;
-    let keycap_min_w = metrics::task_review::KEYCAP_MIN_WIDTH_PX;
-    let keycap_h = metrics::task_review::KEYCAP_HEIGHT_PX;
     let emphasis = TypeStep::Emphasis.px();
     let body = TypeStep::Body.px();
     let small = TypeStep::Small.px();
-    let caption = TypeStep::Caption.px();
     format!(
         "
 .minga-picker-surface {{
@@ -3209,8 +3174,8 @@ fn picker() -> String {
 
 .minga-picker-hint-pill {{
   min-height: {pill_h}px;
-  padding: 0 {pill_side}px 0 {sm}px;
-  border-radius: {radius_xl}px;
+  padding: 0 {pill_side}px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_text, 0.08);
   color: @minga_text;
 }}
@@ -3218,15 +3183,9 @@ fn picker() -> String {
   background-color: alpha(@minga_text, 0.05);
   color: @minga_text_muted;
 }}
-.minga-picker-hint-keycap {{
-  min-width: {keycap_min_w}px;
-  min-height: {keycap_h}px;
-  padding: 0 {xs}px;
-  border-radius: {radius_sm}px;
-  background-color: @minga_surface_bar;
-  border: 1px solid alpha(@minga_border, 0.45);
-  color: @minga_text_muted;
-  font-size: {caption}px;
+.minga-picker-hint-key {{
+  color: @minga_focus;
+  font-size: {small}px;
   font-weight: 600;
 }}
 .minga-picker-hint-label {{ font-size: {body}px; color: @minga_text; }}
@@ -3269,7 +3228,7 @@ entry.minga-picker-query text selection {{
 
 .minga-picker-mode-prefix {{
   padding: {hairline}px {sm}px;
-  border-radius: 999px;
+  border-radius: {radius_sm}px;
   background-color: alpha(@minga_focus, 0.14);
   color: @minga_focus;
   font-size: {body}px;
@@ -3404,7 +3363,7 @@ entry.minga-picker-query text selection {{
 
 .minga-picker-chip {{
   padding: {hairline}px {sm}px;
-  border-radius: {radius_sm}px;
+  border-radius: 999px;
   font-size: {body}px;
   font-feature-settings: \"tnum\";
 }}
@@ -3775,7 +3734,7 @@ mod tests {
     }
 
     #[test]
-    fn light_theme_conversation_cards_and_approval_keycaps_have_dedicated_rules() {
+    fn light_theme_conversation_cards_and_approval_hints_have_dedicated_rules() {
         let rules = rules();
         for selector in [
             ".minga-agent-chat.minga-light-theme .minga-agent-turn-you,",
@@ -3790,15 +3749,13 @@ mod tests {
             ".minga-subagent-peek.minga-light-theme .minga-approval-card.minga-approval-unfocused {",
             ".minga-agent-chat.minga-light-theme .minga-approval-card:backdrop,",
             ".minga-subagent-peek.minga-light-theme .minga-approval-card:backdrop,",
-            ".minga-approval-hint-keycap {",
-            ".minga-agent-chat.minga-light-theme .minga-approval-hint-keycap,",
-            ".minga-subagent-peek.minga-light-theme .minga-approval-hint-keycap {",
+            ".minga-approval-hint-key {",
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
         assert!(
-            !rules.contains(".minga-approval-hint-keys {"),
-            "approval key hint must use per-token keycap class instead of one flat keys label"
+            !rules.contains(".minga-approval-hint-keycap"),
+            "approval key hint must render plain inline glyphs without boxed keycap rules"
         );
         let (_, light_turn_after) = rules
             .split_once(".minga-subagent-peek.minga-light-theme .minga-agent-turn-you {")
@@ -3838,7 +3795,7 @@ mod tests {
             ".minga-review-focused .minga-review-header-rail {",
             ".minga-review-rail-underline {",
             "button.minga-review-close-pill {",
-            ".minga-review-keycap {",
+            ".minga-review-key-glyph {",
             ".minga-review-summary-card {",
             ".minga-review-pill-bar {",
             "button.minga-review-decision-pill {",

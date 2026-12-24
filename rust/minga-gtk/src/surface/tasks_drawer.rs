@@ -1279,9 +1279,22 @@ fn build_header_hint(
 
     let inner = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::SM as i32)
+        .spacing(metrics::spacing::MD as i32)
         .valign(gtk::Align::Center)
         .build();
+
+    if show_label && !label.is_empty() {
+        let text_lbl = gtk::Label::builder()
+            .label(label.as_ref())
+            .single_line_mode(true)
+            .css_classes([if filter_action {
+                "minga-tasks-hint-label-filter"
+            } else {
+                "minga-tasks-hint-label"
+            }])
+            .build();
+        inner.append(&text_lbl);
+    }
 
     let key_lbl = gtk::Label::builder()
         .label(key.as_ref())
@@ -1296,19 +1309,6 @@ fn build_header_hint(
         ])
         .build();
     inner.append(&key_lbl);
-
-    if show_label && !label.is_empty() {
-        let text_lbl = gtk::Label::builder()
-            .label(label.as_ref())
-            .single_line_mode(true)
-            .css_classes([if filter_action {
-                "minga-tasks-hint-label-filter"
-            } else {
-                "minga-tasks-hint-label"
-            }])
-            .build();
-        inner.append(&text_lbl);
-    }
 
     let click_spec: Option<(&str, u64, bool, &str)> = if drawer.view == VIEW_DIFF
         && !drawer.prompt.is_empty()
@@ -1354,7 +1354,7 @@ fn build_header_hint(
         btn.upcast()
     } else {
         inner.add_css_class("minga-tasks-hint-pill");
-        let acc = format!("{key} {label}");
+        let acc = format!("{label} {key}");
         inner.update_property(&[gtk::accessible::Property::Label(&acc)]);
         inner.upcast()
     }
@@ -1933,11 +1933,7 @@ fn build_row_action_button(
 
     let box_inner = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(if pill {
-            metrics::spacing::SM as i32
-        } else {
-            metrics::spacing::XS as i32
-        })
+        .spacing(metrics::spacing::MD as i32)
         .valign(gtk::Align::Center)
         .build();
 
@@ -1963,8 +1959,8 @@ fn build_row_action_button(
         .css_classes(["minga-tasks-action-label", label_class.as_str()])
         .build();
 
-    box_inner.append(&key_lbl);
     box_inner.append(&label_lbl);
+    box_inner.append(&key_lbl);
 
     let btn_classes = if pill {
         vec!["minga-tasks-action-btn", "minga-tasks-action-pill"]
@@ -2288,7 +2284,7 @@ mod tests {
 
         let rules = style::css::rules();
         assert!(
-            rules.contains(".minga-tasks-action-key { font-size: 12px; font-weight: 600; }"),
+            rules.contains(".minga-tasks-action-key { font-size: 11px; font-weight: 600; }"),
             "`.minga-tasks-action-key` must not declare a color that overrides `.minga-role-*` or `.minga-tasks-readable`"
         );
         assert!(

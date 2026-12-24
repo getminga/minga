@@ -375,7 +375,7 @@ fn flow_actions(card: &gtk::Box, notice: &NotificationCard, sink: &IntentSink) -
     actions
 }
 
-/// The error card's footer: under a rule, each action as a right-aligned button chip with its key in a keycap (`docs/design/anatomy.md`, "Error card").
+/// The error card's footer: under a rule, each action as a right-aligned button with a plain trailing shortcut (`docs/design/anatomy.md`, "Error card").
 fn chip_footer(notice: &NotificationCard, sink: &IntentSink) -> gtk::Box {
     let footer = gtk::Box::new(gtk::Orientation::Vertical, spacing::MD as i32);
     let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -387,18 +387,18 @@ fn chip_footer(notice: &NotificationCard, sink: &IntentSink) -> gtk::Box {
         .halign(gtk::Align::End)
         .build();
     for action in &notice.actions {
-        let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
         let label = gtk::Label::new(Some(&checked_text(&action.label)));
         label.add_css_class("minga-text-small");
         label.add_css_class("minga-notification-chip-label");
         inner.append(&label);
         let key = checked_text(&action.key);
         if !key.is_empty() {
-            let keycap = gtk::Label::new(Some(&key));
-            keycap.add_css_class("monospace");
-            keycap.add_css_class("minga-text-caption");
-            keycap.add_css_class("minga-notification-keycap");
-            inner.append(&keycap);
+            let key_lbl = gtk::Label::new(Some(&key));
+            key_lbl.add_css_class("monospace");
+            key_lbl.add_css_class("minga-text-small");
+            key_lbl.add_css_class("minga-notification-key");
+            inner.append(&key_lbl);
         }
         let button = gtk::Button::builder()
             .child(&inner)
@@ -428,7 +428,7 @@ fn chip_footer(notice: &NotificationCard, sink: &IntentSink) -> gtk::Box {
 }
 
 fn button_with_key(label: &gtk::Label, key: &str, class: &str) -> gtk::Button {
-    let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+    let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
     inner.add_css_class("minga-text-small");
     label.set_wrap(true);
     label.set_wrap_mode(pango::WrapMode::WordChar);
@@ -436,8 +436,9 @@ fn button_with_key(label: &gtk::Label, key: &str, class: &str) -> gtk::Button {
     inner.append(label);
     if !key.is_empty() {
         let hint = gtk::Label::new(Some(key));
-        hint.add_css_class("minga-muted");
+        hint.add_css_class("minga-notification-key");
         hint.add_css_class("monospace");
+        hint.add_css_class("minga-text-small");
         hint.set_wrap(true);
         hint.set_wrap_mode(pango::WrapMode::WordChar);
         hint.set_xalign(0.0);

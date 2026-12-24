@@ -775,7 +775,7 @@ struct WhichKeyOverlayViewTests {
             let longest = try #require(labelParts.first { $0.text == "Pin or unpin the highlighted file" })
             let hint = try #require(opened.first { $0.name == "whichKey.hint" })
             let breadcrumb = try #require(opened.first { $0.name == "whichKey.breadcrumb" })
-            #expect(hint.text == "esc close")
+            #expect(hint.text == "close esc")
             #expect(breadcrumb.text == "Picker Commands")
             if width == 900 {
                 #expect(Set(opened.filter { $0.name == "whichKey.column" }.map(\.frame.minX)).count > 1)
@@ -3095,7 +3095,7 @@ struct ActMenuOverlayViewTests {
         #expect(dispatched.first?.actionID == 3)
     }
 
-    @Test("ActMenuOverlay renders Cmd+Return and Cmd+Backspace hints as neutral keycaps without clipping")
+    @Test("ActMenuOverlay renders Cmd+Return and Cmd+Backspace hints as plain inline glyphs without clipping")
     @MainActor func rendersReviewChordKeycaps() throws {
         let state = ActMenuState()
         state.update(.init(
@@ -3442,7 +3442,7 @@ struct PickerOverlayActivationTests {
         #expect(try commandBody.find(text: "save: Save current buffer").attributes().font() == Typography.font(.emphasis))
     }
 
-    @Test("Switcher drawer uses 42 pt ListDrawerMetrics header, 32 pt rows, 13 pt file names, 12 pt details, and 24 pt keycap pills")
+    @Test("Switcher drawer uses 42 pt ListDrawerMetrics header, 32 pt rows, 13 pt file names, 12 pt details, and 24 pt plain-key hint buttons")
     @MainActor func switcherDrawerTypographyAndMetrics() throws {
         let state = PickerState()
         state.update(
@@ -3463,7 +3463,7 @@ struct PickerOverlayActivationTests {
         let hintWord = try body.find(text: "pin")
         #expect(try fileLabel.attributes().font() == Typography.font(.emphasis))
         #expect(try dirLabel.attributes().font() == Typography.font(.body))
-        #expect(try hintKey.attributes().font() == Typography.font(.caption, weight: .semibold, design: .monospaced))
+        #expect(try hintKey.attributes().font() == Typography.font(.small, weight: .semibold, design: .monospaced))
         #expect(try hintWord.attributes().font() == Typography.font(.body))
         #expect(PickerOverlay.drawerItemHeight == ListDrawerMetrics.rowHeight)
     }

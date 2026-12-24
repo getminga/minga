@@ -21,10 +21,10 @@ enum ListDrawerMetrics {
     static let headerGap = Spacing.md + Spacing.hairline
     /// 16pt: shared horizontal rail for drawer headers and rows.
     static let sideInset = Spacing.xl
-    /// 24pt: every header pill, wide or compact; its 12pt corners (`Radius.xl`) make it fully round.
+    /// 24pt: every header button, wide or compact, using `Radius.md` (6pt) corners.
     static let pillHeight: CGFloat = 24
-    /// 11pt each side of a pill's contents.
-    static let pillSide = Spacing.lg - Spacing.pixel
+    /// 10pt each side of a header button's contents (`md` + `hairline`).
+    static let pillSide = Spacing.md + Spacing.hairline
     /// 32pt: the shortest row; wrapped or expanded content grows it.
     static let rowHeight: CGFloat = 32
     /// 2pt: hairline gap between adjacent rows so each row's fill stays separate.
@@ -85,7 +85,7 @@ extension View {
     }
 }
 
-/// One 24pt rounded key-hint pill in a drawer header (monospaced accent key with an optional label).
+/// One 24pt rounded key-hint button in a drawer header (optional label followed by a plain monospaced accent key).
 struct ListDrawerHintPill: View {
     let key: String
     let label: String
@@ -96,21 +96,21 @@ struct ListDrawerHintPill: View {
 
     var body: some View {
         let fg = surfaceFg ?? theme.editorFg
-        HStack(spacing: Spacing.sm) {
-            Text(key)
-                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                .foregroundStyle(theme.accent)
+        HStack(spacing: Spacing.md) {
             if showLabel {
                 Text(label)
                     .font(Typography.font(.body))
                     .foregroundStyle(fg)
                     .lineLimit(1)
             }
+            Text(key)
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.accent)
         }
         .padding(.horizontal, ListDrawerMetrics.pillSide)
         .frame(height: ListDrawerMetrics.pillHeight)
-        .background(fg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
-        .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+        .background(fg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.md))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
     }
 }
 

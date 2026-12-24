@@ -267,14 +267,17 @@ public struct TaskReviewPaneView: View {
                 press(closeMatch.node, index: closeMatch.keyIndex)
             }
         } label: {
-            HStack(spacing: Spacing.xs) {
+            HStack(spacing: Spacing.md) {
                 Text("Close")
                     .font(Typography.font(.small, weight: .medium))
                     .foregroundStyle(theme.roleColor(.textMuted))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                ReviewKeycapView(text: "q", theme: theme)
-                    .anatomyPart("review.hintKey", text: "q", font: .caption)
+                Text("q")
+                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .anatomyPart("review.hintKey", text: "q", font: .small)
             }
             .padding(.horizontal, TaskReviewMetrics.pillPaddingH)
             .frame(height: TaskReviewMetrics.overflowButtonSize)
@@ -540,20 +543,29 @@ public struct TaskReviewPaneView: View {
             theme.roleColor(.text)
         }
 
+        let keyColor: Color = if isKeepHighlight || (isDiffActive && enabled) {
+            labelColor.opacity(0.75)
+        } else {
+            theme.roleColor(.textMuted)
+        }
+
         return Button {
             if let match = item.match {
                 press(match.node, index: match.keyIndex)
             }
         } label: {
-            HStack(spacing: Spacing.xs) {
+            HStack(spacing: Spacing.md) {
                 Text(displayLabel)
                     .font(Typography.font(.body, weight: .medium))
                     .foregroundStyle(labelColor)
                     .lineLimit(1)
                     .anatomyPart("review.hintLabel", text: rawLabel, font: .body)
 
-                ReviewKeycapView(text: item.key, theme: theme)
-                    .anatomyPart("review.hintKey", text: item.key, font: .caption)
+                Text(item.key)
+                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(keyColor)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .anatomyPart("review.hintKey", text: item.key, font: .small)
             }
             .padding(.horizontal, TaskReviewMetrics.pillPaddingH)
             .frame(height: TaskReviewMetrics.pillHeight)
@@ -909,7 +921,10 @@ public struct TaskReviewPaneView: View {
                 .lineLimit(1)
                 .anatomyPart(part(field, node: node), text: field.text, font: .small)
         } else if node.kind == .emptyAction && isKey(field.role) {
-            ReviewKeycapView(text: field.text, theme: theme)
+            Text(field.text)
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .fixedSize(horizontal: true, vertical: false)
                 .anatomyPart("review.hintKey", text: field.text, font: .small)
         } else if node.kind == .emptyAction && (field.role == .action || field.role == .primaryAction) {
             Text(field.text.trimmingCharacters(in: .whitespaces))
@@ -1091,27 +1106,6 @@ public struct TaskReviewPaneView: View {
             apply(col..<(col + 1), color: theme.roleColor(.focus).opacity(0.5))
         }
         return result
-    }
-}
-
-/// Recessed neutral monospaced shortcut keycap, decoupled from button label accent colors.
-private struct ReviewKeycapView: View {
-    let text: String
-    let theme: ThemeColors
-
-    var body: some View {
-        Text(text)
-            .font(Typography.font(.caption, weight: .semibold, design: .monospaced))
-            .foregroundStyle(theme.roleColor(.textMuted))
-            .padding(.horizontal, TaskReviewMetrics.keycapPaddingH)
-            .frame(minWidth: TaskReviewMetrics.keycapMinWidth)
-            .frame(height: TaskReviewMetrics.keycapHeight)
-            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius)
-                    .strokeBorder(theme.roleColor(.border).opacity(0.45), lineWidth: Spacing.pixel)
-            }
-            .fixedSize(horizontal: true, vertical: false)
     }
 }
 

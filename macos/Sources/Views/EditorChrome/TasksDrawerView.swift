@@ -313,8 +313,8 @@ public struct TasksDrawerView: View {
             key: hint.key, label: hint.label, showLabel: showLabel,
             surfaceFg: theme.popupFg
         )
-        .anatomyPart("drawer.hint", text: showLabel ? "\(hint.key) \(hint.label)" : hint.key, font: .body)
-        .accessibilityLabel("\(hint.key) \(hint.label)")
+        .anatomyPart("drawer.hint", text: showLabel ? "\(hint.label) \(hint.key)" : hint.key, font: .body)
+        .accessibilityLabel(showLabel ? "\(hint.label) \(hint.key)" : hint.key)
         if drawer.view == .diff && !drawer.prompt.isEmpty && ["y", "a", "t", "n"].contains(hint.key) {
             // An answer clicked in the diff names the diff's offer and whether its question was drawn whole, like the key.
             Button {
@@ -549,36 +549,36 @@ struct TasksDrawerRowView: View {
         } label: {
             Group {
                 if pill {
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                        Text(action.key)
-                            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(textColor)
-                            .fixedSize()
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
                         Text(action.label)
                             .font(Typography.font(.body))
                             .foregroundStyle(textColor)
                             .fixedSize(horizontal: false, vertical: true)
+                        Text(action.key)
+                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(textColor)
+                            .fixedSize()
                     }
                     .padding(.horizontal, ListDrawerMetrics.pillSide)
                     .frame(minHeight: ListDrawerMetrics.pillHeight)
-                    .background(theme.popupFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+                    .background(theme.popupFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 } else {
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-                        Text(action.key)
-                            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(row.isSelected ? textColor : TasksDrawerColors.readable(theme.accent, on: theme.popupBg, fallback: textColor))
-                            .fixedSize()
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
                         Text(action.label)
                             .font(Typography.font(.body))
                             .foregroundStyle(secondaryColor)
                             .fixedSize(horizontal: false, vertical: true)
+                        Text(action.key)
+                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(row.isSelected ? textColor : TasksDrawerColors.readable(theme.accent, on: theme.popupBg, fallback: textColor))
+                            .fixedSize()
                     }
                     .frame(minHeight: ListDrawerMetrics.pillHeight)
                     .contentShape(Rectangle())
                 }
             }
-            .anatomyPart("listRow.action", text: "\(action.key) \(action.label)", font: .body)
+            .anatomyPart("listRow.action", text: "\(action.label) \(action.key)", font: .body)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(action.label)
@@ -779,6 +779,7 @@ struct TasksDrawerColumns {
     init(rows: [Wire.TasksDrawer.Row], width: CGFloat) {
         let bodyFont = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
         let monoFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold)
+        let actionKeyFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold)
         func measure(_ text: String, font: NSFont) -> CGFloat {
             ceil((text as NSString).size(withAttributes: [.font: font]).width)
         }
@@ -791,9 +792,9 @@ struct TasksDrawerColumns {
             var width: CGFloat = 0
             for hint in row.actions {
                 if width > 0 { width += Spacing.xl }
-                width += measure(hint.key, font: monoFont)
-                width += Spacing.xs
                 width += measure(hint.label, font: bodyFont)
+                width += Spacing.md
+                width += measure(hint.key, font: actionKeyFont)
             }
             actionWidth = max(actionWidth, width)
         }

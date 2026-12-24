@@ -163,8 +163,8 @@ public struct AgentChatControls: View {
             }
             .padding(.horizontal, ConversationMetrics.composerPillPaddingH)
             .frame(height: ConversationMetrics.composerControlHeight)
-            .background(Capsule().fill(theme.agentTextFg.opacity(isModelHovered ? 0.08 : 0)))
-            .contentShape(Capsule())
+            .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentTextFg.opacity(isModelHovered ? 0.08 : 0)))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Agent model")

@@ -110,17 +110,17 @@ struct SubagentPeekView: View {
                     .help("\(pane.parent) › \(pane.title)")
                     Button { send(.close) } label: {
                         if inspecting {
-                            HStack(spacing: Spacing.xs) {
-                                Text("q")
-                                    .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(theme.accent)
+                            HStack(spacing: Spacing.md) {
                                 Text("Close")
                                     .font(Typography.font(.body, weight: .medium))
+                                Text("q")
+                                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(theme.accent)
                             }
                             .padding(.horizontal, ConversationMetrics.pillPaddingH)
                             .frame(minHeight: ConversationMetrics.pillHeight)
-                            .background(Capsule().fill(theme.agentTextFg.opacity(0.08)))
-                            .contentShape(Capsule())
+                            .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentTextFg.opacity(0.08)))
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                             .fixedSize()
                         } else {
                             Image(systemName: "xmark")
@@ -320,8 +320,8 @@ struct SubagentPeekView: View {
                             .foregroundStyle(pane.prompt.isEmpty ? theme.agentMutedFg : theme.editorBg)
                             .padding(.horizontal, ConversationMetrics.pillPaddingH)
                             .frame(minHeight: ConversationMetrics.pillHeight)
-                            .background(Capsule().fill(pane.prompt.isEmpty ? theme.agentTextFg.opacity(0.08) : theme.accent))
-                            .contentShape(Capsule())
+                            .background(RoundedRectangle(cornerRadius: Radius.md).fill(pane.prompt.isEmpty ? theme.agentTextFg.opacity(0.08) : theme.accent))
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                     }
                     .buttonStyle(.plain)
                     .disabled(pane.prompt.isEmpty)

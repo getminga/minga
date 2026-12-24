@@ -1205,27 +1205,27 @@ impl WhichKeyInner {
         for hint in &panel.hints {
             let hint_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::XS as i32)
+                .spacing(metrics::spacing::MD as i32)
                 .valign(gtk::Align::Center)
                 .build();
             let key = checked_text(&hint.key);
             let label = checked_text(&hint.label);
-            if key.as_ref() == "⌫" {
-                hint_box.append(&build_backspace_icon());
-            } else {
-                let key_widget = gtk::Label::builder()
-                    .label(key.as_ref())
-                    .valign(gtk::Align::Baseline)
-                    .css_classes(["minga-wk-hint-key", "monospace", "minga-text-body"])
-                    .build();
-                hint_box.append(&key_widget);
-            }
             let label_widget = gtk::Label::builder()
                 .label(label.as_ref())
                 .valign(gtk::Align::Baseline)
                 .css_classes(["minga-text-body", "minga-muted"])
                 .build();
             hint_box.append(&label_widget);
+            if key.as_ref() == "⌫" {
+                hint_box.append(&build_backspace_icon());
+            } else {
+                let key_widget = gtk::Label::builder()
+                    .label(key.as_ref())
+                    .valign(gtk::Align::Baseline)
+                    .css_classes(["minga-wk-hint-key", "monospace", "minga-text-small"])
+                    .build();
+                hint_box.append(&key_widget);
+            }
 
             let action = match key.as_ref() {
                 "⌫" => Some(match &parent_path {
@@ -1254,7 +1254,7 @@ impl WhichKeyInner {
                     .build();
                 button.set_cursor_from_name(Some("pointer"));
                 button.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "{key} {label}"
+                    "{label} {key}"
                 ))]);
 
                 let offered_path = panel.path.clone();

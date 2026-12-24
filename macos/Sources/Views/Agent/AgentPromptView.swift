@@ -141,12 +141,8 @@ public struct AgentPromptView: View {
             .padding(.horizontal, state.draftAttachmentCount > 0 ? Spacing.sm : 0)
             .frame(minWidth: ConversationMetrics.composerControlHeight, minHeight: ConversationMetrics.composerControlHeight, maxHeight: ConversationMetrics.composerControlHeight)
             .background {
-                if state.draftAttachmentCount > 0 {
-                    Capsule().fill(theme.agentTextFg.opacity(isAttachmentsHovered ? 0.14 : 0.08))
-                } else {
-                    RoundedRectangle(cornerRadius: Radius.md)
-                        .fill(theme.agentTextFg.opacity(isAttachmentsHovered ? 0.08 : 0))
-                }
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .fill(theme.agentTextFg.opacity(state.draftAttachmentCount > 0 ? (isAttachmentsHovered ? 0.14 : 0.08) : (isAttachmentsHovered ? 0.08 : 0)))
             }
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }

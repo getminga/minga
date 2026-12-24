@@ -398,9 +398,9 @@ public struct AgentToolCallCard: View {
                         .foregroundStyle(theme.agentSecondaryFg)
                         .padding(.horizontal, Spacing.sm)
                         .frame(height: ConversationMetrics.toolActionChipHeight)
-                        .background(Capsule().fill(theme.agentTextFg.opacity(0.08)))
-                        .overlay(Capsule().strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel))
-                        .contentShape(Capsule())
+                        .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentTextFg.opacity(0.08)))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel))
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
                 .help("Read retained output")

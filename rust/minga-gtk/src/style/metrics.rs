@@ -58,8 +58,8 @@ pub mod list_drawer {
     pub const SIDE_INSET_PX: u32 = spacing::XL;
     /// `ListDrawerMetrics.pillHeight`: 24 px header and action pills.
     pub const PILL_HEIGHT_PX: u32 = 24;
-    /// `ListDrawerMetrics.pillSide`: 11 px horizontal inner padding inside a pill.
-    pub const PILL_SIDE_PX: u32 = spacing::LG - spacing::PIXEL;
+    /// `ListDrawerMetrics.pillSide`: 10 px horizontal inner padding inside a header button.
+    pub const PILL_SIDE_PX: u32 = spacing::MD + spacing::HAIRLINE;
     /// `ListDrawerMetrics.rowHeight`: 32 px minimum list row height.
     pub const ROW_HEIGHT_PX: u32 = 32;
     /// `ListDrawerMetrics.rowGap`: 2 px hairline gap between adjacent rows.
@@ -159,14 +159,8 @@ pub mod task_review {
     pub const PILL_GAP_PX: u32 = spacing::SM;
     /// `TaskReviewMetrics.overflowButtonSize`: 22 px hit size for the overflow menu button and Close pill in the header rail.
     pub const OVERFLOW_BUTTON_SIZE_PX: u32 = 22;
-    /// `TaskReviewMetrics.keycapMinWidth`: 17 px minimum width of a recessed monospaced shortcut keycap.
-    pub const KEYCAP_MIN_WIDTH_PX: u32 = 17;
-    /// `TaskReviewMetrics.keycapHeight`: 16 px height of a recessed monospaced shortcut keycap.
-    pub const KEYCAP_HEIGHT_PX: u32 = 16;
-    /// `TaskReviewMetrics.keycapPaddingH`: 4 px horizontal padding inside a recessed keycap.
-    pub const KEYCAP_PADDING_H_PX: u32 = spacing::XS;
-    /// `TaskReviewMetrics.keycapRadius`: 4 px corner radius of a recessed keycap.
-    pub const KEYCAP_RADIUS_PX: u32 = radius::SM;
+    /// `TaskReviewMetrics.keyColumnMinWidth`: 17 px minimum width of the aligned monospaced shortcut key column.
+    pub const KEY_COLUMN_MIN_WIDTH_PX: u32 = 17;
     /// `TaskReviewMetrics.pendingDotSize`: 5 px pending dot diameter on unreviewed hunk rows.
     pub const PENDING_DOT_SIZE_PX: u32 = pane_header::MODIFIED_DOT_SIZE_PX;
     /// `TaskReviewMetrics.hunkLeading`: 32 px leading indent for hunk rows beneath a file row.
@@ -286,12 +280,12 @@ pub mod act_menu {
     pub const DECISION_MIN_HEIGHT_PX: u32 = 48;
     /// Minimum height of a list action row (`ActMenuOverlay.swift:363`).
     pub const ROW_MIN_HEIGHT_PX: u32 = 28;
-    /// Leading key column minimum width in decision cards (`ActMenuOverlay.swift:288`, `TaskReviewMetrics.keycapMinWidth`).
-    pub const DECISION_KEY_WIDTH_PX: u32 = task_review::KEYCAP_MIN_WIDTH_PX;
+    /// Leading key column minimum width in decision cards (`ActMenuOverlay.swift:288`, `TaskReviewMetrics.keyColumnMinWidth`).
+    pub const DECISION_KEY_WIDTH_PX: u32 = task_review::KEY_COLUMN_MIN_WIDTH_PX;
     /// Leading key column minimum width in list rows (`ActMenuOverlay.swift:267`, `Spacing.panel`).
     pub const ROW_KEY_WIDTH_PX: u32 = spacing::PANEL;
-    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `TaskReviewMetrics.keycapMinWidth + Spacing.sm`).
-    pub const DECISION_DETAIL_INDENT_PX: u32 = task_review::KEYCAP_MIN_WIDTH_PX + spacing::SM;
+    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `TaskReviewMetrics.keyColumnMinWidth + Spacing.sm`).
+    pub const DECISION_DETAIL_INDENT_PX: u32 = task_review::KEY_COLUMN_MIN_WIDTH_PX + spacing::SM;
     /// Selected list row accent stripe width (`ActMenuOverlay.swift:389`, `Spacing.hairline`).
     pub const ROW_STRIPE_WIDTH_PX: u32 = spacing::HAIRLINE;
     /// Selected list row accent stripe leading inset (`ActMenuOverlay.swift:390`, `Spacing.xs`).
@@ -566,12 +560,8 @@ mod tests {
                 task_review::OVERFLOW_BUTTON_SIZE_PX
             ),
             format!(
-                "static let keycapMinWidth: CGFloat = {}\n",
-                task_review::KEYCAP_MIN_WIDTH_PX
-            ),
-            format!(
-                "static let keycapHeight: CGFloat = {}\n",
-                task_review::KEYCAP_HEIGHT_PX
+                "static let keyColumnMinWidth: CGFloat = {}\n",
+                task_review::KEY_COLUMN_MIN_WIDTH_PX
             ),
             format!(
                 "static let diffLineHeight: CGFloat = {}\n",
@@ -737,9 +727,9 @@ mod tests {
                 act_menu::DECISION_MIN_HEIGHT_PX,
                 act_menu::ROW_MIN_HEIGHT_PX
             ),
-            "key(row.key).frame(minWidth: TaskReviewMetrics.keycapMinWidth".to_string(),
+            "key(row.key).frame(minWidth: TaskReviewMetrics.keyColumnMinWidth".to_string(),
             "key(row.key).frame(minWidth: Spacing.panel".to_string(),
-            ".padding(.leading, TaskReviewMetrics.keycapMinWidth + Spacing.sm)".to_string(),
+            ".padding(.leading, TaskReviewMetrics.keyColumnMinWidth + Spacing.sm)".to_string(),
             "width: Spacing.hairline".to_string(),
             ".padding(.leading, Spacing.xs)".to_string(),
         ] {
