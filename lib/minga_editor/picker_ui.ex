@@ -297,8 +297,11 @@ defmodule MingaEditor.PickerUI do
   defp fetch_admission_failure(state, source, revision, reason) do
     message = "Picker fetch not scheduled: #{inspect(reason)}"
     identity = picker_state(state).fetch_identity
-    {:ok, state} = apply_fetch_result(state, source, revision, identity, {:error, message})
-    state
+
+    case apply_fetch_result(state, source, revision, identity, {:error, message}) do
+      {:ok, next} -> next
+      :stale -> DirectorySource.dismiss_if_stale(state)
+    end
   end
 
   @spec picker_state(state()) :: PickerState.t()
@@ -680,7 +683,11 @@ defmodule MingaEditor.PickerUI do
          query,
          edit_seq
        ) do
-    update_filesystem_query(state, picker_state, context, query, edit_seq)
+    if DirectorySource.origin_current?(context, state) do
+      update_filesystem_query(state, picker_state, context, query, edit_seq)
+    else
+      DirectorySource.dismiss_if_stale(state)
+    end
   end
 
   defp replace_current_query(
@@ -1990,6 +1997,7 @@ defmodule MingaEditor.PickerUI do
   @spec reject_stale_origin(state()) :: state()
   defp reject_stale_origin(state) do
     state
+    |> close()
     |> MingaEditor.Input.Ordered.picker_failed()
     |> NoticeWorkflow.publish("Conversation is no longer available")
   end

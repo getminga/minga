@@ -184,8 +184,12 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
            effect.fetch_identity,
            result
          ) do
-      {:ok, state} -> {state, outcome}
-      :stale -> {state, Outcome.stale(outcome, :picker_closed_or_replaced)}
+      {:ok, state} ->
+        {state, outcome}
+
+      :stale ->
+        {DirectorySource.dismiss_if_stale(state),
+         Outcome.stale(outcome, :picker_closed_or_replaced)}
     end
   end
 

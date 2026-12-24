@@ -225,6 +225,22 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
 
   def origin_current?(_context, _state), do: false
 
+  @doc "Closes the filesystem finder when focus leaves its originating conversation."
+  @spec dismiss_if_stale(MingaEditor.State.t()) :: MingaEditor.State.t()
+  def dismiss_if_stale(
+        %MingaEditor.State{
+          shell_runtime: %{
+            state: %{
+              modal: {:picker, %{picker_ui: %{source: __MODULE__, context: context}}}
+            }
+          }
+        } = state
+      ) do
+    if origin_current?(context, state), do: state, else: MingaEditor.PickerUI.close(state)
+  end
+
+  def dismiss_if_stale(%MingaEditor.State{} = state), do: state
+
   @doc "Opens a current file candidate through the normal buffer authority."
   @spec open(Item.t(), MingaEditor.State.t()) ::
           {:ok, MingaEditor.State.t()} | {:error, MingaEditor.State.t(), String.t()}
