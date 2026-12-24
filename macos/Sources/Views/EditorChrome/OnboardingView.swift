@@ -194,6 +194,7 @@ public struct OnboardingView: View {
         }
         .onChange(of: activeStepID) { _, _ in
             keyboard.focusedControl = nil
+            keyboard.resetPendingMoves()
         }
         .onDisappear {
             keyboard.unregister(from: focusPolicy)
@@ -265,10 +266,46 @@ final class OnboardingKeyboardController {
     @ObservationIgnored private var state: OnboardingState?
     @ObservationIgnored private var sendAction: ViewActionHandler<OnboardingView.Action>?
     @ObservationIgnored var openFontMenu: (() -> Void)?
+    @ObservationIgnored private var pendingMoves = PendingMoves()
+
+    private struct PendingMoves {
+        var themes: [String] = []
+        var lastSnapshotTheme: String?
+        var fonts: [String] = []
+        var lastSnapshotFont: String?
+        var fontSizes: [Int] = []
+        var lastSnapshotFontSize: Int?
+
+        mutating func reconcile(appearance: OnboardingAppearanceSection) {
+            Self.reconcileQueue(snapshot: appearance.theme, lastSnapshot: &lastSnapshotTheme, queue: &themes)
+            let snapshotFont = appearance.customFontSelected
+                ? ""
+                : (OnboardingFontCard.selectableFontOptions(for: appearance).first(where: \.selected)?.name ?? appearance.fontFamily)
+            Self.reconcileQueue(snapshot: snapshotFont, lastSnapshot: &lastSnapshotFont, queue: &fonts)
+            Self.reconcileQueue(snapshot: Int(appearance.fontSize), lastSnapshot: &lastSnapshotFontSize, queue: &fontSizes)
+        }
+
+        private static func reconcileQueue<T: Equatable>(snapshot: T, lastSnapshot: inout T?, queue: inout [T]) {
+            guard lastSnapshot != snapshot else { return }
+            lastSnapshot = snapshot
+            if let idx = queue.firstIndex(of: snapshot) {
+                queue.removeSubrange(0...idx)
+            } else {
+                queue.removeAll()
+            }
+        }
+    }
 
     func sync(state: OnboardingState, sendAction: ViewActionHandler<OnboardingView.Action>?) {
         self.state = state
         self.sendAction = sendAction
+        if let appearance = state.appearance {
+            pendingMoves.reconcile(appearance: appearance)
+        }
+    }
+
+    func resetPendingMoves() {
+        pendingMoves = PendingMoves()
     }
 
     func register(on policy: (any EditorFocusControlling)?, accessibilityTarget: AnyObject? = nil) {
@@ -278,6 +315,7 @@ final class OnboardingKeyboardController {
     }
 
     func unregister(from policy: (any EditorFocusControlling)?) {
+        pendingMoves = PendingMoves()
         policy?.unregisterModalKeyHandler(handlerID)
     }
 
@@ -369,20 +407,9 @@ final class OnboardingKeyboardController {
             return true
         }
 
-        // Space or Return activates the currently focused control.
-        // Return always passes through to the BEAM on radio cards (theme / editing model)
-        // so the advertised Next / Finish shortcut never depends on echo timing.
-        if mods.isEmpty, (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76),
-           let focusedControl {
-            let isReturn = event.keyCode == 36 || event.keyCode == 76
-            if isReturn {
-                switch focusedControl {
-                case .theme, .editingModel:
-                    return false
-                default:
-                    break
-                }
-            }
+        // Space activates the currently focused control; Return stays routed to the
+        // wizard's advertised Next / Finish shortcut outside native text fields.
+        if mods.isEmpty, event.keyCode == 49, let focusedControl {
             return activate(focusedControl, state: state)
         }
 
@@ -398,9 +425,7 @@ final class OnboardingKeyboardController {
                 cycleFont(appearance: appearance, delta: delta)
                 return true
             case .fontSizeDecrease, .fontSizeIncrease:
-                let step = isUp ? 1 : -1
-                let next = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(appearance.fontSize) + step))
-                sendAction?(.setFontSize(UInt8(next)))
+                stepFontSize(appearance: appearance, delta: isUp ? 1 : -1)
                 return true
             case .theme, nil:
                 cycleTheme(appearance: appearance, delta: delta)
@@ -437,12 +462,10 @@ final class OnboardingKeyboardController {
             openFontMenu?()
             return true
         case .fontSizeDecrease:
-            let next = max(OnboardingView.minFontSize, Int(appearance.fontSize) - 1)
-            sendAction?(.setFontSize(UInt8(next)))
+            stepFontSize(appearance: appearance, delta: -1)
             return true
         case .fontSizeIncrease:
-            let next = min(OnboardingView.maxFontSize, Int(appearance.fontSize) + 1)
-            sendAction?(.setFontSize(UInt8(next)))
+            stepFontSize(appearance: appearance, delta: 1)
             return true
         case .fontSizeField, .customFontField:
             return false
@@ -466,12 +489,23 @@ final class OnboardingKeyboardController {
         }
     }
 
+    private func stepFontSize(appearance: OnboardingAppearanceSection, delta: Int) {
+        pendingMoves.reconcile(appearance: appearance)
+        let base = pendingMoves.fontSizes.last ?? Int(appearance.fontSize)
+        let next = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, base + delta))
+        pendingMoves.fontSizes.append(next)
+        sendAction?(.setFontSize(UInt8(next)))
+    }
+
     private func cycleTheme(appearance: OnboardingAppearanceSection, delta: Int) {
+        pendingMoves.reconcile(appearance: appearance)
         let options = appearance.themeOptions
         guard !options.isEmpty else { return }
-        let current = options.firstIndex(where: \.selected) ?? 0
+        let baseID = pendingMoves.themes.last ?? appearance.theme
+        let current = options.firstIndex(where: { $0.id == baseID }) ?? options.firstIndex(where: \.selected) ?? 0
         let next = (current + delta + options.count) % options.count
         let id = options[next].id
+        pendingMoves.themes.append(id)
         if case .theme = focusedControl {
             focusedControl = .theme(id)
         }
@@ -479,6 +513,7 @@ final class OnboardingKeyboardController {
     }
 
     func selectCustomFont() {
+        pendingMoves.fonts.append("")
         sendAction?(.setFontFamily(""))
         sendAction?(.customFontFocus(true))
         focusedControl = .customFontField
@@ -486,12 +521,15 @@ final class OnboardingKeyboardController {
     }
 
     private func cycleFont(appearance: OnboardingAppearanceSection, delta: Int) {
+        pendingMoves.reconcile(appearance: appearance)
         let options = OnboardingFontCard.selectableFontOptions(for: appearance)
         var entries: [String] = options.map(\.name)
         entries.append("") // Custom font…
         guard !entries.isEmpty else { return }
         let current: Int
-        if appearance.customFontSelected {
+        if let pending = pendingMoves.fonts.last {
+            current = entries.firstIndex(of: pending) ?? (entries.count - 1)
+        } else if appearance.customFontSelected {
             current = entries.count - 1
         } else {
             current = options.firstIndex(where: \.selected) ?? 0
@@ -501,6 +539,7 @@ final class OnboardingKeyboardController {
         if family.isEmpty {
             selectCustomFont()
         } else {
+            pendingMoves.fonts.append(family)
             sendAction?(.setFontFamily(family))
         }
     }

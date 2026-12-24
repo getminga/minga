@@ -174,6 +174,28 @@ defmodule MingaEditor.OnboardingTest do
       assert Enum.all?(model.appearance.theme_options, &(not &1.selected?))
     end
 
+    test "reopening :setup with unavailable JetBrains Mono enters Custom font fallback instead of marking it selected" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :font_family, "JetBrains Mono")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st = open_setup(st, available_fonts: ["Menlo"])
+      onb = current_onboarding(st)
+
+      assert onb.custom_font_selected?
+      assert onb.custom_font_text == "JetBrains Mono"
+      assert onb.custom_font_status == :not_found
+      assert Enum.all?(Onboarding.font_options(onb), &(not &1.selected?))
+      assert Enum.map(Onboarding.font_options(onb), & &1.name) == ["Menlo"]
+
+      model = OnboardingBuilder.build_model(onb, nil, :macos)
+      assert model.appearance.custom_font_selected?
+
+      assert model.appearance.custom_font_status_text ==
+               "Font not found on this machine; previewing fallback"
+    end
+
     test ":setup cancel restores pre-wizard options and leaves disk untouched" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -408,6 +430,27 @@ defmodule MingaEditor.OnboardingTest do
       assert macos_model.appearance.font_zoom_hint == "⌘+ and ⌘- zoom live anytime"
       assert gtk4_model.appearance.font_zoom_hint == ""
       assert gtk4_model.nav.footer_move_key == "↑↓"
+
+      assert Enum.find(
+               macos_model.keys.preview_rows,
+               &(&1.description == "Keep or reject Minga's edit at cursor")
+             ).key == "⌘↩ / ⌘⌫"
+
+      assert Enum.find(
+               gtk4_model.keys.preview_rows,
+               &(&1.description == "Keep or reject Minga's edit at cursor")
+             ).key == "⌃↩ / ⌃⌫"
+
+      vim_model =
+        st
+        |> OnboardingCommands.set_editing_model(:vim)
+        |> current_onboarding()
+        |> OnboardingBuilder.build_model(nil, :macos)
+
+      assert Enum.find(
+               vim_model.keys.preview_rows,
+               &(&1.description == "Keep or reject Minga's edit at cursor")
+             ).key == "y / n"
 
       gtk4_cua_keys =
         Enum.map(gtk4_model.keys.preview_rows, & &1.key) ++

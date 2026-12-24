@@ -1401,15 +1401,187 @@ struct FocusReplayWindowTests {
             try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
         }
 
-        try await waitUntil("Keys preview renders bound commands and omits unbound chords; strings=\(allAXStrings(in: host))") {
+        try await waitUntil("Keys preview renders bound commands, y/n, and omits unbound chords; strings=\(allAXStrings(in: host))") {
             let strings = allAXStrings(in: host)
             return strings.contains("Create a new project with git init")
                 && strings.contains("New project")
+                && strings.contains("Keep or reject Minga's edit at cursor")
+                && strings.contains("y / n")
                 && strings.contains("SPC a r")
                 && strings.contains("a r")
                 && !strings.contains("SPC p n")
                 && !strings.contains("p n")
         }
+
+        // Switching to CUA replaces y / n with macOS modifier chords ⌘↩ / ⌘⌫.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 1
+        ))
+        try await waitUntil("CUA Keys preview renders ⌘↩ / ⌘⌫; strings=\(allAXStrings(in: host))") {
+            let strings = allAXStrings(in: host)
+            return strings.contains("Keep or reject Minga's edit at cursor")
+                && strings.contains("⌘↩ / ⌘⌫")
+                && !strings.contains("y / n")
+        }
+    }
+
+    @Test("Onboarding queues rapid relative moves without echo and keeps Return routed to Finish on non-radio controls")
+    func onboardingRapidMovesAndReturnOnNonRadioControls() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_rapid_moves_and_return")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let installedFonts = [
+            OnboardingFontOption(name: "Fira Code", bundled: false, installed: true, selected: true),
+            OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: false),
+        ]
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontFamily: "Fira Code",
+            fontSize: 13,
+            fontOptions: installedFonts
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                editor.keyDown(with: event)
+            }
+        }
+
+        func returnCount() -> Int {
+            actions.snapshot().filter {
+                if case .keyPress(let codepoint, let modifiers, _, _) = $0 {
+                    return codepoint == 13 && modifiers == 0
+                }
+                return false
+            }.count
+        }
+
+        func themeActions() -> [String] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetTheme(let id) = $0 { return id }
+                return nil
+            }
+        }
+
+        func fontActions() -> [String] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetFontFamily(let family) = $0 { return family }
+                return nil
+            }
+        }
+
+        func fontSizeActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetFontSize(let size) = $0 { return size }
+                return nil
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // 1. Rapid theme j then k with NO intermediate echo cancels out: Latte then Frappé, then Return finishes.
+        sendKey(keyCode: 38, chars: "j")
+        sendKey(keyCode: 40, chars: "k")
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("rapid theme j/k + Return; themes=\(themeActions()), returns=\(returnCount())") {
+            themeActions() == ["catppuccin_latte", "catppuccin_frappe"] && returnCount() == 1
+        }
+
+        // 2. Tab to Ligatures: Return forwards to BEAM (Finish) without toggling; Space still toggles.
+        for _ in 0..<4 {
+            sendKey(keyCode: 48, chars: "\t") // theme(0,1,2) -> ligatures
+        }
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return on Ligatures forwarded; returns=\(returnCount())") {
+            returnCount() == 2
+        }
+        #expect(!actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false)))
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("Space on Ligatures toggled") {
+            actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false))
+        }
+
+        // 3. Rapid font Down then Up with NO intermediate echo: Menlo then Fira Code.
+        sendKey(keyCode: 48, chars: "\t") // fontPicker
+        sendKey(keyCode: 125, chars: "\u{F701}")
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("rapid font Down/Up; fonts=\(fontActions())") {
+            fontActions() == ["Menlo", "Fira Code"]
+        }
+
+        // 4. Rapid font size Up then Up on fontSizeDecrease with NO intermediate echo: 14 then 15.
+        sendKey(keyCode: 48, chars: "\t") // fontSizeDecrease
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("rapid font size Up/Up; sizes=\(fontSizeActions())") {
+            fontSizeActions() == [14, 15]
+        }
+
+        // 5. Tab to Skip: Return forwards to BEAM (Finish) instead of cancelling/skipping.
+        // fontSizeDecrease -> fontSizeField(1) -> fontSizeIncrease(2) -> copy(3) -> back(4) -> next(5) -> step(keys)(6) -> step(appearance)(7) -> skip(8)
+        for _ in 0..<8 {
+            if let fieldEditor = window.firstResponder as? NSTextView,
+               let event = NSEvent.keyEvent(
+                   with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                   windowNumber: window.windowNumber, context: nil,
+                   characters: "\t", charactersIgnoringModifiers: "\t",
+                   isARepeat: false, keyCode: 48
+               ) {
+                fieldEditor.keyDown(with: event)
+            } else {
+                sendKey(keyCode: 48, chars: "\t")
+            }
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return on Skip forwarded; returns=\(returnCount())") {
+            returnCount() == 3
+        }
+        #expect(!actions.snapshot().contains(.onboardingSkip))
+        #expect(!actions.snapshot().contains(.onboardingCancel))
     }
 
     enum NarrowSwitcherCase: CaseIterable, Sendable {

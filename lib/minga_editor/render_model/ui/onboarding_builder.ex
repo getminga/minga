@@ -208,7 +208,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
             %PreviewRow{description: "Pause to open which-key with live counts", key: "SPC"},
             %PreviewRow{description: "Focus Home composer or enter Insert in a file", key: "i"},
             %PreviewRow{description: "Create a new project with git init", key: new_project_vim},
-            %PreviewRow{description: "Open Minga review beside your code", key: review_vim}
+            %PreviewRow{description: "Open Minga review beside your code", key: review_vim},
+            %PreviewRow{description: "Keep or reject Minga's edit at cursor", key: "y / n"}
           ],
           palette_title: "Docked which-key (SPC)",
           palette_crumb: "a agent ›",

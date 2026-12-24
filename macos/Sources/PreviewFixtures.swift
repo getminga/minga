@@ -577,6 +577,7 @@ public enum PreviewFixtures {
                     OnboardingPreviewRow(description: "Focus Home composer or enter Insert in a file", key: "i"),
                     OnboardingPreviewRow(description: "Create a new project with git init", key: newProjectVimKey),
                     OnboardingPreviewRow(description: "Open Minga review beside your code", key: reviewVimKey),
+                    OnboardingPreviewRow(description: "Keep or reject Minga's edit at cursor", key: "y / n"),
                 ],
             paletteTitle: isCUA ? "Command palette (⇧⌘P)" : "Docked which-key (SPC)",
             paletteCrumb: isCUA ? "Agent actions ›" : "a agent ›",

@@ -93,6 +93,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var state: OnboardingState?": "snapshot reference for key routing, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var sendAction: ViewActionHandler<OnboardingView.Action>?": "action callback for key routing, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored var openFontMenu: (() -> Void)?": "native menu popup callback, not rendered state",
+        "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var pendingMoves = PendingMoves()": "in-flight keyboard cycling queue reconciled against committed snapshots",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var holdTask: Task<Void, Never>?": "task lifecycle handle, not rendered state",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var lastMessage = \"\"": "feedback timing cache; rendered fields remain observed",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var showTask: Task<Void, Never>?": "task lifecycle handle, not rendered state",

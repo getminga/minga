@@ -417,4 +417,23 @@ struct OnboardingViewTests {
         let selectable = OnboardingFontCard.selectableFontOptions(for: appearance)
         #expect(selectable.map(\.name) == ["Menlo"])
     }
+
+    @Test("Reopening Setup with missing JetBrains Mono shows Custom font fallback")
+    func reopenedMissingFontShowsCustomFallback() throws {
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "JetBrains Mono",
+            customFontSelected: true,
+            customFontText: "JetBrains Mono",
+            customFontStatus: 2,
+            customFontStatusText: "Font not found on this machine; previewing fallback",
+            fontOptions: [
+                OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: false),
+            ]
+        ))
+        let appearance = try #require(state.appearance)
+        #expect(OnboardingFontCard.dropdownLabel(for: appearance) == "Custom font…")
+        #expect(OnboardingFontCard.selectableFontOptions(for: appearance).map(\.name) == ["Menlo"])
+    }
 }
