@@ -18528,13 +18528,22 @@ defmodule MingaAgent.Session do
 
         case persist_session_transition(candidate) do
           {:ok, persisted} ->
-            final =
-              persisted
-              |> commit_working_folder_prefix(status, preview_commit)
-              |> notify_messages_changed()
-              |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+            {:reply, :ok,
+             finalize_committed_working_folder(persisted, status, preview_commit, new_folder)}
 
-            {:reply, :ok, final}
+          {:error, {:snapshot_commit_uncertain, reason}} ->
+            resolve_uncertain_working_folder_save(
+              %{
+                previous: previous,
+                restarted: restarted,
+                candidate: candidate,
+                previous_running?: previous_running?,
+                new_folder: new_folder,
+                status: status,
+                preview_commit: preview_commit
+              },
+              reason
+            )
 
           {:error, reason} ->
             discard_working_folder_prefix(preview_commit)
@@ -18546,6 +18555,110 @@ defmodule MingaAgent.Session do
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
         {:reply, {:error, reason}, restored}
     end
+  end
+
+  @spec finalize_committed_working_folder(
+          state(),
+          :applied | :unchanged,
+          working_folder_prefix_preview(),
+          MingaAgent.WorkingFolder.t()
+        ) :: state()
+  defp finalize_committed_working_folder(persisted, status, preview_commit, new_folder) do
+    persisted
+    |> commit_working_folder_prefix(status, preview_commit)
+    |> notify_messages_changed()
+    |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+  end
+
+  @typep working_folder_transition() :: %{
+           previous: state(),
+           restarted: state(),
+           candidate: state(),
+           previous_running?: boolean(),
+           new_folder: MingaAgent.WorkingFolder.t(),
+           status: :applied | :unchanged,
+           preview_commit: working_folder_prefix_preview()
+         }
+
+  @spec resolve_uncertain_working_folder_save(working_folder_transition(), term()) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp resolve_uncertain_working_folder_save(%{candidate: candidate} = transition, reason) do
+    case SessionStore.load(
+           candidate.session_id,
+           candidate.session_store_dir,
+           artifact_store_opts(candidate)
+         ) do
+      {:ok, data} ->
+        classify_uncertain_working_folder_record(data, transition, reason)
+
+      {:error, _load_reason} ->
+        uncertain_working_folder_reply(transition, reason)
+    end
+  end
+
+  @spec classify_uncertain_working_folder_record(
+          SessionStore.session_data(),
+          working_folder_transition(),
+          term()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp classify_uncertain_working_folder_record(
+         data,
+         %{
+           previous: previous,
+           restarted: restarted,
+           candidate: candidate,
+           previous_running?: previous_running?,
+           new_folder: new_folder,
+           status: status,
+           preview_commit: preview_commit
+         } = transition,
+         reason
+       ) do
+    loaded_folder = recorded_folder(data)
+    loaded_stored = Map.get(data, :stored_working_folder)
+    destination_stored = MingaAgent.WorkingFolder.stored(new_folder)
+
+    cond do
+      loaded_folder == new_folder and loaded_stored == destination_stored and
+          data.continuation.prefixes.selected == candidate.continuation.prefixes.selected ->
+        final =
+          candidate
+          |> durable_save_candidate()
+          |> finish_synchronous_save()
+          |> finalize_committed_working_folder(status, preview_commit, new_folder)
+
+        {:reply, :ok, final}
+
+      loaded_folder == previous.working_folder and previous.working_folder != new_folder and
+          data.continuation.prefixes.selected == previous.continuation.prefixes.selected ->
+        discard_working_folder_prefix(preview_commit)
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, reason}, restored}
+
+      true ->
+        uncertain_working_folder_reply(transition, reason)
+    end
+  end
+
+  @spec uncertain_working_folder_reply(working_folder_transition(), term()) ::
+          {:reply, {:error, {:snapshot_commit_uncertain, term()}}, state()}
+  defp uncertain_working_folder_reply(
+         %{
+           candidate: candidate,
+           new_folder: new_folder,
+           status: status,
+           preview_commit: preview_commit
+         },
+         reason
+       ) do
+    uncertain =
+      candidate
+      |> commit_working_folder_prefix(status, preview_commit)
+      |> mark_uncertain_persistence(reason)
+      |> notify_messages_changed()
+      |> broadcast({:working_folder_changed, candidate.session_id, new_folder})
+
+    {:reply, {:error, {:snapshot_commit_uncertain, reason}}, uncertain}
   end
 
   @spec rollback_working_folder_change(state(), state(), boolean()) :: state()

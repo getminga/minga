@@ -42,6 +42,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:collision, String.t()}
           | {:uncertain_move, String.t(), term()}
           | {:rollback_failed, term(), [term()]}
+          | {:source_cleanup_failed, String.t(), String.t(), term()}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
           | {:file_move_failed, String.t(), term()}
@@ -421,6 +422,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, moved}
     else
       {:error, {:collision, _} = collision} -> {:error, collision}
+      {:error, {:source_cleanup_failed, _, _, _} = failure} -> {:error, failure}
       {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
       {:error, {:rollback_failed, _, _} = failure} -> {:error, failure}
       {:error, reason} -> {:error, {:file_move_failed, scratch_dir, reason}}
@@ -450,6 +452,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:rollback_failed, _reason, _failures}),
     do:
       "Move failed and some scratch files could not be moved back without overwriting existing files."
+
+  def format_error({:source_cleanup_failed, src, dst, reason}),
+    do:
+      "Copied files to #{Project.collapse_home(dst)}, but could not remove #{Project.collapse_home(src)} (#{inspect(reason)}). The complete copy is in the destination."
 
   def format_error({:mkdir_failed, path, reason}),
     do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
@@ -603,6 +609,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         {:refused, reason} ->
           rollback_after_refusal(moved_names, canonical, dir, reason, opts)
 
+        {:uncertain_commit, reason} ->
+          _ = WorkingFolder.cleanup_if_empty(source)
+          {:error, {:uncertain_move, canonical, reason}}
+
         {:uncertain_exit, reason} ->
           reconcile_uncertain_move(
             session,
@@ -624,6 +634,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:refused, reason} ->
         {:error, reason}
+
+      {:uncertain_commit, reason} ->
+        {:error, {:uncertain_move, canonical, reason}}
 
       {:uncertain_exit, reason} ->
         reconcile_uncertain_move(session, source, canonical, new_folder, [], reason, opts)
@@ -732,7 +745,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec call_change_working_folder(pid(), WorkingFolder.t(), keyword()) ::
-          :ok | {:refused, term()} | {:uncertain_exit, term()}
+          :ok | {:refused, term()} | {:uncertain_commit, term()} | {:uncertain_exit, term()}
   defp call_change_working_folder(session, new_folder, opts) do
     result =
       case Keyword.get(opts, :call_timeout) do
@@ -742,6 +755,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     case result do
       :ok -> :ok
+      {:error, {:snapshot_commit_uncertain, reason}} -> {:uncertain_commit, reason}
       {:error, reason} -> {:refused, reason}
     end
   catch
@@ -916,6 +930,9 @@ defmodule MingaEditor.Agent.ProjectMove do
         :ok ->
           {:cont, {:ok, [name | moved]}}
 
+        {:error, {:source_cleanup_failed, _, _, _} = cleanup_error} ->
+          {:halt, {:error, cleanup_error}}
+
         {:error, reason} ->
           rollback_after_refusal(
             moved,
@@ -957,11 +974,10 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, _copied} ->
         case rm_fn.(src) do
           {:ok, _removed} -> :ok
-          {:error, reason, path} -> {:error, {:rm_failed, path, reason}}
+          {:error, reason, _path} -> {:error, {:source_cleanup_failed, src, dst, reason}}
         end
 
       {:error, reason, path} ->
-        _ = File.rm_rf(dst)
         {:error, {:copy_failed, path, reason}}
     end
   end

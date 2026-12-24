@@ -813,7 +813,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(proto_file) == "keep me"
     end
 
-    test "normalizes 3-tuple :exdev copy errors, cleans partial destination copy, and rolls back moved files",
+    test "normalizes 3-tuple :exdev copy errors, preserves partial copy for recovery, and rolls back completed entries",
          %{tmp_dir: dir} do
       session_id = "session-exdev-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
@@ -826,14 +826,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       target = Path.join(dir, "exdev-target")
       File.mkdir_p!(target)
+      partial_b = Path.join(target, "b.txt")
 
-      assert {:error, {:file_move_failed, ^file_b, {:copy_failed, ^file_b, :eio}}} =
+      assert {:error, {:file_move_failed, ^file_b, {:copy_failed, ^partial_b, :eio}}} =
                ProjectMove.move_scratch_files(scratch_dir, target,
                  rename_fn: fn _, _ -> {:error, :exdev} end,
                  cp_fn: fn src, dst ->
                    if Path.basename(src) == "b.txt" do
                      File.write!(dst, "partial")
-                     {:error, :eio, src}
+                     {:error, :eio, dst}
                    else
                      File.cp_r(src, dst)
                    end
@@ -843,7 +844,43 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(file_a) == "alpha"
       assert File.read!(file_b) == "beta"
       refute File.exists?(Path.join(target, "a.txt"))
-      refute File.exists?(Path.join(target, "b.txt"))
+      assert File.read!(partial_b) == "partial"
+    end
+
+    test "reports source_cleanup_failed without deleting or rolling back when :exdev rm_rf fails after copy",
+         %{tmp_dir: dir} do
+      session_id = "session-rm-failed-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      file_a = Path.join(scratch_dir, "a.txt")
+      file_b = Path.join(scratch_dir, "b.txt")
+      File.write!(file_a, "alpha")
+      File.write!(file_b, "beta")
+
+      target = Path.join(dir, "rm-failed-target")
+      File.mkdir_p!(target)
+      target_a = Path.join(target, "a.txt")
+      target_b = Path.join(target, "b.txt")
+
+      assert {:error, {:source_cleanup_failed, ^file_b, ^target_b, :eacces}} =
+               ProjectMove.move_scratch_files(scratch_dir, target,
+                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 rm_fn: fn path ->
+                   if Path.basename(path) == "b.txt",
+                     do: {:error, :eacces, path},
+                     else: File.rm_rf(path)
+                 end
+               )
+
+      refute File.exists?(file_a)
+      assert File.read!(target_a) == "alpha"
+      assert File.read!(target_b) == "beta"
+      assert File.read!(file_b) == "beta"
+
+      formatted = ProjectMove.format_error({:source_cleanup_failed, file_b, target_b, :eacces})
+      assert formatted =~ Minga.Project.collapse_home(target_b)
+      assert formatted =~ Minga.Project.collapse_home(file_b)
     end
 
     test "refuses to overwrite new scratch entries during rollback and surfaces rollback_failed",

@@ -1545,6 +1545,193 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
   end
 
+  test "resolves snapshot_commit_uncertain to committed move when on-disk record has destination folder",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "uncertain-commit-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "uncertain-dest-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Uncertain destination instructions.\n")
+
+    armed = :atomics.new(1, [])
+
+    injector = fn
+      :after_session_snapshot_rename ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:error, :post_rename_sync_failed}
+        else
+          :ok
+        end
+
+      _point ->
+        :ok
+    end
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id, session_store_fault_injector: injector],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "first before uncertain commit")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    :atomics.put(armed, 1, 1)
+
+    assert {:ok, ^canon_dest, false, true} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    refute File.exists?(scratch_dir)
+
+    assert {:ok, saved} =
+             SessionStore.load(session_id, context.store_dir, artifact_runtime: context.runtime)
+
+    assert saved.stored_working_folder == MingaAgent.WorkingFolder.stored({:project, canon_dest})
+
+    assert :ok = Session.send_prompt(session, "follow up after resolved uncertain commit")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Uncertain destination instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
+  test "rolls back move when snapshot_commit_uncertain finds source record still on disk",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "uncertain-source-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "uncertain-source-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Source rollback instructions.\n")
+
+    armed = :atomics.new(1, [])
+    path = record_path(context, session_id)
+    source_snapshot = :atomics.new(1, [])
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [
+          session_id: session_id,
+          session_store_fault_injector: fn
+            :after_session_snapshot_rename ->
+              if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+                if :atomics.get(source_snapshot, 1) == 1 do
+                  File.write!(path, File.read!(path <> ".source_bak"))
+                end
+
+                {:error, :post_rename_sync_failed}
+              else
+                :ok
+              end
+
+            _point ->
+              :ok
+          end
+        ],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "first before source-on-disk uncertain")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    File.write!(path <> ".source_bak", File.read!(path))
+    :atomics.put(source_snapshot, 1, 1)
+    :atomics.put(armed, 1, 1)
+
+    assert {:error, :post_rename_sync_failed} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert Session.working_folder(session) == scratch
+    assert File.read!(Path.join(scratch_dir, "AGENTS.md")) == "Source rollback instructions.\n"
+    refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
+
+    refute Enum.any?(system_lines(session), &(&1 =~ "Working folder changed to"))
+
+    assert :ok = Session.send_prompt(session, "follow up after source rollback")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "- Project root: #{scratch_dir}"
+    refute req2_system =~ canon_dest
+  end
+
+  test "preserves destination files and returns uncertain_move when snapshot_commit_uncertain cannot read record",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "uncertain-unreadable-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "uncertain-unreadable-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Unreadable uncertain instructions.\n")
+
+    armed = :atomics.new(1, [])
+    recovery_armed = :atomics.new(1, [])
+
+    injector = fn
+      :after_session_snapshot_rename ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          :atomics.put(recovery_armed, 1, 1)
+          {:error, :post_rename_sync_failed}
+        else
+          :ok
+        end
+
+      :before_session_snapshot_recovery_sync ->
+        if :atomics.compare_exchange(recovery_armed, 1, 1, 0) == :ok do
+          {:error, :recovery_sync_failed}
+        else
+          :ok
+        end
+
+      _point ->
+        :ok
+    end
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id, session_store_fault_injector: injector],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "first before unreadable uncertain")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    :atomics.put(armed, 1, 1)
+
+    assert {:error, {:uncertain_move, ^canon_dest, :post_rename_sync_failed}} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    refute File.exists?(scratch_dir)
+  end
+
   defp replace_advice_result do
     owner = self()
 
