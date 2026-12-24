@@ -918,4 +918,41 @@ defmodule MingaEditor.ProjectHomeTest do
       refute match?({:picker, _}, state.shell_runtime.state.modal)
     end
   end
+
+  test "mode pill reflects focused Home composer in Vim and CUA and the New project modal", ctx do
+    vim = open_home(ctx)
+    assert mode_pill_text(vim) == "NORMAL"
+    send_keys_sync(vim, "i")
+    assert mode_pill_text(vim) == "INSERT"
+    send_keys_sync(vim, "<Esc>")
+    assert mode_pill_text(vim) == "NORMAL"
+
+    send_keys_sync(vim, "<Space>pn")
+    assert {pill, file} = mode_and_file_text(vim)
+    assert pill == "INSERT"
+    assert file == "New project"
+
+    cua = open_home(ctx, editing_model: :cua)
+    assert mode_pill_text(cua) == "CUA"
+  end
+
+  defp mode_pill_text(editor) do
+    {mode, _file} = mode_and_file_text(editor)
+    mode
+  end
+
+  defp mode_and_file_text(editor) do
+    state = editor_state(editor)
+    theme = MingaEditor.UI.Theme.get!(MingaEditor.UI.Theme.default())
+
+    data =
+      state
+      |> MingaEditor.StatusBar.Data.from_state()
+      |> MingaEditor.StatusBar.Data.to_modeline_data()
+
+    %{left: left} = MingaEditor.Shell.Traditional.Modeline.gui_segments(data, theme)
+    mode = Enum.find(left, &(&1.id == :mode)).text
+    file = Enum.find(left, &(&1.id == :filename)).text
+    {mode, file}
+  end
 end

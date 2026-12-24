@@ -399,22 +399,15 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
     active_count = Enum.count(ordered_chats, &(&1.group == :active))
 
-    items =
-      case ordered_chats do
-        [] ->
-          []
+    all_sessions = %Item{
+      id: Launchpad.action_id(:agent_session_history),
+      kind: :action,
+      label: "All sessions",
+      chord: ShortcutDisplay.format(trie, :agent_session_history, editing_model, platform),
+      icon_kind: :sessions
+    }
 
-        chats ->
-          all_sessions = %Item{
-            id: Launchpad.action_id(:agent_session_history),
-            kind: :action,
-            label: "All sessions",
-            chord: ShortcutDisplay.format(trie, :agent_session_history, editing_model, platform),
-            icon_kind: :sessions
-          }
-
-          Enum.reverse([all_sessions | Enum.reverse(chats)])
-      end
+    items = Enum.reverse([all_sessions | Enum.reverse(ordered_chats)])
 
     %Section{
       id: :recent_chats,

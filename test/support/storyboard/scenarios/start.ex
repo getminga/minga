@@ -95,11 +95,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
               "No projects opened yet. Create or switch to a project above."
             )
 
-            assert_empty(
-              model,
-              :recent_chats,
-              "No conversations yet. Type a prompt to start in Scratch."
-            )
+            chats = section(model, :recent_chats)
+            assert chats.empty == "No conversations yet. Type a prompt to start in Scratch."
+
+            assert [%{id: "action-agent_session_history", kind: :action, label: "All sessions"}] =
+                     chats.items
 
             model
           end)

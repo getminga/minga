@@ -3591,7 +3591,7 @@ fn home() -> String {
 .minga-home-wordmark {{
   font-style: italic;
   font-size: {wordmark}px;
-  color: @minga_minga;
+  color: @minga_text;
 }}
 .minga-home-hero-well {{
   min-width: {hero_well}px;
@@ -3609,6 +3609,11 @@ fn home() -> String {
 .minga-home-path {{
   font-family: monospace;
   font-size: {body}px;
+  color: @minga_text_muted;
+}}
+.minga-home-outside-path {{
+  font-family: monospace;
+  font-size: {emphasis}px;
   color: @minga_text_muted;
 }}
 .minga-home-folder-note {{
@@ -3652,6 +3657,9 @@ textview.minga-home-composer-view:backdrop text {{
   font-size: {title}px;
   color: @minga_text_muted;
 }}
+.minga-home-placeholder-caret-gap {{
+  margin-left: {xs}px;
+}}
 .minga-home-composer-hint-key {{
   font-family: monospace;
   font-size: {small}px;
@@ -3694,13 +3702,22 @@ button.minga-home-provider-btn:hover {{
   color: @minga_text;
 }}
 button.minga-home-provider-btn.minga-home-connect-provider {{
-  color: @minga_focus;
+  background-color: alpha(@minga_text, 0.055);
+  border: 1px solid alpha(@minga_border, 0.34);
+  color: @minga_text;
+}}
+button.minga-home-provider-btn.minga-home-connect-provider:hover {{
+  background-color: alpha(@minga_text, 0.10);
+  border-color: alpha(@minga_border, 0.52);
 }}
 .minga-home-provider-dot {{
   min-width: {sm}px;
   min-height: {sm}px;
   border-radius: 999px;
   background-color: @minga_done;
+}}
+.minga-home-provider-dot.minga-home-provider-dot-muted {{
+  background-color: @minga_text_muted;
 }}
 .minga-home-installing {{
   min-height: {target_h}px;
@@ -3740,7 +3757,7 @@ button.minga-home-send:not(:disabled):backdrop {{
 }}
 .minga-home-legend-key-mod {{
   font-size: {small}px;
-  font-weight: 500;
+  font-weight: 600;
   color: @minga_text;
 }}
 
@@ -3819,6 +3836,9 @@ button.minga-home-review-btn.minga-home-review-prominent:backdrop {{
 }}
 .minga-home-chats-card {{
   min-height: {chats_min_h}px;
+}}
+.minga-home-chats-card.minga-home-chats-stacked {{
+  min-height: 0;
 }}
 .minga-home-card-header {{
   min-height: {hdr_h}px;
@@ -4085,6 +4105,12 @@ entry.minga-new-project-entry:disabled {{
   background-color: @minga_surface;
   border-radius: 0 0 {dialog_r}px {dialog_r}px;
 }}
+.minga-new-project-preview-box {{
+  padding: {md}px 10px;
+  border-radius: {row_r}px;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.28);
+}}
 .minga-new-project-preview {{
   font-size: {body}px;
   color: @minga_text;
@@ -4092,8 +4118,7 @@ entry.minga-new-project-entry:disabled {{
 .minga-new-project-step {{
   padding: 3px 7px;
   border-radius: {tag_r}px;
-  background-color: @minga_surface_bar;
-  border: 1px solid alpha(@minga_border, 0.25);
+  background-color: alpha(@minga_text, 0.06);
   font-size: {small}px;
   color: @minga_text_muted;
 }}
@@ -4163,6 +4188,12 @@ button.minga-new-project-primary:not(:disabled):backdrop {{
   font-family: monospace;
   font-size: {small}px;
   font-weight: 600;
+  color: @minga_text_muted;
+}}
+.minga-new-project-cancel-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 400;
   color: @minga_text_muted;
 }}
 .minga-new-project-primary .minga-new-project-key {{

@@ -44,7 +44,7 @@ public struct EmptyStateView: View {
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: HomeMetrics.headerToGridGap) {
-                    heroHeader
+                    heroHeader(isStacked: isStacked)
                     if isStacked {
                         stackedBody
                     } else {
@@ -129,24 +129,24 @@ public struct EmptyStateView: View {
     // MARK: - Top Hero Header
 
     @ViewBuilder
-    private var heroHeader: some View {
+    private func heroHeader(isStacked: Bool) -> some View {
         if state.placeEnum == .outside {
             outsideHeader
         } else {
-            projectHeader
+            projectHeader(isStacked: isStacked)
         }
     }
 
     private var outsideHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.lg) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Text(verbatim: "minga")
                 .font(heroWordmarkFont)
-                .foregroundStyle(theme.roleColor(.minga))
+                .foregroundStyle(theme.roleColor(.text))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
 
             Text(state.path.isEmpty ? "~" : state.path)
-                .font(Typography.font(.body, design: .monospaced))
+                .font(Typography.font(.emphasis, design: .monospaced))
                 .foregroundStyle(theme.roleColor(.textMuted))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -161,24 +161,24 @@ public struct EmptyStateView: View {
             : Font.system(size: HomeMetrics.wordmarkHeroSize, design: .serif).italic()
     }
 
-    private var projectHeader: some View {
+    private func projectHeader(isStacked: Bool) -> some View {
         HStack(alignment: .center, spacing: Spacing.lg) {
             heroIconWell
 
             VStack(alignment: .leading, spacing: Spacing.hairline) {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-                    Text(state.title)
-                        .font(Typography.relative(to: HomeMetrics.projectTitleSize, weight: .semibold))
-                        .foregroundStyle(theme.roleColor(.text))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if !state.path.isEmpty {
-                        Text(state.path)
-                            .font(Typography.font(.small, design: .monospaced))
-                            .foregroundStyle(theme.roleColor(.textMuted))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                if isStacked {
+                    VStack(alignment: .leading, spacing: Spacing.hairline) {
+                        projectHeaderTitle
+                        if !state.path.isEmpty {
+                            projectHeaderPath
+                        }
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+                        projectHeaderTitle
+                        if !state.path.isEmpty {
+                            projectHeaderPath
+                        }
                     }
                 }
 
@@ -188,9 +188,67 @@ public struct EmptyStateView: View {
 
             if !state.reviewLabel.isEmpty {
                 reviewButton
+            } else if state.placeEnum == .folder {
+                addProjectButton
             }
         }
         .anatomyPart("home.header", text: state.title, font: .completion)
+    }
+
+    private var projectHeaderTitle: some View {
+        Text(state.title)
+            .font(Typography.relative(to: HomeMetrics.projectTitleSize, weight: .semibold))
+            .foregroundStyle(theme.roleColor(.text))
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    private var projectHeaderPath: some View {
+        Text(state.path)
+            .font(Typography.font(.small, design: .monospaced))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .lineLimit(1)
+            .truncationMode(.middle)
+    }
+
+    private var addProjectButton: some View {
+        let chord = nextSection?.items.first { $0.itemId == "action-project_add" }?.chord ?? ""
+        let hovered = hoverId == "header-project_add"
+
+        return Button {
+            sendAction?(.activate(id: "action-project_add"))
+        } label: {
+            HStack(spacing: Spacing.md) {
+                Text("Add as project")
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.text))
+                    .lineLimit(1)
+                if !chord.isEmpty {
+                    HomeShortcutLabel(chord: chord, color: theme.roleColor(.focus))
+                }
+            }
+            .padding(.horizontal, HomeMetrics.actionPaddingH)
+            .frame(height: HomeMetrics.actionHeight)
+            .background(
+                theme.roleColor(.focus).opacity(hovered ? HomeMetrics.badgeFillOpacity + 0.04 : HomeMetrics.focusRowFillOpacity),
+                in: RoundedRectangle(cornerRadius: Radius.md)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .stroke(theme.roleColor(.focus).opacity(HomeMetrics.focusRowBorderOpacity), lineWidth: Spacing.pixel)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoverId = "header-project_add"
+            } else if hoverId == "header-project_add" {
+                hoverId = nil
+            }
+        }
+        .pointingHandCursor(isEnabled: true)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var heroIconWell: some View {
@@ -213,11 +271,11 @@ public struct EmptyStateView: View {
     private var projectMetaLine: some View {
         if !state.gitBranch.isEmpty {
             HStack(spacing: Spacing.sm) {
-                HomeBranchTag(
-                    branch: state.gitBranch,
-                    changedCount: state.gitChangedCount,
-                    showZeroAsClean: true
-                )
+                HomeBranchTag(branch: state.gitBranch)
+                Text(state.gitChangedCount > 0 ? "· \(state.gitChangedCount) changed" : "· clean")
+                    .font(Typography.font(.small).monospacedDigit())
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
                 if !state.lastCommitAge.isEmpty {
                     Text("· last commit \(state.lastCommitAge)")
                         .font(Typography.font(.small))
@@ -346,7 +404,7 @@ public struct EmptyStateView: View {
     @ViewBuilder
     private var composerDraftContent: some View {
         if state.composerText.isEmpty {
-            HStack(alignment: .top, spacing: Spacing.hairline) {
+            HStack(alignment: .top, spacing: Spacing.xs) {
                 if state.composerFocused {
                     composerCaret
                 }
@@ -457,7 +515,7 @@ public struct EmptyStateView: View {
                         .foregroundStyle(theme.roleColor(.textMuted))
                 case .connected:
                     Circle()
-                        .fill(theme.roleColor(.done))
+                        .fill(state.modelLabel.isEmpty ? theme.roleColor(.textMuted) : theme.roleColor(.done))
                         .frame(width: HomeMetrics.statusDotSize, height: HomeMetrics.statusDotSize)
                     Text(connectedModelText)
                         .font(Typography.font(.body, weight: .medium))
@@ -468,9 +526,15 @@ public struct EmptyStateView: View {
             .padding(.horizontal, Spacing.md)
             .frame(height: HomeMetrics.targetBadgeHeight)
             .background(
-                hoverId == "composer-model" ? theme.roleColor(.text).opacity(HomeMetrics.washOpacity) : Color.clear,
+                providerButtonFill(hovered: hoverId == "composer-model"),
                 in: RoundedRectangle(cornerRadius: Radius.md)
             )
+            .overlay {
+                if state.providerStatusEnum == .none {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .stroke(theme.roleColor(.border).opacity(HomeMetrics.neutralButtonBorderOpacity), lineWidth: Spacing.pixel)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
@@ -484,6 +548,13 @@ public struct EmptyStateView: View {
         .pointingHandCursor(isEnabled: true)
         .fixedSize(horizontal: true, vertical: false)
         .anatomyPart("home.composerModel", text: providerAnatomyText, font: .body)
+    }
+
+    private func providerButtonFill(hovered: Bool) -> Color {
+        if state.providerStatusEnum == .none {
+            return theme.roleColor(.text).opacity(hovered ? HomeMetrics.washOpacity + 0.04 : HomeMetrics.wellFillOpacity)
+        }
+        return hovered ? theme.roleColor(.text).opacity(HomeMetrics.washOpacity) : Color.clear
     }
 
     private var connectedModelText: String {
@@ -543,7 +614,7 @@ public struct EmptyStateView: View {
 
     private func legendPair(key: String, verb: String) -> some View {
         HStack(spacing: Spacing.xs) {
-            HomeShortcutLabel(chord: key, color: theme.roleColor(.text))
+            HomeShortcutLabel(chord: key, color: theme.roleColor(.text), uniformWeight: .semibold)
             Text(verb)
                 .font(Typography.font(.small))
                 .foregroundStyle(theme.roleColor(.textMuted))
@@ -659,7 +730,7 @@ public struct EmptyStateView: View {
     }
 
     private func projectRow(_ item: EmptyStateItemModel) -> some View {
-        let focused = state.isFocused(item.itemId)
+        let focused = !state.composerFocused && state.isFocused(item.itemId)
         let hovered = hoverId == item.itemId
         let attention = item.needsYouCount > 0
         let edgeColor: Color? = focused ? theme.roleColor(.focus) : (attention ? theme.roleColor(.needsYou) : nil)
@@ -677,7 +748,15 @@ public struct EmptyStateView: View {
                             .truncationMode(.tail)
 
                         if !item.branch.isEmpty {
-                            HomeBranchTag(branch: item.branch, changedCount: item.changedCount, showZeroAsClean: false)
+                            HStack(spacing: Spacing.sm) {
+                                HomeBranchTag(branch: item.branch)
+                                if item.changedCount > 0 {
+                                    Text("· \(item.changedCount) changed")
+                                        .font(Typography.font(.small).monospacedDigit())
+                                        .foregroundStyle(theme.roleColor(.textMuted))
+                                        .lineLimit(1)
+                                }
+                            }
                         }
 
                         if item.itemFlags.contains(.unsavedRecovery) {
@@ -740,7 +819,7 @@ public struct EmptyStateView: View {
     }
 
     private func fileRow(_ item: EmptyStateItemModel) -> some View {
-        let focused = state.isFocused(item.itemId)
+        let focused = !state.composerFocused && state.isFocused(item.itemId)
         let hovered = hoverId == item.itemId
         let displayName = item.filename.isEmpty ? item.label : item.filename
         let displayDir = item.dirPath.isEmpty ? item.detail : item.dirPath
@@ -866,7 +945,7 @@ public struct EmptyStateView: View {
                 chatsFooter(allSessionsItem)
             }
         }
-        .frame(minHeight: HomeMetrics.chatsMinHeight, maxHeight: stretchToFill ? .infinity : nil, alignment: .topLeading)
+        .frame(minHeight: stretchToFill ? HomeMetrics.chatsMinHeight : 0, maxHeight: stretchToFill ? .infinity : nil, alignment: .topLeading)
         .background(theme.roleColor(.surface))
         .clipShape(RoundedRectangle(cornerRadius: HomeMetrics.cardRadius))
         .overlay(
@@ -893,7 +972,7 @@ public struct EmptyStateView: View {
     }
 
     private func chatRow(_ item: EmptyStateItemModel) -> some View {
-        let focused = state.isFocused(item.itemId)
+        let focused = !state.composerFocused && state.isFocused(item.itemId)
         let hovered = hoverId == item.itemId
         let liveState = item.resolvedState
         let isNeedsYou = liveState == .needsYou
@@ -1189,6 +1268,7 @@ public struct EmptyStateView: View {
 struct HomeShortcutLabel: View {
     let chord: String
     let color: Color
+    var uniformWeight: Font.Weight?
 
     private static let modifierGlyphs: Set<Character> = ["⇧", "⌘", "⌥", "⌃", "↩"]
 
@@ -1197,14 +1277,14 @@ struct HomeShortcutLabel: View {
             HStack(spacing: HomeMetrics.modifierGap) {
                 ForEach(Array(chord.enumerated()), id: \.offset) { _, ch in
                     Text(String(ch))
-                        .font(Typography.font(.small, weight: .medium))
+                        .font(Typography.font(.small, weight: uniformWeight ?? .medium))
                         .foregroundStyle(color)
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
         } else {
             Text(chord)
-                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .font(Typography.font(.small, weight: uniformWeight ?? .semibold, design: .monospaced))
                 .foregroundStyle(color)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -1215,11 +1295,9 @@ struct HomeShortcutLabel: View {
     }
 }
 
-/// Compact technical branch tag (`Radius.sm`, monochrome branch glyph + branch + optional changed count).
+/// Compact technical branch tag (`Radius.sm`, monochrome branch glyph + clean branch name).
 private struct HomeBranchTag: View {
     let branch: String
-    let changedCount: UInt32
-    let showZeroAsClean: Bool
 
     @Environment(\.themeColors) private var theme
 
@@ -1230,15 +1308,6 @@ private struct HomeBranchTag: View {
                 .font(Typography.font(.small, design: .monospaced))
                 .foregroundStyle(theme.roleColor(.textMuted))
                 .lineLimit(1)
-            if changedCount > 0 {
-                Text("· \(changedCount)")
-                    .font(Typography.font(.small, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(theme.roleColor(.textMuted))
-            } else if showZeroAsClean {
-                Text("· clean")
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.roleColor(.textMuted))
-            }
         }
         .padding(.horizontal, HomeMetrics.tagPaddingH)
         .frame(height: HomeMetrics.badgeHeight)
