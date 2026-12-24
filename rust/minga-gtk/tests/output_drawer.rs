@@ -160,7 +160,12 @@ fn output_controls(
     controls.push(StructuredListControl {
         kind: StructuredListControlKind::Toolbar,
         key: b"G".to_vec(),
-        label: if follow { b"Following" } else { b"Latest" }.to_vec(),
+        label: if follow {
+            b"Following".as_slice()
+        } else {
+            b"Latest".as_slice()
+        }
+        .to_vec(),
         action_id: b"follow_latest".to_vec(),
         accessibility_label: if follow {
             b"Following the latest output".as_slice()
