@@ -571,7 +571,8 @@ fn child() {
         .expect("subtitle label exists");
     assert!(
         !narrow_subtitle.is_visible(),
-        "header subtitle must hide below 840 px"
+        "header subtitle must hide below 840 px (actual root width = {})",
+        root.width()
     );
 
     window.set_default_size(1160, 820);

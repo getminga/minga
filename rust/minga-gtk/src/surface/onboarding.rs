@@ -714,10 +714,10 @@ struct OnboardingInner {
     skip_box: gtk::Box,
     step_bar: gtk::Box,
     // Middle scrollable zone
-    keys_grid: gtk::Box,
+    keys_grid: gtk::Grid,
     keys_left: gtk::Box,
     keys_right: gtk::Box,
-    appearance_grid: gtk::Box,
+    appearance_grid: gtk::Grid,
     appearance_left: gtk::Box,
     appearance_right: gtk::Box,
     fallback_step_box: gtk::Box,
@@ -787,8 +787,8 @@ impl OnboardingSurface {
         let header_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::LG as i32)
-            .halign(gtk::Align::Center)
-            .width_request(0)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
             .build();
 
         let error_banner = gtk::Box::builder()
@@ -859,6 +859,7 @@ impl OnboardingSurface {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_width(false)
             .vexpand(true)
             .hexpand(true)
             .build();
@@ -869,42 +870,50 @@ impl OnboardingSurface {
             .build();
         let body_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .halign(gtk::Align::Center)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
             .spacing(metrics::spacing::LG as i32)
             .build();
 
-        // Step 1: Keys container
-        let keys_grid = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+        // Step 1: Keys 12-column grid (7:5 wide, 12-col stacked below 840 px) without minimum-width locks.
+        let keys_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
             .valign(gtk::Align::Start)
+            .hexpand(true)
             .visible(false)
             .build();
         let keys_left = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(14)
+            .hexpand(true)
             .build();
         let keys_right = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::LG as i32)
+            .hexpand(true)
             .build();
-        keys_grid.append(&keys_left);
-        keys_grid.append(&keys_right);
+        place_two_columns(&keys_grid, &keys_left, &keys_right, false, false);
 
-        // Step 2: Appearance container (persistent interactive controls inside `appearance_left`)
-        let appearance_grid = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+        // Step 2: Appearance 12-column grid (persistent interactive controls inside `appearance_left`)
+        let appearance_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
             .valign(gtk::Align::Start)
+            .hexpand(true)
             .visible(false)
             .build();
         let appearance_left = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(14)
+            .hexpand(true)
             .build();
         let appearance_right = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::LG as i32)
+            .hexpand(true)
             .build();
 
         let app_heading = gtk::Label::builder()
@@ -1062,8 +1071,13 @@ impl OnboardingSurface {
         appearance_right.append(&sample_card_host);
         appearance_right.append(&config_card_host);
 
-        appearance_grid.append(&appearance_left);
-        appearance_grid.append(&appearance_right);
+        place_two_columns(
+            &appearance_grid,
+            &appearance_left,
+            &appearance_right,
+            false,
+            false,
+        );
 
         let fallback_step_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1086,7 +1100,8 @@ impl OnboardingSurface {
         let footer_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::LG as i32)
-            .halign(gtk::Align::Center)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
             .valign(gtk::Align::Center)
             .build();
         let footer_hints = gtk::Box::builder()
@@ -1261,6 +1276,29 @@ fn entry_has_focus(entry: &gtk::Entry) -> bool {
 fn set_entry_text_preserving_end(entry: &gtk::Entry, text: &str) {
     EditableExt::set_text(entry, text);
     EditableExt::set_position(entry, text.chars().count() as i32);
+}
+
+fn place_two_columns(
+    grid: &gtk::Grid,
+    left: &gtk::Box,
+    right: &gtk::Box,
+    collapsed: bool,
+    reattach: bool,
+) {
+    if reattach {
+        grid.remove(left);
+        grid.remove(right);
+    }
+    let left_fr = metrics::onboarding::COLUMN_LEFT_FR;
+    let right_fr = metrics::onboarding::COLUMN_RIGHT_FR;
+    let total_fr = left_fr + right_fr;
+    if collapsed {
+        grid.attach(left, 0, 0, total_fr, 1);
+        grid.attach(right, 0, 1, total_fr, 1);
+    } else {
+        grid.attach(left, 0, 0, left_fr, 1);
+        grid.attach(right, left_fr, 0, right_fr, 1);
+    }
 }
 
 impl OnboardingInner {
@@ -1540,38 +1578,33 @@ impl OnboardingInner {
     ) {
         self.pane_width.set(width);
         let pad = 2 * metrics::spacing::XXL as i32;
-        let content_w = (width - pad).clamp(0, metrics::onboarding::MAX_WIDTH_PX as i32);
-        header_inner.set_width_request(content_w);
-        body_inner.set_width_request(content_w);
-        footer_inner.set_width_request(content_w);
+        let max_w = metrics::onboarding::MAX_WIDTH_PX as i32;
+        let side = ((width - pad - max_w).max(0)) / 2;
+        for inner in [header_inner, body_inner, footer_inner] {
+            inner.set_margin_start(side);
+            inner.set_margin_end(side);
+        }
 
         let collapsed = is_collapsed(width);
-        self.collapsed.set(collapsed);
+        let prev = self.collapsed.replace(collapsed);
         self.header_subtitle
             .set_visible(!collapsed && !self.header_subtitle.label().is_empty());
 
-        if collapsed {
-            self.keys_grid.set_orientation(gtk::Orientation::Vertical);
-            self.appearance_grid
-                .set_orientation(gtk::Orientation::Vertical);
-            self.keys_left.set_width_request(content_w);
-            self.keys_right.set_width_request(content_w);
-            self.appearance_left.set_width_request(content_w);
-            self.appearance_right.set_width_request(content_w);
-        } else {
-            self.keys_grid.set_orientation(gtk::Orientation::Horizontal);
-            self.appearance_grid
-                .set_orientation(gtk::Orientation::Horizontal);
-            let gap = metrics::onboarding::COLUMN_GAP_PX as i32;
-            let avail = (content_w - gap).max(0);
-            let total_fr =
-                metrics::onboarding::COLUMN_LEFT_FR + metrics::onboarding::COLUMN_RIGHT_FR;
-            let left_w = (avail * metrics::onboarding::COLUMN_LEFT_FR) / total_fr;
-            let right_w = (avail - left_w).max(0);
-            self.keys_left.set_width_request(left_w);
-            self.keys_right.set_width_request(right_w);
-            self.appearance_left.set_width_request(left_w);
-            self.appearance_right.set_width_request(right_w);
+        if prev != collapsed {
+            place_two_columns(
+                &self.keys_grid,
+                &self.keys_left,
+                &self.keys_right,
+                collapsed,
+                true,
+            );
+            place_two_columns(
+                &self.appearance_grid,
+                &self.appearance_left,
+                &self.appearance_right,
+                collapsed,
+                true,
+            );
         }
     }
 
