@@ -248,27 +248,100 @@ defmodule MingaEditor.OnboardingTest do
 
       {:ok, _} = Options.set(opts, :font_family, "Menlo")
 
+      empty_dir = tmp_dir()
+      empty_config_path = Path.join(empty_dir, "config.exs")
+      empty_gui_path = Path.join(empty_dir, "gui_settings.exs")
+
+      empty_writer =
+        start_supervised!({Writer, name: nil, path: empty_gui_path, debounce_ms: 10_000})
+
       st_empty =
         OnboardingCommands.open(st,
           origin: :first_run,
-          config_path: Path.join(tmp_dir(), "config.exs"),
-          gui_settings_path: Path.join(tmp_dir(), "gui_settings.exs")
+          config_path: empty_config_path,
+          gui_settings_path: empty_gui_path
         )
         |> OnboardingCommands.set_available_fonts([])
 
       onb_empty = current_onboarding(st_empty)
       assert onb_empty.font_family == "monospace"
+      refute onb_empty.custom_font_selected?
       assert Onboarding.effective_font_family(onb_empty) == "monospace"
       assert Onboarding.persisted_font_family(onb_empty) == "monospace"
+      assert Options.get(opts, :font_family) == "monospace"
+
+      empty_model = OnboardingBuilder.build_model(onb_empty, nil, :gtk4)
+
+      assert Enum.map(
+               empty_model.appearance.font_options,
+               &{&1.name, &1.bundled?, &1.installed?, &1.selected?}
+             ) == [{"monospace", false, false, true}]
+
+      # Switching to Custom font… keeps "monospace" in font_options so the user can return to it.
+      st_empty_custom = OnboardingCommands.set_font_family(st_empty, "")
+
+      assert Enum.map(
+               Onboarding.font_options(current_onboarding(st_empty_custom)),
+               &{&1.name, &1.selected?}
+             ) == [{"monospace", false}]
+
+      st_empty = OnboardingCommands.finish(st_empty, writer_server: empty_writer)
+      assert current_onboarding(st_empty) == nil
+      assert File.read!(empty_config_path) =~ ~s(set :font_family, "monospace")
+      assert Options.get(opts, :font_family) == "monospace"
+
+      # Reopening :setup with saved "monospace" keeps it selected without flagging :not_found.
+      reopened_empty =
+        OnboardingCommands.open(st_empty,
+          origin: :setup,
+          config_path: empty_config_path,
+          gui_settings_path: empty_gui_path
+        )
+        |> OnboardingCommands.set_available_fonts([])
+
+      reopened_empty_onb = current_onboarding(reopened_empty)
+      assert reopened_empty_onb.font_family == "monospace"
+      refute reopened_empty_onb.custom_font_selected?
+      assert reopened_empty_onb.custom_font_status == :empty
+
+      assert Enum.map(
+               Onboarding.font_options(reopened_empty_onb),
+               &{&1.name, &1.selected?}
+             ) == [{"monospace", true}]
+
+      # Reopening :setup with saved "monospace" when system fonts later exist also keeps it selected.
+      reopened_with_fonts =
+        OnboardingCommands.open(st_empty,
+          origin: :setup,
+          config_path: empty_config_path,
+          gui_settings_path: empty_gui_path
+        )
+        |> OnboardingCommands.set_available_fonts(["DejaVu Sans Mono", "Fira Code"])
+
+      reopened_with_fonts_onb = current_onboarding(reopened_with_fonts)
+      assert reopened_with_fonts_onb.font_family == "monospace"
+      refute reopened_with_fonts_onb.custom_font_selected?
+      assert reopened_with_fonts_onb.custom_font_status == :empty
+
+      assert Enum.map(
+               Onboarding.font_options(reopened_with_fonts_onb),
+               &{&1.name, &1.selected?}
+             ) == [
+               {"DejaVu Sans Mono", false},
+               {"Fira Code", false},
+               {"monospace", true}
+             ]
     end
 
     test "marks no coding font bundled when the distribution does not ship it" do
       assert Onboarding.bundled_fonts() == []
 
       ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
 
       st =
-        open_setup(state(ctx))
+        open_setup(st)
         |> OnboardingCommands.set_available_fonts(["Fira Code", "JetBrains Mono"])
 
       options = Onboarding.font_options(current_onboarding(st))

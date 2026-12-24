@@ -420,8 +420,18 @@ defmodule MingaEditor.State.Onboarding do
     bundled = bundled_fonts()
     available_lower = MapSet.new(state.available_fonts, &String.downcase/1)
     bundled_lower = MapSet.new(bundled, &String.downcase/1)
-    all_names = Enum.uniq_by(bundled ++ state.available_fonts, &String.downcase/1)
-    selected_lower = String.downcase(state.font_family)
+    base_names = bundled ++ state.available_fonts
+
+    all_names =
+      if fallback_option_needed?(state) do
+        base_names
+        |> Enum.concat([@fallback_font])
+        |> Enum.uniq_by(&String.downcase/1)
+      else
+        Enum.uniq_by(base_names, &String.downcase/1)
+      end
+
+    selected_lower = String.downcase(String.trim(state.font_family))
 
     Enum.map(all_names, fn name ->
       lower = String.downcase(name)
@@ -562,11 +572,21 @@ defmodule MingaEditor.State.Onboarding do
   defp reconcile_missing_font(:setup, font_family, _available_fonts),
     do: {font_family, true, font_family}
 
+  @spec fallback_option_needed?(t()) :: boolean()
+  defp fallback_option_needed?(%__MODULE__{fonts_reported?: true, available_fonts: []}),
+    do: true
+
+  defp fallback_option_needed?(%__MODULE__{font_family: font_family}) do
+    String.downcase(String.trim(font_family)) == String.downcase(@fallback_font)
+  end
+
   @spec font_listed?(String.t(), [String.t()]) :: boolean()
   defp font_listed?(font_family, available_fonts) do
     target = String.downcase(String.trim(font_family))
     known = bundled_fonts() ++ available_fonts
-    Enum.any?(known, &(String.downcase(String.trim(&1)) == target))
+
+    target == String.downcase(@fallback_font) or
+      Enum.any?(known, &(String.downcase(String.trim(&1)) == target))
   end
 
   @spec compute_font_status(String.t(), [String.t()]) :: custom_font_status()

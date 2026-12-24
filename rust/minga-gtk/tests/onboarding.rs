@@ -753,4 +753,44 @@ fn child() {
             .contains("Font not found on this machine")),
         "reopened custom unavailable font must display fallback status"
     );
+
+    // 8. Zero-font reconciled payload shows "monospace" selected at index 0 while "Custom font…" stays selectable at index 1.
+    let mut zero_font_fallback =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    zero_font_fallback.font_family = b"monospace".to_vec();
+    zero_font_fallback.font_options = vec![OnboardingFontOption {
+        name: b"monospace".to_vec(),
+        bundled: 0,
+        installed: 0,
+        selected: 1,
+    }];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        8,
+        &frappe.roles,
+        build_payload(1, b"", zero_font_fallback),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 0);
+    assert_eq!(selected_dropdown_label(&dropdown), "monospace");
+    assert_eq!(
+        dropdown_labels(&dropdown),
+        vec!["monospace", "Custom font…"]
+    );
+    assert!(!custom_entry.is_visible());
+
+    sent_actions.borrow_mut().clear();
+    dropdown.set_selected(1);
+    flush_events();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingSetFontFamily {
+                font_family: Vec::new()
+            }),
+        "Custom font… at index 1 must remain selectable from zero-font fallback"
+    );
 }

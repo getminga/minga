@@ -2904,6 +2904,27 @@ mod tests {
         assert_eq!(empty_labels, vec![CUSTOM_FONT_LABEL]);
         assert_eq!(empty_idx, 0);
         assert!(!empty_custom);
+        assert_eq!(effective_preview_font_family(&empty_inventory), "Menlo");
+
+        let zero_font_reconciled = OnboardingAppearanceSection {
+            font_family: b"monospace".to_vec(),
+            font_options: vec![OnboardingFontOption {
+                name: b"monospace".to_vec(),
+                bundled: 0,
+                installed: 0,
+                selected: 1,
+            }],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (zero_labels, zero_idx, zero_custom) = font_dropdown_items(&zero_font_reconciled);
+        assert_eq!(zero_labels, vec!["monospace", CUSTOM_FONT_LABEL]);
+        assert_eq!(zero_idx, 0);
+        assert!(!zero_custom);
+        assert_eq!(
+            effective_preview_font_family(&zero_font_reconciled),
+            "monospace"
+        );
 
         let matching_by_name = OnboardingAppearanceSection {
             font_family: b"fira code".to_vec(),
