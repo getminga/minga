@@ -88,6 +88,8 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tool.Limitation
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
+  alias MingaAgent.Tools.MoveToProject
   alias MingaAgent.Tool.Context, as: ToolContext
   alias MingaAgent.Tool.Executor, as: ToolExecutor
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -3298,19 +3300,28 @@ defmodule MingaAgent.Providers.Native do
         ) ::
           {boolean(), approved_tool_result()}
   defp request_approval(lctx, tool_call, invocation, tool_context, signal_execution) do
-    {preview, file_approval} =
-      ToolApproval.prepare_preview(tool_call.name, tool_call.arguments, tool_context)
+    {preview, binding} =
+      ToolApproval.prepare_approval(tool_call.name, tool_call.arguments, tool_context)
 
-    {args, approved_context} =
-      case file_approval do
-        {:error, _reason} = error ->
-          {Map.take(tool_call.arguments, ["path"]), error}
+    {args, move_binding, approved_context} =
+      case binding do
+        {:error, reason} ->
+          message =
+            if tool_call.name == "move_to_project",
+              do: MoveToProject.format_error(reason),
+              else: reason
 
-        {:ok, target} ->
-          {tool_call.arguments, {:ok, ToolContext.bind_file_approval(tool_context, target)}}
+          move_error = if tool_call.name == "move_to_project", do: {:error, reason}
+          {Map.take(tool_call.arguments, ["path"]), move_error, {:error, message}}
+
+        {:file, target} ->
+          {tool_call.arguments, nil, {:ok, ToolContext.bind_file_approval(tool_context, target)}}
+
+        {:move, %MoveBinding{} = pinned} ->
+          {tool_call.arguments, pinned, {:ok, tool_context}}
 
         :not_file ->
-          {tool_call.arguments, {:ok, tool_context}}
+          {tool_call.arguments, nil, {:ok, tool_context}}
       end
 
     # Send approval request through the event pipeline (Task → Provider → Session).
@@ -3320,7 +3331,8 @@ defmodule MingaAgent.Providers.Native do
       args: args,
       reply_to: self(),
       working_directory: tool_context.project_root,
-      preview: preview
+      preview: preview,
+      move_binding: move_binding
     })
 
     call_id = tool_call.id

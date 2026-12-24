@@ -47,35 +47,8 @@ defmodule MingaAgent.Tools.MoveToProject do
   @spec preview(String.t() | term()) :: Preview.t()
   def preview(path) when is_binary(path) do
     case WorkingFolder.validate_move_target(path) do
-      {:ok, {:existing, canonical}} ->
-        Preview.new(:target, canonical, [
-          "target: #{canonical}",
-          "status: existing directory"
-        ])
-
-      {:ok, {:create, canonical}} ->
-        Preview.new(:target, canonical, [
-          "target: #{canonical}",
-          "status: will be created and initialized with git init"
-        ])
-
-      {:error, {:too_broad, canonical}} ->
-        Preview.new(:target, path, [
-          "target: #{canonical}",
-          "refused: #{Project.collapse_home(canonical)} is too broad"
-        ])
-
-      {:error, {:not_a_directory, canonical}} ->
-        Preview.new(:target, path, [
-          "target: #{canonical}",
-          "refused: target exists and is not a directory"
-        ])
-
-      {:error, :invalid_path} ->
-        Preview.new(:target, path, [
-          "target: #{path}",
-          "refused: enter an absolute path or ~/…"
-        ])
+      {:ok, target} -> preview_for_target(target)
+      {:error, reason} -> preview_for_error(path, reason)
     end
   end
 
@@ -85,6 +58,53 @@ defmodule MingaAgent.Tools.MoveToProject do
     Preview.new(:target, shown, [
       "target: #{shown}",
       "refused: enter an absolute path or ~/…"
+    ])
+  end
+
+  @doc "Builds the approval card preview for an already validated move target."
+  @spec preview_for_target(WorkingFolder.move_target()) :: Preview.t()
+  def preview_for_target({:existing, canonical}) do
+    Preview.new(:target, canonical, [
+      "target: #{canonical}",
+      "status: existing directory"
+    ])
+  end
+
+  def preview_for_target({:create, canonical}) do
+    Preview.new(:target, canonical, [
+      "target: #{canonical}",
+      "status: will be created and initialized with git init"
+    ])
+  end
+
+  @doc "Builds the refusal preview for an invalid or unresolvable move target."
+  @spec preview_for_error(String.t(), WorkingFolder.move_target_error() | :move_target_changed) ::
+          Preview.t()
+  def preview_for_error(path, {:too_broad, canonical}) do
+    Preview.new(:target, path, [
+      "target: #{canonical}",
+      "refused: #{Project.collapse_home(canonical)} is too broad"
+    ])
+  end
+
+  def preview_for_error(path, {:not_a_directory, canonical}) do
+    Preview.new(:target, path, [
+      "target: #{canonical}",
+      "refused: target exists and is not a directory"
+    ])
+  end
+
+  def preview_for_error(path, :invalid_path) do
+    Preview.new(:target, path, [
+      "target: #{path}",
+      "refused: enter an absolute path or ~/…"
+    ])
+  end
+
+  def preview_for_error(path, :move_target_changed) do
+    Preview.new(:target, path, [
+      "target: #{path}",
+      "refused: destination changed while preparing approval"
     ])
   end
 
@@ -104,6 +124,10 @@ defmodule MingaAgent.Tools.MoveToProject do
 
   def format_error(:session_busy),
     do: "Stop the current turn before moving this chat."
+
+  def format_error(:move_target_changed),
+    do:
+      "The destination or its creation status changed after approval. Call move_to_project again to ask for approval of the current destination."
 
   def format_error(other),
     do: "Could not move chat: #{inspect(other)}"

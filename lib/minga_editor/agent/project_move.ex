@@ -8,10 +8,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   """
 
   alias Minga.Buffer
+  alias Minga.Core.FileIdentity
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
   alias MingaAgent.Session
+  alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
@@ -38,6 +40,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :session_busy
           | :read_only
           | :no_session
+          | :move_target_changed
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -47,12 +50,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "A validated target waiting for scratch-file confirmation."
   @type pending_target :: %{
-          session: pid(),
-          session_id: String.t(),
-          source: WorkingFolder.t(),
-          target: WorkingFolder.move_target(),
-          scratch_entries: [String.t()],
-          origin: origin()
+          required(:session) => pid(),
+          required(:session_id) => String.t(),
+          required(:source) => WorkingFolder.t(),
+          required(:target) => WorkingFolder.move_target(),
+          required(:scratch_entries) => [String.t()],
+          required(:origin) => origin(),
+          optional(:move_binding) => MoveBinding.t() | nil
         }
 
   @typedoc "Outcome returned by a background preparation task."
@@ -73,8 +77,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
   @type event ::
-          {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
-          | {:moved, String.t(), String.t(), origin(), execute_result()}
+          {:prepared, String.t(), pid(), String.t() | MoveBinding.t(), origin(), prepare_result()}
+          | {:moved, String.t(), String.t() | MoveBinding.t(), origin(), execute_result()}
           | {:project_created, create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -144,9 +148,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc "Completes a move asynchronously after the user answers the single `y/n` confirmation for non-empty scratch files."
   @spec confirm_scratch_move(EditorState.t(), pending_target(), boolean()) :: EditorState.t()
   def confirm_scratch_move(state, pending, move_files?) when is_boolean(move_files?) do
+    binding = Map.get(pending, :move_binding)
+
     cond do
       conversation_busy?(state, pending.session_id) ->
-        handle_busy_move(state, pending.session_id, elem(pending.target, 1), pending.origin)
+        handle_busy_move(
+          state,
+          pending.session_id,
+          binding || elem(pending.target, 1),
+          pending.origin
+        )
 
       unreviewed_edits?(state, pending.session_id) ->
         NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
@@ -159,25 +170,26 @@ defmodule MingaEditor.Agent.ProjectMove do
           pending.source,
           pending.target,
           move_files?,
-          pending.origin
+          pending.origin,
+          binding
         )
     end
   end
 
-  @doc "Handles a move request broadcast by the approved `move_to_project` builtin tool, queueing per session when busy."
-  @spec handle_tool_request(EditorState.t(), String.t(), String.t(), boolean()) :: EditorState.t()
-  def handle_tool_request(state, session_id, canonical_path, _create?)
-      when is_binary(session_id) and is_binary(canonical_path) do
+  @doc "Handles a bound move request broadcast by the approved `move_to_project` builtin tool, queueing per session when busy."
+  @spec handle_tool_request(EditorState.t(), String.t(), MoveBinding.t()) :: EditorState.t()
+  def handle_tool_request(state, session_id, %MoveBinding{} = binding)
+      when is_binary(session_id) do
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
         if conversation_busy?(state, session_id) do
-          put_pending_tool_move(state, session_id, canonical_path)
+          put_pending_tool_move(state, session_id, binding)
         else
-          start_prepare(state, session_id, session, canonical_path, :tool)
+          start_prepare_bound(state, session_id, session, binding)
         end
 
       nil ->
-        put_pending_tool_move(state, session_id, canonical_path)
+        put_pending_tool_move(state, session_id, binding)
     end
   end
 
@@ -196,8 +208,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def run_pending_if_idle(state, _session_pid, _status), do: state
 
-  @doc "Returns the map of currently queued tool-requested moves keyed by `session_id`."
-  @spec pending_tool_moves(EditorState.t()) :: %{optional(String.t()) => String.t()}
+  @doc "Returns the map of currently queued tool-requested move bindings keyed by `session_id`."
+  @spec pending_tool_moves(EditorState.t()) :: %{optional(String.t()) => MoveBinding.t()}
   def pending_tool_moves(state) do
     case MingaEditor.Session.State.get_feature_state(state.workspace, :builtin, @pending_key) do
       map when is_map(map) -> map
@@ -207,39 +219,23 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @doc "Applies the outcome of a supervised task back on the `MingaEditor` process."
   @spec receive_event(EditorState.t(), event()) :: EditorState.t()
-  def receive_event(state, {:prepared, session_id, session, input, origin, result}) do
+  def receive_event(state, {:prepared, session_id, session, target_ref, origin, result}) do
     case result do
       {:ready, source, target} ->
-        if conversation_busy?(state, session_id) do
-          handle_busy_move(state, session_id, elem(target, 1), origin)
-        else
-          start_execute(state, session_id, session, source, target, false, origin)
-        end
+        handle_prepared_ready(state, session_id, session, target_ref, source, target, origin)
 
       {:prompt_scratch_confirm, pending} ->
-        if conversation_busy?(state, session_id) do
-          handle_busy_move(state, session_id, elem(pending.target, 1), origin)
-        else
-          target_path = elem(pending.target, 1)
-
-          PromptUI.open(state, MoveToProjectConfirm,
-            context: %{
-              pending: pending,
-              target_path: target_path,
-              create?: elem(pending.target, 0) == :create
-            }
-          )
-        end
+        handle_prepared_scratch_confirm(state, session_id, target_ref, pending, origin)
 
       {:error, :session_busy} ->
-        handle_busy_move(state, session_id, input, origin)
+        handle_busy_move(state, session_id, target_ref, origin)
 
       {:error, reason} ->
         NoticeWorkflow.publish(state, format_error(reason))
     end
   end
 
-  def receive_event(state, {:moved, session_id, target_path, origin, result}) do
+  def receive_event(state, {:moved, session_id, target_ref, origin, result}) do
     case result do
       {:ok, canonical, created?, move_files?} ->
         state
@@ -248,7 +244,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> MingaEditor.schedule_render(16)
 
       {:error, :session_busy} ->
-        handle_busy_move(state, session_id, target_path, origin)
+        handle_busy_move(state, session_id, target_ref, origin)
 
       {:error, reason} ->
         NoticeWorkflow.publish(state, format_error(reason))
@@ -326,23 +322,81 @@ defmodule MingaEditor.Agent.ProjectMove do
   def prepare_move(session_id, session, input, origin) do
     with {:ok, source} <- fetch_movable_folder(session),
          {:ok, target} <- WorkingFolder.validate_move_target(input) do
-      classify_prepared_move(session_id, session, source, target, origin)
+      classify_prepared_move(session_id, session, source, target, origin, nil)
+    end
+  end
+
+  @doc "Worker-safe preparation for a tool-approved move binding: re-validates the pinned destination and creation status."
+  @spec prepare_bound_move(String.t(), pid(), MoveBinding.t()) :: prepare_result()
+  def prepare_bound_move(session_id, session, %MoveBinding{} = binding) do
+    with {:ok, source} <- fetch_movable_folder(session),
+         :ok <- validate_bound_target(session, session_id, binding) do
+      classify_prepared_move(session_id, session, source, binding.target, :tool, binding)
     end
   end
 
   @doc """
   Worker-safe move execution.
 
-  Always calls `Session.change_working_folder/2` BEFORE moving or deleting scratch files so a session refusal or failure leaves scratch files completely intact.
+  Always calls `Session.change_working_folder` BEFORE moving or deleting scratch files so a session refusal or failure leaves scratch files completely intact. When `:move_binding` is supplied in `opts`, validates the approved destination and creation status before creating directories or reconfiguring the session.
   """
-  @spec execute_move_io(pid(), WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
+  @spec execute_move_io(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          boolean(),
+          keyword()
+        ) :: execute_result()
+  def execute_move_io(session, source, target, move_files?, opts \\ []) when is_list(opts) do
+    case Keyword.get(opts, :move_binding) do
+      %MoveBinding{} = binding ->
+        execute_bound_move_io(
+          session,
+          source,
+          binding,
+          move_files?,
+          Keyword.get(opts, :session_id)
+        )
+
+      nil ->
+        execute_unbound_move_io(session, source, target, move_files?)
+    end
+  end
+
+  @spec execute_unbound_move_io(pid(), WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
           execute_result()
-  def execute_move_io(session, source, target, move_files?) do
+  defp execute_unbound_move_io(session, source, target, move_files?) do
     with :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?} <- ensure_project_dir(target),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
          :ok <- call_change_working_folder(session, new_folder),
+         :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
+      {:ok, canonical, created?, move_files?}
+    end
+  end
+
+  @spec execute_bound_move_io(
+          pid(),
+          WorkingFolder.t(),
+          MoveBinding.t(),
+          boolean(),
+          String.t() | nil
+        ) :: execute_result()
+  defp execute_bound_move_io(session, source, %MoveBinding{} = binding, move_files?, session_id) do
+    with :ok <- validate_bound_target(session, session_id, binding),
+         :ok <- preflight_scratch_collision(source, binding.target, move_files?),
+         {:ok, canonical, created?, created_identity} <-
+           ensure_bound_project_dir(session, session_id, binding),
+         new_folder <- WorkingFolder.at(canonical),
+         :ok <- ensure_movable_destination(new_folder),
+         :ok <-
+           call_change_working_folder(
+             session,
+             new_folder,
+             move_binding: binding,
+             created_identity: created_identity
+           ),
          :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
       {:ok, canonical, created?, move_files?}
     end
@@ -421,6 +475,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec format_error(move_error()) :: String.t()
   def format_error(:session_busy), do: @busy_message
   def format_error(:no_session), do: "Open a local agent chat to move it to a project."
+
+  def format_error(:move_target_changed),
+    do:
+      "Destination or its creation status changed after approval; chat stayed in its original folder. Request a new move to approve it."
+
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
   def format_error({:collision, path}),
@@ -451,6 +510,23 @@ defmodule MingaEditor.Agent.ProjectMove do
     start_task(state, work, "Could not start move-to-project check.")
   end
 
+  @spec start_prepare_bound(EditorState.t(), String.t(), pid(), MoveBinding.t()) ::
+          EditorState.t()
+  defp start_prepare_bound(state, session_id, session, %MoveBinding{} = binding) do
+    editor = self()
+
+    work = fn ->
+      result = prepare_bound_move(session_id, session, binding)
+
+      send(
+        editor,
+        {:project_move_event, {:prepared, session_id, session, binding, :tool, result}}
+      )
+    end
+
+    start_task(state, work, "Could not start move-to-project check.")
+  end
+
   @spec start_execute(
           EditorState.t(),
           String.t(),
@@ -458,15 +534,21 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           WorkingFolder.move_target(),
           boolean(),
-          origin()
+          origin(),
+          MoveBinding.t() | nil
         ) :: EditorState.t()
-  defp start_execute(state, session_id, session, source, target, move_files?, origin) do
+  defp start_execute(state, session_id, session, source, target, move_files?, origin, binding) do
     editor = self()
-    target_path = elem(target, 1)
+    target_ref = binding || elem(target, 1)
+
+    opts =
+      if binding,
+        do: [move_binding: binding, session_id: session_id],
+        else: [session_id: session_id]
 
     work = fn ->
-      result = execute_move_io(session, source, target, move_files?)
-      send(editor, {:project_move_event, {:moved, session_id, target_path, origin, result}})
+      result = execute_move_io(session, source, target, move_files?, opts)
+      send(editor, {:project_move_event, {:moved, session_id, target_ref, origin, result}})
     end
 
     start_task(state, work, "Could not start move to project.")
@@ -492,39 +574,109 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec handle_prepared_ready(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          String.t() | MoveBinding.t(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          origin()
+        ) :: EditorState.t()
+  defp handle_prepared_ready(state, session_id, session, target_ref, source, target, origin) do
+    if conversation_busy?(state, session_id) do
+      handle_busy_move(state, session_id, target_ref, origin)
+    else
+      binding = if origin == :tool and is_struct(target_ref, MoveBinding), do: target_ref
+      start_execute(state, session_id, session, source, target, false, origin, binding)
+    end
+  end
+
+  @spec handle_prepared_scratch_confirm(
+          EditorState.t(),
+          String.t(),
+          String.t() | MoveBinding.t(),
+          pending_target(),
+          origin()
+        ) :: EditorState.t()
+  defp handle_prepared_scratch_confirm(state, session_id, target_ref, pending, origin) do
+    if conversation_busy?(state, session_id) do
+      handle_busy_move(state, session_id, target_ref, origin)
+    else
+      PromptUI.open(state, MoveToProjectConfirm,
+        context: %{
+          pending: pending,
+          target_path: elem(pending.target, 1),
+          create?: elem(pending.target, 0) == :create
+        }
+      )
+    end
+  end
+
   @spec classify_prepared_move(
           String.t(),
           pid(),
           WorkingFolder.t(),
           WorkingFolder.move_target(),
-          origin()
+          origin(),
+          MoveBinding.t() | nil
         ) :: prepare_result()
-  defp classify_prepared_move(session_id, session, {:scratch, dir} = source, target, origin) do
+  defp classify_prepared_move(
+         session_id,
+         session,
+         {:scratch, dir} = source,
+         target,
+         origin,
+         binding
+       ) do
     case non_empty_entries(dir) do
       [] ->
         {:ready, source, target}
 
       entries ->
-        case maybe_check_existing_collisions(dir, target) do
-          :ok ->
-            {:prompt_scratch_confirm,
-             %{
-               session: session,
-               session_id: session_id,
-               source: source,
-               target: target,
-               scratch_entries: entries,
-               origin: origin
-             }}
-
-          {:error, reason} ->
-            {:error, reason}
-        end
+        build_scratch_confirm(session_id, session, source, target, entries, origin, binding)
     end
   end
 
-  defp classify_prepared_move(_session_id, _session, source, target, _origin),
+  defp classify_prepared_move(_session_id, _session, source, target, _origin, _binding),
     do: {:ready, source, target}
+
+  @spec build_scratch_confirm(
+          String.t(),
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          [String.t()],
+          origin(),
+          MoveBinding.t() | nil
+        ) :: prepare_result()
+  defp build_scratch_confirm(
+         session_id,
+         session,
+         {:scratch, dir} = source,
+         target,
+         entries,
+         origin,
+         binding
+       ) do
+    case maybe_check_existing_collisions(dir, target) do
+      :ok ->
+        pending = %{
+          session: session,
+          session_id: session_id,
+          source: source,
+          target: target,
+          scratch_entries: entries,
+          origin: origin
+        }
+
+        pending = if binding, do: Map.put(pending, :move_binding, binding), else: pending
+        {:prompt_scratch_confirm, pending}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   @spec fetch_movable_folder(pid()) :: {:ok, WorkingFolder.t()} | {:error, move_error()}
   defp fetch_movable_folder(session) do
@@ -570,11 +722,112 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec call_change_working_folder(pid(), WorkingFolder.t()) :: :ok | {:error, term()}
-  defp call_change_working_folder(session, new_folder) do
-    Session.change_working_folder(session, new_folder)
+  @spec call_change_working_folder(pid(), WorkingFolder.t(), keyword()) :: :ok | {:error, term()}
+  defp call_change_working_folder(session, new_folder, opts \\ []) do
+    Session.change_working_folder(session, new_folder, opts)
   catch
     :exit, reason -> {:error, reason}
+  end
+
+  @spec validate_bound_target(pid(), String.t() | nil, MoveBinding.t()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_bound_target(session, session_id, %MoveBinding{} = binding) do
+    case MoveBinding.validate(binding) do
+      :ok ->
+        :ok
+
+      {:error, :move_target_changed} ->
+        notify_stale_move(session, session_id, binding.canonical_path)
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec ensure_bound_project_dir(pid(), String.t() | nil, MoveBinding.t()) ::
+          {:ok, String.t(), boolean(), FileIdentity.t() | nil} | {:error, move_error()}
+  defp ensure_bound_project_dir(
+         session,
+         session_id,
+         %MoveBinding{create?: false, canonical_path: canonical} = binding
+       ) do
+    with :ok <- validate_bound_target(session, session_id, binding) do
+      {:ok, canonical, false, nil}
+    end
+  end
+
+  defp ensure_bound_project_dir(
+         session,
+         session_id,
+         %MoveBinding{create?: true, canonical_path: canonical} = binding
+       ) do
+    with :ok <- validate_bound_target(session, session_id, binding),
+         :ok <- ensure_canonical_parent(session, session_id, canonical),
+         :ok <- mkdir_exclusive(session, session_id, canonical),
+         :ok <- git_init(canonical),
+         {:ok, created_identity} <- created_directory_identity(canonical) do
+      {:ok, canonical, true, created_identity}
+    end
+  end
+
+  @spec ensure_canonical_parent(pid(), String.t() | nil, String.t()) ::
+          :ok | {:error, move_error()}
+  defp ensure_canonical_parent(session, session_id, canonical) do
+    parent = Path.dirname(canonical)
+
+    with :ok <- mkdir_p(parent),
+         {:ok, ^parent} <- Root.canonical_path(parent),
+         {:ok, %File.Stat{type: :directory}} <- File.lstat(parent) do
+      :ok
+    else
+      {:error, {:mkdir_failed, _, _}} = err ->
+        err
+
+      _changed ->
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec mkdir_exclusive(pid(), String.t() | nil, String.t()) :: :ok | {:error, move_error()}
+  defp mkdir_exclusive(session, session_id, canonical) do
+    case File.mkdir(canonical) do
+      :ok ->
+        :ok
+
+      {:error, :eexist} ->
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+
+      {:error, reason} ->
+        {:error, {:mkdir_failed, canonical, reason}}
+    end
+  end
+
+  @spec created_directory_identity(String.t()) ::
+          {:ok, FileIdentity.t()} | {:error, :move_target_changed}
+  defp created_directory_identity(canonical) do
+    case File.lstat(canonical) do
+      {:ok, %File.Stat{type: :directory} = stat} -> {:ok, FileIdentity.from_stat(stat)}
+      _changed -> {:error, :move_target_changed}
+    end
+  end
+
+  @spec notify_stale_move(pid(), String.t() | nil, String.t()) :: :ok
+  defp notify_stale_move(session, session_id, canonical) when is_binary(session_id) do
+    message =
+      "Not moved: #{Project.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
+
+    Session.add_system_message_for_id(session, session_id, message, :info)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp notify_stale_move(session, nil, canonical) do
+    message =
+      "Not moved: #{Project.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
+
+    Session.add_system_message(session, message, :info)
+  catch
+    :exit, _reason -> :ok
   end
 
   @spec register_and_activate_project(EditorState.t(), String.t()) :: EditorState.t()
@@ -614,9 +867,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec handle_busy_move(EditorState.t(), String.t(), String.t(), origin()) :: EditorState.t()
-  defp handle_busy_move(state, session_id, target_path, :tool),
-    do: put_pending_tool_move(state, session_id, target_path)
+  @spec handle_busy_move(EditorState.t(), String.t(), String.t() | MoveBinding.t(), origin()) ::
+          EditorState.t()
+  defp handle_busy_move(state, session_id, %MoveBinding{} = binding, :tool),
+    do: put_pending_tool_move(state, session_id, binding)
 
   defp handle_busy_move(state, _session_id, _target_path, :prompt),
     do: NoticeWorkflow.publish(state, @busy_message)
@@ -627,7 +881,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {nil, state} ->
         state
 
-      {canonical_path, state} ->
+      {%MoveBinding{} = binding, state} ->
         cond do
           node(session_pid) != node() ->
             state
@@ -636,7 +890,7 @@ defmodule MingaEditor.Agent.ProjectMove do
             NoticeWorkflow.publish(state, unreviewed_message(active_project_label(state)))
 
           true ->
-            start_prepare(state, session_id, session_pid, canonical_path, :tool)
+            start_prepare_bound(state, session_id, session_pid, binding)
         end
     end
   end
@@ -764,9 +1018,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec put_pending_tool_move(EditorState.t(), String.t(), String.t()) :: EditorState.t()
-  defp put_pending_tool_move(state, session_id, canonical_path) do
-    updated = Map.put(pending_tool_moves(state), session_id, canonical_path)
+  @spec put_pending_tool_move(EditorState.t(), String.t(), MoveBinding.t()) :: EditorState.t()
+  defp put_pending_tool_move(state, session_id, %MoveBinding{} = binding) do
+    updated = Map.put(pending_tool_moves(state), session_id, binding)
 
     workspace =
       MingaEditor.Session.State.put_feature_state(
@@ -779,9 +1033,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     %{state | workspace: workspace}
   end
 
-  @spec pop_pending_tool_move(EditorState.t(), String.t()) :: {String.t() | nil, EditorState.t()}
+  @spec pop_pending_tool_move(EditorState.t(), String.t()) ::
+          {MoveBinding.t() | nil, EditorState.t()}
   defp pop_pending_tool_move(state, session_id) do
-    {canonical_path, remaining} = Map.pop(pending_tool_moves(state), session_id)
+    {binding, remaining} = Map.pop(pending_tool_moves(state), session_id)
 
     workspace =
       if remaining == %{} do
@@ -795,6 +1050,6 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
       end
 
-    {canonical_path, %{state | workspace: workspace}}
+    {binding, %{state | workspace: workspace}}
   end
 end

@@ -624,6 +624,10 @@ defmodule MingaEditor.Commands.AgentSubStates do
     do:
       "The sandbox settings changed while this waited, so it was not run; the agent can ask again"
 
+  defp approval_failure_message(:move_target_changed),
+    do:
+      "The move destination changed while this waited, so it was not run; the agent can ask again"
+
   defp approval_failure_message(reason) do
     Minga.Log.error(:agent, "[Agent] tool approval response failed: #{inspect(reason)}")
     "Tool approval failed: #{inspect(reason)}"

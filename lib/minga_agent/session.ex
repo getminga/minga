@@ -105,6 +105,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.ProjectRules
   alias MingaAgent.ShellRules
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.UsageLimit
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
@@ -1076,6 +1077,7 @@ defmodule MingaAgent.Session do
           | :no_pending_approval
           | :decision_not_offered
           | :policy_changed
+          | :move_target_changed
   @typep approval_resolution :: {state(), ToolApproval.t(), approval_decision()}
   @typep approval_retirement ::
            {state(), ToolApproval.t(), approval_decision() | :approval_timeout | :interrupted}
@@ -1359,10 +1361,11 @@ defmodule MingaAgent.Session do
 
   Rejects active turns (`:session_busy`), read-only restored conversations (`:read_only`), and unavailable targets (`:invalid_folder`). Stops the old provider process, replaces its folder options via `ProviderLifecycle.replace/4`, restarts the provider so sandbox, skills, and MCP servers rebind to the target directory, appends one system notice, persists metadata, and broadcasts `{:working_folder_changed, session_id, folder}`. In-memory conversation history and subscriber connections stay intact.
   """
-  @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t()) ::
-          :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
-  def change_working_folder(session, folder) do
-    GenServer.call(session, {:change_working_folder, folder}, 30_000)
+  @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t(), keyword()) ::
+          :ok
+          | {:error, :session_busy | :read_only | :invalid_folder | :move_target_changed | term()}
+  def change_working_folder(session, folder, opts \\ []) when is_list(opts) do
+    GenServer.call(session, {:change_working_folder, folder, opts}, 30_000)
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -3321,7 +3324,12 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder)
+    change_working_folder_workflow(state, new_folder, [])
+  end
+
+  defp session_call({:change_working_folder, new_folder, opts}, _from, state)
+       when is_list(opts) do
+    change_working_folder_workflow(state, new_folder, opts)
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -3359,6 +3367,10 @@ defmodule MingaAgent.Session do
       )
 
     {:reply, :ok, revise_tool_policy(state, execution)}
+  end
+
+  defp session_call({:set_tool_trust, "move_to_project", _scope}, _from, state) do
+    {:reply, :ok, state}
   end
 
   defp session_call({:set_tool_trust, name, scope}, _from, state) do
@@ -3832,12 +3844,15 @@ defmodule MingaAgent.Session do
        when is_binary(path) do
     with :ok <- live_admitted_invocation(state, invocation, worker),
          :ok <- ensure_movable_folder(state.working_folder),
-         {:ok, target} <- MingaAgent.WorkingFolder.validate_move_target(path) do
-      {status, canonical} = target
-      create? = status == :create
+         {:ok, %MoveBinding{} = binding} <- approved_move_binding(state, invocation, path),
+         :ok <- MoveBinding.validate(binding) do
+      broadcast(
+        state,
+        {:move_to_project_requested, state.session_id, binding.canonical_path, binding.create?,
+         binding}
+      )
 
-      broadcast(state, {:move_to_project_requested, state.session_id, canonical, create?})
-      {:reply, {:ok, {:requested, canonical, create?}}, state}
+      {:reply, {:ok, {:requested, binding.canonical_path, binding.create?}}, state}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -4695,6 +4710,7 @@ defmodule MingaAgent.Session do
         requirement: requirement,
         approved: false,
         started: false,
+        move_binding: nil,
         revision: state.tool_authority.revision,
         failure: nil
       }
@@ -5463,6 +5479,9 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp approval_terms(_state, %Event.ToolApproval{name: "move_to_project"}),
+    do: {nil, Offer.single_request()}
+
   defp approval_terms(_state, _event), do: {nil, Offer.standard()}
 
   @spec sandbox_setting(map()) :: :sandboxed | :off
@@ -5713,7 +5732,7 @@ defmodule MingaAgent.Session do
           }
           when worker == approval.reply_to and call_id == approval.tool_call_id and
                  name == approval.name and args == approval.args ->
-            {key, %{entry | approved: decision != :reject}}
+            {key, %{entry | approved: decision != :reject, move_binding: approval.move_binding}}
 
           _other ->
             {key, entry}
@@ -9027,6 +9046,7 @@ defmodule MingaAgent.Session do
          } = state
        ) do
     with :ok <- validate_approval_liveness(state, approval_id, :response),
+         :ok <- validate_pending_move_approval(state.turn_execution, approval_id, decision),
          {:ok, approval, execution} <-
            TurnExecution.resolve_approval(
              state.turn_execution,
@@ -9057,6 +9077,9 @@ defmodule MingaAgent.Session do
       {:error, :policy_changed} ->
         {:reply, {:error, :policy_changed}, refuse_stale_policy_approval(state, target)}
 
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, refuse_stale_move_approval(state, target)}
+
       {:error, :no_pending_approval} ->
         Minga.Log.warning(:agent, "[Session] respond_to_approval called with no pending approval")
         {:reply, {:error, :no_pending_approval}, state}
@@ -9077,10 +9100,73 @@ defmodule MingaAgent.Session do
   @policy_changed_message "Not run: the sandbox settings changed while this command waited for approval. " <>
                             "Call shell again to be asked under the current settings."
 
+  @move_target_changed_message "Not run: the destination or whether it will be created changed while this move waited for approval. " <>
+                                 "Call move_to_project again to ask for approval of the current destination."
+
+  @spec validate_pending_move_approval(TurnExecution.t(), String.t(), approval_decision()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_pending_move_approval(execution, approval_id, decision)
+       when decision != :reject do
+    case TurnExecution.pending_approval(execution) do
+      %ToolApproval{
+        tool_call_id: ^approval_id,
+        name: "move_to_project",
+        offer: offer,
+        move_binding: %MoveBinding{} = binding
+      } ->
+        if Offer.offered?(offer, decision), do: MoveBinding.validate(binding), else: :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp validate_pending_move_approval(_execution, _approval_id, :reject), do: :ok
+
+  @spec approved_move_binding(state(), Invocation.t(), String.t()) ::
+          {:ok, MoveBinding.t()} | {:error, term()}
+  defp approved_move_binding(state, invocation, path) do
+    case Map.fetch(state.tool_authority.invocations, Invocation.key(invocation)) do
+      {:ok, %{approved: true, move_binding: %MoveBinding{raw_path: ^path} = binding}} ->
+        {:ok, binding}
+
+      {:ok, %{approved: true, move_binding: {:error, reason}}} ->
+        {:error, reason}
+
+      _missing_or_mismatched ->
+        {:error, :move_target_changed}
+    end
+  end
+
   # The card was shown under other sandbox settings, so neither its approval nor any trust it offered stands.
   # The call is denied with a reason the model can act on; calling shell again shows a card for the current settings.
   @spec refuse_stale_policy_approval(state(), approval_target()) :: state()
-  defp refuse_stale_policy_approval(state, %ApprovalTarget{tool_call_id: approval_id} = target) do
+  defp refuse_stale_policy_approval(state, target) do
+    refuse_stale_approval(
+      state,
+      target,
+      @policy_changed_message,
+      "The sandbox settings changed while shell waited, so the card no longer applied."
+    )
+  end
+
+  @spec refuse_stale_move_approval(state(), approval_target()) :: state()
+  defp refuse_stale_move_approval(state, target) do
+    refuse_stale_approval(
+      state,
+      target,
+      @move_target_changed_message,
+      "The destination for move_to_project changed while it waited, so the card no longer applied."
+    )
+  end
+
+  @spec refuse_stale_approval(state(), approval_target(), String.t(), String.t()) :: state()
+  defp refuse_stale_approval(
+         state,
+         %ApprovalTarget{tool_call_id: approval_id} = target,
+         tool_message,
+         system_message
+       ) do
     {:ok, approval, execution} =
       TurnExecution.resolve_approval(state.turn_execution, approval_id, :reject)
 
@@ -9088,17 +9174,14 @@ defmodule MingaAgent.Session do
 
     send(
       approval.reply_to,
-      {:tool_approval_response, approval.tool_call_id, {:reject, @policy_changed_message}}
+      {:tool_approval_response, approval.tool_call_id, {:reject, tool_message}}
     )
 
     state =
       {state, approval, :reject}
       |> record_approval_resolution()
       |> maybe_append_approval_rejection()
-      |> append_system_message(
-        "The sandbox settings changed while #{approval.name} waited, so the card no longer applied.",
-        :info
-      )
+      |> append_system_message(system_message, :info)
       |> notify_messages_changed()
       |> broadcast({:approval_resolved, target, :reject})
       |> announce_display_status(execution)
@@ -10927,7 +11010,8 @@ defmodule MingaAgent.Session do
          event,
          _offer,
          %{tool_approval_policy: {:auto_approve, scope}} = state
-       ) do
+       )
+       when event.name != "move_to_project" do
     auto_approve_tool(event, state, scope)
   end
 
@@ -10946,7 +11030,8 @@ defmodule MingaAgent.Session do
         working_directory: event.working_directory,
         preview: event.preview,
         offer: offer,
-        policy_generation: generation
+        policy_generation: generation,
+        move_binding: event.move_binding
       )
 
     case TurnExecution.request_approval(state.turn_execution, approval) do
@@ -18223,15 +18308,51 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.read_only?(folder), do: {:error, :read_only}, else: :ok
   end
 
-  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t()) ::
-          {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
-  defp change_working_folder_workflow(state, new_folder) do
+  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t(), keyword()) ::
+          {:reply,
+           :ok
+           | {:error,
+              :session_busy | :read_only | :invalid_folder | :move_target_changed | term()},
+           state()}
+  defp change_working_folder_workflow(state, new_folder, opts) do
     with :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
-         :ok <- ensure_valid_move_destination(new_folder) do
+         :ok <- ensure_valid_move_destination(new_folder),
+         :ok <- validate_move_binding_for_change(new_folder, opts) do
       perform_working_folder_change(state, new_folder)
     else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:error, :move_target_changed} ->
+        updated =
+          state
+          |> append_system_message(
+            "Not moved: the approved destination or its creation status changed before execution. Ask to move again to approve the current destination.",
+            :info
+          )
+          |> notify_messages_changed()
+
+        {:reply, {:error, :move_target_changed}, updated}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec validate_move_binding_for_change(MingaAgent.WorkingFolder.t(), keyword()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_move_binding_for_change(new_folder, opts) do
+    case Keyword.fetch(opts, :move_binding) do
+      :error ->
+        :ok
+
+      {:ok, %MoveBinding{} = binding} ->
+        MoveBinding.validate_for_folder_change(
+          binding,
+          new_folder,
+          Keyword.get(opts, :created_identity)
+        )
+
+      {:ok, _invalid} ->
+        {:error, :move_target_changed}
     end
   end
 

@@ -7,6 +7,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.Tools
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
@@ -411,6 +413,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       target_a = Path.join(dir, "proj-tool-a")
       target_b = Path.join(dir, "proj-tool-b")
+      {:ok, binding_a} = MoveBinding.pin(target_a)
+      {:ok, binding_b} = MoveBinding.pin(target_b)
 
       state =
         make_state(dir)
@@ -418,10 +422,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> attach_session(id_b, session_b)
         |> Conversations.update(id_a, &Conversation.set_status(&1, :thinking))
         |> Conversations.update(id_b, &Conversation.set_status(&1, :thinking))
-        |> ProjectMove.handle_tool_request(id_a, target_a, true)
-        |> ProjectMove.handle_tool_request(id_b, target_b, true)
+        |> ProjectMove.handle_tool_request(id_a, binding_a)
+        |> ProjectMove.handle_tool_request(id_b, binding_b)
 
-      assert ProjectMove.pending_tool_moves(state) == %{id_a => target_a, id_b => target_b}
+      assert ProjectMove.pending_tool_moves(state) == %{id_a => binding_a, id_b => binding_b}
 
       # Session A finishes while Session B stays focused and busy.
       after_a =
@@ -434,16 +438,16 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
       assert Session.working_folder(session_a) == {:project, canon_a}
       assert Session.working_folder(session_b) == scratch_b
-      assert ProjectMove.pending_tool_moves(after_a) == %{id_b => target_b}
+      assert ProjectMove.pending_tool_moves(after_a) == %{id_b => binding_b}
 
       # Stale-busy race on a tool request re-queues for that exact session_id.
       requeued =
         ProjectMove.receive_event(
           after_a,
-          {:prepared, id_b, session_b, target_b, :tool, {:error, :session_busy}}
+          {:prepared, id_b, session_b, binding_b, :tool, {:error, :session_busy}}
         )
 
-      assert ProjectMove.pending_tool_moves(requeued) == %{id_b => target_b}
+      assert ProjectMove.pending_tool_moves(requeued) == %{id_b => binding_b}
 
       # Session B ends in :error and still drains its own pending move cleanly.
       after_b =
@@ -562,6 +566,189 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
     test "MoveToProject prompt delegates to ProjectMove" do
       assert MovePrompt.label() == "Move chat to project: "
+    end
+
+    test "ToolApproval binds destination and creation status and offers only single-request decisions",
+         %{tmp_dir: dir} do
+      existing = Path.join(dir, "existing")
+      missing = Path.join(dir, "missing")
+      File.mkdir_p!(existing)
+
+      {existing_preview, {:move, %MoveBinding{create?: false} = existing_binding}} =
+        ToolApproval.prepare_approval("move_to_project", %{"path" => existing}, nil)
+
+      assert "target: #{existing_binding.canonical_path}" in existing_preview.lines
+      assert "status: existing directory" in existing_preview.lines
+
+      {create_preview, {:move, %MoveBinding{create?: true} = create_binding}} =
+        ToolApproval.prepare_approval("move_to_project", %{"path" => missing}, nil)
+
+      assert "target: #{create_binding.canonical_path}" in create_preview.lines
+      assert "status: will be created and initialized with git init" in create_preview.lines
+
+      approval =
+        ToolApproval.new(
+          tool_call_id: "move-1",
+          name: "move_to_project",
+          args: %{"path" => missing}
+        )
+
+      assert approval.move_binding == create_binding
+      assert approval.offer == Offer.single_request()
+
+      assert Enum.map(approval.offer.actions, &{&1.key, &1.decision}) == [
+               {"y", :approve},
+               {"n", :reject}
+             ]
+    end
+  end
+
+  describe "stale move binding guards in ProjectMove and Session.change_working_folder" do
+    test "rejects queued creation move without creating directory or reconfiguring session when target appears before execution",
+         %{tmp_dir: dir} do
+      session_id = "session-stale-create-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "notes.md"), "keep")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "created-after-approval")
+      {:ok, binding} = MoveBinding.pin(target)
+
+      state =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
+        |> ProjectMove.handle_tool_request(session_id, binding)
+
+      # Target directory comes into existence before the turn finishes and executes the move.
+      File.mkdir_p!(target)
+
+      after_idle =
+        state
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+        |> await_event()
+
+      assert Session.working_folder(session) == scratch
+      refute File.dir?(Path.join(target, ".git"))
+      assert File.exists?(Path.join(scratch_dir, "notes.md"))
+      assert after_idle.shell_runtime.state.notice.message =~ "changed after approval"
+      assert ProjectMove.pending_tool_moves(after_idle) == %{}
+    end
+
+    test "rejects stale existing binding before git init, scratch file move, or provider reconfiguration",
+         %{tmp_dir: dir} do
+      session_id = "session-stale-exec-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      existing = Path.join(dir, "existing-before-exec")
+      File.mkdir_p!(existing)
+      {:ok, binding} = MoveBinding.pin(existing)
+
+      # Delete existing target before execute_move_io runs.
+      File.rm_rf!(existing)
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert Session.working_folder(session) == scratch
+      refute File.exists?(existing)
+      assert File.exists?(Path.join(scratch_dir, "proto.ex"))
+    end
+
+    test "rejects stale binding while MoveToProjectConfirm y/n prompt waits", %{tmp_dir: dir} do
+      session_id = "session-stale-confirm-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "confirm-target")
+      {:ok, binding} = MoveBinding.pin(target)
+
+      prompted =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> ProjectMove.handle_tool_request(session_id, binding)
+        |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+               prompted.shell_runtime.state.modal
+
+      # Target changes while waiting on the scratch y/n confirmation prompt.
+      File.mkdir_p!(target)
+
+      after_confirm = MoveToProjectConfirm.on_submit("y", prompted, context) |> await_event()
+      assert Session.working_folder(session) == scratch
+      refute File.dir?(Path.join(target, ".git"))
+      assert File.exists?(Path.join(scratch_dir, "proto.ex"))
+      assert after_confirm.shell_runtime.state.notice.message =~ "changed after approval"
+    end
+
+    test "Session.change_working_folder rejects stale binding before reconfiguring provider", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-stale-folder-change-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      provider_before = Session.get_provider(session)
+      proj_a = Path.join(dir, "proj-a")
+      proj_b = Path.join(dir, "proj-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      link = Path.join(dir, "alias")
+      File.ln_s!(proj_a, link)
+
+      {:ok, binding} = MoveBinding.pin(link)
+
+      # Retarget alias from proj_a to proj_b before Session.change_working_folder runs.
+      File.rm!(link)
+      File.ln_s!(proj_b, link)
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+
+      assert {:error, :move_target_changed} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_a),
+                 move_binding: binding
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert Session.get_provider(session) == provider_before
     end
   end
 end

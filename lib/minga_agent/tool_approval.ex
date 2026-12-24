@@ -13,11 +13,13 @@ defmodule MingaAgent.ToolApproval do
   alias MingaAgent.ProjectView
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.FileDiff
+  alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
   alias MingaAgent.Tools
+  alias MingaAgent.Tools.MoveToProject
 
   @typedoc "Structured preview kind for an approval card."
   @type preview_kind :: Preview.kind()
@@ -46,6 +48,7 @@ defmodule MingaAgent.ToolApproval do
           preview: preview(),
           offer: Offer.t(),
           policy_generation: binary() | nil,
+          move_binding: MoveBinding.t() | {:error, term()} | nil,
           reply_to: pid() | nil
         }
 
@@ -56,29 +59,59 @@ defmodule MingaAgent.ToolApproval do
             preview: %Preview{kind: :args, summary: "", lines: []},
             offer: %Offer{},
             policy_generation: nil,
+            move_binding: nil,
             reply_to: nil
 
   @doc """
   Creates a pending approval with a structured preview card.
 
   `:preview` is calculated by the provider when it has the invocation's file route. Without it, no file is read.
-  `:offer` is what the card offers (`MingaAgent.ToolApproval.Offer`); it defaults to the standard four decisions. `:policy_generation` is the sandbox policy generation a shell card was shown under (`MingaAgent.Tools.SandboxPolicy.generation/1`): an answer given after the sandbox settings changed is refused, and so is any trust it would grant.
+  `:offer` is what the card offers (`MingaAgent.ToolApproval.Offer`); it defaults to the standard four decisions, or `Offer.single_request/0` for `move_to_project`. `:policy_generation` is the sandbox policy generation a shell card was shown under (`MingaAgent.Tools.SandboxPolicy.generation/1`): an answer given after the sandbox settings changed is refused, and so is any trust it would grant. `:move_binding` pins the resolved destination and creation status for `move_to_project`.
   """
   @spec new(keyword()) :: t()
   def new(opts) do
     name = Keyword.fetch!(opts, :name)
     args = Keyword.get(opts, :args, %{})
+    {preview, move_binding} = resolve_preview_and_move(name, args, opts)
 
     %__MODULE__{
       tool_call_id: Keyword.fetch!(opts, :tool_call_id),
       name: name,
       args: args,
-      preview: Keyword.get(opts, :preview) || build_preview(name, args, opts[:working_directory]),
-      offer: Keyword.get_lazy(opts, :offer, &Offer.standard/0),
+      preview: preview,
+      offer: Keyword.get_lazy(opts, :offer, fn -> default_offer(name) end),
       policy_generation: Keyword.get(opts, :policy_generation),
+      move_binding: move_binding,
       reply_to: Keyword.get(opts, :reply_to)
     }
   end
+
+  @spec default_offer(String.t()) :: Offer.t()
+  defp default_offer("move_to_project"), do: Offer.single_request()
+  defp default_offer(_name), do: Offer.standard()
+
+  @spec resolve_preview_and_move(String.t(), map(), keyword()) ::
+          {preview(), MoveBinding.t() | {:error, term()} | nil}
+  defp resolve_preview_and_move("move_to_project", args, opts) do
+    case {Keyword.get(opts, :preview), Keyword.fetch(opts, :move_binding)} do
+      {%Preview{} = preview, {:ok, binding}} when binding != nil ->
+        {preview, binding}
+
+      {supplied_preview, _missing_binding} ->
+        {prepared_preview, result} = prepare_move(args)
+        {supplied_preview || prepared_preview, normalize_move_result(result)}
+    end
+  end
+
+  defp resolve_preview_and_move(name, args, opts) do
+    preview = Keyword.get(opts, :preview) || build_preview(name, args, opts[:working_directory])
+    {preview, Keyword.get(opts, :move_binding)}
+  end
+
+  @spec normalize_move_result({:ok, MoveBinding.t()} | {:error, term()}) ::
+          MoveBinding.t() | {:error, term()}
+  defp normalize_move_result({:ok, binding}), do: binding
+  defp normalize_move_result({:error, _reason} = error), do: error
 
   @doc "Builds a complete editor-safe approval bound to the displayed target."
   @spec public(t(), Target.t()) :: Public.t()
@@ -105,12 +138,55 @@ defmodule MingaAgent.ToolApproval do
   @typedoc "The private decision that accompanies an offered approval."
   @type file_approval :: :not_file | {:ok, ProjectView.approved_target()} | {:error, String.t()}
 
+  @typedoc "The bound target or refusal captured while preparing any approval card."
+  @type approval_binding ::
+          :not_file
+          | {:file, ProjectView.approved_target()}
+          | {:move, MoveBinding.t()}
+          | {:error, term()}
+
   @doc "Prepares a preview and the private write-route proof for executing that same approval."
   @spec prepare_preview(String.t(), map(), Context.t() | String.t() | nil) ::
           {preview(), file_approval()}
   def prepare_preview(name, args, scope) when is_binary(name) and is_map(args) do
     {preview, route} = approval_preview(name, stringify_keys(args), scope)
     {with_working_directory(preview, name, scope), route}
+  end
+
+  @doc "Prepares a preview and bound execution proof (file route or move destination) for an approval card."
+  @spec prepare_approval(String.t(), map(), Context.t() | String.t() | nil) ::
+          {preview(), approval_binding()}
+  def prepare_approval("move_to_project", args, _scope) when is_map(args) do
+    case prepare_move(args) do
+      {preview, {:ok, binding}} -> {preview, {:move, binding}}
+      {preview, {:error, reason}} -> {preview, {:error, reason}}
+    end
+  end
+
+  def prepare_approval(name, args, scope) when is_binary(name) and is_map(args) do
+    case prepare_preview(name, args, scope) do
+      {preview, {:ok, target}} -> {preview, {:file, target}}
+      {preview, {:error, reason}} -> {preview, {:error, reason}}
+      {preview, :not_file} -> {preview, :not_file}
+    end
+  end
+
+  @doc "Resolves `move_to_project` arguments into a matching preview and pinned move binding."
+  @spec prepare_move(map()) :: {preview(), {:ok, MoveBinding.t()} | {:error, term()}}
+  def prepare_move(args) when is_map(args) do
+    path = args |> stringify_keys() |> Map.get("path")
+
+    if is_binary(path) do
+      case MoveBinding.pin(path) do
+        {:ok, %MoveBinding{target: target} = binding} ->
+          {MoveToProject.preview_for_target(target), {:ok, binding}}
+
+        {:error, reason} ->
+          {MoveToProject.preview_for_error(path, reason), {:error, reason}}
+      end
+    else
+      {MoveToProject.preview(path), {:error, :invalid_path}}
+    end
   end
 
   @spec with_working_directory(preview(), String.t(), Context.t() | String.t() | nil) ::
@@ -235,7 +311,7 @@ defmodule MingaAgent.ToolApproval do
   end
 
   defp simple_preview("move_to_project", args) do
-    MingaAgent.Tools.MoveToProject.preview(Map.get(args, "path"))
+    MoveToProject.preview(Map.get(args, "path"))
   end
 
   defp simple_preview(name, args)

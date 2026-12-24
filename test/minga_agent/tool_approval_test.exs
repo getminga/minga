@@ -10,6 +10,8 @@ defmodule MingaAgent.ToolApprovalTest do
   alias MingaAgent.Tool.Output.Revision
   alias MingaAgent.Tool.Spec
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.Tools
 
@@ -991,6 +993,126 @@ defmodule MingaAgent.ToolApprovalTest do
       assert preview.kind == :target
       assert preview.summary == "fix approval flow"
       assert "commit message: fix approval flow" in preview.lines
+    end
+  end
+
+  describe "move_to_project approval binding" do
+    test "pins existing directory and detects deletion, replacement, and symlink retargeting" do
+      root = Minga.Test.TempDir.create!()
+      target_a = Path.join(root, "target-a")
+      target_b = Path.join(root, "target-b")
+      File.mkdir_p!(target_a)
+      File.mkdir_p!(target_b)
+      link = Path.join(root, "current")
+      File.ln_s!(target_a, link)
+
+      assert {:ok, binding} = MoveBinding.pin(link)
+      refute binding.create?
+      assert :ok == MoveBinding.validate(binding)
+
+      # Retargeting the symlink changes the resolved destination.
+      File.rm!(link)
+      File.ln_s!(target_b, link)
+      assert {:error, :move_target_changed} = MoveBinding.validate(binding)
+
+      # Replacing an existing directory with a new directory at the same path changes identity.
+      assert {:ok, direct_binding} = MoveBinding.pin(target_b)
+      File.rm_rf!(target_b)
+      assert {:error, :move_target_changed} = MoveBinding.validate(direct_binding)
+      File.mkdir_p!(target_b)
+      assert {:error, :move_target_changed} = MoveBinding.validate(direct_binding)
+    end
+
+    test "pins non-existent creation target and detects creation, ancestor retargeting, and dangling symlink" do
+      root = Minga.Test.TempDir.create!()
+      parent = Path.join(root, "parent")
+      File.mkdir_p!(parent)
+      target = Path.join(parent, "new-app")
+
+      assert {:ok, binding} = MoveBinding.pin(target)
+      assert binding.create?
+      assert :ok == MoveBinding.validate(binding)
+
+      # Creating the target changes its creation status.
+      File.mkdir_p!(target)
+      assert {:error, :move_target_changed} = MoveBinding.validate(binding)
+
+      # Dangling symlink at target is refused at pin time.
+      dangling = Path.join(parent, "dangling")
+      File.ln_s!(Path.join(parent, "missing"), dangling)
+      assert {:error, {:not_a_directory, _}} = MoveBinding.pin(dangling)
+
+      # Ancestor symlink retargeting invalidates a pending creation target.
+      real_a = Path.join(root, "real-a")
+      real_b = Path.join(root, "real-b")
+      File.mkdir_p!(real_a)
+      File.mkdir_p!(real_b)
+      alias_parent = Path.join(root, "alias-parent")
+      File.ln_s!(real_a, alias_parent)
+      nested_target = Path.join(alias_parent, "app")
+
+      assert {:ok, nested_binding} = MoveBinding.pin(nested_target)
+      File.rm!(alias_parent)
+      File.ln_s!(real_b, alias_parent)
+      assert {:error, :move_target_changed} = MoveBinding.validate(nested_binding)
+    end
+
+    test "validate_for_folder_change enforces matching destination and creation identity" do
+      root = Minga.Test.TempDir.create!()
+      existing = Path.join(root, "existing")
+      new_dir = Path.join(root, "created")
+      File.mkdir_p!(existing)
+
+      assert {:ok, existing_binding} = MoveBinding.pin(existing)
+
+      assert :ok ==
+               MoveBinding.validate_for_folder_change(
+                 existing_binding,
+                 {:project, existing_binding.canonical_path},
+                 nil
+               )
+
+      assert {:error, :move_target_changed} =
+               MoveBinding.validate_for_folder_change(
+                 existing_binding,
+                 {:project, Path.join(root, "other")},
+                 nil
+               )
+
+      assert {:ok, create_binding} = MoveBinding.pin(new_dir)
+      File.mkdir_p!(new_dir)
+      {:ok, stat} = File.lstat(create_binding.canonical_path)
+      created_id = Minga.Core.FileIdentity.from_stat(stat)
+
+      # Rejects when created_identity is missing or mismatched.
+      assert {:error, :move_target_changed} =
+               MoveBinding.validate_for_folder_change(
+                 create_binding,
+                 {:project, create_binding.canonical_path},
+                 nil
+               )
+
+      assert :ok ==
+               MoveBinding.validate_for_folder_change(
+                 create_binding,
+                 {:project, create_binding.canonical_path},
+                 created_id
+               )
+    end
+
+    test "ToolApproval.new uses Offer.single_request for move_to_project" do
+      root = Minga.Test.TempDir.create!()
+      target = Path.join(root, "app")
+
+      approval =
+        ToolApproval.new(
+          tool_call_id: "tc-move",
+          name: "move_to_project",
+          args: %{"path" => target}
+        )
+
+      assert approval.offer == Offer.single_request()
+      assert %MoveBinding{create?: true} = approval.move_binding
     end
   end
 
