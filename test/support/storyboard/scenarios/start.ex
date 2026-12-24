@@ -259,15 +259,38 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         4056,
         "opening a subdirectory goes to the project root"
       ),
-      Entry.pending(
-        "start.onboarding.keys",
-        6085,
-        "Servus. onboarding step 1: Keys"
+      Entry.built("start.onboarding.keys",
+        reach: "esc : setup ↩",
+        start: [place: :outside, no_projects: true],
+        recognize: &onboarding_step?(&1, "keys"),
+        click_reach: {:pending, 6096},
+        checks: [
+          Check.new("Servus. onboarding step 1 shows Keys options and live preview", fn model ->
+            onb = model.ui.onboarding
+            assert onb.visible?
+            assert onb.step_index == 0
+            assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance"]
+            assert onb.nav.next_label == "Next: Appearance"
+            model
+          end)
+        ]
       ),
-      Entry.pending(
-        "start.onboarding.appearance",
-        6085,
-        "Servus. onboarding step 2: Appearance"
+      Entry.built("start.onboarding.appearance",
+        reach: "esc : setup ↩ ↩",
+        start: [place: :outside, no_projects: true],
+        recognize: &onboarding_step?(&1, "appearance"),
+        click_reach: {:pending, 6096},
+        checks: [
+          Check.new("Servus. onboarding step 2 shows Appearance and Finish CTA", fn model ->
+            onb = model.ui.onboarding
+            assert onb.visible?
+            assert onb.step_index == 1
+            assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance"]
+            assert onb.nav.next_label == "Finish"
+            assert onb.nav.can_back?
+            model
+          end)
+        ]
       ),
       Entry.pending(
         "start.onboarding.ai",
@@ -364,10 +387,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp new_project_modal_open?(%Model{ui: %{new_project_modal: %{visible?: true}}}), do: true
   defp new_project_modal_open?(%Model{}), do: false
 
+  @spec onboarding_open?(Model.t()) :: boolean()
+  defp onboarding_open?(%Model{ui: %{onboarding: %{visible?: true}}}), do: true
+  defp onboarding_open?(%Model{}), do: false
+
+  @spec onboarding_step?(Model.t(), String.t()) :: boolean()
+  defp onboarding_step?(%Model{ui: %{onboarding: %{visible?: true} = onb}}, step_id) do
+    case Enum.at(onb.steps, onb.step_index) do
+      %{id: ^step_id} -> true
+      _other -> false
+    end
+  end
+
+  defp onboarding_step?(%Model{}, _step_id), do: false
+
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."
   @spec home_view?(Model.t(), :project | :folder | :outside) :: boolean()
   def home_view?(%Model{ui: %{empty_state: %{visible?: true, place: place}}} = model, expected) do
-    place == expected and not new_project_modal_open?(model) and not Model.transient_open?(model)
+    place == expected and not new_project_modal_open?(model) and
+      not onboarding_open?(model) and not Model.transient_open?(model)
   end
 
   def home_view?(%Model{}, _place), do: false

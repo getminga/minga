@@ -1378,6 +1378,14 @@ defmodule MingaEditor do
         else: announce_frontend_foreground(new_state, :unknown)
 
     Startup.send_font_config(new_state)
+
+    new_state =
+      if new_state.session.session_started? do
+        new_state
+      else
+        MingaEditor.Commands.Onboarding.maybe_open_first_run(new_state)
+      end
+
     {:noreply, new_state |> Renderer.frontend_ready(origin) |> Startup.ensure_session_started()}
   end
 

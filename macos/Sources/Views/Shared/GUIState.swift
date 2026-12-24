@@ -128,7 +128,8 @@ public final class GUIState {
         extensionPanelsState: extensionPanelsState,
         frontendExtensions: frontendExtensions, protocolErrorState: protocolErrorState,
         latencyHUDState: latencyHUDState, resyncState: resyncState,
-        newProjectModalState: newProjectModalState
+        newProjectModalState: newProjectModalState,
+        onboardingState: onboardingState
     )
 
     /// Current theme reference. Replacement is published through all four domains.
@@ -152,6 +153,7 @@ public final class GUIState {
         notificationCenterState.update(rawNotifications: [])
         emptyStateState.hide()
         newProjectModalState.hide()
+        onboardingState.hide()
         sidebarHostState.update(activeId: "", sidebars: [])
         fileTreeState.hide()
         gitStatusState.hide()
@@ -197,6 +199,9 @@ public final class GUIState {
 
     /// Window-level `New project` modal (0xBD), rendered above any surface.
     public let newProjectModalState = NewProjectModalState()
+
+    /// `Servus.` onboarding wizard (0xBE).
+    public let onboardingState = OnboardingState()
 
     /// Workspace header and active-workspace file tab state.
 
@@ -490,6 +495,7 @@ public final class WindowOverlayHostInput {
     public let latencyHUDState: LatencyHUDState
     public let resyncState: ResyncState
     public let newProjectModalState: NewProjectModalState
+    public let onboardingState: OnboardingState
 
     public var currentTheme: ThemeColors { theme.current }
 
@@ -500,7 +506,8 @@ public final class WindowOverlayHostInput {
         extensionPanelsState: PopoverCardCollectionState,
         frontendExtensions: FrontendExtensionRuntimeRegistry,
         protocolErrorState: ProtocolErrorState, latencyHUDState: LatencyHUDState,
-        resyncState: ResyncState, newProjectModalState: NewProjectModalState
+        resyncState: ResyncState, newProjectModalState: NewProjectModalState,
+        onboardingState: OnboardingState
     ) {
         self.theme = theme
         self.notificationCenterState = notificationCenterState
@@ -514,5 +521,6 @@ public final class WindowOverlayHostInput {
         self.latencyHUDState = latencyHUDState
         self.resyncState = resyncState
         self.newProjectModalState = newProjectModalState
+        self.onboardingState = onboardingState
     }
 }

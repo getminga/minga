@@ -18,9 +18,9 @@ use minga_wire::Command;
 use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason, StructuredListSurface};
 use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiExtensionOverlay,
-    GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow, GuiNewProjectModal, GuiPickerEmpty,
-    GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState, GuiSubagentPeek,
-    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
+    GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow, GuiNewProjectModal, GuiOnboarding,
+    GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState,
+    GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
     GuiWindowContentAccessibility, GutterDiagnosticMark, GutterEntry, GutterReviewMark, KeyHint,
     NotificationCard, PaneFileIcon, PaneFileIdentity, PaneMingaCursor, PaneReviewSource,
     PickerItem, PickerKey, Rect,
@@ -218,6 +218,7 @@ pub struct Chrome {
     edit_timeline: Option<Arc<GuiEditTimeline>>,
     empty_state: Option<Arc<GuiEmptyState>>,
     new_project_modal: Option<Arc<GuiNewProjectModal>>,
+    onboarding: Option<Arc<GuiOnboarding>>,
     /// A setting, kept across keyframes until a frame sends it again.
     config_state: Option<Arc<GuiConfigState>>,
     /// A setting, kept across keyframes until a frame sends it again.
@@ -1288,6 +1289,9 @@ impl Chrome {
                 }
                 Command::GuiNewProjectModal(modal) => {
                     chrome.new_project_modal = held(modal);
+                }
+                Command::GuiOnboarding(onboarding) => {
+                    chrome.onboarding = held(onboarding);
                 }
                 Command::GuiConfigState(state) => {
                     check_config_state(state)?;

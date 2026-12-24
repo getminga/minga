@@ -98,6 +98,7 @@ defmodule Minga.Command.Parser do
           | {:lsp_restart, []}
           | {:lsp_stop, []}
           | {:lsp_start, []}
+          | {:setup, []}
           | {:extensions, []}
           | {:extension_update, []}
           | {:extension_update_all, []}
@@ -460,6 +461,7 @@ defmodule Minga.Command.Parser do
   defp do_parse("setglobal wrap"), do: {:setglobal, :wrap}
   defp do_parse("setglobal nowrap"), do: {:setglobal, :nowrap}
 
+  defp do_parse("setup"), do: {:setup, []}
   defp do_parse("s" <> rest), do: parse_substitute(rest)
 
   defp do_parse("e " <> rest) do

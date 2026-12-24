@@ -6,12 +6,14 @@ extern crate gtk4 as gtk;
 mod app;
 mod frame;
 mod storyboard;
+mod symbols_font;
 mod window;
 mod wordmark;
 
 fn main() -> gtk::glib::ExitCode {
     // Before GTK creates its font map, so the header bar's first layout already has the wordmark's face.
     wordmark::register_font();
+    symbols_font::register_font();
     // Say plainly when no display opens, so the person (and the package smoke test) gets Minga's words rather than GTK's, which differ between versions.
     if let Err(reason) = gtk::init() {
         eprintln!("{}", no_display_message(&reason.to_string()));

@@ -40,7 +40,9 @@ defmodule Minga.Test.Storyboard.Render do
   @platform_dependent_scenarios [
     "edit.whichkey.leader",
     "start.empty.cua",
-    "start.open_dir.home.cua"
+    "start.open_dir.home.cua",
+    "start.onboarding.keys",
+    "start.onboarding.appearance"
   ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path

@@ -881,6 +881,39 @@ pub enum GuiAction {
     },
     NewProjectModalSubmit,
     NewProjectModalCancel,
+    OnboardingSelectStep {
+        step_id: Vec<u8>,
+    },
+    OnboardingNext,
+    OnboardingBack,
+    OnboardingFinish,
+    OnboardingSkip,
+    OnboardingCancel,
+    OnboardingSetEditingModel {
+        editing_model: u8,
+    },
+    OnboardingSetTheme {
+        theme_id: Vec<u8>,
+    },
+    OnboardingSetFontFamily {
+        font_family: Vec<u8>,
+    },
+    OnboardingCustomFontFocus {
+        focused: bool,
+    },
+    OnboardingCustomFontChange {
+        text: Vec<u8>,
+    },
+    OnboardingSetFontSize {
+        font_size: u8,
+    },
+    OnboardingSetFontLigatures {
+        enabled: bool,
+    },
+    OnboardingCopyConfigPreview,
+    OnboardingSetAvailableFonts {
+        families: Vec<u8>,
+    },
     ChatScrolledAwayFromBottom,
     ChatReturnedToBottom,
     ChatVisibleAnchor {
@@ -1127,6 +1160,31 @@ impl GuiAction {
             GuiAction::NewProjectModalChange { .. } => op::GUI_ACTION_NEW_PROJECT_MODAL_CHANGE,
             GuiAction::NewProjectModalSubmit => op::GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT,
             GuiAction::NewProjectModalCancel => op::GUI_ACTION_NEW_PROJECT_MODAL_CANCEL,
+            GuiAction::OnboardingSelectStep { .. } => op::GUI_ACTION_ONBOARDING_SELECT_STEP,
+            GuiAction::OnboardingNext => op::GUI_ACTION_ONBOARDING_NEXT,
+            GuiAction::OnboardingBack => op::GUI_ACTION_ONBOARDING_BACK,
+            GuiAction::OnboardingFinish => op::GUI_ACTION_ONBOARDING_FINISH,
+            GuiAction::OnboardingSkip => op::GUI_ACTION_ONBOARDING_SKIP,
+            GuiAction::OnboardingCancel => op::GUI_ACTION_ONBOARDING_CANCEL,
+            GuiAction::OnboardingSetEditingModel { .. } => {
+                op::GUI_ACTION_ONBOARDING_SET_EDITING_MODEL
+            }
+            GuiAction::OnboardingSetTheme { .. } => op::GUI_ACTION_ONBOARDING_SET_THEME,
+            GuiAction::OnboardingSetFontFamily { .. } => op::GUI_ACTION_ONBOARDING_SET_FONT_FAMILY,
+            GuiAction::OnboardingCustomFontFocus { .. } => {
+                op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_FOCUS
+            }
+            GuiAction::OnboardingCustomFontChange { .. } => {
+                op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_CHANGE
+            }
+            GuiAction::OnboardingSetFontSize { .. } => op::GUI_ACTION_ONBOARDING_SET_FONT_SIZE,
+            GuiAction::OnboardingSetFontLigatures { .. } => {
+                op::GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES
+            }
+            GuiAction::OnboardingCopyConfigPreview => op::GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW,
+            GuiAction::OnboardingSetAvailableFonts { .. } => {
+                op::GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS
+            }
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
             GuiAction::ChatReturnedToBottom => op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM,
             GuiAction::ChatVisibleAnchor { .. } => op::GUI_ACTION_CHAT_VISIBLE_ANCHOR,
@@ -1328,9 +1386,38 @@ impl GuiAction {
             | GuiAction::EmptyStatePickModel
             | GuiAction::EmptyStateReview
             | GuiAction::NewProjectModalSubmit
-            | GuiAction::NewProjectModalCancel => {}
+            | GuiAction::NewProjectModalCancel
+            | GuiAction::OnboardingNext
+            | GuiAction::OnboardingBack
+            | GuiAction::OnboardingFinish
+            | GuiAction::OnboardingSkip
+            | GuiAction::OnboardingCancel
+            | GuiAction::OnboardingCopyConfigPreview => {}
             GuiAction::NewProjectModalChange { path_text } => {
                 check!(write_string16(out, path_text));
+            }
+            GuiAction::OnboardingSelectStep { step_id } => {
+                check!(write_string8(out, step_id));
+            }
+            GuiAction::OnboardingSetEditingModel { editing_model } => {
+                out.push(*editing_model);
+            }
+            GuiAction::OnboardingSetTheme { theme_id } => {
+                check!(write_string16(out, theme_id));
+            }
+            GuiAction::OnboardingSetFontFamily { font_family } => {
+                check!(write_string16(out, font_family));
+            }
+            GuiAction::OnboardingCustomFontFocus { focused } => push_flag(out, *focused),
+            GuiAction::OnboardingCustomFontChange { text } => {
+                check!(write_string16(out, text));
+            }
+            GuiAction::OnboardingSetFontSize { font_size } => {
+                out.push(*font_size);
+            }
+            GuiAction::OnboardingSetFontLigatures { enabled } => push_flag(out, *enabled),
+            GuiAction::OnboardingSetAvailableFonts { families } => {
+                check!(write_string16(out, families));
             }
             GuiAction::PickerQueryChanged {
                 generation,

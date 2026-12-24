@@ -714,6 +714,10 @@ defmodule MingaEditor.Commands do
     Tutor.execute(state, :tutor)
   end
 
+  def execute(state, {:execute_ex_command, {:setup, []}}) do
+    MingaEditor.Commands.Onboarding.open(state, origin: :setup)
+  end
+
   def execute(state, {:execute_ex_command, {:checkhealth, []}}) do
     Health.execute(state, :checkhealth)
   end

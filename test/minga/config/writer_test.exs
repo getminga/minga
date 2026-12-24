@@ -147,6 +147,51 @@ defmodule Minga.Config.WriterTest do
       content = File.read!(path)
       assert content =~ "set :wrap, true"
     end
+
+    test "clear_options/2 removes overlapping keys synchronously and cancels pending debounce" do
+      path = tmp_path("gui_settings_clear.exs")
+      File.mkdir_p!(Path.dirname(path))
+
+      File.write!(
+        path,
+        "use Minga.Config\n\nset :theme, :astrodark\nset :font_size, 18\nset :wrap, true\n"
+      )
+
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      assert :ok = Writer.persist(writer, :editing_model, :cua)
+      assert Writer.pending?(writer)
+
+      assert :ok = Writer.clear_options(writer, [:editing_model, :theme, :font_size])
+      refute Writer.pending?(writer)
+
+      content = File.read!(path)
+      refute content =~ "set :editing_model"
+      refute content =~ "set :theme"
+      refute content =~ "set :font_size"
+      assert content =~ "set :wrap, true"
+    end
+
+    test "clear_options/2 returns {:error, reason} without dropping in-memory values on write failure" do
+      file_parent = tmp_path("not_a_dir")
+      File.mkdir_p!(Path.dirname(file_parent))
+      File.write!(file_parent, "not a directory")
+      path = Path.join(file_parent, "gui_settings.exs")
+
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
+      assert {:error, _reason} = Writer.clear_options(writer, [:theme])
+      assert Writer.pending?(writer) == false
+    end
+
+    test "clear_options/2 does not create an empty file when none exists" do
+      path = tmp_path("missing_gui_settings.exs")
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      assert :ok = Writer.clear_options(writer, [:theme, :font_size])
+      refute File.exists?(path)
+    end
   end
 
   defp tmp_path(name) do

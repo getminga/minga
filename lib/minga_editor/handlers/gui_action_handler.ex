@@ -730,6 +730,51 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, :new_project_modal_cancel),
     do: Commands.Launchpad.new_project_modal_cancel(state)
 
+  defp dispatch_action(state, {:onboarding_select_step, step_id}),
+    do: Commands.Onboarding.select_step(state, step_id)
+
+  defp dispatch_action(state, :onboarding_next),
+    do: Commands.Onboarding.next(state)
+
+  defp dispatch_action(state, :onboarding_back),
+    do: Commands.Onboarding.back(state)
+
+  defp dispatch_action(state, :onboarding_finish),
+    do: Commands.Onboarding.finish(state)
+
+  defp dispatch_action(state, :onboarding_skip),
+    do: Commands.Onboarding.skip(state)
+
+  defp dispatch_action(state, :onboarding_cancel),
+    do: Commands.Onboarding.cancel(state)
+
+  defp dispatch_action(state, {:onboarding_set_editing_model, model}),
+    do: Commands.Onboarding.set_editing_model(state, model)
+
+  defp dispatch_action(state, {:onboarding_set_theme, theme_id}),
+    do: Commands.Onboarding.set_theme(state, theme_id)
+
+  defp dispatch_action(state, {:onboarding_set_font_family, font_family}),
+    do: Commands.Onboarding.set_font_family(state, font_family)
+
+  defp dispatch_action(state, {:onboarding_custom_font_focus, focused?}),
+    do: Commands.Onboarding.set_custom_font_focus(state, focused?)
+
+  defp dispatch_action(state, {:onboarding_custom_font_change, text}),
+    do: Commands.Onboarding.set_custom_font_change(state, text)
+
+  defp dispatch_action(state, {:onboarding_set_font_size, size}),
+    do: Commands.Onboarding.set_font_size(state, size)
+
+  defp dispatch_action(state, {:onboarding_set_font_ligatures, enabled?}),
+    do: Commands.Onboarding.set_font_ligatures(state, enabled?)
+
+  defp dispatch_action(state, :onboarding_copy_config_preview),
+    do: Commands.Onboarding.copy_config_preview(state)
+
+  defp dispatch_action(state, {:onboarding_set_available_fonts, families}),
+    do: Commands.Onboarding.set_available_fonts(state, families)
+
   defp dispatch_action(state, %Target{intent: intent} = target) do
     with_target(state, target, fn resolved ->
       apply_semantic_target(state, target, intent, resolved)

@@ -320,6 +320,8 @@ defmodule Minga.Storyboard.RenderTest do
       assert "edit.whichkey.leader" in manifest["platform_dependent_scenarios"]
       assert "start.empty.cua" in manifest["platform_dependent_scenarios"]
       assert "start.open_dir.home.cua" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.keys" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.appearance" in manifest["platform_dependent_scenarios"]
       assert_manifest_journeys(manifest, Registry.selection())
     end
   end
@@ -336,6 +338,29 @@ defmodule Minga.Storyboard.RenderTest do
 
       try do
         gtk4_packets = Session.packets(gtk4_session)
+        assert Enum.any?(gtk4_packets, &(:binary.match(&1, "⌃") != :nomatch))
+        assert Enum.all?(gtk4_packets, &(:binary.match(&1, "⌘") == :nomatch))
+      after
+        Session.stop(gtk4_session)
+      end
+    end
+  end
+
+  for scenario <- ["start.onboarding.keys", "start.onboarding.appearance"] do
+    @tag scenario: scenario
+    @tag skip: Registry.skip_unselected(scenario)
+    test "#{scenario} emits ⌃ shortcuts, zero ⌘ glyphs, and empty font_zoom_hint on :gtk4" do
+      scenario = unquote(scenario)
+      assert scenario in Render.platform_dependent_scenarios()
+
+      gtk4_target = Enum.find(Render.targets(scenario), &(&1.frontend == :gtk4))
+      gtk4_session = Render.drive(scenario, gtk4_target)
+
+      try do
+        gtk4_model = Session.model(gtk4_session)
+        gtk4_packets = Session.packets(gtk4_session)
+        assert gtk4_model.ui.onboarding.visible?
+        assert gtk4_model.ui.onboarding.appearance.font_zoom_hint == ""
         assert Enum.any?(gtk4_packets, &(:binary.match(&1, "⌃") != :nomatch))
         assert Enum.all?(gtk4_packets, &(:binary.match(&1, "⌘") == :nomatch))
       after

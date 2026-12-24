@@ -128,6 +128,21 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_new_project_modal_change Opcodes.gui_action_new_project_modal_change()
   @gui_action_new_project_modal_submit Opcodes.gui_action_new_project_modal_submit()
   @gui_action_new_project_modal_cancel Opcodes.gui_action_new_project_modal_cancel()
+  @gui_action_onboarding_select_step Opcodes.gui_action_onboarding_select_step()
+  @gui_action_onboarding_next Opcodes.gui_action_onboarding_next()
+  @gui_action_onboarding_back Opcodes.gui_action_onboarding_back()
+  @gui_action_onboarding_finish Opcodes.gui_action_onboarding_finish()
+  @gui_action_onboarding_skip Opcodes.gui_action_onboarding_skip()
+  @gui_action_onboarding_cancel Opcodes.gui_action_onboarding_cancel()
+  @gui_action_onboarding_set_editing_model Opcodes.gui_action_onboarding_set_editing_model()
+  @gui_action_onboarding_set_theme Opcodes.gui_action_onboarding_set_theme()
+  @gui_action_onboarding_set_font_family Opcodes.gui_action_onboarding_set_font_family()
+  @gui_action_onboarding_custom_font_focus Opcodes.gui_action_onboarding_custom_font_focus()
+  @gui_action_onboarding_custom_font_change Opcodes.gui_action_onboarding_custom_font_change()
+  @gui_action_onboarding_set_font_size Opcodes.gui_action_onboarding_set_font_size()
+  @gui_action_onboarding_set_font_ligatures Opcodes.gui_action_onboarding_set_font_ligatures()
+  @gui_action_onboarding_copy_config_preview Opcodes.gui_action_onboarding_copy_config_preview()
+  @gui_action_onboarding_set_available_fonts Opcodes.gui_action_onboarding_set_available_fonts()
   @gui_action_toggle_panel Opcodes.gui_action_toggle_panel()
   @gui_action_output_drawer_action Opcodes.gui_action_output_drawer_action()
   @gui_action_open_file Opcodes.gui_action_open_file()
@@ -299,6 +314,21 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:new_project_modal_change, String.t()}
           | :new_project_modal_submit
           | :new_project_modal_cancel
+          | {:onboarding_select_step, String.t()}
+          | :onboarding_next
+          | :onboarding_back
+          | :onboarding_finish
+          | :onboarding_skip
+          | :onboarding_cancel
+          | {:onboarding_set_editing_model, :vim | :cua}
+          | {:onboarding_set_theme, String.t()}
+          | {:onboarding_set_font_family, String.t()}
+          | {:onboarding_custom_font_focus, boolean()}
+          | {:onboarding_custom_font_change, String.t()}
+          | {:onboarding_set_font_size, non_neg_integer()}
+          | {:onboarding_set_font_ligatures, boolean()}
+          | :onboarding_copy_config_preview
+          | {:onboarding_set_available_fonts, [String.t()]}
           | {:toggle_panel, panel :: non_neg_integer()}
           | {:output_drawer_action, pos_integer(), pos_integer(), output_action()}
           | {:open_file, path :: String.t()}
@@ -836,6 +866,73 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_new_project_modal_cancel, <<>>),
     do: {:ok, :new_project_modal_cancel}
+
+  def decode_gui_action(
+        @gui_action_onboarding_select_step,
+        <<len::8, step_id::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_select_step, step_id}}
+
+  def decode_gui_action(@gui_action_onboarding_next, <<>>), do: {:ok, :onboarding_next}
+  def decode_gui_action(@gui_action_onboarding_back, <<>>), do: {:ok, :onboarding_back}
+  def decode_gui_action(@gui_action_onboarding_finish, <<>>), do: {:ok, :onboarding_finish}
+  def decode_gui_action(@gui_action_onboarding_skip, <<>>), do: {:ok, :onboarding_skip}
+  def decode_gui_action(@gui_action_onboarding_cancel, <<>>), do: {:ok, :onboarding_cancel}
+
+  def decode_gui_action(@gui_action_onboarding_set_editing_model, <<0::8>>),
+    do: {:ok, {:onboarding_set_editing_model, :vim}}
+
+  def decode_gui_action(@gui_action_onboarding_set_editing_model, <<1::8>>),
+    do: {:ok, {:onboarding_set_editing_model, :cua}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_set_theme,
+        <<len::16, theme_id::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_set_theme, theme_id}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_set_font_family,
+        <<len::16, font_family::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_set_font_family, font_family}}
+
+  def decode_gui_action(@gui_action_onboarding_custom_font_focus, <<0::8>>),
+    do: {:ok, {:onboarding_custom_font_focus, false}}
+
+  def decode_gui_action(@gui_action_onboarding_custom_font_focus, <<_nonzero::8>>),
+    do: {:ok, {:onboarding_custom_font_focus, true}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_custom_font_change,
+        <<len::16, text::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_custom_font_change, text}}
+
+  def decode_gui_action(@gui_action_onboarding_set_font_size, <<font_size::8>>),
+    do: {:ok, {:onboarding_set_font_size, font_size}}
+
+  def decode_gui_action(@gui_action_onboarding_set_font_ligatures, <<0::8>>),
+    do: {:ok, {:onboarding_set_font_ligatures, false}}
+
+  def decode_gui_action(@gui_action_onboarding_set_font_ligatures, <<_nonzero::8>>),
+    do: {:ok, {:onboarding_set_font_ligatures, true}}
+
+  def decode_gui_action(@gui_action_onboarding_copy_config_preview, <<>>),
+    do: {:ok, :onboarding_copy_config_preview}
+
+  def decode_gui_action(
+        @gui_action_onboarding_set_available_fonts,
+        <<len::16, families::binary-size(len)>>
+      ) do
+    parsed =
+      families
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    {:ok, {:onboarding_set_available_fonts, parsed}}
+  end
 
   def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 0::16>>) when offer > 0,
     do: {:ok, {:hover_open_action, offer, :open}}

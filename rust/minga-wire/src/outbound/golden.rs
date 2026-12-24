@@ -558,6 +558,39 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         },
         "new_project_modal_submit" => GuiAction::NewProjectModalSubmit,
         "new_project_modal_cancel" => GuiAction::NewProjectModalCancel,
+        "onboarding_select_step" => GuiAction::OnboardingSelectStep {
+            step_id: bytes(v, "StepID"),
+        },
+        "onboarding_next" => GuiAction::OnboardingNext,
+        "onboarding_back" => GuiAction::OnboardingBack,
+        "onboarding_finish" => GuiAction::OnboardingFinish,
+        "onboarding_skip" => GuiAction::OnboardingSkip,
+        "onboarding_cancel" => GuiAction::OnboardingCancel,
+        "onboarding_set_editing_model" => GuiAction::OnboardingSetEditingModel {
+            editing_model: u8_of(v, "EditingModel"),
+        },
+        "onboarding_set_theme" => GuiAction::OnboardingSetTheme {
+            theme_id: bytes(v, "ThemeID"),
+        },
+        "onboarding_set_font_family" => GuiAction::OnboardingSetFontFamily {
+            font_family: bytes(v, "FontFamily"),
+        },
+        "onboarding_custom_font_focus" => GuiAction::OnboardingCustomFontFocus {
+            focused: flag(v, "Focused"),
+        },
+        "onboarding_custom_font_change" => GuiAction::OnboardingCustomFontChange {
+            text: bytes(v, "Text"),
+        },
+        "onboarding_set_font_size" => GuiAction::OnboardingSetFontSize {
+            font_size: u8_of(v, "FontSize"),
+        },
+        "onboarding_set_font_ligatures" => GuiAction::OnboardingSetFontLigatures {
+            enabled: flag(v, "Enabled"),
+        },
+        "onboarding_copy_config_preview" => GuiAction::OnboardingCopyConfigPreview,
+        "onboarding_set_available_fonts" => GuiAction::OnboardingSetAvailableFonts {
+            families: bytes(v, "Families"),
+        },
         "chat_scrolled_away_from_bottom" => GuiAction::ChatScrolledAwayFromBottom,
         "chat_returned_to_bottom" => GuiAction::ChatReturnedToBottom,
         "chat_visible_anchor" => GuiAction::ChatVisibleAnchor {
