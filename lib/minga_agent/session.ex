@@ -3854,7 +3854,19 @@ defmodule MingaAgent.Session do
 
       {:reply, {:ok, {:requested, binding.canonical_path, binding.create?}}, state}
     else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:error, :move_target_changed} ->
+        updated =
+          state
+          |> append_system_message(
+            "Not moved: the approved destination or its creation status changed before execution. Call move_to_project again to ask for approval of the current destination.",
+            :info
+          )
+          |> notify_messages_changed()
+
+        {:reply, {:error, :move_target_changed}, updated}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 

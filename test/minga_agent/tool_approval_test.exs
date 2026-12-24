@@ -1042,6 +1042,16 @@ defmodule MingaAgent.ToolApprovalTest do
       File.ln_s!(Path.join(parent, "missing"), dangling)
       assert {:error, {:not_a_directory, _}} = MoveBinding.pin(dangling)
 
+      # Dangling symlink parent is refused at pin time instead of collapsing ancestor to nil.
+      dangling_parent = Path.join(parent, "dangling-parent")
+      File.ln_s!(Path.join(parent, "missing-dir"), dangling_parent)
+      assert {:error, {:not_a_directory, _}} = MoveBinding.pin(Path.join(dangling_parent, "app"))
+
+      # Regular file parent is also refused at pin time.
+      file_parent = Path.join(parent, "file-parent")
+      File.write!(file_parent, "not a dir")
+      assert {:error, {:not_a_directory, _}} = MoveBinding.pin(Path.join(file_parent, "app"))
+
       # Ancestor symlink retargeting invalidates a pending creation target.
       real_a = Path.join(root, "real-a")
       real_b = Path.join(root, "real-b")
@@ -1093,6 +1103,17 @@ defmodule MingaAgent.ToolApprovalTest do
                )
 
       assert :ok ==
+               MoveBinding.validate_for_folder_change(
+                 create_binding,
+                 {:project, create_binding.canonical_path},
+                 created_id
+               )
+
+      # Swapping the newly created directory before folder change fails identity verification.
+      File.rm_rf!(new_dir)
+      File.mkdir_p!(new_dir)
+
+      assert {:error, :move_target_changed} =
                MoveBinding.validate_for_folder_change(
                  create_binding,
                  {:project, create_binding.canonical_path},

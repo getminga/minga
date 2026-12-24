@@ -750,5 +750,108 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session) == scratch
       assert Session.get_provider(session) == provider_before
     end
+
+    test "multi-segment missing parent creates segments exclusively and rolls back created parents on leaf failure",
+         %{tmp_dir: dir} do
+      session_id = "session-multi-seg-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      # Leaf name exceeding NAME_MAX fails File.mkdir after seg1/seg2 are created exclusively.
+      long_leaf = String.duplicate("a", 300)
+      failing_target = Path.join([dir, "seg1", "seg2", long_leaf])
+      {:ok, failing_binding} = MoveBinding.pin(failing_target)
+
+      assert {:error, {:mkdir_failed, _, :enametoolong}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 failing_binding.target,
+                 false,
+                 move_binding: failing_binding,
+                 session_id: session_id
+               )
+
+      refute File.exists?(Path.join(dir, "seg1"))
+      assert Session.working_folder(session) == scratch
+
+      # If an intermediate missing segment appears concurrently before execution, reject without descending.
+      nested_target = Path.join([dir, "parent1", "parent2", "app"])
+      {:ok, nested_binding} = MoveBinding.pin(nested_target)
+      File.mkdir_p!(Path.join(dir, "parent1"))
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 nested_binding.target,
+                 false,
+                 move_binding: nested_binding,
+                 session_id: session_id
+               )
+
+      refute File.exists?(Path.join([dir, "parent1", "parent2"]))
+      assert Session.working_folder(session) == scratch
+
+      # Unmodified multi-segment creation succeeds end to end.
+      clean_target = Path.join([dir, "clean1", "clean2", "app"])
+      {:ok, clean_binding} = MoveBinding.pin(clean_target)
+      canon_clean = clean_binding.canonical_path
+
+      assert {:ok, ^canon_clean, true, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 clean_binding.target,
+                 false,
+                 move_binding: clean_binding,
+                 session_id: session_id
+               )
+
+      assert File.dir?(Path.join(canon_clean, ".git"))
+      assert Session.working_folder(session) == {:project, canon_clean}
+    end
+
+    test "Session.change_working_folder rejects swapped created directory before reconfiguring provider",
+         %{tmp_dir: dir} do
+      session_id = "session-swap-created-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      provider_before = Session.get_provider(session)
+      target = Path.join(dir, "swapped-created")
+      {:ok, binding} = MoveBinding.pin(target)
+
+      File.mkdir_p!(Path.join(binding.canonical_path, ".git"))
+      {:ok, orig_stat} = File.lstat(binding.canonical_path)
+      orig_identity = Minga.Core.FileIdentity.from_stat(orig_stat)
+
+      # Replace the created directory before Session.change_working_folder runs.
+      File.rm_rf!(binding.canonical_path)
+      File.mkdir_p!(Path.join(binding.canonical_path, ".git"))
+
+      assert {:error, :move_target_changed} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(binding.canonical_path),
+                 move_binding: binding,
+                 created_identity: orig_identity
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert Session.get_provider(session) == provider_before
+    end
   end
 end

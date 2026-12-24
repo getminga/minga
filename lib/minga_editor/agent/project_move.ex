@@ -757,29 +757,100 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp ensure_bound_project_dir(
          session,
          session_id,
-         %MoveBinding{create?: true, canonical_path: canonical} = binding
+         %MoveBinding{create?: true, canonical_path: canonical, ancestor: ancestor} = binding
        ) do
     with :ok <- validate_bound_target(session, session_id, binding),
-         :ok <- ensure_canonical_parent(session, session_id, canonical),
-         :ok <- mkdir_exclusive(session, session_id, canonical),
-         :ok <- git_init(canonical),
-         {:ok, created_identity} <- created_directory_identity(canonical) do
-      {:ok, canonical, true, created_identity}
+         {:ok, parent_dir, parent_id, created_parents} <-
+           ensure_canonical_parent(session, session_id, canonical, ancestor) do
+      create_bound_leaf(session, session_id, canonical, parent_dir, parent_id, created_parents)
     end
   end
 
-  @spec ensure_canonical_parent(pid(), String.t() | nil, String.t()) ::
-          :ok | {:error, move_error()}
-  defp ensure_canonical_parent(session, session_id, canonical) do
-    parent = Path.dirname(canonical)
-
-    with :ok <- mkdir_p(parent),
-         {:ok, ^parent} <- Root.canonical_path(parent),
-         {:ok, %File.Stat{type: :directory}} <- File.lstat(parent) do
-      :ok
+  @spec create_bound_leaf(
+          pid(),
+          String.t() | nil,
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          [{String.t(), FileIdentity.t()}]
+        ) :: {:ok, String.t(), true, FileIdentity.t()} | {:error, move_error()}
+  defp create_bound_leaf(session, session_id, canonical, parent_dir, parent_id, created_parents) do
+    with :ok <- verify_directory_identity(parent_dir, parent_id),
+         {:ok, created_identity} <- mkdir_exclusive_and_pin(canonical),
+         :ok <- verify_directory_identity(parent_dir, parent_id),
+         :ok <- verify_directory_identity(canonical, created_identity) do
+      run_git_init_and_verify(
+        session,
+        session_id,
+        canonical,
+        created_identity,
+        created_parents
+      )
     else
       {:error, {:mkdir_failed, _, _}} = err ->
+        rollback_created_dirs(created_parents)
         err
+
+      {:error, :move_target_changed} ->
+        rollback_created_dirs(created_parents)
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec run_git_init_and_verify(
+          pid(),
+          String.t() | nil,
+          String.t(),
+          FileIdentity.t(),
+          [{String.t(), FileIdentity.t()}]
+        ) :: {:ok, String.t(), true, FileIdentity.t()} | {:error, move_error()}
+  defp run_git_init_and_verify(session, session_id, canonical, created_identity, created_parents) do
+    with :ok <- git_init(canonical),
+         :ok <- verify_directory_identity(canonical, created_identity) do
+      {:ok, canonical, true, created_identity}
+    else
+      {:error, {:git_init_failed, _, _}} = err ->
+        err
+
+      {:error, :move_target_changed} ->
+        rollback_created_dirs(created_parents)
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+    end
+  end
+
+  # Walks down from the pinned existing ancestor segment by segment using exclusive mkdir/1 so no
+  # newly added intermediate segment can be replaced by a symlink before descending.
+  # Pure Elixir cannot issue POSIX openat/mkdirat O_NOFOLLOW; the residual window between mkdir/1 and
+  # lstat/1 on each segment is closed by verifying identity before and after descending and before git init.
+  @spec ensure_canonical_parent(
+          pid(),
+          String.t() | nil,
+          String.t(),
+          {String.t(), FileIdentity.t()} | nil
+        ) ::
+          {:ok, String.t(), FileIdentity.t(), [{String.t(), FileIdentity.t()}]}
+          | {:error, move_error()}
+  defp ensure_canonical_parent(session, session_id, canonical, {ancestor_dir, ancestor_id}) do
+    parent_dir = Path.dirname(canonical)
+
+    with :ok <- verify_directory_identity(ancestor_dir, ancestor_id),
+         {:ok, segments} <- missing_parent_segments(ancestor_dir, parent_dir),
+         {:ok, final_id, created} <-
+           create_parent_segments(segments, ancestor_dir, ancestor_id, []),
+         {:ok, ^parent_dir} <- Root.canonical_path(parent_dir),
+         :ok <- verify_directory_identity(parent_dir, final_id) do
+      {:ok, parent_dir, final_id, created}
+    else
+      {:error, {:mkdir_failed_with_rollback, created, err}} ->
+        rollback_created_dirs(created)
+        err
+
+      {:error, {:stale_with_rollback, created}} ->
+        rollback_created_dirs(created)
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
 
       _changed ->
         notify_stale_move(session, session_id, canonical)
@@ -787,19 +858,90 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec mkdir_exclusive(pid(), String.t() | nil, String.t()) :: :ok | {:error, move_error()}
-  defp mkdir_exclusive(session, session_id, canonical) do
-    case File.mkdir(canonical) do
+  defp ensure_canonical_parent(session, session_id, canonical, nil) do
+    notify_stale_move(session, session_id, canonical)
+    {:error, :move_target_changed}
+  end
+
+  @spec missing_parent_segments(String.t(), String.t()) ::
+          {:ok, [String.t()]} | {:error, :move_target_changed}
+  defp missing_parent_segments(ancestor_dir, ancestor_dir), do: {:ok, []}
+
+  defp missing_parent_segments(ancestor_dir, parent_dir) do
+    rel = Path.relative_to(parent_dir, ancestor_dir)
+    segments = Path.split(rel)
+
+    if Path.type(rel) == :relative and not Enum.any?(segments, &(&1 in [".", ".."])),
+      do: {:ok, segments},
+      else: {:error, :move_target_changed}
+  end
+
+  @spec create_parent_segments(
+          [String.t()],
+          String.t(),
+          FileIdentity.t(),
+          [{String.t(), FileIdentity.t()}]
+        ) ::
+          {:ok, FileIdentity.t(), [{String.t(), FileIdentity.t()}]}
+          | {:error,
+             {:stale_with_rollback, [{String.t(), FileIdentity.t()}]}
+             | {:mkdir_failed_with_rollback, [{String.t(), FileIdentity.t()}], move_error()}}
+  defp create_parent_segments([], _current_dir, current_id, created),
+    do: {:ok, current_id, created}
+
+  defp create_parent_segments([seg | rest], current_dir, current_id, created) do
+    next_dir = Path.join(current_dir, seg)
+
+    with :ok <- verify_directory_identity(current_dir, current_id),
+         {:ok, next_id} <- mkdir_exclusive_and_pin(next_dir) do
+      create_parent_segments(rest, next_dir, next_id, [{next_dir, next_id} | created])
+    else
+      {:error, :move_target_changed} ->
+        {:error, {:stale_with_rollback, created}}
+
+      {:error, {:mkdir_failed, _, _} = err} ->
+        {:error, {:mkdir_failed_with_rollback, created, err}}
+    end
+  end
+
+  @spec mkdir_exclusive_and_pin(String.t()) ::
+          {:ok, FileIdentity.t()} | {:error, :move_target_changed | move_error()}
+  defp mkdir_exclusive_and_pin(dir) do
+    case File.mkdir(dir) do
       :ok ->
-        :ok
+        created_directory_identity(dir)
 
       {:error, :eexist} ->
-        notify_stale_move(session, session_id, canonical)
         {:error, :move_target_changed}
 
       {:error, reason} ->
-        {:error, {:mkdir_failed, canonical, reason}}
+        {:error, {:mkdir_failed, dir, reason}}
     end
+  end
+
+  @spec verify_directory_identity(String.t(), FileIdentity.t()) ::
+          :ok | {:error, :move_target_changed}
+  defp verify_directory_identity(dir, expected_id) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        if FileIdentity.from_stat(stat) == expected_id,
+          do: :ok,
+          else: {:error, :move_target_changed}
+
+      _changed ->
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec rollback_created_dirs([{String.t(), FileIdentity.t()}]) :: :ok
+  defp rollback_created_dirs(created) do
+    Enum.each(created, fn {dir, expected_id} ->
+      if verify_directory_identity(dir, expected_id) == :ok do
+        _ = File.rmdir(dir)
+      end
+    end)
+
+    :ok
   end
 
   @spec created_directory_identity(String.t()) ::

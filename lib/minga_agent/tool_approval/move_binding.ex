@@ -140,19 +140,25 @@ defmodule MingaAgent.ToolApproval.MoveBinding do
   end
 
   defp pin_target(raw_path, {:create, canonical} = target) do
-    case File.lstat(canonical) do
-      {:error, :enoent} ->
-        {:ok,
-         %__MODULE__{
-           raw_path: raw_path,
-           target: target,
-           canonical_path: canonical,
-           create?: true,
-           identity: nil,
-           ancestor: deepest_existing_ancestor(canonical)
-         }}
+    with {:error, :enoent} <- File.lstat(canonical),
+         {:ok, ancestor} <- deepest_existing_ancestor(canonical) do
+      {:ok,
+       %__MODULE__{
+         raw_path: raw_path,
+         target: target,
+         canonical_path: canonical,
+         create?: true,
+         identity: nil,
+         ancestor: ancestor
+       }}
+    else
+      {:ok, _exists_or_dangling_symlink} ->
+        {:error, {:not_a_directory, canonical}}
 
-      _exists_or_dangling_symlink ->
+      {:error, {:not_a_directory, _dir}} = error ->
+        error
+
+      {:error, _other} ->
         {:error, {:not_a_directory, canonical}}
     end
   end
@@ -182,28 +188,33 @@ defmodule MingaAgent.ToolApproval.MoveBinding do
     end
   end
 
-  @spec deepest_existing_ancestor(String.t()) :: ancestor_pin()
+  @spec deepest_existing_ancestor(String.t()) ::
+          {:ok, ancestor_pin()} | {:error, {:not_a_directory, String.t()}}
   defp deepest_existing_ancestor(path) do
     path |> Path.dirname() |> find_existing_ancestor()
   end
 
-  @spec find_existing_ancestor(String.t()) :: ancestor_pin()
+  @spec find_existing_ancestor(String.t()) ::
+          {:ok, ancestor_pin()} | {:error, {:not_a_directory, String.t()}}
   defp find_existing_ancestor(dir) do
     case File.lstat(dir) do
       {:ok, %File.Stat{type: :directory} = stat} ->
-        {dir, FileIdentity.from_stat(stat)}
+        {:ok, {dir, FileIdentity.from_stat(stat)}}
 
       {:error, :enoent} ->
         parent = Path.dirname(dir)
-        if parent == dir, do: nil, else: find_existing_ancestor(parent)
+
+        if parent == dir,
+          do: {:error, {:not_a_directory, dir}},
+          else: find_existing_ancestor(parent)
 
       _other ->
-        nil
+        {:error, {:not_a_directory, dir}}
     end
   end
 
   @spec validate_ancestor(ancestor_pin()) :: :ok | {:error, :move_target_changed}
-  defp validate_ancestor(nil), do: :ok
+  defp validate_ancestor(nil), do: {:error, :move_target_changed}
 
   defp validate_ancestor({dir, expected_id}) do
     case File.lstat(dir) do
