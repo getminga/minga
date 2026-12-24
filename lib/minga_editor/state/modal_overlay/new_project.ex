@@ -47,8 +47,10 @@ defmodule MingaEditor.State.ModalOverlay.NewProject do
     |> update_path(initial_path)
   end
 
-  @doc "Replaces `path_text` and refreshes derived resolution, existing-git detection, and validation error."
+  @doc "Replaces `path_text` and refreshes derived resolution, existing-git detection, and validation error. Ignored while submitting."
   @spec update_path(t(), String.t()) :: t()
+  def update_path(%__MODULE__{submitting?: true} = payload, _text), do: payload
+
   def update_path(%__MODULE__{} = payload, text) when is_binary(text) do
     trimmed = String.trim(text)
 

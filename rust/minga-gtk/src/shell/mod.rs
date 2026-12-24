@@ -18,6 +18,7 @@ pub mod pointer;
 pub mod quit;
 pub mod scroll;
 pub mod source;
+pub mod text_sync;
 
 #[cfg(test)]
 pub(crate) mod testing;

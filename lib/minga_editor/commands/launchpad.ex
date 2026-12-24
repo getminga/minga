@@ -181,12 +181,12 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec review(state()) :: state()
   def review(state), do: Commands.execute(state, :task_review)
 
-  @doc "Updates `path_text` on the open window-level New project modal."
+  @doc "Updates `path_text` on the open window-level New project modal while not submitting."
   @spec new_project_modal_change(state(), String.t()) :: state()
   def new_project_modal_change(
         %{
           shell_runtime: %Runtime{
-            state: %{modal: {:new_project, %NewProjectPayload{} = payload}}
+            state: %{modal: {:new_project, %NewProjectPayload{submitting?: false} = payload}}
           }
         } = state,
         path_text

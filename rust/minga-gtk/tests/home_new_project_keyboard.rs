@@ -879,7 +879,7 @@ fn child() {
         &chrome.borrow(),
         7,
         &frappe.roles,
-        GuiEmptyState::Visible(home),
+        GuiEmptyState::Visible(home.clone()),
         GuiNewProjectModal::default(),
     );
     present_frame(closed_frame);
@@ -890,4 +890,284 @@ fn child() {
         composer_view.has_focus() && panel.home_composer_owns_input(),
         "production reconcile_post_present_focus must restore real GTK focus to Home composer"
     );
+
+    // 6. Delayed echo reconciliation on Home composer (#6132): two edits before first echo, mid-string caret, third edit, and authoritative reset.
+    let mut seed_home = home.clone();
+    seed_home.composer_text = b"seed".to_vec();
+    sent.borrow_mut().clear();
+    let seed_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        8,
+        &frappe.roles,
+        GuiEmptyState::Visible(seed_home),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(seed_frame);
+    flush_events();
+    let buf = composer_view.buffer();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "seed"
+    );
+    assert!(
+        sent.borrow().is_empty(),
+        "authoritative Home reset must not emit EmptyStateComposerChange"
+    );
+
+    let mid = buf.iter_at_offset(2);
+    buf.place_cursor(&mid);
+    buf.insert_interactive_at_cursor("1", true);
+    buf.insert_interactive_at_cursor("2", true);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "se12ed"
+    );
+    assert_eq!(buf.cursor_position(), 4);
+
+    let mut home_echo_1 = home.clone();
+    home_echo_1.composer_text = b"se1ed".to_vec();
+    let home_echo_1_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        9,
+        &frappe.roles,
+        GuiEmptyState::Visible(home_echo_1),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(home_echo_1_frame);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "se12ed",
+        "stale Home echo must not drop newer local edit"
+    );
+    assert_eq!(
+        buf.cursor_position(),
+        4,
+        "stale Home echo must not move the caret"
+    );
+
+    sent.borrow_mut().clear();
+    buf.insert_interactive_at_cursor("3", true);
+    flush_events();
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        Outbound::GuiAction(GuiAction::EmptyStateComposerChange { text })
+            if text == b"se123ed"
+    )));
+
+    let mut home_echo_2 = home.clone();
+    home_echo_2.composer_text = b"se12ed".to_vec();
+    let home_echo_2_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        10,
+        &frappe.roles,
+        GuiEmptyState::Visible(home_echo_2),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(home_echo_2_frame);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "se123ed"
+    );
+    assert_eq!(buf.cursor_position(), 5);
+
+    let mut home_echo_3 = home.clone();
+    home_echo_3.composer_text = b"se123ed".to_vec();
+    let home_echo_3_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        11,
+        &frappe.roles,
+        GuiEmptyState::Visible(home_echo_3),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(home_echo_3_frame);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "se123ed"
+    );
+    assert_eq!(buf.cursor_position(), 5);
+
+    sent.borrow_mut().clear();
+    let mut home_reset = home.clone();
+    home_reset.composer_text = Vec::new();
+    let home_reset_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        12,
+        &frappe.roles,
+        GuiEmptyState::Visible(home_reset),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(home_reset_frame);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        ""
+    );
+    assert!(
+        sent.borrow().is_empty(),
+        "authoritative Home clear must not emit EmptyStateComposerChange"
+    );
+
+    // 7. Delayed echo reconciliation on New Project path entry (#6132): two edits before first echo, mid-string caret, third edit, authoritative reset, and submitting lock.
+    let reopen_modal = GuiNewProjectModal {
+        visible: 1,
+        can_submit: 1,
+        title: b"New project".to_vec(),
+        path_text: b"seed".to_vec(),
+        resolved_path: b"seed".to_vec(),
+        submit_label: b"Create project".to_vec(),
+        submit_key: "\u{21A9}".as_bytes().to_vec(),
+        cancel_label: b"Cancel".to_vec(),
+        cancel_key: b"esc".to_vec(),
+        ..GuiNewProjectModal::default()
+    };
+    sent.borrow_mut().clear();
+    let reopen_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        13,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        reopen_modal.clone(),
+    );
+    present_frame(reopen_frame);
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "seed");
+    assert!(
+        sent.borrow().is_empty(),
+        "opening NewProjectModal with seed path must not emit NewProjectModalChange"
+    );
+
+    modal.entry().set_position(2);
+    delegate.emit_insert_at_cursor("1");
+    delegate.emit_insert_at_cursor("2");
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "se12ed");
+    assert_eq!(modal.entry().position(), 4);
+
+    let modal_echo_1 = GuiNewProjectModal {
+        path_text: b"se1ed".to_vec(),
+        resolved_path: b"se1ed".to_vec(),
+        ..reopen_modal.clone()
+    };
+    let modal_echo_1_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        14,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        modal_echo_1,
+    );
+    present_frame(modal_echo_1_frame);
+    flush_events();
+    assert_eq!(
+        modal.entry().text().as_str(),
+        "se12ed",
+        "stale NewProjectModal echo must not drop newer local edit"
+    );
+    assert_eq!(
+        modal.entry().position(),
+        4,
+        "stale NewProjectModal echo must not move the caret"
+    );
+
+    sent.borrow_mut().clear();
+    delegate.emit_insert_at_cursor("3");
+    flush_events();
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        Outbound::GuiAction(GuiAction::NewProjectModalChange { path_text })
+            if path_text == b"se123ed"
+    )));
+
+    let modal_echo_2 = GuiNewProjectModal {
+        path_text: b"se12ed".to_vec(),
+        resolved_path: b"se12ed".to_vec(),
+        ..reopen_modal.clone()
+    };
+    let modal_echo_2_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        15,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        modal_echo_2,
+    );
+    present_frame(modal_echo_2_frame);
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "se123ed");
+    assert_eq!(modal.entry().position(), 5);
+
+    let modal_echo_3 = GuiNewProjectModal {
+        path_text: b"se123ed".to_vec(),
+        resolved_path: b"se123ed".to_vec(),
+        ..reopen_modal.clone()
+    };
+    let modal_echo_3_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        16,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        modal_echo_3,
+    );
+    present_frame(modal_echo_3_frame);
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "se123ed");
+    assert_eq!(modal.entry().position(), 5);
+
+    sent.borrow_mut().clear();
+    let modal_reset = GuiNewProjectModal {
+        path_text: b"/srv/app".to_vec(),
+        resolved_path: b"/srv/app".to_vec(),
+        ..reopen_modal.clone()
+    };
+    let modal_reset_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        17,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        modal_reset,
+    );
+    present_frame(modal_reset_frame);
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/app");
+    assert!(
+        sent.borrow().is_empty(),
+        "authoritative NewProjectModal reset must not emit NewProjectModalChange"
+    );
+
+    // Racing local edit before submitting frame arrives must yield to the BEAM's locked submitted path.
+    modal.entry().set_position(8);
+    delegate.emit_insert_at_cursor("2");
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/app2");
+
+    let modal_submitting = GuiNewProjectModal {
+        submitting: 1,
+        can_submit: 0,
+        path_text: b"/srv/app".to_vec(),
+        resolved_path: b"/srv/app".to_vec(),
+        ..reopen_modal
+    };
+    let modal_submitting_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        18,
+        &frappe.roles,
+        GuiEmptyState::Visible(home),
+        modal_submitting,
+    );
+    present_frame(modal_submitting_frame);
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/app");
 }

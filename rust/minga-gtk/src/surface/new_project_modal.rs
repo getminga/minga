@@ -13,9 +13,11 @@ use minga_wire::generated::messages::GuiNewProjectModal;
 use minga_wire::outbound::GuiAction;
 
 use super::home::build_orbit_mark;
+use super::picker::adopted_caret_position;
 use super::which_key::is_light_rgb;
 use crate::shell::chrome::Chrome;
 use crate::shell::intents::IntentSink;
+use crate::shell::text_sync::EchoTextReconciler;
 use crate::style::metrics;
 
 /// Logical state rendered inside the `New project` dialog body.
@@ -93,6 +95,7 @@ struct ModalInner {
     submit_btn: gtk::Button,
     submit_box: gtk::Box,
     applying_text: Cell<bool>,
+    path_reconciler: RefCell<EchoTextReconciler>,
     composing: Cell<bool>,
     submitting: Cell<bool>,
     can_submit: Cell<bool>,
@@ -109,10 +112,6 @@ impl NewProjectModal {
             .css_classes(["minga-new-project-scrim"])
             .visible(false)
             .build();
-        root.update_property(&[
-            gtk::accessible::Property::Label("New project"),
-            gtk::accessible::Property::Modal(true),
-        ]);
 
         // Clickable backdrop behind the card dismisses the dialog.
         let backdrop = gtk::Box::builder().hexpand(true).vexpand(true).build();
@@ -133,6 +132,10 @@ impl NewProjectModal {
             .css_classes(["minga-new-project-card"])
             .accessible_role(gtk::AccessibleRole::Dialog)
             .build();
+        card.update_property(&[
+            gtk::accessible::Property::Label("New project"),
+            gtk::accessible::Property::Modal(true),
+        ]);
 
         // 40 px header with title + monospace path Entry
         let header = gtk::Box::builder()
@@ -228,6 +231,7 @@ impl NewProjectModal {
             submit_btn,
             submit_box,
             applying_text: Cell::new(false),
+            path_reconciler: RefCell::new(EchoTextReconciler::new()),
             composing: Cell::new(false),
             submitting: Cell::new(false),
             can_submit: Cell::new(false),
@@ -324,6 +328,7 @@ impl NewProjectModal {
             self.inner.composing.set(false);
             self.inner.submitting.set(false);
             self.inner.can_submit.set(false);
+            self.inner.path_reconciler.borrow_mut().reset();
             self.inner.last_modal.borrow_mut().take();
             return;
         }
@@ -462,9 +467,14 @@ impl ModalInner {
             if inner.applying_text.get() || inner.submitting.get() {
                 return;
             }
+            let text = entry.text();
+            inner
+                .path_reconciler
+                .borrow_mut()
+                .record_local_edit(text.as_str());
             inner
                 .sink
-                .action(change_action(entry.text().as_str().as_bytes().to_vec()));
+                .action(change_action(text.as_str().as_bytes().to_vec()));
         });
 
         // Modal Capture-phase key handling on root: Escape / Ctrl-G cancels from anywhere inside the modal,
@@ -566,13 +576,27 @@ impl ModalInner {
         self.title_label.set_label(&format!("{title} ›"));
 
         let path_text = decode_utf8(&modal.path_text);
-        if self.entry.text().as_str() != path_text {
-            self.applying_text.set(true);
-            self.entry.set_text(&path_text);
-            self.entry.set_position(path_text.chars().count() as i32);
-            self.applying_text.set(false);
-        }
         let is_submitting = state == ModalVisualState::Submitting;
+        let adopted = if is_submitting {
+            Some(
+                self.path_reconciler
+                    .borrow_mut()
+                    .adopt_authoritative(&path_text),
+            )
+        } else {
+            self.path_reconciler.borrow_mut().reconcile(&path_text)
+        };
+        if let Some(adopted) = adopted {
+            let current = self.entry.text();
+            if current.as_str() != adopted {
+                let prev_pos = self.entry.position();
+                let caret = adopted_caret_position(prev_pos, current.as_str(), &adopted);
+                self.applying_text.set(true);
+                self.entry.set_text(&adopted);
+                self.entry.set_position(caret);
+                self.applying_text.set(false);
+            }
+        }
         if is_submitting {
             self.composing.set(false);
         }

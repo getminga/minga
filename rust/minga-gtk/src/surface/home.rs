@@ -19,8 +19,10 @@ use minga_wire::hand::gui_empty_state::{
 };
 use minga_wire::outbound::GuiAction;
 
+use super::picker::adopted_caret_position;
 use super::which_key::is_light_rgb;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
+use crate::shell::text_sync::EchoTextReconciler;
 use crate::style::{self, metrics};
 
 /// The default item id for the pinned `All sessions` footer action.
@@ -387,6 +389,7 @@ struct HomeInner {
     composer_focused: Cell<bool>,
     composing: Cell<bool>,
     applying_text: Cell<bool>,
+    composer_reconciler: RefCell<EchoTextReconciler>,
     applying_focus: Cell<bool>,
     last_home: RefCell<Option<EmptyStateHome>>,
 }
@@ -399,7 +402,6 @@ impl HomeSurface {
             .css_classes(["minga-home-surface"])
             .visible(false)
             .build();
-        root.update_property(&[gtk::accessible::Property::Label("Home")]);
 
         let scroller = gtk::ScrolledWindow::builder()
             .hexpand(true)
@@ -670,6 +672,7 @@ impl HomeSurface {
             composer_focused: Cell::new(false),
             composing: Cell::new(false),
             applying_text: Cell::new(false),
+            composer_reconciler: RefCell::new(EchoTextReconciler::new()),
             applying_focus: Cell::new(false),
             last_home: RefCell::new(None),
         });
@@ -743,6 +746,10 @@ impl HomeInner {
                 .composer_scroll
                 .set_min_content_height(composer_height_for_lines(line_count));
             if !inner.applying_text.get() {
+                inner
+                    .composer_reconciler
+                    .borrow_mut()
+                    .record_local_edit(&text);
                 inner.sink.action(GuiAction::EmptyStateComposerChange {
                     text: text.into_bytes(),
                 });
@@ -1100,21 +1107,29 @@ impl HomeInner {
         let text = decode_utf8(&home.composer_text);
         let placeholder = decode_utf8(&home.composer_placeholder);
         self.composer_placeholder.set_label(&placeholder);
-        self.composer_placeholder.set_visible(text.is_empty());
-        if focused && text.is_empty() {
+
+        let buf = self.composer_view.buffer();
+        if let Some(adopted) = self.composer_reconciler.borrow_mut().reconcile(&text) {
+            let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+            if current.as_str() != adopted {
+                let prev_pos = buf.cursor_position();
+                let caret = adopted_caret_position(prev_pos, current.as_str(), &adopted);
+                self.applying_text.set(true);
+                buf.set_text(&adopted);
+                let iter = buf.iter_at_offset(caret);
+                buf.place_cursor(&iter);
+                self.applying_text.set(false);
+            }
+        }
+        let displayed = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+        let displayed_empty = displayed.is_empty();
+        self.composer_placeholder.set_visible(displayed_empty);
+        if focused && displayed_empty {
             self.composer_placeholder
                 .add_css_class("minga-home-placeholder-caret-gap");
         } else {
             self.composer_placeholder
                 .remove_css_class("minga-home-placeholder-caret-gap");
-        }
-
-        let buf = self.composer_view.buffer();
-        let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
-        if current.as_str() != text {
-            self.applying_text.set(true);
-            buf.set_text(&text);
-            self.applying_text.set(false);
         }
         let line_count = buf.line_count().max(1) as usize;
         self.composer_scroll
@@ -1934,6 +1949,7 @@ impl Surface for HomeSurface {
             }
             self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
+            self.inner.composer_reconciler.borrow_mut().reset();
             self.inner.last_home.borrow_mut().take();
             return;
         };
@@ -1943,6 +1959,7 @@ impl Surface for HomeSurface {
             }
             self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
+            self.inner.composer_reconciler.borrow_mut().reset();
             return;
         }
         if !self.inner.root.is_visible() {

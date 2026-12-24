@@ -286,7 +286,7 @@ xdotool key --clearmodifiers ctrl+shift+u
 xdotool type 732b
 xdotool key Return
 poll_atspi text_contains "$gtk_pid" "Prompt" 732b
-poll_atspi showing "$gtk_pid" "Home"
+poll_atspi showing "$gtk_pid" "Prompt"
 poll_atspi hidden "$gtk_pid" "Picker query"
 poll_atspi focused "$gtk_pid" "Prompt"
 
@@ -319,6 +319,7 @@ if [ "$created" -ne 1 ]; then
   exit 1
 fi
 poll_atspi hidden "$gtk_pid" "New project"
+poll_atspi hidden "$gtk_pid" "Project path"
 poll_atspi focused "$gtk_pid" "Prompt"
 
 # Reopening New Project and pressing Escape cancels cleanly back to Home.
