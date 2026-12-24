@@ -1411,38 +1411,6 @@ typedef struct MingaStructuredListRow {
     MingaBytes meta;
 } MingaStructuredListRow;
 
-/** The visible output drawer's presentation. `focused`, `follow` and `filters_changed` are the wire bytes; its rows are in ascending id order. */
-typedef struct MingaOutputDrawer {
-    uint64_t offer;
-    uint32_t stream_instance;
-    uint8_t focused;
-    MingaBytes title;
-    uint8_t level_mask;
-    uint8_t subsystem_mask;
-    MingaBytes query;
-    uint32_t selected_id;
-    uint8_t follow;
-    uint8_t height_percent;
-    uint32_t first_retained_id;
-    size_t row_count;
-    uint32_t anchor_id;
-    uint32_t resume_generation;
-    uint32_t scroll_sequence;
-    MingaBytes level_label;
-    MingaBytes subsystem_label;
-    uint8_t filters_changed;
-} MingaOutputDrawer;
-
-/** One output message. `level` is 0 debug to 3 error; `subsystem` and `has_source` are the wire bytes. */
-typedef struct MingaOutputDrawerRow {
-    uint32_t id;
-    uint8_t level;
-    uint8_t subsystem;
-    uint32_t ts_secs;
-    uint8_t has_source;
-    MingaBytes text;
-} MingaOutputDrawerRow;
-
 bool minga_chrome_snapshot_structured_list_instance(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list_instance_hint(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListHint *out);
@@ -1523,49 +1491,6 @@ bool minga_chrome_snapshot_popover_card_span(const MingaChromeSnapshot *snapshot
 bool minga_chrome_snapshot_popover_card_cell(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t card_id, size_t block_index, size_t index, MingaBytes *out);
 bool minga_chrome_snapshot_same_popover_card(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t card_id);
 bool minga_chrome_snapshot_same_popover_cards(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
-/** Writes the visible output drawer; false while it is hidden. */
-bool minga_chrome_snapshot_output_drawer(const MingaChromeSnapshot *snapshot, MingaOutputDrawer *out);
-bool minga_chrome_snapshot_output_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaOutputDrawerRow *out);
-bool minga_chrome_snapshot_same_output_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-/** Whether both hold the very output rows: no command between them replaced, pruned or appended a row. */
-bool minga_chrome_snapshot_same_output_drawer_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-
-/** The visible install output drawer (0xBA): one extension's install run. `focused` and `follow` are the wire bytes and `stage` the `install_stage` byte. Its hints and its lines, in ascending, consecutive id order, are read by index. */
-typedef struct MingaInstallOutputDrawer {
-    uint64_t offer;
-    uint8_t focused;
-    MingaBytes name;
-    uint8_t stage;
-    MingaBytes stage_label;
-    MingaBytes caption;
-    size_t hint_count;
-    uint8_t follow;
-    uint32_t selected_id;
-    uint32_t marked_id;
-    uint32_t first_retained_id;
-    size_t line_count;
-} MingaInstallOutputDrawer;
-
-/** One install output footer hint. `action` is the `install_output_action` byte a click sends. */
-typedef struct MingaInstallOutputHint {
-    uint8_t action;
-    MingaBytes key;
-    MingaBytes label;
-} MingaInstallOutputHint;
-
-/** One installer output line: the bytes the installer wrote, which may not be valid UTF-8. */
-typedef struct MingaInstallOutputLine {
-    uint32_t id;
-    MingaBytes text;
-} MingaInstallOutputLine;
-
-/** Writes the visible install output drawer; false while it is hidden. */
-bool minga_chrome_snapshot_install_output_drawer(const MingaChromeSnapshot *snapshot, MingaInstallOutputDrawer *out);
-bool minga_chrome_snapshot_install_output_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaInstallOutputHint *out);
-bool minga_chrome_snapshot_install_output_drawer_line(const MingaChromeSnapshot *snapshot, size_t index, MingaInstallOutputLine *out);
-bool minga_chrome_snapshot_same_install_output_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-/** Whether both hold the very install output lines: no command between them replaced, pruned or appended a line. */
-bool minga_chrome_snapshot_same_install_output_drawer_lines(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
 /* --- Shell chrome: notifications (0x99), edit timeline (0x9B), empty state (0xA5), config state (0x97), menu bar (0xAD) and the committed theme (0x74) ---
  * Each command replaces its surface. Notifications, the edit timeline and the empty state clear on a keyframe; config state and the menu bar are settings a keyframe keeps. The theme is the committed model's own. Strings are the bytes the BEAM sent, unchecked; every pointer borrows from the snapshot.

@@ -11,10 +11,9 @@
 //! - 6 tree: `tree_len(u16)` and that many bytes: `node_count(u8)` nodes, each `label(string16) + expanded(u8) + child_count(u8)` followed by its children as a node list of their own, which repeats the count.
 //! - 255 unknown: nothing; the extension sent content the BEAM could not map.
 //!
-//! Its `command_fields` entry is marked `prefix = true` and describes `panel_count`, which `generated::decode::decode_gui_extension_panel_prefix` reads. The blocks are a tagged union and a tree nests, so the rest is read here.
+//! `panel_count` is read directly here so the decoder does not depend on generated prefix decoders. The blocks are a tagged union and a tree nests, so the rest is read here.
 
 use crate::codec::{Cursor, ErrorKind};
-use crate::generated::decode::decode_gui_extension_panel_prefix;
 
 /// One decoded `gui_extension_panel` command: every panel, so an empty list closes them all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -149,11 +148,11 @@ pub struct TreeNode {
 
 /// Decodes the body of one `gui_extension_panel` command. `cursor` starts after the opcode and its length, and its bytes end where the command ends; a decoder that stops short of that end fails with `ErrorKind::TrailingBytes`.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiExtensionPanel, ErrorKind> {
-    let prefix = match decode_gui_extension_panel_prefix(cursor) {
+    let panel_count = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let count = prefix.panel_count as usize;
+    let count = panel_count as usize;
     // A panel is at least three string8 lengths(3) + position, size type, size value, visible and block count(5).
     if count > cursor.remaining() / 8 {
         return Err(ErrorKind::CountExceedsWindow);

@@ -8,7 +8,6 @@ use minga_wire::hand::agent_conversation::{
 };
 use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
-use minga_wire::hand::gui_extension_panel::{Block as ExtensionBlock, GuiExtensionPanel};
 use minga_wire::hand::gui_minibuffer::GuiMinibuffer;
 use minga_wire::hand::gui_picker_preview::GuiPickerPreview;
 use minga_wire::hand::gui_resident_semantics::{AnnotationLayer, GuiResidentSemantics};
@@ -394,43 +393,6 @@ fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
     }
 }
 
-fn extension_panel_staged_bytes(panel: &GuiExtensionPanel) -> usize {
-    panel
-        .panels
-        .iter()
-        .map(|p| {
-            let blocks: usize = p
-                .blocks
-                .iter()
-                .map(|b| match b {
-                    ExtensionBlock::Text(t) => t.len(),
-                    ExtensionBlock::StyledText(runs) => runs
-                        .iter()
-                        .map(|r| r.text.len())
-                        .fold(0usize, usize::saturating_add),
-                    ExtensionBlock::Table(table) => table
-                        .columns
-                        .iter()
-                        .chain(table.cells.iter())
-                        .map(Vec::len)
-                        .fold(0usize, usize::saturating_add),
-                    ExtensionBlock::KeyValue(pairs) => pairs
-                        .iter()
-                        .map(|kv| kv.key.len().saturating_add(kv.value.len()))
-                        .fold(0usize, usize::saturating_add),
-                    ExtensionBlock::Progress { label, .. } => label.len(),
-                    ExtensionBlock::Tree(nodes) => nodes
-                        .iter()
-                        .map(|n| n.label.len())
-                        .fold(0usize, usize::saturating_add),
-                    ExtensionBlock::Separator | ExtensionBlock::Unknown => 0,
-                })
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[p.extension.len(), p.panel_id.len(), p.title.len(), blocks])
-        })
-        .fold(0usize, usize::saturating_add)
-}
-
 fn status_bar_staged_bytes(bar: &GuiStatusBar) -> usize {
     let mut total = bar.file.as_ref().map_or(0, |f| {
         sum_bytes(&[f.icon.len(), f.filename.len(), f.filetype.len()])
@@ -585,44 +547,6 @@ pub fn command_staged_bytes(command: &Command) -> usize {
                 ids,
             ])
         }
-        Command::GuiHoverPopup(minga_wire::hand::gui_hover_popup::GuiHoverPopup::Visible(
-            popup,
-        )) => popup
-            .lines
-            .iter()
-            .flat_map(|line| line.segments.iter())
-            .map(|seg| seg.text.len())
-            .fold(0usize, usize::saturating_add),
-        Command::GuiHoverAction(minga_wire::hand::gui_hover_action::GuiHoverAction::Offer(
-            offer,
-        )) => sum_bytes(&[
-            offer.open_label.len(),
-            offer.open_key.len(),
-            offer.actions_key.len(),
-        ]),
-        Command::GuiSignatureHelp(
-            minga_wire::hand::gui_signature_help::GuiSignatureHelp::Visible(sig),
-        ) => sig
-            .signatures
-            .iter()
-            .map(|s| {
-                let params: usize = s
-                    .parameters
-                    .iter()
-                    .map(|p| p.label.len().saturating_add(p.documentation.len()))
-                    .fold(0usize, usize::saturating_add);
-                sum_bytes(&[s.label.len(), s.documentation.len(), params])
-            })
-            .fold(0usize, usize::saturating_add),
-        Command::GuiFloatPopup(minga_wire::hand::gui_float_popup::GuiFloatPopup::Visible(
-            float,
-        )) => float.title.len().saturating_add(
-            float
-                .lines
-                .iter()
-                .map(Vec::len)
-                .fold(0usize, usize::saturating_add),
-        ),
         Command::GuiFileTree(tree) => {
             let rows: usize = tree
                 .rows
@@ -654,7 +578,6 @@ pub fn command_staged_bytes(command: &Command) -> usize {
             ])
         }
         Command::GuiStatusBar(bar) => status_bar_staged_bytes(bar),
-        Command::GuiExtensionPanel(panel) => extension_panel_staged_bytes(panel),
         Command::GuiObservatory(obs) => {
             let nodes: usize = obs
                 .nodes

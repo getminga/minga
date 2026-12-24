@@ -204,9 +204,6 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case surfaceAction(surface: Wire.SurfaceID, offer: UInt64, actionID: String, rowID: UInt64)
     /// Payload-bearing semantic intent from a shared structured list (0..127) or popover card (128..255) surface (`0x8A`).
     case surfaceActionPayload(surface: Wire.SurfaceID, offer: UInt64, actionID: String, rowID: UInt64, auxID: UInt64, payload: String)
-    /// Close (0), retry (1) or put the cursor on a line (2, with its 1-based id) in the exact Show output run on screen.
-    case installOutputDrawerAction(offer: UInt64, kind: UInt8, line: UInt32)
-    case outputDrawerAction(offer: UInt64, streamInstance: UInt32, intent: Wire.OutputDrawerIntent)
     /// A click on a "needs you" notification: the BEAM opens the tasks drawer on the alert's task.
     case agentNotificationOpen(alert: UUID)
     case pickerQueryChanged(generation: UInt32, editSequence: UInt32, text: String)
