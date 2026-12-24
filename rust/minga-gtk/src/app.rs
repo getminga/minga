@@ -25,8 +25,8 @@ use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
-    minibuffer, modeline, new_project_modal, notifications, panels, picker, popups, task_review,
-    tasks_drawer, which_key,
+    minibuffer, modeline, new_project_modal, notifications, onboarding, panels, picker, popups,
+    task_review, tasks_drawer, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -153,6 +153,7 @@ pub(crate) struct Shell {
     picker: picker::Picker,
     home_panel: Option<Rc<panels::Panel>>,
     new_project_modal: Rc<new_project_modal::NewProjectModal>,
+    onboarding: Rc<onboarding::OnboardingSurface>,
     drawers_box: gtk::Box,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
@@ -305,6 +306,7 @@ impl Shell {
         };
         let notice = Notice::new();
         let new_project_modal = Rc::new(new_project_modal::NewProjectModal::new(sink.clone()));
+        let onboarding = Rc::new(onboarding::OnboardingSurface::new(sink.clone()));
         let (content, drawers_box) = layout(
             &surfaces,
             &list_drawers,
@@ -312,6 +314,7 @@ impl Shell {
             extension_panels.as_ref(),
             &tasks_drawer,
             &new_project_modal,
+            &onboarding,
             &resync,
             &error,
             &notice,
@@ -335,6 +338,7 @@ impl Shell {
             picker,
             home_panel,
             new_project_modal,
+            onboarding,
             drawers_box,
             surfaces,
             stylesheet,
@@ -825,6 +829,7 @@ impl Shell {
                 surface.present(presented);
             }
             self.new_project_modal.present(&chrome);
+            self.onboarding.present(&chrome);
             (
                 chrome.is_switcher_open(),
                 chrome.picker_query_owns_focus(),
@@ -1141,6 +1146,9 @@ impl Shell {
                 keyval,
                 state,
             ) {
+                return propagation;
+            }
+            if let Some(propagation) = shell.onboarding.route_key_press(keyval, state) {
                 return propagation;
             }
             if let Some(propagation) = shell.new_project_modal.route_key_press(keyval, state) {
@@ -1628,6 +1636,7 @@ fn layout(
     extension_panels: Option<&Rc<panels::Panel>>,
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
     new_project_modal: &Rc<new_project_modal::NewProjectModal>,
+    onboarding: &Rc<onboarding::OnboardingSurface>,
     resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
@@ -1735,6 +1744,7 @@ fn layout(
         root.add_overlay(&widget);
     }
     root.add_overlay(&new_project_modal.widget());
+    root.add_overlay(&onboarding.widget());
     root.add_overlay(&resync.widget());
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
