@@ -993,6 +993,18 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         "empty",
         empty(),
         :onboarding_copy_config_preview
+      ),
+      doc.(
+        "onboarding_set_available_fonts",
+        "typical",
+        record(families: str16("JetBrains Mono\nSF Mono\nDejaVu Sans Mono")),
+        {:onboarding_set_available_fonts, ["JetBrains Mono", "SF Mono", "DejaVu Sans Mono"]}
+      ),
+      doc.(
+        "onboarding_set_available_fonts",
+        "empty",
+        record(families: str16("")),
+        {:onboarding_set_available_fonts, []}
       )
     ]
   end

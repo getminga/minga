@@ -169,7 +169,7 @@ version = "2.0.0"
 # protocol_version 125 (#6045, #6046) retires gui_diagnostics_drawer (0xB3), gui_quickfix_drawer (0xB5), diagnostics_drawer_action (0x7B), quickfix_drawer_action (0x7D), diagnostics_drawer_row, and quickfix_drawer_row in favor of gui_structured_list (0xBB) and surface_action (0x89).
 # protocol_version 126 (#6045, #6054, #6056, #6057) extends gui_structured_list (0xBB) for Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars (instance_id, sidebar/strip placements, status, height_percent, marked/anchor/scroll state, subtitle/footer_caption, controls, banner, first_retained_id, append mode replace_rows = 2, hierarchy/icon/samples/actions on rows) and adds surface_action_payload (0x8A).
 # protocol_version 127 (#6093) specifies Home Hub v3 on gui_empty_state (0xA5, version tag 3, keeping len16 framing and v2 transition compatibility), adds window-level gui_new_project_modal (0xBD, len32), and adds Home composer and New project modal gui_action sub-opcodes (0x8B..0x93).
-# protocol_version 128 (#6085) adds gui_onboarding (0xBE, len32) with flat Aeneas-translatable structures (including ConfigPreviewLine, ordered step list, draft options, custom_font_status, save_error, macOS-only font_zoom_hint, and live workflow preview rows) and outbound onboarding gui_action sub-opcodes (0x94..0xA1).
+# protocol_version 128 (#6085) adds gui_onboarding (0xBE, len32) with flat Aeneas-translatable structures (including ConfigPreviewLine, ordered step list, draft options, custom_font_status, save_error, macOS-only font_zoom_hint, and live workflow preview rows) and outbound onboarding gui_action sub-opcodes (0x94..0xA2).
 protocol_version = 128
 description = "Minga port protocol opcode registry"
 
@@ -2049,6 +2049,11 @@ value = 0xA0
 [[gui_actions]]
 name = "onboarding_copy_config_preview"
 value = 0xA1
+
+# Report the frontend-detected monospace font families for onboarding font selection and case-insensitive custom_font_status matching (#6085). Payload: families(string16), newline-delimited ("\n") UTF-8 family names; the BEAM splits on "\n", trims whitespace, and ignores empty entries.
+[[gui_actions]]
+name = "onboarding_set_available_fonts"
+value = 0xA2
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #

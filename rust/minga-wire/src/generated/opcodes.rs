@@ -520,6 +520,8 @@ pub const GUI_ACTION_ONBOARDING_SET_FONT_SIZE: u8 = 0x9F;
 pub const GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES: u8 = 0xA0;
 /// The `onboarding_copy_config_preview` GUI action.
 pub const GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW: u8 = 0xA1;
+/// The `onboarding_set_available_fonts` GUI action.
+pub const GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS: u8 = 0xA2;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
 pub const BEAM_TO_FRONTEND: [u8; 79] = [

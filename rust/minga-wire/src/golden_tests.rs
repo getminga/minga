@@ -50,6 +50,8 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.onboarding_next.empty",
     "gui_action.onboarding_select_step.appearance",
     "gui_action.onboarding_select_step.keys",
+    "gui_action.onboarding_set_available_fonts.empty",
+    "gui_action.onboarding_set_available_fonts.typical",
     "gui_action.onboarding_set_editing_model.cua",
     "gui_action.onboarding_set_editing_model.vim",
     "gui_action.onboarding_set_font_family.custom",

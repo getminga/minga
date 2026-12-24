@@ -337,7 +337,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       onboarding_custom_font_change: 0x9E,
       onboarding_set_font_size: 0x9F,
       onboarding_set_font_ligatures: 0xA0,
-      onboarding_copy_config_preview: 0xA1
+      onboarding_copy_config_preview: 0xA1,
+      onboarding_set_available_fonts: 0xA2
     )
   end
 

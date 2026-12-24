@@ -537,5 +537,7 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_onboarding_set_font_ligatures, do: 0xA0
   @spec gui_action_onboarding_copy_config_preview() :: non_neg_integer()
   def gui_action_onboarding_copy_config_preview, do: 0xA1
+  @spec gui_action_onboarding_set_available_fonts() :: non_neg_integer()
+  def gui_action_onboarding_set_available_fonts, do: 0xA2
 
 end

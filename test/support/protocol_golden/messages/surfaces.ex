@@ -2468,9 +2468,41 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         status_label: "2 of 2"
     }
 
+    vim_linux_options = [
+      %{
+        id: 0,
+        title: "Vim and Doom leader",
+        badge: "Recommended",
+        description:
+          "Modal editing in buffers, SPC as a discoverable mnemonic leader, and single-letter actions in review and agent lists.",
+        selected: 1,
+        hints: [
+          %{key: "SPC", label: "leader", tone: 1},
+          %{key: "i", label: "compose", tone: 1},
+          %{key: "j/k", label: "navigate", tone: 1},
+          %{key: "g.", label: "act menu", tone: 1}
+        ]
+      },
+      %{
+        id: 1,
+        title: "CUA (standard desktop)",
+        badge: "No modes",
+        description:
+          "Type directly anywhere with native Linux shortcuts. Home focuses the prompt composer immediately on launch.",
+        selected: 0,
+        hints: [
+          %{key: "⌃P", label: "files", tone: 0},
+          %{key: "⌃⇧P", label: "palette", tone: 0},
+          %{key: "⌃⇧N", label: "new project", tone: 0},
+          %{key: "⌃↩", label: "keep edit", tone: 0}
+        ]
+      }
+    ]
+
     appearance_linux_custom_font = %{
       appearance_macos
-      | font_family: "JetBrains Mono",
+      | editing_model_options: vim_linux_options,
+        font_family: "JetBrains Mono",
         font_options: Enum.map(fonts, &Map.put(&1, :selected, 0)),
         custom_font_selected: 1,
         custom_font_text: "Input Mono",
@@ -2482,6 +2514,29 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         font_zoom_hint: ""
     }
 
+    custom_theme_config_lines = [
+      %{
+        line_number: 1,
+        is_active_step: 0,
+        twist_kind: 0,
+        tokens: [
+          %{text: "use", tone: 16},
+          %{text: " Minga.Config", tone: 27}
+        ]
+      },
+      %{
+        line_number: 2,
+        is_active_step: 1,
+        twist_kind: 1,
+        tokens: [
+          %{text: "set", tone: 16},
+          %{text: " :theme", tone: 23},
+          %{text: ", ", tone: 25},
+          %{text: ":my_custom_theme", tone: 23}
+        ]
+      }
+    ]
+
     save_error_custom_theme = %{
       appearance_macos
       | theme: "my_custom_theme",
@@ -2491,6 +2546,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         custom_font_focused: 0,
         custom_font_status: 1,
         custom_font_status_text: "Found on this machine",
+        config_preview_lines: custom_theme_config_lines,
         save_error: "Could not write ~/.config/minga/config.exs: permission denied"
     }
 
