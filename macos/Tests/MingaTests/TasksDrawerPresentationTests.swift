@@ -352,6 +352,50 @@ struct TasksDrawerPresentationTests {
         }
     }
 
+    @Test("Column measurement matches reference widths for empty, box-drawing, multiline, whitespace, and combining text")
+    func columnMeasurementUsesCoreTextWidths() {
+        let bodyFont = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
+        let monoFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold)
+        let actionKeyFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold)
+        func reference(_ text: String, font: NSFont) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        }
+
+        #expect(TasksDrawerColumns.measure("", attributes: TasksDrawerColumns.bodyAttributes) == 0)
+        for sample in ["Working", "1m", "Retry", "foo  ", "e\u{0301}", "line1\nline1", "line1\r\nlonger line2", "line1\rlonger line2"] {
+            #expect(TasksDrawerColumns.measure(sample, attributes: TasksDrawerColumns.bodyAttributes) == reference(sample, font: bodyFont))
+        }
+        #expect(TasksDrawerColumns.measure("└─", attributes: TasksDrawerColumns.monoAttributes) == reference("└─", font: monoFont))
+        #expect(TasksDrawerColumns.measure("r", attributes: TasksDrawerColumns.actionKeyAttributes) == reference("r", font: actionKeyFont))
+
+        let single = TasksDrawerColumns.measure("line1", attributes: TasksDrawerColumns.bodyAttributes)
+        #expect(TasksDrawerColumns.measure("line1\nline1", attributes: TasksDrawerColumns.bodyAttributes) == single)
+        let longer = TasksDrawerColumns.measure("longer line2", attributes: TasksDrawerColumns.bodyAttributes)
+        #expect(TasksDrawerColumns.measure("line1\r\nlonger line2", attributes: TasksDrawerColumns.bodyAttributes) == longer)
+
+        let emptyAgeRow = Wire.TasksDrawer.Row(
+            id: "empty-age", depth: 0, isLastChild: false, isSelected: false,
+            state: nil, title: "Task", words: "", age: "", detail: [], actions: []
+        )
+        #expect(TasksDrawerColumns(rows: [emptyAgeRow], width: 400).ageWidth == 0)
+
+        let actionRow = Wire.TasksDrawer.Row(
+            id: "task-1", depth: 1, isLastChild: false, isSelected: false,
+            state: .working, title: "Task 1", words: "Working",
+            age: "1m", detail: [], actions: [.init(key: "r", label: "Retry")]
+        )
+        let wide = TasksDrawerColumns(rows: [actionRow], width: 900)
+        #expect(wide.branchWidth == reference("└─", font: monoFont))
+        #expect(wide.ageWidth == reference("1m", font: bodyFont))
+        #expect(wide.actionWidth == reference("Retry", font: bodyFont) + Spacing.md + reference("r", font: actionKeyFont))
+        #expect(wide.inlineActions)
+        #expect(!wide.stacked)
+        let narrow = TasksDrawerColumns(rows: [actionRow], width: 120)
+        #expect(narrow.stacked)
+        #expect(!narrow.inlineActions)
+        #expect(narrow.actionWidth == 0)
+    }
+
     private func rgb(_ value: Int) -> Color {
         Color(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255,
               blue: Double(value & 255) / 255)

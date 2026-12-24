@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import MingaProtocol
 import SwiftUI
 
@@ -769,6 +770,10 @@ enum TasksDrawerMetrics {
 /// Shared widths are measured once for the list, rather than right-justifying each row's state.
 /// Only the goal column yields first; secondary controls move below the title at compact widths.
 struct TasksDrawerColumns {
+    static let bodyAttributes = textAttributes(for: NSFont.systemFont(ofSize: Typography.Step.body.rawValue))
+    static let monoAttributes = textAttributes(for: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold))
+    static let actionKeyAttributes = textAttributes(for: NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold))
+
     let leadingWidth: CGFloat
     let branchWidth: CGFloat
     let ageWidth: CGFloat
@@ -777,24 +782,18 @@ struct TasksDrawerColumns {
     let stacked: Bool
 
     init(rows: [Wire.TasksDrawer.Row], width: CGFloat) {
-        let bodyFont = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
-        let monoFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold)
-        let actionKeyFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold)
-        func measure(_ text: String, font: NSFont) -> CGFloat {
-            ceil((text as NSString).size(withAttributes: [.font: font]).width)
-        }
-        branchWidth = measure("└─", font: monoFont)
-        ageWidth = rows.map { measure($0.age, font: bodyFont) }.max() ?? 0
-        let measuredStateWidth = rows.map { measure($0.words, font: bodyFont) }.max() ?? 0
-        let minimumStateWidth = rows.map { measure($0.state?.word ?? "", font: bodyFont) }.max() ?? 0
+        branchWidth = Self.measure("└─", attributes: Self.monoAttributes)
+        ageWidth = rows.map { Self.measure($0.age, attributes: Self.bodyAttributes) }.max() ?? 0
+        let measuredStateWidth = rows.map { Self.measure($0.words, attributes: Self.bodyAttributes) }.max() ?? 0
+        let minimumStateWidth = rows.map { Self.measure($0.state?.word ?? "", attributes: Self.bodyAttributes) }.max() ?? 0
         var actionWidth: CGFloat = 0
         for row in rows where !row.isSelected || row.detail.isEmpty {
             var width: CGFloat = 0
             for hint in row.actions {
                 if width > 0 { width += Spacing.xl }
-                width += measure(hint.label, font: bodyFont)
+                width += Self.measure(hint.label, attributes: Self.bodyAttributes)
                 width += Spacing.md
-                width += measure(hint.key, font: actionKeyFont)
+                width += Self.measure(hint.key, attributes: Self.actionKeyAttributes)
             }
             actionWidth = max(actionWidth, width)
         }
@@ -814,6 +813,23 @@ struct TasksDrawerColumns {
         let reserved = stateWidth + trailingWidth + (canInline ? actionSpace : 0)
         self.actionWidth = canInline ? actionWidth : 0
         leadingWidth = max(minimumLeading, min(idealLeading, bodyWidth - reserved))
+    }
+
+    private static func textAttributes(for font: NSFont) -> CFDictionary {
+        // Use an immutable single-entry CoreText attribute dictionary cached per font instead of bridging a fresh Swift dictionary through NSStringDrawing on each layout pass.
+        NSDictionary(object: font as CTFont, forKey: kCTFontAttributeName as NSString) as CFDictionary
+    }
+
+    static func measure(_ text: String, attributes: CFDictionary) -> CGFloat {
+        // Measure single-line width directly with CoreText instead of NSStringDrawing/UIFoundation.
+        guard !text.isEmpty else { return 0 }
+        return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).reduce(0) { widest, slice in
+            guard !slice.isEmpty,
+                  let attributed = CFAttributedStringCreate(nil, String(slice) as CFString, attributes)
+            else { return widest }
+            let line = CTLineCreateWithAttributedString(attributed)
+            return max(widest, ceil(CTLineGetTypographicBounds(line, nil, nil, nil)))
+        }
     }
 }
 
