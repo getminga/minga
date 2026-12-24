@@ -305,7 +305,7 @@ defmodule MingaAgent.Session do
           children: Children.t(),
           external_tool_grace_ms: non_neg_integer(),
           external_tool_grace_timer: {reference(), reference() | nil, String.t()} | nil,
-          working_folder_commit_uncertain?: boolean()
+          last_working_folder_commit: {reference() | nil, :committed | :uncertain | :failed} | nil
         }
 
   @provider_stop_timeout_ms 1_000
@@ -1356,12 +1356,12 @@ defmodule MingaAgent.Session do
   def working_folder(session), do: GenServer.call(session, :working_folder)
 
   @doc """
-  Returns the current working folder together with whether durable persistence still has unconfirmed or dirty state.
+  Returns the recorded outcome for a correlated `change_working_folder/4` request reference, or `:unknown` if the request has not completed or was superseded by another move.
   """
-  @spec working_folder_commit_status(GenServer.server(), timeout()) ::
-          {MingaAgent.WorkingFolder.t() | nil, boolean()}
-  def working_folder_commit_status(session, timeout \\ 30_000) do
-    GenServer.call(session, :working_folder_commit_status, timeout)
+  @spec working_folder_commit_status(GenServer.server(), reference(), timeout()) ::
+          :committed | :uncertain | :failed | :unknown
+  def working_folder_commit_status(session, ref, timeout \\ 30_000) when is_reference(ref) do
+    GenServer.call(session, {:working_folder_commit_status, ref}, timeout)
   end
 
   @doc """
@@ -1369,10 +1369,16 @@ defmodule MingaAgent.Session do
 
   Rejects active turns (`:session_busy`), read-only restored conversations (`:read_only`), and unavailable targets (`:invalid_folder`). Stops the old provider process, replaces its folder options via `ProviderLifecycle.replace/4`, restarts the provider so sandbox, skills, and MCP servers rebind to the target directory, appends one system notice, persists metadata, and broadcasts `{:working_folder_changed, session_id, folder}`. In-memory conversation history and subscriber connections stay intact.
   """
-  @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t(), timeout()) ::
+  @spec change_working_folder(
+          GenServer.server(),
+          MingaAgent.WorkingFolder.t(),
+          timeout(),
+          reference() | nil
+        ) ::
           :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
-  def change_working_folder(session, folder, timeout \\ 30_000) do
-    GenServer.call(session, {:change_working_folder, folder}, timeout)
+  def change_working_folder(session, folder, timeout \\ 30_000, ref \\ nil)
+      when is_nil(ref) or is_reference(ref) do
+    GenServer.call(session, {:change_working_folder, folder, ref}, timeout)
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -2353,7 +2359,7 @@ defmodule MingaAgent.Session do
       external_tool_grace_ms:
         Keyword.get(opts, :external_tool_grace_ms, @default_external_tool_grace_ms),
       external_tool_grace_timer: nil,
-      working_folder_commit_uncertain?: false
+      last_working_folder_commit: nil
     }
 
     state = maybe_start_job_owner(state, Keyword.get(opts, :start_job_owner?, true))
@@ -3331,13 +3337,18 @@ defmodule MingaAgent.Session do
     {:reply, folder, state}
   end
 
-  defp session_call(:working_folder_commit_status, _from, state) do
-    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
-    {:reply, {folder, state.working_folder_commit_uncertain?}, state}
+  defp session_call({:working_folder_commit_status, ref}, _from, state) do
+    status =
+      case state.last_working_folder_commit do
+        {^ref, recorded} -> recorded
+        _other -> :unknown
+      end
+
+    {:reply, status, state}
   end
 
-  defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder)
+  defp session_call({:change_working_folder, new_folder, ref}, _from, state) do
+    change_working_folder_workflow(state, new_folder, ref)
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -18239,15 +18250,16 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.read_only?(folder), do: {:error, :read_only}, else: :ok
   end
 
-  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t()) ::
+  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t(), reference() | nil) ::
           {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
-  defp change_working_folder_workflow(state, new_folder) do
+  defp change_working_folder_workflow(state, new_folder, ref) do
     with :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_valid_move_destination(new_folder) do
-      perform_working_folder_change(state, new_folder)
+      perform_working_folder_change(state, new_folder, ref)
     else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:error, reason} ->
+        {:reply, {:error, reason}, %{state | last_working_folder_commit: {ref, :failed}}}
     end
   end
 
@@ -18262,9 +18274,9 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t()) ::
+  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t(), reference() | nil) ::
           {:reply, :ok | {:error, term()}, state()}
-  defp perform_working_folder_change(state, new_folder) do
+  defp perform_working_folder_change(state, new_folder, ref) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
     updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
@@ -18297,12 +18309,13 @@ defmodule MingaAgent.Session do
           restarted,
           previous_provider_running?,
           new_folder,
-          new_root
+          new_root,
+          ref
         )
 
       {failed, {:error, reason}} ->
         restored = rollback_working_folder_change(failed, state, previous_provider_running?)
-        {:reply, {:error, reason}, restored}
+        {:reply, {:error, reason}, %{restored | last_working_folder_commit: {ref, :failed}}}
     end
   end
 
@@ -18311,16 +18324,24 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           MingaAgent.WorkingFolder.t(),
-          String.t()
+          String.t(),
+          reference() | nil
         ) :: {:reply, :ok | {:error, term()}, state()}
-  defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
+  defp commit_working_folder_change(
+         previous,
+         restarted,
+         previous_running?,
+         new_folder,
+         new_root,
+         ref
+       ) do
     notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
     candidate = append_system_message(restarted, notice, :info)
 
     case persist_session_transition(candidate) do
       {:ok, persisted} ->
         final =
-          %{persisted | working_folder_commit_uncertain?: false}
+          %{persisted | last_working_folder_commit: {ref, :committed}}
           |> notify_messages_changed()
           |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
 
@@ -18329,7 +18350,7 @@ defmodule MingaAgent.Session do
       {:error, {:snapshot_commit_uncertain, reason}} ->
         # The snapshot rename on disk already completed; keep memory aligned with disk and record uncertain commit.
         final =
-          %{candidate | working_folder_commit_uncertain?: true}
+          %{candidate | last_working_folder_commit: {ref, :uncertain}}
           |> mark_uncertain_persistence(reason)
           |> notify_messages_changed()
           |> broadcast({:working_folder_changed, candidate.session_id, new_folder})
@@ -18338,7 +18359,7 @@ defmodule MingaAgent.Session do
 
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
-        {:reply, {:error, reason}, %{restored | working_folder_commit_uncertain?: false}}
+        {:reply, {:error, reason}, %{restored | last_working_folder_commit: {ref, :failed}}}
     end
   end
 
