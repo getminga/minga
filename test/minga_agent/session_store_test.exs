@@ -3132,6 +3132,27 @@ defmodule MingaAgent.SessionStoreTest do
       corrupt_path = Path.join(SessionStore.sessions_dir(dir), "corrupt-record.json")
       File.write!(corrupt_path, "{corrupt json")
       assert {:error, _reason} = SessionStore.scratch_cleanup_status(scratch_dir, dir)
+      File.rm!(corrupt_path)
+
+      # A valid JSON record with an invalid shape returns an error instead of raising.
+      for bad_record <- [
+            %{"id" => "bad-messages", "version" => 6, "messages" => 123},
+            %{"id" => "bad-msg-entry", "version" => 6, "messages" => [123]},
+            %{"id" => "bad-cont", "version" => 6, "continuation" => %{"messages" => 123}},
+            %{
+              "id" => "bad-folder",
+              "version" => 6,
+              "working_folder" => %{"kind" => "scratch", "root" => 123}
+            }
+          ] do
+        bad_path = Path.join(SessionStore.sessions_dir(dir), "invalid-shape.json")
+        File.write!(bad_path, JSON.encode!(bad_record))
+
+        assert {:error, :invalid_session_record} =
+                 SessionStore.scratch_cleanup_status(scratch_dir, dir)
+
+        File.rm!(bad_path)
+      end
 
       # An unreadable sessions directory is also inconclusive.
       blocked_dir = Path.join(dir, "blocked-config")

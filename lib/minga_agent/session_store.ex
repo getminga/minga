@@ -3305,17 +3305,55 @@ defmodule MingaAgent.SessionStore do
   @spec conversation_scratch_claim(map(), boolean(), String.t()) ::
           {:ok, :resumable | :unused} | {:error, term()}
   defp conversation_scratch_claim(conversation, has_draft?, scratch_dir) do
-    case conversation_meta(conversation) do
-      nil ->
-        {:error, :invalid_session_record}
+    if valid_scratch_conversation_shape?(conversation) do
+      messages = Map.get(conversation, "messages") || []
 
-      meta ->
-        resumable? =
-          meta.turn_count > 0 or has_draft? or non_empty_continuation?(conversation)
+      resumable? =
+        Enum.any?(messages, &(Map.get(&1, "type") == "user")) or has_draft? or
+          non_empty_continuation?(conversation)
 
-        matching_scratch_claim(conversation, resumable?, scratch_dir)
+      matching_scratch_claim(conversation, resumable?, scratch_dir)
+    else
+      {:error, :invalid_session_record}
     end
   end
+
+  @spec valid_scratch_conversation_shape?(map()) :: boolean()
+  defp valid_scratch_conversation_shape?(%{"id" => id} = conversation)
+       when is_binary(id) and id != "" do
+    conversation["version"] in [nil, 1, 2, 3, 4, 5, @version] and
+      valid_messages_shape?(Map.get(conversation, "messages")) and
+      valid_continuation_shape?(Map.get(conversation, "continuation")) and
+      valid_working_folder_shape?(Map.get(conversation, "working_folder"))
+  end
+
+  defp valid_scratch_conversation_shape?(_conversation), do: false
+
+  @spec valid_messages_shape?(term()) :: boolean()
+  defp valid_messages_shape?(nil), do: true
+  defp valid_messages_shape?(messages) when is_list(messages), do: Enum.all?(messages, &is_map/1)
+  defp valid_messages_shape?(_other), do: false
+
+  @spec valid_continuation_shape?(term()) :: boolean()
+  defp valid_continuation_shape?(nil), do: true
+
+  defp valid_continuation_shape?(%{} = continuation) do
+    valid_optional_list?(Map.get(continuation, "messages")) and
+      valid_optional_list?(Map.get(continuation, "boundaries"))
+  end
+
+  defp valid_continuation_shape?(_other), do: false
+
+  @spec valid_optional_list?(term()) :: boolean()
+  defp valid_optional_list?(nil), do: true
+  defp valid_optional_list?(list) when is_list(list), do: true
+  defp valid_optional_list?(_other), do: false
+
+  @spec valid_working_folder_shape?(term()) :: boolean()
+  defp valid_working_folder_shape?(nil), do: true
+  defp valid_working_folder_shape?(%{"kind" => "scratch", "root" => root}), do: is_binary(root)
+  defp valid_working_folder_shape?(%{"kind" => kind}) when is_binary(kind), do: true
+  defp valid_working_folder_shape?(_other), do: false
 
   @spec matching_scratch_claim(map(), boolean(), String.t()) ::
           {:ok, :resumable | :unused} | {:error, term()}

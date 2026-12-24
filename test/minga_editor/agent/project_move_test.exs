@@ -607,6 +607,48 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(saved_dir)
     end
 
+    test "loading a saved scratch conversation completes and retains the replaced scratch directory when the store contains an invalid-shape JSON record",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      saved_id = "session-saved-shape-#{System.unique_integer([:positive])}"
+      unused_id = "session-unused-shape-#{System.unique_integer([:positive])}"
+      {:scratch, saved_dir} = saved_scratch = WorkingFolder.scratch(saved_id)
+      {:scratch, unused_dir} = unused_scratch = WorkingFolder.scratch(unused_id)
+      on_exit(fn -> File.rm_rf(saved_dir) end)
+      on_exit(fn -> File.rm_rf(unused_dir) end)
+
+      saved =
+        start_native_scratch_session(dir, store_dir,
+          session_id: saved_id,
+          provider_opts: [working_folder: saved_scratch, project_root: saved_dir]
+        )
+
+      assert :ok = Session.subscribe(saved)
+      assert :ok = Session.send_prompt(saved, "Saved before invalid shape")
+      assert_receive {:agent_event, ^saved, {:status_changed, :idle}}
+      stop_and_wait(saved)
+
+      bad_path = Path.join(SessionStore.sessions_dir(store_dir), "bad-shape.json")
+
+      File.write!(
+        bad_path,
+        JSON.encode!(%{"id" => "bad-shape", "version" => 6, "messages" => 123})
+      )
+
+      unused =
+        start_native_scratch_session(dir, store_dir,
+          session_id: unused_id,
+          provider_opts: [working_folder: unused_scratch, project_root: unused_dir]
+        )
+
+      assert :ok = Session.load_session(unused, saved_id)
+      assert Session.working_folder(unused) == saved_scratch
+      assert File.dir?(unused_dir)
+
+      stop_and_wait(unused)
+      assert File.dir?(saved_dir)
+    end
+
     test "closing after clearing history keeps a scratch directory backed by the prior saved chat",
          %{tmp_dir: dir} do
       store_dir = Path.join(dir, "store")
