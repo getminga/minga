@@ -63,6 +63,7 @@ pub fn compute_columns(
     width: i32,
     measure_small: &dyn Fn(&str) -> i32,
     measure_mono: &dyn Fn(&str) -> i32,
+    measure_action_key: &dyn Fn(&str) -> i32,
 ) -> DrawerColumns {
     let branch_width = measure_mono("└─");
     let age_width = rows
@@ -83,7 +84,7 @@ pub fn compute_columns(
 
     let mut action_width = 0i32;
     let xl = metrics::spacing::XL as i32;
-    let xs = metrics::spacing::XS as i32;
+    let md = metrics::spacing::MD as i32;
     let sm = metrics::spacing::SM as i32;
     let side_inset = metrics::list_drawer::SIDE_INSET_PX as i32;
 
@@ -97,9 +98,9 @@ pub fn compute_columns(
             if w > 0 {
                 w = w.saturating_add(xl);
             }
-            w = w.saturating_add(measure_mono(checked_text(&hint.key).as_ref()));
-            w = w.saturating_add(xs);
             w = w.saturating_add(measure_small(checked_text(&hint.label).as_ref()));
+            w = w.saturating_add(md);
+            w = w.saturating_add(measure_action_key(checked_text(&hint.key).as_ref()));
         }
         action_width = action_width.max(w);
     }
@@ -1022,6 +1023,10 @@ fn measure_drawer_columns(
     let mut mono_desc = pango::FontDescription::from_string("monospace");
     mono_desc.set_absolute_size(f64::from(metrics::TypeStep::Body.px()) * f64::from(pango::SCALE));
     mono_desc.set_weight(pango::Weight::Semibold);
+    let mut action_key_desc = pango::FontDescription::from_string("monospace");
+    action_key_desc
+        .set_absolute_size(f64::from(metrics::TypeStep::Small.px()) * f64::from(pango::SCALE));
+    action_key_desc.set_weight(pango::Weight::Semibold);
 
     let measure_with = |desc: &pango::FontDescription, text: &str| -> i32 {
         if text.is_empty() {
@@ -1034,9 +1039,13 @@ fn measure_drawer_columns(
         px_w
     };
 
-    compute_columns(rows, width, &|t| measure_with(&body_desc, t), &|t| {
-        measure_with(&mono_desc, t)
-    })
+    compute_columns(
+        rows,
+        width,
+        &|t| measure_with(&body_desc, t),
+        &|t| measure_with(&mono_desc, t),
+        &|t| measure_with(&action_key_desc, t),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2206,26 +2215,105 @@ mod tests {
         ];
 
         let measure = |s: &str| (s.chars().count() as i32) * 7;
-        let wide = compute_columns(&rows, 1440, &measure, &measure);
+        let wide = compute_columns(&rows, 1440, &measure, &measure, &measure);
         assert!(!wide.stacked);
         assert!(wide.inline_actions);
         assert!(wide.action_width > 0);
         assert!(wide.leading_width >= 300);
 
-        let medium = compute_columns(&rows, 640, &measure, &measure);
+        let medium = compute_columns(&rows, 640, &measure, &measure, &measure);
         assert!(!medium.stacked);
         assert!(!medium.inline_actions);
         assert_eq!(medium.action_width, 0);
 
-        let compact_420 = compute_columns(&rows, 420, &measure, &measure);
+        let compact_420 = compute_columns(&rows, 420, &measure, &measure, &measure);
         assert!(compact_420.stacked);
         assert!(!compact_420.inline_actions);
         assert_eq!(compact_420.action_width, 0);
 
-        let narrow = compute_columns(&rows, 180, &measure, &measure);
+        let narrow = compute_columns(&rows, 180, &measure, &measure, &measure);
         assert!(narrow.stacked);
         assert!(!narrow.inline_actions);
         assert_eq!(narrow.action_width, 0);
+    }
+
+    #[test]
+    fn working_row_inline_threshold_budgets_md_gap_and_small_key_font() {
+        let rows = vec![sample_row(
+            "work",
+            SpineState::Working,
+            "Show the plan limit",
+            "Editing",
+            "now",
+            false,
+            &[("i", "Inspect"), ("↩", "Open")],
+        )];
+        let measure_body = |s: &str| (s.chars().count() as i32) * 7;
+        let measure_mono_12 = |s: &str| (s.chars().count() as i32) * 8;
+        let measure_key_11 = |s: &str| (s.chars().count() as i32) * 6;
+
+        // Rendered action width: "Inspect" (49) + 8 (md) + "i" (6) + 16 (xl) + "Open" (28) + 8 (md) + "↩" (6) = 121.
+        let expected_action_width = 121;
+        let cols_wide = compute_columns(
+            &rows,
+            1000,
+            &measure_body,
+            &measure_mono_12,
+            &measure_key_11,
+        );
+        assert!(cols_wide.inline_actions);
+        assert_eq!(cols_wide.action_width, expected_action_width);
+
+        // With `Editing` (49 px), `trailing` (53 px), and `stack_leading` (343 px),
+        // body_width = 445 (window = 477) is the exact minimum non-stacked width.
+        let cols_at_non_stacked = compute_columns(
+            &rows,
+            445 + 32,
+            &measure_body,
+            &measure_mono_12,
+            &measure_key_11,
+        );
+        assert!(!cols_at_non_stacked.stacked);
+        assert!(cols_at_non_stacked.inline_actions);
+
+        // Use a wider state string so the inline-vs-stacked action switch sits cleanly above `stack_leading`.
+        let wide_state_rows = vec![sample_row(
+            "work",
+            SpineState::Working,
+            "Show the plan limit",
+            "Editing chrome_state.ex",
+            "now",
+            false,
+            &[("i", "Inspect"), ("↩", "Open")],
+        )];
+        // state = 23*7 = 161, trailing = 21 + 32 = 53, action_space = 121 + 16 = 137 -> fixed = 351.
+        // body_width = 516 -> ideal_leading = round(165.12) = 165 -> 165 + 351 = 516 (inline).
+        // body_width = 515 -> ideal_leading = round(164.8) = 165 -> 165 + 351 = 516 > 515 (wrapped below row).
+        let fits = compute_columns(
+            &wide_state_rows,
+            516 + 32,
+            &measure_body,
+            &measure_mono_12,
+            &measure_key_11,
+        );
+        assert!(!fits.stacked);
+        assert!(fits.inline_actions);
+        assert_eq!(fits.action_width, expected_action_width);
+
+        let wraps = compute_columns(
+            &wide_state_rows,
+            515 + 32,
+            &measure_body,
+            &measure_mono_12,
+            &measure_key_11,
+        );
+        assert!(!wraps.stacked);
+        assert!(!wraps.inline_actions);
+        assert_eq!(wraps.action_width, 0);
+
+        // Verify the old 4 px gap / 12 px key budget (49+4+8+16+28+4+8 = 117) would have been 4 px too narrow.
+        let old_action_width = (49 + 4 + 8) + 16 + (28 + 4 + 8);
+        assert_eq!(expected_action_width - old_action_width, 4);
     }
 
     #[test]

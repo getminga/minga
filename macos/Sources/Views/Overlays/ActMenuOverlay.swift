@@ -263,7 +263,7 @@ private struct ActMenuPanel: View {
                     }
                 }
                 action(row) {
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
                         key(row.key).frame(minWidth: Spacing.panel, alignment: .leading)
                         wording(row)
                         if !row.hint.isEmpty {
@@ -284,7 +284,7 @@ private struct ActMenuPanel: View {
     private func decision(_ row: Wire.ActMenu.Row, showsShortcut: Bool) -> some View {
         action(row, decision: true) {
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
                     key(row.key).frame(minWidth: TaskReviewMetrics.keyColumnMinWidth, alignment: .leading)
                     Text(row.label)
                         .font(Typography.font(.emphasis, weight: .semibold))
@@ -299,7 +299,7 @@ private struct ActMenuPanel: View {
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                         .anatomyPart("actMenu.detail", text: row.detail, font: .body)
-                        .padding(.leading, TaskReviewMetrics.keyColumnMinWidth + Spacing.sm)
+                        .padding(.leading, TaskReviewMetrics.keyColumnMinWidth + Spacing.md)
                 }
                 if showsShortcut {
                     Spacer(minLength: 0)

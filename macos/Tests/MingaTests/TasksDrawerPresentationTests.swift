@@ -309,6 +309,30 @@ struct TasksDrawerPresentationTests {
         #expect(try editorFrame(drawer: .hidden).height > unfocused.height)
     }
 
+    @Test("Compact header hints keep full action name and key for VoiceOver")
+    func compactHeaderHintsRetainFullAccessibilityLabel() throws {
+        let model = Wire.TasksDrawer(
+            visible: true, focused: true, name: "*minga-tasks*", title: "Agents", note: "",
+            counts: [(state: .working, count: 1)],
+            hints: [
+                .init(key: "j/k", label: "move"),
+                .init(key: "↩", label: "open"),
+                .init(key: "q", label: "close"),
+            ],
+            rows: []
+        )
+        let state = TasksDrawerState()
+        state.update(model)
+        let body = try TasksDrawerView(state: state, sendAction: nil, availableHeight: 600)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        // ViewThatFits renders both wide (showLabel=true) and compact (showLabel=false) header lines; both must keep the full label.
+        let moveParts = body.findAll { (try? $0.accessibilityLabel().string()) == "move j/k" }
+        let openParts = body.findAll { (try? $0.accessibilityLabel().string()) == "open ↩" }
+        #expect(moveParts.count >= 2)
+        #expect(openParts.count >= 2)
+    }
+
     @Test("Small state ink and selection remain readable on dark and light raised panels")
     func readableSelectionAndStateInk() throws {
         for (panel, text, tint, state) in [(0x414559, 0xC6D0F5, 0x8CAAEE, 0xEF9F76),

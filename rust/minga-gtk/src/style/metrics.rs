@@ -284,8 +284,8 @@ pub mod act_menu {
     pub const DECISION_KEY_WIDTH_PX: u32 = task_review::KEY_COLUMN_MIN_WIDTH_PX;
     /// Leading key column minimum width in list rows (`ActMenuOverlay.swift:267`, `Spacing.panel`).
     pub const ROW_KEY_WIDTH_PX: u32 = spacing::PANEL;
-    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `TaskReviewMetrics.keyColumnMinWidth + Spacing.sm`).
-    pub const DECISION_DETAIL_INDENT_PX: u32 = task_review::KEY_COLUMN_MIN_WIDTH_PX + spacing::SM;
+    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `TaskReviewMetrics.keyColumnMinWidth + Spacing.md`).
+    pub const DECISION_DETAIL_INDENT_PX: u32 = task_review::KEY_COLUMN_MIN_WIDTH_PX + spacing::MD;
     /// Selected list row accent stripe width (`ActMenuOverlay.swift:389`, `Spacing.hairline`).
     pub const ROW_STRIPE_WIDTH_PX: u32 = spacing::HAIRLINE;
     /// Selected list row accent stripe leading inset (`ActMenuOverlay.swift:390`, `Spacing.xs`).
@@ -729,7 +729,7 @@ mod tests {
             ),
             "key(row.key).frame(minWidth: TaskReviewMetrics.keyColumnMinWidth".to_string(),
             "key(row.key).frame(minWidth: Spacing.panel".to_string(),
-            ".padding(.leading, TaskReviewMetrics.keyColumnMinWidth + Spacing.sm)".to_string(),
+            ".padding(.leading, TaskReviewMetrics.keyColumnMinWidth + Spacing.md)".to_string(),
             "width: Spacing.hairline".to_string(),
             ".padding(.leading, Spacing.xs)".to_string(),
         ] {

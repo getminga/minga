@@ -314,7 +314,7 @@ public struct TasksDrawerView: View {
             surfaceFg: theme.popupFg
         )
         .anatomyPart("drawer.hint", text: showLabel ? "\(hint.label) \(hint.key)" : hint.key, font: .body)
-        .accessibilityLabel(showLabel ? "\(hint.label) \(hint.key)" : hint.key)
+        .accessibilityLabel("\(hint.label) \(hint.key)")
         if drawer.view == .diff && !drawer.prompt.isEmpty && ["y", "a", "t", "n"].contains(hint.key) {
             // An answer clicked in the diff names the diff's offer and whether its question was drawn whole, like the key.
             Button {

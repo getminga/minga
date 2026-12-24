@@ -2707,7 +2707,7 @@ button.minga-tasks-hint-btn.minga-tasks-hint-pill:active {{ background-color: al
 button.minga-tasks-action-btn {{
   min-height: {pill_h}px;
   padding: 0;
-  border-radius: {radius_sm}px;
+  border-radius: {radius_md}px;
   background-color: transparent;
   background-image: none;
   box-shadow: none;
@@ -3087,11 +3087,11 @@ button.minga-act-row:disabled {{
 button.minga-act-decision:disabled label,
 button.minga-act-row:disabled label {{ color: inherit; }}
 
-.minga-act-key {{ font-size: {body}px; font-weight: 600; color: @minga_text; }}
+.minga-act-key {{ font-size: {small}px; font-weight: 600; color: @minga_text; }}
 .minga-act-decision-label {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-act-row-label {{ font-size: {emphasis}px; font-weight: 500; color: @minga_text; }}
 .minga-act-detail {{ font-size: {body}px; color: @minga_text; }}
-.minga-act-shortcut {{ font-size: {body}px; font-weight: 600; color: @minga_text; }}
+.minga-act-shortcut {{ font-size: {small}px; font-weight: 600; color: @minga_text; }}
 .minga-act-panel:backdrop .minga-act-key,
 .minga-act-panel:backdrop .minga-act-decision-label,
 .minga-act-panel:backdrop .minga-act-row-label,

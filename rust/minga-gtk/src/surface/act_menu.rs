@@ -856,7 +856,7 @@ impl ActMenu {
 
         let top = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(metrics::spacing::MD as i32)
             .hexpand(true)
             .build();
         let key_lbl = gtk::Label::builder()
@@ -940,7 +940,7 @@ impl ActMenu {
     fn build_list_row(&self, menu: &GuiActMenu, row: &ActMenuRow) -> gtk::Widget {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(metrics::spacing::MD as i32)
             .hexpand(true)
             .build();
 
