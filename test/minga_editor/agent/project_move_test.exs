@@ -672,6 +672,143 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read_link!(copied_symlink) == "/nonexistent/target"
     end
 
+    test "rollback on newly created target removes only .git and staged entries, preserving concurrent files",
+         %{tmp_dir: dir} do
+      session_id = "session-concurrent-new-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "a_first.txt"), "first")
+      File.write!(Path.join(scratch_dir, "b_second.txt"), "second")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      new_target = Path.join(dir, "concurrent-new/app")
+
+      concurrent_link_fn = fn src, dst ->
+        if Path.basename(dst) == "b_second.txt" do
+          File.write!(Path.join(Path.dirname(dst), "concurrent.txt"), "keep-me")
+          {:error, :enospc}
+        else
+          File.ln(src, dst)
+        end
+      end
+
+      assert {:error, {:file_move_failed, _, :enospc}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_target},
+                 true,
+                 link_fn: concurrent_link_fn
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(new_target, "concurrent.txt")) == "keep-me"
+      refute File.exists?(Path.join(new_target, ".git"))
+      refute File.exists?(Path.join(new_target, "a_first.txt"))
+      assert File.read!(Path.join(scratch_dir, "a_first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "b_second.txt")) == "second"
+    end
+
+    test "rejects dangling symlink destination in ensure_project_dir, execute_move_io, and submit_target",
+         %{tmp_dir: dir} do
+      {:ok, canon_dir} = Minga.Project.Root.canonical_path(dir)
+      dangling = Path.join(canon_dir, "dangling-dest")
+      File.ln_s!(Path.join(canon_dir, "missing-target"), dangling)
+      nested_under_dangling = Path.join(dangling, "nested-app")
+
+      assert {:error, {:not_a_directory, ^dangling}} =
+               ProjectMove.ensure_project_dir({:create, dangling})
+
+      assert {:error, {:not_a_directory, ^dangling}} =
+               ProjectMove.ensure_project_dir({:create, nested_under_dangling})
+
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(dangling)
+
+      session_id = "session-dangling-dest-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "proto")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert {:error, {:not_a_directory, ^dangling}} =
+               ProjectMove.execute_move_io(session, scratch, {:create, dangling}, true)
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "proto.ex")) == "proto"
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(dangling)
+
+      # Empty scratch with submit_target rejects dangling symlink destination with a clear notice.
+      empty_id = "session-dangling-empty-#{System.unique_integer([:positive])}"
+      {:scratch, empty_dir} = empty_scratch = WorkingFolder.scratch(empty_id)
+      on_exit(fn -> File.rm_rf(empty_dir) end)
+
+      empty_session =
+        start_session(
+          session_id: empty_id,
+          provider_opts: [working_folder: empty_scratch, project_root: empty_dir]
+        )
+
+      state = attach_session(make_state(dir), empty_id, empty_session)
+      result = state |> ProjectMove.submit_target(dangling) |> await_event() |> await_event()
+
+      assert result.shell_runtime.state.notice.message =~
+               "#{Project.collapse_home(dangling)} exists and is not a directory."
+
+      assert Session.working_folder(empty_session) == empty_scratch
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(dangling)
+    end
+
+    test "refuses moving scratch into itself or a subdirectory of itself", %{tmp_dir: dir} do
+      session_id = "session-self-move-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
+      existing_sub = Path.join(scratch_dir, "existing-sub")
+      File.mkdir_p!(existing_sub)
+      nested_new = Path.join(scratch_dir, "nested-proj")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert {:error, {:cannot_move_into_self, ^nested_new}} =
+               ProjectMove.move_scratch_files(scratch_dir, nested_new)
+
+      assert {:error, {:cannot_move_into_self, ^nested_new}} =
+               ProjectMove.execute_move_io(session, scratch, {:create, nested_new}, true)
+
+      refute File.exists?(nested_new)
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "proto.ex")) == "defmodule Proto do end"
+
+      state = attach_session(make_state(dir), session_id, session)
+
+      for target <- [scratch_dir, existing_sub, nested_new] do
+        refused = state |> ProjectMove.submit_target(target) |> await_event()
+
+        assert refused.shell_runtime.state.notice.message =~
+                 "Cannot move scratch workspace into itself"
+
+        assert Session.working_folder(session) == scratch
+      end
+
+      refute File.exists?(nested_new)
+    end
+
     test "stops an unused scratch session and deletes its empty scratch directory" do
       session_id = "session-cleanup-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)

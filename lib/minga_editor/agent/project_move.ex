@@ -38,6 +38,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typep target_info :: %{
            canonical: String.t(),
            created?: boolean(),
+           git_inited?: boolean(),
            created_dirs: [String.t()]
          }
 
@@ -53,6 +54,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :no_session
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
+          | {:cannot_move_into_self, String.t()}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
           | {:file_move_failed, String.t(), term()}
@@ -357,7 +359,8 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) ::
           execute_result()
   def execute_move_io(session, source, target, move_files?, opts \\ []) do
-    with {:ok, target_info} <- init_project_dir(target) do
+    with :ok <- ensure_target_outside_source(source, elem(target, 1)),
+         {:ok, target_info} <- init_project_dir(target) do
       execute_with_initialized_target(session, source, target_info, move_files?, opts)
     end
   end
@@ -403,7 +406,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   """
   @spec move_scratch_files(String.t(), String.t(), keyword()) :: :ok | {:error, move_error()}
   def move_scratch_files(scratch_dir, target_dir, opts \\ []) do
-    with :ok <- check_scratch_collisions(scratch_dir, target_dir),
+    with :ok <- ensure_target_outside_source({:scratch, scratch_dir}, target_dir),
+         :ok <- check_scratch_collisions(scratch_dir, target_dir),
          {:ok, staged} <- stage_scratch_entries(scratch_dir, target_dir, opts) do
       cleanup_staged_sources(staged)
       _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
@@ -426,6 +430,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:collision, path}),
     do: "Cannot move scratch files: #{Project.collapse_home(path)} already exists."
+
+  def format_error({:cannot_move_into_self, path}),
+    do: "Cannot move scratch workspace into itself (#{Project.collapse_home(path)})."
 
   def format_error({:mkdir_failed, path, reason}),
     do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
@@ -501,34 +508,61 @@ defmodule MingaEditor.Agent.ProjectMove do
           origin()
         ) :: prepare_result()
   defp classify_prepared_move(session_id, session, {:scratch, dir} = source, target, origin) do
-    case File.ls(dir) do
-      {:ok, []} ->
-        {:ready, source, target}
+    with :ok <- ensure_target_outside_source(source, elem(target, 1)),
+         {:ok, entries} <- read_scratch_entries(dir) do
+      case entries do
+        [] ->
+          {:ready, source, target}
 
-      {:ok, entries} ->
-        case maybe_check_existing_collisions(dir, target) do
-          :ok ->
-            {:prompt_scratch_confirm,
-             %{
-               session: session,
-               session_id: session_id,
-               source: source,
-               target: target,
-               scratch_entries: Enum.sort(entries),
-               origin: origin
-             }}
-
-          {:error, reason} ->
-            {:error, reason}
-        end
-
-      {:error, reason} ->
-        {:error, {:file_move_failed, dir, reason}}
+        _non_empty ->
+          prepare_non_empty_scratch(session_id, session, source, target, entries, origin)
+      end
     end
   end
 
   defp classify_prepared_move(_session_id, _session, source, target, _origin),
     do: {:ready, source, target}
+
+  @spec read_scratch_entries(String.t()) :: {:ok, [String.t()]} | {:error, move_error()}
+  defp read_scratch_entries(dir) do
+    case File.ls(dir) do
+      {:ok, entries} -> {:ok, Enum.sort(entries)}
+      {:error, reason} -> {:error, {:file_move_failed, dir, reason}}
+    end
+  end
+
+  @spec prepare_non_empty_scratch(
+          String.t(),
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          [String.t()],
+          origin()
+        ) :: prepare_result()
+  defp prepare_non_empty_scratch(
+         session_id,
+         session,
+         {:scratch, dir} = source,
+         target,
+         entries,
+         origin
+       ) do
+    case maybe_check_existing_collisions(dir, target) do
+      :ok ->
+        {:prompt_scratch_confirm,
+         %{
+           session: session,
+           session_id: session_id,
+           source: source,
+           target: target,
+           scratch_entries: entries,
+           origin: origin
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   @spec fetch_movable_folder(pid()) :: {:ok, WorkingFolder.t()} | {:error, move_error()}
   defp fetch_movable_folder(session) do
@@ -762,41 +796,103 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec init_project_dir(WorkingFolder.move_target()) ::
           {:ok, target_info()} | {:error, move_error()}
   defp init_project_dir({:existing, canonical}) do
-    {:ok, %{canonical: canonical, created?: false, created_dirs: []}}
+    {:ok, %{canonical: canonical, created?: false, git_inited?: false, created_dirs: []}}
   end
 
   defp init_project_dir({:create, path}) do
-    missing = missing_ancestors(path)
-
-    with {:ok, created_dirs} <- create_tracked_dirs(missing),
-         {:ok, created?} <- maybe_git_init(path, created_dirs) do
+    with {:ok, missing} <- missing_ancestors(path),
+         {:ok, created_dirs} <- create_tracked_dirs(missing),
+         {:ok, git_inited?} <- maybe_git_init(path, created_dirs) do
       canonical =
         case Root.canonical_path(path) do
           {:ok, resolved} -> resolved
           {:error, _reason} -> path
         end
 
-      {:ok, %{canonical: canonical, created?: created?, created_dirs: created_dirs}}
+      {:ok,
+       %{
+         canonical: canonical,
+         created?: git_inited?,
+         git_inited?: git_inited?,
+         created_dirs: created_dirs
+       }}
     end
   end
 
-  @spec missing_ancestors(String.t()) :: [String.t()]
+  @spec ensure_target_outside_source(WorkingFolder.t(), String.t()) ::
+          :ok | {:error, move_error()}
+  defp ensure_target_outside_source({:scratch, scratch_dir}, target_path) do
+    source_canonical = canonicalize_for_containment(scratch_dir)
+    target_canonical = canonicalize_for_containment(target_path)
+
+    if target_canonical == source_canonical or
+         String.starts_with?(target_canonical, source_canonical <> "/") do
+      {:error, {:cannot_move_into_self, target_path}}
+    else
+      :ok
+    end
+  end
+
+  defp ensure_target_outside_source(_other, _target_path), do: :ok
+
+  @spec canonicalize_for_containment(String.t()) :: String.t()
+  defp canonicalize_for_containment(path), do: resolve_containment_ancestor(path, [])
+
+  @spec resolve_containment_ancestor(String.t(), [String.t()]) :: String.t()
+  defp resolve_containment_ancestor(current, tail) do
+    case Root.canonical_path(current) do
+      {:ok, canonical} ->
+        Enum.reduce(tail, canonical, &Path.join(&2, &1))
+
+      {:error, _missing} ->
+        parent = Path.dirname(current)
+
+        if parent == current do
+          Enum.reduce(tail, current, &Path.join(&2, &1))
+        else
+          resolve_containment_ancestor(parent, [Path.basename(current) | tail])
+        end
+    end
+  end
+
+  @spec missing_ancestors(String.t()) :: {:ok, [String.t()]} | {:error, move_error()}
   defp missing_ancestors(path), do: collect_missing_ancestors(path, [])
 
-  @spec collect_missing_ancestors(String.t(), [String.t()]) :: [String.t()]
+  @spec collect_missing_ancestors(String.t(), [String.t()]) ::
+          {:ok, [String.t()]} | {:error, move_error()}
   defp collect_missing_ancestors(current, acc) do
     case File.lstat(current) do
       {:error, :enoent} ->
         parent = Path.dirname(current)
 
         if parent == current do
-          [current | acc]
+          {:ok, [current | acc]}
         else
           collect_missing_ancestors(parent, [current | acc])
         end
 
-      _exists_or_error ->
-        acc
+      {:ok, %File.Stat{type: :directory}} ->
+        {:ok, acc}
+
+      {:ok, %File.Stat{type: :symlink}} ->
+        resolve_symlink_ancestor(current, acc)
+
+      {:ok, %File.Stat{}} ->
+        {:error, {:not_a_directory, current}}
+
+      {:error, reason} ->
+        {:error, {:mkdir_failed, current, reason}}
+    end
+  end
+
+  @spec resolve_symlink_ancestor(String.t(), [String.t()]) ::
+          {:ok, [String.t()]} | {:error, move_error()}
+  defp resolve_symlink_ancestor(current, acc) do
+    case File.stat(current) do
+      {:ok, %File.Stat{type: :directory}} -> {:ok, acc}
+      {:ok, %File.Stat{}} -> {:error, {:not_a_directory, current}}
+      {:error, :enoent} -> {:error, {:not_a_directory, current}}
+      {:error, reason} -> {:error, {:mkdir_failed, current, reason}}
     end
   end
 
@@ -843,13 +939,14 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec rollback_created_dirs(target_info()) :: :ok
-  defp rollback_created_dirs(%{created?: false}), do: :ok
-  defp rollback_created_dirs(%{created?: true, created_dirs: []}), do: :ok
+  defp rollback_created_dirs(%{created_dirs: []}), do: :ok
 
-  defp rollback_created_dirs(%{created?: true, created_dirs: [leaf | parents]}) do
-    _ = File.rm_rf(leaf)
-    Enum.each(parents, &File.rmdir/1)
-    :ok
+  defp rollback_created_dirs(%{
+         created_dirs: [leaf | _parents] = created_dirs,
+         git_inited?: git_inited?
+       }) do
+    if git_inited?, do: _ = File.rm_rf(Path.join(leaf, ".git"))
+    rollback_dir_list(created_dirs)
   end
 
   @spec rollback_dir_list([String.t()]) :: :ok
@@ -1007,12 +1104,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     copy_result =
       case :file.open(src, [:read, :raw, :binary]) do
         {:ok, src_fd} ->
-          try do
-            copy_stream(src_fd, dst_fd)
-          after
-            _ = :file.close(src_fd)
-            _ = :file.close(dst_fd)
-          end
+          copy_with_open_src(src_fd, dst_fd)
 
         {:error, reason} ->
           _ = :file.close(dst_fd)
@@ -1021,6 +1113,22 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     with :ok <- copy_result do
       apply_mode(dst, mode)
+    end
+  end
+
+  @spec copy_with_open_src(:file.io_device(), :file.io_device()) :: :ok | {:error, term()}
+  defp copy_with_open_src(src_fd, dst_fd) do
+    result =
+      try do
+        copy_stream(src_fd, dst_fd)
+      after
+        _ = :file.close(src_fd)
+      end
+
+    case {result, :file.close(dst_fd)} do
+      {:ok, :ok} -> :ok
+      {:ok, {:error, close_err}} -> {:error, close_err}
+      {{:error, copy_err}, _} -> {:error, copy_err}
     end
   end
 
