@@ -6,7 +6,7 @@
 
 use minga_model::design_tokens::ColorRole;
 
-use super::metrics::{self, TypeStep, conversation, radius, spacing};
+use super::metrics::{self, TypeStep, conversation, home, radius, spacing};
 use super::roles::RoleColors;
 
 /// The name of a role's CSS named colour, without the `@`: `minga_surface`.
@@ -62,6 +62,8 @@ pub fn rules() -> String {
     css.push_str(&pane_header());
     css.push_str(&act_menu());
     css.push_str(&popover_card());
+    css.push_str(&home());
+    css.push_str(&new_project_modal());
     css
 }
 
@@ -3536,6 +3538,660 @@ button.minga-popover-link.minga-popover-link-selected {{
     )
 }
 
+/// Home Hub (`*home*`, `Chrome_Home.dc.html`, `docs/design/anatomy.md`).
+/// Uses shipping theme role variables only: plain `surface` card body with `border` hairline, `surface_bar` headers/footers/composer, `text_muted` secondary and shortcut copy, and zero literal colours.
+fn home() -> String {
+    let card_r = home::CARD_RADIUS_PX;
+    let row_r = home::ROW_RADIUS_PX;
+    let btn_r = radius::MD;
+    let tag_r = radius::SM;
+    let badge_h = home::BADGE_HEIGHT_PX;
+    let hdr_h = home::CARD_HEADER_HEIGHT_PX;
+    let ftr_h = home::CARD_FOOTER_HEIGHT_PX;
+    let row_well = home::ROW_WELL_SIZE_PX;
+    let hero_well = home::HERO_WELL_SIZE_PX;
+    let bar_w = home::LEADING_BAR_WIDTH_PX;
+    let send_sz = home::COMPOSER_SEND_SIZE_PX;
+    let target_h = home::COMPOSER_TARGET_HEIGHT_PX;
+    let act_h = home::ACTION_HEIGHT_PX;
+    let pad_t = home::COMPOSER_PAD_TOP_PX;
+    let pad_r = home::COMPOSER_PAD_RIGHT_PX;
+    let pad_b = home::COMPOSER_PAD_BOTTOM_PX;
+    let pad_l = home::COMPOSER_PAD_LEFT_PX;
+    let ctrl_t = home::COMPOSER_CONTROLS_PAD_TOP_PX;
+    let ctrl_h = home::COMPOSER_CONTROLS_PAD_H_PX;
+    let ctrl_b = home::COMPOSER_CONTROLS_PAD_BOTTOM_PX;
+    let jump_w = home::JUMP_KEY_MIN_WIDTH_PX;
+    let outer_t = home::OUTER_PAD_TOP_PX;
+    let outer_h = home::OUTER_PAD_H_PX;
+    let outer_b = home::OUTER_PAD_BOTTOM_PX;
+    let sm = spacing::SM;
+    let md = spacing::MD;
+    let lg = spacing::LG;
+    let xl = spacing::XL;
+    let xs = spacing::XS;
+    let hairline = spacing::HAIRLINE;
+    let small = TypeStep::Small.px();
+    let body = TypeStep::Body.px();
+    let emphasis = TypeStep::Emphasis.px();
+    let title = TypeStep::Title.px();
+    let illustration = TypeStep::Illustration.px();
+    let wordmark = home::WORDMARK_SIZE_PX;
+    let chats_min_h = home::CHATS_MIN_HEIGHT_PX;
+    let line_h = home::COMPOSER_LINE_HEIGHT_PX;
+    format!(
+        "
+.minga-home-surface {{
+  background-color: @minga_surface;
+  color: @minga_text;
+}}
+.minga-home-content {{
+  padding: {outer_t}px {outer_h}px {outer_b}px {outer_h}px;
+}}
+.minga-home-wordmark {{
+  font-style: italic;
+  font-size: {wordmark}px;
+  color: @minga_minga;
+}}
+.minga-home-hero-well {{
+  min-width: {hero_well}px;
+  min-height: {hero_well}px;
+  border-radius: {btn_r}px;
+  background-color: alpha(@minga_text, 0.055);
+  border: 1px solid alpha(@minga_border, 0.28);
+  color: @minga_text_muted;
+}}
+.minga-home-project-title {{
+  font-size: {illustration}px;
+  font-weight: 700;
+  color: @minga_text;
+}}
+.minga-home-path {{
+  font-family: monospace;
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+.minga-home-folder-note {{
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+.minga-home-header-meta {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+
+/* Option A + Style 3 composer card */
+.minga-home-composer {{
+  border-radius: {card_r}px;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.50);
+}}
+.minga-home-composer.minga-home-composer-focused {{
+  border-color: alpha(@minga_focus, 0.80);
+  box-shadow: 0 0 0 {bar_w}px alpha(@minga_focus, 0.14);
+}}
+.minga-home-composer.minga-home-composer-focused:backdrop {{
+  border-color: alpha(@minga_border, 0.50);
+  box-shadow: none;
+}}
+.minga-home-composer-input-wrap {{
+  padding: {pad_t}px {pad_r}px {pad_b}px {pad_l}px;
+}}
+textview.minga-home-composer-view,
+textview.minga-home-composer-view text {{
+  background-color: transparent;
+  color: @minga_text;
+  caret-color: @minga_focus;
+  font-size: {title}px;
+  line-height: {line_h}px;
+}}
+textview.minga-home-composer-view:backdrop text {{
+  caret-color: @minga_text_muted;
+}}
+.minga-home-composer-placeholder {{
+  font-size: {title}px;
+  color: @minga_text_muted;
+}}
+.minga-home-composer-hint-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text_muted;
+}}
+.minga-home-composer-hint-text {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-home-composer-controls {{
+  padding: {ctrl_t}px {ctrl_h}px {ctrl_b}px {ctrl_h}px;
+}}
+.minga-home-target-tag {{
+  min-height: {target_h}px;
+  padding: 0 {md}px;
+  border-radius: {tag_r}px;
+  font-size: {body}px;
+  font-weight: 500;
+  color: @minga_text;
+  background-color: alpha(@minga_focus, 0.10);
+  border: 1px solid alpha(@minga_focus, 0.32);
+}}
+.minga-home-target-tag.minga-home-target-scratch {{
+  background-color: transparent;
+  border: 1px dashed alpha(@minga_border, 0.60);
+  color: @minga_text;
+}}
+button.minga-home-provider-btn {{
+  min-height: {target_h}px;
+  padding: 0 {md}px;
+  border-radius: {btn_r}px;
+  background-color: transparent;
+  color: @minga_text_muted;
+  font-size: {body}px;
+  font-weight: 500;
+}}
+button.minga-home-provider-btn:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+button.minga-home-provider-btn.minga-home-connect-provider {{
+  color: @minga_focus;
+}}
+.minga-home-provider-dot {{
+  min-width: {sm}px;
+  min-height: {sm}px;
+  border-radius: 999px;
+  background-color: @minga_done;
+}}
+.minga-home-installing {{
+  min-height: {target_h}px;
+  padding: 0 {md}px;
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+button.minga-home-send {{
+  min-width: {send_sz}px;
+  min-height: {send_sz}px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: @minga_focus;
+  color: @minga_surface_bar;
+}}
+button.minga-home-send:hover:not(:disabled) {{
+  opacity: 0.90;
+}}
+button.minga-home-send:disabled {{
+  background-color: alpha(@minga_text, 0.10);
+  color: @minga_text_muted;
+}}
+button.minga-home-send:not(:disabled):backdrop {{
+  background-color: alpha(@minga_border, 0.45);
+  color: @minga_text_muted;
+}}
+.minga-home-legend {{
+  padding: 0 {xs}px;
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-home-legend-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-home-legend-key-mod {{
+  font-size: {small}px;
+  font-weight: 500;
+  color: @minga_text;
+}}
+
+/* Quick action strip (Radius.md 6px buttons, plain inline shortcuts with 8px gap, no keycap boxes) */
+flowbox.minga-home-actions {{
+  background-color: transparent;
+}}
+flowbox.minga-home-actions flowboxchild {{
+  padding: 0;
+  background-color: transparent;
+}}
+button.minga-home-action,
+button.minga-home-review-btn {{
+  min-height: {act_h}px;
+  padding: 0 10px;
+  border-radius: {btn_r}px;
+  font-size: {body}px;
+  font-weight: 500;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.34);
+  color: @minga_text;
+}}
+button.minga-home-action:hover,
+button.minga-home-review-btn:hover {{
+  background-color: alpha(@minga_text, 0.06);
+  border-color: alpha(@minga_border, 0.52);
+}}
+button.minga-home-action.minga-home-action-primary,
+button.minga-home-review-btn.minga-home-review-prominent {{
+  background-color: alpha(@minga_focus, 0.14);
+  border: 1px solid alpha(@minga_focus, 0.42);
+  color: @minga_text;
+}}
+button.minga-home-action.minga-home-action-primary:hover,
+button.minga-home-review-btn.minga-home-review-prominent:hover {{
+  background-color: alpha(@minga_focus, 0.22);
+}}
+button.minga-home-action.minga-home-action-primary:backdrop,
+button.minga-home-review-btn.minga-home-review-prominent:backdrop {{
+  background-color: alpha(@minga_border, 0.12);
+  border-color: alpha(@minga_border, 0.35);
+}}
+.minga-home-action-plus {{
+  color: @minga_focus;
+  font-weight: 600;
+}}
+.minga-home-shortcut {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text_muted;
+}}
+.minga-home-shortcut-mod {{
+  font-size: {small}px;
+  font-weight: 500;
+  color: @minga_text_muted;
+}}
+.minga-home-action-primary .minga-home-shortcut,
+.minga-home-action-primary .minga-home-shortcut-mod,
+.minga-home-review-prominent .minga-home-shortcut,
+.minga-home-review-prominent .minga-home-shortcut-mod {{
+  color: @minga_focus;
+}}
+.minga-home-action-primary:backdrop .minga-home-shortcut,
+.minga-home-action-primary:backdrop .minga-home-shortcut-mod,
+.minga-home-review-prominent:backdrop .minga-home-shortcut,
+.minga-home-review-prominent:backdrop .minga-home-shortcut-mod {{
+  color: @minga_text_muted;
+}}
+
+/* Cards: plain surface body with border hairline, surface_bar header and footer */
+.minga-home-card {{
+  border-radius: {card_r}px;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.42);
+}}
+.minga-home-chats-card {{
+  min-height: {chats_min_h}px;
+}}
+.minga-home-card-header {{
+  min-height: {hdr_h}px;
+  padding: 0 {xl}px;
+  background-color: @minga_surface_bar;
+  border-bottom: 1px solid alpha(@minga_border, 0.28);
+  border-radius: {card_r}px {card_r}px 0 0;
+}}
+.minga-home-card-title {{
+  font-size: {body}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-home-card-body {{
+  padding: {sm}px;
+  background-color: @minga_surface;
+}}
+.minga-home-card-footer {{
+  min-height: {ftr_h}px;
+  padding: 0 {md}px;
+  background-color: @minga_surface_bar;
+  border-top: 1px solid alpha(@minga_border, 0.28);
+  border-radius: 0 0 {card_r}px {card_r}px;
+}}
+button.minga-home-footer-btn {{
+  min-height: {target_h}px;
+  padding: 0 {md}px;
+  border-radius: {btn_r}px;
+  background-color: transparent;
+  color: @minga_text_muted;
+  font-size: {body}px;
+  font-weight: 500;
+}}
+button.minga-home-footer-btn:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-home-empty {{
+  padding: {lg}px 10px;
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+.minga-home-subgroup {{
+  padding: {xs}px {md}px {hairline}px {md}px;
+  font-size: {small}px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: @minga_text_muted;
+}}
+.minga-home-subgroup-spaced {{
+  padding-top: 10px;
+}}
+
+/* Passive capsule badges */
+.minga-home-count-pill {{
+  min-height: {badge_h}px;
+  padding: 0 {md}px;
+  border-radius: 999px;
+  font-size: {small}px;
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text_muted;
+}}
+.minga-home-badge {{
+  min-height: {badge_h}px;
+  padding: 0 {md}px;
+  border-radius: 999px;
+  font-size: {small}px;
+  font-weight: 500;
+}}
+.minga-home-badge-needs-you {{
+  background-color: alpha(@minga_needs_you, 0.16);
+  color: @minga_needs_you;
+}}
+.minga-home-badge-working {{
+  background-color: alpha(@minga_minga, 0.16);
+  color: @minga_minga;
+}}
+.minga-home-badge-done {{
+  background-color: alpha(@minga_done, 0.16);
+  color: @minga_done;
+}}
+.minga-home-badge-warning {{
+  background-color: alpha(@minga_warning, 0.16);
+  color: @minga_warning;
+}}
+.minga-home-badge-failure {{
+  background-color: alpha(@minga_failure, 0.16);
+  color: @minga_failure;
+}}
+
+/* Non-clickable Radius.sm technical tags */
+.minga-home-tag {{
+  min-height: {badge_h}px;
+  padding: 0 {sm}px;
+  border-radius: {tag_r}px;
+  font-family: monospace;
+  font-size: {small}px;
+  background-color: alpha(@minga_text, 0.06);
+  border: 1px solid alpha(@minga_border, 0.25);
+  color: @minga_text_muted;
+}}
+.minga-home-tag-scratch {{
+  background-color: transparent;
+  border: 1px dashed alpha(@minga_border, 0.60);
+  color: @minga_text_muted;
+}}
+
+/* Interactive rows: 3px leading bar (focus overrides unfocused needs_you) */
+button.minga-home-row {{
+  padding: {md}px 10px;
+  border-radius: {row_r}px;
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: @minga_text;
+}}
+button.minga-home-row:hover {{
+  background-color: alpha(@minga_text, 0.06);
+}}
+button.minga-home-row.minga-home-row-needs-you {{
+  background-color: alpha(@minga_needs_you, 0.09);
+  border-color: alpha(@minga_needs_you, 0.36);
+  box-shadow: inset {bar_w}px 0 0 @minga_needs_you;
+}}
+button.minga-home-row.minga-home-row-focused {{
+  background-color: alpha(@minga_focus, 0.14);
+  border-color: alpha(@minga_focus, 0.42);
+  box-shadow: inset {bar_w}px 0 0 @minga_focus;
+}}
+button.minga-home-row.minga-home-row-focused:backdrop {{
+  background-color: alpha(@minga_border, 0.10);
+  border-color: alpha(@minga_border, 0.35);
+  box-shadow: inset {bar_w}px 0 0 alpha(@minga_border, 0.55);
+}}
+button.minga-home-row.minga-home-row-needs-you:backdrop {{
+  border-color: alpha(@minga_needs_you, 0.24);
+}}
+.minga-home-row-well {{
+  min-width: {row_well}px;
+  min-height: {row_well}px;
+  border-radius: {btn_r}px;
+  background-color: alpha(@minga_text, 0.055);
+  border: 1px solid alpha(@minga_border, 0.28);
+  color: @minga_text_muted;
+}}
+.minga-home-row-title {{
+  font-size: {emphasis}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-home-chat-title {{
+  font-size: {emphasis}px;
+  font-weight: 500;
+  color: @minga_text;
+}}
+.minga-home-row-meta {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-home-row-path {{
+  font-family: monospace;
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-home-chat-snippet {{
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+.minga-home-chat-snippet-needs-you {{
+  color: @minga_needs_you;
+}}
+.minga-home-jump-key {{
+  min-width: {jump_w}px;
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text_muted;
+}}
+.minga-home-row-focused .minga-home-jump-key {{
+  color: @minga_focus;
+}}
+.minga-home-row-focused:backdrop .minga-home-jump-key {{
+  color: @minga_text_muted;
+}}
+.minga-home-surface.minga-light-theme .minga-home-card {{
+  border-color: alpha(@minga_border, 0.50);
+}}
+.minga-home-surface.minga-light-theme .minga-home-row-well,
+.minga-home-surface.minga-light-theme .minga-home-hero-well {{
+  background-color: alpha(@minga_text, 0.045);
+}}
+"
+    )
+}
+
+/// Window-level `New project` modal dialog (`Chrome_Home_Dialog.dc.html`, `docs/design/anatomy.md`).
+fn new_project_modal() -> String {
+    let dialog_r = home::DIALOG_RADIUS_PX;
+    let hdr_h = home::DIALOG_HEADER_HEIGHT_PX;
+    let body_pad = home::DIALOG_BODY_PADDING_PX;
+    let btn_h = home::DIALOG_BUTTON_HEIGHT_PX;
+    let btn_r = radius::MD;
+    let row_r = home::ROW_RADIUS_PX;
+    let tag_r = radius::SM;
+    let small = TypeStep::Small.px();
+    let body = TypeStep::Body.px();
+    let emphasis = TypeStep::Emphasis.px();
+    let md = spacing::MD;
+    let lg = spacing::LG;
+    let xl = spacing::XL;
+    let sm = spacing::SM;
+    let xs = spacing::XS;
+    let hairline = spacing::HAIRLINE;
+    format!(
+        "
+.minga-new-project-scrim {{
+  background-color: alpha(@minga_surface_bar, 0.58);
+}}
+.minga-new-project-card {{
+  border-radius: {dialog_r}px;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_focus, 0.65);
+}}
+.minga-new-project-card.minga-new-project-error {{
+  border-color: alpha(@minga_failure, 0.65);
+}}
+.minga-new-project-card.minga-new-project-submitting {{
+  border-color: alpha(@minga_border, 0.50);
+}}
+.minga-new-project-card:backdrop {{
+  border-color: alpha(@minga_border, 0.50);
+}}
+.minga-new-project-header {{
+  min-height: {hdr_h}px;
+  padding: 0 {xl}px;
+  background-color: @minga_surface_bar;
+  border-bottom: 1px solid alpha(@minga_border, 0.35);
+  border-radius: {dialog_r}px {dialog_r}px 0 0;
+}}
+.minga-new-project-title {{
+  font-size: {emphasis}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+entry.minga-new-project-entry {{
+  min-height: {btn_h}px;
+  padding: 0 {xs}px;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  font-family: monospace;
+  font-size: {emphasis}px;
+  color: @minga_text;
+  caret-color: @minga_focus;
+}}
+entry.minga-new-project-entry:focus-within {{
+  outline: none;
+  border: none;
+}}
+entry.minga-new-project-entry:disabled {{
+  color: @minga_text_muted;
+}}
+.minga-new-project-body {{
+  padding: {body_pad}px;
+  background-color: @minga_surface;
+  border-radius: 0 0 {dialog_r}px {dialog_r}px;
+}}
+.minga-new-project-preview {{
+  font-size: {body}px;
+  color: @minga_text;
+}}
+.minga-new-project-step {{
+  padding: 3px 7px;
+  border-radius: {tag_r}px;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.25);
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-new-project-banner {{
+  padding: {md}px 10px;
+  border-radius: {row_r}px;
+  font-size: {body}px;
+}}
+.minga-new-project-banner-existing {{
+  background-color: alpha(@minga_info, 0.12);
+  border: 1px solid alpha(@minga_info, 0.35);
+  color: @minga_info;
+}}
+.minga-new-project-banner-submitting {{
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.30);
+  color: @minga_text_muted;
+}}
+.minga-new-project-banner-error {{
+  background-color: alpha(@minga_failure, 0.12);
+  border: 1px solid alpha(@minga_failure, 0.40);
+  color: @minga_failure;
+}}
+.minga-new-project-hint {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-new-project-footer {{
+  padding-top: {lg}px;
+  border-top: 1px solid alpha(@minga_border, 0.25);
+}}
+button.minga-new-project-btn {{
+  min-height: {btn_h}px;
+  padding: 0 10px;
+  border-radius: {btn_r}px;
+  font-size: {body}px;
+  font-weight: 500;
+  background-color: transparent;
+  color: @minga_text_muted;
+}}
+button.minga-new-project-btn:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+button.minga-new-project-primary {{
+  min-height: {btn_h}px;
+  padding: 0 {lg}px;
+  border-radius: {btn_r}px;
+  font-size: {body}px;
+  font-weight: 600;
+  background-color: @minga_focus;
+  color: @minga_surface_bar;
+}}
+button.minga-new-project-primary:hover:not(:disabled) {{
+  opacity: 0.90;
+}}
+button.minga-new-project-primary:disabled {{
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+  border: 1px solid alpha(@minga_border, 0.28);
+}}
+button.minga-new-project-primary:not(:disabled):backdrop {{
+  background-color: alpha(@minga_border, 0.45);
+  color: @minga_text_muted;
+}}
+.minga-new-project-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text_muted;
+}}
+.minga-new-project-primary .minga-new-project-key {{
+  color: alpha(@minga_surface_bar, 0.78);
+}}
+.minga-new-project-primary:disabled .minga-new-project-key,
+.minga-new-project-primary:backdrop .minga-new-project-key {{
+  color: @minga_text_muted;
+}}
+.minga-new-project-scrim.minga-light-theme .minga-new-project-card {{
+  border-color: alpha(@minga_focus, 0.65);
+}}
+.minga-new-project-scrim.minga-light-theme .minga-new-project-card.minga-new-project-error {{
+  border-color: alpha(@minga_failure, 0.65);
+}}
+.minga-new-project-scrim.minga-light-theme .minga-new-project-card:backdrop {{
+  border-color: alpha(@minga_border, 0.50);
+}}
+.minga-new-project-dot-done {{
+  min-width: {sm}px;
+  min-height: {sm}px;
+  border-radius: 999px;
+  background-color: @minga_done;
+  margin-top: {hairline}px;
+}}
+"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3917,6 +4573,95 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
+        assert!(!rules.contains('#'));
+        assert!(!rules.contains("rgb("));
+        assert!(!rules.contains("rgba("));
+        assert!(!rules.contains("hsl("));
+    }
+
+    #[test]
+    fn home_and_new_project_modal_rules_follow_token_and_shape_guardrails() {
+        let rules = rules();
+        for selector in [
+            ".minga-home-surface {",
+            ".minga-home-composer {",
+            ".minga-home-composer.minga-home-composer-focused {",
+            ".minga-home-composer.minga-home-composer-focused:backdrop {",
+            ".minga-home-target-tag.minga-home-target-scratch {",
+            "button.minga-home-provider-btn.minga-home-connect-provider {",
+            "button.minga-home-send {",
+            "button.minga-home-send:disabled {",
+            "button.minga-home-action,",
+            "button.minga-home-action.minga-home-action-primary,",
+            ".minga-home-card {",
+            ".minga-home-chats-card {",
+            ".minga-home-card-header {",
+            ".minga-home-card-footer {",
+            "button.minga-home-footer-btn {",
+            ".minga-home-badge-needs-you {",
+            ".minga-home-badge-working {",
+            ".minga-home-badge-done {",
+            ".minga-home-tag {",
+            "button.minga-home-row.minga-home-row-needs-you {",
+            "button.minga-home-row.minga-home-row-focused {",
+            "button.minga-home-row.minga-home-row-focused:backdrop {",
+            ".minga-home-surface.minga-light-theme .minga-home-card {",
+            ".minga-new-project-scrim {",
+            ".minga-new-project-card {",
+            ".minga-new-project-card.minga-new-project-error {",
+            ".minga-new-project-card.minga-new-project-submitting {",
+            ".minga-new-project-header {",
+            ".minga-new-project-body {",
+            ".minga-new-project-banner-existing {",
+            ".minga-new-project-banner-submitting {",
+            ".minga-new-project-banner-error {",
+            "button.minga-new-project-btn {",
+            "button.minga-new-project-primary {",
+            "button.minga-new-project-primary:disabled {",
+            "button.minga-new-project-primary:not(:disabled):backdrop {",
+            ".minga-new-project-scrim.minga-light-theme .minga-new-project-card {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+        // Plain surface card body with border hairline (no tint formula).
+        let (_, card_after) = rules
+            .split_once(".minga-home-card {")
+            .expect("home card rule exists");
+        let card_body = card_after
+            .split_once('}')
+            .map(|(b, _)| b)
+            .expect("home card rule closes");
+        assert!(
+            card_body.contains("background-color: @minga_surface;"),
+            "home card body must be plain @minga_surface: {card_body}"
+        );
+        // Zero keycap box styling on Home or dialog shortcuts.
+        for key_sel in [
+            ".minga-home-shortcut {",
+            ".minga-home-legend-key {",
+            ".minga-new-project-key {",
+        ] {
+            let (_, after) = rules.split_once(key_sel).expect("key rule exists");
+            let body = after
+                .split_once('}')
+                .map(|(b, _)| b)
+                .expect("key rule closes");
+            assert!(
+                !body.contains("background") && !body.contains("border"),
+                "shortcut rule `{key_sel}` must not draw a keycap box: {body}"
+            );
+        }
+        // Radius.md (6px) on clickable rectangular buttons.
+        assert!(rules.contains(&format!("border-radius: {}px;", radius::MD)));
+        // Leading 3px focus bar overrides unfocused needs_you bar (appears later in stylesheet).
+        let needs_pos = rules
+            .find("button.minga-home-row.minga-home-row-needs-you {")
+            .expect("needs_you row rule");
+        let focus_pos = rules
+            .find("button.minga-home-row.minga-home-row-focused {")
+            .expect("focused row rule");
+        assert!(focus_pos > needs_pos);
+        // Zero literal colours across the entire stylesheet.
         assert!(!rules.contains('#'));
         assert!(!rules.contains("rgb("));
         assert!(!rules.contains("rgba("));

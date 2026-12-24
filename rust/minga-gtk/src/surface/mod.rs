@@ -14,8 +14,10 @@ pub mod drawers;
 pub mod editor;
 pub mod fallback;
 pub mod file_tree;
+pub mod home;
 pub mod minibuffer;
 pub mod modeline;
+pub mod new_project_modal;
 pub mod notification_layout;
 pub mod notifications;
 pub mod pane_header;
@@ -87,7 +89,8 @@ impl SurfacePlacement for SurfaceKind {
         match self {
             K::Editor => Placement::Editor,
             K::Modeline => Placement::Bottom,
-            K::EmptyState | K::Settings | K::EditTimeline => over(A::Center, A::Center),
+            K::EmptyState => over(A::Fill, A::Fill),
+            K::Settings | K::EditTimeline => over(A::Center, A::Center),
             K::Picker | K::WhichKey => over(A::Fill, A::Fill),
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
