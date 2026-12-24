@@ -109,6 +109,24 @@ extension OutboundAction {
             return MingaOutboundMessage(opcode: OP_LOG_MESSAGE, u8s: [level], bytes: [Data(message.utf8)])
         case .emptyStateActivate(let id):
             return .guiAction(GUI_ACTION_EMPTY_STATE_ACTIVATE, bytes: [Data(id.utf8)])
+        case .emptyStateComposerFocus(let focused):
+            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_FOCUS, u32s: [focused ? 1 : 0])
+        case .emptyStateComposerChange(let text):
+            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_CHANGE, bytes: [Data(text.utf8)])
+        case .emptyStateComposerSubmit:
+            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_SUBMIT)
+        case .emptyStateComposerInsertNewline:
+            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_INSERT_NEWLINE)
+        case .emptyStatePickModel:
+            return .guiAction(GUI_ACTION_EMPTY_STATE_PICK_MODEL)
+        case .emptyStateReview:
+            return .guiAction(GUI_ACTION_EMPTY_STATE_REVIEW)
+        case .newProjectModalChange(let pathText):
+            return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_CHANGE, bytes: [Data(pathText.utf8)])
+        case .newProjectModalSubmit:
+            return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT)
+        case .newProjectModalCancel:
+            return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_CANCEL)
         case .tasksDrawerAction(let rowID, let action, let offer, let targetVisible):
             return .guiAction(GUI_ACTION_TASKS_DRAWER_ACTION, kind: 0, flags: [targetVisible], u64s: [offer], bytes: [Data(rowID.utf8), Data(action.utf8)])
         case .tasksDrawerKey(let codepoint, let modifiers, let offer, let targetVisible):

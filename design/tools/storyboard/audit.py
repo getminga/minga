@@ -90,6 +90,14 @@ class Scale:
         pane_header_block = re.search(r"enum PaneHeaderMetrics \{(.*?)\n\}", swift, re.S).group(1)
         self.pane_header_height = _spacing_expr(self.points, pane_header_block, "height")
         self.pane_header_inset = _spacing_expr(self.points, pane_header_block, "railPaddingH")
+        home_block = re.search(r"enum HomeMetrics \{(.*?)\n\}", swift, re.S).group(1)
+        self.home_max_width = _spacing_expr(self.points, home_block, "maxWidth")
+        self.home_collapse_width = _spacing_expr(self.points, home_block, "collapseWidth")
+        self.home_card_header_height = _spacing_expr(self.points, home_block, "cardHeaderHeight")
+        self.home_card_footer_height = _spacing_expr(self.points, home_block, "cardFooterHeight")
+        self.home_chats_min_height = _spacing_expr(self.points, home_block, "chatsMinHeight")
+        self.home_action_height = _spacing_expr(self.points, home_block, "actionHeight")
+        self.home_dialog_max_width = _spacing_expr(self.points, home_block, "dialogMaxWidth")
 
     def step(self, metric):
         """The spacing step a part metric names in the Swift views (whichKeyColumnGap -> panel)."""
@@ -485,6 +493,49 @@ def pane_headers(audit, frame, parts, mac):
                 audit.flag(frame, "pane.header", "non-overlapping body", f"body starts at >= {hy + hh}", cp["frame"])
 
 
+def home(audit, frame, parts, mac):
+    """Home (*home*) and window-level New project dialog metrics (docs/design/anatomy.md)."""
+    if not mac:
+        return
+    scale = audit.scale
+    chats_cards = [p for p in by_part(parts, "home.chatsCard") if not p.get("missing")]
+    for card in chats_cards:
+        _, _, _, ch = card["frame"]
+        if ch + MAC_TOLERANCE < scale.home_chats_min_height:
+            audit.flag(frame, "home.chatsCard", "min height", f">= {scale.home_chats_min_height}", ch)
+    for footer in [p for p in by_part(parts, "home.chatsFooter") if not p.get("missing")]:
+        fx, fy, fw, fh = footer["frame"]
+        audit.check(frame, "home.chatsFooter", "footer height", scale.home_card_footer_height, fh, MAC_TOLERANCE)
+        for all_sess in [p for p in by_part(parts, "home.allSessions") if not p.get("missing")]:
+            ax, ay, aw, ah = all_sess["frame"]
+            if ax < fx - MAC_TOLERANCE or ax + aw > fx + fw + MAC_TOLERANCE or ay < fy - MAC_TOLERANCE or ay + ah > fy + fh + MAC_TOLERANCE:
+                audit.flag(frame, "home.allSessions", "inside footer", footer["frame"], all_sess["frame"])
+    for header in [p for p in by_part(parts, "home.chatsHeader") if not p.get("missing")]:
+        audit.check(frame, "home.chatsHeader", "header height", scale.home_card_header_height, header["frame"][3], MAC_TOLERANCE)
+    for btn in [p for p in by_part(parts, "home.quickAction") if not p.get("missing")]:
+        audit.check(frame, "home.quickAction", "button height", scale.home_action_height, btn["frame"][3], MAC_TOLERANCE)
+    for btn in [p for p in by_part(parts, "home.reviewButton") if not p.get("missing")]:
+        audit.check(frame, "home.reviewButton", "button height", scale.home_action_height, btn["frame"][3], MAC_TOLERANCE)
+    strips = [p for p in by_part(parts, "home.quickActions") if not p.get("missing")]
+    actions = [p for p in by_part(parts, "home.quickAction") if not p.get("missing")]
+    for strip in strips:
+        sx, sy, sw, sh = strip["frame"]
+        for btn in actions:
+            bx, by, bw, bh = btn["frame"]
+            if bx < sx - MAC_TOLERANCE or bx + bw > sx + sw + MAC_TOLERANCE:
+                audit.flag(frame, "home.quickAction", "no horizontal clipping", strip["frame"], btn["frame"])
+    dialogs = [p for p in by_part(parts, "newProject.dialog") if not p.get("missing")]
+    for dialog in dialogs:
+        dx, dy, dw, dh = dialog["frame"]
+        if dw > scale.home_dialog_max_width + MAC_TOLERANCE:
+            audit.flag(frame, "newProject.dialog", "max width", f"<= {scale.home_dialog_max_width}", dw)
+        for part_name in ("newProject.submit", "newProject.cancel"):
+            for item in [p for p in by_part(parts, part_name) if not p.get("missing")]:
+                ix, iy, iw, ih = item["frame"]
+                if ix < dx - MAC_TOLERANCE or ix + iw > dx + dw + MAC_TOLERANCE or iy < dy - MAC_TOLERANCE or iy + ih > dy + dh + MAC_TOLERANCE:
+                    audit.flag(frame, part_name, "inside dialog", dialog["frame"], item["frame"])
+
+
 def same_component(audit):
     for (frontend, theme, size, part, rule), values in audit.metrics.items():
         if len(set(values.values())) > 1:
@@ -569,6 +620,7 @@ def run_audit(out, frontends, chosen=None):
             modeline(audit, frame, parts, mac)
             queue_header(audit, frame, parts, mac)
             pane_headers(audit, frame, parts, mac)
+            home(audit, frame, parts, mac)
             act_menu(audit, frame, parts, export.get("samples", []), mac)
             fold_summary(audit, frame, parts, export.get("samples", []), mac)
     same_component(audit)

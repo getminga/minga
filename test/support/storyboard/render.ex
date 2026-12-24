@@ -27,6 +27,7 @@ defmodule Minga.Test.Storyboard.Render do
   @tui_sizes [{80, 24}, {120, 40}, {150, 38}]
   @strip_tui_size "120x40"
   @standard_macos_size "1440"
+  @home_wrap_macos_size "840"
   @compact_macos_size "480"
   @compact_notice_scenarios [
     "search.buffer.no_results",
@@ -639,6 +640,10 @@ defmodule Minga.Test.Storyboard.Render do
               "minga.reject_all.confirm"
             ],
        do: [macos_target(@compact_macos_size)]
+
+  defp extra_targets(id)
+       when id in ["start.empty", "start.open_dir.home"],
+       do: [macos_target(@home_wrap_macos_size), macos_target(@compact_macos_size)]
 
   defp extra_targets(_id), do: []
 

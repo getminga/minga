@@ -209,6 +209,10 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return oversizedString(message, limit: Int(UInt16.max))
         case .emptyStateActivate(let id):
             return oversizedString(id, limit: Int(UInt8.max))
+        case .emptyStateComposerChange(let text):
+            return oversizedString(text, limit: Int(UInt16.max))
+        case .newProjectModalChange(let pathText):
+            return oversizedString(pathText, limit: Int(UInt16.max))
         case .taskReviewAction(_, let generation, let offer, let intent):
             guard generation != 0 else { return .invalidPayload("Review generation is missing") }
             switch intent {
@@ -444,6 +448,8 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .applicationQuitRequest, .applicationQuitDecision, .mouse, .editorText, .textPresentationState, .scrollBatch,
              .pickerItemActivate, .tasksDrawerKey,
              .actMenuAction, .actMenuKey, .reviewRibbonAct, .actMenuTarget(.picker), .actMenuTarget(.fold),
+             .emptyStateComposerFocus, .emptyStateComposerSubmit, .emptyStateComposerInsertNewline,
+             .emptyStatePickModel, .emptyStateReview, .newProjectModalSubmit, .newProjectModalCancel,
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,

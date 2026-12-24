@@ -3848,3 +3848,233 @@ private extension AgentChatState {
         )
     }
 }
+
+// MARK: - Home Hub (*home*, #6094)
+
+@Suite("Home Hub (*home*) View Structure")
+struct HomeHubViewTests {
+    private func textStrings(in view: some View) throws -> [String] {
+        try view.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+    }
+
+    @Test("Outside Home renders wordmark, Scratch tag, model selector, dual badges, and All sessions once")
+    @MainActor func outsideHomeStructure() throws {
+        let state = EmptyStateState()
+        state.update(snapshot: PreviewFixtures.emptyStateOutsideSnapshot())
+        let sut = EmptyStateView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+
+        let strings = try textStrings(in: sut)
+        #expect(strings.contains("minga"))
+        #expect(strings.contains("Scratch"))
+        #expect(strings.contains("Sonnet 5 · Low ▾"))
+        #expect(strings.contains("1 needs you"))
+        #expect(strings.contains("1 working"))
+        #expect(strings.contains("unsaved recovery"))
+        #expect(strings.contains("2 active"))
+        #expect(strings.contains("2 to review"))
+        #expect(strings.filter { $0 == "All sessions" }.count == 1)
+    }
+
+    @Test("CUA focused composer displays Tab / esc list legend")
+    @MainActor func cuaFocusedComposerLegend() throws {
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.outside.rawValue,
+            title: "Minga",
+            path: "~",
+            composerFocused: true,
+            composerTargetLabel: "Scratch",
+            composerIsScratch: true,
+            composerPlaceholder: "Ask Minga anything…",
+            composerFocusHint: "",
+            modelLabel: "Sonnet 5",
+            thinkingLabel: "Low",
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.next.rawValue, title: "Next", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_new", label: "New project", detail: "", jumpKey: "", chord: "⇧⌘N", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.add.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_switch", label: "Switch project", detail: "", jumpKey: "", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.switchProject.rawValue),
+                ]),
+            ]
+        ))
+        #expect(state.isCUA)
+        let sut = EmptyStateView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try textStrings(in: sut)
+        #expect(strings.contains("Tab / esc"))
+        #expect(strings.contains("send to Scratch"))
+    }
+
+    @Test("Fresh Home shows Installing label and calm empty copy, hiding 0 active badge")
+    @MainActor func freshInstallingHome() throws {
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.outside.rawValue,
+            title: "Minga",
+            path: "~",
+            composerTargetLabel: "Scratch",
+            composerIsScratch: true,
+            composerPlaceholder: "Ask Minga anything…",
+            composerFocusHint: "i",
+            providerStatus: EmptyStateProviderStatus.installing.rawValue,
+            installingLabel: "Installing 2 extensions…",
+            sections: [
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.projects.rawValue, title: "Recent projects", items: [], empty: "No projects opened yet. Create or switch to a project above."),
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recentChats.rawValue, title: "Recent chats", items: [], empty: "No conversations yet. Type a prompt to start in Scratch.", activeCount: 0),
+            ]
+        ))
+        let sut = EmptyStateView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try textStrings(in: sut)
+        #expect(strings.contains("Installing 2 extensions…"))
+        #expect(strings.contains("No projects opened yet. Create or switch to a project above."))
+        #expect(strings.contains("No conversations yet. Type a prompt to start in Scratch."))
+        #expect(!strings.contains("0 active"))
+    }
+
+    @Test("No provider status renders Connect provider label")
+    @MainActor func noProviderHome() throws {
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.outside.rawValue,
+            title: "Minga",
+            path: "~",
+            composerTargetLabel: "Scratch",
+            composerIsScratch: true,
+            composerPlaceholder: "Ask Minga anything (connects a provider when you send)…",
+            providerStatus: EmptyStateProviderStatus.none.rawValue,
+            sections: []
+        ))
+        let sut = EmptyStateView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try textStrings(in: sut)
+        #expect(strings.contains("Connect provider ›"))
+    }
+
+    @Test("Project Home renders Review button, Minga edit capsule, error count, and empty Project Home copy")
+    @MainActor func projectHomeAndEmptyProjectHome() throws {
+        let state = EmptyStateState()
+        state.update(snapshot: PreviewFixtures.emptyStateProjectSnapshot())
+        let sut = EmptyStateView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try textStrings(in: sut)
+        #expect(strings.contains("Review 2 files"))
+        #expect(strings.contains("Minga edit"))
+        #expect(strings.contains("2"))
+        #expect(strings.contains("Recent files"))
+        #expect(strings.filter { $0 == "All sessions" }.count == 1)
+
+        let emptyState = EmptyStateState()
+        emptyState.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            gitBranch: "main",
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            sections: [
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recent.rawValue, title: "Recent files", items: [], empty: "No files opened in this project yet."),
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recentChats.rawValue, title: "Recent chats", items: [], empty: "No conversations in this folder yet."),
+            ]
+        ))
+        let emptyStrings = try textStrings(in: EmptyStateView(state: emptyState, sendAction: nil).environment(\.themeColors, ThemeColors()))
+        #expect(emptyStrings.contains("No files opened in this project yet."))
+        #expect(emptyStrings.contains("No conversations in this folder yet."))
+    }
+
+    @Test("Plain folder Home shows folder note and Add as project button without git metadata")
+    @MainActor func plainFolderHome() throws {
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.folder.rawValue,
+            title: "scratch-notes",
+            path: "~/Documents/scratch-notes",
+            folderNote: "Not a project folder · no .git or mix.exs marker found",
+            composerTargetLabel: "scratch-notes",
+            composerIsScratch: false,
+            sections: [
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.next.rawValue, title: "Next", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_add", label: "Add as project", detail: "", jumpKey: "", chord: "SPC p a", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.add.rawValue),
+                ]),
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recent.rawValue, title: "Recent files", items: [], empty: "Nothing opened here yet."),
+            ]
+        ))
+        let strings = try textStrings(in: EmptyStateView(state: state, sendAction: nil).environment(\.themeColors, ThemeColors()))
+        #expect(strings.contains("Not a project folder · no .git or mix.exs marker found"))
+        #expect(strings.contains("Add as project"))
+        #expect(!strings.contains("clean"))
+    }
+}
+
+// MARK: - Window-level NewProjectModalView (#6094)
+
+@Suite("NewProjectModalView Structure")
+struct NewProjectModalViewTests {
+    private func textStrings(in view: some View) throws -> [String] {
+        try view.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+    }
+
+    @Test("Hidden modal renders nothing")
+    @MainActor func hiddenModal() throws {
+        let state = NewProjectModalState()
+        let sut = NewProjectModalView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try textStrings(in: sut)
+        #expect(strings.isEmpty)
+    }
+
+    @Test("Valid path preview renders path, steps, Cancel, and Create project")
+    @MainActor func validPathPreview() throws {
+        let state = NewProjectModalState()
+        state.update(snapshot: PreviewFixtures.newProjectModalSnapshot())
+        let sut = NewProjectModalView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try textStrings(in: sut)
+        #expect(strings.contains("~/code/pulse-cli"))
+        #expect(strings.contains("1. mkdir -p"))
+        #expect(strings.contains("2. git init"))
+        #expect(strings.contains("3. Register and open Home"))
+        #expect(strings.contains("Cancel"))
+        #expect(strings.contains("Create project"))
+    }
+
+    @Test("Existing git repo notice, submitting state, and inline failure guardrail render distinctly")
+    @MainActor func modalStates() throws {
+        let state = NewProjectModalState()
+
+        state.update(snapshot: NewProjectModalSnapshot(
+            isExistingGit: true,
+            canSubmit: true,
+            pathText: "~/code/existing-app",
+            resolvedPath: "~/code/existing-app",
+            statusText: "Existing git repository found at ~/code/existing-app.",
+            createHint: "Will register this folder and open Project Home without re-running git init.",
+            submitLabel: "Open project"
+        ))
+        var strings = try textStrings(in: NewProjectModalView(state: state, sendAction: nil).environment(\.themeColors, ThemeColors()))
+        #expect(strings.contains("Existing git repository found at ~/code/existing-app."))
+        #expect(strings.contains("Open project"))
+
+        state.update(snapshot: NewProjectModalSnapshot(
+            submitting: true,
+            canSubmit: false,
+            pathText: "~/code/pulse-cli",
+            statusText: "Creating directory and initializing git repository…",
+            submitLabel: "Creating…",
+            submitKey: ""
+        ))
+        strings = try textStrings(in: NewProjectModalView(state: state, sendAction: nil).environment(\.themeColors, ThemeColors()))
+        #expect(strings.contains("Creating directory and initializing git repository…"))
+        #expect(strings.contains("Creating…"))
+
+        state.update(snapshot: NewProjectModalSnapshot(
+            canSubmit: false,
+            pathText: "~",
+            error: "Pick a dedicated subfolder instead of ~.",
+            submitLabel: "Create project"
+        ))
+        strings = try textStrings(in: NewProjectModalView(state: state, sendAction: nil).environment(\.themeColors, ThemeColors()))
+        #expect(strings.contains("Pick a dedicated subfolder instead of ~."))
+    }
+}
