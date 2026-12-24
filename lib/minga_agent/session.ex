@@ -770,6 +770,15 @@ defmodule MingaAgent.Session do
 
   def set_archived(%ConnectionTarget{}, _archived?), do: {:error, :unsupported_session}
 
+  @doc "Toggles archive status atomically inside the session for the exact displayed local saved conversation."
+  @spec toggle_archived(ConnectionTarget.t()) :: {:ok, boolean()} | {:error, term()}
+  def toggle_archived(%ConnectionTarget{session: session} = target)
+      when node(session) == node() do
+    GenServer.call(session, {:toggle_archived, target})
+  end
+
+  def toggle_archived(%ConnectionTarget{}), do: {:error, :unsupported_session}
+
   @type composer_draft_operation ::
           :read
           | {:save, SessionStore.draft_revision(), DraftSnapshot.t() | nil}
@@ -3241,6 +3250,19 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:set_archived, _target, _archived?}, _from, state),
+    do: {:reply, {:error, :unsupported_session}, state}
+
+  defp session_call({:toggle_archived, target}, {caller, _tag}, state)
+       when node(caller) == node() do
+    next = not state.archived?
+
+    case set_saved_archive_status(state, target, next) do
+      :ok -> {:reply, {:ok, next}, %{state | archived?: next}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call({:toggle_archived, _target}, _from, state),
     do: {:reply, {:error, :unsupported_session}, state}
 
   defp session_call(:metadata, _from, state) do

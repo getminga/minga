@@ -717,7 +717,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
                selected: 0,
                actions: [
                  %EmptyList.Action{id: "agent_new_task", key: "c", label: "New background agent"},
-                 %EmptyList.Action{id: "agent_session_history", key: "SPC a S h"}
+                 %EmptyList.Action{id: "agent_session_history", key: "SPC a a"}
                ]
              }
            } = drawer(ctx)

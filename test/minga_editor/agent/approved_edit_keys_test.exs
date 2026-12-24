@@ -91,7 +91,7 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
     assert editor_mode(ctx) == :normal
 
     ref = Process.monitor(session)
-    send_keys_sync(ctx, "<SPC>aSs")
+    send_keys_sync(ctx, "<SPC>av<Esc><Esc><SPC>mx")
     assert_receive {:DOWN, ^ref, :process, ^session, _reason}
 
     send_keys_sync(ctx, ":")

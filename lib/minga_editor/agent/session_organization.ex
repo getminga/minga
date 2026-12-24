@@ -6,26 +6,29 @@ defmodule MingaEditor.Agent.SessionOrganization do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State
+  alias MingaEditor.State.{Conversation, Conversations}
 
   @type origin :: %{target: ConnectionTarget.t()}
-  @type change :: {:rename, String.t()} | {:archive, boolean()}
+  @type change :: {:rename, String.t()} | {:archive, boolean()} | :toggle_archive
   @type result :: :ok | {:ok, String.t()} | {:error, term()}
 
   @doc "Captures the exact displayed local conversation."
   @spec origin(State.t()) :: origin() | nil
-  def origin(%State{
-        shell_runtime: runtime,
-        workspace: %{
-          agent_ui: %{
-            connection: %{
-              target: %ConnectionTarget{session: session} = target,
-              persistent_drafts?: true
+  def origin(
+        %State{
+          shell_runtime: runtime,
+          workspace: %{
+            agent_ui: %{
+              connection: %{
+                target: %ConnectionTarget{session: session} = target,
+                persistent_drafts?: true
+              }
             }
           }
-        }
-      })
+        } = state
+      )
       when node(session) == node() do
-    case Runtime.active_session(runtime) do
+    case active_session(state, runtime) do
       ^session -> %{target: target}
       _other -> nil
     end
@@ -33,16 +36,36 @@ defmodule MingaEditor.Agent.SessionOrganization do
 
   def origin(_state), do: nil
 
+  @spec active_session(State.t(), Runtime.t()) :: pid() | nil
+  defp active_session(state, runtime) do
+    with id when is_binary(id) <- Conversations.focused_id(state),
+         {:ok, %Conversation{session: session}} <- Conversations.fetch(state, id) do
+      session
+    else
+      _none -> Runtime.active_session(runtime)
+    end
+  end
+
+  @doc "Toggles archive status on the exact displayed local saved Agent session."
+  @spec toggle_archive(State.t()) :: State.t()
+  def toggle_archive(state) do
+    case origin(state) do
+      nil ->
+        NoticeWorkflow.publish(state, "Open a saved local agent to change its archive status.")
+
+      displayed ->
+        start(state, displayed, :toggle_archive)
+    end
+  end
+
   @doc "Schedules one metadata update without blocking the editor or retargeting after a switch."
   @spec start(State.t(), origin(), change()) :: State.t()
   def start(state, %{target: target} = displayed, change) do
     editor = self()
 
     work = fn ->
-      send(
-        editor,
-        {:agent_session_organization_result, displayed, change, apply_change(target, change)}
-      )
+      {resolved_change, result} = apply_change(target, change)
+      send(editor, {:agent_session_organization_result, displayed, resolved_change, result})
     end
 
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
@@ -64,15 +87,28 @@ defmodule MingaEditor.Agent.SessionOrganization do
     end
   end
 
-  @spec apply_change(ConnectionTarget.t(), change()) :: result()
-  defp apply_change(target, change) do
-    case change do
-      {:rename, title} -> Session.rename_conversation(target, title)
-      {:archive, archived?} -> Session.set_archived(target, archived?)
+  @spec apply_change(ConnectionTarget.t(), change()) :: {change(), result()}
+  defp apply_change(target, :toggle_archive) do
+    case Session.toggle_archived(target) do
+      {:ok, archived?} -> {{:archive, archived?}, :ok}
+      {:error, _reason} = error -> {{:archive, true}, error}
     end
   catch
-    :exit, {:timeout, _call} -> {:error, :unconfirmed}
-    :exit, _reason -> {:error, :stale_target}
+    :exit, {:timeout, _call} -> {{:archive, true}, {:error, :unconfirmed}}
+    :exit, _reason -> {{:archive, true}, {:error, :stale_target}}
+  end
+
+  defp apply_change(target, change) do
+    result =
+      case change do
+        {:rename, title} -> Session.rename_conversation(target, title)
+        {:archive, archived?} -> Session.set_archived(target, archived?)
+      end
+
+    {change, result}
+  catch
+    :exit, {:timeout, _call} -> {change, {:error, :unconfirmed}}
+    :exit, _reason -> {change, {:error, :stale_target}}
   end
 
   @spec message(change(), result()) :: String.t()

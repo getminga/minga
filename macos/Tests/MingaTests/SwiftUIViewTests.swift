@@ -1635,8 +1635,8 @@ struct AgentChatViewTests {
         #expect(!strings.contains("Anthropic:Claude Sonnet 4"))
 
         let pill = try body.find(ViewType.Button.self) { (try? $0.accessibilityLabel().string()) == "Agent model" }
-        #expect(try pill.accessibilityHint().string().contains("SPC a S m"))
-        #expect(try pill.accessibilityHint().string().contains("SPC a S t"))
+        #expect(try pill.accessibilityHint().string().contains("SPC m m"))
+        #expect(try pill.accessibilityHint().string().contains("SPC m t"))
         let hoverStrings = try AgentModelHoverCard(state: state)
             .environment(\.themeColors, ThemeColors())
             .inspect()
@@ -1645,8 +1645,8 @@ struct AgentChatViewTests {
         #expect(hoverStrings.contains("Anthropic"))
         #expect(hoverStrings.contains("Claude Sonnet 4"))
         #expect(hoverStrings.contains("High"))
-        #expect(hoverStrings.contains("SPC a S m"))
-        #expect(hoverStrings.contains("SPC a S t"))
+        #expect(hoverStrings.contains("SPC m m"))
+        #expect(hoverStrings.contains("SPC m t"))
         // The levels are chosen from the model list, so there is no separate thinking menu.
         #expect(body.findAll(ViewType.Menu.self).allSatisfy { (try? $0.accessibilityLabel().string()) != "Agent thinking level" })
     }
@@ -3605,8 +3605,8 @@ struct AgentToolOutcomeViewTests {
         #expect(strings.contains("Low"))
         #expect(strings.contains("Context"))
         #expect(strings.contains("38k of 200k"))
-        #expect(strings.contains("SPC a S m"))
-        #expect(strings.contains("SPC a S t"))
+        #expect(strings.contains("SPC m m"))
+        #expect(strings.contains("SPC m t"))
     }
 
     @Test("Approval pill buttons stay single-line at 220, 320, and 760 point workspace widths",

@@ -295,7 +295,9 @@ defmodule Minga.Test.KeyGrammar do
   @leader_aliases [
     {"SPC /", "SPC s p", "Doom binds both SPC / and SPC s p to project search"},
     {"SPC SPC", "SPC p f", "Doom binds both SPC SPC and SPC p f to find file in project"},
-    {"SPC ,", "SPC b b", "Doom binds both SPC , and SPC b b to switch buffer"}
+    {"SPC ,", "SPC b b", "Doom binds both SPC , and SPC b b to switch buffer"},
+    {"SPC '", "SPC a a",
+     "Quick alias for switching between live, saved, and archived agent sessions"}
   ]
 
   # ── Normal mode aliases ─────────────────────────────────────────────────────

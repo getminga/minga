@@ -11,9 +11,9 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilder do
   alias MingaEditor.RenderModel.UI.WhichKeyBuilder
   alias MingaEditor.UI.WhichKey.Binding
 
-  @spec build(Bindings.node_t(), Bindings.node_t()) :: [ConfigState.menu_item()]
-  def build(%Bindings.Node{} = leader_trie, filetype_trie \\ Bindings.new()),
-    do: leader_trie |> Bindings.with_filetype_group(filetype_trie) |> items([])
+  @spec build(Bindings.node_t(), Bindings.node_t(), String.t() | nil) :: [ConfigState.menu_item()]
+  def build(%Bindings.Node{} = leader_trie, mode_leader_trie \\ Bindings.new(), label \\ nil),
+    do: leader_trie |> Bindings.with_filetype_group(mode_leader_trie, label) |> items([])
 
   @spec items(Bindings.node_t(), [String.t()]) :: [ConfigState.menu_item()]
   defp items(node, prefix) do

@@ -190,7 +190,7 @@ pub fn model_tooltip(chat: &Chat) -> String {
             lines.push(format!("Context: {text}"));
         }
     }
-    lines.push("Pick model and thinking (SPC a S m)".to_string());
+    lines.push("Pick model and thinking (SPC m m)".to_string());
     lines.join("\n")
 }
 
@@ -337,19 +337,19 @@ pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 5] = [
     (
         "agent_checklist",
         "Tasks",
-        "Inspect Agent checklist (SPC a S k)",
+        "Inspect Agent checklist (SPC m k)",
         "Agent checklist",
     ),
     (
         "agent_queued_inputs",
         "Queued Inputs",
-        "Inspect queued Agent inputs (SPC a q q)",
+        "Inspect queued Agent inputs (SPC m q)",
         "Queued Agent inputs",
     ),
     (
         "agent_retained_history",
         "Retained History",
-        "Read retained messages (SPC a S H)",
+        "Read retained messages (SPC m h)",
         "Retained Agent history",
     ),
     (
@@ -1732,8 +1732,8 @@ impl AgentComposer {
             .spacing(metrics::spacing::LG as i32)
             .css_classes(["minga-model-hover-footer"])
             .build();
-        footer.append(&build_hover_key_hint("SPC a S m", "model"));
-        footer.append(&build_hover_key_hint("SPC a S t", "thinking"));
+        footer.append(&build_hover_key_hint("SPC m m", "model"));
+        footer.append(&build_hover_key_hint("SPC m t", "thinking"));
         self.model_hover_box.append(&footer);
     }
 
@@ -2108,7 +2108,7 @@ mod tests {
              Model: Claude Sonnet 5\n\
              Thinking: Low\n\
              Context: 38,000 reported by the provider of a 200,000-token window\n\
-             Pick model and thinking (SPC a S m)"
+             Pick model and thinking (SPC m m)"
         );
 
         // Falls back to label when detail is empty, and omits thinking when no options
@@ -2122,7 +2122,7 @@ mod tests {
             "Provider: Anthropic\n\
              Model: Claude Sonnet 5\n\
              Context: ~900 context \u{b7} limit unknown\n\
-             Pick model and thinking (SPC a S m)"
+             Pick model and thinking (SPC m m)"
         );
     }
 

@@ -61,7 +61,9 @@ defmodule Minga.Keymap.DefaultsTest do
     {~k(s u), :timeline_toggle},
     {~k(h a), :apropos},
     {~k(f o), :remote_find_file},
-    # SPC a: everyday keys
+    # SPC a: global agent keys
+    {~k('), :agent_session_history},
+    {~k(a a), :agent_session_history},
     {~k(a l), :agent_tasks},
     {~k(a n), :agent_new_session},
     {~k(a t), :agent_new_task},
@@ -73,29 +75,29 @@ defmodule Minga.Keymap.DefaultsTest do
     {~k(a e), :inline_edit},
     {~k(a W), :code_why},
     {~k(a A), :code_autobiography},
-    # SPC a q: Queue
-    {~k(a q q), :agent_queued_inputs},
-    {~k(a q f), :agent_queue_follow_up},
     # SPC a x: Context
     {~k(a x b), :agent_attach_buffer},
     {~k(a x f), :agent_attach_file},
     {~k(a x d), :agent_attach_diagnostics},
-    {~k(a x l), :agent_draft_attachments},
-    # SPC a S: Session
-    {~k(a S h), :agent_session_history},
-    {~k(a S R), :agent_session_rename},
-    {~k(a S m), :agent_pick_model},
-    {~k(a S t), :agent_pick_thinking},
-    {~k(a S l), :agent_start_session_picker},
-    {~k(a S H), :agent_retained_history},
-    {~k(a S k), :agent_checklist},
-    {~k(a S s), :agent_stop_session}
+    {~k(a x l), :agent_draft_attachments}
   ]
 
   # Keys docs/design/keys.md retires: they do nothing and are gone from which-key.
   @retired [
     ~k(a P),
-    ~k(a a),
+    ~k(a q),
+    ~k(a q q),
+    ~k(a q f),
+    ~k(a S),
+    ~k(a S f),
+    ~k(a S h),
+    ~k(a S R),
+    ~k(a S m),
+    ~k(a S t),
+    ~k(a S l),
+    ~k(a S H),
+    ~k(a S k),
+    ~k(a S s),
     ~k(a c),
     ~k(a Q),
     ~k(a o),
@@ -128,9 +130,7 @@ defmodule Minga.Keymap.DefaultsTest do
 
   @groups [
     {~k(a), "Agent"},
-    {~k(a q), "Queue"},
     {~k(a x), "Context"},
-    {~k(a S), "Agent"},
     {~k(f), "Files"},
     {~k(b), "Buffers"},
     {~k(w), "Windows"},
@@ -158,17 +158,15 @@ defmodule Minga.Keymap.DefaultsTest do
       end
     end
 
-    test "SPC a keeps its everyday keys to sixteen and three groups" do
+    test "SPC a keeps its global keys flat with only the Context group" do
       {:prefix, a_node} = Bindings.lookup(Defaults.leader_trie(), {?a, 0})
       children = Bindings.children(a_node)
 
       groups = for {key, label, :group} <- children, do: {key, label}
       commands = for {_key, _label, :command} <- children, do: :command
 
-      assert Enum.sort(groups) ==
-               Enum.sort([{{?q, 0}, "Queue"}, {{?x, 0}, "Context"}, {{?S, 0}, "Agent"}])
-
-      assert length(commands) in 10..16
+      assert groups == [{{?x, 0}, "Context"}]
+      assert length(commands) in 10..17
     end
 
     test "groups carry Title Case labels and never a leading +" do

@@ -262,12 +262,12 @@ defmodule Minga.Mode.NormalTest do
     test "backspace goes up one leader level, and closes which-key at SPC" do
       {:execute, {:leader_start, root}, at_root, :preserve_count} = handle({32, 0})
       {:execute, {:leader_progress, minga}, at_a, :preserve_count} = handle({?a, 0}, at_root)
-      {:execute, {:leader_progress, queue}, at_q, :preserve_count} = handle({?q, 0}, at_a)
+      {:execute, {:leader_progress, context}, at_x, :preserve_count} = handle({?x, 0}, at_a)
 
-      assert at_q.leader_node == queue
-      assert at_q.leader_keys == ["q", "a", "SPC"]
+      assert at_x.leader_node == context
+      assert at_x.leader_keys == ["x", "a", "SPC"]
 
-      {:execute, {:leader_progress, ^minga}, back_to_a, :preserve_count} = handle({127, 0}, at_q)
+      {:execute, {:leader_progress, ^minga}, back_to_a, :preserve_count} = handle({127, 0}, at_x)
       assert back_to_a.leader_keys == ["a", "SPC"]
 
       {:execute, {:leader_progress, ^root}, back_to_root, :preserve_count} =

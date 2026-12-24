@@ -2596,6 +2596,7 @@ defmodule MingaEditor do
   def refresh_gui_config_state(%MingaEditor.State{frontend: %{capabilities: caps}} = state) do
     if MingaEditor.Frontend.gui?(caps) do
       buffer = state.workspace.buffers.active
+      scope = state.workspace.keymap_scope
       filetype = gui_menu_filetype(buffer)
 
       snapshot =
@@ -2604,9 +2605,9 @@ defmodule MingaEditor do
           state.interaction.keymap_server
         )
         |> MingaEditor.RenderModel.UI.ConfigStateBuilder.from_wire()
-        |> put_gui_leader_menu(state.interaction.keymap_server, filetype)
+        |> put_gui_leader_menu(state)
 
-      cache_gui_config(state, snapshot, {buffer, filetype})
+      cache_gui_config(state, snapshot, {buffer, scope, filetype})
     else
       state
     end
@@ -2614,7 +2615,7 @@ defmodule MingaEditor do
     :exit, _ -> state
   end
 
-  @doc "Refreshes the native menu when the active buffer changes or its filetype is invalidated."
+  @doc "Refreshes the native menu when the active buffer, scope, or filetype changes."
   @spec refresh_gui_leader_menu(EditorState.t(), :active_buffer | pid() | nil) :: EditorState.t()
   def refresh_gui_leader_menu(state, source \\ :active_buffer)
 
@@ -2622,7 +2623,10 @@ defmodule MingaEditor do
     do: state
 
   def refresh_gui_leader_menu(
-        %{workspace: %{buffers: %{active: buffer}}, appearance: %{gui_menu_source: {buffer, _}}} =
+        %{
+          workspace: %{buffers: %{active: buffer}, keymap_scope: scope},
+          appearance: %{gui_menu_source: {buffer, scope, _}}
+        } =
           state,
         :active_buffer
       ),
@@ -2632,27 +2636,24 @@ defmodule MingaEditor do
     do: refresh_gui_leader_menu(state, state.workspace.buffers.active)
 
   def refresh_gui_leader_menu(
-        %{workspace: %{buffers: %{active: buffer}}, appearance: appearance} = state,
+        %{
+          workspace: %{buffers: %{active: buffer}, keymap_scope: scope},
+          appearance: appearance
+        } = state,
         buffer
       ) do
     filetype = gui_menu_filetype(buffer)
-    source = {buffer, filetype}
+    source = {buffer, scope, filetype}
 
     case appearance.gui_menu_source do
       ^source ->
         state
 
-      {_old_buffer, ^filetype} ->
+      {_old_buffer, ^scope, ^filetype} ->
         cache_gui_config(state, appearance.gui_config_state, source)
 
-      {_old_buffer, _old_filetype} ->
-        snapshot =
-          put_gui_leader_menu(
-            appearance.gui_config_state,
-            state.interaction.keymap_server,
-            filetype
-          )
-
+      {_old_buffer, _old_scope, _old_filetype} ->
+        snapshot = put_gui_leader_menu(appearance.gui_config_state, state)
         cache_gui_config(state, snapshot, source)
     end
   catch
@@ -2670,13 +2671,16 @@ defmodule MingaEditor do
     :exit, _ -> :text
   end
 
-  @spec put_gui_leader_menu(Minga.RenderModel.UI.ConfigState.t(), Minga.Keymap.server(), atom()) ::
+  @spec put_gui_leader_menu(Minga.RenderModel.UI.ConfigState.t(), EditorState.t()) ::
           Minga.RenderModel.UI.ConfigState.t()
-  defp put_gui_leader_menu(snapshot, keymap, filetype) do
+  defp put_gui_leader_menu(snapshot, state) do
+    {mode_leader_trie, label} = MingaEditor.Commands.mode_leader_for(state)
+
     items =
       MingaEditor.RenderModel.UI.LeaderMenuBuilder.build(
-        Minga.Keymap.leader_trie(keymap),
-        Minga.Keymap.filetype_trie(keymap, filetype)
+        Minga.Keymap.leader_trie(state.interaction.keymap_server),
+        mode_leader_trie,
+        label
       )
 
     MingaEditor.RenderModel.UI.ConfigStateBuilder.with_leader_menu(snapshot, items)

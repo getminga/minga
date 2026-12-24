@@ -2809,12 +2809,16 @@ defmodule MingaEditor.Commands.Agent do
         execute: &MingaEditor.UI.Prompt.AgentSessionRename.open/1
       },
       %Minga.Command{
-        name: :agent_session_history,
-        description: "Resume an agent",
+        name: :agent_session_archive,
+        description: "Archive or unarchive agent",
         requires_buffer: false,
-        execute: fn state ->
-          MingaEditor.UI.Picker.AgentSessionSource.open(state, %{persisted_only: true})
-        end
+        execute: &MingaEditor.Agent.SessionOrganization.toggle_archive/1
+      },
+      %Minga.Command{
+        name: :agent_session_history,
+        description: "Switch agent",
+        requires_buffer: false,
+        execute: &MingaEditor.UI.Picker.AgentSessionSource.open/1
       }
     ]
 

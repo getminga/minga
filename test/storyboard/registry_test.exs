@@ -233,7 +233,7 @@ defmodule Minga.Storyboard.RegistryTest do
     Explorer.with_session(
       fn -> Registry.drive("minga.conversation.folder_recovery") end,
       fn session ->
-        queue = session |> Session.press("SPC a q q") |> Session.model()
+        queue = session |> Session.press("SPC m q") |> Session.model()
         assert Registry.classify(queue) == "minga.queue.empty"
       end
     )

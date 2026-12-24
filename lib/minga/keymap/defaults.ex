@@ -147,7 +147,9 @@ defmodule Minga.Keymap.Defaults do
     {~k(o r), :tree_reveal_active, "Reveal file in tree"},
     {~k(o s), :sidebar_picker, "Sidebars"},
 
-    # ── Agent (SPC a): everyday keys at the top, the rest in three groups ────
+    # ── Agent (SPC a): global keys across views; mode-local actions live under SPC m
+    {~k('), :agent_session_history, "Switch agent"},
+    {~k(a a), :agent_session_history, "Switch agent"},
     {~k(a l), :agent_tasks, "Agents"},
     {~k(a i), :agent_inspect_subagent, "Inspect subagent"},
     {~k(a n), :agent_new_session, "New agent"},
@@ -165,26 +167,11 @@ defmodule Minga.Keymap.Defaults do
     {~k(a W), :code_why, "Why this line"},
     {~k(a A), :code_autobiography, "Code autobiography"},
 
-    # SPC a q: Queue
-    {~k(a q q), :agent_queued_inputs, "Open queue"},
-    {~k(a q f), :agent_queue_follow_up, "Queue as follow-up"},
-
     # SPC a x: Context
     {~k(a x b), :agent_attach_buffer, "Attach this buffer"},
     {~k(a x f), :agent_attach_file, "Attach a project file"},
     {~k(a x d), :agent_attach_diagnostics, "Attach diagnostics"},
     {~k(a x l), :agent_draft_attachments, "List attachments"},
-
-    # SPC a S: Agent
-    {~k(a S f), :agent_folder_recovery, "New agent in folder…"},
-    {~k(a S h), :agent_session_history, "Resume an agent"},
-    {~k(a S R), :agent_session_rename, "Rename agent"},
-    {~k(a S m), :agent_pick_model, "Pick model"},
-    {~k(a S t), :agent_pick_thinking, "Pick thinking level"},
-    {~k(a S l), :agent_start_session_picker, "Pick where it runs"},
-    {~k(a S H), :agent_retained_history, "Read retained messages"},
-    {~k(a S k), :agent_checklist, "Inspect checklist"},
-    {~k(a S s), :agent_stop_session, "Stop agent"},
 
     # ── Pinned files (SPC 1..4; ⌘1 to ⌘4 on macOS are menu aliases) ──────────
     {~k(1), :pinned_goto_1, "Pinned 1"},
@@ -223,9 +210,7 @@ defmodule Minga.Keymap.Defaults do
     {~k(!), "Error card"},
     {~k(o), "Open"},
     {~k(a), "Agent"},
-    {~k(a q), "Queue"},
     {~k(a x), "Context"},
-    {~k(a S), "Agent"},
     {~k(t), "Toggles"},
     {~k(m), "Filetype"},
     {~k(m t), "Test"}
@@ -240,14 +225,14 @@ defmodule Minga.Keymap.Defaults do
     "" => [
       {"Core", ~w(a s c g f p)},
       {"Workspace", ~w(b w o t m)},
-      {"Often", ["SPC", ",", "/", ":", ";", "!"]},
+      {"Often", ["SPC", ",", "'", "/", ":", ";", "!"]},
       {"Pinned & App", ~w(1 2 3 4 h q)}
     ],
     "a" => [
-      {"Agents", ~w(l t i s)},
-      {"Agent", ~w(n v ? e q)},
+      {"Agents", ~w(a l t i s)},
+      {"Agent", ~w(n v ? e)},
       {"Changes", ~w(r y d u)},
-      {"More", ~w(x S W A)}
+      {"More", ~w(x W A)}
     ]
   }
 
@@ -273,9 +258,7 @@ defmodule Minga.Keymap.Defaults do
     "p" => "file",
     "m" => "code",
     "m t" => "check",
-    "a q" => "queue",
-    "a x" => "copy",
-    "a S" => "agent"
+    "a x" => "copy"
   }
 
   @command_icons %{
@@ -393,6 +376,7 @@ defmodule Minga.Keymap.Defaults do
     agent_folder_recovery: "open",
     agent_session_history: "list",
     agent_session_rename: "edit",
+    agent_session_archive: "toggles",
     agent_pick_model: "spark",
     agent_pick_thinking: "toggles",
     agent_start_session_picker: "terminal",

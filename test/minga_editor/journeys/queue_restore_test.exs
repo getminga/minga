@@ -45,7 +45,7 @@ defmodule MingaEditor.Journeys.QueueRestoreTest do
         agent_arrival_budget_ms: 4_000
       )
 
-    send_keys_async(ctx, "<SPC>aSh")
+    send_keys_async(ctx, "<SPC>aa")
     send(ctx.editor, {:minga_input, {:paste_event, title}})
 
     wait_until(ctx, fn state ->

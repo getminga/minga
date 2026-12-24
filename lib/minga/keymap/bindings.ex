@@ -77,20 +77,29 @@ defmodule Minga.Keymap.Bindings do
     %Node{}
   end
 
-  @doc "Uses the active filetype's `SPC m` bindings when it declares any, otherwise the global group."
-  @spec effective_filetype_group(node_t(), node_t()) :: node_t()
-  def effective_filetype_group(global, %Node{children: children}) when map_size(children) == 0,
-    do: global
+  @doc "Uses the active mode leader's `SPC m` bindings (and optional label) when it declares any, otherwise the global group."
+  @spec effective_filetype_group(node_t(), node_t(), String.t() | nil) :: node_t()
+  def effective_filetype_group(global, filetype, label \\ nil)
 
-  def effective_filetype_group(%Node{} = global, %Node{children: children}),
+  def effective_filetype_group(global, %Node{children: children}, _label)
+      when map_size(children) == 0,
+      do: global
+
+  def effective_filetype_group(%Node{} = global, %Node{children: children}, nil),
     do: %{global | children: children}
 
-  @doc "Projects the active filetype into the root before its reachable groups are enumerated."
-  @spec with_filetype_group(node_t(), node_t()) :: node_t()
-  def with_filetype_group(%Node{children: children} = root, %Node{} = filetype) do
+  def effective_filetype_group(%Node{} = global, %Node{children: children}, label)
+      when is_binary(label),
+      do: %{global | children: children, description: label}
+
+  @doc "Projects the active mode leader (and optional label) into the root before its reachable groups are enumerated."
+  @spec with_filetype_group(node_t(), node_t(), String.t() | nil) :: node_t()
+  def with_filetype_group(root, filetype, label \\ nil)
+
+  def with_filetype_group(%Node{children: children} = root, %Node{} = filetype, label) do
     case Map.fetch(children, {?m, 0}) do
       {:ok, %Node{command: nil} = group} ->
-        case effective_filetype_group(group, filetype) do
+        case effective_filetype_group(group, filetype, label) do
           ^group -> root
           effective -> %{root | children: Map.put(children, {?m, 0}, effective)}
         end

@@ -27,7 +27,7 @@ Key notation. Keys are compared in one canonical form: tokens separated by singl
 
 Where the shipped keys come from:
 
-- `~k(...)` and `~K(...)` in lib/minga/keymap/defaults.ex, normal_prefixes.ex, shared_groups.ex, prompt_keys.ex and scope/*.ex. Entries inside `@leader_bindings` and `@group_prefixes` get the `SPC` prefix; entries inside `filetype_bindings/0` get `SPC m`.
+- `~k(...)` and `~K(...)` in lib/minga/keymap/defaults.ex, normal_prefixes.ex, shared_groups.ex, prompt_keys.ex and scope/*.ex. Entries inside `@leader_bindings` and `@group_prefixes` get the `SPC` prefix; entries inside `filetype_bindings/0` or `localleader_trie/0` get `SPC m`.
 - Raw tuples such as `[{@enter, @ctrl}]` in the same files.
 - ⌘ chords from `keyboardShortcut(...)` and `keyEquivalent:` in macos/Sources (Swift menu commands).
 - Ex commands from `do_parse("...")` heads in lib/minga/command/parser.ex; slash commands from `name: "..."` in lib/minga_editor/agent/slash_command.ex.
@@ -171,6 +171,11 @@ def shipped_keys(keys: KeySets) -> None:
                 elif prefix == "SPC" and line.startswith("  ]"):
                     prefix = ""
                 elif prefix == "SPC m" and re.match(r"  (def|defp|@doc|@spec) ", line) and "filetype_bindings" not in line:
+                    prefix = ""
+            elif path.parent.name == "scope":
+                if stripped.startswith(("def localleader_keymap", "defp localleader_trie")):
+                    prefix = "SPC m"
+                elif prefix == "SPC m" and re.match(r"  (def|defp|@doc|@spec|@impl) ", line):
                     prefix = ""
             for body in SIGIL_RE.findall(line):
                 seq = sigil_keys(body)

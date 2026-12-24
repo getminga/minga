@@ -61,6 +61,7 @@ defmodule MingaEditor.Commands do
   alias MingaEditor.State, as: EditorState
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
+  alias Minga.Keymap.Scope
   alias Minga.Mode
   alias Minga.Parser.Manager, as: ParserManager
   alias MingaEditor.Input.ParserQuery
@@ -223,7 +224,7 @@ defmodule MingaEditor.Commands do
   def execute(state, {:leader_start, node}) do
     node =
       if Minga.Editing.mode(state) == :normal,
-        do: leader_with_filetype(state, node),
+        do: leader_with_mode_leader(state, node),
         else: node
 
     state
@@ -243,14 +244,14 @@ defmodule MingaEditor.Commands do
   def execute(state, {:leader_start, node, prefix_keys}) when is_list(prefix_keys) do
     MingaEditor.Shell.Traditional.WhichKeyWorkflow.begin(
       state,
-      leader_with_filetype(state, node),
+      leader_with_mode_leader(state, node),
       prefix_keys
     )
   end
 
   # A CUA chord may enter a raw group directly, without reading the assembled root.
   def execute(state, {:leader_progress, node, prefix_keys}) when is_list(prefix_keys) do
-    {node, label} = filetype_group(state, prefix_keys, node)
+    {node, label} = mode_leader_group(state, prefix_keys, node)
     MingaEditor.Shell.Traditional.WhichKeyWorkflow.progress(state, node, prefix_keys, label)
   end
 
@@ -1193,7 +1194,24 @@ defmodule MingaEditor.Commands do
     Enum.at(candidates, idx)
   end
 
-  # ── Filetype trie substitution ────────────────────────────────────────────
+  # ── Mode leader (`SPC m`) resolution ───────────────────────────────────────
+
+  @doc """
+  Resolves the active `SPC m` mode leader trie and optional group label.
+
+  Checks the active keymap scope's `c:Minga.Keymap.Scope.localleader_keymap/1` first, then falls back to the active buffer's filetype trie. When a scope provides bindings, the label is that scope's `c:Minga.Keymap.Scope.display_name/0`; otherwise `label` is `nil` so the default `"Filetype"` label applies.
+  """
+  @spec mode_leader_for(EditorState.t()) :: {Bindings.node_t(), String.t() | nil}
+  def mode_leader_for(state) do
+    scope = state.workspace.keymap_scope
+    scope_trie = Scope.mode_leader_trie(scope, keymap_server: state.interaction.keymap_server)
+
+    if map_size(scope_trie.children) > 0 do
+      {scope_trie, Scope.mode_leader_label(scope)}
+    else
+      {filetype_trie_for(state, current_filetype(state)), nil}
+    end
+  end
 
   @spec leader_keys_from_mode(EditorState.t()) :: [String.t()]
   defp leader_keys_from_mode(state) do
@@ -1203,16 +1221,17 @@ defmodule MingaEditor.Commands do
     end
   end
 
-  # The filetype trie has no description of its own, so the crumb keeps the leader's name for `SPC m`.
-  @spec filetype_group(EditorState.t(), [String.t()], Bindings.node_t()) ::
+  # The mode leader trie has no description of its own, so the crumb uses the
+  # scope's display name or falls back to the leader's name for `SPC m`.
+  @spec mode_leader_group(EditorState.t(), [String.t()], Bindings.node_t()) ::
           {Bindings.node_t(), String.t() | nil}
-  defp filetype_group(state, ["SPC", "m"], node) do
-    ft_trie = filetype_trie_for(state, current_filetype(state))
-    label = filetype_group_label(state)
-    {Bindings.effective_filetype_group(node, ft_trie), label}
+  defp mode_leader_group(state, ["SPC", "m"], node) do
+    {trie, scope_label} = mode_leader_for(state)
+    label = scope_label || filetype_group_label(state)
+    {Bindings.effective_filetype_group(node, trie, scope_label), label}
   end
 
-  defp filetype_group(_state, _prefix_keys, node), do: {node, nil}
+  defp mode_leader_group(_state, _prefix_keys, node), do: {node, nil}
 
   @spec filetype_group_label(EditorState.t()) :: String.t() | nil
   defp filetype_group_label(state) do
@@ -1224,9 +1243,10 @@ defmodule MingaEditor.Commands do
     :exit, _ -> nil
   end
 
-  @spec leader_with_filetype(EditorState.t(), Bindings.node_t()) :: Bindings.node_t()
-  defp leader_with_filetype(state, root) do
-    Bindings.with_filetype_group(root, filetype_trie_for(state, current_filetype(state)))
+  @spec leader_with_mode_leader(EditorState.t(), Bindings.node_t()) :: Bindings.node_t()
+  defp leader_with_mode_leader(state, root) do
+    {trie, label} = mode_leader_for(state)
+    Bindings.with_filetype_group(root, trie, label)
   end
 
   @spec current_filetype(EditorState.t()) :: atom()

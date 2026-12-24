@@ -140,13 +140,13 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 
 | Keys | Action |
 |------|--------|
+| `SPC a a` / `SPC '` | Switch between live, saved, and archived agents |
 | `SPC a l` | Open the [agents drawer](#in-the-agents-drawer), or close it when it has the keyboard |
 | `SPC a v` | Open the [agent split](#in-the-agent-split) beside your file, or close the focused agent view. With no file in front, such as on the project home, the agent view fills the window, and closing it returns to the home. From a source jump, reopen the same agent and its unsent draft |
 | `SPC a i` | Inspect the subagents of the agent's latest `task` call beside it |
 | `SPC a n` | New agent: a new, empty agent with the composer focused. It always fills the window; a file behind it shows again when you close it. With no file in front, `SPC a v` does the same |
 | `SPC a t` | New background agent: start beside what you are doing, with any Visual selection captured as context |
 | `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened. With none on screen, either brings back the last one |
-| `SPC a S f` | Choose a folder-blocked tool step and open a new agent with the original request as an unsent draft |
 | `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the agent shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
 | `SPC a ?` | Ask about the current line or the selection, inline |
 | `SPC a e` | Rewrite the selection, inline |
@@ -157,20 +157,10 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 | `.` | Repeat the last successful file Keep or Reject at a new cursor position. A count such as `2SPC a y` applies to distinct changes in file order, and a count on `.` overrides the original count |
 | `SPC a W` | Why is this line like this? |
 | `SPC a A` | Code autobiography |
-| `SPC a q q` | Focus `*minga-queue*` inside the agent view |
-| `SPC a q f` | Queue the composer's text as a follow-up |
 | `SPC a x b` | Attach this buffer to your next message |
 | `SPC a x f` | Attach a project file |
 | `SPC a x d` | Attach this file's diagnostics |
 | `SPC a x l` | List the attachments on your draft |
-| `SPC a S h` | Resume an earlier agent |
-| `SPC a S H` | Read retained messages |
-| `SPC a S R` | Rename the agent |
-| `SPC a S m` | Pick the model |
-| `SPC a S t` | Pick the thinking level |
-| `SPC a S l` | Pick where the agent runs, on this machine or a remote one |
-| `SPC a S k` | Inspect the checklist |
-| `SPC a S s` | Stop the agent |
 
 In a file, the crossing in the gutter marks the start of a pending Minga change. Use `]h` or `[h` to move between changes, `ih` for the changed text itself, or `ah` for the surrounding lines. `:'<,'>Minga keep` keeps the changes touched by selected lines; `:%Minga reject` rejects pending changes across the file. A Keep leaves a dim mark until a later commit on the same branch includes that saved change. If a commit includes only part of an insertion, the rest stays marked.
 
@@ -220,9 +210,25 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC q n` | Start fresh: close the files the last session restored and go to the project home |
 | `SPC q u` | List unsaved text kept after a crash, to recover or discard it |
 
-**Filetype (`SPC m`)**
+**Mode leader (`SPC m`)**
 
-`SPC m` holds keys for the language of the current file. Elixir, Ruby, TypeScript, JavaScript, C, C++ and Swift files ship with these, and you can [add your own](CONFIGURATION.md#filetype-scoped-bindings-spc-m).
+`SPC m` holds mode-local keys for the active view: the active scope's localleader bindings first (labeled with the scope's display name in which-key), then filetype bindings for code buffers.
+
+Inside an active Agent chat, `SPC m` is labeled **Agent** and holds:
+
+| Keys | Action |
+|------|--------|
+| `SPC m m` | Pick the model |
+| `SPC m t` | Pick the thinking level |
+| `SPC m r` | Rename the agent |
+| `SPC m a` | Archive or unarchive the current saved session |
+| `SPC m k` | Inspect the checklist |
+| `SPC m q` | Focus `*minga-queue*` inside the agent view |
+| `SPC m h` | Read retained messages |
+| `SPC m l` | Pick where the agent runs, on this machine or a remote one |
+| `SPC m x` | Stop the agent |
+
+In code buffers, `SPC m` holds keys for the language of the current file. Elixir, Ruby, TypeScript, JavaScript, C, C++ and Swift files ship with these, and you can [add your own](CONFIGURATION.md#filetype-scoped-bindings-spc-m).
 
 | Keys | Action |
 |------|--------|
@@ -398,7 +404,7 @@ Any other key does nothing. The conversation is not a file, so a stray key never
 
 ### In the queue
 
-When Minga is working, `↩` in the Vim composer adds a next-turn message, as in Claude Code (`⌥↩` with `:chat_enter_sends` off). Leave the composer and press `SPC a q q`, or pick **Queue** from the More menu at the foot of the composer (in the TUI, click **Queue** in the conversation header), to manage the waiting messages.
+When Minga is working, `↩` in the Vim composer adds a next-turn message, as in Claude Code (`⌥↩` with `:chat_enter_sends` off). Leave the composer and press `SPC m q`, or pick **Queue** from the More menu at the foot of the composer (in the TUI, click **Queue** in the conversation header), to manage the waiting messages.
 
 | Keys | Action |
 |---|---|
@@ -744,7 +750,6 @@ In Normal mode:
 | `⌘.` | Stop the agent's turn on macOS (`SPC a s` everywhere). The queue and your draft are kept |
 | `q` | Record a macro, as in any buffer |
 | `esc` | Leave the composer for the conversation, where `q` closes the view |
-| `SPC a q f` | Queue the message for after the agent's turn |
 
 To attach an image, paste its file path (or drop the file on a terminal window, which pastes the path). In the macOS app, drag image files or the screenshot thumbnail onto the conversation: they land where you drop them in the composer, or at its cursor if you drop them on the transcript. It becomes a numbered marker such as `[Image 1]`, and the model sees the image at that point in the message. In Normal mode a marker is one character: `h` and `l` step over it, `x`, `d`, `c` and Visual remove it whole, `u` brings it back with its image, and `y` then `p` moves it. PNG, JPEG, GIF and WebP files up to 5 MB attach; anything else is refused with a notice, and `*Messages*` records every attempt. Click a marker to open the image in your default image app, click its × (macOS) to remove it, right-click for the Act menu, or drag it to move it.
 

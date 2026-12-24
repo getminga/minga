@@ -208,6 +208,22 @@ defmodule MingaEditor.Commands.HelpTest do
       assert String.ends_with?(content, "\n")
     end
 
+    test "active agent scope shows Agent (SPC m) bindings instead of filetype bindings" do
+      state = build_state()
+      BufferProcess.set_filetype(state.workspace.buffers.active, :elixir)
+      agent_state = %{state | workspace: %{state.workspace | keymap_scope: :agent}}
+
+      sections = agent_state |> Help.bindings_content() |> binding_sections()
+
+      assert List.keymember?(sections, "Agent (SPC m)", 0)
+      refute List.keymember?(sections, "Filetype :elixir", 0)
+
+      rows = binding_rows(sections, "Agent (SPC m)") |> Enum.map(&binding_columns/1)
+      assert ["SPC m m", "agent_pick_model", "Pick model"] in rows
+      assert ["SPC m a", "agent_session_archive", "Archive or unarchive agent"] in rows
+      assert ["SPC m x", "agent_stop_session", "Stop agent"] in rows
+    end
+
     test "describe_bindings opens a read-only *Bindings* buffer" do
       result = Help.execute(build_state(), :describe_bindings)
       buffer = result.workspace.buffers.active

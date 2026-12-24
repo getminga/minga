@@ -283,7 +283,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
     queue(ctx, "first")
     queue(ctx, "second")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>aqq")
+    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
     state = await_queue(ctx, ["first", "second"], [])
     assert FocusOwner.derive(state).surface == :queue
     assert StatusBarData.from_state(state).common.status.file.name == "*minga-queue*"
@@ -325,7 +325,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     await_working(ctx)
     queue(ctx, "first")
     queue(ctx, "second")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>aqq")
+    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
     state = await_queue(ctx, ["first", "second"], [])
 
     %{origin: {_, ^session, record}, contents: %{pending: [first, _]}} =
@@ -343,7 +343,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   test "q returns from an empty queue to the transcript and Enter returns to the composer", %{
     editor_ctx: ctx
   } do
-    send_keys_sync(ctx, "<Esc><Esc><SPC>aqq")
+    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
     assert FocusOwner.derive(await_queue(ctx, [], [])).surface == :queue
 
     send_keys_sync(ctx, "q")
@@ -351,7 +351,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert FocusOwner.derive(state).surface == :agent
     refute state.workspace.agent_ui.panel.input_focused
 
-    send_keys_sync(ctx, "<SPC>aqq<CR>")
+    send_keys_sync(ctx, "<SPC>mq<CR>")
     state = editor_state(ctx)
     assert FocusOwner.derive(state).surface == :agent
     assert state.workspace.agent_ui.panel.input_focused
@@ -422,7 +422,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     queue(ctx, "first")
     queue(ctx, "second")
     queue(ctx, "third")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>aqq")
+    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
 
     state = await_queue(ctx, ["first", "second", "third"], [])
 
@@ -465,7 +465,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     await_working(ctx)
     assert {:queued, :steering} = Session.send_prompt(session, "steer")
     queue(ctx, "later")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>aqq")
+    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
     await_queue(ctx, ["steer", "later"], [])
 
     send_keys_sync(ctx, "jdd")
@@ -500,7 +500,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     send_key_sync(ctx, 13, @cmd)
     await_working(ctx)
     queue(ctx, "only")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>aqq")
+    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
     await_queue(ctx, ["only"], [])
     send_keys_sync(ctx, "dd")
 
@@ -545,7 +545,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert Session.status(session) == :stopped
     assert editor_state(ctx).workspace.agent_ui.panel.input_focused
 
-    send_keys_sync(ctx, "<Esc><SPC>aqq")
+    send_keys_sync(ctx, "<Esc><SPC>mq")
     state = await_queue(ctx, ["first", "second", "third"], [])
     assert FocusOwner.derive(state).surface == :queue
     assert QueueSurface.restorable(state.workspace.agent_ui.queue) == nil
