@@ -193,6 +193,56 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
              ) == ""
     end
 
+    test "ignores macOS intercepted Cmd+Ctrl+v/g, Cmd+Option+printable, and uppercase yielded Cmd+N/P/R/S/Z chords" do
+      unreachable_chords = [
+        # Cmd+Ctrl+v and Cmd+Ctrl+g (EditorNSView+Keyboard.swift intercepts .command + v/g)
+        {?v, 0x0A},
+        {?g, 0x0A},
+        # Cmd+Option+v, Cmd+Option+g, and Cmd+Option+k (AppKit IME produces dead-key chars)
+        {?v, 0x0C},
+        {?g, 0x0C},
+        {?k, 0x0C},
+        # Uppercase yielded [.command, .shift] menu chords after Shift stripping
+        {?N, 0x08},
+        {?P, 0x08},
+        {?R, 0x08},
+        {?S, 0x08},
+        {?Z, 0x08}
+      ]
+
+      base_displaced =
+        Scope.Editor.keymap(:cua, [])
+        |> Bindings.bind([{13, 0x08}], :newline, "Newline")
+        |> Bindings.bind([{13, 0x02}], :newline, "Newline")
+
+      for key <- unreachable_chords do
+        trie = Bindings.bind(base_displaced, [key], :keep_minga_change, "Keep")
+        overrides = Bindings.bind(Bindings.new(), [key], :keep_minga_change, "Keep")
+
+        assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :macos,
+                 cua_trie: trie,
+                 cua_overrides: overrides
+               ) == "",
+               "expected #{inspect(key)} to be unreachable on :macos"
+      end
+
+      # With ⌘↩ still present, unreachable Cmd chords leave ⌘↩ visible
+      reachable_fallback_trie =
+        Enum.reduce(unreachable_chords, Scope.Editor.keymap(:cua, []), fn key, acc ->
+          Bindings.bind(acc, [key], :keep_minga_change, "Keep")
+        end)
+
+      reachable_fallback_overrides =
+        Enum.reduce(unreachable_chords, Bindings.new(), fn key, acc ->
+          Bindings.bind(acc, [key], :keep_minga_change, "Keep")
+        end)
+
+      assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :macos,
+               cua_trie: reachable_fallback_trie,
+               cua_overrides: reachable_fallback_overrides
+             ) == "⌘↩"
+    end
+
     test "ignores unreachable multi-key bindings in {:editor, :cua} when the default is displaced" do
       keymap = start_supervised!({Minga.Keymap.Active, name: nil})
       :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")

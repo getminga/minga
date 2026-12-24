@@ -26,7 +26,10 @@ defmodule Minga.Keymap.ShortcutDisplay do
 
   # Cmd+key chords intercepted by macOS menus (EditorFocusPolicy.shouldYieldSystemCommandShortcut)
   # or by EditorNSView+Keyboard.swift (Cmd+V paste, Cmd+G Find Pasteboard) before key dispatch.
-  @macos_intercepted_cmd_chars ~c"qhmnopswzxcvafb,=+-0[]g"
+  # Uppercase N/P/R/S/Z reflect [.command, .shift] menu shortcuts after Shift stripping.
+  @macos_intercepted_cmd_chars ~c"qhmnopswzxcvafb,=+-0[]gNPRSZ"
+  # Cmd+V and Cmd+G are intercepted whenever .command is held, regardless of other modifiers.
+  @macos_any_mod_cmd_chars ~c"vg"
 
   @type editing_model :: :vim | :cua
   @type platform :: :macos | :gtk4 | :tui | :web | :headless
@@ -154,11 +157,15 @@ defmodule Minga.Keymap.ShortcutDisplay do
 
   defp reachable_cua_key?({cp, mods}, :macos) do
     cond do
+      band(mods, @super) != 0 and cp in @macos_any_mod_cmd_chars ->
+        false
+
       band(mods, @ctrl) != 0 ->
         cp not in ?A..?Z and not (mods == (@ctrl ||| @super) and cp == ?f)
 
       band(mods, @super) != 0 ->
-        band(mods, @shift) == 0 and not (mods == @super and cp in @macos_intercepted_cmd_chars)
+        band(mods, @shift ||| @alt) == 0 and
+          not (mods == @super and cp in @macos_intercepted_cmd_chars)
 
       true ->
         false
