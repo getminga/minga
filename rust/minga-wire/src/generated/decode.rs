@@ -1381,6 +1381,26 @@ fn read_array_u8_key_hint(cursor: &mut Cursor<'_>) -> Result<Vec<KeyHint>, Error
     Ok(items)
 }
 
+fn read_array_u8_new_project_step(cursor: &mut Cursor<'_>) -> Result<Vec<NewProjectStep>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 2 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_new_project_step(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_notification_card_action(cursor: &mut Cursor<'_>) -> Result<Vec<NotificationCardAction>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -3402,6 +3422,17 @@ pub fn decode_popover_cell(cursor: &mut Cursor<'_>) -> Result<PopoverCell, Error
     };
     Ok(PopoverCell {
         text: f_text,
+    })
+}
+
+/// Decodes one `NewProjectStep`.
+pub fn decode_new_project_step(cursor: &mut Cursor<'_>) -> Result<NewProjectStep, ErrorKind> {
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(NewProjectStep {
+        label: f_label,
     })
 }
 
@@ -6378,6 +6409,87 @@ pub fn decode_gui_popover_card(cursor: &mut Cursor<'_>) -> Result<GuiPopoverCard
         badge: f_badge,
         actions: f_actions,
         blocks: f_blocks,
+    })
+}
+
+/// Decodes one `GuiNewProjectModal`.
+pub fn decode_gui_new_project_modal(cursor: &mut Cursor<'_>) -> Result<GuiNewProjectModal, ErrorKind> {
+    let f_visible = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_is_existing_git = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_submitting = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_submit = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_path_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_resolved_path = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_error = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_create_hint = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_submit_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_submit_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_cancel_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_cancel_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_steps = match read_array_u8_new_project_step(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiNewProjectModal {
+        visible: f_visible,
+        is_existing_git: f_is_existing_git,
+        submitting: f_submitting,
+        can_submit: f_can_submit,
+        title: f_title,
+        path_text: f_path_text,
+        resolved_path: f_resolved_path,
+        error: f_error,
+        status_text: f_status_text,
+        create_hint: f_create_hint,
+        submit_label: f_submit_label,
+        submit_key: f_submit_key,
+        cancel_label: f_cancel_label,
+        cancel_key: f_cancel_key,
+        steps: f_steps,
     })
 }
 

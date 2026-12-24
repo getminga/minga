@@ -552,6 +552,12 @@ pub struct PopoverCell {
     pub text: Vec<u8>,
 }
 
+/// The `new_project_step` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewProjectStep {
+    pub label: Vec<u8>,
+}
+
 /// The `popover_block` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverBlock {
@@ -1495,6 +1501,26 @@ pub struct GuiPopoverCard {
     pub badge: Vec<u8>,
     pub actions: Vec<PopoverAction>,
     pub blocks: Vec<PopoverBlock>,
+}
+
+/// The `gui_new_project_modal` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiNewProjectModal {
+    pub visible: u8,
+    pub is_existing_git: u8,
+    pub submitting: u8,
+    pub can_submit: u8,
+    pub title: Vec<u8>,
+    pub path_text: Vec<u8>,
+    pub resolved_path: Vec<u8>,
+    pub error: Vec<u8>,
+    pub status_text: Vec<u8>,
+    pub create_hint: Vec<u8>,
+    pub submit_label: Vec<u8>,
+    pub submit_key: Vec<u8>,
+    pub cancel_label: Vec<u8>,
+    pub cancel_key: Vec<u8>,
+    pub steps: Vec<NewProjectStep>,
 }
 
 /// The `gui_task_review` command.

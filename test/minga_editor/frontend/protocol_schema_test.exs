@@ -214,7 +214,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_agent_transcript_details: 0xB9,
       gui_install_output_drawer: 0xBA,
       gui_structured_list: 0xBB,
-      gui_popover_card: 0xBC
+      gui_popover_card: 0xBC,
+      gui_new_project_modal: 0xBD
     )
   end
 
@@ -312,7 +313,16 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       install_output_drawer_action: 0x87,
       chat_visible_anchor: 0x88,
       surface_action: 0x89,
-      surface_action_payload: 0x8A
+      surface_action_payload: 0x8A,
+      empty_state_composer_focus: 0x8B,
+      empty_state_composer_change: 0x8C,
+      empty_state_composer_submit: 0x8D,
+      empty_state_composer_insert_newline: 0x8E,
+      empty_state_pick_model: 0x8F,
+      empty_state_review: 0x90,
+      new_project_modal_change: 0x91,
+      new_project_modal_submit: 0x92,
+      new_project_modal_cancel: 0x93
     )
   end
 

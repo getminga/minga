@@ -71,6 +71,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       install_output_drawer_fixtures() ++
       structured_list_fixtures() ++
       popover_card_fixtures() ++
+      new_project_modal_fixtures() ++
       task_review_fixtures()
   end
 
@@ -2056,6 +2057,116 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         "gui_popover_card",
         label,
         Schema.command_fields("gui_popover_card", value)
+      )
+    end
+  end
+
+  # ── gui_new_project_modal ─────────────────────────────────────────────────
+
+  defp new_project_modal_fixtures do
+    steps = [
+      %{label: "1. mkdir -p"},
+      %{label: "2. git init"},
+      %{label: "3. Register and open Home"}
+    ]
+
+    for {label, value} <- [
+          {"hidden",
+           %{
+             visible: 0,
+             is_existing_git: 0,
+             submitting: 0,
+             can_submit: 0,
+             title: "",
+             path_text: "",
+             resolved_path: "",
+             error: "",
+             status_text: "",
+             create_hint: "",
+             submit_label: "",
+             submit_key: "",
+             cancel_label: "",
+             cancel_key: "",
+             steps: []
+           }},
+          {"valid_path",
+           %{
+             visible: 1,
+             is_existing_git: 0,
+             submitting: 0,
+             can_submit: 1,
+             title: "New project",
+             path_text: "~/code/pulse-cli",
+             resolved_path: "~/code/pulse-cli",
+             error: "",
+             status_text: "Creates ~/code/pulse-cli",
+             create_hint: "",
+             submit_label: "Create project",
+             submit_key: "↩",
+             cancel_label: "Cancel",
+             cancel_key: "esc",
+             steps: steps
+           }},
+          {"existing_git",
+           %{
+             visible: 1,
+             is_existing_git: 1,
+             submitting: 0,
+             can_submit: 1,
+             title: "New project",
+             path_text: "~/code/existing-app",
+             resolved_path: "~/code/existing-app",
+             error: "",
+             status_text: "Existing git repository found at ~/code/existing-app.",
+             create_hint:
+               "Will register this folder and open Project Home without re-running git init.",
+             submit_label: "Open project",
+             submit_key: "↩",
+             cancel_label: "Cancel",
+             cancel_key: "esc",
+             steps: []
+           }},
+          {"submitting",
+           %{
+             visible: 1,
+             is_existing_git: 0,
+             submitting: 1,
+             can_submit: 0,
+             title: "New project",
+             path_text: "~/code/pulse-cli",
+             resolved_path: "~/code/pulse-cli",
+             error: "",
+             status_text: "Creating directory and initializing git repository…",
+             create_hint: "Reduce Motion renders a static orbit ring.",
+             submit_label: "Creating…",
+             submit_key: "",
+             cancel_label: "Cancel",
+             cancel_key: "esc",
+             steps: []
+           }},
+          {"error",
+           %{
+             visible: 1,
+             is_existing_git: 0,
+             submitting: 0,
+             can_submit: 0,
+             title: "New project",
+             path_text: "~",
+             resolved_path: "",
+             error: "Pick a dedicated subfolder instead of ~.",
+             status_text: "",
+             create_hint: "",
+             submit_label: "Create project",
+             submit_key: "↩",
+             cancel_label: "Cancel",
+             cancel_key: "esc",
+             steps: []
+           }}
+        ] do
+      Messages.documented_inbound(
+        "gui_new_project_modal",
+        label,
+        Schema.command_fields("gui_new_project_modal", value)
       )
     end
   end

@@ -566,6 +566,12 @@ pub fn golden_popover_cell(value: &PopoverCell) -> GoldenValue {
     ])
 }
 
+pub fn golden_new_project_step(value: &NewProjectStep) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
 pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
@@ -1511,6 +1517,26 @@ pub fn golden_gui_popover_card(value: &GuiPopoverCard) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_new_project_modal(value: &GuiNewProjectModal) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Visible", GoldenValue::Int(u64::from(value.visible))),
+        ("IsExistingGit", GoldenValue::Int(u64::from(value.is_existing_git))),
+        ("Submitting", GoldenValue::Int(u64::from(value.submitting))),
+        ("CanSubmit", GoldenValue::Int(u64::from(value.can_submit))),
+        ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("PathText", GoldenValue::Bytes(value.path_text.clone())),
+        ("ResolvedPath", GoldenValue::Bytes(value.resolved_path.clone())),
+        ("Error", GoldenValue::Bytes(value.error.clone())),
+        ("StatusText", GoldenValue::Bytes(value.status_text.clone())),
+        ("CreateHint", GoldenValue::Bytes(value.create_hint.clone())),
+        ("SubmitLabel", GoldenValue::Bytes(value.submit_label.clone())),
+        ("SubmitKey", GoldenValue::Bytes(value.submit_key.clone())),
+        ("CancelLabel", GoldenValue::Bytes(value.cancel_label.clone())),
+        ("CancelKey", GoldenValue::Bytes(value.cancel_key.clone())),
+        ("Steps", GoldenValue::List(value.steps.iter().map(golden_new_project_step).collect())),
+    ])
+}
+
 pub fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1774,6 +1800,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiHoverPopupFields" => decode_gui_hover_popup_prefix(&mut cursor).map(|v| golden_gui_hover_popup_prefix(&v)),
         "GuiInstallOutputDrawerFields" => decode_gui_install_output_drawer(&mut cursor).map(|v| golden_gui_install_output_drawer(&v)),
         "GuiMinibufferFields" => decode_gui_minibuffer_prefix(&mut cursor).map(|v| golden_gui_minibuffer_prefix(&v)),
+        "GuiNewProjectModalFields" => decode_gui_new_project_modal(&mut cursor).map(|v| golden_gui_new_project_modal(&v)),
         "GuiNotificationsFields" => decode_gui_notifications(&mut cursor).map(|v| golden_gui_notifications(&v)),
         "GuiOutputDrawerFields" => decode_gui_output_drawer(&mut cursor).map(|v| golden_gui_output_drawer(&v)),
         "GuiPickerEmpty" => decode_gui_picker_empty(&mut cursor).map(|v| golden_gui_picker_empty(&v)),
@@ -2408,6 +2435,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_minibuffer_prefix(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiNewProjectModalFields" => Some(match decode_gui_new_project_modal(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_new_project_modal(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_new_project_modal(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

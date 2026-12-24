@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 126
+  def protocol_version, do: 127
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -302,6 +302,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_structured_list, do: 0xBB
   @spec gui_popover_card() :: non_neg_integer()
   def gui_popover_card, do: 0xBC
+  @spec gui_new_project_modal() :: non_neg_integer()
+  def gui_new_project_modal, do: 0xBD
 
 
   # GUI action sub-opcodes (Frontend to BEAM)
@@ -487,5 +489,23 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_surface_action, do: 0x89
   @spec gui_action_surface_action_payload() :: non_neg_integer()
   def gui_action_surface_action_payload, do: 0x8A
+  @spec gui_action_empty_state_composer_focus() :: non_neg_integer()
+  def gui_action_empty_state_composer_focus, do: 0x8B
+  @spec gui_action_empty_state_composer_change() :: non_neg_integer()
+  def gui_action_empty_state_composer_change, do: 0x8C
+  @spec gui_action_empty_state_composer_submit() :: non_neg_integer()
+  def gui_action_empty_state_composer_submit, do: 0x8D
+  @spec gui_action_empty_state_composer_insert_newline() :: non_neg_integer()
+  def gui_action_empty_state_composer_insert_newline, do: 0x8E
+  @spec gui_action_empty_state_pick_model() :: non_neg_integer()
+  def gui_action_empty_state_pick_model, do: 0x8F
+  @spec gui_action_empty_state_review() :: non_neg_integer()
+  def gui_action_empty_state_review, do: 0x90
+  @spec gui_action_new_project_modal_change() :: non_neg_integer()
+  def gui_action_new_project_modal_change, do: 0x91
+  @spec gui_action_new_project_modal_submit() :: non_neg_integer()
+  def gui_action_new_project_modal_submit, do: 0x92
+  @spec gui_action_new_project_modal_cancel() :: non_neg_integer()
+  def gui_action_new_project_modal_cancel, do: 0x93
 
 end
