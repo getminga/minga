@@ -144,15 +144,19 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   defp build_structured_lists(%Context{} = ctx) do
     base = ctx.intent.frame.structured_lists || []
     sidebar_table = MingaEditor.Extension.Sidebar.table_for(ctx)
-
-    observatory_focused? =
-      case MingaEditor.Extension.Sidebar.get(sidebar_table, "observatory") do
-        %{visible?: true, focused?: true} -> true
-        _ -> false
-      end
+    active_left = MingaEditor.Extension.Sidebar.active_left(sidebar_table)
 
     observatory =
-      StructuredListBuilder.build_observatory(ctx.intent.frame.shell_state, observatory_focused?)
+      case active_left do
+        %MingaEditor.Extension.Sidebar.Entry{id: "observatory", focused?: focused?} ->
+          StructuredListBuilder.build_observatory(ctx.intent.frame.shell_state, focused?)
+
+        nil ->
+          StructuredListBuilder.build_observatory(ctx.intent.frame.shell_state, false)
+
+        %MingaEditor.Extension.Sidebar.Entry{} ->
+          Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar)
+      end
 
     edit_timeline = StructuredListBuilder.build_edit_timeline(ctx)
     extension_sidebars = StructuredListBuilder.build_extension_sidebars(ctx)

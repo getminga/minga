@@ -63,6 +63,8 @@ pub trait Surface {
 pub enum Placement {
     /// The editor panes, filling the area between the window's top and the modeline.
     Editor,
+    /// A leading sidebar placed beside the editor panes.
+    Sidebar,
     /// A bottom drawer split between the editor panes and the modeline.
     Drawer,
     /// A compact horizontal strip placed above bottom drawers.
@@ -96,7 +98,8 @@ impl SurfacePlacement for SurfaceKind {
             K::Settings => over(A::Center, A::Center),
             K::EditTimeline => Placement::Strip,
             K::Picker | K::WhichKey => over(A::Fill, A::Fill),
-            K::FileTree | K::Sidebar => over(A::Start, A::Fill),
+            K::FileTree => over(A::Start, A::Fill),
+            K::Sidebar => Placement::Sidebar,
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue => over(A::End, A::Fill),
             // `ExtensionPanelCardsView` mounts its bottom, right, floating, and fallback boxes separately via `mount_on_overlay`.
@@ -145,6 +148,12 @@ mod tests {
         ] {
             assert_eq!(kind.placement(), Placement::Drawer, "{}", kind.name());
         }
+    }
+
+    #[test]
+    fn sidebar_reserves_leading_layout_space() {
+        assert_eq!(SurfaceKind::Sidebar.placement(), Placement::Sidebar);
+        assert_eq!(SurfaceKind::EditTimeline.placement(), Placement::Strip);
     }
 
     #[test]

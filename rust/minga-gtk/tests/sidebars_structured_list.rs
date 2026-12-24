@@ -1,0 +1,499 @@
+//! Headless Xvfb GTK4 tests for Sidebar and Edit Timeline StructuredList surfaces.
+//!
+//! Covers:
+//! 1. Leading horizontal sidebar placement reserves space beside the editor without overlapping it.
+//! 2. `route_focused_native_key` lets focused native sidebar/timeline controls handle `Tab`, `ISO_Left_Tab`, `Return`, `KP_Enter`, and `space` while leaving editor keys to the BEAM.
+//! 3. Extension sidebars render section headers (`0x80`), toolbar controls (`row_id = 0`), and secondary row actions (`row_id > 0`).
+//! 4. Edit Timeline draws its active marker from `current_id` even when a metadata-only frame (`replace_rows = 0`) retains muted rows.
+
+#[path = "support/xserver.rs"]
+mod xserver;
+
+use std::cell::RefCell;
+use std::process::Command as ProcessCommand;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::surface::panels::{self, Panel};
+use minga_gtk::surface::{
+    Chrome, IntentSink, Placement, Presented, Surface, SurfaceKind, SurfacePlacement,
+};
+use minga_model::{Frame, FrameEnd, Model, Status};
+use minga_reference::build::theme;
+use minga_reference::frame::Frame as ReferenceFrame;
+use minga_wire::Command;
+use minga_wire::generated::enums::{
+    StructuredListControlKind, StructuredListPlacement, StructuredListStatus,
+    StructuredListSurface, StructuredListTone,
+};
+use minga_wire::generated::messages::{
+    GuiStructuredList, StructuredListControl, StructuredListRow,
+};
+use minga_wire::outbound::{GuiAction, Outbound};
+
+const CHILD: &str = "MINGA_SIDEBARS_STRUCTURED_LIST_TEST_CHILD";
+const ROW_ACTIONABLE: u8 = 0x10;
+const ROW_SECTION_HEADER: u8 = 0x80;
+
+fn main() {
+    if std::env::var_os(CHILD).is_some() {
+        gtk::init().expect("private GTK display");
+        gtk::Settings::default()
+            .expect("GTK settings")
+            .set_gtk_enable_animations(false);
+        exercise_surfaces();
+        return;
+    }
+    let server = xserver::XServer::start();
+    let output = ProcessCommand::new(std::env::current_exe().expect("test binary"))
+        .env(CHILD, "1")
+        .env("DISPLAY", &server.display)
+        .env("GDK_BACKEND", "x11")
+        .env("GSK_RENDERER", "cairo")
+        .env("GDK_DISABLE", "gl,vulkan")
+        .env("GTK_A11Y", "test")
+        .env("G_DEBUG", "fatal-criticals")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .expect("GTK sidebars structured list test process runs");
+    assert!(
+        output.status.success(),
+        "GTK sidebars structured list test failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("test sidebars_structured_list ... ok");
+}
+
+type SentAction = (u8, u64, Vec<u8>, u64);
+
+fn recording_sink() -> (IntentSink, Rc<RefCell<Vec<SentAction>>>) {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let target = Rc::clone(&sent);
+    let sink = IntentSink::new(move |message| {
+        if let Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id,
+            offer,
+            action_id,
+            row_id,
+        }) = message
+        {
+            target
+                .borrow_mut()
+                .push((*surface_id, *offer, action_id.clone(), *row_id));
+        }
+        true
+    });
+    (sink, sent)
+}
+
+fn settle(widget: &impl IsA<gtk::Widget>) {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !widget.is_mapped() {
+        assert!(Instant::now() < deadline, "timed out waiting for map");
+        context.iteration(true);
+    }
+    let clock = widget.frame_clock().expect("mapped widget has frame clock");
+    let paints = Rc::new(std::cell::Cell::new(0u32));
+    let counter = Rc::clone(&paints);
+    let handler = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+    clock.request_phase(gdk::FrameClockPhase::PAINT);
+    while paints.get() < 2 {
+        assert!(Instant::now() < deadline, "timed out waiting for paint");
+        context.iteration(true);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
+    }
+    clock.disconnect(handler);
+    while context.iteration(false) {}
+}
+
+fn flush() {
+    let context = glib::MainContext::default();
+    while context.iteration(false) {}
+}
+
+fn collect_widgets(root: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+    out.push(root.clone());
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        collect_widgets(&widget, out);
+        child = widget.next_sibling();
+    }
+}
+
+fn buttons_under(root: &gtk::Widget) -> Vec<gtk::Button> {
+    let mut out = Vec::new();
+    collect_widgets(root, &mut out);
+    out.into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .filter(|b| b.is_visible())
+        .collect()
+}
+
+fn has_css_class_under(widget: &gtk::Widget, class_name: &str) -> bool {
+    let mut out = Vec::new();
+    collect_widgets(widget, &mut out);
+    out.iter().any(|w| w.has_css_class(class_name))
+}
+
+fn button_has_text(button: &gtk::Button, needle: &str) -> bool {
+    if button.label().as_deref() == Some(needle) {
+        return true;
+    }
+    let mut out = Vec::new();
+    collect_widgets(button.upcast_ref(), &mut out);
+    out.into_iter()
+        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+        .any(|label| label.text().as_str() == needle)
+}
+
+struct Session {
+    model: Model,
+    chrome: Chrome,
+    frame_seq: u32,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            model: Model::default(),
+            chrome: Chrome::default(),
+            frame_seq: 0,
+        }
+    }
+
+    fn apply(&mut self, list: GuiStructuredList, sidebar: &Panel, timeline: &Panel) {
+        let mut commands = Vec::new();
+        if self.frame_seq == 0 {
+            commands.push(theme(1));
+        }
+        commands.push(Command::GuiStructuredList(list));
+        let frame = ReferenceFrame::committed(1, self.frame_seq + 1, self.frame_seq, commands);
+        let minga_reference::FrameEnd::Commit(end) = frame.end() else {
+            unreachable!("committed test frame")
+        };
+        let (status, staged) = self.model.apply_checked(
+            &Frame {
+                begin: frame.begin(),
+                commands: frame.commands(),
+                end: FrameEnd::Commit(end),
+            },
+            |next, frame| self.chrome.stage(next, frame),
+        );
+        assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
+        self.frame_seq += 1;
+        self.chrome = staged.expect("frame committed").chrome;
+        let presented = Presented {
+            committed: self.model.committed(),
+            chrome: &self.chrome,
+        };
+        sidebar.present(presented);
+        timeline.present(presented);
+    }
+}
+
+fn exercise_surfaces() {
+    assert_eq!(SurfaceKind::Sidebar.placement(), Placement::Sidebar);
+    assert_eq!(SurfaceKind::EditTimeline.placement(), Placement::Strip);
+
+    let roles = bundled_themes()
+        .expect("bundled themes")
+        .into_iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("default theme")
+        .roles;
+    let display = gdk::Display::default().expect("display");
+    let _sheet = Stylesheet::install(&display, &roles);
+
+    let (sink, sent) = recording_sink();
+    let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
+    let timeline = Rc::new(Panel::new(SurfaceKind::EditTimeline, sink));
+    let editor = gtk::Box::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .width_request(200)
+        .build();
+
+    let body_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    body_box.append(&sidebar.widget());
+    body_box.append(&editor);
+
+    let split_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    split_box.append(&body_box);
+    split_box.append(&timeline.widget());
+
+    let window = gtk::Window::builder()
+        .default_width(900)
+        .default_height(600)
+        .child(&split_box)
+        .build();
+
+    // Mirror the window Capture-phase key routing from app.rs.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let sb_ref = Rc::clone(&sidebar);
+    let tl_ref = Rc::clone(&timeline);
+    keys.connect_key_pressed(move |_, keyval, _, state| {
+        let focus_inside = sb_ref.focus_inside() || tl_ref.focus_inside();
+        if let Some(propagation) = panels::route_focused_native_key(focus_inside, keyval, state) {
+            return propagation;
+        }
+        glib::Propagation::Stop
+    });
+    window.add_controller(keys);
+    window.present();
+
+    let mut session = Session::new();
+
+    // 1. Extension sidebar with section header, toolbar action, and secondary row action.
+    let ext_list = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 42,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 10,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        status_label: Vec::new(),
+        height_percent: 0,
+        selected_id: 0,
+        current_id: 0,
+        marked_id: 0,
+        anchor_id: 0,
+        resume_generation: 0,
+        scroll_sequence: 0,
+        title: b"Outline".to_vec(),
+        subtitle: Vec::new(),
+        footer_caption: Vec::new(),
+        hints: Vec::new(),
+        controls: vec![StructuredListControl {
+            kind: StructuredListControlKind::Toolbar,
+            key: Vec::new(),
+            label: b"Refresh".to_vec(),
+            value: Vec::new(),
+            action_id: b"refresh".to_vec(),
+            accessibility_label: b"Refresh outline".to_vec(),
+            tone: StructuredListTone::Accent,
+            flags: 0,
+        }],
+        banner: Default::default(),
+        empty: Default::default(),
+        replace_rows: 1,
+        first_retained_id: 0,
+        rows: vec![
+            StructuredListRow {
+                id: 1,
+                flags: ROW_SECTION_HEADER,
+                title: b"Pinned".to_vec(),
+                ..Default::default()
+            },
+            StructuredListRow {
+                id: 2,
+                flags: ROW_ACTIONABLE,
+                title: b"foo/1".to_vec(),
+                actions: vec![StructuredListControl {
+                    kind: StructuredListControlKind::RowAction,
+                    key: Vec::new(),
+                    label: b"Pin".to_vec(),
+                    value: Vec::new(),
+                    action_id: b"pin".to_vec(),
+                    accessibility_label: b"Pin item".to_vec(),
+                    tone: StructuredListTone::None,
+                    flags: 0,
+                }],
+                ..Default::default()
+            },
+        ],
+    };
+
+    // 2. Edit Timeline with two muted rows, current_id = 1.
+    let timeline_initial = GuiStructuredList {
+        surface_id: StructuredListSurface::EditTimeline,
+        instance_id: 0,
+        placement: StructuredListPlacement::Strip,
+        offer: 20,
+        focused: 0,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        status_label: Vec::new(),
+        height_percent: 0,
+        selected_id: 0,
+        current_id: 1,
+        marked_id: 0,
+        anchor_id: 0,
+        resume_generation: 0,
+        scroll_sequence: 0,
+        title: b"Edit Timeline".to_vec(),
+        subtitle: Vec::new(),
+        footer_caption: Vec::new(),
+        hints: Vec::new(),
+        controls: vec![StructuredListControl {
+            kind: StructuredListControlKind::Toolbar,
+            key: Vec::new(),
+            label: b"All Changes".to_vec(),
+            value: Vec::new(),
+            action_id: b"browse_files".to_vec(),
+            accessibility_label: b"Search all Agent changed files".to_vec(),
+            tone: StructuredListTone::Accent,
+            flags: 0,
+        }],
+        banner: Default::default(),
+        empty: Default::default(),
+        replace_rows: 1,
+        first_retained_id: 0,
+        rows: vec![
+            StructuredListRow {
+                id: 1,
+                tone: StructuredListTone::Muted,
+                flags: ROW_ACTIONABLE,
+                title: b"lib/a.ex".to_vec(),
+                subtitle: b"Review".to_vec(),
+                ..Default::default()
+            },
+            StructuredListRow {
+                id: 2,
+                tone: StructuredListTone::Muted,
+                flags: ROW_ACTIONABLE,
+                title: b"lib/b.ex".to_vec(),
+                subtitle: b"Review".to_vec(),
+                ..Default::default()
+            },
+        ],
+    };
+
+    session.apply(ext_list, &sidebar, &timeline);
+    session.apply(timeline_initial.clone(), &sidebar, &timeline);
+    settle(&window);
+
+    // Sidebar reserves horizontal space beside the editor without overlap.
+    let sb_bounds = sidebar
+        .widget()
+        .compute_bounds(&body_box)
+        .expect("sidebar bounds");
+    let ed_bounds = editor.compute_bounds(&body_box).expect("editor bounds");
+    assert!(sb_bounds.width() > 0.0, "sidebar has positive width");
+    assert!(ed_bounds.width() > 0.0, "editor has positive width");
+    assert!(
+        sb_bounds.x() + sb_bounds.width() <= ed_bounds.x() + 0.5,
+        "sidebar ({sb_bounds:?}) must not overlap editor ({ed_bounds:?})"
+    );
+
+    // Extension sidebar renders toolbar, insensitive section header, and row action.
+    let sb_buttons = buttons_under(&sidebar.widget());
+    let refresh_btn = sb_buttons
+        .iter()
+        .find(|b| button_has_text(b, "Refresh"))
+        .expect("toolbar button");
+    refresh_btn.emit_clicked();
+    let pin_btn = sb_buttons
+        .iter()
+        .find(|b| button_has_text(b, "Pin"))
+        .expect("row action button");
+    pin_btn.emit_clicked();
+    let section_btn = sb_buttons
+        .iter()
+        .find(|b| b.accessible_role() == gtk::AccessibleRole::Heading)
+        .expect("section header row");
+    assert!(
+        !section_btn.is_sensitive(),
+        "section header must be insensitive"
+    );
+
+    assert!(sent.borrow().contains(&(
+        StructuredListSurface::ExtensionSidebar as u8,
+        10,
+        b"refresh".to_vec(),
+        0
+    )));
+    assert!(sent.borrow().contains(&(
+        StructuredListSurface::ExtensionSidebar as u8,
+        10,
+        b"pin".to_vec(),
+        2
+    )));
+
+    // Edit Timeline highlights row 1 initially from current_id = 1.
+    let tl_buttons_before = buttons_under(&timeline.widget());
+    assert_eq!(tl_buttons_before.len(), 3, "toolbar + 2 file pills");
+    assert!(has_css_class_under(
+        tl_buttons_before[1].upcast_ref(),
+        "minga-structured-list-tone-accent"
+    ));
+    assert!(!has_css_class_under(
+        tl_buttons_before[2].upcast_ref(),
+        "minga-structured-list-tone-accent"
+    ));
+
+    // Metadata-only update (replace_rows = 0) advances current_id to 2 while retaining muted rows.
+    let mut timeline_meta = timeline_initial;
+    timeline_meta.current_id = 2;
+    timeline_meta.replace_rows = 0;
+    timeline_meta.rows.clear();
+    session.apply(timeline_meta, &sidebar, &timeline);
+    flush();
+    let tl_buttons_after = buttons_under(&timeline.widget());
+    assert_eq!(
+        tl_buttons_after.len(),
+        3,
+        "retained rows keep both file pills"
+    );
+    assert!(!has_css_class_under(
+        tl_buttons_after[1].upcast_ref(),
+        "minga-structured-list-tone-accent"
+    ));
+    assert!(has_css_class_under(
+        tl_buttons_after[2].upcast_ref(),
+        "minga-structured-list-tone-accent"
+    ));
+
+    // Keyboard routing contract for focused native controls.
+    assert_eq!(
+        panels::route_focused_native_key(false, gdk::Key::Tab, gdk::ModifierType::empty()),
+        None
+    );
+    assert!(tl_buttons_after[0].grab_focus());
+    flush();
+    assert!(timeline.focus_inside(), "focus sits inside timeline strip");
+    for (keyval, state) in [
+        (gdk::Key::Tab, gdk::ModifierType::empty()),
+        (gdk::Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK),
+        (gdk::Key::Return, gdk::ModifierType::empty()),
+        (gdk::Key::KP_Enter, gdk::ModifierType::empty()),
+        (gdk::Key::space, gdk::ModifierType::empty()),
+    ] {
+        assert_eq!(
+            panels::route_focused_native_key(true, keyval, state),
+            Some(glib::Propagation::Proceed),
+            "expected native propagation for {keyval:?}"
+        );
+    }
+    assert_eq!(
+        panels::route_focused_native_key(true, gdk::Key::Tab, gdk::ModifierType::CONTROL_MASK),
+        None
+    );
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush();
+    assert!(
+        tl_buttons_after[1].has_focus(),
+        "Tab should advance focus to the first file pill"
+    );
+    assert!(window.child_focus(gtk::DirectionType::TabBackward));
+    flush();
+    assert!(
+        tl_buttons_after[0].has_focus(),
+        "Shift+Tab should return focus to the toolbar button"
+    );
+}

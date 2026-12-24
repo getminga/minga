@@ -152,6 +152,8 @@ pub(crate) struct Shell {
     act_menu: Rc<act_menu::ActMenu>,
     picker: picker::Picker,
     home_panel: Option<Rc<panels::Panel>>,
+    sidebar_panel: Option<Rc<panels::Panel>>,
+    edit_timeline_panel: Option<Rc<panels::Panel>>,
     new_project_modal: Rc<new_project_modal::NewProjectModal>,
     onboarding: Rc<onboarding::OnboardingSurface>,
     drawers_box: gtk::Box,
@@ -235,12 +237,18 @@ impl Shell {
         ];
         let mut extension_panels = None;
         let mut home_panel = None;
+        let mut sidebar_panel = None;
+        let mut edit_timeline_panel = None;
         for kind in panels::KINDS {
             let panel = Rc::new(panels::Panel::new(kind, sink.clone()));
             if kind == minga_gtk::surface::SurfaceKind::Extension {
                 extension_panels = Some(Rc::clone(&panel));
             } else if kind == minga_gtk::surface::SurfaceKind::EmptyState {
                 home_panel = Some(Rc::clone(&panel));
+            } else if kind == minga_gtk::surface::SurfaceKind::Sidebar {
+                sidebar_panel = Some(Rc::clone(&panel));
+            } else if kind == minga_gtk::surface::SurfaceKind::EditTimeline {
+                edit_timeline_panel = Some(Rc::clone(&panel));
             }
             surfaces.push(Box::new(panel));
         }
@@ -337,6 +345,8 @@ impl Shell {
             act_menu,
             picker,
             home_panel,
+            sidebar_panel,
+            edit_timeline_panel,
             new_project_modal,
             onboarding,
             drawers_box,
@@ -1166,6 +1176,19 @@ impl Shell {
             {
                 return glib::Propagation::Proceed;
             }
+            let focus_inside_native_panel = shell
+                .sidebar_panel
+                .as_ref()
+                .is_some_and(|panel| panel.focus_inside())
+                || shell
+                    .edit_timeline_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.focus_inside());
+            if let Some(propagation) =
+                panels::route_focused_native_key(focus_inside_native_panel, keyval, state)
+            {
+                return propagation;
+            }
             if let Some(event) = controller.current_event()
                 && shell.ime().key_pressed(&event)
             {
@@ -1656,7 +1679,13 @@ fn layout(
         .hexpand(true)
         .vexpand(true)
         .build();
+    let body_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let mut sidebars = Vec::new();
     let mut strips = Vec::new();
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
@@ -1673,6 +1702,7 @@ fn layout(
         let widget = surface.widget();
         match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
+            Placement::Sidebar => sidebars.push(widget),
             Placement::Strip => strips.push(widget),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
@@ -1699,7 +1729,11 @@ fn layout(
             Placement::Window => window_overlays.push(widget),
         }
     }
-    split_box.append(&panes);
+    for widget in sidebars {
+        body_box.append(&widget);
+    }
+    body_box.append(&panes);
+    split_box.append(&body_box);
     for widget in strips {
         split_box.append(&widget);
     }

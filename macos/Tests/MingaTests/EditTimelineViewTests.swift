@@ -77,16 +77,41 @@ struct EditTimelineViewTests {
         }
     }
 
+    @Test("Metadata-only currentID update moves the active marker while retaining muted rows")
+    @MainActor func currentIDMovesActiveMarkerWithRetainedRows() throws {
+        let paths = ["Sources/first.swift", "Sources/second.swift"]
+        let state = timelineState(paths: paths, offer: 55, currentID: 1)
+        let theme = ThemeColors()
+        let sut = StructuredListView(state: state, sendAction: nil, availableHeight: 24)
+            .environment(\.themeColors, theme)
+
+        func selectedLabels() throws -> [String] {
+            try sut.inspect().findAll(ViewType.Button.self).compactMap { button in
+                let traits = try? button.accessibilityTraits()
+                guard traits?.contains(.isSelected) == true else { return nil }
+                return try button.accessibilityLabel().string()
+            }
+        }
+
+        #expect(try selectedLabels() == ["Review Sources/first.swift"])
+
+        // Simulate a replace_rows = 0 update: rows stay retained with tone .muted while currentID advances.
+        let metadataOnly = timelineList(paths: [], offer: 55, status: .ready, currentID: 2)
+        state.update(metadataOnly, rows: nil)
+        #expect(state.rows.count == 2)
+        #expect(try selectedLabels() == ["Review Sources/second.swift"])
+    }
+
     @MainActor private func timelineState(
-        paths: [String], offer: UInt64, status: Wire.StructuredListStatus = .ready
+        paths: [String], offer: UInt64, status: Wire.StructuredListStatus = .ready, currentID: UInt64 = 0
     ) -> StructuredListState {
         let state = StructuredListState(surface: .editTimeline)
-        state.update(timelineList(paths: paths, offer: offer, status: status))
+        state.update(timelineList(paths: paths, offer: offer, status: status, currentID: currentID))
         return state
     }
 
     private func timelineList(
-        paths: [String], offer: UInt64, status: Wire.StructuredListStatus = .ready
+        paths: [String], offer: UInt64, status: Wire.StructuredListStatus = .ready, currentID: UInt64 = 0
     ) -> Wire.StructuredList {
         let rows = paths.enumerated().map { index, path in
             Wire.StructuredListRow(
@@ -102,7 +127,7 @@ struct EditTimelineViewTests {
             flags: [],
             status: status,
             selectedID: 0,
-            currentID: 0,
+            currentID: currentID,
             title: "Edit Timeline",
             subtitle: status == .empty ? "No changed files" : "",
             hints: [],

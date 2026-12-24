@@ -957,6 +957,49 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert new_state.workspace.keymap_scope == :editor
   end
 
+  test "routes extension sidebar toolbar and row actions through Sidebar.dispatch_action", %{
+    sidebar_registry: table
+  } do
+    alias Minga.RenderModel.UI.StructuredList.Control
+    alias MingaEditor.Extension.Sidebar.Snapshot
+
+    test_pid = self()
+    state = base_state(table)
+
+    handler = fn editor_state, action, context ->
+      send(test_pid, {:ext_sidebar_action, action, context})
+      editor_state
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "custom_outline",
+               display_name: "Outline",
+               visible?: true,
+               focused?: true,
+               action_handler: handler,
+               snapshot:
+                 Snapshot.new(
+                   controls: [%Control{kind: :toolbar, label: "Refresh", action_id: "refresh"}],
+                   rows: [
+                     %{
+                       id: "sym_1",
+                       text: "foo/1",
+                       actions: [%Control{kind: :row_action, label: "Pin", action_id: "pin"}]
+                     }
+                   ]
+                 )
+             })
+
+    offer = Sidebar.get(table, "custom_outline").offer
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "refresh", 0}) == state
+    assert_receive {:ext_sidebar_action, "refresh", %{row_id: 0}}
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "pin", 1}) == state
+    assert_receive {:ext_sidebar_action, "pin", %{row_id: 1, item_id: "sym_1"}}
+  end
+
   test "observatory inspect is a no-op when the active shell has no observatory state", %{
     sidebar_registry: table
   } do

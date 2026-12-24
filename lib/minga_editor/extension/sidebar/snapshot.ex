@@ -5,6 +5,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   Extensions update snapshots when their own state changes. Layout, TUI rendering, and GUI emit code read these values directly from the sidebar registry, so frame rendering never calls arbitrary extension callbacks.
   """
 
+  alias Minga.RenderModel.UI.StructuredList.Control
+
   @typedoc "Semantic row rendered by generic sidebar surfaces."
   @type row :: %{
           optional(:id) => String.t(),
@@ -13,6 +15,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
           optional(:indent) => non_neg_integer(),
           optional(:selected?) => boolean(),
           optional(:active?) => boolean(),
+          optional(:section_header?) => boolean(),
+          optional(:actions) => [Control.t()],
           optional(:badge) => String.t() | nil,
           optional(:git_status) => atom() | String.t() | nil,
           optional(:diagnostic_count) => non_neg_integer()
@@ -24,6 +28,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   @typedoc "Cached snapshot state."
   @type t :: %__MODULE__{
           rows: [row()],
+          controls: [Control.t()],
           status: status(),
           message: String.t() | nil,
           structural_fingerprint: non_neg_integer(),
@@ -34,6 +39,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
 
   @enforce_keys [:rows, :structural_fingerprint, :selection_fingerprint]
   defstruct rows: [],
+            controls: [],
             status: :ready,
             message: nil,
             structural_fingerprint: 0,
@@ -46,6 +52,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   def new(attrs \\ []) do
     attrs = Map.new(attrs)
     rows = Map.get(attrs, :rows, [])
+    controls = Map.get(attrs, :controls, [])
     selected_id = Map.get(attrs, :selected_id) || selected_row_id(rows)
     active_id = Map.get(attrs, :active_id)
     status = Map.get(attrs, :status, :ready)
@@ -53,7 +60,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
 
     structural_fp =
       Map.get_lazy(attrs, :structural_fingerprint, fn ->
-        structural_fingerprint(rows, status, message)
+        structural_fingerprint(rows, status, message, controls)
       end)
 
     selection_fp =
@@ -63,6 +70,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
 
     %__MODULE__{
       rows: rows,
+      controls: controls,
       status: status,
       message: message,
       structural_fingerprint: structural_fp,
@@ -79,11 +87,12 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
       old.selection_fingerprint != new.selection_fingerprint
   end
 
-  @spec structural_fingerprint([row()], status(), String.t() | nil) :: non_neg_integer()
-  defp structural_fingerprint(rows, status, message) do
+  @spec structural_fingerprint([row()], status(), String.t() | nil, [Control.t()]) ::
+          non_neg_integer()
+  defp structural_fingerprint(rows, status, message, controls) do
     rows
     |> Enum.map(&structural_row/1)
-    |> then(&:erlang.phash2({status, message, &1}))
+    |> then(&:erlang.phash2({status, message, controls, &1}))
   end
 
   @spec selection_fingerprint([row()], String.t() | nil, String.t() | nil) :: non_neg_integer()
@@ -102,6 +111,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
       Map.get(row, :text, ""),
       Map.get(row, :icon),
       Map.get(row, :indent, 0),
+      Map.get(row, :section_header?, false),
+      Map.get(row, :actions, []),
       Map.get(row, :badge),
       Map.get(row, :git_status),
       Map.get(row, :diagnostic_count, 0)

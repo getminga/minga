@@ -87,6 +87,37 @@ defmodule MingaEditor.Input.ObservatoryTest do
       closed = Observatory.handle_surface_action(collapsed, new_offer, "close", 0)
       refute SidebarWorkflow.observatory_visible?(closed)
     end
+
+    test "native close unsubscribes the caller from SystemObserver polling" do
+      table = :"observatory_unsub_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaEditor.Extension.Sidebar, name: table, notify: false})
+
+      observer =
+        case Process.whereis(Minga.SystemObserver) do
+          nil -> start_supervised!({Minga.SystemObserver, name: Minga.SystemObserver})
+          pid -> pid
+        end
+
+      state =
+        %{
+          base_state()
+          | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+        }
+        |> SidebarWorkflow.open_observatory(nil)
+
+      offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+
+      try do
+        :ok = Minga.SystemObserver.subscribe(observer)
+        assert MapSet.member?(:sys.get_state(observer).subscribers, self())
+
+        closed = Observatory.handle_surface_action(state, offer, "close", 0)
+        refute SidebarWorkflow.observatory_visible?(closed)
+        refute MapSet.member?(:sys.get_state(observer).subscribers, self())
+      after
+        Minga.SystemObserver.unsubscribe(observer)
+      end
+    end
   end
 
   defp base_state do

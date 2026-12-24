@@ -93,8 +93,10 @@ public struct StructuredListView: View {
     // MARK: - Sidebar placement (`observatory`, `extension_sidebar`)
 
     private func sidebarBody(_ list: Wire.StructuredList) -> some View {
-        VStack(spacing: 0) {
-            if !list.subtitle.isEmpty || !list.statusLabel.isEmpty {
+        let toolbar = list.controls.filter { $0.kind == .toolbar }
+
+        return VStack(spacing: 0) {
+            if !list.subtitle.isEmpty || !list.statusLabel.isEmpty || !toolbar.isEmpty {
                 HStack(spacing: Spacing.sm) {
                     if !list.subtitle.isEmpty {
                         Label(list.subtitle, systemImage: list.surface == .observatory ? "memorychip" : "sidebar.left")
@@ -103,6 +105,22 @@ public struct StructuredListView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: Spacing.sm)
+                    ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
+                        Button {
+                            emit(actionID: control.actionID, rowID: 0, from: list)
+                        } label: {
+                            Text(control.label)
+                                .font(Typography.font(.small, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+                                .padding(.horizontal, Spacing.xs)
+                                .padding(.vertical, Spacing.pixel)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .focusEffectDisabled()
+                        .disabled(sendAction == nil || list.offer == 0)
+                        .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                    }
                     if !list.statusLabel.isEmpty {
                         Text(list.statusLabel)
                             .font(Typography.font(.body, weight: .medium).monospacedDigit())
@@ -246,15 +264,15 @@ public struct StructuredListView: View {
                     Button {
                         emit(actionID: control.actionID, rowID: row.id, from: list)
                     } label: {
-                        Image(systemName: control.label.isEmpty ? "info.circle" : control.label)
-                            .font(Typography.font(.body))
+                        sidebarRowActionLabel(control.label)
                             .foregroundStyle(theme.treeMutedFg)
-                            .frame(width: 20, height: 24)
+                            .frame(minWidth: 20, minHeight: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
                     .focusEffectDisabled()
+                    .disabled(sendAction == nil || list.offer == 0)
                     .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
                 }
             }
@@ -263,6 +281,21 @@ public struct StructuredListView: View {
         .padding(.trailing, Spacing.lg)
         .padding(.vertical, Spacing.sm)
         .background(isSelected ? theme.treeSelectionBg.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+    }
+
+    @ViewBuilder
+    private func sidebarRowActionLabel(_ label: String) -> some View {
+        if label.isEmpty {
+            Image(systemName: "info.circle")
+                .font(Typography.font(.body))
+        } else if NSImage(systemSymbolName: label, accessibilityDescription: nil) != nil {
+            Image(systemName: label)
+                .font(Typography.font(.body))
+        } else {
+            Text(label)
+                .font(Typography.font(.small, weight: .medium))
+                .padding(.horizontal, Spacing.xs)
+        }
     }
 
     private func observatoryGlyphColor(_ glyph: Wire.StructuredListGlyph) -> Color {
@@ -303,7 +336,8 @@ public struct StructuredListView: View {
                     HStack(spacing: Spacing.md) {
                         ForEach(state.rows.refs) { ref in
                             let row = state.rows[ref.index]
-                            let dotColor: Color = row.tone == .accent ? theme.accent : theme.editorFg.opacity(0.35)
+                            let isCurrent = list.currentID != 0 && row.id == list.currentID
+                            let dotColor: Color = isCurrent ? theme.accent : theme.editorFg.opacity(0.35)
                             Button {
                                 emit(actionID: "review_file", rowID: row.id, from: list)
                             } label: {
@@ -345,6 +379,7 @@ public struct StructuredListView: View {
                             .disabled(sendAction == nil || list.offer == 0)
                             .accessibilityLabel("Review \(row.title)")
                             .accessibilityValue(row.meta)
+                            .accessibilityAddTraits(isCurrent ? .isSelected : [])
                             .help("Review cumulative changes in \(row.title)")
                         }
                     }

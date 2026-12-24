@@ -137,6 +137,52 @@ struct SidebarContainerViewTests {
         #expect(!strings.contains("Unsupported sidebar"))
     }
 
+    @Test("Extension sidebar renders section headers and routes toolbar and secondary row actions")
+    @MainActor func extensionSidebarSectionsAndActions() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let toolbar = Wire.StructuredListControl(kind: .toolbar, label: "Refresh", actionID: "refresh", accessibilityLabel: "Refresh outline", tone: .accent)
+        let rowAction = Wire.StructuredListControl(kind: .rowAction, label: "Pin", actionID: "pin", accessibilityLabel: "Pin item", tone: .none)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 12,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            controls: [toolbar],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Pinned"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "foo/1", actions: [rowAction]),
+            ]
+        ))
+
+        let spy = SpyEncoder()
+        let sut = StructuredListView(state: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let sectionButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Pinned" })
+        #expect(try sectionButton.isDisabled())
+
+        let refreshButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Refresh outline" })
+        try refreshButton.tap()
+
+        let pinButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Pin item" })
+        try pinButton.tap()
+
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "refresh", rowID: 0),
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "pin", rowID: 2),
+        ])
+    }
+
     @Test("Switching to an extension sidebar replaces the file tree body")
     @MainActor func extensionSidebarReplacesFileTreeBody() throws {
         let guiState = GUIState()

@@ -390,6 +390,33 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert Map.has_key?(next_caches.last_structured_lists, {:extension_sidebar, id_b})
   end
 
+  test "edit_timeline selection change emits replace_rows = 0 with updated current_id" do
+    timeline = %StructuredList{
+      surface_id: :edit_timeline,
+      instance_id: 0,
+      placement: :strip,
+      offer: 12,
+      current_id: 1,
+      title: "Edit Timeline",
+      rows: [
+        %Row{id: 1, tone: :muted, title: "lib/a.ex"},
+        %Row{id: 2, tone: :muted, title: "lib/b.ex"}
+      ]
+    }
+
+    {[initial_cmd], caches} = StructuredListEncoder.encode([timeline], Caches.new())
+
+    assert <<5, 0::64, 2, 12::64, 0, 0, 0, 0::16, 0, 0::64, 1::64, _rest::binary>> =
+             decode_envelope(initial_cmd)
+
+    {[meta_cmd], _caches} =
+      StructuredListEncoder.encode([%{timeline | current_id: 2}], caches)
+
+    assert <<5, 0::64, 2, 12::64, 0, 0, 0, 0::16, 0, 0::64, 2::64, 0::64, 0::64, 0::32, 0::32,
+             13::16, "Edit Timeline", 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16,
+             0::16, 0, 0, 0, 0::64, 0::32>> = decode_envelope(meta_cmd)
+  end
+
   test "materializes resident tuple sources only when replace_rows is set" do
     diag_tuple = {
       {1, {0, 4}, :error, "boom", "expert"},

@@ -9,12 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gtk::pango;
 use gtk::prelude::*;
+use gtk::{gdk, glib, pango};
 use gtk4 as gtk;
 use minga_frontend_core::StructuredListChrome;
 use minga_wire::generated::enums::{
-    StructuredListControlKind, StructuredListStatus, StructuredListSurface, StructuredListTone,
+    StructuredListControlKind, StructuredListStatus, StructuredListSurface,
 };
 use minga_wire::outbound::GuiAction;
 
@@ -45,6 +45,40 @@ fn safe_text(bytes: &[u8]) -> String {
         text.replace('\0', "\u{FFFD}")
     } else {
         text.into_owned()
+    }
+}
+
+fn widget_has_focus(root: &gtk::Widget) -> bool {
+    root.root()
+        .and_then(|r| r.focus())
+        .is_some_and(|w| w == *root || w.is_ancestor(root))
+}
+
+/// Allows focused native controls inside the sidebar or Edit Timeline strip to handle traversal and activation keys directly.
+pub fn route_focused_native_key(
+    focus_inside_panel: bool,
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+) -> Option<glib::Propagation> {
+    if !focus_inside_panel {
+        return None;
+    }
+    if state.intersects(
+        gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK,
+    ) {
+        return None;
+    }
+    let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
+    let is_activate = matches!(
+        keyval,
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space
+    ) && !state.contains(gdk::ModifierType::SHIFT_MASK);
+    if is_tab || is_activate {
+        Some(glib::Propagation::Proceed)
+    } else {
+        None
     }
 }
 
@@ -89,6 +123,10 @@ impl SidebarStructuredListView {
 
     fn widget(&self) -> gtk::Widget {
         self.root.clone().upcast()
+    }
+
+    fn focus_inside(&self) -> bool {
+        self.root.is_visible() && widget_has_focus(self.root.upcast_ref())
     }
 
     fn present(&self, model: Presented<'_>) {
@@ -261,6 +299,10 @@ impl EditTimelineStripView {
         self.root.clone().upcast()
     }
 
+    fn focus_inside(&self) -> bool {
+        self.root.is_visible() && widget_has_focus(self.root.upcast_ref())
+    }
+
     fn clear_box(container: &gtk::Box) {
         while let Some(child) = container.first_child() {
             container.remove(&child);
@@ -344,6 +386,7 @@ impl EditTimelineStripView {
         } else {
             self.empty_label.set_visible(false);
             self.scroller.set_visible(true);
+            let current_id = next.drawer.current_id;
             for row in &next.rows {
                 let row_id = row.id;
                 let path = safe_text(&row.title);
@@ -355,9 +398,11 @@ impl EditTimelineStripView {
                     .build();
                 let dot = gtk::Label::builder().label("●").build();
                 dot.set_accessible_role(gtk::AccessibleRole::Presentation);
-                let dot_class = match row.tone {
-                    StructuredListTone::Accent => "minga-structured-list-tone-accent",
-                    _ => "minga-structured-list-tone-muted",
+                let is_current = current_id != 0 && row_id == current_id;
+                let dot_class = if is_current {
+                    "minga-structured-list-tone-accent"
+                } else {
+                    "minga-structured-list-tone-muted"
                 };
                 dot.add_css_class(dot_class);
                 content.append(&dot);
@@ -395,6 +440,7 @@ impl EditTimelineStripView {
                     format!("Review {path}, {meta}")
                 };
                 btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+                btn.update_state(&[gtk::accessible::State::Selected(Some(is_current))]);
                 let sink = self.sink.clone();
                 let current_offer = Rc::clone(&self.offer);
                 btn.connect_clicked(move |_| {
@@ -463,6 +509,17 @@ impl Panel {
     pub fn set_available_size(&self, width: i32, height: i32) {
         if let PanelInner::ExtensionCards(view) = &self.inner {
             view.set_available_size(width, height);
+        }
+    }
+
+    /// Returns true while this panel is visible and holds GTK keyboard focus.
+    pub fn focus_inside(&self) -> bool {
+        match &self.inner {
+            PanelInner::Sidebar(view) => view.focus_inside(),
+            PanelInner::EditTimeline(view) => view.focus_inside(),
+            PanelInner::Home(_) | PanelInner::ExtensionCards(_) | PanelInner::Placeholder(_) => {
+                false
+            }
         }
     }
 

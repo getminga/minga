@@ -269,4 +269,131 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     assert length(collapsed.rows) == 1
     assert Bitwise.band(hd(collapsed.rows).flags, StructuredList.row_expanded()) == 0
   end
+
+  test "build_extension_sidebars projects sections, secondary actions, and only the active_left winner" do
+    alias Minga.RenderModel.UI.StructuredList.Control
+    alias MingaEditor.Extension.Sidebar
+    alias MingaEditor.Extension.Sidebar.Snapshot
+    alias MingaEditor.Frontend.Emit.Context
+
+    table = :"sidebar_builder_test_#{System.unique_integer([:positive])}"
+    start_supervised!({Sidebar, name: table, notify: false})
+
+    # Pick two ids where the higher-priority sidebar (priority 10) also has a higher instance_id.
+    {low_id, high_id} =
+      [{"ext_a", "ext_b"}, {"ext_c", "ext_d"}, {"ext_e", "ext_f"}, {"ext_g", "ext_h"}]
+      |> Enum.find_value(fn {a, b} ->
+        ia = StructuredList.extension_sidebar_instance_id(a)
+        ib = StructuredList.extension_sidebar_instance_id(b)
+        if ia < ib, do: {a, b}, else: {b, a}
+      end)
+
+    assert StructuredList.extension_sidebar_instance_id(high_id) >
+             StructuredList.extension_sidebar_instance_id(low_id)
+
+    toolbar = %Control{kind: :toolbar, label: "Refresh", action_id: "refresh"}
+    row_action = %Control{kind: :row_action, label: "Pin", action_id: "pin"}
+
+    assert :ok =
+             Sidebar.register(table, {:extension, :low}, %{
+               id: low_id,
+               display_name: "Low Priority",
+               priority: 50,
+               visible?: true,
+               focused?: false,
+               snapshot: Snapshot.new(rows: [%{id: "l1", text: "Low item"}])
+             })
+
+    assert :ok =
+             Sidebar.register(table, {:extension, :high}, %{
+               id: high_id,
+               display_name: "High Priority",
+               priority: 10,
+               visible?: true,
+               focused?: false,
+               snapshot:
+                 Snapshot.new(
+                   controls: [toolbar],
+                   selected_id: "h_sec",
+                   active_id: "h_sec",
+                   rows: [
+                     %{id: "h_sec", text: "Pinned", section_header?: true, actions: [row_action]},
+                     %{id: "h_1", text: "Primary item", actions: [row_action]}
+                   ]
+                 )
+             })
+
+    ctx = %Context{
+      intent: %{frame: %{sidebar_registry: table}},
+      workspace: nil,
+      windows: nil,
+      layout: nil,
+      font_registry: nil,
+      title: ""
+    }
+
+    assert [projected] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert projected.title == "High Priority"
+    assert projected.instance_id == StructuredList.extension_sidebar_instance_id(high_id)
+    assert projected.controls == [toolbar]
+    assert projected.selected_id == 0
+    assert projected.current_id == 0
+    assert [sec_row, item_row] = projected.rows
+    assert sec_row.flags == StructuredList.row_section_header()
+    assert sec_row.actions == []
+    assert item_row.flags == StructuredList.row_actionable()
+    assert item_row.actions == [row_action]
+
+    # Focusing the lower-priority sidebar switches the winning projection.
+    assert :ok = Sidebar.focus_left(table, low_id)
+    assert [focused_low] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert focused_low.title == "Low Priority"
+  end
+
+  test "build_edit_timeline tracks selection with current_id instead of row tone" do
+    alias MingaEditor.Agent.{EditTimeline, FileChange}
+    alias MingaEditor.Frontend.Emit.Context
+    alias MingaEditor.State.Windows
+    alias MingaEditor.Window.Content
+
+    timeline =
+      EditTimeline.new()
+      |> EditTimeline.record_edit(%FileChange{
+        path: "lib/a.ex",
+        before_content: "old",
+        after_content: "new",
+        tool_call_id: "1",
+        tool_name: :edit_file
+      })
+      |> EditTimeline.record_edit(%FileChange{
+        path: "lib/b.ex",
+        before_content: "old",
+        after_content: "new",
+        tool_call_id: "2",
+        tool_name: :edit_file
+      })
+
+    windows = %Windows{
+      map: %{1 => %{content: Content.agent_chat("chat-1")}},
+      active: 1
+    }
+
+    ctx = %Context{
+      intent: %{frame: %{}},
+      windows: windows,
+      layout: nil,
+      font_registry: nil,
+      title: "",
+      workspace: %{
+        agent_ui: %{edit_timeline: timeline},
+        review_source: {:review, self(), "lib/b.ex", 1, 0, 2}
+      }
+    }
+
+    model = StructuredListBuilder.build_edit_timeline(ctx)
+    assert model.surface_id == :edit_timeline
+    assert model.placement == :strip
+    assert model.current_id == 2
+    assert Enum.all?(model.rows, &(&1.tone == :muted))
+  end
 end

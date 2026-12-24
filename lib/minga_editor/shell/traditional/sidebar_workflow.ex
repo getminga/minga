@@ -276,7 +276,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
     update(state, &TraditionalState.open_observatory(&1, timer))
   end
 
-  @doc "Closes Observatory, cancelling its timer and invalidating in-flight work."
+  @doc "Closes Observatory, cancelling its timer, unsubscribing from SystemObserver, and invalidating in-flight work."
   @spec close_observatory(state()) :: state()
   def close_observatory(%EditorState{} = state) do
     case observatory(state) do
@@ -284,6 +284,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       nil -> :ok
     end
 
+    unsubscribe_observatory()
     sync_observatory_sidebar(state, false)
     update(state, &TraditionalState.close_observatory/1)
   end
@@ -548,6 +549,13 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       {:error, reason} ->
         Log.warning(:editor, "Observatory sidebar sync failed: #{inspect(reason)}")
     end
+  end
+
+  @spec unsubscribe_observatory() :: :ok
+  defp unsubscribe_observatory do
+    Minga.SystemObserver.unsubscribe()
+  catch
+    :exit, _ -> :ok
   end
 
   @spec cancel_timer(reference() | nil) :: :ok

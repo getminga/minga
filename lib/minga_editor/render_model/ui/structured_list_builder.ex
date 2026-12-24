@@ -614,7 +614,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         row = %Row{
           id: id,
           flags: flags,
-          tone: if(reviewing?, do: :accent, else: :muted),
+          tone: :muted,
           title: summary.path,
           subtitle: "Review",
           meta: meta
@@ -626,16 +626,20 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     {Enum.reverse(rows), current_id}
   end
 
-  @doc "Builds structured list models for all visible extension sidebars (`surface_id = :extension_sidebar`)."
+  @doc "Builds structured list models for the active extension sidebar chosen by `Sidebar.active_left/1`."
   @spec build_extension_sidebars(Context.t()) :: [StructuredList.t()]
   def build_extension_sidebars(%Context{} = ctx) do
     ctx
     |> Sidebar.table_for()
-    |> Sidebar.all()
-    |> Enum.filter(fn entry ->
-      entry.visible? and entry.id not in ["file_tree", "git_status", "observatory"]
-    end)
-    |> Enum.map(&project_extension_sidebar/1)
+    |> Sidebar.active_left()
+    |> case do
+      %Sidebar.Entry{id: id} = active
+      when id not in ["file_tree", "git_status", "observatory"] ->
+        [project_extension_sidebar(active)]
+
+      _ ->
+        []
+    end
   end
 
   @spec project_extension_sidebar(Sidebar.entry()) :: StructuredList.t()
@@ -669,6 +673,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
           accessibility_label: "Close #{entry.display_name}"
         }
       ],
+      controls: snapshot.controls,
       rows: rows
     }
   end
@@ -679,35 +684,57 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     {rows, selected_id, current_id} =
       snapshot.rows
       |> Enum.with_index(1)
-      |> Enum.reduce({[], 0, 0}, fn {raw, id}, {acc, sel, cur} ->
-        raw_id = Map.get(raw, :id)
-
-        is_selected =
-          Map.get(raw, :selected?, false) or
-            (not is_nil(snapshot.selected_id) and raw_id == snapshot.selected_id)
-
-        is_active =
-          Map.get(raw, :active?, false) or
-            (not is_nil(snapshot.active_id) and raw_id == snapshot.active_id)
-
-        {glyph, tone} = sidebar_git_glyph_and_tone(Map.get(raw, :git_status))
-
-        row = %Row{
-          id: id,
-          depth: min(Map.get(raw, :indent, 0), 255),
-          glyph: glyph,
-          tone: tone,
-          flags: StructuredList.row_actionable(),
-          icon: Map.get(raw, :icon) || "",
-          title: Map.get(raw, :text, ""),
-          badge: sidebar_row_badge(raw)
-        }
-
-        {[row | acc], if(sel == 0 and is_selected, do: id, else: sel),
-         if(cur == 0 and is_active, do: id, else: cur)}
-      end)
+      |> Enum.reduce({[], 0, 0}, &accumulate_sidebar_row(&1, &2, snapshot))
 
     {Enum.reverse(rows), selected_id, current_id}
+  end
+
+  @spec accumulate_sidebar_row(
+          {map(), pos_integer()},
+          {[Row.t()], non_neg_integer(), non_neg_integer()},
+          MingaEditor.Extension.Sidebar.Snapshot.t()
+        ) :: {[Row.t()], non_neg_integer(), non_neg_integer()}
+  defp accumulate_sidebar_row({raw, id}, {acc, sel, cur}, snapshot) do
+    section_header? = Map.get(raw, :section_header?, false) == true
+    {glyph, tone} = sidebar_git_glyph_and_tone(Map.get(raw, :git_status))
+
+    row = %Row{
+      id: id,
+      depth: min(Map.get(raw, :indent, 0), 255),
+      glyph: glyph,
+      tone: tone,
+      flags:
+        if(section_header?,
+          do: StructuredList.row_section_header(),
+          else: StructuredList.row_actionable()
+        ),
+      icon: Map.get(raw, :icon) || "",
+      title: Map.get(raw, :text, ""),
+      badge: sidebar_row_badge(raw),
+      actions: if(section_header?, do: [], else: Map.get(raw, :actions, []))
+    }
+
+    next_sel = pick_sidebar_id(sel, id, section_header?, raw, :selected?, snapshot.selected_id)
+    next_cur = pick_sidebar_id(cur, id, section_header?, raw, :active?, snapshot.active_id)
+    {[row | acc], next_sel, next_cur}
+  end
+
+  @spec pick_sidebar_id(
+          non_neg_integer(),
+          pos_integer(),
+          boolean(),
+          map(),
+          atom(),
+          String.t() | nil
+        ) :: non_neg_integer()
+  defp pick_sidebar_id(existing, _id, _section?, _raw, _flag, _snapshot_id) when existing != 0,
+    do: existing
+
+  defp pick_sidebar_id(0, _id, true, _raw, _flag, _snapshot_id), do: 0
+
+  defp pick_sidebar_id(0, id, false, raw, flag, snapshot_id) do
+    matches_snapshot? = not is_nil(snapshot_id) and Map.get(raw, :id) == snapshot_id
+    if Map.get(raw, flag, false) or matches_snapshot?, do: id, else: 0
   end
 
   @spec sidebar_row_badge(map()) :: String.t()
