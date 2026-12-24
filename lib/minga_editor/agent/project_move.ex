@@ -7,7 +7,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   All filesystem I/O, `git init`, and `Session.change_working_folder/2` calls run inside supervised tasks under `Minga.Eval.TaskSupervisor` and deliver `{:project_move_event, event}` messages back to `MingaEditor`, keeping the Editor mailbox non-blocking.
   """
 
-  alias Minga.Buffer
   alias Minga.Buffer.TaskReject
   alias Minga.Core.FileIdentity
   alias Minga.Project
@@ -45,6 +44,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :read_only
           | :no_session
           | :stale_move
+          | :move_timed_out
+          | {:uncertain_commit, term()}
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -503,11 +504,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     capture_review_context(state, session_id)
   end
 
-  @doc "Returns true when `session_id` has unreviewed edits in the editor's open buffers or displayed task review."
+  @doc "Returns true when `session_id` has unreviewed edits in the displayed task review (resident editor state, non-blocking)."
   @spec unreviewed_edits?(EditorState.t(), String.t()) :: boolean()
   def unreviewed_edits?(state, session_id) when is_binary(session_id) do
-    TaskReviewWorkflow.pending_for_task?(state.workspace, session_id) or
-      buffers_have_pending_task?(state, session_id)
+    TaskReviewWorkflow.pending_for_task?(state.workspace, session_id)
   end
 
   @doc "Formats any move or project-creation error as a single user-facing sentence."
@@ -517,6 +517,14 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error(:stale_move),
     do: "Could not move chat because its conversation state changed. Try SPC m p again."
+
+  def format_error(:move_timed_out),
+    do:
+      "Timed out waiting for the chat session to finish moving. Check the current folder before retrying."
+
+  def format_error({:uncertain_commit, reason}),
+    do:
+      "Could not confirm whether the chat finished moving (#{inspect(reason)}). Check the current folder before retrying."
 
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
@@ -844,6 +852,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typep owned_tree :: {FileIdentity.t() | nil, [owned_entry()], [owned_entry()]}
   @typep published_git :: {:published, String.t(), owned_tree()} | :not_published
 
+  @typep rollback_target :: :none | {:created, published_git(), [created_dir()]}
+
   @spec prepare_target_and_commit(
           pid(),
           WorkingFolder.t(),
@@ -856,9 +866,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     with :ok <- ensure_movable_destination(new_folder),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts),
-         :ok <- call_change_working_folder(session, new_folder, fence) do
-      {:ok, canonical, false}
+         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
+      commit_move_to_session(session, source, new_folder, fence, canonical, false, :none, opts)
     else
       {:error, :stale_move} ->
         {:error, reconcile_stale_after_refresh(source, opts)}
@@ -963,17 +972,22 @@ defmodule MingaEditor.Agent.ProjectMove do
     with {:ok, refreshed_opts} <- refresh_opts(opts, source),
          :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts),
          {:ok, created_dirs} <- claim_target_dir(path, created_parents) do
-      published_git = publish_staged_git(stage_dir, stage_identity, owned_git, path)
+      case publish_staged_git(stage_dir, stage_identity, owned_git, path, opts) do
+        {:ok, published_git} ->
+          commit_created_target(
+            session,
+            source,
+            fence,
+            resolve_canonical_dir(path),
+            created_dirs,
+            published_git,
+            opts
+          )
 
-      commit_created_target(
-        session,
-        source,
-        fence,
-        resolve_canonical_dir(path),
-        created_dirs,
-        published_git,
-        opts
-      )
+        {:error, _reason} = error ->
+          cleanup_created_dirs(created_dirs)
+          error
+      end
     else
       {:error, :stale_move} ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
@@ -1004,23 +1018,96 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec publish_staged_git(String.t(), FileIdentity.t() | nil, owned_tree(), String.t()) ::
-          published_git()
-  defp publish_staged_git(stage_dir, stage_identity, owned_git, path) do
+  @spec publish_staged_git(
+          String.t(),
+          FileIdentity.t() | nil,
+          owned_tree(),
+          String.t(),
+          keyword()
+        ) :: {:ok, published_git()} | {:error, move_error()}
+  defp publish_staged_git(stage_dir, stage_identity, owned_git, path, opts) do
     staged_git = Path.join(stage_dir, ".git")
     dest_git = Path.join(path, ".git")
+    rename_fn = Keyword.get(opts, :git_rename, &File.rename/2)
 
-    with {:error, :enoent} <- File.lstat(dest_git),
-         :ok <- File.rename(staged_git, dest_git) do
-      if is_tuple(stage_identity) and dir_identity(stage_dir) == stage_identity do
-        _ = File.rmdir(stage_dir)
-      end
+    case File.lstat(dest_git) do
+      {:error, :enoent} ->
+        rename_staged_git(
+          stage_dir,
+          stage_identity,
+          owned_git,
+          path,
+          staged_git,
+          dest_git,
+          rename_fn
+        )
 
-      {:published, dest_git, owned_git}
-    else
-      _exists_or_failed ->
+      {:ok, %File.Stat{type: :directory}} ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
-        :not_published
+        verify_existing_git_repo(path)
+
+      {:ok, %File.Stat{type: type}} ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        {:error, {:git_init_failed, path, "destination .git is #{type}, not a git repository"}}
+
+      {:error, reason} ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        {:error, {:git_init_failed, path, "could not inspect .git: #{inspect(reason)}"}}
+    end
+  end
+
+  @spec rename_staged_git(
+          String.t(),
+          FileIdentity.t() | nil,
+          owned_tree(),
+          String.t(),
+          String.t(),
+          String.t(),
+          (String.t(), String.t() -> :ok | {:error, File.posix()})
+        ) :: {:ok, published_git()} | {:error, move_error()}
+  defp rename_staged_git(
+         stage_dir,
+         stage_identity,
+         owned_git,
+         path,
+         staged_git,
+         dest_git,
+         rename_fn
+       ) do
+    case rename_fn.(staged_git, dest_git) do
+      :ok ->
+        if is_tuple(stage_identity) and dir_identity(stage_dir) == stage_identity do
+          _ = File.rmdir(stage_dir)
+        end
+
+        {:ok, {:published, dest_git, owned_git}}
+
+      {:error, reason} when reason in [:eexist, :enotempty] ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        verify_existing_git_repo(path)
+
+      {:error, reason} ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        {:error, {:git_init_failed, path, inspect(reason)}}
+    end
+  end
+
+  @spec verify_existing_git_repo(String.t()) :: {:ok, published_git()} | {:error, move_error()}
+  defp verify_existing_git_repo(path) do
+    canonical = resolve_canonical_dir(path)
+
+    case Minga.Git.System.root_for(path) do
+      {:ok, root} ->
+        if resolve_canonical_dir(root) == canonical do
+          {:ok, :not_published}
+        else
+          {:error,
+           {:git_init_failed, path, "destination .git is not an initialized git repository"}}
+        end
+
+      :not_git ->
+        {:error,
+         {:git_init_failed, path, "destination .git is not an initialized git repository"}}
     end
   end
 
@@ -1043,12 +1130,21 @@ defmodule MingaEditor.Agent.ProjectMove do
          opts
        ) do
     new_folder = WorkingFolder.at(canonical)
+    rollback_info = {:created, published_git, created_dirs}
 
-    with :ok <- ensure_movable_destination(new_folder),
+    with :ok <- ensure_created_project_destination(new_folder, canonical),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts),
-         :ok <- call_change_working_folder(session, new_folder, fence) do
-      {:ok, canonical, created_dirs != []}
+         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
+      commit_move_to_session(
+        session,
+        source,
+        new_folder,
+        fence,
+        canonical,
+        created_dirs != [],
+        rollback_info,
+        opts
+      )
     else
       {:error, :stale_move} ->
         rollback_published_target(published_git, created_dirs)
@@ -1059,6 +1155,167 @@ defmodule MingaEditor.Agent.ProjectMove do
         error
     end
   end
+
+  @spec ensure_created_project_destination(WorkingFolder.t(), String.t()) ::
+          :ok | {:error, move_error()}
+  defp ensure_created_project_destination({:project, _root}, _canonical), do: :ok
+
+  defp ensure_created_project_destination(_other, canonical) do
+    {:error, {:git_init_failed, canonical, "destination is not an initialized git repository"}}
+  end
+
+  @spec commit_move_to_session(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          String.t(),
+          boolean(),
+          rollback_target(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp commit_move_to_session(
+         session,
+         source,
+         new_folder,
+         fence,
+         canonical,
+         created?,
+         rollback_info,
+         opts
+       ) do
+    case call_change_working_folder(session, new_folder, fence, opts) do
+      :ok ->
+        verify_source_clean_after_commit(
+          session,
+          source,
+          new_folder,
+          canonical,
+          created?,
+          rollback_info,
+          opts
+        )
+
+      {:uncertain_commit, reason} ->
+        reconcile_uncertain_commit(
+          session,
+          source,
+          new_folder,
+          canonical,
+          created?,
+          rollback_info,
+          reason,
+          opts
+        )
+
+      {:error, :stale_move} ->
+        rollback_target(rollback_info)
+        {:error, reconcile_stale_after_refresh(source, opts)}
+
+      {:error, _reason} = error ->
+        rollback_target(rollback_info)
+        error
+    end
+  end
+
+  @spec reconcile_uncertain_commit(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          rollback_target(),
+          term(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp reconcile_uncertain_commit(
+         session,
+         source,
+         new_folder,
+         canonical,
+         created?,
+         rollback_info,
+         reason,
+         opts
+       ) do
+    case safe_working_folder(session, opts) do
+      {:ok, ^new_folder} ->
+        verify_source_clean_after_commit(
+          session,
+          source,
+          new_folder,
+          canonical,
+          created?,
+          rollback_info,
+          opts
+        )
+
+      _still_not_moved ->
+        {:error, uncertain_commit_error(reason)}
+    end
+  end
+
+  @spec uncertain_commit_error(term()) :: move_error()
+  defp uncertain_commit_error({:timeout, _callee}), do: :move_timed_out
+  defp uncertain_commit_error(:timeout), do: :move_timed_out
+  defp uncertain_commit_error(reason), do: {:uncertain_commit, reason}
+
+  @spec verify_source_clean_after_commit(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          rollback_target(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp verify_source_clean_after_commit(
+         session,
+         source,
+         new_folder,
+         canonical,
+         created?,
+         rollback_info,
+         opts
+       ) do
+    with {:ok, refreshed_opts} <- refresh_opts(opts, source),
+         :ok <-
+           ensure_unreviewed_clean(
+             Keyword.get(refreshed_opts, :session_id),
+             source,
+             Keyword.get(refreshed_opts, :review_context)
+           ) do
+      {:ok, canonical, created?}
+    else
+      {:error, reason} ->
+        if revert_session_folder(session, source, new_folder, opts) == :ok do
+          rollback_target(rollback_info)
+        end
+
+        {:error, reason}
+    end
+  end
+
+  @spec revert_session_folder(pid(), WorkingFolder.t(), WorkingFolder.t(), keyword()) ::
+          :ok | :error
+  defp revert_session_folder(session, source, expected_folder, opts) do
+    if WorkingFolder.available?(source) do
+      with {:ok, current_fence} <- fetch_move_fence(session, expected_folder),
+           :ok <- call_change_working_folder(session, source, current_fence, opts) do
+        :ok
+      else
+        _ -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  @spec rollback_target(rollback_target()) :: :ok
+  defp rollback_target(:none), do: :ok
+
+  defp rollback_target({:created, published_git, created_dirs}),
+    do: rollback_published_target(published_git, created_dirs)
 
   @spec rollback_published_target(published_git(), [created_dir()]) :: :ok
   defp rollback_published_target({:published, dest_git, owned_git}, created_dirs) do
@@ -1352,12 +1609,27 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec call_change_working_folder(pid(), WorkingFolder.t(), Session.move_fence()) ::
-          :ok | {:error, term()}
-  defp call_change_working_folder(session, new_folder, fence) do
-    Session.change_working_folder(session, new_folder, fence)
+  @spec call_change_working_folder(pid(), WorkingFolder.t(), Session.move_fence(), keyword()) ::
+          :ok | {:error, term()} | {:uncertain_commit, term()}
+  defp call_change_working_folder(session, new_folder, fence, opts) do
+    call_opts = Keyword.get(opts, :session_call_opts, [])
+    Session.change_working_folder(session, new_folder, fence, call_opts)
   catch
-    :exit, reason -> {:error, reason}
+    :exit, :noproc -> {:error, :no_session}
+    :exit, {:noproc, _reason} -> {:error, :no_session}
+    :exit, reason -> {:uncertain_commit, reason}
+  end
+
+  @spec safe_working_folder(pid(), keyword()) :: {:ok, WorkingFolder.t() | nil} | :unavailable
+  defp safe_working_folder(session, opts) do
+    probe_timeout =
+      opts
+      |> Keyword.get(:session_call_opts, [])
+      |> Keyword.get(:probe_timeout, 5_000)
+
+    {:ok, Session.working_folder(session, probe_timeout)}
+  catch
+    :exit, _reason -> :unavailable
   end
 
   @spec register_and_activate_project(EditorState.t(), String.t()) :: EditorState.t()
@@ -1484,22 +1756,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp project_label({:scratch, _dir}), do: "scratch folder"
   defp project_label({kind, root}) when kind in [:project, :folder], do: Path.basename(root)
   defp project_label(_other), do: "current project"
-
-  @spec buffers_have_pending_task?(EditorState.t(), String.t()) :: boolean()
-  defp buffers_have_pending_task?(state, session_id) do
-    state
-    |> BufferRegistry.buffer_inventory()
-    |> Enum.any?(&buffer_has_pending_task?(&1, session_id))
-  end
-
-  @spec buffer_has_pending_task?(pid(), String.t()) :: boolean()
-  defp buffer_has_pending_task?(buffer, session_id) do
-    session_id in Buffer.pending_task_ids(buffer)
-  catch
-    :exit, :noproc -> false
-    :exit, {:noproc, _reason} -> false
-    :exit, _reason -> true
-  end
 
   @spec non_empty_entries(String.t()) :: [String.t()]
   defp non_empty_entries(dir) do

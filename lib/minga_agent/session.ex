@@ -1354,8 +1354,9 @@ defmodule MingaAgent.Session do
   @type move_fence :: {MingaAgent.WorkingFolder.t(), term()}
 
   @doc "Returns the conversation's current working folder, or nil when none is tracked."
-  @spec working_folder(GenServer.server()) :: MingaAgent.WorkingFolder.t() | nil
-  def working_folder(session), do: GenServer.call(session, :working_folder)
+  @spec working_folder(GenServer.server(), timeout()) :: MingaAgent.WorkingFolder.t() | nil
+  def working_folder(session, timeout \\ 5_000),
+    do: GenServer.call(session, :working_folder, timeout)
 
   @doc "Returns the current working folder and move revision token when idle and writable."
   @spec move_eligibility_fence(GenServer.server()) ::
@@ -1381,10 +1382,21 @@ defmodule MingaAgent.Session do
   @spec change_working_folder(
           GenServer.server(),
           MingaAgent.WorkingFolder.t(),
-          move_fence() | nil
-        ) :: :ok | {:error, :session_busy | :read_only | :invalid_folder | :stale_move | term()}
-  def change_working_folder(session, folder, expected_fence) do
-    GenServer.call(session, {:change_working_folder, folder, expected_fence}, 30_000)
+          move_fence() | nil,
+          keyword()
+        ) ::
+          :ok
+          | {:error,
+             :session_busy | :read_only | :invalid_folder | :stale_move | :move_timed_out | term()}
+  def change_working_folder(session, folder, expected_fence, opts \\ []) do
+    timeout = Keyword.get(opts, :timeout, 30_000)
+    deadline_ms = Keyword.get(opts, :deadline_ms, System.monotonic_time(:millisecond) + timeout)
+
+    GenServer.call(
+      session,
+      {:change_working_folder, folder, expected_fence, deadline_ms},
+      timeout
+    )
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -3347,11 +3359,19 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder, nil)
+    change_working_folder_workflow(state, new_folder, nil, nil)
   end
 
   defp session_call({:change_working_folder, new_folder, expected_fence}, _from, state) do
-    change_working_folder_workflow(state, new_folder, expected_fence)
+    change_working_folder_workflow(state, new_folder, expected_fence, nil)
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms)
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -18315,12 +18335,24 @@ defmodule MingaAgent.Session do
     }
   end
 
-  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t(), move_fence() | nil) ::
+  @spec change_working_folder_workflow(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          move_fence() | nil,
+          integer() | nil
+        ) ::
           {:reply,
-           :ok | {:error, :session_busy | :read_only | :invalid_folder | :stale_move | term()},
-           state()}
-  defp change_working_folder_workflow(state, new_folder, expected_fence) do
-    with :ok <- ensure_session_idle_for_move(state),
+           :ok
+           | {:error,
+              :session_busy
+              | :read_only
+              | :invalid_folder
+              | :stale_move
+              | :move_timed_out
+              | term()}, state()}
+  defp change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms) do
+    with :ok <- ensure_move_deadline(deadline_ms),
+         :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_matching_move_fence(state, expected_fence),
          :ok <- ensure_valid_move_destination(new_folder) do
@@ -18328,6 +18360,15 @@ defmodule MingaAgent.Session do
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
+  end
+
+  @spec ensure_move_deadline(integer() | nil) :: :ok | {:error, :move_timed_out}
+  defp ensure_move_deadline(nil), do: :ok
+
+  defp ensure_move_deadline(deadline_ms) do
+    if System.monotonic_time(:millisecond) <= deadline_ms,
+      do: :ok,
+      else: {:error, :move_timed_out}
   end
 
   @spec ensure_matching_move_fence(state(), move_fence() | nil) :: :ok | {:error, :stale_move}

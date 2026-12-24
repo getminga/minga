@@ -954,7 +954,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       buffers = %Buffers{active: buf, list: [buf], active_index: 0}
       state = %{state | workspace: SessionState.activate_buffer(state.workspace, buffers)}
 
-      assert ProjectMove.unreviewed_edits?(state, session_id)
+      refute ProjectMove.unreviewed_edits?(state, session_id)
       refused = state |> ProjectMove.open() |> await_event()
 
       assert refused.shell_runtime.state.notice.message ==
@@ -1303,7 +1303,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         | workspace: SessionState.activate_buffer(prompted.workspace, buffers)
       }
 
-      refused = MoveToProjectConfirm.on_submit("y", dirty_state, context)
+      refused = "y" |> MoveToProjectConfirm.on_submit(dirty_state, context) |> await_event()
 
       assert refused.shell_runtime.state.notice.message ==
                "Keep or reject pending changes in scratch folder before moving this chat."
@@ -1951,8 +1951,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  refresh_review_context: fn ->
                    case :atomics.add_get(calls, 1, 1) do
                      1 ->
-                       File.mkdir_p!(raced_git)
-                       File.write!(raced_config, "[core]\n\tbare = false\n# user repo\n")
+                       File.mkdir_p!(raced_repo)
+                       :ok = Minga.Git.System.init_repo(raced_repo)
+                       File.write!(raced_config, File.read!(raced_config) <> "\n# user repo\n")
                        clean_context
 
                      _ ->
@@ -2033,6 +2034,345 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session) == {:project, canon_source}
       refute File.exists?(uncreated_target)
+    end
+
+    test "reverts commit and cleans up created target when a late pending edit lands after pre-commit scan",
+         %{tmp_dir: dir} do
+      session_id = "session-post-commit-check-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "post-check-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      late_file = Path.join(canon_source, "late_after_scan.ex")
+      File.write!(late_file, "initial\n")
+      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :post_check_buf)
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      new_target = Path.join(dir, "post-check-target")
+      calls = :atomics.new(1, [])
+
+      assert {:error, {:unreviewed_edits, "post-check-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, new_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: fn ->
+                   case :atomics.add_get(calls, 1, 1) do
+                     # Call 1 (pre-claim) and call 2 (pre-commit) see clean state;
+                     # call 3 (post-commit verification) sees a late edit that landed before commit.
+                     3 ->
+                       :ok =
+                         BufferProcess.apply_edit(
+                           late_buf,
+                           0,
+                           0,
+                           0,
+                           0,
+                           "late ",
+                           EditSource.minga(session_id, "post-scan-call")
+                         )
+
+                       %{clean_context | buffers: [late_buf]}
+
+                     _ ->
+                       clean_context
+                   end
+                 end
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(new_target)
+    end
+
+    test "keeps target directory intact on Session timeout and reconciles delayed commits vs expired moves",
+         %{tmp_dir: dir} do
+      session_id = "session-timeout-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "timeout-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Case 1: Caller times out before Session commits; directory and .git stay intact,
+      # and the expired deadline prevents Session from executing a queued late call.
+      timeout_target = Path.join(dir, "timeout-kept-target")
+      test_pid = self()
+
+      timeout_shim =
+        spawn_link(fn ->
+          timeout_shim_loop(session, test_pid)
+        end)
+
+      on_exit(fn -> Process.exit(timeout_shim, :kill) end)
+
+      assert {:error, :move_timed_out} =
+               ProjectMove.execute_move_io(
+                 timeout_shim,
+                 {:project, canon_source},
+                 {:create, timeout_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 session_call_opts: [timeout: 20, probe_timeout: 500]
+               )
+
+      assert File.dir?(timeout_target)
+      assert File.dir?(Path.join(timeout_target, ".git"))
+
+      assert_receive {:deferred_move, new_folder, fence, _deadline_ms}
+
+      assert {:error, :move_timed_out} =
+               Session.change_working_folder(
+                 session,
+                 new_folder,
+                 fence,
+                 deadline_ms: System.monotonic_time(:millisecond) - 10
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+
+      # Case 2: Delayed commit succeeds right after the caller times out; probe reconciles it as {:ok, ...}.
+      delayed_target = Path.join(dir, "delayed-commit-target")
+
+      delayed_shim =
+        spawn_link(fn ->
+          delayed_shim_loop(%{
+            folder: {:project, canon_source},
+            fence_token: :shim_token
+          })
+        end)
+
+      on_exit(fn -> Process.exit(delayed_shim, :kill) end)
+
+      assert {:ok, canon_delayed, true, false} =
+               ProjectMove.execute_move_io(
+                 delayed_shim,
+                 {:project, canon_source},
+                 {:create, delayed_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 session_call_opts: [timeout: 20, probe_timeout: 500]
+               )
+
+      assert File.dir?(canon_delayed)
+      assert File.dir?(Path.join(canon_delayed, ".git"))
+    end
+
+    test "open and prepared handlers never call Buffer.pending_task_ids synchronously on a busy buffer",
+         %{tmp_dir: dir} do
+      session_id = "session-nonblocking-editor-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      proto = Path.join(scratch_dir, "proto.ex")
+      File.write!(proto, "defmodule Proto do end\n")
+
+      target_dir = Path.join(dir, "nonblocking-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      busy_file = Path.join(dir, "busy.ex")
+      File.write!(busy_file, "initial\n")
+      busy_buf = start_supervised!({BufferProcess, file_path: busy_file}, id: :busy_move_buf)
+
+      :ok = :sys.suspend(busy_buf)
+
+      try do
+        state = attach_session(make_state(dir), session_id, session)
+        buffers = %Buffers{active: nil, list: [busy_buf], active_index: nil}
+        state = %{state | workspace: SessionState.activate_buffer(state.workspace, buffers)}
+
+        refute ProjectMove.unreviewed_edits?(state, session_id)
+
+        # :open_checked opens the prompt without touching busy_buf synchronously.
+        after_open =
+          ProjectMove.receive_event(
+            state,
+            {:open_checked, session_id, session, {:ok, scratch}}
+          )
+
+        assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} =
+                 after_open.shell_runtime.state.modal
+
+        # :prepared (:prompt_scratch_confirm) opens the y/n prompt without touching busy_buf.
+        pending = %{
+          session: session,
+          session_id: session_id,
+          source: scratch,
+          target: {:existing, canon_target},
+          scratch_entries: ["proto.ex"],
+          origin: :prompt
+        }
+
+        after_prepared_confirm =
+          ProjectMove.receive_event(
+            state,
+            {:prepared, session_id, session, canon_target, :prompt,
+             {:prompt_scratch_confirm, pending}}
+          )
+
+        assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
+                 after_prepared_confirm.shell_runtime.state.modal
+
+        # Confirming y starts the async task without blocking the Editor on busy_buf.
+        assert %MingaEditor.State{} = ProjectMove.confirm_scratch_move(state, pending, true)
+
+        # :prepared (:ready) starts the async execute task without blocking on busy_buf.
+        assert %MingaEditor.State{} =
+                 ProjectMove.receive_event(
+                   state,
+                   {:prepared, session_id, session, canon_target, :tool,
+                    {:ready, scratch, {:existing, canon_target}}}
+                 )
+      after
+        :ok = :sys.resume(busy_buf)
+      end
+
+      assert_receive {:project_move_event, {:moved, ^session_id, _, _, _}}
+      assert_receive {:project_move_event, {:moved, ^session_id, _, _, _}}
+    end
+
+    test "surfaces git publication failures instead of committing an uninitialized target as created",
+         %{tmp_dir: dir} do
+      session_id = "session-git-pub-fail-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "git-pub-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Case 1: rename fails with :eacces; clean up stage + created dir and report git_init_failed.
+      eacces_target = Path.join(dir, "git-eacces-target")
+
+      assert {:error, {:git_init_failed, ^eacces_target, ":eacces"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, eacces_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 git_rename: fn _src, _dst -> {:error, :eacces} end
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(eacces_target)
+      assert Path.wildcard(Path.join(dir, ".minga-project-stage-*")) == []
+
+      # Case 2: destination already has a non-directory .git file.
+      file_git_target = Path.join(dir, "git-file-target")
+      File.mkdir_p!(file_git_target)
+      File.write!(Path.join(file_git_target, ".git"), "gitdir: /nowhere\n")
+
+      assert {:error, {:git_init_failed, ^file_git_target, msg}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, file_git_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context
+               )
+
+      assert msg =~ "not a git repository"
+      assert Session.working_folder(session) == {:project, canon_source}
+      assert File.regular?(Path.join(file_git_target, ".git"))
+      assert Path.wildcard(Path.join(dir, ".minga-project-stage-*")) == []
+
+      # Case 3: destination has an empty .git directory (not an initialized repository).
+      empty_git_target = Path.join(dir, "git-empty-dir-target")
+      File.mkdir_p!(Path.join(empty_git_target, ".git"))
+
+      assert {:error, {:git_init_failed, ^empty_git_target, msg2}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, empty_git_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context
+               )
+
+      assert msg2 =~ "not an initialized git repository"
+      assert Session.working_folder(session) == {:project, canon_source}
+      assert File.dir?(Path.join(empty_git_target, ".git"))
+      assert Path.wildcard(Path.join(dir, ".minga-project-stage-*")) == []
+    end
+  end
+
+  defp timeout_shim_loop(session, test_pid) do
+    receive do
+      {:"$gen_call", from, :move_eligibility_fence} ->
+        GenServer.reply(from, Session.move_eligibility_fence(session))
+        timeout_shim_loop(session, test_pid)
+
+      {:"$gen_call", from, :working_folder} ->
+        GenServer.reply(from, Session.working_folder(session))
+        timeout_shim_loop(session, test_pid)
+
+      {:"$gen_call", _from, {:change_working_folder, new_folder, fence, deadline_ms}} ->
+        send(test_pid, {:deferred_move, new_folder, fence, deadline_ms})
+        timeout_shim_loop(session, test_pid)
+    end
+  end
+
+  defp delayed_shim_loop(%{folder: folder, fence_token: token} = state) do
+    receive do
+      {:"$gen_call", from, :move_eligibility_fence} ->
+        GenServer.reply(from, {:ok, {folder, token}})
+        delayed_shim_loop(state)
+
+      {:"$gen_call", from, :working_folder} ->
+        GenServer.reply(from, folder)
+        delayed_shim_loop(state)
+
+      {:"$gen_call", _from, {:change_working_folder, new_folder, _fence, _deadline}} ->
+        # Simulate Session committing the move slightly after the caller's call timeout expires.
+        delayed_shim_loop(%{state | folder: new_folder})
     end
   end
 
