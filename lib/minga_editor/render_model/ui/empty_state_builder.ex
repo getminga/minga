@@ -30,6 +30,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   @max_meta_bytes 64
   @max_snippet_bytes 160
   @max_string8_bytes 255
+  @focused_id_budget_placeholder String.duplicate("x", @max_string8_bytes)
 
   @typedoc """
   One next step of an empty list: the command it runs and its label, with the key that runs it when the surface's own scope binds a bare key. Without a key, the key is the command's leader sequence from the live keymap.
@@ -129,7 +130,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
     review_shortcut =
       if review_count > 0 do
-        ShortcutDisplay.format(trie, :task_review, editing_model, platform)
+        format_shortcut(trie, :task_review, editing_model, platform)
       else
         ""
       end
@@ -162,7 +163,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       needs_you_count: 0,
       working_count: 0,
       review_label: truncate_utf8(review_label, @max_meta_bytes),
-      review_shortcut: truncate_utf8(review_shortcut, @max_meta_bytes),
+      review_shortcut: review_shortcut,
       status: truncate_utf8(status, @max_detail_bytes),
       note: truncate_utf8(note, @max_detail_bytes),
       composer_focused?: home.composer_focused?,
@@ -182,8 +183,15 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       sections: [next_sec, primary_sec, empty_chats_section(home, all_sessions)]
     }
 
+    # Reserve max focused_id (and Vim's focus hint) so focus changes never evict rows.
+    budget_model = %{
+      base_model
+      | focused_id: @focused_id_budget_placeholder,
+        composer_focus_hint: if(editing_model == :vim, do: "i", else: "")
+    }
+
     chat_budget =
-      max(EmptyState.max_non_composer_bytes() - EmptyStateEncoder.payload_bytes(base_model), 0)
+      max(EmptyState.max_non_composer_bytes() - EmptyStateEncoder.payload_bytes(budget_model), 0)
 
     next_jump = length(primary_sec.items) + 1
     chats_section = recent_chats_section(home, tasks, next_jump, all_sessions, chat_budget)
@@ -463,7 +471,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       id: Launchpad.action_id(:agent_session_history),
       kind: :action,
       label: "All sessions",
-      chord: ShortcutDisplay.format(trie, :agent_session_history, editing_model, platform),
+      chord: format_shortcut(trie, :agent_session_history, editing_model, platform),
       icon_kind: :sessions
     }
   end
@@ -605,7 +613,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           id: Launchpad.action_id(command),
           kind: :action,
           label: label,
-          chord: ShortcutDisplay.format(trie, command, editing_model, platform),
+          chord: format_shortcut(trie, command, editing_model, platform),
           icon_kind: action_icon_kind(command)
         }
       end)
@@ -730,6 +738,18 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     Active.leader_trie(keymap)
   catch
     :exit, _ -> nil
+  end
+
+  @spec format_shortcut(
+          Bindings.node_t() | nil,
+          atom(),
+          ShortcutDisplay.editing_model(),
+          ShortcutDisplay.platform()
+        ) :: String.t()
+  defp format_shortcut(trie, command, editing_model, platform) do
+    trie
+    |> ShortcutDisplay.format(command, editing_model, platform)
+    |> truncate_utf8(@max_meta_bytes)
   end
 
   @spec bounded_id(String.t() | nil) :: String.t() | nil
