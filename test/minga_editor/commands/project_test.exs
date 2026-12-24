@@ -394,36 +394,41 @@ defmodule MingaEditor.Commands.ProjectTest do
     File.write!(file_path, "defmodule Repo.App do\nend\n")
     File.cd!(lib_dir)
     {:ok, canonical_cwd} = Root.canonical_path(lib_dir)
-    on_exit(fn -> File.cd!(previous_cwd) end)
+
+    on_exit(fn ->
+      File.cd!(previous_cwd)
+      Project.close()
+      _ = Call.state(Project)
+    end)
 
     Project.close()
     _ = Call.state(Project)
 
-    {:ok, options} = Minga.Config.Options.start_link(name: nil)
-    sidebar = :"project_test_sidebar_#{System.unique_integer([:positive])}"
-    start_supervised!({MingaEditor.Extension.Sidebar, name: sidebar, notify: false})
-    events = :"project_test_events_#{System.unique_integer([:positive])}"
-    start_supervised!(Minga.Events.child_spec(name: events))
-
     single_file_state =
-      MingaEditor.Startup.build_initial_state(
-        backend: :headless,
-        rendering: :disabled,
-        port_manager: nil,
-        parser_manager: nil,
-        options_server: options,
-        sidebar_registry: sidebar,
-        events_registry: events,
+      startup_state(tmp_dir,
         project_root: repo_root,
         startup_file: file_path,
         session_dir: Path.join(tmp_dir, "sessions-single-file")
       )
       |> MingaEditor.Startup.open_startup_file(startup_file: file_path)
 
+    # Non-picker file-context consumers keep the inferred root, while workspace_root stays nil.
     assert single_file_state.workspace.file_tree.project_root == repo_root
-    assert single_file_state.workspace.file_tree.browsing_only? == true
+    assert single_file_state.workspace.file_tree.workspace_activated? == false
     assert FileTreeState.workspace_root(single_file_state.workspace.file_tree) == nil
-    assert SessionState.project_root(single_file_state.workspace) == nil
+    assert SessionState.project_root(single_file_state.workspace) == repo_root
+
+    # Opening the Files sidebar from a single-file launch also preserves the inferred root
+    # for file-context consumers without activating a directory workspace.
+    with_sidebar =
+      single_file_state
+      |> FileTreeCommands.toggle()
+      |> FileTreeCommands.leave_focus()
+
+    assert with_sidebar.workspace.file_tree.browsing_only? == false
+    assert with_sidebar.workspace.file_tree.workspace_activated? == false
+    assert FileTreeState.workspace_root(with_sidebar.workspace.file_tree) == nil
+    assert SessionState.project_root(with_sidebar.workspace) == repo_root
 
     opened =
       single_file_state
@@ -443,23 +448,24 @@ defmodule MingaEditor.Commands.ProjectTest do
     assert {:ok, items, %{}} = DirectorySource.async_fetch(Context.from_editor_state(opened))
     assert Enum.any?(items, &(&1.search_text == "app.ex"))
 
+    # A genuinely rooted startup (Project active before Startup.build_initial_state/1) still
+    # rejects stale activation after Project.close().
+    Project.switch(repo_root)
+    _ = Call.state(Project)
+
     rooted_startup_state =
-      MingaEditor.Startup.build_initial_state(
-        backend: :headless,
-        rendering: :disabled,
-        port_manager: nil,
-        parser_manager: nil,
-        options_server: options,
-        sidebar_registry: sidebar,
-        events_registry: events,
+      startup_state(tmp_dir,
         project_root: repo_root,
         startup_file: nil,
         session_dir: Path.join(tmp_dir, "sessions-rooted")
       )
 
-    assert rooted_startup_state.workspace.file_tree.browsing_only? == false
+    assert rooted_startup_state.workspace.file_tree.workspace_activated? == true
     assert FileTreeState.workspace_root(rooted_startup_state.workspace.file_tree) == repo_root
     assert SessionState.project_root(rooted_startup_state.workspace) == repo_root
+
+    Project.close()
+    _ = Call.state(Project)
 
     stale_opened =
       rooted_startup_state
@@ -473,6 +479,146 @@ defmodule MingaEditor.Commands.ProjectTest do
              conversation_origin: "conv-rooted-startup",
              project_error: "Directory workspace is no longer active"
            } = stale_picker.context
+  end
+
+  test "project_find_file opens DirectorySource after a refused broad-root startup", %{
+    tmp_dir: tmp_dir
+  } do
+    previous_cwd = File.cwd!()
+    browse_dir = Path.join(tmp_dir, "broad-browse")
+    File.mkdir_p!(browse_dir)
+    File.write!(Path.join(browse_dir, "note.txt"), "hi")
+    File.cd!(browse_dir)
+    {:ok, canonical_cwd} = Root.canonical_path(browse_dir)
+    home = System.user_home!()
+
+    on_exit(fn ->
+      File.cd!(previous_cwd)
+      Project.close()
+      _ = Call.state(Project)
+    end)
+
+    # Broad roots ($HOME or /) are refused by Root.directory/1, leaving Project.snapshot/1 nil.
+    Project.switch(home)
+    _ = Call.state(Project)
+    assert Project.snapshot() == nil
+
+    broad_state =
+      startup_state(tmp_dir,
+        project_root: home,
+        startup_file: nil,
+        session_dir: Path.join(tmp_dir, "sessions-broad")
+      )
+
+    assert broad_state.workspace.file_tree.workspace_activated? == false
+    assert FileTreeState.workspace_root(broad_state.workspace.file_tree) == nil
+
+    opened =
+      broad_state
+      |> focus_conversation("conv-broad-root")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
+    assert picker.source == DirectorySource
+
+    assert %FilesystemContext{
+             query: %{
+               resolution: {:browse, ^canonical_cwd, ""},
+               session: %{conversation_origin: "conv-broad-root"}
+             }
+           } = picker.context
+  end
+
+  test "editor restart after activating another project on a single-file launch uses the active workspace",
+       %{tmp_dir: tmp_dir} do
+    repo_root = Path.join(tmp_dir, "initial-repo")
+    other_root = Path.join(tmp_dir, "activated-repo")
+    lib_dir = Path.join(repo_root, "lib")
+    file_path = Path.join(lib_dir, "main.ex")
+    File.mkdir_p!(lib_dir)
+    File.mkdir_p!(other_root)
+    File.write!(Path.join(repo_root, "mix.exs"), "defmodule Initial.MixProject do\nend\n")
+    File.write!(Path.join(other_root, "mix.exs"), "defmodule Activated.MixProject do\nend\n")
+    File.write!(file_path, "defmodule Initial.Main do\nend\n")
+    File.write!(Path.join(other_root, "target.ex"), "defmodule Activated.Target do\nend\n")
+    {:ok, canonical_repo} = Root.canonical_path(repo_root)
+    {:ok, canonical_other} = Root.canonical_path(other_root)
+
+    on_exit(fn ->
+      Minga.CLI.prepare_startup([], :app)
+      Project.close()
+      _ = Call.state(Project)
+    end)
+
+    :ok = Minga.CLI.prepare_startup([file_path], {:terminal, repo_root})
+    Project.close()
+    _ = Call.state(Project)
+
+    initial_state =
+      startup_state(tmp_dir,
+        infer_project_root: true,
+        session_dir: Path.join(tmp_dir, "sessions-restart-initial")
+      )
+
+    assert initial_state.workspace.file_tree.project_root == canonical_repo
+    assert initial_state.workspace.file_tree.workspace_activated? == false
+    assert FileTreeState.workspace_root(initial_state.workspace.file_tree) == nil
+    assert SessionState.project_root(initial_state.workspace) == canonical_repo
+
+    # Simulate switching to another project while :cli_startup_file remains set, then restarting Editor.
+    Project.switch(other_root)
+    _ = Call.state(Project)
+
+    restarted_state =
+      startup_state(tmp_dir,
+        infer_project_root: true,
+        session_dir: Path.join(tmp_dir, "sessions-restart-restarted")
+      )
+
+    assert restarted_state.workspace.file_tree.project_root == canonical_other
+    assert restarted_state.workspace.file_tree.workspace_activated? == true
+    assert FileTreeState.workspace_root(restarted_state.workspace.file_tree) == canonical_other
+    assert SessionState.project_root(restarted_state.workspace) == canonical_other
+
+    opened =
+      restarted_state
+      |> focus_conversation("conv-restarted")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
+    assert picker.source == FileSource
+
+    assert %{
+             conversation_origin: "conv-restarted",
+             directory_activation: {%Root{path: ^canonical_other}, _activation_id}
+           } = picker.context
+  end
+
+  @spec startup_state(String.t(), keyword()) :: EditorState.t()
+  defp startup_state(tmp_dir, opts) do
+    id = System.unique_integer([:positive])
+    options = start_supervised!({Minga.Config.Options, name: nil}, id: {:options, id})
+    sidebar = :"project_test_sidebar_#{id}"
+
+    start_supervised!({MingaEditor.Extension.Sidebar, name: sidebar, notify: false},
+      id: {:sb, id}
+    )
+
+    events = :"project_test_events_#{id}"
+    start_supervised!(Minga.Events.child_spec(name: events), id: {:events, id})
+
+    defaults = [
+      backend: :headless,
+      rendering: :disabled,
+      port_manager: nil,
+      parser_manager: nil,
+      options_server: options,
+      sidebar_registry: sidebar,
+      events_registry: events,
+      session_dir: Path.join(tmp_dir, "sessions-#{id}")
+    ]
+
+    MingaEditor.Startup.build_initial_state(Keyword.merge(defaults, opts))
   end
 
   @spec focus_conversation(EditorState.t(), String.t()) :: EditorState.t()

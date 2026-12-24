@@ -14,8 +14,8 @@ defmodule MingaEditor.UI.Picker.FileSource do
   alias Minga.Log
   alias Minga.Language.Devicon
   alias MingaEditor.Handlers.BufferRegistry
-  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FindFileSession
@@ -156,7 +156,7 @@ defmodule MingaEditor.UI.Picker.FileSource do
   """
   @spec conversation_context(MingaEditor.State.t(), String.t()) :: map() | :no_workspace
   def conversation_context(state, origin) do
-    case SessionState.project_root(state.workspace) do
+    case FileTreeState.workspace_root(state.workspace.file_tree) do
       nil ->
         :no_workspace
 

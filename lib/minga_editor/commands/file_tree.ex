@@ -980,7 +980,8 @@ defmodule MingaEditor.Commands.FileTree do
     state
     |> FileTreeFreshness.open(tree,
       selection_path: path,
-      browsing_only?: is_nil(workspace_root)
+      browsing_only?: file_tree.browsing_only? or is_nil(file_tree.project_root),
+      workspace_activated?: not is_nil(workspace_root)
     )
     |> focus_tree()
     |> SidebarWorkflow.select("file_tree")

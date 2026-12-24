@@ -495,7 +495,7 @@ defmodule MingaEditor.FileTree.Freshness do
         file_tree_state(state),
         tree,
         buffer,
-        Keyword.take(opts, [:browsing_only?])
+        Keyword.take(opts, [:browsing_only?, :workspace_activated?])
       )
 
     state

@@ -153,7 +153,8 @@ defmodule MingaEditor.State.Tab.Context do
         active_index: workspace.buffers.active_index
       },
       windows,
-      SessionState.project_root(workspace)
+      SessionState.project_root(workspace),
+      workspace.file_tree.workspace_activated?
     )
   end
 
@@ -271,16 +272,20 @@ defmodule MingaEditor.State.Tab.Context do
           Scope.scope_name(),
           Buffers.t(),
           Windows.t(),
-          String.t() | nil
+          String.t() | nil,
+          boolean()
         ) :: t()
-  defp from_workspace_values(scope, buffers, windows, project_root) do
+  defp from_workspace_values(scope, buffers, windows, project_root, workspace_activated?) do
     %__MODULE__{
       version: @version,
       present_fields: @snapshot_fields,
       keymap_scope: scope,
       buffers: buffers,
       windows: windows,
-      file_tree: %FileTreeState{project_root: project_root},
+      file_tree: %FileTreeState{
+        project_root: project_root,
+        workspace_activated?: workspace_activated?
+      },
       mouse: %Mouse{},
       search: %Search{},
       editing: VimState.new(),

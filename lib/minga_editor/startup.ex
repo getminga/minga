@@ -161,11 +161,13 @@ defmodule MingaEditor.Startup do
 
     windows = %{initial_window_id => initial_window}
 
-    project_root = project_root_from_opts(opts)
+    project_server = Keyword.get(opts, :project_server, Minga.Project)
+    active_root = active_workspace_root(project_server)
+    project_root = project_root_from_opts(opts, active_root)
 
     file_tree = %MingaEditor.State.FileTree{
       project_root: project_root,
-      browsing_only?: is_binary(project_root) and is_binary(startup_file(opts))
+      workspace_activated?: workspace_activated_at_startup?(project_root, active_root)
     }
 
     register_sidebar_contributions(file_tree, sidebar_registry)
@@ -476,8 +478,10 @@ defmodule MingaEditor.Startup do
   """
   @spec open_startup_directory(EditorState.t(), keyword()) :: EditorState.t()
   def open_startup_directory(%EditorState{} = state, opts) do
+    active_root = active_workspace_root(state.interaction.project_server)
+
     with dir when is_binary(dir) <- startup_directory(opts),
-         root when is_binary(root) <- project_root_from_opts(opts),
+         root when is_binary(root) <- project_root_from_opts(opts, active_root),
          {:ok, relative} <- subdirectory_of(dir, root) do
       MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.FileSource, %{
         initial_query: relative <> "/"
@@ -543,43 +547,53 @@ defmodule MingaEditor.Startup do
 
   defp open_failure(reason), do: inspect(reason)
 
-  @spec project_root_from_opts(keyword()) :: String.t() | nil
-  defp project_root_from_opts(opts) do
+  @spec project_root_from_opts(keyword(), String.t() | nil) :: String.t() | nil
+  defp project_root_from_opts(opts, active_root) do
     if Keyword.has_key?(opts, :project_root) do
       Keyword.get(opts, :project_root)
     else
-      maybe_infer_project_root(opts)
+      maybe_infer_project_root(opts, active_root)
     end
   end
 
-  @spec maybe_infer_project_root(keyword()) :: String.t() | nil
-  defp maybe_infer_project_root(opts) do
+  @spec maybe_infer_project_root(keyword(), String.t() | nil) :: String.t() | nil
+  defp maybe_infer_project_root(opts, active_root) do
     default = Application.get_env(:minga, :infer_startup_project_root, true)
 
     if Keyword.get(opts, :infer_project_root, default) do
-      startup_project_root()
+      startup_project_root(active_root)
     else
       nil
     end
   end
 
-  @spec startup_project_root() :: String.t() | nil
-  defp startup_project_root do
-    Minga.CLI.startup_project_root() || Minga.CLI.argv_startup_project_root() ||
-      current_project_root()
+  @spec startup_project_root(String.t() | nil) :: String.t() | nil
+  defp startup_project_root(active_root) do
+    active_root || Minga.CLI.startup_project_root() || Minga.CLI.argv_startup_project_root()
   end
 
-  @spec current_project_root() :: String.t() | nil
-  defp current_project_root do
-    case Minga.Project.root() do
-      root when is_binary(root) -> root
+  @spec active_workspace_root(GenServer.server()) :: String.t() | nil
+  defp active_workspace_root(project_server) do
+    case Minga.Project.snapshot(project_server) do
+      %Minga.Project.WorkspaceSnapshot{root: %Minga.Project.Root{path: path}} -> path
       nil -> nil
     end
   catch
     :exit, reason ->
-      Minga.Log.warning(:editor, "Startup project root lookup failed: #{inspect(reason)}")
+      Minga.Log.warning(:editor, "Startup project snapshot lookup failed: #{inspect(reason)}")
       nil
   end
+
+  @spec workspace_activated_at_startup?(String.t() | nil, String.t() | nil) :: boolean()
+  defp workspace_activated_at_startup?(project_root, active_root)
+       when is_binary(project_root) and is_binary(active_root) do
+    case Minga.Project.Root.canonical_path(project_root) do
+      {:ok, canonical} -> canonical == active_root
+      {:error, _reason} -> Path.expand(project_root) == active_root
+    end
+  end
+
+  defp workspace_activated_at_startup?(_project_root, _active_root), do: false
 
   @doc """
   Fetches port capabilities, returning defaults if no port manager is configured.

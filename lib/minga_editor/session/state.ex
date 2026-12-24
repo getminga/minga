@@ -693,9 +693,7 @@ defmodule MingaEditor.Session.State do
 
   @doc "The project root the workspace works in (the directory it was opened on), or nil outside a project."
   @spec project_root(t()) :: String.t() | nil
-  def project_root(%__MODULE__{file_tree: %FileTreeState{} = file_tree}),
-    do: FileTreeState.workspace_root(file_tree)
-
+  def project_root(%__MODULE__{file_tree: %{browsing_only?: true}}), do: nil
   def project_root(%__MODULE__{file_tree: %{original_root: root}}) when is_binary(root), do: root
   def project_root(%__MODULE__{file_tree: %{project_root: root}}) when is_binary(root), do: root
   def project_root(%__MODULE__{}), do: nil
