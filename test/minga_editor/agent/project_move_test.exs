@@ -49,6 +49,96 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     )
   end
 
+  defp start_native_scratch_session(dir, store_dir, opts) do
+    if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
+
+    model = "openai:gpt-6.1-sol"
+
+    resolver_opts =
+      MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+      |> Keyword.delete(:credential_snapshot)
+
+    credential_opts = fixture_credential_opts(dir)
+    {extra_provider_opts, session_opts} = Keyword.pop(opts, :provider_opts, [])
+
+    default_client = fn _model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        Minga.Test.SessionCase.build_stream_response(
+          [
+            ReqLLM.StreamChunk.text("Brainstorming reply."),
+            ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+          ],
+          %{input_tokens: 10, output_tokens: 5, total_cost: 0.001}
+        )
+      end
+    end
+
+    provider_opts =
+      [
+        model: model,
+        model_resolver_opts: resolver_opts,
+        credential_opts: credential_opts,
+        config: %MingaAgent.Config{tool_approval: :none},
+        llm_client: default_client,
+        max_retries: 0
+      ]
+      |> Keyword.merge(extra_provider_opts)
+
+    base_opts = [
+      provider: Native,
+      persist?: true,
+      session_store_dir: store_dir,
+      artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+      hooks_enabled?: false,
+      tool_approval_policy: :none,
+      model_name: model,
+      credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end
+    ]
+
+    session =
+      start_supervised!(
+        {Session,
+         Keyword.merge(base_opts, session_opts) |> Keyword.put(:provider_opts, provider_opts)},
+        id: {:session, System.unique_integer([:positive])}
+      )
+
+    :sys.get_state(session)
+    session
+  end
+
+  defp fixture_credential_opts(dir) do
+    credentials_dir = Path.join(dir, "credentials")
+    oauth_path = Path.join(credentials_dir, "oauth.json")
+
+    unless File.exists?(oauth_path) do
+      File.mkdir_p!(credentials_dir)
+
+      oauth_payload =
+        MingaAgent.OAuth.oauth_file_payload(%{
+          access: "fixture-access",
+          refresh: "fixture-refresh",
+          expires: System.system_time(:millisecond) + 3_600_000,
+          account_id: "fixture-account"
+        })
+
+      File.write!(oauth_path, JSON.encode!(oauth_payload))
+      File.chmod!(oauth_path, 0o600)
+    end
+
+    env =
+      Map.new(MingaAgent.Credentials.known_providers(), fn provider ->
+        {MingaAgent.Credentials.env_var_for(provider), nil}
+      end)
+
+    [config_dir: credentials_dir, env: env, oauth_path: oauth_path]
+  end
+
+  defp stop_and_wait(session) do
+    ref = Process.monitor(session)
+    GenServer.stop(session, :normal)
+    assert_receive {:DOWN, ^ref, :process, ^session, :normal}
+  end
+
   defp attach_session(state, session_id, session_pid) do
     entry =
       Conversation.new(session_id, state.workspace.agent_ui)
@@ -381,6 +471,207 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert :ok = Session.load_session(session, session_id)
       assert Session.working_folder(session) == scratch
       refute WorkingFolder.read_only?(Session.working_folder(session))
+    end
+
+    test "saved scratch chat that completed a turn without touching files reopens writable from Home and another project",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-brainstorm-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Brainstorm CLI commands")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      assert File.ls!(scratch_dir) == []
+
+      stop_and_wait(session)
+      assert File.dir?(scratch_dir)
+      assert File.ls!(scratch_dir) == []
+      assert [{:conversation, %{id: ^session_id}}] = SessionStore.list_recoverable(store_dir)
+
+      # Reopen from another project while scratch_dir is still empty, then close without writing.
+      other_project = Path.join(dir, "other-project")
+      File.mkdir_p!(Path.join(other_project, ".git"))
+      {:ok, canon_other} = Minga.Project.Root.canonical_path(other_project)
+
+      other_session =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:project, canon_other}, project_root: canon_other]
+        )
+
+      assert :ok = Session.load_session(other_session, session_id)
+      assert :ok = Session.subscribe(other_session)
+      assert Session.working_folder(other_session) == scratch
+      refute WorkingFolder.read_only?(Session.working_folder(other_session))
+      assert :ok = Session.send_prompt(other_session, "Follow up from another project")
+      assert_receive {:agent_event, ^other_session, {:status_changed, :idle}}
+
+      stop_and_wait(other_session)
+      assert File.dir?(scratch_dir)
+      assert File.ls!(scratch_dir) == []
+
+      # Reopen from Home (no project open) and accept a follow-up that writes into the scratch directory.
+      calls = :atomics.new(1, [])
+
+      home_client = fn _model, messages, options ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+          case :atomics.add_get(calls, 1, 1) do
+            1 ->
+              Minga.Test.SessionCase.build_stream_response(
+                [
+                  ReqLLM.StreamChunk.tool_call(
+                    "write_file",
+                    %{
+                      "path" => "followup.txt",
+                      "mode" => "create",
+                      "content" => "written after reopen\n",
+                      "expected_revision" => "absent"
+                    },
+                    %{id: "call-write-followup"}
+                  ),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+                ],
+                %{input_tokens: 10, output_tokens: 5, total_cost: 0.001}
+              )
+
+            _ ->
+              Minga.Test.SessionCase.build_stream_response(
+                [
+                  ReqLLM.StreamChunk.text("Wrote followup.txt."),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ],
+                %{input_tokens: 10, output_tokens: 5, total_cost: 0.001}
+              )
+          end
+        end
+      end
+
+      home_session =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:unavailable, :none}, llm_client: home_client]
+        )
+
+      assert :ok = Session.load_session(home_session, session_id)
+      assert :ok = Session.subscribe(home_session)
+      assert Session.working_folder(home_session) == scratch
+      refute WorkingFolder.read_only?(Session.working_folder(home_session))
+
+      assert :ok = Session.send_prompt(home_session, "Write followup.txt in scratch")
+      assert_receive {:agent_event, ^home_session, {:status_changed, :idle}}
+      assert File.read!(Path.join(scratch_dir, "followup.txt")) == "written after reopen\n"
+
+      stop_and_wait(home_session)
+      assert File.dir?(scratch_dir)
+    end
+
+    test "loading a saved scratch conversation cleans up the replaced unused scratch directory",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      saved_id = "session-saved-target-#{System.unique_integer([:positive])}"
+      unused_id = "session-unused-source-#{System.unique_integer([:positive])}"
+      {:scratch, saved_dir} = saved_scratch = WorkingFolder.scratch(saved_id)
+      {:scratch, unused_dir} = unused_scratch = WorkingFolder.scratch(unused_id)
+      on_exit(fn -> File.rm_rf(saved_dir) end)
+      on_exit(fn -> File.rm_rf(unused_dir) end)
+
+      saved =
+        start_native_scratch_session(dir, store_dir,
+          session_id: saved_id,
+          provider_opts: [working_folder: saved_scratch, project_root: saved_dir]
+        )
+
+      assert :ok = Session.subscribe(saved)
+      assert :ok = Session.send_prompt(saved, "Brainstorm before switching")
+      assert_receive {:agent_event, ^saved, {:status_changed, :idle}}
+      stop_and_wait(saved)
+
+      unused =
+        start_native_scratch_session(dir, store_dir,
+          session_id: unused_id,
+          provider_opts: [working_folder: unused_scratch, project_root: unused_dir]
+        )
+
+      assert File.dir?(unused_dir)
+      assert :ok = Session.load_session(unused, saved_id)
+      refute File.exists?(unused_dir)
+      assert Session.working_folder(unused) == saved_scratch
+
+      stop_and_wait(unused)
+      assert File.dir?(saved_dir)
+    end
+
+    test "closing after clearing history keeps a scratch directory backed by the prior saved chat",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-clear-keeps-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "First brainstorm")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert :ok = Session.new_session(session)
+      refute Session.session_id(session) == session_id
+
+      stop_and_wait(session)
+      assert File.dir?(scratch_dir)
+    end
+
+    test "closing an unused persistent scratch session removes its empty directory even after a notice save",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-unused-notice-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.add_system_message(session, "Minga is working in a scratch folder.", :info)
+      :sys.get_state(session)
+      send(session, :save_session)
+      :sys.get_state(session)
+
+      assert [] == SessionStore.list_recoverable(store_dir)
+
+      stop_and_wait(session)
+      refute File.exists?(scratch_dir)
+    end
+
+    test "closing a scratch session with files keeps its nonempty directory", %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-nonempty-close-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      proto_file = Path.join(scratch_dir, "proto.txt")
+      File.write!(proto_file, "keep me")
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      stop_and_wait(session)
+      assert File.read!(proto_file) == "keep me"
     end
   end
 

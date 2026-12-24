@@ -3053,6 +3053,72 @@ defmodule MingaAgent.SessionStoreTest do
     end
   end
 
+  describe "resumable_scratch?/3" do
+    test "returns true for a resumable scratch conversation and false for unused or draft-only records",
+         %{tmp_dir: dir} do
+      scratch_id = "store-resumable-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(scratch_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      # Missing record returns false.
+      refute SessionStore.resumable_scratch?(scratch_id, scratch_dir, dir)
+
+      # Zero-turn conversation with empty continuation and no draft (notice-only) returns false.
+      notice_only =
+        sample_data(scratch_id)
+        |> Map.merge(%{
+          messages: [{:system, "Minga is working in a scratch folder.", :info}],
+          message_ids: [1],
+          pinned_ids: MapSet.new(),
+          working_folder: scratch
+        })
+
+      assert :ok = SessionStore.save(notice_only, dir)
+      refute SessionStore.resumable_scratch?(scratch_id, scratch_dir, dir)
+
+      # Adding a saved draft makes the conversation recoverable and claims the scratch dir.
+      draft = %DraftSnapshot{
+        text: "unsent follow-up",
+        cursor: {0, 16},
+        paste_blocks: [],
+        attachments: []
+      }
+
+      assert {:ok, 1} = SessionStore.save_presentation(scratch_id, 0, draft, dir)
+      assert SessionStore.resumable_scratch?(scratch_id, scratch_dir, dir)
+
+      # A conversation with at least one user turn claims the scratch dir even without a draft.
+      assert {:ok, 2} = SessionStore.save_presentation(scratch_id, 1, nil, dir)
+
+      with_turn = %{
+        notice_only
+        | messages: [{:user, "Brainstorm"}, {:assistant, "Ideas"}],
+          message_ids: [1, 2]
+      }
+
+      assert :ok = SessionStore.save(with_turn, dir)
+      assert SessionStore.resumable_scratch?(scratch_id, scratch_dir, dir)
+
+      # A different scratch directory or a project folder does not match.
+      other_id = "store-other-#{System.unique_integer([:positive])}"
+      {:scratch, other_dir} = MingaAgent.WorkingFolder.scratch(other_id)
+      on_exit(fn -> File.rm_rf(other_dir) end)
+      refute SessionStore.resumable_scratch?(scratch_id, other_dir, dir)
+
+      project_dir = Path.join(dir, "proj")
+      File.mkdir_p!(Path.join(project_dir, ".git"))
+      assert :ok = SessionStore.save(%{with_turn | working_folder: {:project, project_dir}}, dir)
+      refute SessionStore.resumable_scratch?(scratch_id, scratch_dir, dir)
+
+      # Draft-only records (conversation: nil) do not claim a scratch directory.
+      draft_only_id = "store-draft-only-#{System.unique_integer([:positive])}"
+      {:scratch, draft_only_dir} = MingaAgent.WorkingFolder.scratch(draft_only_id)
+      on_exit(fn -> File.rm_rf(draft_only_dir) end)
+      assert {:ok, 1} = SessionStore.save_presentation(draft_only_id, 0, draft, dir)
+      refute SessionStore.resumable_scratch?(draft_only_id, draft_only_dir, dir)
+    end
+  end
+
   # ── Clear all ───────────────────────────────────────────────────────────────
 
   describe "clear_all/1" do
