@@ -16,11 +16,11 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert content =~ "use Minga.Config"
       assert content =~ "# BEGIN minga onboarding (managed by :setup)"
-      assert content =~ "set :editing_model, :vim"
-      assert content =~ "set :theme, :catppuccin_frappe"
-      assert content =~ ~s(set :font_family, "JetBrains Mono")
-      assert content =~ "set :font_size, 14"
-      assert content =~ "set :font_ligatures, true"
+      assert content =~ "Minga.Config.set(:editing_model, :vim)"
+      assert content =~ "Minga.Config.set(:theme, :catppuccin_frappe)"
+      assert content =~ ~s|Minga.Config.set(:font_family, "JetBrains Mono")|
+      assert content =~ "Minga.Config.set(:font_size, 14)"
+      assert content =~ "Minga.Config.set(:font_ligatures, true)"
       assert content =~ "# END minga onboarding"
       assert {:ok, _ast} = Code.string_to_quoted(content)
     end
@@ -70,10 +70,11 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert merged =~ ~s(bind :normal, "SPC x", :custom_cmd)
       assert merged =~ "after_save :reload_hook"
-      assert merged =~ "set :editing_model, :cua"
-      assert merged =~ "set :theme, :astrodark"
-      assert merged =~ "set :font_size, 15"
+      assert merged =~ "Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Minga.Config.set(:theme, :astrodark)"
+      assert merged =~ "Minga.Config.set(:font_size, 15)"
       refute merged =~ "set :theme, :catppuccin_frappe"
+      refute merged =~ "Minga.Config.set(:theme, :catppuccin_frappe)"
       assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
     end
 
@@ -91,7 +92,7 @@ defmodule Minga.Config.OnboardingWriterTest do
           font_family: "Foo\\1Bar\\Baz"
         })
 
-      assert merged =~ ~s(set :font_family, "Foo\\\\1Bar\\\\Baz")
+      assert merged =~ ~s|Minga.Config.set(:font_family, "Foo\\\\1Bar\\\\Baz")|
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
 
@@ -105,9 +106,25 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert merged =~ ~s(bind :normal, "SPC y", :yank_all)
       assert merged =~ "# BEGIN minga onboarding"
-      assert merged =~ "set :editing_model, :cua"
+      assert merged =~ "Minga.Config.set(:editing_model, :cua)"
       assert merged =~ "# END minga onboarding"
       assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "keeps empty, comments-only, and non-DSL configs self-contained without use Minga.Config" do
+      options = %{editing_model: :cua, theme: :astrodark}
+
+      for existing <- [
+            "",
+            "# Just a comment\n# Another comment\n",
+            "tab = 4\nMinga.Config.set(:tab_width, tab)\n"
+          ] do
+        merged = OnboardingWriter.merge_existing(existing, options)
+        refute merged =~ "use Minga.Config"
+        assert merged =~ "Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
     end
   end
 

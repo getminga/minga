@@ -9,6 +9,7 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Config.Hooks
   alias Minga.Config.Loader
   alias Minga.Config.ModelineSegments
+  alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
@@ -3261,6 +3262,145 @@ defmodule Minga.Config.LoaderTest do
 
       assert :ok = Loader.reload(pid)
       assert Options.get(test_options_server(), :tab_width) == 46
+    end
+  end
+
+  describe "loading onboarding-managed configs" do
+    test "loads empty and comments-only config.exs files after OnboardingWriter writes managed options" do
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_family: "JetBrains Mono",
+        font_size: 15,
+        font_ligatures: false
+      }
+
+      for {label, initial} <- [
+            {"empty", ""},
+            {"comments-only", "# User config\n# Keep these comments\n"}
+          ] do
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+        options = start_supervised!({Options, name: nil}, id: {:options, label})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, label}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :editing_model) == :cua
+        assert Options.get(options, :theme) == :astrodark
+        assert Options.get(options, :font_family) == "JetBrains Mono"
+        assert Options.get(options, :font_size) == 15
+        assert Options.get(options, :font_ligatures) == false
+
+        if initial != "" do
+          assert File.read!(config_path) =~ "# Keep these comments"
+        end
+      end
+    end
+
+    test "loads hand-written non-DSL config.exs and preserves unrelated code" do
+      initial = """
+      # Hand-written config without `use Minga.Config`
+      computed_width = 3 * 2
+      Minga.Config.set(:tab_width, computed_width)
+      Minga.Config.bind(:normal, "SPC y", :yank_all, "Yank all")
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :catppuccin_latte,
+        font_family: "Menlo",
+        font_size: 16,
+        font_ligatures: true
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "computed_width = 3 * 2"
+      assert written =~ "Minga.Config.set(:tab_width, computed_width)"
+      assert written =~ ~s|Minga.Config.bind(:normal, "SPC y", :yank_all, "Yank all")|
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_family) == "Menlo"
+      assert Options.get(test_options_server(), :font_size) == 16
+      assert Options.get(test_options_server(), :font_ligatures) == true
+
+      trie = KeymapActive.leader_trie(Process.get(:minga_config_keymap))
+
+      assert {:command, :yank_all} =
+               Minga.Keymap.Bindings.lookup(trie, {?y, 0})
+    end
+
+    test "repeating setup replaces the existing managed block and keeps non-DSL config loadable" do
+      initial = """
+      # Before managed block (no `use Minga.Config`)
+      Minga.Config.set(:tab_width, 4)
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :editing_model, :vim
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+
+      # After managed block
+      Minga.Config.set(:scroll_margin, 9)
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      first = %{editing_model: :cua, theme: :astrodark, font_size: 15}
+      assert :ok = OnboardingWriter.write(first, path: config_path, mode: :managed)
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 4
+      assert Options.get(test_options_server(), :scroll_margin) == 9
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 15
+
+      second = %{editing_model: :vim, theme: :catppuccin_latte, font_size: 18}
+      assert :ok = OnboardingWriter.write(second, path: config_path, mode: :managed)
+
+      content = File.read!(config_path)
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, content)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, content)
+      assert content =~ "# Before managed block"
+      assert content =~ "# After managed block"
+      refute content =~ ":astrodark"
+
+      assert :ok = Loader.reload(loader)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 4
+      assert Options.get(test_options_server(), :scroll_margin) == 9
+      assert Options.get(test_options_server(), :editing_model) == :vim
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_size) == 18
     end
   end
 

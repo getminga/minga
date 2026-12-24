@@ -173,7 +173,7 @@ defmodule Minga.Config.OnboardingWriter do
       @managed_keys
       |> Enum.filter(&Map.has_key?(options, &1))
       |> Enum.map(fn key ->
-        "set :#{key}, #{Writer.format_value(Map.fetch!(options, key))}"
+        "Minga.Config.set(:#{key}, #{Writer.format_value(Map.fetch!(options, key))})"
       end)
 
     Enum.join([@begin_marker | lines] ++ [@end_marker], "\n")

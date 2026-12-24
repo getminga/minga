@@ -588,9 +588,9 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.finish(writer_server: writer)
 
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ "set :editing_model, :cua"
-      assert File.read!(config_path) =~ "set :theme, :astrodark"
-      assert File.read!(config_path) =~ "set :font_size, 15"
+      assert File.read!(config_path) =~ "Minga.Config.set(:editing_model, :cua)"
+      assert File.read!(config_path) =~ "Minga.Config.set(:theme, :astrodark)"
+      assert File.read!(config_path) =~ "Minga.Config.set(:font_size, 15)"
 
       gui_content = File.read!(gui_path)
       refute gui_content =~ "set :theme"
@@ -656,6 +656,61 @@ defmodule MingaEditor.OnboardingTest do
       st = OnboardingCommands.cancel(st)
       assert current_onboarding(st) == nil
       refute File.exists?(config_path)
+    end
+
+    test "Finish keeps comments-only and non-DSL config.exs valid across repeated :setup runs" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      initial = """
+      # Hand-written config without use Minga.Config
+      custom_width = 4
+      Minga.Config.set(:tab_width, custom_width)
+      """
+
+      File.write!(config_path, initial)
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:cua)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(16)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      after_first = File.read!(config_path)
+      assert after_first =~ "# Hand-written config without use Minga.Config"
+      assert after_first =~ "Minga.Config.set(:tab_width, custom_width)"
+      assert after_first =~ "Minga.Config.set(:editing_model, :cua)"
+      assert after_first =~ "Minga.Config.set(:theme, :astrodark)"
+      assert after_first =~ "Minga.Config.set(:font_size, 16)"
+
+      st =
+        OnboardingCommands.open(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:vim)
+        |> OnboardingCommands.set_theme(:catppuccin_latte)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      after_second = File.read!(config_path)
+      assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, after_second)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, after_second)
+      assert after_second =~ "Minga.Config.set(:tab_width, custom_width)"
+      assert after_second =~ "Minga.Config.set(:editing_model, :vim)"
+      assert after_second =~ "Minga.Config.set(:theme, :catppuccin_latte)"
+      refute after_second =~ "Minga.Config.set(:editing_model, :cua)"
+      refute after_second =~ "Minga.Config.set(:theme, :astrodark)"
     end
   end
 
