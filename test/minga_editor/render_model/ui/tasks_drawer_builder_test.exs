@@ -574,4 +574,58 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert "Run Linux tests" in filtered_titles
     assert "Remote top task" in filtered_titles
   end
+
+  test "move_to_project request shows canonical destination, creation status, and only Allow once and Deny" do
+    pid = spawn(fn -> :ok end)
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    dest = "/Users/example/code/brand-new-app"
+
+    approval =
+      ToolApproval.new(
+        tool_call_id: "move-call-1",
+        name: "move_to_project",
+        args: %{"path" => dest}
+      )
+      |> ToolApproval.public(Target.new("session-1", "request-1", "move-call-1"))
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Scaffold app")
+      |> Tasks.observe(pid, {:approval_pending, approval}, 1)
+
+    [row] = TasksDrawerBuilder.row_ids(tasks)
+    selected = Drawers.select(drawers, row)
+    drawer = TasksDrawerBuilder.build(tasks, selected, 1, true, nil)
+
+    assert [
+             %{
+               words: words,
+               detail: [
+                 ^dest,
+                 "Destination: " <> ^dest,
+                 "Will create and initialize with git init"
+               ],
+               actions: [
+                 {"y", "Allow once"},
+                 {"n", "Deny"}
+                 | _request_actions
+               ]
+             }
+           ] = drawer.rows
+
+    assert words =~ "create and move to a project"
+
+    diff =
+      TasksDrawerBuilder.build(
+        tasks,
+        Drawers.show(selected, {:diff, row, drawer.key_offer}),
+        1,
+        true,
+        nil
+      )
+
+    assert diff.view_title =~ dest
+    assert diff.view_title =~ "creates directory and initializes with git init"
+    assert diff.prompt == "Create #{dest} and move chat?"
+  end
 end

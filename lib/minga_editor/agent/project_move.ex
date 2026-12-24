@@ -384,20 +384,125 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t() | nil
         ) :: execute_result()
   defp execute_bound_move_io(session, source, %MoveBinding{} = binding, move_files?, session_id) do
-    with :ok <- validate_bound_target(session, session_id, binding),
+    with :ok <- ensure_session_idle_before_create(session),
+         :ok <- validate_bound_target(session, session_id, binding),
+         {:ok, source_identity} <- capture_source_identity(source, move_files?),
          :ok <- preflight_scratch_collision(source, binding.target, move_files?),
-         {:ok, canonical, created?, created_identity} <-
-           ensure_bound_project_dir(session, session_id, binding),
+         {:ok, canonical, created?, created_identity, created_parents} <-
+           ensure_bound_project_dir(session, session_id, binding) do
+      move_ctx = %{
+        session: session,
+        session_id: session_id,
+        source: source,
+        source_identity: source_identity,
+        binding: binding,
+        move_files?: move_files?
+      }
+
+      created_ctx = %{
+        canonical: canonical,
+        created?: created?,
+        created_identity: created_identity,
+        created_parents: created_parents
+      }
+
+      complete_bound_move(move_ctx, created_ctx)
+    end
+  end
+
+  @spec complete_bound_move(
+          %{
+            session: pid(),
+            session_id: String.t() | nil,
+            source: WorkingFolder.t(),
+            source_identity: FileIdentity.t() | nil,
+            binding: MoveBinding.t(),
+            move_files?: boolean()
+          },
+          %{
+            canonical: String.t(),
+            created?: boolean(),
+            created_identity: FileIdentity.t() | nil,
+            created_parents: [{String.t(), FileIdentity.t()}]
+          }
+        ) :: execute_result()
+  defp complete_bound_move(
+         %{
+           session: session,
+           session_id: session_id,
+           source: source,
+           source_identity: source_identity,
+           binding: binding,
+           move_files?: move_files?
+         },
+         %{
+           canonical: canonical,
+           created?: created?,
+           created_identity: created_identity,
+           created_parents: created_parents
+         }
+       ) do
+    target_identity = created_identity || binding.identity
+
+    with :ok <- verify_directory_identity(canonical, target_identity),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
+         :ok <- verify_directory_identity(canonical, target_identity),
          :ok <-
            call_change_working_folder(
              session,
              new_folder,
              move_binding: binding,
              created_identity: created_identity
-           ),
-         :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
+           ) do
+      finalize_bound_move_result(
+        source,
+        source_identity,
+        canonical,
+        target_identity,
+        created?,
+        move_files?
+      )
+    else
+      {:error, :move_target_changed} = err ->
+        if created?,
+          do: rollback_created_project(canonical, created_identity, created_parents)
+
+        notify_stale_move(session, session_id, canonical)
+        err
+
+      {:error, reason} ->
+        if created?,
+          do: rollback_created_project(canonical, created_identity, created_parents)
+
+        {:error, reason}
+    end
+  end
+
+  @spec finalize_bound_move_result(
+          WorkingFolder.t(),
+          FileIdentity.t() | nil,
+          String.t(),
+          FileIdentity.t() | nil,
+          boolean(),
+          boolean()
+        ) :: execute_result()
+  defp finalize_bound_move_result(
+         source,
+         source_identity,
+         canonical,
+         target_identity,
+         created?,
+         move_files?
+       ) do
+    with :ok <-
+           finalize_bound_scratch_after_move(
+             source,
+             source_identity,
+             canonical,
+             target_identity,
+             move_files?
+           ) do
       {:ok, canonical, created?, move_files?}
     end
   end
@@ -717,6 +822,101 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp finalize_scratch_after_move(_other, _canonical, _move_files?), do: :ok
 
+  @spec ensure_session_idle_before_create(pid()) :: :ok | {:error, move_error()}
+  defp ensure_session_idle_before_create(session) do
+    # minga:allow-blocking — execute_bound_move_io runs in a supervised Task, never on the Editor GenServer
+    case Session.status(session) do
+      status when status in [:idle, :stopped, :error] -> :ok
+      _active -> {:error, :session_busy}
+    end
+  catch
+    :exit, _reason -> {:error, :no_session}
+  end
+
+  @spec capture_source_identity(WorkingFolder.t(), boolean()) ::
+          {:ok, FileIdentity.t() | nil} | {:error, move_error()}
+  defp capture_source_identity({:scratch, dir}, true) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory} = stat} -> {:ok, FileIdentity.from_stat(stat)}
+      {:error, reason} -> {:error, {:file_move_failed, dir, reason}}
+      _other -> {:error, :move_target_changed}
+    end
+  end
+
+  defp capture_source_identity(_source, _move_files?), do: {:ok, nil}
+
+  @spec finalize_bound_scratch_after_move(
+          WorkingFolder.t(),
+          FileIdentity.t() | nil,
+          String.t(),
+          FileIdentity.t() | nil,
+          boolean()
+        ) :: :ok | {:error, move_error()}
+  defp finalize_bound_scratch_after_move(
+         {:scratch, dir},
+         source_identity,
+         canonical,
+         target_identity,
+         true
+       )
+       when is_tuple(source_identity) and is_tuple(target_identity) do
+    move_bound_scratch_files(dir, source_identity, canonical, target_identity)
+  end
+
+  defp finalize_bound_scratch_after_move(source, _src_id, canonical, _dst_id, move_files?),
+    do: finalize_scratch_after_move(source, canonical, move_files?)
+
+  @spec move_bound_scratch_files(String.t(), FileIdentity.t(), String.t(), FileIdentity.t()) ::
+          :ok | {:error, move_error()}
+  defp move_bound_scratch_files(scratch_dir, source_identity, target_dir, target_identity) do
+    with :ok <- verify_directory_identity(scratch_dir, source_identity),
+         {:ok, ^target_dir} <- Root.canonical_path(target_dir),
+         :ok <- verify_directory_identity(target_dir, target_identity),
+         {:ok, entries} <- File.ls(scratch_dir),
+         :ok <- check_scratch_collisions(scratch_dir, target_dir),
+         :ok <-
+           move_bound_entries(
+             entries,
+             scratch_dir,
+             source_identity,
+             target_dir,
+             target_identity
+           ) do
+      _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
+      :ok
+    else
+      {:error, :move_target_changed} -> {:error, :move_target_changed}
+      {:error, {:collision, _} = collision} -> {:error, collision}
+      {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
+      {:error, reason} -> {:error, {:file_move_failed, scratch_dir, reason}}
+    end
+  end
+
+  @spec move_bound_entries(
+          [String.t()],
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          FileIdentity.t()
+        ) :: :ok | {:error, move_error()}
+  defp move_bound_entries(entries, scratch_dir, source_identity, target_dir, target_identity) do
+    Enum.reduce_while(Enum.sort(entries), :ok, fn name, :ok ->
+      src = Path.join(scratch_dir, name)
+      dst = Path.join(target_dir, name)
+
+      with :ok <- verify_directory_identity(scratch_dir, source_identity),
+           :ok <- verify_directory_identity(target_dir, target_identity),
+           {:error, :enoent} <- File.lstat(dst),
+           :ok <- move_one(src, dst) do
+        {:cont, :ok}
+      else
+        {:ok, _stat} -> {:halt, {:error, {:collision, dst}}}
+        {:error, :move_target_changed} -> {:halt, {:error, :move_target_changed}}
+        {:error, reason} -> {:halt, {:error, {:file_move_failed, src, reason}}}
+      end
+    end)
+  end
+
   @spec ensure_movable_destination(WorkingFolder.t()) :: :ok | {:error, :invalid_folder}
   defp ensure_movable_destination(folder) do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
@@ -743,14 +943,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec ensure_bound_project_dir(pid(), String.t() | nil, MoveBinding.t()) ::
-          {:ok, String.t(), boolean(), FileIdentity.t() | nil} | {:error, move_error()}
+          {:ok, String.t(), boolean(), FileIdentity.t() | nil, [{String.t(), FileIdentity.t()}]}
+          | {:error, move_error()}
   defp ensure_bound_project_dir(
          session,
          session_id,
          %MoveBinding{create?: false, canonical_path: canonical} = binding
        ) do
     with :ok <- validate_bound_target(session, session_id, binding) do
-      {:ok, canonical, false, nil}
+      {:ok, canonical, false, nil, []}
     end
   end
 
@@ -773,7 +974,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           FileIdentity.t(),
           [{String.t(), FileIdentity.t()}]
-        ) :: {:ok, String.t(), true, FileIdentity.t()} | {:error, move_error()}
+        ) ::
+          {:ok, String.t(), true, FileIdentity.t(), [{String.t(), FileIdentity.t()}]}
+          | {:error, move_error()}
   defp create_bound_leaf(session, session_id, canonical, parent_dir, parent_id, created_parents) do
     with :ok <- verify_directory_identity(parent_dir, parent_id),
          {:ok, created_identity} <- mkdir_exclusive_and_pin(canonical),
@@ -804,17 +1007,22 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           FileIdentity.t(),
           [{String.t(), FileIdentity.t()}]
-        ) :: {:ok, String.t(), true, FileIdentity.t()} | {:error, move_error()}
+        ) ::
+          {:ok, String.t(), true, FileIdentity.t(), [{String.t(), FileIdentity.t()}]}
+          | {:error, move_error()}
   defp run_git_init_and_verify(session, session_id, canonical, created_identity, created_parents) do
-    with :ok <- git_init(canonical),
-         :ok <- verify_directory_identity(canonical, created_identity) do
-      {:ok, canonical, true, created_identity}
+    with {:ok, ^canonical} <- Root.canonical_path(canonical),
+         :ok <- verify_directory_identity(canonical, created_identity),
+         :ok <- git_init(canonical),
+         :ok <- verify_directory_identity(canonical, created_identity),
+         {:ok, %File.Stat{type: :directory}} <- File.lstat(Path.join(canonical, ".git")) do
+      {:ok, canonical, true, created_identity, created_parents}
     else
       {:error, {:git_init_failed, _, _}} = err ->
         err
 
-      {:error, :move_target_changed} ->
-        rollback_created_dirs(created_parents)
+      _changed ->
+        rollback_created_project(canonical, created_identity, created_parents)
         notify_stale_move(session, session_id, canonical)
         {:error, :move_target_changed}
     end
@@ -931,6 +1139,41 @@ defmodule MingaEditor.Agent.ProjectMove do
       _changed ->
         {:error, :move_target_changed}
     end
+  end
+
+  @spec rollback_created_project(String.t(), FileIdentity.t(), [{String.t(), FileIdentity.t()}]) ::
+          :ok
+  defp rollback_created_project(canonical, created_identity, created_parents) do
+    if verify_directory_identity(canonical, created_identity) == :ok do
+      remove_created_leaf_dir(canonical)
+    end
+
+    rollback_created_dirs(created_parents)
+  end
+
+  @spec remove_created_leaf_dir(String.t()) :: :ok
+  defp remove_created_leaf_dir(canonical) do
+    case File.ls(canonical) do
+      {:ok, []} ->
+        _ = File.rmdir(canonical)
+
+      {:ok, [".git"]} ->
+        remove_created_git_dir(Path.join(canonical, ".git"))
+        _ = File.rmdir(canonical)
+
+      _populated_or_error ->
+        :ok
+    end
+
+    :ok
+  end
+
+  @spec remove_created_git_dir(String.t()) :: :ok
+  defp remove_created_git_dir(git_dir) do
+    if match?({:ok, %File.Stat{type: :directory}}, File.lstat(git_dir)),
+      do: _ = File.rm_rf(git_dir)
+
+    :ok
   end
 
   @spec rollback_created_dirs([{String.t(), FileIdentity.t()}]) :: :ok

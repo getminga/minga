@@ -73,7 +73,8 @@ defmodule MingaAgent.Session.MoveApprovalBindingTest do
       assert first.name == "move_to_project"
       assert "target: #{canon_existing}" in first.preview.lines
       assert "status: existing directory" in first.preview.lines
-      assert first.offer == Offer.single_request()
+      assert first.offer.actions == Offer.single_request().actions
+      assert first.offer.access_lines == ["Destination: #{canon_existing}", "Existing directory"]
 
       assert {:error, :decision_not_offered} =
                Session.respond_to_approval(session, first.target, :approve_session)
@@ -90,7 +91,8 @@ defmodule MingaAgent.Session.MoveApprovalBindingTest do
       # Same path in a later call still requires its own approval.
       second = await_card(session)
       assert second.target.tool_call_id == "move-2"
-      assert second.offer == Offer.single_request()
+      assert second.offer.actions == Offer.single_request().actions
+      assert second.offer.access_lines == ["Destination: #{canon_existing}", "Existing directory"]
       assert :ok = Session.respond_to_approval(session, second.target, :reject)
 
       # New non-existent destination shows creation + git init status and its own approval.
@@ -98,6 +100,13 @@ defmodule MingaAgent.Session.MoveApprovalBindingTest do
       assert third.target.tool_call_id == "move-3"
       assert "target: #{canon_missing}" in third.preview.lines
       assert "status: will be created and initialized with git init" in third.preview.lines
+      assert third.offer.actions == Offer.single_request().actions
+
+      assert third.offer.access_lines == [
+               "Destination: #{canon_missing}",
+               "Will create and initialize with git init"
+             ]
+
       assert :ok = Session.respond_to_approval(session, third.target, :reject)
 
       await_done(session, "move_to_project")

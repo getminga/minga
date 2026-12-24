@@ -5491,8 +5491,8 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp approval_terms(_state, %Event.ToolApproval{name: "move_to_project"}),
-    do: {nil, Offer.single_request()}
+  defp approval_terms(_state, %Event.ToolApproval{name: "move_to_project"} = event),
+    do: {nil, ToolApproval.move_offer(event.move_binding, event.args)}
 
   defp approval_terms(_state, _event), do: {nil, Offer.standard()}
 
@@ -18331,22 +18331,24 @@ defmodule MingaAgent.Session do
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_valid_move_destination(new_folder),
          :ok <- validate_move_binding_for_change(new_folder, opts) do
-      perform_working_folder_change(state, new_folder)
+      perform_working_folder_change(state, new_folder, opts)
     else
       {:error, :move_target_changed} ->
-        updated =
-          state
-          |> append_system_message(
-            "Not moved: the approved destination or its creation status changed before execution. Ask to move again to approve the current destination.",
-            :info
-          )
-          |> notify_messages_changed()
-
-        {:reply, {:error, :move_target_changed}, updated}
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(state)}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
+  end
+
+  @spec append_stale_move_notice(state()) :: state()
+  defp append_stale_move_notice(state) do
+    state
+    |> append_system_message(
+      "Not moved: the approved destination or its creation status changed before execution. Ask to move again to approve the current destination.",
+      :info
+    )
+    |> notify_messages_changed()
   end
 
   @spec validate_move_binding_for_change(MingaAgent.WorkingFolder.t(), keyword()) ::
@@ -18368,6 +18370,25 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec validate_pinned_launch_identity(
+          MingaAgent.WorkingFolder.launch_selection() | nil,
+          keyword()
+        ) :: :ok | {:error, :move_target_changed}
+  defp validate_pinned_launch_identity(launch, opts) do
+    case Keyword.get(opts, :move_binding) do
+      nil ->
+        :ok
+
+      %MoveBinding{create?: true} ->
+        expected = Keyword.get(opts, :created_identity)
+        match?({_, {:ok, _, ^expected}}, launch)
+
+      %MoveBinding{create?: false, identity: expected} ->
+        match?({_, {:ok, _, ^expected}}, launch)
+    end
+    |> if(do: :ok, else: {:error, :move_target_changed})
+  end
+
   @spec ensure_session_idle_for_move(state()) :: :ok | {:error, :session_busy}
   defp ensure_session_idle_for_move(state) do
     if TurnExecution.active?(state.turn_execution), do: {:error, :session_busy}, else: :ok
@@ -18379,47 +18400,84 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t()) ::
+  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t(), keyword()) ::
           {:reply, :ok | {:error, term()}, state()}
-  defp perform_working_folder_change(state, new_folder) do
+  defp perform_working_folder_change(state, new_folder, opts) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
-    updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
+    launch = MingaAgent.WorkingFolder.pin_launch(new_folder)
 
-    stopped = stop_provider_lifecycle(state)
+    with :ok <- validate_pinned_launch_identity(launch, opts),
+         {:ok, updated_opts} <-
+           rebind_provider_folder_opts(state.provider.opts, new_folder, new_root, launch) do
+      stopped = stop_provider_lifecycle(state)
 
-    replaced =
-      ProviderLifecycle.replace(
-        stopped.provider,
-        stopped.provider.model_name,
-        stopped.provider.provider_name,
-        updated_opts
-      )
-
-    updated = %{
-      stopped
-      | provider: replaced,
-        place: new_folder,
-        working_folder: new_folder,
-        recorded_folder: :here,
-        stored_working_folder: MingaAgent.WorkingFolder.stored(new_folder),
-        tool_worktree: nil,
-        workdir: new_root
-    }
-
-    case maybe_start_provider_result(updated) do
-      {restarted, :ok} ->
-        commit_working_folder_change(
-          state,
-          restarted,
-          previous_provider_running?,
-          new_folder,
-          new_root
+      replaced =
+        ProviderLifecycle.replace(
+          stopped.provider,
+          stopped.provider.model_name,
+          stopped.provider.provider_name,
+          updated_opts
         )
 
+      updated = %{
+        stopped
+        | provider: replaced,
+          place: new_folder,
+          working_folder: new_folder,
+          recorded_folder: :here,
+          stored_working_folder: MingaAgent.WorkingFolder.stored(new_folder),
+          tool_worktree: nil,
+          workdir: new_root
+      }
+
+      start_rebound_provider(
+        state,
+        updated,
+        previous_provider_running?,
+        new_folder,
+        new_root,
+        opts
+      )
+    else
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(state)}
+    end
+  end
+
+  @spec start_rebound_provider(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          keyword()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp start_rebound_provider(previous, updated, previous_running?, new_folder, new_root, opts) do
+    with :ok <- validate_move_binding_for_change(new_folder, opts),
+         {restarted, :ok} <- maybe_start_provider_result(updated) do
+      commit_working_folder_change(
+        previous,
+        restarted,
+        previous_running?,
+        new_folder,
+        new_root,
+        opts
+      )
+    else
+      {:error, :move_target_changed} ->
+        restored = rollback_working_folder_change(updated, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+
       {failed, {:error, reason}} ->
-        restored = rollback_working_folder_change(failed, state, previous_provider_running?)
-        {:reply, {:error, reason}, restored}
+        restored = rollback_working_folder_change(failed, previous, previous_running?)
+
+        if ProviderLifecycle.failure_reason(failed.provider) == :launch_folder_changed and
+             Keyword.has_key?(opts, :move_binding) do
+          {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+        else
+          {:reply, {:error, reason}, restored}
+        end
     end
   end
 
@@ -18428,20 +18486,32 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           MingaAgent.WorkingFolder.t(),
-          String.t()
+          String.t(),
+          keyword()
         ) :: {:reply, :ok | {:error, term()}, state()}
-  defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
+  defp commit_working_folder_change(
+         previous,
+         restarted,
+         previous_running?,
+         new_folder,
+         new_root,
+         opts
+       ) do
     notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
     candidate = append_system_message(restarted, notice, :info)
 
-    case persist_session_transition(candidate) do
-      {:ok, persisted} ->
-        final =
-          persisted
-          |> notify_messages_changed()
-          |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+    with :ok <- validate_move_binding_for_change(new_folder, opts),
+         {:ok, persisted} <- persist_session_transition(candidate) do
+      final =
+        persisted
+        |> notify_messages_changed()
+        |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
 
-        {:reply, :ok, final}
+      {:reply, :ok, final}
+    else
+      {:error, :move_target_changed} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
 
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
@@ -18480,23 +18550,35 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec rebind_provider_folder_opts(keyword(), MingaAgent.WorkingFolder.t(), String.t()) ::
-          keyword()
-  defp rebind_provider_folder_opts(opts, new_folder, new_root) do
+  @spec rebind_provider_folder_opts(
+          keyword(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          MingaAgent.WorkingFolder.launch_selection()
+        ) :: {:ok, keyword()} | {:error, :move_target_changed}
+  defp rebind_provider_folder_opts(opts, new_folder, new_root, launch) do
     opts =
       opts
       |> Keyword.put(:working_folder, new_folder)
       |> Keyword.put(:project_root, new_root)
-      |> Keyword.delete(:launch_folder)
 
     case new_folder do
       {:scratch, _dir} ->
-        Keyword.delete(opts, :project_view)
+        {:ok, Keyword.delete(opts, :project_view) |> Keyword.delete(:launch_folder)}
 
       {kind, ^new_root} when kind in [:project, :folder] ->
-        case MingaAgent.ProjectView.direct(new_root) do
-          {:ok, view} -> Keyword.put(opts, :project_view, view)
-          {:error, _reason} -> Keyword.delete(opts, :project_view)
+        case MingaAgent.ProjectView.direct(new_root, launch_folder: launch) do
+          {:ok, view} ->
+            {:ok,
+             opts
+             |> Keyword.put(:project_view, view)
+             |> Keyword.put(:launch_folder, launch)}
+
+          {:error, :launch_folder_changed} ->
+            {:error, :move_target_changed}
+
+          {:error, _reason} ->
+            {:ok, Keyword.delete(opts, :project_view) |> Keyword.delete(:launch_folder)}
         end
     end
   end

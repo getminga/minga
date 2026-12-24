@@ -483,18 +483,20 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   defp open_row_offer(state, %{approval_offer: 0} = row, %Entry{approval: %PendingApproval{}}),
     do: select(state, row.id)
 
-  defp open_row_offer(state, %{detail: [request]} = row, %Entry{
+  defp open_row_offer(state, %{detail: [request | _rest]} = row, %Entry{
          pid: pid,
          approval: %PendingApproval{
            approval: %{target: target, offer: approval_offer},
            offer: offer
          }
-       }) do
+       })
+       when request != "Open the agent to inspect its request." do
     {lead, trust} = ActMenuWorkflow.approval_choices(approval_offer, :task_approval)
     choices = [{"This agent", "=", "Show diff", "=", "", false, {:task, "="}} | trust]
+    title = Enum.join(row.detail, " · ")
 
     menu =
-      ActMenu.new(request, :minga, nil, {:task, row.id, {pid, target, offer}}, lead, choices)
+      ActMenu.new(title, :minga, nil, {:task, row.id, {pid, target, offer}}, lead, choices)
 
     ActMenuWorkflow.replace(state, menu)
   end

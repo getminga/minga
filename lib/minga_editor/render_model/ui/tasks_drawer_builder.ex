@@ -517,6 +517,18 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp detail(_state, _entry, _selected?), do: []
 
   @spec access_lines(Entry.t()) :: [String.t()]
+  defp access_lines(%Entry{
+         approval: %PendingApproval{approval: %{name: "move_to_project"} = approval}
+       }) do
+    lines =
+      case approval.offer.access_lines do
+        [_ | _] = offered -> offered
+        [] -> approval.preview.lines
+      end
+
+    Enum.map(lines, &fit/1)
+  end
+
   defp access_lines(%Entry{approval: %PendingApproval{approval: approval}}),
     do: Enum.map(approval.offer.access_lines, &fit/1)
 
@@ -746,6 +758,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp wants(:edit, preview), do: "wants to edit #{preview.summary}"
   defp wants(:change, preview), do: "wants to change #{preview.summary}"
   defp wants(:run, _preview), do: "wants to run a command"
+  defp wants(:move_create, preview), do: "wants to create #{preview.summary} and move chat"
+  defp wants(:move_existing, preview), do: "wants to move chat to #{preview.summary}"
   defp wants({:use, name}, _preview), do: "wants to use #{name}"
 
   # The exact size of a file change, counted over the whole change rather than the lines shown.
@@ -759,6 +773,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec scope(Entry.operation(), Preview.t()) :: String.t()
   defp scope(:create, preview), do: "new file · #{lines(preview.added)}"
   defp scope(:write, preview), do: "replaces the whole file · #{changed(preview)}"
+  defp scope(:move_create, _preview), do: "creates directory and initializes with git init"
+  defp scope(:move_existing, _preview), do: "existing directory"
   defp scope(operation, preview) when operation in [:edit, :change], do: changed(preview)
   defp scope(_operation, _preview), do: ""
 
@@ -789,6 +805,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp question(:edit, preview), do: "Edit #{preview.summary}?"
   defp question(:change, preview), do: "Change #{preview.summary}?"
   defp question(:run, _preview), do: "Run this command?"
+  defp question(:move_create, preview), do: "Create #{preview.summary} and move chat?"
+  defp question(:move_existing, preview), do: "Move chat to #{preview.summary}?"
   defp question({:use, name}, _preview), do: "Allow #{name}?"
 
   # A header or question is one wire string; a path is not bounded upstream.

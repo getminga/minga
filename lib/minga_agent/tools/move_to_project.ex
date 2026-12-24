@@ -8,6 +8,7 @@ defmodule MingaAgent.Tools.MoveToProject do
   alias Minga.Project
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Spec
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.WorkingFolder
 
@@ -106,6 +107,29 @@ defmodule MingaAgent.Tools.MoveToProject do
       "target: #{path}",
       "refused: destination changed while preparing approval"
     ])
+  end
+
+  @doc "Builds the single-request approval offer showing the canonical destination and creation status."
+  @spec offer_for_target(WorkingFolder.move_target()) :: Offer.t()
+  def offer_for_target({:existing, canonical}) do
+    Offer.single_request(["Destination: #{canonical}", "Existing directory"])
+  end
+
+  def offer_for_target({:create, canonical}) do
+    Offer.single_request([
+      "Destination: #{canonical}",
+      "Will create and initialize with git init"
+    ])
+  end
+
+  @doc "Builds the single-request approval offer for a refused move destination."
+  @spec offer_for_error(String.t() | term(), term()) :: Offer.t()
+  def offer_for_error(path, reason) when is_binary(path) do
+    Offer.single_request(["Destination: #{path}", "Refused: #{format_error(reason)}"])
+  end
+
+  def offer_for_error(path, _reason) do
+    Offer.single_request(["Destination: #{inspect(path)}", "Refused: invalid destination"])
   end
 
   @doc "Formats a target validation error as a clear user- and model-facing sentence."

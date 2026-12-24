@@ -594,7 +594,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
 
       assert approval.move_binding == create_binding
-      assert approval.offer == Offer.single_request()
+      assert approval.offer.actions == Offer.single_request().actions
+
+      assert approval.offer.access_lines == [
+               "Destination: #{create_binding.canonical_path}",
+               "Will create and initialize with git init"
+             ]
 
       assert Enum.map(approval.offer.actions, &{&1.key, &1.decision}) == [
                {"y", :approve},
@@ -838,8 +843,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, orig_stat} = File.lstat(binding.canonical_path)
       orig_identity = Minga.Core.FileIdentity.from_stat(orig_stat)
 
-      # Replace the created directory before Session.change_working_folder runs.
-      File.rm_rf!(binding.canonical_path)
+      # Replace the created directory before Session.change_working_folder runs (keep old inode occupied).
+      File.rename!(binding.canonical_path, Path.join(dir, "swapped-old"))
       File.mkdir_p!(Path.join(binding.canonical_path, ".git"))
 
       assert {:error, :move_target_changed} =
@@ -852,6 +857,113 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session) == scratch
       assert Session.get_provider(session) == provider_before
+    end
+
+    test "busy session does not leave an orphan repo and requeued creation move succeeds when idle",
+         %{tmp_dir: dir} do
+      session_id = "session-busy-requeue-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "busy-then-idle-app")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      state =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
+        |> ProjectMove.handle_tool_request(session_id, binding)
+
+      # Put the session's TurnExecution into an active turn while the move executes.
+      :sys.replace_state(session, fn s ->
+        {:ok, active} = MingaAgent.Session.TurnExecution.begin_turn(s.turn_execution)
+        %{s | turn_execution: active}
+      end)
+
+      assert {:error, :session_busy} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 false,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      # No orphan directory or .git repo was left behind.
+      refute File.exists?(canon_target)
+
+      requeued =
+        ProjectMove.receive_event(
+          state,
+          {:moved, session_id, binding, :tool, {:error, :session_busy}}
+        )
+
+      assert ProjectMove.pending_tool_moves(requeued) == %{session_id => binding}
+
+      # Once the active turn finishes, the requeued creation binding succeeds cleanly.
+      :sys.replace_state(session, fn s ->
+        %{s | turn_execution: MingaAgent.Session.TurnExecution.reset(s.turn_execution)}
+      end)
+
+      moved =
+        requeued
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+        |> await_event()
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.dir?(Path.join(canon_target, ".git"))
+      assert moved.shell_runtime.state.notice.message =~ "Created project"
+      assert ProjectMove.pending_tool_moves(moved) == %{}
+    end
+
+    test "bound move binds provider ProjectView launch_folder to the moved directory identity", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-launch-pin-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "notes.txt"), "hello")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "pinned-dest")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      assert {:ok, ^canon_target, true, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert File.read!(Path.join(canon_target, "notes.txt")) == "hello"
+      refute File.exists?(scratch_dir)
+
+      # Verify the restarted provider carries a launch_folder pinned to the exact moved directory.
+      session_state = :sys.get_state(session)
+      launch = Keyword.get(session_state.provider.opts, :launch_folder)
+      assert WorkingFolder.launch_directory?(launch, canon_target)
+
+      assert %{project_root: ^canon_target, launch_folder: ^launch} =
+               Keyword.get(session_state.provider.opts, :project_view)
     end
   end
 end

@@ -1017,7 +1017,8 @@ defmodule MingaAgent.ToolApprovalTest do
 
       # Replacing an existing directory with a new directory at the same path changes identity.
       assert {:ok, direct_binding} = MoveBinding.pin(target_b)
-      File.rm_rf!(target_b)
+      target_b_old = Path.join(root, "target-b-old")
+      File.rename!(target_b, target_b_old)
       assert {:error, :move_target_changed} = MoveBinding.validate(direct_binding)
       File.mkdir_p!(target_b)
       assert {:error, :move_target_changed} = MoveBinding.validate(direct_binding)
@@ -1110,7 +1111,8 @@ defmodule MingaAgent.ToolApprovalTest do
                )
 
       # Swapping the newly created directory before folder change fails identity verification.
-      File.rm_rf!(new_dir)
+      new_dir_old = Path.join(root, "created-old")
+      File.rename!(new_dir, new_dir_old)
       File.mkdir_p!(new_dir)
 
       assert {:error, :move_target_changed} =
@@ -1132,7 +1134,13 @@ defmodule MingaAgent.ToolApprovalTest do
           args: %{"path" => target}
         )
 
-      assert approval.offer == Offer.single_request()
+      assert approval.offer.actions == Offer.single_request().actions
+
+      assert approval.offer.access_lines == [
+               "Destination: #{approval.move_binding.canonical_path}",
+               "Will create and initialize with git init"
+             ]
+
       assert %MoveBinding{create?: true} = approval.move_binding
     end
   end

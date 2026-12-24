@@ -3860,7 +3860,7 @@ defmodule MingaAgent.Providers.Native do
       {:error, "Skill '#{name}' is already active"}
     else
       case Skills.find(name, state.project_root) do
-        {:ok, skill} -> {:ok, state.active_skills ++ [skill], {:ok, skill}}
+        {:ok, skill} -> {:ok, Enum.concat(state.active_skills, [skill]), {:ok, skill}}
         :not_found -> {:error, "Skill '#{name}' not found"}
       end
     end

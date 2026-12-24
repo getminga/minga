@@ -79,16 +79,36 @@ defmodule MingaAgent.ToolApproval do
       name: name,
       args: args,
       preview: preview,
-      offer: Keyword.get_lazy(opts, :offer, fn -> default_offer(name) end),
+      offer: Keyword.get_lazy(opts, :offer, fn -> default_offer(name, move_binding, args) end),
       policy_generation: Keyword.get(opts, :policy_generation),
       move_binding: move_binding,
       reply_to: Keyword.get(opts, :reply_to)
     }
   end
 
-  @spec default_offer(String.t()) :: Offer.t()
-  defp default_offer("move_to_project"), do: Offer.single_request()
-  defp default_offer(_name), do: Offer.standard()
+  @doc "Builds the approval offer for a `move_to_project` call, showing canonical destination and creation status."
+  @spec move_offer(MoveBinding.t() | {:error, term()} | nil, map()) :: Offer.t()
+  def move_offer(%MoveBinding{target: target}, _args), do: MoveToProject.offer_for_target(target)
+
+  def move_offer({:error, reason}, args) when is_map(args) do
+    path = args |> stringify_keys() |> Map.get("path")
+    MoveToProject.offer_for_error(path, reason)
+  end
+
+  def move_offer(nil, args) when is_map(args) do
+    case prepare_move(args) do
+      {_preview, {:ok, %MoveBinding{target: target}}} ->
+        MoveToProject.offer_for_target(target)
+
+      {_preview, {:error, reason}} ->
+        path = args |> stringify_keys() |> Map.get("path")
+        MoveToProject.offer_for_error(path, reason)
+    end
+  end
+
+  @spec default_offer(String.t(), MoveBinding.t() | {:error, term()} | nil, map()) :: Offer.t()
+  defp default_offer("move_to_project", move_binding, args), do: move_offer(move_binding, args)
+  defp default_offer(_name, _move_binding, _args), do: Offer.standard()
 
   @spec resolve_preview_and_move(String.t(), map(), keyword()) ::
           {preview(), MoveBinding.t() | {:error, term()} | nil}
@@ -196,7 +216,8 @@ defmodule MingaAgent.ToolApproval do
 
   defp with_working_directory(%Preview{kind: :command} = preview, "shell", directory)
        when is_binary(directory),
-       do: Preview.new(:command, preview.summary, preview.lines ++ ["cwd: #{directory}"])
+       do:
+         Preview.new(:command, preview.summary, Enum.concat(preview.lines, ["cwd: #{directory}"]))
 
   defp with_working_directory(preview, _name, _directory), do: preview
 

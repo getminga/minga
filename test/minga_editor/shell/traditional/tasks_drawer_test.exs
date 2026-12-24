@@ -1542,6 +1542,51 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert MingaEditor.Shell.Traditional.TasksDrawerWorkflow.change_starts(lines) == [1, 4]
   end
 
+  test "move_to_project approval in Tasks drawer shows canonical destination and creation status, blocks a/t, and answers with y",
+       %{ctx: ctx} do
+    dest = Path.join(Minga.Test.TempDir.create!(), "drawer-new-proj")
+    {:ok, canon_dir} = Minga.Project.Root.canonical_path(Path.dirname(dest))
+    canon_dest = Path.join(canon_dir, "drawer-new-proj")
+
+    task = FakeTaskSession.start(ctx.editor, "Move chat", :working, observer: self())
+    target = Target.new("drawer-move-session", "req-1", "move-tc-1")
+
+    approval =
+      MingaAgent.ToolApproval.new(
+        tool_call_id: "move-tc-1",
+        name: "move_to_project",
+        args: %{"path" => dest}
+      )
+      |> MingaAgent.ToolApproval.public(target)
+
+    send(ctx.editor, {:agent_event, task, {:approval_pending, approval}})
+    send_keys_sync(ctx, "<Space>al")
+
+    selected = TasksDrawer.selected(drawer(ctx))
+    assert selected.state == :needs_you
+    assert canon_dest in selected.detail
+    assert Enum.any?(selected.detail, &(&1 =~ "Will create and initialize with git init"))
+    assert {"y", "Allow once"} in selected.actions
+    assert {"n", "Deny"} in selected.actions
+    refute Enum.any?(selected.actions, fn {k, _} -> k in ["a", "t"] end)
+
+    # Opening the act menu from the Tasks drawer keeps destination and creation status visible.
+    drawer_key(ctx, "g")
+    drawer_key(ctx, ".")
+    menu = StoryboardSession.model(session(ctx)).ui.act_menu
+    assert menu.title =~ canon_dest
+    assert menu.title =~ "Will create and initialize with git init"
+    send_gui_action_sync(ctx, {:act_menu_key, menu.id, 27, 0, false})
+
+    # Session/turn trust keys are ignored; only Allow once or Deny can answer.
+    drawer_key(ctx, "a")
+    drawer_key(ctx, "t")
+    refute_received {:fake_task_answered, ^task, _, _}
+
+    drawer_key(ctx, "y")
+    assert_receive {:fake_task_answered, ^task, ^target, :approve}
+  end
+
   defp session(ctx),
     do: %StoryboardSession{ctx: ctx, root: "", file: "", home_window: 0, child_id: make_ref()}
 end
