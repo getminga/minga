@@ -1660,9 +1660,7 @@ struct OnboardingFontCard: View {
         }
         let clamped = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, parsed))
         fontSizeDraft = "\(clamped)"
-        if clamped != effective {
-            keyboard.selectFontSize(clamped, appearance: appearance)
-        }
+        keyboard.selectFontSize(clamped, appearance: appearance)
     }
 
     private var customFontRow: some View {

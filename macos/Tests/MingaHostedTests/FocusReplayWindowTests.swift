@@ -1859,6 +1859,155 @@ struct FocusReplayWindowTests {
         #expect(replayedSize == 15)
     }
 
+    @Test("Explicitly submitting the displayed font size after ⌘+ sends an absolute override")
+    func onboardingMenuZoomFollowedByExplicitSameSizeSubmission() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_zoom_then_same_size")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let initialSize: UInt8 = 13
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: initialSize
+        ))
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Invoke ⌘+ via View menu with NO intermediate snapshot.
+        final class MenuZoomTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomIn(_ sender: Any?) { onAdjust(0x01) }
+        }
+        let target = MenuZoomTarget { direction in
+            actions.append(.fontSizeAdjust(direction: direction))
+        }
+        let menu = NSMenu(title: "View")
+        let incItem = NSMenuItem(title: "Increase Font Size", action: #selector(MenuZoomTarget.zoomIn(_:)), keyEquivalent: "+")
+        incItem.keyEquivalentModifierMask = .command
+        incItem.target = target
+        menu.addItem(incItem)
+
+        let cmdPlus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "+", charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24
+        ))
+        #expect(menu.performKeyEquivalent(with: cmdPlus))
+
+        // Tab to fontSizeField: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField.
+        for _ in 0..<7 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        var sizeField: NSTextField?
+        try await waitUntil("fontSizeField focused") {
+            guard let field = findField(in: host, identifier: "onboarding.fontSize"),
+                  window.firstResponder === field || window.firstResponder === field.currentEditor()
+            else { return false }
+            sizeField = field
+            return true
+        }
+        let field = try #require(sizeField)
+        if let fieldEditor = field.currentEditor() {
+            fieldEditor.selectAll(nil)
+            fieldEditor.insertText("1")
+            fieldEditor.insertText("3")
+        } else {
+            field.stringValue = "13"
+        }
+        sendKey(keyCode: 36, chars: "\r")
+
+        try await waitUntil("explicit 13 submitted after ⌘+; actions=\(actions.snapshot())") {
+            let relevant = actions.snapshot().filter {
+                switch $0 {
+                case .fontSizeAdjust, .onboardingSetFontSize: return true
+                default: return false
+                }
+            }
+            return relevant == [.fontSizeAdjust(direction: 0x01), .onboardingSetFontSize(fontSize: 13)]
+        }
+
+        // Replay outbound actions: final saved size must be 13, not 14.
+        var replayedSize = Int(initialSize)
+        for action in actions.snapshot() {
+            switch action {
+            case .fontSizeAdjust(let dir):
+                if dir == 0x01 {
+                    replayedSize = min(OnboardingView.maxFontSize, replayedSize + 1)
+                } else if dir == 0x00 {
+                    replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
+                }
+            case .onboardingSetFontSize(let absolute):
+                replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
+            default:
+                break
+            }
+        }
+        #expect(replayedSize == 13)
+    }
+
     @Test("Onboarding ⌘+ and ⌘- view menu zoom updates the stepper and code sample")
     func onboardingCommandZoomUpdatesStepperAndCodeSample() async throws {
         let application = try await FocusTestApplicationScope("onboarding_cmd_zoom")
