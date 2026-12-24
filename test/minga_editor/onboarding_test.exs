@@ -241,7 +241,7 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -276,7 +276,7 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -305,7 +305,7 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -350,7 +350,7 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_link,
           gui_settings_path: gui_link
@@ -403,7 +403,7 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_link,
           gui_settings_path: gui_link
@@ -444,7 +444,7 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -462,7 +462,7 @@ defmodule MingaEditor.OnboardingTest do
         start_supervised!({Writer, name: nil, path: other_gui_path, debounce_ms: 10_000})
 
       st2 =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -474,6 +474,34 @@ defmodule MingaEditor.OnboardingTest do
       assert onb2.save_error =~ "does not match wizard settings path"
       assert File.stat!(config_path).inode == original_inode
       assert band(File.stat!(config_path).mode, 0o7777) == 0o600
+      assert File.read!(config_path) == original_config
+    end
+
+    test "Finish rejects shared resolved targets when gui_settings.exs links to config.exs" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_link = Path.join(dir, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nbind :normal, \"SPC x\", :keep\n"
+      File.write!(config_path, original_config)
+      File.ln_s!(config_path, gui_link)
+      original_inode = File.stat!(config_path).inode
+
+      writer = start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "same target file"
+      assert File.stat!(config_path).inode == original_inode
       assert File.read!(config_path) == original_config
     end
 
@@ -492,7 +520,7 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_b,
           gui_settings_path: gui_path
@@ -517,11 +545,11 @@ defmodule MingaEditor.OnboardingTest do
       File.chmod!(config_path, 0o600)
 
       test_pid = self()
-      gated_writer = start_gated_writer(test_pid)
+      gated_writer = start_gated_writer(test_pid, gui_path)
       ctx = start_editor("")
 
       initial_state =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -546,6 +574,135 @@ defmodule MingaEditor.OnboardingTest do
       assert band(File.stat!(config_path).mode, 0o7777) == 0o600
     end
 
+    test "Finish preserves a newer external edit to config.exs instead of overwriting on rollback" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+
+      test_pid = self()
+      gated_writer = start_gated_writer(test_pid, gui_path)
+      ctx = start_editor("")
+
+      initial_state =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      finish_task =
+        Task.async(fn ->
+          OnboardingCommands.finish(initial_state, writer_server: gated_writer)
+        end)
+
+      assert_receive {:clear_options_called, ^gated_writer}
+
+      newer_content =
+        "use Minga.Config\n# external edit during save\nset :theme, :catppuccin_frappe\n"
+
+      File.write!(config_path, newer_content)
+
+      send(gated_writer, {:reply_clear, {:error, :eacces}})
+
+      st = Task.await(finish_task, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "modified externally"
+      assert onb.save_error =~ "Recovery:"
+      assert File.read!(config_path) == newer_content
+    end
+
+    test "Finish verifies settings commit on disk when writer exits after renaming gui_settings.exs" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+
+      File.write!(
+        gui_path,
+        "# Generated by Minga's native Settings UI. Do not edit by hand unless Minga is closed.\nuse Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      )
+
+      test_pid = self()
+      gated_writer = start_gated_writer(test_pid, gui_path)
+      ctx = start_editor("")
+
+      initial_state =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      finish_task =
+        Task.async(fn ->
+          OnboardingCommands.finish(initial_state, writer_server: gated_writer)
+        end)
+
+      assert_receive {:clear_options_called, ^gated_writer}
+
+      # Simulate writer completing the rename on disk and crashing before replying.
+      File.write!(
+        gui_path,
+        "# Generated by Minga's native Settings UI. Do not edit by hand unless Minga is closed.\nuse Minga.Config\n\nset :wrap, true\n"
+      )
+
+      send(gated_writer, :crash_without_reply)
+
+      st = Task.await(finish_task, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) =~ "set :theme, :astrodark"
+      refute File.read!(gui_path) =~ "set :theme"
+    end
+
+    test "Finish runs off the Editor process via EffectScheduler and guards duplicate Finish actions" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+
+      test_pid = self()
+      gated_writer = start_gated_writer(test_pid, gui_path)
+      ctx = start_editor("")
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.open(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+      end)
+
+      # First Finish schedules onto EffectScheduler; Editor remains responsive while writer waits.
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.finish(st, writer_server: gated_writer)
+      end)
+
+      assert_receive {:clear_options_called, ^gated_writer}
+
+      # Editor GenServer is NOT frozen while Finish is awaiting writer_server.
+      live_state = state(ctx)
+      assert %Onboarding{saving?: true} = current_onboarding(live_state)
+
+      # Duplicate Finish while saving is ignored (no second clear_options message).
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.finish(st, writer_server: gated_writer)
+      end)
+
+      refute_receive {:clear_options_called, ^gated_writer}, 50
+
+      send(gated_writer, {:reply_clear, :ok})
+
+      # Synchronize through the Editor after EffectScheduler delivers the outcome.
+      await_onboarding_closed(ctx.editor)
+      assert current_onboarding(state(ctx)) == nil
+      assert File.read!(config_path) =~ "set :theme, :astrodark"
+    end
+
     test "Finish surfaces rollback failure with recovery information in save_error" do
       dir = tmp_dir()
       config_dir = Path.join(dir, "cfg")
@@ -557,11 +714,11 @@ defmodule MingaEditor.OnboardingTest do
       File.write!(config_path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
 
       test_pid = self()
-      gated_writer = start_gated_writer(test_pid)
+      gated_writer = start_gated_writer(test_pid, gui_path)
       ctx = start_editor("")
 
       initial_state =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -673,6 +830,8 @@ defmodule MingaEditor.OnboardingTest do
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
 
+  defp sync_state(ctx), do: %{state(ctx) | effect_scheduler: nil}
+
   defp start_home_editor do
     ctx = start_editor("")
 
@@ -732,23 +891,45 @@ defmodule MingaEditor.OnboardingTest do
     dir
   end
 
-  defp start_gated_writer(test_pid) do
-    spawn_link(fn -> gated_writer_loop(test_pid) end)
+  defp start_gated_writer(test_pid, gui_path) do
+    spawn(fn -> gated_writer_loop(test_pid, gui_path) end)
   end
 
-  defp gated_writer_loop(test_pid) do
+  defp gated_writer_loop(test_pid, gui_path) do
     receive do
       {:"$gen_call", from, {:preflight_clear, _names, _expected_path}} ->
-        GenServer.reply(from, :ok)
-        gated_writer_loop(test_pid)
+        GenServer.reply(from, Minga.Config.Writer.inspect_target(gui_path))
+        gated_writer_loop(test_pid, gui_path)
 
-      {:"$gen_call", from, {:clear_options, _names}} ->
+      {:"$gen_call", from, {:clear_options, _names, _opts}} ->
         send(test_pid, {:clear_options_called, self()})
 
         receive do
           {:reply_clear, result} ->
             GenServer.reply(from, result)
+
+          :crash_without_reply ->
+            Process.exit(self(), :kill)
         end
+    end
+  end
+
+  defp await_onboarding_closed(editor) do
+    scheduler = Minga.Test.Call.state(editor).effect_scheduler
+    wait_until_effect_idle(editor, scheduler)
+  end
+
+  defp wait_until_effect_idle(editor, scheduler) do
+    st = Minga.Test.Call.state(editor)
+
+    if current_onboarding(st) == nil and
+         not MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.OnboardingSave) do
+      :ok
+    else
+      # Synchronize on the Editor/scheduler GenServers instead of sleeping.
+      _ = :sys.get_state(scheduler)
+      _ = :sys.get_state(editor)
+      wait_until_effect_idle(editor, scheduler)
     end
   end
 end

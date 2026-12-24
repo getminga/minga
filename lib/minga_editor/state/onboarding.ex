@@ -63,6 +63,7 @@ defmodule MingaEditor.State.Onboarding do
           custom_font_status: custom_font_status(),
           font_size: pos_integer(),
           font_ligatures?: boolean(),
+          saving?: boolean(),
           save_error: String.t()
         }
 
@@ -85,6 +86,7 @@ defmodule MingaEditor.State.Onboarding do
             custom_font_status: :empty,
             font_size: 13,
             font_ligatures?: true,
+            saving?: false,
             save_error: ""
 
   @doc "Returns the ordered list of registered steps in Slice 1."
@@ -159,6 +161,7 @@ defmodule MingaEditor.State.Onboarding do
       custom_font_status: compute_font_status(custom_text, available_fonts),
       font_size: clamped_size,
       font_ligatures?: snapshot.font_ligatures,
+      saving?: false,
       save_error: ""
     }
   end
@@ -371,6 +374,28 @@ defmodule MingaEditor.State.Onboarding do
     |> Enum.uniq_by(&String.downcase/1)
   end
 
+  @doc "Returns true while an asynchronous Finish save is in progress."
+  @spec saving?(t()) :: boolean()
+  def saving?(%__MODULE__{saving?: saving?}), do: saving?
+
+  @doc "Marks the wizard as actively saving and clears any stale error."
+  @spec begin_save(t()) :: t()
+  def begin_save(%__MODULE__{} = state) do
+    %{state | saving?: true, save_error: ""}
+  end
+
+  @doc "Ends an in-flight save with an inline error message."
+  @spec finish_save_error(t(), String.t()) :: t()
+  def finish_save_error(%__MODULE__{} = state, message) when is_binary(message) do
+    %{state | saving?: false, save_error: message}
+  end
+
+  @doc "Clears the saving flag without modifying `save_error`."
+  @spec clear_saving(t()) :: t()
+  def clear_saving(%__MODULE__{} = state) do
+    %{state | saving?: false}
+  end
+
   @doc "Sets the inline save error message shown in the wizard header."
   @spec set_save_error(t(), String.t()) :: t()
   def set_save_error(%__MODULE__{} = state, message) when is_binary(message) do
@@ -380,7 +405,7 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Clears any inline save error message."
   @spec clear_save_error(t()) :: t()
   def clear_save_error(%__MODULE__{} = state) do
-    %{state | save_error: ""}
+    %{state | saving?: false, save_error: ""}
   end
 
   @doc "Returns the display status text for `custom_font_status`."

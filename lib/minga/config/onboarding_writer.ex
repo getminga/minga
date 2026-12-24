@@ -10,6 +10,7 @@ defmodule Minga.Config.OnboardingWriter do
   alias Minga.Config.Writer
   alias Minga.Core.FileIdentity
   alias Minga.Frontend.Protocol.Encoding
+  alias Minga.Project.WriteTarget
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
   alias Minga.RenderModel.UI.Onboarding.Token
 
@@ -33,6 +34,13 @@ defmodule Minga.Config.OnboardingWriter do
           | {:existing, binary()}
           | {:missing_target, String.t()}
           | :missing
+  @type write_receipt :: %{
+          requested_path: String.t(),
+          target_path: String.t(),
+          symlink?: boolean(),
+          stamp: WriteTarget.stamp(),
+          content_hash: binary()
+        }
 
   @doc "Returns the option keys managed by the onboarding wizard."
   @spec managed_keys() :: [managed_key()]
@@ -83,9 +91,19 @@ defmodule Minga.Config.OnboardingWriter do
   @doc "Captures `path` target identity, permissions, and exact bytes so a failed follow-up write can roll back."
   @spec snapshot(String.t()) :: {:ok, snapshot()} | {:error, term()}
   def snapshot(path) when is_binary(path) do
+    with {:ok, _target_info, snap} <- snapshot_with_target(path) do
+      {:ok, snap}
+    end
+  end
+
+  @doc "Captures both the inspected target metadata and the rollback snapshot for `path`."
+  @spec snapshot_with_target(String.t()) ::
+          {:ok, Writer.target_info(), snapshot()} | {:error, term()}
+  def snapshot_with_target(path) when is_binary(path) do
     with {:ok, target_info} <- Writer.inspect_target(path),
-         :ok <- Writer.ensure_writable_parent(target_info) do
-      read_snapshot(target_info)
+         :ok <- Writer.ensure_writable_parent(target_info),
+         {:ok, snap} <- read_snapshot(target_info) do
+      {:ok, target_info, snap}
     end
   end
 
@@ -118,58 +136,29 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @doc "Restores `path` to a previously captured snapshot after re-verifying target identity and permissions."
-  @spec restore(String.t(), snapshot()) :: :ok | {:error, term()}
-  def restore(path, :missing) when is_binary(path) do
-    expanded = Path.expand(path)
+  @doc "Restores `path` to a previously captured snapshot after re-verifying target identity, revision, and permissions."
+  @spec restore(String.t(), snapshot(), keyword()) :: :ok | {:error, term()}
+  def restore(path, snapshot, opts \\ [])
 
-    case File.lstat(expanded) do
-      {:error, :enoent} ->
-        :ok
-
-      {:ok, %File.Stat{type: :regular, links: 1}} ->
-        with {:ok, %{symlink?: false, exists?: true} = target_info} <-
-               Writer.inspect_target(expanded),
-             :ok <- Writer.ensure_writable_parent(target_info) do
-          remove_created(target_info.target_path)
-        else
-          {:ok, _mismatch} -> {:error, :write_target_changed}
-          {:error, reason} -> {:error, reason}
-        end
-
-      {:ok, %File.Stat{type: :regular}} ->
-        {:error, :hard_link_unsupported}
-
-      {:ok, %File.Stat{type: :symlink}} ->
-        {:error, :write_target_changed}
-
-      {:ok, %File.Stat{type: :directory}} ->
-        {:error, :eisdir}
-
-      {:ok, %File.Stat{}} ->
-        {:error, :not_regular_file}
-
-      {:error, reason} ->
-        {:error, reason}
+  def restore(path, :missing, opts) when is_binary(path) and is_list(opts) do
+    with {:ok, target_info} <- Writer.inspect_target(path),
+         :ok <- verify_restore_missing(target_info, Keyword.get(opts, :expected_receipt)),
+         :ok <- Writer.ensure_writable_parent(target_info) do
+      remove_created(target_info.target_path)
     end
   end
 
-  def restore(path, {:missing_target, expected_target_path})
-      when is_binary(path) and is_binary(expected_target_path) do
-    case Writer.inspect_target(path) do
-      {:ok, %{symlink?: true, target_path: ^expected_target_path, exists?: false}} ->
-        :ok
-
-      {:ok, %{symlink?: true, target_path: ^expected_target_path, exists?: true} = target_info} ->
-        with :ok <- Writer.ensure_writable_parent(target_info) do
-          remove_created(expected_target_path)
-        end
-
-      {:ok, _mismatch} ->
-        {:error, :write_target_changed}
-
-      {:error, reason} ->
-        {:error, reason}
+  def restore(path, {:missing_target, expected_target_path}, opts)
+      when is_binary(path) and is_binary(expected_target_path) and is_list(opts) do
+    with {:ok, target_info} <- Writer.inspect_target(path),
+         :ok <-
+           verify_restore_missing_target(
+             target_info,
+             expected_target_path,
+             Keyword.get(opts, :expected_receipt)
+           ),
+         :ok <- Writer.ensure_writable_parent(target_info) do
+      remove_created(expected_target_path)
     end
   end
 
@@ -181,25 +170,117 @@ defmodule Minga.Config.OnboardingWriter do
            symlink?: expected_symlink?,
            bytes: bytes,
            stat: original_stat
-         }}
+         }},
+        opts
       )
-      when is_binary(path) and is_binary(expected_target_path) and is_binary(bytes) do
-    case Writer.inspect_target(path) do
-      {:ok,
-       %{exists?: true, target_path: ^expected_target_path, symlink?: ^expected_symlink?} =
-           current} ->
-        Writer.write_target_preserving(current, bytes, original_stat)
-
-      {:ok, _mismatch} ->
-        {:error, :write_target_changed}
-
-      {:error, reason} ->
-        {:error, reason}
+      when is_binary(path) and is_binary(expected_target_path) and is_binary(bytes) and
+             is_list(opts) do
+    with {:ok, current} <- Writer.inspect_target(path),
+         :ok <-
+           verify_restore_existing(
+             current,
+             expected_target_path,
+             expected_symlink?,
+             Keyword.get(opts, :expected_receipt)
+           ) do
+      Writer.write_target_preserving(current, bytes, original_stat)
     end
   end
 
-  def restore(path, {:existing, bytes}) when is_binary(path) and is_binary(bytes) do
+  def restore(path, {:existing, bytes}, _opts) when is_binary(path) and is_binary(bytes) do
     atomic_write(path, bytes)
+  end
+
+  @spec verify_restore_missing(Writer.target_info(), write_receipt() | nil) ::
+          :ok | {:error, term()}
+  defp verify_restore_missing(%{symlink?: false, exists?: false}, nil), do: :ok
+
+  defp verify_restore_missing(%{symlink?: false, exists?: true}, nil), do: :ok
+
+  defp verify_restore_missing(%{symlink?: false, exists?: true} = current, receipt) do
+    if current.target_path == receipt.target_path and not receipt.symlink? do
+      verify_receipt_revision(current.target_path, receipt)
+    else
+      {:error, :rollback_conflict}
+    end
+  end
+
+  defp verify_restore_missing(_current, %{}), do: {:error, :rollback_conflict}
+  defp verify_restore_missing(_current, nil), do: {:error, :write_target_changed}
+
+  @spec verify_restore_missing_target(Writer.target_info(), String.t(), write_receipt() | nil) ::
+          :ok | {:error, term()}
+  defp verify_restore_missing_target(
+         %{symlink?: true, target_path: target_path, exists?: false},
+         target_path,
+         nil
+       ),
+       do: :ok
+
+  defp verify_restore_missing_target(
+         %{symlink?: true, target_path: target_path, exists?: true},
+         target_path,
+         nil
+       ),
+       do: :ok
+
+  defp verify_restore_missing_target(
+         %{symlink?: true, target_path: target_path, exists?: true},
+         target_path,
+         %{target_path: target_path, symlink?: true} = receipt
+       ) do
+    verify_receipt_revision(target_path, receipt)
+  end
+
+  defp verify_restore_missing_target(_current, _target_path, %{}),
+    do: {:error, :rollback_conflict}
+
+  defp verify_restore_missing_target(_current, _target_path, nil),
+    do: {:error, :write_target_changed}
+
+  @spec verify_restore_existing(
+          Writer.target_info(),
+          String.t(),
+          boolean(),
+          write_receipt() | nil
+        ) ::
+          :ok | {:error, term()}
+  defp verify_restore_existing(
+         %{exists?: true, target_path: target_path, symlink?: symlink?},
+         target_path,
+         symlink?,
+         nil
+       ),
+       do: :ok
+
+  defp verify_restore_existing(
+         %{exists?: true, target_path: target_path, symlink?: symlink?},
+         target_path,
+         symlink?,
+         %{target_path: target_path, symlink?: symlink?} = receipt
+       ) do
+    verify_receipt_revision(target_path, receipt)
+  end
+
+  defp verify_restore_existing(_current, _target_path, _symlink?, %{}),
+    do: {:error, :rollback_conflict}
+
+  defp verify_restore_existing(_current, _target_path, _symlink?, nil),
+    do: {:error, :write_target_changed}
+
+  @spec verify_receipt_revision(String.t(), write_receipt()) ::
+          :ok | {:error, :rollback_conflict}
+  defp verify_receipt_revision(target_path, %{stamp: expected_stamp, content_hash: expected_hash}) do
+    with {:ok, ^expected_stamp} <- WriteTarget.file_stamp(target_path),
+         {:ok, bytes} <- File.read(target_path) do
+      if :crypto.hash(:sha256, bytes) == expected_hash do
+        :ok
+      else
+        {:error, :rollback_conflict}
+      end
+    else
+      _changed -> {:error, :rollback_conflict}
+    end
   end
 
   @spec remove_created(String.t()) :: :ok | {:error, term()}
@@ -221,6 +302,15 @@ defmodule Minga.Config.OnboardingWriter do
   """
   @spec write(options_map(), keyword()) :: :ok | {:error, term()}
   def write(options \\ %{}, opts \\ []) when is_map(options) and is_list(opts) do
+    with {:ok, _receipt} <- write_with_receipt(options, opts) do
+      :ok
+    end
+  end
+
+  @doc "Writes onboarding configuration and returns a revision receipt for rollback verification."
+  @spec write_with_receipt(options_map(), keyword()) ::
+          {:ok, write_receipt() | nil} | {:error, term()}
+  def write_with_receipt(options \\ %{}, opts \\ []) when is_map(options) and is_list(opts) do
     path = Keyword.get_lazy(opts, :path, &config_path/0)
     mode = Keyword.get(opts, :mode, :managed)
     expected_snapshot = Keyword.get(opts, :expected_snapshot)
@@ -259,15 +349,15 @@ defmodule Minga.Config.OnboardingWriter do
     do: {:error, :write_target_changed}
 
   @spec write_to_target(Writer.target_info(), :managed | :minimal, options_map()) ::
-          :ok | {:error, term()}
-  defp write_to_target(%{exists?: true}, :minimal, _options), do: :ok
+          {:ok, write_receipt() | nil} | {:error, term()}
+  defp write_to_target(%{exists?: true}, :minimal, _options), do: {:ok, nil}
 
   defp write_to_target(%{exists?: false} = target_info, :minimal, _options) do
-    Writer.write_target_preserving(target_info, generate_minimal_default())
+    commit_and_build_receipt(target_info, generate_minimal_default())
   end
 
   defp write_to_target(%{exists?: false} = target_info, :managed, options) do
-    Writer.write_target_preserving(target_info, generate_fresh(options))
+    commit_and_build_receipt(target_info, generate_fresh(options))
   end
 
   defp write_to_target(
@@ -277,10 +367,30 @@ defmodule Minga.Config.OnboardingWriter do
        ) do
     case File.read(target_path) do
       {:ok, existing} ->
-        Writer.write_target_preserving(target_info, merge_existing(existing, options))
+        commit_and_build_receipt(target_info, merge_existing(existing, options))
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @spec commit_and_build_receipt(Writer.target_info(), binary()) ::
+          {:ok, write_receipt()} | {:error, term()}
+  defp commit_and_build_receipt(
+         %{requested_path: requested_path, target_path: target_path, symlink?: symlink?} =
+           target_info,
+         bytes
+       ) do
+    with :ok <- Writer.write_target_preserving(target_info, bytes),
+         {:ok, stamp} <- WriteTarget.file_stamp(target_path) do
+      {:ok,
+       %{
+         requested_path: requested_path,
+         target_path: target_path,
+         symlink?: symlink?,
+         stamp: stamp,
+         content_hash: :crypto.hash(:sha256, bytes)
+       }}
     end
   end
 
@@ -360,6 +470,19 @@ defmodule Minga.Config.OnboardingWriter do
     )
   end
 
+  @doc "Returns an actionable message when the GUI settings writer exited with an unverified overlay state while config was updated."
+  @spec format_ambiguous_settings_error(String.t(), String.t(), term()) :: String.t()
+  def format_ambiguous_settings_error(config_path, gui_settings_path, reason)
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    gui_display = display_path(gui_settings_path)
+    config_display = display_path(config_path)
+    detail = error_detail(reason)
+
+    cap_wire_error(
+      "Wrote #{config_display}, but could not confirm #{gui_display} (#{detail}). Recovery: check #{gui_display} and remove any duplicate onboarding keys before restarting."
+    )
+  end
+
   @spec cap_wire_error(String.t()) :: String.t()
   defp cap_wire_error(message) do
     Encoding.utf8_prefix_bytes(message, @max_save_error_bytes)
@@ -376,7 +499,26 @@ defmodule Minga.Config.OnboardingWriter do
   defp error_detail(:not_regular_file), do: "target is not a regular file"
   defp error_detail(:hard_link_unsupported), do: "target has multiple hard links"
   defp error_detail(:write_target_changed), do: "target changed during write"
+
+  defp error_detail(:rollback_conflict),
+    do: "config file was modified externally while saving; newer changes were preserved"
+
+  defp error_detail(:shared_config_target),
+    do: "config.exs and gui_settings.exs resolve to the same target file"
+
+  defp error_detail(:unsupported_acl), do: "target has unsupported access control lists"
+
+  defp error_detail(:unsafe_staging),
+    do: "target directory permissions do not allow safe atomic staging"
+
+  defp error_detail(:write_outcome_unconfirmed), do: "write outcome could not be confirmed"
+  defp error_detail({:atomic_save_unavailable, _reason}), do: "atomic save helper is unavailable"
   defp error_detail(:noproc), do: "settings writer process is not running"
+  defp error_detail({:writer_exited, :noproc}), do: "settings writer process is not running"
+
+  defp error_detail({:writer_exited, reason}) do
+    "settings writer exited (#{error_detail(reason)})"
+  end
 
   defp error_detail({:path_mismatch, actual_path}) when is_binary(actual_path) do
     Encoding.utf8_prefix_bytes(

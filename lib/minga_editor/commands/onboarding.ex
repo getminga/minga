@@ -11,6 +11,9 @@ defmodule MingaEditor.Commands.Onboarding do
   alias Minga.Config.Writer
   alias Minga.Project
   alias MingaEditor.AgentLifecycle
+  alias MingaEditor.Effect.Outcome
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.Effects.OnboardingSave
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -136,7 +139,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Updates the draft editing model and previews it live in memory."
   @spec set_editing_model(state(), :vim | :cua) :: state()
   def set_editing_model(state, model) when model in [:vim, :cua] do
-    with_onboarding(state, fn onboarding ->
+    with_idle_onboarding(state, fn onboarding ->
       updated = Onboarding.set_editing_model(onboarding, model)
 
       state
@@ -155,7 +158,7 @@ defmodule MingaEditor.Commands.Onboarding do
   end
 
   def set_theme(state, theme_atom) when is_atom(theme_atom) do
-    with_onboarding(state, fn onboarding ->
+    with_idle_onboarding(state, fn onboarding ->
       case Theme.get(theme_atom) do
         {:ok, %Theme{} = theme} ->
           updated = Onboarding.set_theme(onboarding, theme_atom)
@@ -173,7 +176,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Selects an installed/bundled font family, or `\"\"` for custom font mode, and previews live."
   @spec set_font_family(state(), String.t()) :: state()
   def set_font_family(state, family) when is_binary(family) do
-    with_onboarding(state, fn onboarding ->
+    with_idle_onboarding(state, fn onboarding ->
       updated = Onboarding.set_font_family(onboarding, family)
 
       state
@@ -191,7 +194,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Updates the custom font text input and previews matching font or monospace fallback live."
   @spec set_custom_font_change(state(), String.t()) :: state()
   def set_custom_font_change(state, text) when is_binary(text) do
-    with_onboarding(state, fn onboarding ->
+    with_idle_onboarding(state, fn onboarding ->
       updated = Onboarding.set_custom_font_text(onboarding, text)
 
       state
@@ -203,7 +206,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Sets the draft font size (clamped to `6..72` pt) and previews it live."
   @spec set_font_size(state(), integer()) :: state()
   def set_font_size(state, size) when is_integer(size) do
-    with_onboarding(state, fn onboarding ->
+    with_idle_onboarding(state, fn onboarding ->
       updated = Onboarding.set_font_size(onboarding, size)
 
       state
@@ -215,7 +218,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Sets the draft font ligatures toggle and previews it live."
   @spec set_font_ligatures(state(), boolean()) :: state()
   def set_font_ligatures(state, enabled?) when is_boolean(enabled?) do
-    with_onboarding(state, fn onboarding ->
+    with_idle_onboarding(state, fn onboarding ->
       updated = Onboarding.set_font_ligatures(onboarding, enabled?)
 
       state
@@ -227,7 +230,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Stores frontend-reported monospace font families and updates `custom_font_status`."
   @spec set_available_fonts(state(), String.t() | [String.t()]) :: state()
   def set_available_fonts(state, families) do
-    with_onboarding(state, fn onboarding ->
+    with_idle_onboarding(state, fn onboarding ->
       updated = Onboarding.set_available_fonts(onboarding, families)
 
       state
@@ -257,6 +260,9 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec cancel(state(), keyword()) :: state()
   def cancel(state, opts \\ []) do
     with_onboarding(state, fn
+      %Onboarding{saving?: true} ->
+        state
+
       %Onboarding{origin: :first_run} ->
         skip(state, opts)
 
@@ -277,6 +283,9 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec skip(state(), keyword()) :: state()
   def skip(state, _opts \\ []) do
     with_onboarding(state, fn
+      %Onboarding{saving?: true} ->
+        state
+
       %Onboarding{origin: :setup} = onboarding ->
         state
         |> restore_snapshot(onboarding.rollback_snapshot)
@@ -297,125 +306,74 @@ defmodule MingaEditor.Commands.Onboarding do
   end
 
   @doc """
-  Persists onboarding choices atomically to `config.exs` and clears overlapping keys from `gui_settings.exs` synchronously.
+  Persists onboarding choices atomically to `config.exs` and clears overlapping keys from `gui_settings.exs`.
 
-  Snapshots prior `config.exs` existence and bytes before writing. If `Minga.Config.Writer.clear_options/2` fails after `config.exs` succeeds, rolls back `config.exs` (restoring prior bytes or deleting a newly created file) and keeps the wizard open with an inline `save_error`.
+  When `state.effect_scheduler` is running, dispatches the coordinated write off the Editor process via `MingaEditor.Effects.OnboardingSave` and guards duplicate Finish actions while saving. When `effect_scheduler` is `nil` (direct state unit tests), executes the effect synchronously.
   """
   @spec finish(state(), keyword()) :: state()
   def finish(state, opts \\ []) do
     writer_server = Keyword.get(opts, :writer_server, Writer)
 
-    with_onboarding(state, fn onboarding ->
-      path = onboarding.config_path
-      draft = Onboarding.draft_options(onboarding)
+    with_onboarding(state, fn
+      %Onboarding{saving?: true} ->
+        state
 
-      case persist_with_rollback(path, draft, writer_server, onboarding.gui_settings_path) do
-        :ok ->
-          state
-          |> apply_committed_draft(draft)
-          |> put_onboarding(Onboarding.clear_save_error(onboarding))
-          |> ModalWorkflow.close()
+      %Onboarding{} = onboarding ->
+        draft = Onboarding.draft_options(onboarding)
 
-        {:error, message} ->
-          put_onboarding(state, Onboarding.set_save_error(onboarding, message))
-      end
+        request =
+          OnboardingSave.request(
+            onboarding.config_path,
+            onboarding.gui_settings_path,
+            draft,
+            writer_server
+          )
+
+        dispatch_finish(state, onboarding, request)
     end)
   end
 
-  # ── Persistence helper ────────────────────────────────────────────────────
+  @spec dispatch_finish(state(), Onboarding.t(), MingaEditor.Effect.Request.t()) :: state()
+  defp dispatch_finish(%EditorState{effect_scheduler: nil} = state, onboarding, request) do
+    saving_state = put_onboarding(state, Onboarding.begin_save(onboarding))
 
-  @spec persist_with_rollback(String.t(), map(), GenServer.server(), String.t()) ::
-          :ok | {:error, String.t()}
-  defp persist_with_rollback(config_path, draft, writer_server, gui_settings_path) do
-    keys = OnboardingWriter.managed_keys()
+    outcome =
+      case OnboardingSave.run(request.effect) do
+        {:ok, result} -> Outcome.completed(request, result)
+        {:error, reason} -> Outcome.failed(request, reason)
+      end
 
-    with :ok <- preflight_gui_settings(writer_server, keys, gui_settings_path),
-         {:ok, snapshot} <- snapshot_config(config_path) do
-      commit_with_rollback(config_path, snapshot, draft, writer_server, gui_settings_path, keys)
-    end
+    {next_state, _outcome} = OnboardingSave.apply(saving_state, outcome)
+    next_state
   end
 
-  @spec preflight_gui_settings(GenServer.server(), [OnboardingWriter.managed_key()], String.t()) ::
-          :ok | {:error, String.t()}
-  defp preflight_gui_settings(writer_server, keys, gui_settings_path) do
-    case Writer.preflight_clear(writer_server, keys, gui_settings_path) do
-      :ok -> :ok
-      {:error, reason} -> {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
-    end
-  end
+  defp dispatch_finish(%EditorState{effect_scheduler: scheduler} = state, onboarding, request) do
+    case EffectScheduler.schedule(scheduler, request) do
+      {:ok, _id, _disposition} ->
+        put_onboarding(state, Onboarding.begin_save(onboarding))
 
-  @spec snapshot_config(String.t()) :: {:ok, OnboardingWriter.snapshot()} | {:error, String.t()}
-  defp snapshot_config(config_path) do
-    case OnboardingWriter.snapshot(config_path) do
-      {:ok, snapshot} -> {:ok, snapshot}
-      {:error, reason} -> {:error, OnboardingWriter.format_error(config_path, reason)}
-    end
-  end
-
-  @spec commit_with_rollback(
-          String.t(),
-          OnboardingWriter.snapshot(),
-          map(),
-          GenServer.server(),
-          String.t(),
-          [OnboardingWriter.managed_key()]
-        ) :: :ok | {:error, String.t()}
-  defp commit_with_rollback(config_path, snapshot, draft, writer_server, gui_settings_path, keys) do
-    case OnboardingWriter.write(draft,
-           path: config_path,
-           mode: :managed,
-           expected_snapshot: snapshot
-         ) do
-      {:error, reason} ->
-        {:error, OnboardingWriter.format_error(config_path, reason)}
-
-      :ok ->
-        clear_settings_or_rollback(
-          config_path,
-          snapshot,
-          writer_server,
-          gui_settings_path,
-          keys
-        )
-    end
-  end
-
-  @spec clear_settings_or_rollback(
-          String.t(),
-          OnboardingWriter.snapshot(),
-          GenServer.server(),
-          String.t(),
-          [OnboardingWriter.managed_key()]
-        ) :: :ok | {:error, String.t()}
-  defp clear_settings_or_rollback(config_path, snapshot, writer_server, gui_settings_path, keys) do
-    case Writer.clear_options(writer_server, keys) do
-      :ok ->
-        :ok
+      {:error, reason} when reason in [:already_admitted, :queue_full] ->
+        state
 
       {:error, reason} ->
-        case OnboardingWriter.restore(config_path, snapshot) do
-          :ok ->
-            {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
-
-          {:error, rollback_reason} ->
-            Minga.Log.warning(
-              :config,
-              "Failed to roll back #{config_path} after gui_settings clear failure: #{inspect(rollback_reason)}"
-            )
-
-            {:error,
-             OnboardingWriter.format_rollback_error(
-               config_path,
-               snapshot,
-               rollback_reason,
-               gui_settings_path,
-               reason
-             )}
-        end
+        message = OnboardingWriter.format_error(onboarding.config_path, reason)
+        put_onboarding(state, Onboarding.finish_save_error(onboarding, message))
     end
+  catch
+    :exit, reason ->
+      message = OnboardingWriter.format_error(onboarding.config_path, reason)
+      put_onboarding(state, Onboarding.finish_save_error(onboarding, message))
   end
 
   # ── State helpers ─────────────────────────────────────────────────────────
+
+  @spec with_idle_onboarding(state(), (Onboarding.t() -> state())) :: state()
+  defp with_idle_onboarding(state, fun) do
+    with_onboarding(state, fn
+      %Onboarding{saving?: true} -> state
+      onboarding -> fun.(onboarding)
+    end)
+  end
 
   @spec with_onboarding(state(), (Onboarding.t() -> state())) :: state()
   defp with_onboarding(
@@ -431,8 +389,9 @@ defmodule MingaEditor.Commands.Onboarding do
 
   @spec update_onboarding(state(), (Onboarding.t() -> Onboarding.t())) :: state()
   defp update_onboarding(state, fun) do
-    with_onboarding(state, fn onboarding ->
-      put_onboarding(state, fun.(onboarding))
+    with_onboarding(state, fn
+      %Onboarding{saving?: true} -> state
+      onboarding -> put_onboarding(state, fun.(onboarding))
     end)
   end
 
@@ -515,8 +474,9 @@ defmodule MingaEditor.Commands.Onboarding do
     EditorState.reset_frontend_render_state(state)
   end
 
+  @doc false
   @spec apply_committed_draft(state(), OnboardingWriter.options_map()) :: state()
-  defp apply_committed_draft(%EditorState{} = state, draft) do
+  def apply_committed_draft(%EditorState{} = state, draft) do
     opts = state.interaction.options_server
     safe_set(opts, :editing_model, draft.editing_model)
     safe_set(opts, :theme, draft.theme)

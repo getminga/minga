@@ -300,7 +300,7 @@ defmodule Minga.Config.WriterTest do
       other_path = Path.join(root, "other_gui_settings.exs")
 
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      assert :ok = Writer.preflight_clear(writer, [:theme], gui_path)
+      assert {:ok, _target_info} = Writer.preflight_clear(writer, [:theme], gui_path)
 
       assert {:error, {:path_mismatch, ^gui_path}} =
                Writer.preflight_clear(writer, [:theme], other_path)
@@ -339,6 +339,18 @@ defmodule Minga.Config.WriterTest do
       assert File.read!(other) == "other\n"
       assert Enum.sort(File.ls!(root)) == ["gui_settings.exs", "other.exs"]
     end
+
+    test "inspect_target/1 declines links with unresolved parent traversal over missing directories" do
+      root = tmp_dir("writer-dangling-traversal")
+      unrelated = Path.join(root, "unrelated.exs")
+      link = Path.join(root, "link.exs")
+
+      File.write!(unrelated, "do not overwrite\n")
+      File.ln_s!("missing_dir/../unrelated.exs", link)
+
+      assert {:error, :enoent} = Writer.inspect_target(link)
+      assert File.read!(unrelated) == "do not overwrite\n"
+    end
   end
 
   defp tmp_dir(prefix) do
@@ -351,10 +363,9 @@ defmodule Minga.Config.WriterTest do
 
   defp tmp_path(name) do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
-
-    Path.join(
-      System.tmp_dir!(),
-      "minga-writer-test-#{suffix}/#{name}"
-    )
+    dir = Path.join(System.tmp_dir!(), "minga-writer-test-#{suffix}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    Path.join(dir, name)
   end
 end

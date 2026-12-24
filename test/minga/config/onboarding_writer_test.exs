@@ -335,6 +335,43 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert File.lstat!(missing_swap).type == :symlink
       assert File.read!(missing_target) == "keep me\n"
     end
+
+    test "restore/3 with expected_receipt preserves a newer external edit on conflict" do
+      root = tmp_dir("onboarding-newer-edit")
+      path = Path.join(root, "config.exs")
+      File.write!(path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      # External edit overwrites config.exs while Finish is awaiting settings clear.
+      newer = "use Minga.Config\n# newer manual edit\nset :theme, :catppuccin_frappe\n"
+      File.write!(path, newer)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(path, snap, expected_receipt: receipt)
+
+      assert File.read!(path) == newer
+    end
+
+    test "write/2 declines symlink with unresolved parent traversal before replacing unrelated file" do
+      root = tmp_dir("onboarding-unresolved-link")
+      unrelated = Path.join(root, "unrelated.exs")
+      link = Path.join(root, "config.exs")
+
+      File.write!(unrelated, "use Minga.Config\nbind :normal, \"SPC x\", :keep\n")
+      File.ln_s!("missing_dir/../unrelated.exs", link)
+
+      assert {:error, :enoent} = OnboardingWriter.snapshot(link)
+      assert {:error, :enoent} = OnboardingWriter.write(%{theme: :astrodark}, path: link)
+      assert File.read!(unrelated) == "use Minga.Config\nbind :normal, \"SPC x\", :keep\n"
+    end
   end
 
   describe "format_rollback_error/5" do
@@ -449,6 +486,9 @@ defmodule Minga.Config.OnboardingWriterTest do
 
   defp tmp_path(rel) do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
-    Path.join([System.tmp_dir!(), "minga-onboarding-writer-#{suffix}", rel])
+    root = Path.join(System.tmp_dir!(), "minga-onboarding-writer-#{suffix}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+    Path.join(root, rel)
   end
 end
