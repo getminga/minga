@@ -259,6 +259,82 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert {:error, :eisdir} = OnboardingWriter.snapshot(dir_path)
       assert {:error, :eisdir} = OnboardingWriter.write(%{theme: :astrodark}, path: dir_path)
     end
+
+    test "write/2 refuses when target changes between snapshot/1 and write/2" do
+      root = tmp_dir("onboarding-write-swap")
+      path = Path.join(root, "config.exs")
+      other = Path.join(root, "other.exs")
+      File.write!(path, "use Minga.Config\n")
+      File.write!(other, "use Minga.Config\n")
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Replace regular file with a symlink to another file before write/2.
+      File.rm!(path)
+      File.ln_s!(other, path)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: path, expected_snapshot: snap)
+
+      assert File.read!(other) == "use Minga.Config\n"
+
+      # Replacing a :missing snapshot path before write/2 is also refused.
+      missing_path = Path.join(root, "was_missing.exs")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(missing_path)
+      File.write!(missing_path, "user created\n")
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write(%{theme: :astrodark},
+                 path: missing_path,
+                 expected_snapshot: :missing
+               )
+
+      assert File.read!(missing_path) == "user created\n"
+    end
+
+    test "restore/2 refuses without clobbering when target is swapped to symlink, hard link, or read-only file" do
+      root = tmp_dir("onboarding-restore-swap")
+
+      # Swapped to symlink between snapshot and restore
+      sym_swap = Path.join(root, "sym_swap.exs")
+      sym_target = Path.join(root, "sym_target.exs")
+      File.write!(sym_swap, "original\n")
+      File.write!(sym_target, "do not clobber\n")
+      assert {:ok, sym_snap} = OnboardingWriter.snapshot(sym_swap)
+      File.rm!(sym_swap)
+      File.ln_s!(sym_target, sym_swap)
+      assert {:error, :write_target_changed} = OnboardingWriter.restore(sym_swap, sym_snap)
+      assert File.read!(sym_target) == "do not clobber\n"
+
+      # Swapped to hard link between snapshot and restore
+      hard_swap = Path.join(root, "hard_swap.exs")
+      hard_other = Path.join(root, "hard_other.exs")
+      File.write!(hard_swap, "original\n")
+      assert {:ok, hard_snap} = OnboardingWriter.snapshot(hard_swap)
+      File.ln!(hard_swap, hard_other)
+      assert {:error, :hard_link_unsupported} = OnboardingWriter.restore(hard_swap, hard_snap)
+      assert File.stat!(hard_other).links == 2
+
+      # Changed to read-only 0o400 between snapshot and restore
+      ro_swap = Path.join(root, "ro_swap.exs")
+      File.write!(ro_swap, "original\n")
+      assert {:ok, ro_snap} = OnboardingWriter.snapshot(ro_swap)
+      File.write!(ro_swap, "modified\n")
+      File.chmod!(ro_swap, 0o400)
+      on_exit(fn -> File.chmod(ro_swap, 0o644) end)
+      assert {:error, :eacces} = OnboardingWriter.restore(ro_swap, ro_snap)
+      assert File.read!(ro_swap) == "modified\n"
+
+      # :missing snapshot swapped to a symlink must not delete the symlink
+      missing_swap = Path.join(root, "missing_swap.exs")
+      missing_target = Path.join(root, "missing_target.exs")
+      File.write!(missing_target, "keep me\n")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(missing_swap)
+      File.ln_s!(missing_target, missing_swap)
+      assert {:error, :write_target_changed} = OnboardingWriter.restore(missing_swap, :missing)
+      assert File.lstat!(missing_swap).type == :symlink
+      assert File.read!(missing_target) == "keep me\n"
+    end
   end
 
   describe "format_rollback_error/5" do
@@ -284,7 +360,8 @@ defmodule Minga.Config.OnboardingWriterTest do
              target_path: "/tmp/dotfiles/config.exs",
              symlink?: true,
              bytes: "",
-             stat: %File.Stat{}
+             stat: %File.Stat{},
+             identity: {0, 0, 1, :regular}
            }},
           :eacces,
           "/tmp/gui_settings.exs",
@@ -295,6 +372,45 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert msg_symlink =~ "/tmp/dotfiles/config.exs"
       assert msg_symlink =~ "linked from /tmp/config.exs"
       assert msg_symlink =~ "still holds your previous settings"
+    end
+
+    test "caps huge paths and reasons safely below the 65535-byte wire limit and encodes cleanly" do
+      huge_path = "/" <> String.duplicate("very_long_segment/", 4_000) <> "config.exs"
+      huge_reason = {:unexpected_failure, String.duplicate("x", 80_000)}
+
+      err = OnboardingWriter.format_error(huge_path, huge_reason)
+      assert byte_size(err) < 65_535
+      assert String.valid?(err)
+
+      rollback_err =
+        OnboardingWriter.format_rollback_error(
+          huge_path,
+          :missing,
+          huge_reason,
+          huge_path,
+          huge_reason
+        )
+
+      assert byte_size(rollback_err) < 65_535
+      assert String.valid?(rollback_err)
+
+      onb =
+        MingaEditor.State.Onboarding.new(
+          config_path: "/tmp/config.exs",
+          gui_settings_path: "/tmp/gui_settings.exs",
+          rollback_snapshot: %{
+            editing_model: :vim,
+            theme: :catppuccin_frappe,
+            font_family: "Menlo",
+            font_size: 13,
+            font_ligatures: true,
+            font_size_override: nil
+          }
+        )
+        |> MingaEditor.State.Onboarding.set_save_error(rollback_err)
+
+      model = MingaEditor.RenderModel.UI.OnboardingBuilder.build_model(onb, nil, :macos)
+      assert is_binary(Minga.Frontend.Adapter.GUI.OnboardingEncoder.encode_command(model))
     end
   end
 

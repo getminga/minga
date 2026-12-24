@@ -8,12 +8,16 @@ defmodule Minga.Config.OnboardingWriter do
   alias Minga.Config.Loader
   alias Minga.Config.Options
   alias Minga.Config.Writer
+  alias Minga.Core.FileIdentity
+  alias Minga.Frontend.Protocol.Encoding
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
   alias Minga.RenderModel.UI.Onboarding.Token
 
   @managed_keys [:editing_model, :theme, :font_family, :font_size, :font_ligatures]
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
   @end_marker "# END minga onboarding"
+  @max_save_error_bytes 4096
+  @max_detail_bytes 1024
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
   @type options_map :: %{optional(managed_key()) => term()}
@@ -21,7 +25,8 @@ defmodule Minga.Config.OnboardingWriter do
           target_path: String.t(),
           symlink?: boolean(),
           bytes: binary(),
-          stat: File.Stat.t()
+          stat: File.Stat.t(),
+          identity: FileIdentity.t()
         }
   @type snapshot ::
           {:existing, snapshot_entry()}
@@ -78,7 +83,8 @@ defmodule Minga.Config.OnboardingWriter do
   @doc "Captures `path` target identity, permissions, and exact bytes so a failed follow-up write can roll back."
   @spec snapshot(String.t()) :: {:ok, snapshot()} | {:error, term()}
   def snapshot(path) when is_binary(path) do
-    with {:ok, target_info} <- Writer.inspect_target(path) do
+    with {:ok, target_info} <- Writer.inspect_target(path),
+         :ok <- Writer.ensure_writable_parent(target_info) do
       read_snapshot(target_info)
     end
   end
@@ -103,7 +109,8 @@ defmodule Minga.Config.OnboardingWriter do
             target_path: target_path,
             symlink?: symlink?,
             bytes: bytes,
-            stat: stat
+            stat: stat,
+            identity: FileIdentity.from_stat(stat)
           }}}
 
       {:error, reason} ->
@@ -111,31 +118,84 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @doc "Restores `path` to a previously captured snapshot (rewriting prior bytes and permissions or deleting a newly created file)."
+  @doc "Restores `path` to a previously captured snapshot after re-verifying target identity and permissions."
   @spec restore(String.t(), snapshot()) :: :ok | {:error, term()}
   def restore(path, :missing) when is_binary(path) do
-    remove_created(path)
+    expanded = Path.expand(path)
+
+    case File.lstat(expanded) do
+      {:error, :enoent} ->
+        :ok
+
+      {:ok, %File.Stat{type: :regular, links: 1}} ->
+        with {:ok, %{symlink?: false, exists?: true} = target_info} <-
+               Writer.inspect_target(expanded),
+             :ok <- Writer.ensure_writable_parent(target_info) do
+          remove_created(target_info.target_path)
+        else
+          {:ok, _mismatch} -> {:error, :write_target_changed}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, %File.Stat{type: :regular}} ->
+        {:error, :hard_link_unsupported}
+
+      {:ok, %File.Stat{type: :symlink}} ->
+        {:error, :write_target_changed}
+
+      {:ok, %File.Stat{type: :directory}} ->
+        {:error, :eisdir}
+
+      {:ok, %File.Stat{}} ->
+        {:error, :not_regular_file}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
-  def restore(_path, {:missing_target, target_path}) when is_binary(target_path) do
-    remove_created(target_path)
+  def restore(path, {:missing_target, expected_target_path})
+      when is_binary(path) and is_binary(expected_target_path) do
+    case Writer.inspect_target(path) do
+      {:ok, %{symlink?: true, target_path: ^expected_target_path, exists?: false}} ->
+        :ok
+
+      {:ok, %{symlink?: true, target_path: ^expected_target_path, exists?: true} = target_info} ->
+        with :ok <- Writer.ensure_writable_parent(target_info) do
+          remove_created(expected_target_path)
+        end
+
+      {:ok, _mismatch} ->
+        {:error, :write_target_changed}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   def restore(
-        _path,
-        {:existing, %{target_path: target_path, bytes: bytes, stat: stat}}
+        path,
+        {:existing,
+         %{
+           target_path: expected_target_path,
+           symlink?: expected_symlink?,
+           bytes: bytes,
+           stat: original_stat
+         }}
       )
-      when is_binary(target_path) and is_binary(bytes) do
-    Writer.write_target_preserving(
-      %{
-        requested_path: target_path,
-        target_path: target_path,
-        symlink?: false,
-        exists?: true,
-        stat: stat
-      },
-      bytes
-    )
+      when is_binary(path) and is_binary(expected_target_path) and is_binary(bytes) do
+    case Writer.inspect_target(path) do
+      {:ok,
+       %{exists?: true, target_path: ^expected_target_path, symlink?: ^expected_symlink?} =
+           current} ->
+        Writer.write_target_preserving(current, bytes, original_stat)
+
+      {:ok, _mismatch} ->
+        {:error, :write_target_changed}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   def restore(path, {:existing, bytes}) when is_binary(path) and is_binary(bytes) do
@@ -157,16 +217,46 @@ defmodule Minga.Config.OnboardingWriter do
   Options:
   - `:path` — explicit target path (defaults to `config_path/0`, honoring `$XDG_CONFIG_HOME`)
   - `:mode` — `:managed` (default) writes/merges managed `set` directives; `:minimal` writes a clean minimal default `use Minga.Config` only when creating a new file
+  - `:expected_snapshot` — optional snapshot from `snapshot/1` to verify the resolved target and identity did not change before writing
   """
   @spec write(options_map(), keyword()) :: :ok | {:error, term()}
   def write(options \\ %{}, opts \\ []) when is_map(options) and is_list(opts) do
     path = Keyword.get_lazy(opts, :path, &config_path/0)
     mode = Keyword.get(opts, :mode, :managed)
+    expected_snapshot = Keyword.get(opts, :expected_snapshot)
 
-    with {:ok, target_info} <- Writer.inspect_target(path) do
+    with {:ok, target_info} <- Writer.inspect_target(path),
+         :ok <- verify_expected_snapshot(target_info, expected_snapshot) do
       write_to_target(target_info, mode, options)
     end
   end
+
+  @spec verify_expected_snapshot(Writer.target_info(), snapshot() | nil) ::
+          :ok | {:error, :write_target_changed}
+  defp verify_expected_snapshot(_target_info, nil), do: :ok
+
+  defp verify_expected_snapshot(%{exists?: false, symlink?: false}, :missing), do: :ok
+
+  defp verify_expected_snapshot(
+         %{exists?: false, symlink?: true, target_path: target_path},
+         {:missing_target, target_path}
+       ),
+       do: :ok
+
+  defp verify_expected_snapshot(
+         %{
+           exists?: true,
+           target_path: target_path,
+           symlink?: symlink?,
+           stat: %File.Stat{} = stat
+         },
+         {:existing, %{target_path: target_path, symlink?: symlink?, identity: identity}}
+       ) do
+    if FileIdentity.from_stat(stat) == identity, do: :ok, else: {:error, :write_target_changed}
+  end
+
+  defp verify_expected_snapshot(_target_info, _expected_snapshot),
+    do: {:error, :write_target_changed}
 
   @spec write_to_target(Writer.target_info(), :managed | :minimal, options_map()) ::
           :ok | {:error, term()}
@@ -229,13 +319,13 @@ defmodule Minga.Config.OnboardingWriter do
     generate_fresh(options)
   end
 
-  @doc "Returns a short human-readable message for a config write failure."
+  @doc "Returns a short human-readable message for a config write failure, bounded for the wire protocol."
   @spec format_error(String.t(), term()) :: String.t()
   def format_error(path, reason) when is_binary(path) do
-    "Could not write #{display_path(path)}: #{error_detail(reason)}"
+    cap_wire_error("Could not write #{display_path(path)}: #{error_detail(reason)}")
   end
 
-  @doc "Returns an actionable message with recovery steps when clearing GUI settings fails and config rollback also fails."
+  @doc "Returns an actionable message with recovery steps when clearing GUI settings fails and config rollback also fails, bounded for the wire protocol."
   @spec format_rollback_error(String.t(), snapshot(), term(), String.t(), term()) :: String.t()
   def format_rollback_error(
         config_path,
@@ -265,7 +355,14 @@ defmodule Minga.Config.OnboardingWriter do
           "Recovery: review or revert the # BEGIN minga onboarding block in #{config_display}; #{gui_display} still holds your previous settings."
       end
 
-    "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} failed (#{rollback_msg}). #{recovery}"
+    cap_wire_error(
+      "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} failed (#{rollback_msg}). #{recovery}"
+    )
+  end
+
+  @spec cap_wire_error(String.t()) :: String.t()
+  defp cap_wire_error(message) do
+    Encoding.utf8_prefix_bytes(message, @max_save_error_bytes)
   end
 
   @spec error_detail(term()) :: String.t()
@@ -278,12 +375,24 @@ defmodule Minga.Config.OnboardingWriter do
   defp error_detail(:eloop), do: "too many levels of symbolic links"
   defp error_detail(:not_regular_file), do: "target is not a regular file"
   defp error_detail(:hard_link_unsupported), do: "target has multiple hard links"
+  defp error_detail(:write_target_changed), do: "target changed during write"
   defp error_detail(:noproc), do: "settings writer process is not running"
+
+  defp error_detail({:path_mismatch, actual_path}) when is_binary(actual_path) do
+    Encoding.utf8_prefix_bytes(
+      "settings writer path (#{display_path(actual_path)}) does not match wizard settings path",
+      @max_detail_bytes
+    )
+  end
 
   defp error_detail(reason) when is_atom(reason),
     do: reason |> :file.format_error() |> List.to_string()
 
-  defp error_detail(reason), do: inspect(reason)
+  defp error_detail(reason) do
+    reason
+    |> inspect(limit: 20, printable_limit: 256)
+    |> Encoding.utf8_prefix_bytes(@max_detail_bytes)
+  end
 
   @spec managed_block(options_map()) :: String.t()
   defp managed_block(options) do

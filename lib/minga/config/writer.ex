@@ -11,6 +11,7 @@ defmodule Minga.Config.Writer do
 
   alias Minga.Config.Loader
   alias Minga.Config.Options
+  alias Minga.Core.FileIdentity
   alias Minga.Project.Root
 
   @debounce_ms 500
@@ -70,6 +71,17 @@ defmodule Minga.Config.Writer do
   def clear_options(server, names) when is_list(names) do
     # Wait for a definitive result so a caller never rolls back while the writer is still mutating gui_settings.exs.
     GenServer.call(server, {:clear_options, names}, :infinity)
+  catch
+    :exit, {:noproc, _call} -> {:error, :noproc}
+    :exit, {reason, _call} -> {:error, reason}
+    :exit, reason -> {:error, reason}
+  end
+
+  @doc "Checks that `server` is running, manages `expected_path` when given, and can perform `clear_options/2`."
+  @spec preflight_clear(GenServer.server(), [option_name()], String.t() | nil) ::
+          :ok | {:error, term()}
+  def preflight_clear(server, names, expected_path \\ nil) when is_list(names) do
+    GenServer.call(server, {:preflight_clear, names, expected_path}, :infinity)
   catch
     :exit, {:noproc, _call} -> {:error, :noproc}
     :exit, {reason, _call} -> {:error, reason}
@@ -149,6 +161,19 @@ defmodule Minga.Config.Writer do
     }
 
     {:reply, :ok, schedule_flush(state)}
+  end
+
+  def handle_call({:preflight_clear, names, expected_path}, _from, state) do
+    remaining = Map.drop(state.values, names)
+    write_needed? = remaining != state.values or state.dirty?
+
+    reply =
+      with :ok <- verify_expected_path(state.path, expected_path),
+           {:ok, target_info} <- inspect_target(state.path) do
+        check_clear_preflight(target_info, write_needed?)
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:clear_options, names}, _from, state) do
@@ -327,16 +352,111 @@ defmodule Minga.Config.Writer do
     end
   end
 
+  @doc "Checks that the target directory (or nearest existing ancestor for creates) is writable."
+  @spec ensure_writable_parent(target_info()) :: :ok | {:error, term()}
+  def ensure_writable_parent(%{exists?: true, target_path: target_path}) do
+    check_writable_directory(Path.dirname(target_path))
+  end
+
+  def ensure_writable_parent(%{exists?: false, target_path: target_path}) do
+    check_creatable_parent(Path.dirname(target_path))
+  end
+
   @doc "Atomically writes `bytes` to `target_info.target_path`, preserving existing permissions and ownership."
-  @spec write_target_preserving(target_info(), binary()) :: :ok | {:error, term()}
-  def write_target_preserving(%{target_path: target_path, stat: stat}, bytes)
-      when is_binary(target_path) and is_binary(bytes) do
+  @spec write_target_preserving(target_info(), binary(), File.Stat.t() | nil, keyword()) ::
+          :ok | {:error, term()}
+  def write_target_preserving(target_info, bytes, metadata_stat \\ nil, opts \\ [])
+
+  def write_target_preserving(
+        %{target_path: target_path, stat: default_stat} = target_info,
+        bytes,
+        metadata_stat,
+        opts
+      )
+      when is_binary(target_path) and is_binary(bytes) and is_list(opts) do
     dir = Path.dirname(target_path)
     tmp_path = unique_temp_path(target_path)
+    stat_to_apply = metadata_stat || default_stat
 
-    with :ok <- File.mkdir_p(dir),
+    with :ok <- ensure_writable_parent(target_info),
+         :ok <- File.mkdir_p(dir),
          {:ok, device} <- open_private_temp(tmp_path) do
-      commit_temp_write(device, tmp_path, target_path, stat, bytes)
+      commit_temp_write(device, tmp_path, target_info, stat_to_apply, bytes, opts)
+    end
+  end
+
+  @spec verify_expected_path(String.t(), String.t() | nil) :: :ok | {:error, term()}
+  defp verify_expected_path(_state_path, nil), do: :ok
+
+  defp verify_expected_path(state_path, expected_path) when is_binary(expected_path) do
+    with {:ok, state_dir, state_name} <- canonical_parent_and_name(state_path),
+         {:ok, expected_dir, expected_name} <- canonical_parent_and_name(expected_path) do
+      if state_dir == expected_dir and state_name == expected_name do
+        :ok
+      else
+        {:error, {:path_mismatch, state_path}}
+      end
+    end
+  end
+
+  @spec canonical_parent_and_name(String.t()) ::
+          {:ok, String.t(), String.t()} | {:error, term()}
+  defp canonical_parent_and_name(path) do
+    expanded = Path.expand(path)
+
+    with {:ok, parent} <- resolve_target_path(Path.dirname(expanded)) do
+      {:ok, parent, Path.basename(expanded)}
+    end
+  end
+
+  @spec check_clear_preflight(target_info(), boolean()) :: :ok | {:error, term()}
+  defp check_clear_preflight(%{exists?: true} = target_info, _write_needed?),
+    do: ensure_writable_parent(target_info)
+
+  defp check_clear_preflight(%{exists?: false} = target_info, true),
+    do: ensure_writable_parent(target_info)
+
+  defp check_clear_preflight(%{exists?: false, target_path: target_path}, false) do
+    if parent_dir_or_missing?(target_path), do: :ok, else: {:error, :enotdir}
+  end
+
+  @spec check_writable_directory(String.t()) :: :ok | {:error, term()}
+  defp check_writable_directory(dir) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory, access: access, mode: mode}} ->
+        if access in [:write, :read_write] and band(mode, 0o222) != 0 do
+          :ok
+        else
+          {:error, :eacces}
+        end
+
+      {:ok, %File.Stat{}} ->
+        {:error, :enotdir}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec check_creatable_parent(String.t()) :: :ok | {:error, term()}
+  defp check_creatable_parent(dir) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        if stat.access in [:write, :read_write] and band(stat.mode, 0o222) != 0 do
+          :ok
+        else
+          {:error, :eacces}
+        end
+
+      {:ok, %File.Stat{}} ->
+        {:error, :enotdir}
+
+      {:error, :enoent} ->
+        parent = Path.dirname(dir)
+        if parent == dir, do: {:error, :enoent}, else: check_creatable_parent(parent)
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -415,11 +535,12 @@ defmodule Minga.Config.Writer do
   @spec commit_temp_write(
           :file.io_device(),
           String.t(),
-          String.t(),
+          target_info(),
           File.Stat.t() | nil,
-          binary()
+          binary(),
+          keyword()
         ) :: :ok | {:error, term()}
-  defp commit_temp_write(device, tmp_path, target_path, stat, bytes) do
+  defp commit_temp_write(device, tmp_path, target_info, stat, bytes, opts) do
     prepared =
       with :ok <- :file.write(device, bytes),
            :ok <- flush_device(device),
@@ -428,7 +549,9 @@ defmodule Minga.Config.Writer do
     closed = :file.close(device)
 
     with :ok <- combine_prepare_close(prepared, closed),
-         :ok <- File.rename(tmp_path, target_path) do
+         :ok <- run_before_commit(opts),
+         :ok <- verify_target_for_commit(target_info),
+         :ok <- File.rename(tmp_path, target_info.target_path) do
       :ok
     else
       {:error, reason} ->
@@ -436,6 +559,51 @@ defmodule Minga.Config.Writer do
         {:error, reason}
     end
   end
+
+  @spec run_before_commit(keyword()) :: :ok
+  defp run_before_commit(opts) do
+    case Keyword.get(opts, :before_commit) do
+      fun when is_function(fun, 0) ->
+        _ = fun.()
+        :ok
+
+      nil ->
+        :ok
+    end
+  end
+
+  @spec verify_target_for_commit(target_info()) :: :ok | {:error, term()}
+  defp verify_target_for_commit(%{
+         requested_path: requested_path,
+         target_path: expected_target_path,
+         symlink?: expected_symlink?,
+         exists?: expected_exists?,
+         stat: expected_stat
+       }) do
+    case inspect_target(requested_path) do
+      {:ok, current} ->
+        if current.target_path == expected_target_path and
+             current.symlink? == expected_symlink? and
+             current.exists? == expected_exists? and
+             identity_matches?(expected_exists?, expected_stat, current.stat) do
+          :ok
+        else
+          {:error, :write_target_changed}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec identity_matches?(boolean(), File.Stat.t() | nil, File.Stat.t() | nil) :: boolean()
+  defp identity_matches?(false, _expected_stat, _current_stat), do: true
+
+  defp identity_matches?(true, %File.Stat{} = expected_stat, %File.Stat{} = current_stat) do
+    FileIdentity.from_stat(expected_stat) == FileIdentity.from_stat(current_stat)
+  end
+
+  defp identity_matches?(_exists?, _expected_stat, _current_stat), do: false
 
   @spec combine_prepare_close(:ok | {:error, term()}, :ok | {:error, term()}) ::
           :ok | {:error, term()}

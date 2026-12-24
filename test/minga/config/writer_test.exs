@@ -291,6 +291,53 @@ defmodule Minga.Config.WriterTest do
       assert_receive {:DOWN, ^ref, :process, ^writer, :normal}
 
       assert {:error, :noproc} = Writer.clear_options(writer, [:theme])
+      assert {:error, :noproc} = Writer.preflight_clear(writer, [:theme])
+    end
+
+    test "preflight_clear/3 detects path mismatch and read-only parent directories when a create is needed" do
+      root = tmp_dir("writer-preflight")
+      gui_path = Path.join(root, "gui_settings.exs")
+      other_path = Path.join(root, "other_gui_settings.exs")
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      assert :ok = Writer.preflight_clear(writer, [:theme], gui_path)
+
+      assert {:error, {:path_mismatch, ^gui_path}} =
+               Writer.preflight_clear(writer, [:theme], other_path)
+
+      ro_dir = Path.join(root, "ro_dir")
+      File.mkdir_p!(ro_dir)
+      on_exit(fn -> File.chmod(ro_dir, 0o755) end)
+      ro_gui = Path.join(ro_dir, "gui_settings.exs")
+
+      ro_writer =
+        start_supervised!({Writer, name: nil, path: ro_gui, debounce_ms: 10_000}, id: :ro_dir_w)
+
+      assert :ok = Writer.persist(ro_writer, :wrap, true)
+      File.chmod!(ro_dir, 0o555)
+      assert {:error, :eacces} = Writer.preflight_clear(ro_writer, [:theme], ro_gui)
+    end
+
+    test "write_target_preserving/4 aborts rename and cleans temp file when target changes before commit" do
+      root = tmp_dir("writer-before-commit")
+      target = Path.join(root, "gui_settings.exs")
+      other = Path.join(root, "other.exs")
+      File.write!(target, "original\n")
+      File.write!(other, "other\n")
+
+      assert {:ok, target_info} = Writer.inspect_target(target)
+
+      assert {:error, :write_target_changed} =
+               Writer.write_target_preserving(target_info, "replacement\n", nil,
+                 before_commit: fn ->
+                   File.rm!(target)
+                   File.ln_s!(other, target)
+                 end
+               )
+
+      assert File.lstat!(target).type == :symlink
+      assert File.read!(other) == "other\n"
+      assert Enum.sort(File.ls!(root)) == ["gui_settings.exs", "other.exs"]
     end
   end
 

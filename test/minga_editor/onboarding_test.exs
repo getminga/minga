@@ -391,6 +391,7 @@ defmodule MingaEditor.OnboardingTest do
       File.write!(config_target, original_config)
       File.chmod!(config_target, 0o600)
       File.ln_s!(config_target, config_link)
+      config_target_inode = File.stat!(config_target).inode
 
       File.write!(gui_target, original_gui)
       File.chmod!(gui_target, 0o400)
@@ -414,12 +415,66 @@ defmodule MingaEditor.OnboardingTest do
       assert onb.save_error =~ "permission denied"
 
       assert File.lstat!(config_link).type == :symlink
+      assert File.read_link!(config_link) == config_target
+      assert File.stat!(config_target).inode == config_target_inode
       assert band(File.stat!(config_target).mode, 0o7777) == 0o600
       assert File.read!(config_target) == original_config
 
       assert File.lstat!(gui_link).type == :symlink
       assert band(File.stat!(gui_target).mode, 0o7777) == 0o400
       assert File.read!(gui_target) == original_gui
+    end
+
+    test "Finish preflights writer_server before touching config.exs when writer is stopped or path diverges" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      other_gui_path = Path.join(dir, "other_gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.chmod!(config_path, 0o600)
+      original_inode = File.stat!(config_path).inode
+
+      {:ok, stopped_writer} = Writer.start_link(name: nil, path: gui_path)
+      ref = Process.monitor(stopped_writer)
+      GenServer.stop(stopped_writer, :normal)
+      assert_receive {:DOWN, ^ref, :process, ^stopped_writer, :normal}
+
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: stopped_writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "settings writer process is not running"
+      assert File.stat!(config_path).inode == original_inode
+      assert band(File.stat!(config_path).mode, 0o7777) == 0o600
+      assert File.read!(config_path) == original_config
+
+      divergent_writer =
+        start_supervised!({Writer, name: nil, path: other_gui_path, debounce_ms: 10_000})
+
+      st2 =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: divergent_writer)
+
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ "does not match wizard settings path"
+      assert File.stat!(config_path).inode == original_inode
+      assert band(File.stat!(config_path).mode, 0o7777) == 0o600
+      assert File.read!(config_path) == original_config
     end
 
     test "Finish declines unsupported hard-linked config.exs before modifying anything" do
@@ -683,6 +738,10 @@ defmodule MingaEditor.OnboardingTest do
 
   defp gated_writer_loop(test_pid) do
     receive do
+      {:"$gen_call", from, {:preflight_clear, _names, _expected_path}} ->
+        GenServer.reply(from, :ok)
+        gated_writer_loop(test_pid)
+
       {:"$gen_call", from, {:clear_options, _names}} ->
         send(test_pid, {:clear_options_called, self()})
 

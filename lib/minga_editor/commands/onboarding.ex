@@ -327,23 +327,56 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec persist_with_rollback(String.t(), map(), GenServer.server(), String.t()) ::
           :ok | {:error, String.t()}
   defp persist_with_rollback(config_path, draft, writer_server, gui_settings_path) do
+    keys = OnboardingWriter.managed_keys()
+
+    with :ok <- preflight_gui_settings(writer_server, keys, gui_settings_path),
+         {:ok, snapshot} <- snapshot_config(config_path) do
+      commit_with_rollback(config_path, snapshot, draft, writer_server, gui_settings_path, keys)
+    end
+  end
+
+  @spec preflight_gui_settings(GenServer.server(), [OnboardingWriter.managed_key()], String.t()) ::
+          :ok | {:error, String.t()}
+  defp preflight_gui_settings(writer_server, keys, gui_settings_path) do
+    case Writer.preflight_clear(writer_server, keys, gui_settings_path) do
+      :ok -> :ok
+      {:error, reason} -> {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
+    end
+  end
+
+  @spec snapshot_config(String.t()) :: {:ok, OnboardingWriter.snapshot()} | {:error, String.t()}
+  defp snapshot_config(config_path) do
     case OnboardingWriter.snapshot(config_path) do
+      {:ok, snapshot} -> {:ok, snapshot}
+      {:error, reason} -> {:error, OnboardingWriter.format_error(config_path, reason)}
+    end
+  end
+
+  @spec commit_with_rollback(
+          String.t(),
+          OnboardingWriter.snapshot(),
+          map(),
+          GenServer.server(),
+          String.t(),
+          [OnboardingWriter.managed_key()]
+        ) :: :ok | {:error, String.t()}
+  defp commit_with_rollback(config_path, snapshot, draft, writer_server, gui_settings_path, keys) do
+    case OnboardingWriter.write(draft,
+           path: config_path,
+           mode: :managed,
+           expected_snapshot: snapshot
+         ) do
       {:error, reason} ->
         {:error, OnboardingWriter.format_error(config_path, reason)}
 
-      {:ok, snapshot} ->
-        case OnboardingWriter.write(draft, path: config_path, mode: :managed) do
-          {:error, reason} ->
-            {:error, OnboardingWriter.format_error(config_path, reason)}
-
-          :ok ->
-            clear_settings_or_rollback(
-              config_path,
-              snapshot,
-              writer_server,
-              gui_settings_path
-            )
-        end
+      :ok ->
+        clear_settings_or_rollback(
+          config_path,
+          snapshot,
+          writer_server,
+          gui_settings_path,
+          keys
+        )
     end
   end
 
@@ -351,10 +384,11 @@ defmodule MingaEditor.Commands.Onboarding do
           String.t(),
           OnboardingWriter.snapshot(),
           GenServer.server(),
-          String.t()
+          String.t(),
+          [OnboardingWriter.managed_key()]
         ) :: :ok | {:error, String.t()}
-  defp clear_settings_or_rollback(config_path, snapshot, writer_server, gui_settings_path) do
-    case Writer.clear_options(writer_server, OnboardingWriter.managed_keys()) do
+  defp clear_settings_or_rollback(config_path, snapshot, writer_server, gui_settings_path, keys) do
+    case Writer.clear_options(writer_server, keys) do
       :ok ->
         :ok
 
