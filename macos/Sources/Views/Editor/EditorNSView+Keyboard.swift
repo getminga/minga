@@ -18,6 +18,36 @@ extension EditorNSView {
         EditorFocusPolicy.shouldYieldSystemCommandShortcut(event)
     }
 
+    /// Only application-level shortcuts and Paste/Zoom yield to AppKit while the New Project modal owns input;
+    /// editor and window menu shortcuts (such as ⇧⌘N or ⌘N) route to the modal so they neither dispatch behind it nor beep.
+    package static func shouldYieldModalSystemShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if modifiers == .command {
+            switch event.charactersIgnoringModifiers {
+            case "q", "h", "m", ",", "v", "=", "+", "-", "0":
+                return true
+            default:
+                return false
+            }
+        }
+
+        if modifiers == [.command, .shift] {
+            switch event.charactersIgnoringModifiers {
+            case "=", "+":
+                return true
+            default:
+                return false
+            }
+        }
+
+        if modifiers == [.command, .control] {
+            return event.charactersIgnoringModifiers == "f"
+        }
+
+        return false
+    }
+
     /// Intercept key equivalents (Cmd+key, etc.) before AppKit/SwiftUI
     /// can consume them for menus or focus navigation.
     ///
@@ -31,6 +61,14 @@ extension EditorNSView {
         // handles Cmd+A, Cmd+C, Cmd+Z, etc. through the normal responder chain.
         if focusPolicy.nativeTextEditingIsActive() {
             return false
+        }
+
+        if dispatcher.guiState.newProjectModalState.visible {
+            if Self.shouldYieldModalSystemShortcut(event) {
+                return false
+            }
+            keyDown(with: event)
+            return true
         }
 
         if focusPolicy.shouldYieldShortcut(event) {
@@ -116,7 +154,8 @@ extension EditorNSView {
         }
 
         // ── Cmd+G / Cmd+Shift+G: Find next/prev using Find Pasteboard ──
-        if !ownsActMenu, event.modifierFlags.contains(.command),
+        if !ownsActMenu, !dispatcher.guiState.newProjectModalState.visible,
+           event.modifierFlags.contains(.command),
            let chars = event.charactersIgnoringModifiers,
            chars == "g"
         {

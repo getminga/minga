@@ -1314,6 +1314,180 @@ defmodule MingaEditor.ProjectHomeTest do
     assert mode_pill_text(cua) == "CUA"
   end
 
+  describe "macOS named keys and modal command ownership (#6128)" do
+    test "Tab to Home lists, Up/Down move selection with macOS Kitty codes, and Return activates",
+         ctx do
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: ["lib/a.ex", "lib/b.ex"], git: nil]
+        )
+
+      assert editor_state(editor).workspace.launchpad.composer_focused?
+
+      # Tab blurs the composer to the Home lists.
+      after_tab = send_key_sync(editor, 9)
+      refute after_tab.workspace.launchpad.composer_focused?
+      assert after_tab.workspace.launchpad.focused_id == "recent-1"
+
+      # macOS Kitty Down (57_353) moves selection to the second recent file; Up (57_352) returns.
+      after_down = send_key_sync(editor, 57_353)
+      assert after_down.workspace.launchpad.focused_id == "recent-2"
+
+      after_up = send_key_sync(editor, 57_352)
+      assert after_up.workspace.launchpad.focused_id == "recent-1"
+
+      # Down again, then Return (13) opens lib/b.ex.
+      send_key_sync(editor, 57_353)
+      send_key_sync(editor, 13)
+
+      refute showing_home?(editor)
+
+      assert Minga.Buffer.file_path(editor_state(editor).workspace.buffers.active) ==
+               Path.join(ctx.root, "lib/b.ex")
+    end
+
+    test "AppKit Up/Down codes also navigate Home lists after Tab", ctx do
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: ["lib/a.ex", "lib/b.ex"], git: nil]
+        )
+
+      send_key_sync(editor, 9)
+      assert send_key_sync(editor, 0xF701).workspace.launchpad.focused_id == "recent-2"
+      assert send_key_sync(editor, 0xF700).workspace.launchpad.focused_id == "recent-1"
+    end
+
+    test "arrow, forward Delete, and named keys never insert private-use characters into Home draft",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_keys_sync(editor, "draft")
+      assert editor_state(editor).workspace.launchpad.composer_text == "draft"
+
+      named_keys = [
+        # macOS Kitty arrow keys (Left, Right, Up, Down)
+        57_350,
+        57_351,
+        57_352,
+        57_353,
+        # macOS Kitty Home, End, PageUp, PageDown, F1..F12, Forward Delete, legacy Kitty delete
+        57_360,
+        57_361,
+        57_362,
+        57_363,
+        57_364,
+        57_375,
+        57_376,
+        57_349,
+        # AppKit NSEvent PUA keys and surrogates / out-of-range scalars
+        0xF700,
+        0xF701,
+        0xF702,
+        0xF703,
+        0xF728,
+        0xF8FF,
+        0xD800,
+        0x110000
+      ]
+
+      for code <- named_keys do
+        state = send_key_sync(editor, code)
+        assert state.workspace.launchpad.composer_text == "draft"
+        assert state.workspace.launchpad.composer_focused?
+      end
+    end
+
+    test "arrow, forward Delete, and named keys never insert private-use characters into New project path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      assert {:new_project, _} = editor_state(editor).shell_runtime.state.modal
+
+      send_keys_sync(editor, "~/code/app")
+      assert {:new_project, payload} = editor_state(editor).shell_runtime.state.modal
+      assert payload.path_text == "~/code/app"
+
+      named_keys = [
+        9,
+        57_350,
+        57_351,
+        57_352,
+        57_353,
+        57_360,
+        57_361,
+        57_362,
+        57_363,
+        57_364,
+        57_375,
+        57_376,
+        57_349,
+        0xF700,
+        0xF701,
+        0xF702,
+        0xF703,
+        0xF728,
+        0xF8FF,
+        0xD800,
+        0x110000
+      ]
+
+      for code <- named_keys do
+        state = send_key_sync(editor, code)
+        assert {:new_project, kept} = state.shell_runtime.state.modal
+        assert kept.path_text == "~/code/app"
+      end
+    end
+
+    test "repeating New project or dispatching outside commands preserves the dialog and its path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_keys_sync(editor, "~/code/keep-me")
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      # Repeating project_new via GUI menu command, keybinding, or direct command execution keeps the path.
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_key_sync(editor, ?n, Bitwise.bor(0x08, 0x01))
+      send_key_sync(editor, ?N, Bitwise.bor(0x02, 0x01))
+
+      Call.replace_state(editor.editor, &MingaEditor.Commands.Project.execute(&1, :project_new))
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      # Outside GUI commands respect the modal's input ownership.
+      for action <- [
+            {:execute_command, "new_buffer"},
+            {:execute_command, "project_find_file"},
+            {:execute_command, "command_palette"},
+            {:execute_command, "quit"},
+            {:toggle_panel, 0},
+            {:search_focus, false},
+            {:empty_state_activate, "recent-1"},
+            {:empty_state_composer_change, "leaked"}
+          ] do
+        state = send_gui_action_sync(editor, action)
+        assert {:new_project, %{path_text: "~/code/keep-me"}} = state.shell_runtime.state.modal
+        assert showing_home?(editor)
+        assert state.workspace.buffers.list == []
+        assert state.workspace.launchpad.composer_text == ""
+      end
+
+      # Modal's own paste and cancel actions still work.
+      send(editor.editor, {:minga_input, {:paste_event, "-v2"}})
+      state = editor_state(editor)
+
+      assert {:new_project, %{path_text: "~/code/keep-me-v2"}} =
+               state.shell_runtime.state.modal
+
+      closed = send_gui_action_sync(editor, :new_project_modal_cancel)
+      assert closed.shell_runtime.state.modal == :none
+    end
+  end
+
   defp mode_pill_text(editor) do
     {mode, _file} = mode_and_file_text(editor)
     mode

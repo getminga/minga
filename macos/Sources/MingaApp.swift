@@ -454,7 +454,14 @@ struct MingaMenuCommands: Commands {
 
     private var encoder: OutboundActionEncoding? { appState.encoder }
     private var connected: Bool { encoder != nil }
+    private var modalOwnsInput: Bool { appState.gui.newProjectModalState.visible }
+    private var menuCommandsAvailable: Bool { connected && !modalOwnsInput }
     private var latencyHUDState: LatencyHUDState { appState.gui.latencyHUDState }
+
+    private func sendMenuCommand(_ command: String) {
+        guard menuCommandsAvailable else { return }
+        encoder?.send(.executeCommand(name: command))
+    }
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
@@ -498,74 +505,89 @@ struct MingaMenuCommands: Commands {
         }
 
         CommandGroup(after: .textEditing) {
-            Button("Find…") { encoder?.send(.searchFocus(replaceMode: false)) }
-                .keyboardShortcut("f", modifiers: .command)
-                .disabled(!connected)
+            Button("Find…") {
+                guard menuCommandsAvailable else { return }
+                encoder?.send(.searchFocus(replaceMode: false))
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(!menuCommandsAvailable)
 
-            Button("Find and Replace…") { encoder?.send(.searchFocus(replaceMode: true)) }
-                .keyboardShortcut("h", modifiers: .command)
-                .disabled(!connected)
+            Button("Find and Replace…") {
+                guard menuCommandsAvailable else { return }
+                encoder?.send(.searchFocus(replaceMode: true))
+            }
+            .keyboardShortcut("h", modifiers: .command)
+            .disabled(!menuCommandsAvailable)
         }
 
         // File menu: New, Open, Save, Close Tab.
         // SwiftUI provides the default "New Window" item; we replace it with
         // "New Buffer" which opens an empty scratch buffer in the BEAM.
         CommandGroup(replacing: .newItem) {
-            Button("New Buffer") { encoder?.send(.executeCommand(name: "new_buffer")) }
+            Button("New Buffer") { sendMenuCommand("new_buffer") }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(!connected)
-            Button("New Project") { encoder?.send(.executeCommand(name: "project_new")) }
+                .disabled(!menuCommandsAvailable)
+            Button("New Project") { sendMenuCommand("project_new") }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-                .disabled(!connected)
+                .disabled(!menuCommandsAvailable)
         }
 
         CommandGroup(after: .newItem) {
-            Button("Open…") { encoder?.send(.executeCommand(name: "open_file_dialog")) }
+            Button("Open…") { sendMenuCommand("open_file_dialog") }
                 .keyboardShortcut("o", modifiers: .command)
-                .disabled(!connected)
-            Button("Find a File…") { encoder?.send(.executeCommand(name: "project_find_file")) }
+                .disabled(!menuCommandsAvailable)
+            Button("Find a File…") { sendMenuCommand("project_find_file") }
                 .keyboardShortcut("p", modifiers: .command)
-                .disabled(!connected)
+                .disabled(!menuCommandsAvailable)
 
             Divider()
 
-            Button("Save") { encoder?.send(.executeCommand(name: "save")) }
+            Button("Save") { sendMenuCommand("save") }
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(!connected)
+                .disabled(!menuCommandsAvailable)
 
-            Button("Save As…") { encoder?.send(.executeCommand(name: "save_as_dialog")) }
+            Button("Save As…") { sendMenuCommand("save_as_dialog") }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(!connected)
+                .disabled(!menuCommandsAvailable)
 
             Divider()
 
-            Button("Close Tab") { encoder?.send(.executeCommand(name: "quit")) }
+            Button("Close Tab") { sendMenuCommand("quit") }
                 .keyboardShortcut("w", modifiers: .command)
-                .disabled(!connected)
+                .disabled(!menuCommandsAvailable)
         }
 
         // View menu: these items join the system View menu (Enter Full Screen and the rest), before its toolbar
         // group, so the menu bar has one View menu. A CommandMenu("View") would add a second one beside it.
         CommandGroup(before: .toolbar) {
-            Button("Command Palette") { encoder?.send(.executeCommand(name: "command_palette")) }
+            Button("Command Palette") { sendMenuCommand("command_palette") }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(!connected)
-            Button("Review Minga's Edits") { encoder?.send(.executeCommand(name: "task_review")) }
+                .disabled(!menuCommandsAvailable)
+            Button("Review Minga's Edits") { sendMenuCommand("task_review") }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(!connected)
+                .disabled(!menuCommandsAvailable)
             Divider()
-            Button("Toggle File Tree") { encoder?.send(.togglePanel(panel: 0)) }
-                .keyboardShortcut("b", modifiers: .command)
-                .disabled(!connected)
+            Button("Toggle File Tree") {
+                guard menuCommandsAvailable else { return }
+                encoder?.send(.togglePanel(panel: 0))
+            }
+            .keyboardShortcut("b", modifiers: .command)
+            .disabled(!menuCommandsAvailable)
             // The modeline carries state, not panel toggles; these panels open from here by mouse and from their leader keys.
-            Button("Toggle Git Status") { encoder?.send(.togglePanel(panel: 2)) }
-                .disabled(!connected)
-            Button("Show Messages") { encoder?.send(.executeCommand(name: "view_messages")) }
-                .disabled(!connected)
-            Button("Show Warnings") { encoder?.send(.executeCommand(name: "view_warnings")) }
-                .disabled(!connected)
-            Button("Toggle Agent") { encoder?.send(.togglePanel(panel: 3)) }
-                .disabled(!connected)
+            Button("Toggle Git Status") {
+                guard menuCommandsAvailable else { return }
+                encoder?.send(.togglePanel(panel: 2))
+            }
+            .disabled(!menuCommandsAvailable)
+            Button("Show Messages") { sendMenuCommand("view_messages") }
+                .disabled(!menuCommandsAvailable)
+            Button("Show Warnings") { sendMenuCommand("view_warnings") }
+                .disabled(!menuCommandsAvailable)
+            Button("Toggle Agent") {
+                guard menuCommandsAvailable else { return }
+                encoder?.send(.togglePanel(panel: 3))
+            }
+            .disabled(!menuCommandsAvailable)
 
             Divider()
 
@@ -594,22 +616,24 @@ struct MingaMenuCommands: Commands {
         // Go menu: ⌘[ and ⌘] are the macOS aliases of ⌃O and ⌃I, which walk the jump list
         // (docs/design/keys.md). The BEAM owns the list; these items only name the command.
         CommandMenu("Go") {
-            Button("Back") { encoder?.send(.executeCommand(name: "jump_back")) }
+            Button("Back") { sendMenuCommand("jump_back") }
                 .keyboardShortcut("[", modifiers: .command)
-                .disabled(!connected)
-            Button("Forward") { encoder?.send(.executeCommand(name: "jump_forward")) }
+                .disabled(!menuCommandsAvailable)
+            Button("Forward") { sendMenuCommand("jump_forward") }
                 .keyboardShortcut("]", modifiers: .command)
-                .disabled(!connected)
+                .disabled(!menuCommandsAvailable)
         }
     }
 
     private func routeTextEditingCommand(_ command: NativeTextCommandRouter.Command, fallback: (OutboundActionEncoding) -> Void) {
         guard appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true else { return }
+        guard !modalOwnsInput || command == .paste else { return }
         NativeMenuTextRouter.perform(command, encoder: encoder, fallback: fallback)
     }
 
     private func textEditingCommandIsAvailable(_ command: NativeTextCommandRouter.Command) -> Bool {
         guard appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true else { return false }
+        guard !modalOwnsInput || command == .paste else { return false }
         return NativeMenuTextRouter.isAvailable(command, encoder: encoder)
     }
 }

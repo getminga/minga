@@ -1282,6 +1282,54 @@ struct KeyboardInputTests {
                     "expected \(chord.modifiers) \(chord.char) to yield to AppKit")
         }
     }
+
+    @Test("New Project modal intercepts menu shortcuts without yielding them to AppKit menus or Find pasteboard")
+    @MainActor func newProjectModalGatesMenuShortcuts() throws {
+        let spy = SpyEncoder()
+        let view = try #require(makeRequiredView(spy: spy))
+        view.dispatcher.guiState.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: "~/code/app"))
+
+        let gated: [(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, char: String)] = [
+            (45, [.command, .shift], "n"),
+            (45, .command, "n"),
+            (11, .command, "b"),
+            (5, .command, "g")
+        ]
+
+        for chord in gated {
+            let event = try #require(keyEvent(
+                keyCode: chord.keyCode,
+                modifiers: chord.modifiers,
+                characters: chord.char,
+                charactersIgnoringModifiers: chord.char
+            ))
+            #expect(view.performKeyEquivalent(with: event))
+        }
+
+        // None of the gated shortcuts emitted .executeCommand, .togglePanel, or .findPasteboardSearch.
+        #expect(spy.actions.count == 4)
+        #expect(spy.keyPressCalls.count == 4)
+        #expect(spy.actions.allSatisfy {
+            if case .keyPress = $0 { return true }
+            return false
+        })
+
+        // System Quit/Hide/Minimize, Paste, and Zoom still yield to AppKit.
+        let allowed: [(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, char: String)] = [
+            (12, .command, "q"),
+            (9, .command, "v"),
+            (24, .command, "=")
+        ]
+        for chord in allowed {
+            let event = try #require(keyEvent(
+                keyCode: chord.keyCode,
+                modifiers: chord.modifiers,
+                characters: chord.char,
+                charactersIgnoringModifiers: chord.char
+            ))
+            #expect(EditorNSView.shouldYieldModalSystemShortcut(event))
+        }
+    }
 }
 
 private func keyboardFileTreeEntry(
