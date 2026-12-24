@@ -1,6 +1,8 @@
 defmodule MingaEditor.OnboardingTest do
   use Minga.Test.EditorCase, async: true
 
+  import Bitwise, only: [band: 2]
+
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Config.Writer
@@ -319,6 +321,215 @@ defmodule MingaEditor.OnboardingTest do
       assert current_onboarding(st) == nil
       refute File.exists?(config_path)
     end
+
+    test "Finish preserves existing symlinks and restrictive permissions on config.exs and gui_settings.exs" do
+      dir = tmp_dir()
+      dotfiles = Path.join(dir, "dotfiles")
+      xdg = Path.join(dir, "xdg")
+      File.mkdir_p!(dotfiles)
+      File.mkdir_p!(xdg)
+
+      config_target = Path.join(dotfiles, "config.exs")
+      config_link = Path.join(xdg, "config.exs")
+      gui_target = Path.join(dotfiles, "gui_settings.exs")
+      gui_link = Path.join(xdg, "gui_settings.exs")
+
+      File.write!(config_target, "use Minga.Config\nbind :normal, \"SPC x\", :save\n")
+      File.chmod!(config_target, 0o600)
+      File.ln_s!("../dotfiles/config.exs", config_link)
+
+      File.write!(
+        gui_target,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      )
+
+      File.chmod!(gui_target, 0o640)
+      File.ln_s!("../dotfiles/gui_settings.exs", gui_link)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_link,
+          gui_settings_path: gui_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+
+      assert File.lstat!(config_link).type == :symlink
+      assert File.read_link!(config_link) == "../dotfiles/config.exs"
+      assert band(File.stat!(config_target).mode, 0o7777) == 0o600
+      assert File.read!(config_target) =~ "set :theme, :astrodark"
+      assert File.read!(config_target) =~ ~s(bind :normal, "SPC x", :save)
+
+      assert File.lstat!(gui_link).type == :symlink
+      assert File.read_link!(gui_link) == "../dotfiles/gui_settings.exs"
+      assert band(File.stat!(gui_target).mode, 0o7777) == 0o640
+      refute File.read!(gui_target) =~ "set :theme"
+      assert File.read!(gui_target) =~ "set :wrap, true"
+    end
+
+    test "Finish keeps original config and GUI settings symlinks and permissions intact on failure" do
+      dir = tmp_dir()
+      dotfiles = Path.join(dir, "dotfiles")
+      xdg = Path.join(dir, "xdg")
+      File.mkdir_p!(dotfiles)
+      File.mkdir_p!(xdg)
+
+      config_target = Path.join(dotfiles, "config.exs")
+      config_link = Path.join(xdg, "config.exs")
+      gui_target = Path.join(dotfiles, "gui_settings.exs")
+      gui_link = Path.join(xdg, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+
+      File.write!(config_target, original_config)
+      File.chmod!(config_target, 0o600)
+      File.ln_s!(config_target, config_link)
+
+      File.write!(gui_target, original_gui)
+      File.chmod!(gui_target, 0o400)
+      File.ln_s!(gui_target, gui_link)
+
+      on_exit(fn -> File.chmod(gui_target, 0o644) end)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_link,
+          gui_settings_path: gui_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "permission denied"
+
+      assert File.lstat!(config_link).type == :symlink
+      assert band(File.stat!(config_target).mode, 0o7777) == 0o600
+      assert File.read!(config_target) == original_config
+
+      assert File.lstat!(gui_link).type == :symlink
+      assert band(File.stat!(gui_target).mode, 0o7777) == 0o400
+      assert File.read!(gui_target) == original_gui
+    end
+
+    test "Finish declines unsupported hard-linked config.exs before modifying anything" do
+      dir = tmp_dir()
+      config_a = Path.join(dir, "dotfiles_config.exs")
+      config_b = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      File.write!(config_a, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.ln!(config_a, config_b)
+      File.write!(gui_path, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      inode = File.stat!(config_a).inode
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_b,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "hard links"
+      assert File.stat!(config_a).inode == inode
+      assert File.stat!(config_b).inode == inode
+      assert File.stat!(config_b).links == 2
+      assert File.read!(gui_path) =~ "set :theme, :catppuccin_latte"
+    end
+
+    test "Finish waits for a definitive GUI settings write result before rolling back" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.chmod!(config_path, 0o600)
+
+      test_pid = self()
+      gated_writer = start_gated_writer(test_pid)
+      ctx = start_editor("")
+
+      initial_state =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      finish_task =
+        Task.async(fn ->
+          OnboardingCommands.finish(initial_state, writer_server: gated_writer)
+        end)
+
+      assert_receive {:clear_options_called, ^gated_writer}
+      # Config write stays committed while waiting for the definitive clear_options outcome.
+      assert File.read!(config_path) =~ "set :theme, :astrodark"
+
+      send(gated_writer, {:reply_clear, {:error, :eacces}})
+
+      st = Task.await(finish_task, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "permission denied"
+      assert File.read!(config_path) == original_config
+      assert band(File.stat!(config_path).mode, 0o7777) == 0o600
+    end
+
+    test "Finish surfaces rollback failure with recovery information in save_error" do
+      dir = tmp_dir()
+      config_dir = Path.join(dir, "cfg")
+      File.mkdir_p!(config_dir)
+      on_exit(fn -> File.chmod(config_dir, 0o755) end)
+
+      config_path = Path.join(config_dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+
+      test_pid = self()
+      gated_writer = start_gated_writer(test_pid)
+      ctx = start_editor("")
+
+      initial_state =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      finish_task =
+        Task.async(fn ->
+          OnboardingCommands.finish(initial_state, writer_server: gated_writer)
+        end)
+
+      assert_receive {:clear_options_called, ^gated_writer}
+      # Block rollback of config_path while settings clear fails.
+      File.chmod!(config_dir, 0o555)
+      send(gated_writer, {:reply_clear, {:error, :eacces}})
+
+      st = Task.await(finish_task, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "rollback"
+      assert onb.save_error =~ "Recovery:"
+      assert onb.save_error =~ config_path
+      assert onb.save_error =~ gui_path
+    end
   end
 
   describe "text-input focus isolation" do
@@ -464,5 +675,21 @@ defmodule MingaEditor.OnboardingTest do
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf(dir) end)
     dir
+  end
+
+  defp start_gated_writer(test_pid) do
+    spawn_link(fn -> gated_writer_loop(test_pid) end)
+  end
+
+  defp gated_writer_loop(test_pid) do
+    receive do
+      {:"$gen_call", from, {:clear_options, _names}} ->
+        send(test_pid, {:clear_options_called, self()})
+
+        receive do
+          {:reply_clear, result} ->
+            GenServer.reply(from, result)
+        end
+    end
   end
 end

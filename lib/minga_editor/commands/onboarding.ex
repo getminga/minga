@@ -359,16 +359,25 @@ defmodule MingaEditor.Commands.Onboarding do
         :ok
 
       {:error, reason} ->
-        rollback_result = OnboardingWriter.restore(config_path, snapshot)
+        case OnboardingWriter.restore(config_path, snapshot) do
+          :ok ->
+            {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
 
-        if rollback_result != :ok do
-          Minga.Log.warning(
-            :config,
-            "Failed to roll back #{config_path} after gui_settings clear failure: #{inspect(rollback_result)}"
-          )
+          {:error, rollback_reason} ->
+            Minga.Log.warning(
+              :config,
+              "Failed to roll back #{config_path} after gui_settings clear failure: #{inspect(rollback_reason)}"
+            )
+
+            {:error,
+             OnboardingWriter.format_rollback_error(
+               config_path,
+               snapshot,
+               rollback_reason,
+               gui_settings_path,
+               reason
+             )}
         end
-
-        {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
     end
   end
 

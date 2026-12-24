@@ -1,6 +1,8 @@
 defmodule Minga.Config.OnboardingWriterTest do
   use ExUnit.Case, async: true
 
+  import Bitwise, only: [band: 2]
+
   alias Minga.Config.OnboardingWriter
 
   describe "generate_fresh/1" do
@@ -148,6 +150,152 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert :ok = OnboardingWriter.restore(path, :missing)
       refute File.exists?(path)
     end
+
+    test "preserves relative, chained, and dangling symlinks and restrictive permissions on write and restore" do
+      root = tmp_dir("onboarding-symlinks")
+      dotfiles = Path.join(root, "dotfiles")
+      config_dir = Path.join(root, "config")
+      File.mkdir_p!(dotfiles)
+      File.mkdir_p!(config_dir)
+
+      # Relative symlink to 0o600 target
+      rel_target = Path.join(dotfiles, "config.exs")
+      rel_link = Path.join(config_dir, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(rel_target, original)
+      File.chmod!(rel_target, 0o600)
+      File.ln_s!("../dotfiles/config.exs", rel_link)
+      rel_link_lstat = File.lstat!(rel_link)
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(rel_link)
+      assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: rel_link, mode: :managed)
+
+      assert File.lstat!(rel_link).type == :symlink
+      assert File.lstat!(rel_link).inode == rel_link_lstat.inode
+      assert File.read_link!(rel_link) == "../dotfiles/config.exs"
+      assert band(File.stat!(rel_target).mode, 0o7777) == 0o600
+      assert File.read!(rel_target) =~ "set :theme, :astrodark"
+
+      assert :ok = OnboardingWriter.restore(rel_link, snap)
+      assert File.lstat!(rel_link).type == :symlink
+      assert band(File.stat!(rel_target).mode, 0o7777) == 0o600
+      assert File.read!(rel_target) == original
+
+      # Chained symlink with 0o640 target
+      chain_target = Path.join(dotfiles, "chain_target.exs")
+      chain_mid = Path.join(dotfiles, "chain_mid.exs")
+      chain_link = Path.join(config_dir, "chain_config.exs")
+      File.write!(chain_target, "use Minga.Config\n")
+      File.chmod!(chain_target, 0o640)
+      File.ln_s!(chain_target, chain_mid)
+      File.ln_s!(chain_mid, chain_link)
+
+      assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: chain_link, mode: :managed)
+      assert File.lstat!(chain_link).type == :symlink
+      assert File.lstat!(chain_mid).type == :symlink
+      assert band(File.stat!(chain_target).mode, 0o7777) == 0o640
+      assert File.read!(chain_target) =~ "set :theme, :astrodark"
+
+      # Dangling symlink: creates target while preserving link, and rollback deletes only target
+      dangling_target = Path.join(dotfiles, "dangling_target.exs")
+      dangling_link = Path.join(config_dir, "dangling_config.exs")
+      File.ln_s!(dangling_target, dangling_link)
+
+      assert {:ok, {:missing_target, _resolved_target} = dangling_snap} =
+               OnboardingWriter.snapshot(dangling_link)
+
+      assert :ok =
+               OnboardingWriter.write(%{theme: :astrodark}, path: dangling_link, mode: :managed)
+
+      assert File.lstat!(dangling_link).type == :symlink
+      assert File.exists?(dangling_target)
+      assert File.read!(dangling_link) =~ "set :theme, :astrodark"
+
+      assert :ok = OnboardingWriter.restore(dangling_link, dangling_snap)
+      assert File.lstat!(dangling_link).type == :symlink
+      refute File.exists?(dangling_target)
+    end
+
+    test "declines unsupported targets before making changes" do
+      root = tmp_dir("onboarding-unsupported")
+
+      # Read-only 0o400 file
+      ro_path = Path.join(root, "ro_config.exs")
+      File.write!(ro_path, "use Minga.Config\n")
+      File.chmod!(ro_path, 0o400)
+      assert {:error, :eacces} = OnboardingWriter.snapshot(ro_path)
+      assert {:error, :eacces} = OnboardingWriter.write(%{theme: :astrodark}, path: ro_path)
+      assert band(File.stat!(ro_path).mode, 0o7777) == 0o400
+      assert File.read!(ro_path) == "use Minga.Config\n"
+
+      # Hard-linked file
+      hard_a = Path.join(root, "hard_a.exs")
+      hard_b = Path.join(root, "hard_b.exs")
+      File.write!(hard_a, "use Minga.Config\n")
+      File.ln!(hard_a, hard_b)
+      inode = File.stat!(hard_a).inode
+
+      assert {:error, :hard_link_unsupported} = OnboardingWriter.snapshot(hard_b)
+
+      assert {:error, :hard_link_unsupported} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: hard_b)
+
+      assert File.stat!(hard_a).inode == inode
+      assert File.stat!(hard_b).inode == inode
+      assert File.stat!(hard_b).links == 2
+      assert File.read!(hard_b) == "use Minga.Config\n"
+
+      # Symlink loop
+      loop_a = Path.join(root, "loop_a.exs")
+      loop_b = Path.join(root, "loop_b.exs")
+      File.ln_s!(loop_b, loop_a)
+      File.ln_s!(loop_a, loop_b)
+      assert {:error, :eloop} = OnboardingWriter.snapshot(loop_a)
+      assert {:error, :eloop} = OnboardingWriter.write(%{theme: :astrodark}, path: loop_a)
+
+      # Directory
+      dir_path = Path.join(root, "config_dir.exs")
+      File.mkdir_p!(dir_path)
+      assert {:error, :eisdir} = OnboardingWriter.snapshot(dir_path)
+      assert {:error, :eisdir} = OnboardingWriter.write(%{theme: :astrodark}, path: dir_path)
+    end
+  end
+
+  describe "format_rollback_error/5" do
+    test "includes failure details and recovery instructions for missing, symlinked, and regular snapshots" do
+      msg_missing =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          :eacces,
+          "/tmp/gui_settings.exs",
+          :enospc
+        )
+
+      assert msg_missing =~ "no space left on device"
+      assert msg_missing =~ "permission denied"
+      assert msg_missing =~ "Recovery: remove /tmp/config.exs"
+
+      msg_symlink =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          {:existing,
+           %{
+             target_path: "/tmp/dotfiles/config.exs",
+             symlink?: true,
+             bytes: "",
+             stat: %File.Stat{}
+           }},
+          :eacces,
+          "/tmp/gui_settings.exs",
+          :noproc
+        )
+
+      assert msg_symlink =~ "settings writer process is not running"
+      assert msg_symlink =~ "/tmp/dotfiles/config.exs"
+      assert msg_symlink =~ "linked from /tmp/config.exs"
+      assert msg_symlink =~ "still holds your previous settings"
+    end
   end
 
   describe "preview_lines/2" do
@@ -173,6 +321,14 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert size_line.twist_kind == :last
       assert Enum.any?(size_line.tokens, &(&1.tone == :syntax_number and &1.text == "14"))
     end
+  end
+
+  defp tmp_dir(prefix) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
+    dir = Path.join(System.tmp_dir!(), "#{prefix}-#{suffix}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    dir
   end
 
   defp tmp_path(rel) do

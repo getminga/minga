@@ -17,7 +17,17 @@ defmodule Minga.Config.OnboardingWriter do
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
   @type options_map :: %{optional(managed_key()) => term()}
-  @type snapshot :: {:existing, binary()} | :missing
+  @type snapshot_entry :: %{
+          target_path: String.t(),
+          symlink?: boolean(),
+          bytes: binary(),
+          stat: File.Stat.t()
+        }
+  @type snapshot ::
+          {:existing, snapshot_entry()}
+          | {:existing, binary()}
+          | {:missing_target, String.t()}
+          | :missing
 
   @doc "Returns the option keys managed by the onboarding wizard."
   @spec managed_keys() :: [managed_key()]
@@ -65,28 +75,80 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @doc "Captures whether `path` currently exists and its exact bytes so a failed follow-up write can roll back."
+  @doc "Captures `path` target identity, permissions, and exact bytes so a failed follow-up write can roll back."
   @spec snapshot(String.t()) :: {:ok, snapshot()} | {:error, term()}
   def snapshot(path) when is_binary(path) do
-    case File.read(path) do
-      {:ok, bytes} -> {:ok, {:existing, bytes}}
-      {:error, :enoent} -> {:ok, :missing}
-      {:error, reason} -> {:error, reason}
+    with {:ok, target_info} <- Writer.inspect_target(path) do
+      read_snapshot(target_info)
     end
   end
 
-  @doc "Restores `path` to a previously captured snapshot (rewriting prior bytes or deleting a newly created file)."
+  @spec read_snapshot(Writer.target_info()) :: {:ok, snapshot()} | {:error, term()}
+  defp read_snapshot(%{exists?: false, symlink?: false}), do: {:ok, :missing}
+
+  defp read_snapshot(%{exists?: false, symlink?: true, target_path: target_path}),
+    do: {:ok, {:missing_target, target_path}}
+
+  defp read_snapshot(%{
+         exists?: true,
+         target_path: target_path,
+         symlink?: symlink?,
+         stat: stat
+       }) do
+    case File.read(target_path) do
+      {:ok, bytes} ->
+        {:ok,
+         {:existing,
+          %{
+            target_path: target_path,
+            symlink?: symlink?,
+            bytes: bytes,
+            stat: stat
+          }}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc "Restores `path` to a previously captured snapshot (rewriting prior bytes and permissions or deleting a newly created file)."
   @spec restore(String.t(), snapshot()) :: :ok | {:error, term()}
   def restore(path, :missing) when is_binary(path) do
+    remove_created(path)
+  end
+
+  def restore(_path, {:missing_target, target_path}) when is_binary(target_path) do
+    remove_created(target_path)
+  end
+
+  def restore(
+        _path,
+        {:existing, %{target_path: target_path, bytes: bytes, stat: stat}}
+      )
+      when is_binary(target_path) and is_binary(bytes) do
+    Writer.write_target_preserving(
+      %{
+        requested_path: target_path,
+        target_path: target_path,
+        symlink?: false,
+        exists?: true,
+        stat: stat
+      },
+      bytes
+    )
+  end
+
+  def restore(path, {:existing, bytes}) when is_binary(path) and is_binary(bytes) do
+    atomic_write(path, bytes)
+  end
+
+  @spec remove_created(String.t()) :: :ok | {:error, term()}
+  defp remove_created(path) do
     case File.rm(path) do
       :ok -> :ok
       {:error, :enoent} -> :ok
       {:error, reason} -> {:error, reason}
     end
-  end
-
-  def restore(path, {:existing, bytes}) when is_binary(path) and is_binary(bytes) do
-    atomic_write(path, bytes)
   end
 
   @doc """
@@ -101,17 +163,34 @@ defmodule Minga.Config.OnboardingWriter do
     path = Keyword.get_lazy(opts, :path, &config_path/0)
     mode = Keyword.get(opts, :mode, :managed)
 
-    content =
-      case {mode, File.read(path)} do
-        {:minimal, {:error, :enoent}} -> {:ok, generate_minimal_default()}
-        {:minimal, {:ok, existing}} -> {:ok, existing}
-        {:managed, {:error, :enoent}} -> {:ok, generate_fresh(options)}
-        {:managed, {:ok, existing}} -> {:ok, merge_existing(existing, options)}
-        {_mode, {:error, reason}} -> {:error, reason}
-      end
+    with {:ok, target_info} <- Writer.inspect_target(path) do
+      write_to_target(target_info, mode, options)
+    end
+  end
 
-    with {:ok, body} <- content do
-      atomic_write(path, body)
+  @spec write_to_target(Writer.target_info(), :managed | :minimal, options_map()) ::
+          :ok | {:error, term()}
+  defp write_to_target(%{exists?: true}, :minimal, _options), do: :ok
+
+  defp write_to_target(%{exists?: false} = target_info, :minimal, _options) do
+    Writer.write_target_preserving(target_info, generate_minimal_default())
+  end
+
+  defp write_to_target(%{exists?: false} = target_info, :managed, options) do
+    Writer.write_target_preserving(target_info, generate_fresh(options))
+  end
+
+  defp write_to_target(
+         %{exists?: true, target_path: target_path} = target_info,
+         :managed,
+         options
+       ) do
+    case File.read(target_path) do
+      {:ok, existing} ->
+        Writer.write_target_preserving(target_info, merge_existing(existing, options))
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -156,12 +235,50 @@ defmodule Minga.Config.OnboardingWriter do
     "Could not write #{display_path(path)}: #{error_detail(reason)}"
   end
 
+  @doc "Returns an actionable message with recovery steps when clearing GUI settings fails and config rollback also fails."
+  @spec format_rollback_error(String.t(), snapshot(), term(), String.t(), term()) :: String.t()
+  def format_rollback_error(
+        config_path,
+        snapshot,
+        rollback_reason,
+        gui_settings_path,
+        clear_reason
+      )
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    gui_display = display_path(gui_settings_path)
+    config_display = display_path(config_path)
+    clear_msg = error_detail(clear_reason)
+    rollback_msg = error_detail(rollback_reason)
+
+    recovery =
+      case snapshot do
+        :missing ->
+          "Recovery: remove #{config_display} or edit it manually; #{gui_display} was not updated."
+
+        {:missing_target, target_path} ->
+          "Recovery: remove #{display_path(target_path)} (linked from #{config_display}) or edit it manually; #{gui_display} was not updated."
+
+        {:existing, %{symlink?: true, target_path: target_path}} ->
+          "Recovery: review or revert the # BEGIN minga onboarding block in #{display_path(target_path)} (linked from #{config_display}); #{gui_display} still holds your previous settings."
+
+        {:existing, _info} ->
+          "Recovery: review or revert the # BEGIN minga onboarding block in #{config_display}; #{gui_display} still holds your previous settings."
+      end
+
+    "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} failed (#{rollback_msg}). #{recovery}"
+  end
+
   @spec error_detail(term()) :: String.t()
   defp error_detail(:eacces), do: "permission denied"
+  defp error_detail(:eperm), do: "operation not permitted"
   defp error_detail(:enospc), do: "no space left on device"
   defp error_detail(:erofs), do: "read-only filesystem"
   defp error_detail(:eisdir), do: "path is a directory"
   defp error_detail(:enotdir), do: "parent path is not a directory"
+  defp error_detail(:eloop), do: "too many levels of symbolic links"
+  defp error_detail(:not_regular_file), do: "target is not a regular file"
+  defp error_detail(:hard_link_unsupported), do: "target has multiple hard links"
+  defp error_detail(:noproc), do: "settings writer process is not running"
 
   defp error_detail(reason) when is_atom(reason),
     do: reason |> :file.format_error() |> List.to_string()
@@ -201,17 +318,8 @@ defmodule Minga.Config.OnboardingWriter do
 
   @spec atomic_write(String.t(), binary()) :: :ok | {:error, term()}
   defp atomic_write(path, bytes) do
-    dir = Path.dirname(path)
-    tmp_path = "#{path}.#{System.unique_integer([:positive])}.tmp"
-
-    with :ok <- File.mkdir_p(dir),
-         :ok <- File.write(tmp_path, bytes),
-         :ok <- File.rename(tmp_path, path) do
-      :ok
-    else
-      {:error, reason} ->
-        _ = File.rm(tmp_path)
-        {:error, reason}
+    with {:ok, target_info} <- Writer.inspect_target(path) do
+      Writer.write_target_preserving(target_info, bytes)
     end
   end
 

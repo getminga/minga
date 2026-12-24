@@ -1,6 +1,8 @@
 defmodule Minga.Config.WriterTest do
   use ExUnit.Case, async: true
 
+  import Bitwise, only: [band: 2]
+
   alias Minga.Config.Writer
   alias Minga.Test.Call
 
@@ -192,6 +194,112 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.clear_options(writer, [:theme, :font_size])
       refute File.exists?(path)
     end
+
+    test "preserves symlinks and restrictive permissions when persisting and clearing options" do
+      root = tmp_dir("writer-symlink")
+      dotfiles = Path.join(root, "dotfiles")
+      config_dir = Path.join(root, "config")
+      File.mkdir_p!(dotfiles)
+      File.mkdir_p!(config_dir)
+
+      target_path = Path.join(dotfiles, "gui_settings.exs")
+      link_path = Path.join(config_dir, "gui_settings.exs")
+
+      File.write!(target_path, "use Minga.Config\n\nset :theme, :astrodark\nset :wrap, true\n")
+      File.chmod!(target_path, 0o600)
+      File.ln_s!("../dotfiles/gui_settings.exs", link_path)
+      link_lstat = File.lstat!(link_path)
+
+      {:ok, writer} = start_supervised({Writer, name: nil, path: link_path, debounce_ms: 10})
+
+      assert :ok = Writer.persist(writer, :font_size, 16)
+      assert :ok = Writer.flush(writer)
+
+      assert File.lstat!(link_path).type == :symlink
+      assert File.lstat!(link_path).inode == link_lstat.inode
+      assert File.read_link!(link_path) == "../dotfiles/gui_settings.exs"
+      assert band(File.stat!(target_path).mode, 0o7777) == 0o600
+      assert File.read!(target_path) =~ "set :font_size, 16"
+
+      assert :ok = Writer.clear_options(writer, [:theme, :font_size])
+
+      assert File.lstat!(link_path).type == :symlink
+      assert File.read_link!(link_path) == "../dotfiles/gui_settings.exs"
+      assert band(File.stat!(target_path).mode, 0o7777) == 0o600
+      content = File.read!(target_path)
+      refute content =~ "set :theme"
+      refute content =~ "set :font_size"
+      assert content =~ "set :wrap, true"
+    end
+
+    test "declines unsupported targets before making changes" do
+      root = tmp_dir("writer-unsupported")
+
+      # Read-only 0o400 file
+      ro_path = Path.join(root, "ro_gui_settings.exs")
+      File.write!(ro_path, "use Minga.Config\n\nset :theme, :astrodark\n")
+      File.chmod!(ro_path, 0o400)
+
+      ro_writer =
+        start_supervised!({Writer, name: nil, path: ro_path, debounce_ms: 10_000}, id: :ro)
+
+      assert {:error, :eacces} = Writer.clear_options(ro_writer, [:theme])
+      assert band(File.stat!(ro_path).mode, 0o7777) == 0o400
+      assert File.read!(ro_path) =~ "set :theme, :astrodark"
+
+      # Hard-linked file
+      hard_a = Path.join(root, "hard_a.exs")
+      hard_b = Path.join(root, "hard_b.exs")
+      File.write!(hard_a, "use Minga.Config\n\nset :theme, :astrodark\n")
+      File.ln!(hard_a, hard_b)
+      hard_inode = File.stat!(hard_a).inode
+
+      hard_writer =
+        start_supervised!({Writer, name: nil, path: hard_b, debounce_ms: 10_000}, id: :hard)
+
+      assert {:error, :hard_link_unsupported} = Writer.clear_options(hard_writer, [:theme])
+      assert File.stat!(hard_a).inode == hard_inode
+      assert File.stat!(hard_b).inode == hard_inode
+      assert File.stat!(hard_b).links == 2
+      assert File.read!(hard_b) =~ "set :theme, :astrodark"
+
+      # Symlink loop
+      loop_a = Path.join(root, "loop_a.exs")
+      loop_b = Path.join(root, "loop_b.exs")
+      File.ln_s!(loop_b, loop_a)
+      File.ln_s!(loop_a, loop_b)
+
+      loop_writer =
+        start_supervised!({Writer, name: nil, path: loop_a, debounce_ms: 10_000}, id: :loop)
+
+      assert {:error, :eloop} = Writer.clear_options(loop_writer, [:theme])
+
+      # Directory at target path
+      dir_target = Path.join(root, "dir_target.exs")
+      File.mkdir_p!(dir_target)
+
+      dir_writer =
+        start_supervised!({Writer, name: nil, path: dir_target, debounce_ms: 10_000}, id: :dir)
+
+      assert {:error, :eisdir} = Writer.clear_options(dir_writer, [:theme])
+    end
+
+    test "clear_options/2 unwraps :noproc when writer is stopped" do
+      {:ok, writer} = Writer.start_link(name: nil, path: tmp_path("stopped.exs"))
+      ref = Process.monitor(writer)
+      GenServer.stop(writer, :normal)
+      assert_receive {:DOWN, ^ref, :process, ^writer, :normal}
+
+      assert {:error, :noproc} = Writer.clear_options(writer, [:theme])
+    end
+  end
+
+  defp tmp_dir(prefix) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
+    dir = Path.join(System.tmp_dir!(), "#{prefix}-#{suffix}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    dir
   end
 
   defp tmp_path(name) do
