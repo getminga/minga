@@ -412,12 +412,10 @@ defmodule Minga.Config.Writer do
         opts
       )
       when is_binary(target_path) and is_binary(bytes) and is_list(opts) do
-    dir = Path.dirname(target_path)
     stage_name = unique_stage_name(target_path)
     sync = Application.get_env(:minga, :storage_default_synchronous, :full)
 
-    with :ok <- ensure_writable_parent(target_info),
-         :ok <- File.mkdir_p(dir) do
+    with :ok <- ensure_writable_parent(target_info) do
       commit_native_save(target_info, stage_name, bytes, sync, opts)
     end
   end

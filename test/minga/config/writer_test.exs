@@ -357,6 +357,7 @@ defmodule Minga.Config.WriterTest do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
     dir = Path.join(System.tmp_dir!(), "#{prefix}-#{suffix}")
     File.mkdir_p!(dir)
+    File.chmod!(dir, 0o755)
     on_exit(fn -> File.rm_rf(dir) end)
     dir
   end
@@ -365,6 +366,7 @@ defmodule Minga.Config.WriterTest do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
     dir = Path.join(System.tmp_dir!(), "minga-writer-test-#{suffix}")
     File.mkdir_p!(dir)
+    File.chmod!(dir, 0o755)
     on_exit(fn -> File.rm_rf(dir) end)
     Path.join(dir, name)
   end

@@ -372,6 +372,31 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert {:error, :enoent} = OnboardingWriter.write(%{theme: :astrodark}, path: link)
       assert File.read!(unrelated) == "use Minga.Config\nbind :normal, \"SPC x\", :keep\n"
     end
+
+    test "creates missing parent directories with mode 0o755 and leaves no directory on :unsafe_staging" do
+      root = tmp_dir("onboarding-missing-dirs")
+      nested_dir = Path.join(root, "new_nested/sub")
+      nested_config = Path.join(nested_dir, "config.exs")
+
+      assert :ok =
+               OnboardingWriter.write(%{theme: :astrodark}, path: nested_config, mode: :managed)
+
+      assert File.read!(nested_config) =~ "set :theme, :astrodark"
+      assert band(File.stat!(Path.join(root, "new_nested")).mode, 0o777) == 0o755
+      assert band(File.stat!(nested_dir).mode, 0o777) == 0o755
+
+      # Group-writable parent (0o775) is declined with :unsafe_staging and creates no child directory.
+      shared_dir = Path.join(root, "shared_0775")
+      File.mkdir_p!(shared_dir)
+      File.chmod!(shared_dir, 0o775)
+      child_dir = Path.join(shared_dir, "would_be_created")
+      shared_config = Path.join(child_dir, "config.exs")
+
+      assert {:error, :unsafe_staging} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: shared_config, mode: :managed)
+
+      refute File.exists?(child_dir)
+    end
   end
 
   describe "format_rollback_error/5" do
@@ -480,6 +505,7 @@ defmodule Minga.Config.OnboardingWriterTest do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
     dir = Path.join(System.tmp_dir!(), "#{prefix}-#{suffix}")
     File.mkdir_p!(dir)
+    File.chmod!(dir, 0o755)
     on_exit(fn -> File.rm_rf(dir) end)
     dir
   end
@@ -488,6 +514,7 @@ defmodule Minga.Config.OnboardingWriterTest do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
     root = Path.join(System.tmp_dir!(), "minga-onboarding-writer-#{suffix}")
     File.mkdir_p!(root)
+    File.chmod!(root, 0o755)
     on_exit(fn -> File.rm_rf(root) end)
     Path.join(root, rel)
   end
