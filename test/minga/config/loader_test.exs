@@ -3353,6 +3353,43 @@ defmodule Minga.Config.LoaderTest do
                Minga.Keymap.Bindings.lookup(trie, {?y, 0})
     end
 
+    test "loads hand-written config that aliases Minga.Config as Minga without resolving through the alias" do
+      initial = """
+      alias Minga.Config, as: Minga
+      Minga.set(:tab_width, 6)
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_family: "Menlo",
+        font_size: 16,
+        font_ligatures: true
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "alias Minga.Config, as: Minga"
+      assert written =~ "Minga.set(:tab_width, 6)"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_family) == "Menlo"
+      assert Options.get(test_options_server(), :font_size) == 16
+      assert Options.get(test_options_server(), :font_ligatures) == true
+    end
+
     test "repeating setup replaces the existing managed block and keeps non-DSL config loadable" do
       initial = """
       # Before managed block (no `use Minga.Config`)

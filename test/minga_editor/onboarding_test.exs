@@ -588,9 +588,9 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.finish(writer_server: writer)
 
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ "Minga.Config.set(:editing_model, :cua)"
-      assert File.read!(config_path) =~ "Minga.Config.set(:theme, :astrodark)"
-      assert File.read!(config_path) =~ "Minga.Config.set(:font_size, 15)"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 15)"
 
       gui_content = File.read!(gui_path)
       refute gui_content =~ "set :theme"
@@ -688,9 +688,9 @@ defmodule MingaEditor.OnboardingTest do
       after_first = File.read!(config_path)
       assert after_first =~ "# Hand-written config without use Minga.Config"
       assert after_first =~ "Minga.Config.set(:tab_width, custom_width)"
-      assert after_first =~ "Minga.Config.set(:editing_model, :cua)"
-      assert after_first =~ "Minga.Config.set(:theme, :astrodark)"
-      assert after_first =~ "Minga.Config.set(:font_size, 16)"
+      assert after_first =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert after_first =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert after_first =~ "Elixir.Minga.Config.set(:font_size, 16)"
 
       st =
         OnboardingCommands.open(st,
@@ -707,10 +707,10 @@ defmodule MingaEditor.OnboardingTest do
       assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, after_second)
       assert [_single_end] = Regex.scan(~r/# END minga onboarding/, after_second)
       assert after_second =~ "Minga.Config.set(:tab_width, custom_width)"
-      assert after_second =~ "Minga.Config.set(:editing_model, :vim)"
-      assert after_second =~ "Minga.Config.set(:theme, :catppuccin_latte)"
-      refute after_second =~ "Minga.Config.set(:editing_model, :cua)"
-      refute after_second =~ "Minga.Config.set(:theme, :astrodark)"
+      assert after_second =~ "Elixir.Minga.Config.set(:editing_model, :vim)"
+      assert after_second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+      refute after_second =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      refute after_second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
     end
   end
 
