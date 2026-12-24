@@ -100,4 +100,135 @@ struct OnboardingViewTests {
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.copyConfigPreview) == .onboardingCopyConfigPreview)
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAvailableFonts("Menlo\nMonaco")) == .onboardingSetAvailableFonts(families: "Menlo\nMonaco"))
     }
+
+    @Test("OnboardingTextField routes auto-focus through EditorFocusPolicy, handles Escape/Return, and preserves draft while editing")
+    func textFieldFocusEscapeReturnAndStaleEcho() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let contentView = try #require(window.contentView)
+        let editorView = NSView(frame: contentView.bounds)
+        contentView.addSubview(editorView)
+        let focusOwnerState = FocusOwnerState()
+        let policy = EditorFocusPolicy(editorView: editorView, focusOwnerState: focusOwnerState)
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: Wire.FocusOwner.Responder.editorView.rawValue, surface: 0, windowID: 0, generation: 0))
+
+        var draft = "Input Mono"
+        var submitted = 0
+        var cancelled = 0
+        var focusEvents: [Bool] = []
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let field = OnboardingNSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 20))
+        field.isEditable = true
+        let coordinator = OnboardingTextField.Coordinator(
+            text: binding,
+            onFocusChange: { focusEvents.append($0) },
+            onTextChange: nil,
+            onSubmit: { submitted += 1 },
+            onCancel: { cancelled += 1 }
+        )
+        field.delegate = coordinator
+        field.focusCoordinator = coordinator
+        contentView.addSubview(field)
+
+        // Style guard avoids re-writing placeholder when unchanged.
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let textColor = NSColor.labelColor
+        let placeholderColor = NSColor.secondaryLabelColor
+        coordinator.applyStyleIfNeeded(
+            to: field,
+            placeholder: "Font name…",
+            font: font,
+            textColor: textColor,
+            placeholderColor: placeholderColor,
+            alignment: .left
+        )
+        let initialPlaceholder = field.placeholderAttributedString
+        coordinator.applyStyleIfNeeded(
+            to: field,
+            placeholder: "Font name…",
+            font: font,
+            textColor: textColor,
+            placeholderColor: placeholderColor,
+            alignment: .left
+        )
+        #expect(field.placeholderAttributedString === initialPlaceholder)
+
+        // Auto-focus flows through EditorFocusPolicy.
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true)
+        #expect(window.firstResponder === field || window.firstResponder === field.currentEditor())
+
+        // Stale echo while editing must not overwrite the active field value.
+        field.stringValue = "Typed Locally"
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        coordinator.reconcileTextIfIdle(field: field, nextText: "Stale Echo")
+        #expect(field.stringValue == "Typed Locally")
+        #expect(focusEvents == [true])
+
+        // Return commits and blurs.
+        let editor = (field.currentEditor() as? NSTextView) ?? NSTextView()
+        let handledReturn = coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        #expect(handledReturn)
+        #expect(submitted == 1)
+        #expect(!coordinator.isEditing)
+
+        // Re-focus and test Escape cancels and blurs.
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true)
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        let handledEscape = coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        #expect(handledEscape)
+        #expect(cancelled == 1)
+        #expect(!coordinator.isEditing)
+
+        // Unregistering an old instance does not disturb a replacement field.
+        let replacement = OnboardingNSTextField(frame: NSRect(x: 10, y: 40, width: 200, height: 20))
+        contentView.addSubview(replacement)
+        policy.registerLocalTextField(replacement, wantsFocus: true)
+        policy.unregisterLocalTextField(field)
+        #expect(window.firstResponder === replacement || window.firstResponder === replacement.currentEditor())
+        policy.unregisterLocalTextField(replacement)
+        policy.detach()
+    }
+
+    @Test("OnboardingFontCard dropdown label does not append (Ligatures) for non-ligature fonts")
+    func fontDropdownLabelOmitsLigaturesSuffix() throws {
+        let menloState = OnboardingState()
+        menloState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontLigatures: true
+        ))
+        let menlo = try #require(menloState.appearance)
+        #expect(OnboardingFontCard.dropdownLabel(for: menlo) == "Menlo")
+
+        let jbState = OnboardingState()
+        jbState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "JetBrains Mono",
+            fontLigatures: true
+        ))
+        let jb = try #require(jbState.appearance)
+        #expect(OnboardingFontCard.dropdownLabel(for: jb) == "JetBrains Mono")
+
+        let customState = OnboardingState()
+        customState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            customFontSelected: true,
+            customFontText: "Input Mono"
+        ))
+        let custom = try #require(customState.appearance)
+        #expect(OnboardingFontCard.dropdownLabel(for: custom) == "Custom font…")
+
+        let emptyState = OnboardingState()
+        emptyState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: ""
+        ))
+        let empty = try #require(emptyState.appearance)
+        #expect(OnboardingFontCard.dropdownLabel(for: empty) == "monospace")
+    }
 }

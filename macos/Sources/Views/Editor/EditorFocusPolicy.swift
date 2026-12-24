@@ -32,6 +32,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private weak var pickerQuery: NSResponder?
     private weak var searchQuery: NSResponder?
     private weak var inlineEdit: NSResponder?
+    private weak var localTextField: NSResponder?
+    private var localTextFieldWantsFocus = false
     private var applyingOwner = false
 
     package private(set) var agentOverlayVisible = false
@@ -52,6 +54,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     package func focusOwnerDidChange(_ owner: Wire.FocusOwner) {
         let ownerChanged = decodedOwner != owner && (decodedOwner != nil || owner.ownsActMenu)
         decodedOwner = owner
+        if owner.responderKind != .editorView {
+            localTextFieldWantsFocus = false
+        }
         focusOwnerState.publish(owner: owner)
         if ownerChanged { (editorView as? EditorNSView)?.keyboardOwnerDidChange() }
         applyDecodedOwner()
@@ -83,6 +88,37 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     package func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
         guard self.responder(for: kind) === responder else { return }
         unregister(kind: kind)
+    }
+
+    /// Registers a surface-local native text field (such as onboarding's custom font input)
+    /// without replacing any committed `Wire.FocusOwner.Responder` registration.
+    package func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool) {
+        if localTextField !== responder {
+            localTextField = responder
+        }
+        localTextFieldWantsFocus = wantsFocus
+        applyDecodedOwner()
+        if wantsFocus {
+            scheduleDeferredReclaim()
+        }
+    }
+
+    /// Retries focus once a registered local native text field attaches to its window.
+    package func nativeLocalTextFieldDidAttach(_ responder: NSResponder) {
+        guard localTextField === responder,
+              localTextFieldWantsFocus,
+              let window = attachedWindow,
+              (responder as? NSView)?.window === window else { return }
+        applyDecodedOwner()
+        scheduleDeferredReclaim()
+    }
+
+    /// Unregisters only this exact local text field instance; dismantling an old field cannot clear its replacement.
+    package func unregisterLocalTextField(_ responder: NSResponder) {
+        guard localTextField === responder else { return }
+        localTextField = nil
+        localTextFieldWantsFocus = false
+        applyDecodedOwner()
     }
 
     func unregister(kind: Wire.FocusOwner.Responder) {
@@ -484,9 +520,26 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         guard !applyingOwner, decodedOwner != nil else { return }
         pendingOwnerApply = true
         guard let window = attachedWindow else { return }
-        guard let kind = resolvedKind(in: window),
-              let responder = responder(for: kind),
-              let view = responder as? NSView, view.window === window else { return }
+        let target: (responder: NSResponder, view: NSView)?
+        if localTextFieldWantsFocus,
+           nativeModalDepth == 0,
+           window.isKeyWindow || !window.isVisible,
+           decodedOwner?.responderKind == .editorView,
+           let local = localTextField,
+           let localView = local as? NSView,
+           localView.window === window {
+            target = (local, localView)
+        } else if let kind = resolvedKind(in: window),
+                  let responder = responder(for: kind),
+                  let view = responder as? NSView,
+                  view.window === window {
+            target = (responder, view)
+        } else {
+            target = nil
+        }
+        guard let target else { return }
+        let responder = target.responder
+        let view = target.view
         if hasFocus(responder, in: window) {
             pendingOwnerApply = false
             (responder as? any EditorFocusReceiving)?.editorFocusDidApply()

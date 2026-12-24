@@ -134,14 +134,26 @@ public struct OnboardingView: View {
                 .anatomyPart("onboarding.shell")
             }
             .onAppear {
-                guard !didReportFonts else { return }
-                didReportFonts = true
-                let families = Self.discoverMonospaceFonts().joined(separator: "\n")
-                sendAction?(.setAvailableFonts(families))
+                reportAvailableFontsIfNeeded()
+            }
+            .onChange(of: state.visible) { wasVisible, isVisible in
+                if !wasVisible && isVisible {
+                    didReportFonts = false
+                    reportAvailableFontsIfNeeded()
+                } else if !isVisible {
+                    didReportFonts = false
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(Voice.welcome) setup")
         }
+    }
+
+    private func reportAvailableFontsIfNeeded() {
+        guard !didReportFonts else { return }
+        didReportFonts = true
+        let families = Self.discoverMonospaceFonts().joined(separator: "\n")
+        sendAction?(.setAvailableFonts(families))
     }
 
     private var activeStepID: String {
@@ -790,7 +802,7 @@ private struct OnboardingAppearanceStepView: View {
     }
 }
 
-private struct OnboardingFontCard: View {
+struct OnboardingFontCard: View {
     let appearance: OnboardingAppearanceSection
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
@@ -956,14 +968,15 @@ private struct OnboardingFontCard: View {
         .pointingHandCursor(isEnabled: true)
     }
 
-    private var selectedFontDropdownLabel: String {
+    static func dropdownLabel(for appearance: OnboardingAppearanceSection) -> String {
         if appearance.customFontSelected {
             return "Custom font…"
         }
-        if appearance.fontLigatures && !appearance.fontFamily.isEmpty {
-            return "\(appearance.fontFamily) (Ligatures)"
-        }
         return appearance.fontFamily.isEmpty ? "monospace" : appearance.fontFamily
+    }
+
+    private var selectedFontDropdownLabel: String {
+        Self.dropdownLabel(for: appearance)
     }
 
     private func fontOptionLabel(_ option: OnboardingFontOption) -> String {
@@ -998,7 +1011,7 @@ private struct OnboardingFontCard: View {
                 .fill(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity))
                 .frame(width: Spacing.pixel, height: OnboardingMetrics.segmentedHeight)
 
-            HStack(alignment: .center, spacing: Spacing.hairline) {
+            HStack(alignment: .center, spacing: Spacing.xs) {
                 OnboardingTextField(
                     text: $fontSizeDraft,
                     placeholder: "",
@@ -1006,6 +1019,7 @@ private struct OnboardingFontCard: View {
                     textColor: NSColor(theme.roleColor(.text)),
                     placeholderColor: NSColor(theme.roleColor(.textMuted)),
                     alignment: .right,
+                    wantsFocus: false,
                     onFocusChange: { editing in
                         isFontSizeEditing = editing
                         if !editing {
@@ -1014,6 +1028,10 @@ private struct OnboardingFontCard: View {
                     },
                     onSubmit: {
                         commitFontSizeDraft(forceSend: true)
+                    },
+                    onCancel: {
+                        fontSizeDraft = "\(appearance.fontSize)"
+                        isFontSizeEditing = false
                     }
                 )
                 .frame(width: Spacing.section, height: Typography.Step.heading.rawValue)
@@ -1077,6 +1095,7 @@ private struct OnboardingFontCard: View {
                 textColor: NSColor(theme.roleColor(.text)),
                 placeholderColor: NSColor(theme.roleColor(.textMuted)),
                 alignment: .left,
+                wantsFocus: appearance.customFontFocused,
                 onFocusChange: { editing in
                     isCustomFontEditing = editing
                     sendAction?(.customFontFocus(editing))
@@ -1085,6 +1104,15 @@ private struct OnboardingFontCard: View {
                     if newValue != appearance.customFontText {
                         sendAction?(.customFontChange(newValue))
                     }
+                },
+                onSubmit: {
+                    sendAction?(.customFontChange(customFontDraft))
+                    isCustomFontEditing = false
+                    sendAction?(.customFontFocus(false))
+                },
+                onCancel: {
+                    isCustomFontEditing = false
+                    sendAction?(.customFontFocus(false))
                 }
             )
             .frame(height: Typography.Step.heading.rawValue)
@@ -1115,25 +1143,34 @@ private struct OnboardingFontCard: View {
     }
 }
 
-/// Native single-line AppKit text input that reports focus/blur and submit via delegate callbacks,
-/// keeping AppKit responder ownership free of SwiftUI focus writers.
-private struct OnboardingTextField: NSViewRepresentable {
+/// Native single-line AppKit text input registered with `EditorFocusPolicy`,
+/// keeping AppKit responder ownership centralized with no SwiftUI focus writers.
+struct OnboardingTextField: NSViewRepresentable {
+    @Environment(\.editorFocusPolicy) private var focusPolicy
     @Binding var text: String
     let placeholder: String
     let font: NSFont
     let textColor: NSColor
     let placeholderColor: NSColor
     let alignment: NSTextAlignment
+    let wantsFocus: Bool
     var onFocusChange: ((Bool) -> Void)?
     var onTextChange: ((String) -> Void)?
     var onSubmit: (() -> Void)?
+    var onCancel: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+        Coordinator(
+            text: $text,
+            onFocusChange: onFocusChange,
+            onTextChange: onTextChange,
+            onSubmit: onSubmit,
+            onCancel: onCancel
+        )
     }
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+    func makeNSView(context: Context) -> OnboardingNSTextField {
+        let field = OnboardingNSTextField()
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -1143,70 +1180,208 @@ private struct OnboardingTextField: NSViewRepresentable {
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.delegate = context.coordinator
-        apply(to: field)
+        field.focusCoordinator = context.coordinator
+        context.coordinator.applyStyleIfNeeded(
+            to: field,
+            placeholder: placeholder,
+            font: font,
+            textColor: textColor,
+            placeholderColor: placeholderColor,
+            alignment: alignment
+        )
         field.stringValue = text
+        context.coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus)
         return field
     }
 
-    func updateNSView(_ field: NSTextField, context: Context) {
-        context.coordinator.parent = self
-        apply(to: field)
-        let editor = field.currentEditor() as? NSTextView
-        if editor?.hasMarkedText() != true && field.stringValue != text {
-            field.stringValue = text
-        }
+    func updateNSView(_ field: OnboardingNSTextField, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.text = $text
+        coordinator.onFocusChange = onFocusChange
+        coordinator.onTextChange = onTextChange
+        coordinator.onSubmit = onSubmit
+        coordinator.onCancel = onCancel
+        coordinator.applyStyleIfNeeded(
+            to: field,
+            placeholder: placeholder,
+            font: font,
+            textColor: textColor,
+            placeholderColor: placeholderColor,
+            alignment: alignment
+        )
+        coordinator.reconcileTextIfIdle(field: field, nextText: text)
+        coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus)
     }
 
-    private func apply(to field: NSTextField) {
-        field.font = font
-        field.textColor = textColor
-        field.alignment = alignment
-        if !placeholder.isEmpty {
-            field.placeholderAttributedString = NSAttributedString(
-                string: placeholder,
-                attributes: [
-                    .foregroundColor: placeholderColor,
-                    .font: font,
-                ]
-            )
-        } else {
-            field.placeholderString = nil
+    static func dismantleNSView(_ field: OnboardingNSTextField, coordinator: Coordinator) {
+        let wasEditing = coordinator.isEditing || field.currentEditor() != nil
+        coordinator.retire()
+        coordinator.focusPolicy?.unregisterLocalTextField(field)
+        if wasEditing {
+            field.window?.endEditing(for: field)
+            coordinator.focusPolicy?.nativeTextEditingDidEnd()
         }
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: OnboardingTextField
+        var text: Binding<String>
+        var onFocusChange: ((Bool) -> Void)?
+        var onTextChange: ((String) -> Void)?
+        var onSubmit: (() -> Void)?
+        var onCancel: (() -> Void)?
+        weak var focusPolicy: (any EditorFocusControlling)?
+        private(set) var isEditing = false
+        private var lastWantsFocus = false
+        private var retired = false
+        private var suppressEndEditingCallbacks = false
+        private var appliedPlaceholder: String?
+        private var appliedFont: NSFont?
+        private var appliedTextColor: NSColor?
+        private var appliedPlaceholderColor: NSColor?
+        private var appliedAlignment: NSTextAlignment?
 
-        init(parent: OnboardingTextField) {
-            self.parent = parent
+        init(
+            text: Binding<String>,
+            onFocusChange: ((Bool) -> Void)?,
+            onTextChange: ((String) -> Void)?,
+            onSubmit: (() -> Void)?,
+            onCancel: (() -> Void)?
+        ) {
+            self.text = text
+            self.onFocusChange = onFocusChange
+            self.onTextChange = onTextChange
+            self.onSubmit = onSubmit
+            self.onCancel = onCancel
+        }
+
+        func retire() {
+            retired = true
+            isEditing = false
+        }
+
+        func reconcileFocusPolicy(_ policy: (any EditorFocusControlling)?, field: NSTextField, wantsFocus: Bool) {
+            guard focusPolicy !== policy || lastWantsFocus != wantsFocus else { return }
+            if focusPolicy !== policy {
+                focusPolicy?.unregisterLocalTextField(field)
+                focusPolicy = policy
+            }
+            lastWantsFocus = wantsFocus
+            policy?.registerLocalTextField(field, wantsFocus: wantsFocus)
+        }
+
+        func applyStyleIfNeeded(
+            to field: NSTextField,
+            placeholder: String,
+            font: NSFont,
+            textColor: NSColor,
+            placeholderColor: NSColor,
+            alignment: NSTextAlignment
+        ) {
+            let fontChanged = appliedFont != font
+            if fontChanged {
+                field.font = font
+                appliedFont = font
+            }
+            if appliedTextColor != textColor {
+                field.textColor = textColor
+                appliedTextColor = textColor
+            }
+            if appliedAlignment != alignment {
+                field.alignment = alignment
+                appliedAlignment = alignment
+            }
+            if fontChanged || appliedPlaceholder != placeholder || appliedPlaceholderColor != placeholderColor {
+                if !placeholder.isEmpty {
+                    field.placeholderAttributedString = NSAttributedString(
+                        string: placeholder,
+                        attributes: [
+                            .foregroundColor: placeholderColor,
+                            .font: font,
+                        ]
+                    )
+                } else {
+                    field.placeholderString = nil
+                }
+                appliedPlaceholder = placeholder
+                appliedPlaceholderColor = placeholderColor
+            }
+        }
+
+        func reconcileTextIfIdle(field: NSTextField, nextText: String) {
+            let editor = field.currentEditor() as? NSTextView
+            guard !isEditing, editor?.hasMarkedText() != true, field.stringValue != nextText else { return }
+            field.stringValue = nextText
         }
 
         func controlTextDidBeginEditing(_ notification: Notification) {
-            parent.onFocusChange?(true)
+            guard !retired else { return }
+            isEditing = true
+            onFocusChange?(true)
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
-            parent.onFocusChange?(false)
+            isEditing = false
+            if let responder = notification.object as? NSResponder {
+                focusPolicy?.unregisterLocalTextField(responder)
+            }
+            focusPolicy?.nativeTextEditingDidEnd()
+            guard !retired, !suppressEndEditingCallbacks else {
+                suppressEndEditingCallbacks = false
+                return
+            }
+            onFocusChange?(false)
         }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField else { return }
+            guard !retired, let field = notification.object as? NSTextField else { return }
             let editor = field.currentEditor() as? NSTextView
             guard editor?.hasMarkedText() != true else { return }
             let value = field.stringValue
-            if parent.text != value {
-                parent.text = value
+            if text.wrappedValue != value {
+                text.wrappedValue = value
             }
-            parent.onTextChange?(value)
+            onTextChange?(value)
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                parent.onSubmit?()
+            guard !retired else { return false }
+            switch commandSelector {
+            case #selector(NSResponder.insertNewline(_:)):
+                guard let onSubmit else { return false }
+                isEditing = false
+                suppressEndEditingCallbacks = true
+                lastWantsFocus = false
+                focusPolicy?.unregisterLocalTextField(control)
+                onSubmit()
+                control.window?.endEditing(for: control)
+                focusPolicy?.nativeTextEditingDidEnd()
+                suppressEndEditingCallbacks = false
                 return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                guard let onCancel else { return false }
+                isEditing = false
+                suppressEndEditingCallbacks = true
+                lastWantsFocus = false
+                focusPolicy?.unregisterLocalTextField(control)
+                onCancel()
+                control.window?.endEditing(for: control)
+                focusPolicy?.nativeTextEditingDidEnd()
+                suppressEndEditingCallbacks = false
+                return true
+            default:
+                return false
             }
-            return false
         }
+    }
+}
+
+final class OnboardingNSTextField: NSTextField {
+    weak var focusCoordinator: OnboardingTextField.Coordinator?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        focusCoordinator?.focusPolicy?.nativeLocalTextFieldDidAttach(self)
     }
 }
 

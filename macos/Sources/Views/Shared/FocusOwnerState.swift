@@ -23,6 +23,9 @@ public protocol EditorFocusControlling: AnyObject, Sendable {
     /// A registered native responder became attached to its actual window.
     func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
     func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
+    func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool)
+    func nativeLocalTextFieldDidAttach(_ responder: NSResponder)
+    func unregisterLocalTextField(_ responder: NSResponder)
     func nativeTextEditingDidEnd()
     func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool
 }
