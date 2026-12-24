@@ -26,7 +26,7 @@ pub enum SurfaceKind {
     DiagnosticsDrawer = 5,
     /// Quickfix (`gui_structured_list`).
     QuickfixDrawer = 6,
-    /// Output (`gui_output_drawer`).
+    /// Output (`gui_structured_list`).
     OutputDrawer = 7,
     /// Tasks (`gui_tasks_drawer`).
     TasksDrawer = 8,
@@ -64,7 +64,7 @@ pub enum SurfaceKind {
     WhichKey = 24,
     /// The command line and prompts (`gui_minibuffer`).
     Minibuffer = 25,
-    /// Show output for one extension's install (`gui_install_output_drawer`). It came after the
+    /// Show output for one extension's install (`gui_structured_list`). It came after the
     /// bit positions were fixed, so it takes the next free one and stacks last.
     InstallOutputDrawer = 26,
 }
@@ -173,8 +173,6 @@ impl SurfaceKind {
                     (K::Extension, None)
                 }
             },
-            Command::GuiInstallOutputDrawer(d) => (K::InstallOutputDrawer, Some(d.offer != 0)),
-            Command::GuiOutputDrawer(d) => (K::OutputDrawer, Some(d.offer != 0)),
             Command::GuiTasksDrawer(d) => (K::TasksDrawer, open(d.visible)),
             Command::GuiAgentChat(chat) => (K::AgentChat, Some(!chat.sections.is_empty())),
             Command::GuiAgentTranscript(_) => (K::AgentChat, None),

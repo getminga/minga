@@ -2,10 +2,9 @@
 //!
 //! A centred popup of buffer text, such as `*Help*` (docs/GUI_PROTOCOL.md, 0x83): `visible(u8)`, and when it is 1, `width(u16) + height(u16)` in cells, `title(string16)` and `line_count(u16)` lines of `text(string16)`. `visible` is a tag, so the command decodes to `GuiFloatPopup::Hidden` or `GuiFloatPopup::Visible`.
 //!
-//! Its `command_fields` entry is marked `prefix = true` and describes `visible`, which `generated::decode::decode_gui_float_popup_prefix` reads.
+//! `visible` is read directly here so the decoder does not depend on generated prefix decoders.
 
 use crate::codec::{Cursor, ErrorKind};
-use crate::generated::decode::decode_gui_float_popup_prefix;
 use crate::hand::skip;
 
 /// One decoded `gui_float_popup` command.
@@ -33,11 +32,11 @@ pub struct FloatPopup {
 /// Decodes the body of one `gui_float_popup` command. `cursor` starts after the opcode and its bytes run to the end of the packet; the decoder leaves `cursor.pos` where the command ends.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiFloatPopup, ErrorKind> {
     let start = cursor.pos;
-    let prefix = match decode_gui_float_popup_prefix(cursor) {
+    let visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match prefix.visible {
+    match visible {
         0 => return Ok(GuiFloatPopup::Hidden),
         1 => {}
         _ => {

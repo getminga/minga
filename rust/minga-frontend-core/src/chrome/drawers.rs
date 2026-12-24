@@ -1,12 +1,12 @@
-//! The list drawers a frame leaves: structured list surfaces (`gui_structured_list`, 0xBB) and output (`gui_output_drawer`, 0xB4).
+//! The list drawers a frame leaves: structured list surfaces (`gui_structured_list`, 0xBB).
 //!
-//! Each structured list surface sends its rows once per `(surface_id, instance_id, offer)`, may append and prune with `replace_rows = 2`, and sends metadata-only updates with `replace_rows = 0`. Offer 0 hides only that `(surface_id, instance_id)`. The output drawer's rows are kept by [`super::OutputDrawer`], which the GTK frontend reads too; only its refusal lives here.
+//! Each structured list surface sends its rows once per `(surface_id, instance_id, offer)`, may append and prune with `replace_rows = 2`, and sends metadata-only updates with `replace_rows = 0`. Offer 0 hides only that `(surface_id, instance_id)`.
 
 use std::sync::Arc;
 
 use imbl::Vector;
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::generated::messages::{GuiOutputDrawer, GuiStructuredList, StructuredListRow};
+use minga_wire::generated::messages::{GuiStructuredList, StructuredListRow};
 
 const REFUSED: FrameRejectionReason = FrameRejectionReason::DecodeFailure;
 const FLAG_CONTIGUOUS_IDS: u8 = 0x20;
@@ -131,18 +131,6 @@ pub(super) fn check_structured_list(list: &GuiStructuredList) -> Result<(), Fram
             .is_some_and(|first| first.id < list.first_retained_id)
     {
         return Err(REFUSED);
-    }
-    Ok(())
-}
-
-/// Refuses an output drawer whose rows do not ascend from `first_retained_id` (`docs/GUI_PROTOCOL.md`, 0xB4: later packets remove ids older than `first_retained_id` and append newer rows); the drawer finds, prunes and appends rows by id order. Every other value is accepted: a flag above 1 reads as set, an anchor while following is ignored because following wins, a hidden drawer's rows and scroll position are dropped with it, an anchor below `first_retained_id` clamps to the next matching row, and a level or subsystem the frontend does not know draws as unknown.
-pub(super) fn check_output_drawer(drawer: &GuiOutputDrawer) -> Result<(), FrameRejectionReason> {
-    let mut previous = 0;
-    for row in &drawer.rows {
-        if row.id <= previous || row.id < drawer.first_retained_id {
-            return Err(REFUSED);
-        }
-        previous = row.id;
     }
     Ok(())
 }

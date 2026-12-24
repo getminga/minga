@@ -2,10 +2,9 @@
 //!
 //! The LSP hover popup (docs/GUI_PROTOCOL.md, 0x81): `visible(u8)`, and when it is 1, `anchor_row(u16) + anchor_col(u16) + focused(u8) + scroll_offset(u16)` and the content as `line_count(u16)` styled lines, the layout `rich_lines` reads. A segment's layout depends on its style byte, so a segment decodes to a `rich_lines::SegmentStyle` variant. `visible` is a tag, so the command decodes to `GuiHoverPopup::Hidden` or `GuiHoverPopup::Visible`.
 //!
-//! Its `command_fields` entry is marked `prefix = true` and describes `visible`, which `generated::decode::decode_gui_hover_popup_prefix` reads. The BEAM sends a `gui_hover_action` after every visible popup as its own command.
+//! `visible` is read directly here so the decoder does not depend on generated prefix decoders. The BEAM sends a `gui_hover_action` after every visible popup as its own command.
 
 use crate::codec::{Cursor, ErrorKind};
-use crate::generated::decode::decode_gui_hover_popup_prefix;
 use crate::hand::rich_lines::{self, Line};
 
 /// One decoded `gui_hover_popup` command.
@@ -32,11 +31,11 @@ pub struct HoverPopup {
 /// Decodes the body of one `gui_hover_popup` command. `cursor` starts after the opcode and its bytes run to the end of the packet; the decoder leaves `cursor.pos` where the command ends.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiHoverPopup, ErrorKind> {
     let start = cursor.pos;
-    let prefix = match decode_gui_hover_popup_prefix(cursor) {
+    let visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match prefix.visible {
+    match visible {
         0 => return Ok(GuiHoverPopup::Hidden),
         1 => {}
         _ => {
