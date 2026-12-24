@@ -25,26 +25,39 @@ Once detected, the project root is stored for the current session and used to sc
 
 ## Where Minga works when there is no project
 
-Not every file lives in a project. A note in a scratch folder, a config file, a script on the desktop: none of them has a marker above it. When you ask Minga to work on such a file, it still needs one folder to read, search, edit and run commands in. It picks that folder once, when the conversation starts, in this order:
+Not every file lives in a project. A note in a scratch folder, a config file, a script on the desktop: none of them has a marker above it. When you start a conversation, Minga picks one folder to read, search, edit and run commands in, in this order:
 
 1. The detected project, if there is one.
 2. The folder you opened the editor on.
 3. The folder of the file you started from.
+4. An isolated per-conversation scratch workspace under `Minga.UserPaths.data_dir()/scratch/<session_id>` (mode `0o700`).
 
-The conversation says where it landed: "Minga is working in ~/notes. No project was detected there." Relative paths you mention resolve against that folder, and shell commands run there.
+When a conversation starts in a loose folder, it says where it landed: "Minga is working in ~/notes. No project was detected there." When it starts in a scratch workspace (for example from `*home*`, a Finder/Dock launch, or `$HOME`), it says: "Minga is working in a scratch folder. Move it to a project anytime with SPC m p." File reads, writes, and sandboxed shell commands work inside that scratch directory, while project config (`.minga.exs`, `.minga/plugins`, `.minga/mcp.json`), instructions, and folder MCP servers stay off until the conversation moves into a real project or folder.
 
-Minga never falls back to the directory the editor process happened to start in. For an app started from Finder or the Dock that directory is `/`, which is not a folder you chose.
+Minga still never falls back to the directory the editor process happened to start in (such as `/` on Finder or Dock launch) and never uses your home directory (`$HOME`), a folder above it, `/`, or the top of a mounted volume as a workspace root, unless it is under version control. Minga never loads `.minga.exs` or `.minga/mcp.json` from `$HOME` or `/`. Another name for the same broad place does not get around this: the folder is compared by its real canonical path and directory identity, so a symlink, a different case, or a second mount of the same volume is just as broad.
 
-Two cases leave Minga with no folder at all:
+Closing an unused chat whose scratch directory is empty removes that empty directory automatically.
 
-- **Nothing is open.** No project, no folder and no file. The conversation says it has no working folder.
-- **The only candidate is too broad.** A file that sits directly in your home directory, in a folder above it, in `/`, or at the top of a mounted volume would make that whole tree Minga's workspace. Minga declines and says so: "Minga has no folder to work in: ~ is too broad. Open a folder inside it, or move the file into a folder." Another name for the same place does not get around this: the folder is compared by its real path and by the directory itself, so a symlink, a different case, or a second mount of the same volume is just as broad. Minga never substitutes your home directory.
+### Creating a new project
 
-You can still ask questions. A tool that needs your files stops before asking for approval. Its row explains why and offers **New conversation in folder…**. Click it or run `agent_folder_recovery` from the command palette and choose the blocked step. Review the folder path, then confirm to start a new conversation with your original request as an unsent draft. A loose folder works too, and Minga never widens the choice to a parent folder. The original conversation does not gain access, and Minga does not copy attachments or repeat any tool calls.
+Run `:project_new` from the command palette and enter a path (such as `~/code/my-new-app`). If the directory does not yet exist, Minga creates it (`mkdir_p`), runs `git init`, adds it to known projects, and activates it as the editor's active project. Paths that are too broad (`~`, `/`, volume roots), relative, or point to an existing file are refused.
 
-Minga checks that the path still points to the folder you confirmed when the Agent starts. It does not lock the directory in place, so another process can still replace it after that check. Leave the folder where it is while the Agent starts.
+### Moving a chat into a project
 
-If you want a loose folder to behave like a project, drop an empty `.minga` file in it.
+From inside any idle conversation with no unreviewed diffs, press `SPC m p` (or run `:agent_move_to_project`) to pick an existing project/folder or enter a brand-new directory path. Minga moves the conversation in place:
+
+- The full conversation history stays intact and a single system notice announces the new working folder.
+- Folder-scoped provider state (sandbox root, project instructions, skills, and folder MCP servers) rebinds to the target directory.
+- If the destination directory does not yet exist, Minga creates it, runs `git init`, registers it in known projects, and activates it in the editor.
+- If moving out of an empty scratch workspace, Minga removes the empty scratch directory without prompting.
+- If moving out of a non-empty scratch workspace, Minga asks once (`y/n`) whether to move the scratch files into the target directory. If any filename already exists in the target, Minga refuses without overwriting and names the colliding path.
+
+Moving is refused with one clear message when:
+
+- A turn is actively running: "Stop the current turn before moving this chat."
+- The chat has unreviewed edits in its current project: "Keep or reject pending changes in `<project>` before moving this chat."
+
+Inside a scratch or local chat, the agent also has an approval-gated `move_to_project` builtin tool that proposes a destination path. The approval card shows the resolved canonical target path (and whether it will be created). After approval, it runs the exact same validation, confirmation prompt, directory creation, `git init`, and project activation flow as `SPC m p`.
 
 A marker does not make a too-broad folder acceptable to Minga's Agent, with one exception: version control. If your home directory is a Git repository (a dotfiles setup, for example), it is a project and the Agent works in it, because the whole tree really is one project. A stray `package.json`, a `mix.exs` or a `.minga` file in your home directory is not that kind of evidence, and the Agent still says the folder is too broad. The file tree and project search are not affected: they follow the detected project as before.
 
@@ -54,11 +67,11 @@ A project's own configuration (`.minga.exs`, `.minga/plugins`, `.minga/mcp.json`
 
 ### A conversation keeps its folder
 
-The folder is part of the conversation, not of the editor window. A saved conversation records it. When you restore the conversation while that folder is the one you have open, it picks up where it left off.
+The folder is part of the conversation, not of the editor window. A saved conversation records it. When you restore a saved project or folder conversation while that folder is the one you have open, it picks up where it left off.
 
-A conversation cannot move to another folder, because the model's instructions name the folder and the earlier turns were made under those instructions. The tools and hooks also work with that folder. Minga never lets a restored conversation act somewhere it did not start, and it never moves the window's Agent to follow the conversation.
+A saved scratch conversation remains writable and resumable through `SPC a a` / `SPC '` even when the editor is on `*home*` or has another project open, as long as its scratch directory still exists.
 
-What happens when you restore a conversation somewhere else is plain: you can read it, and it tells you where it belongs. "This conversation can only be read here. Start a new conversation, or restore it in ~/code/api." A notification offers **New conversation** (click it, or press the key it names). If you send a message anyway, you get the same sentence and your draft is kept.
+You can move a writable conversation explicitly with `SPC m p` (or `:agent_move_to_project`), which updates the conversation's folder, rebinds provider state, and appends a transition notice. Restoring a saved project or folder conversation somewhere else never moves it silently: you can read it, and it tells you where it belongs. "This conversation can only be read here. Start a new conversation, or restore it in ~/code/api." A notification offers **New conversation** (click it, or press the key it names). If you send a message anyway, you get the same sentence and your draft is kept.
 
 Conversations saved before Minga recorded the folder still carry it, because the instructions they ran with were saved with them. Minga reads the folder from those saved instructions, never from your messages or from tool output, and records it from then on.
 
@@ -68,7 +81,7 @@ A few restored conversations cannot continue anywhere:
 - **It ran somewhere too broad.** A conversation from before these rules may have run in your home directory or in `/`. Minga does not work there any more, unless the folder is under version control.
 - **Its record names no folder.** Rare: the saved instructions do not name one.
 
-A conversation that started without a folder comes back the same way. It still works for questions when you restore it the way it started: with nothing open, or from the same place that was too broad.
+Legacy conversations saved without a folder continue only where they started without one: with nothing open, or from the same place that was too broad. A tool that needs your files in a legacy no-folder conversation stops before asking for approval and offers **New conversation in folder…** (`agent_folder_recovery`).
 
 ## Known projects
 

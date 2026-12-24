@@ -22,6 +22,7 @@ defmodule MingaEditor.Commands.Project do
     {:project_invalidate, "Invalidate project cache", true},
     {:project_close, "Close project", false},
     {:project_add, "Add project", false},
+    {:project_new, "New project", false},
     {:project_remove, "Remove project", false},
     {:project_switch, "Switch project", false},
     {:project_recent_files, "Recent files", false}
@@ -68,6 +69,10 @@ defmodule MingaEditor.Commands.Project do
   def execute(state, :project_add) do
     default = project_add_default()
     PromptUI.open(state, MingaEditor.UI.Prompt.ProjectAdd, default: default)
+  end
+
+  def execute(state, :project_new) do
+    PromptUI.open(state, MingaEditor.UI.Prompt.ProjectNew, default: "")
   end
 
   def execute(state, :project_remove) do

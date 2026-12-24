@@ -39,7 +39,7 @@ defmodule MingaAgent.ConfigTest do
       assert %Config{}.tool_approval == :none
 
       assert config.destructive_tools ==
-               ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
+               ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree move_to_project)
 
       assert config.destructive_tools == %Config{}.destructive_tools
 

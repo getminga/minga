@@ -1358,9 +1358,12 @@ defmodule MingaAgent.SessionStoreTest do
       folders = [
         {{:project, "/work/minga"}, %{"kind" => "project", "root" => "/work/minga"}},
         {{:folder, "/work/notes"}, %{"kind" => "folder", "root" => "/work/notes"}},
+        {{:scratch, "/work/scratch/s1"}, %{"kind" => "scratch", "root" => "/work/scratch/s1"}},
         {{:unavailable, :none}, %{"kind" => "none"}},
         {{:unavailable, {:gone, :folder, "/work/gone"}},
-         %{"kind" => "folder", "root" => "/work/gone"}}
+         %{"kind" => "folder", "root" => "/work/gone"}},
+        {{:unavailable, {:gone, :scratch, "/work/scratch/gone"}},
+         %{"kind" => "scratch", "root" => "/work/scratch/gone"}}
       ]
 
       for {{working_folder, stored}, index} <- Enum.with_index(folders) do
@@ -1371,6 +1374,18 @@ defmodule MingaAgent.SessionStoreTest do
         assert JSON.decode!(File.read!(path))["working_folder"] == stored
         assert {:ok, %{stored_working_folder: ^stored}} = SessionStore.load(data.id, dir)
       end
+    end
+
+    test "restoring a real scratch record inside scratch_base_dir stays writable", %{tmp_dir: dir} do
+      session_id = "session-store-scratch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      data = Map.put(sample_data(session_id), :working_folder, scratch)
+      assert :ok = SessionStore.save(data, dir)
+      assert {:ok, %{stored_working_folder: stored}} = SessionStore.load(session_id, dir)
+      assert MingaAgent.WorkingFolder.restored(stored) == scratch
+      refute MingaAgent.WorkingFolder.read_only?(MingaAgent.WorkingFolder.restored(stored))
     end
 
     test "loaded data that is saved again keeps the folder its record had", %{tmp_dir: dir} do

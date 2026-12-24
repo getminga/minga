@@ -376,11 +376,16 @@ defmodule MingaAgent.Providers.Native do
       end
 
     base_tools = filter_base_tools_for_read_only(base_tools, read_only?)
-    active_skills = load_active_skills(project_root, Keyword.get(opts, :active_skill_names, []))
+
+    active_skills =
+      if WorkingFolder.project_config_allowed?(working_folder),
+        do: load_active_skills(project_root, Keyword.get(opts, :active_skill_names, [])),
+        else: []
 
     # An MCP server is another program, and it starts in the session's folder, so none starts without one.
+    # Scratch folders keep project config and MCP loading off until the chat moves into a project.
     configured_mcp_configs =
-      if WorkingFolder.available?(working_folder),
+      if WorkingFolder.project_config_allowed?(working_folder),
         do: configured_mcp_servers(opts, config, subscriber, read_only?),
         else: []
 
@@ -440,7 +445,7 @@ defmodule MingaAgent.Providers.Native do
       project_view: project_view,
       worktree_views: nil,
       worktree_scope?:
-        WorkingFolder.available?(working_folder) and not read_only? and
+        WorkingFolder.project_config_allowed?(working_folder) and not read_only? and
           tool_allowlist == :all and Keyword.get(opts, :worktree_scope?, true),
       base_tools: base_tools,
       mcp_tools: mcp_tools,
@@ -630,7 +635,7 @@ defmodule MingaAgent.Providers.Native do
   @spec folder_mcp_configs(WorkingFolder.t(), [MCPServerConfig.t()]) :: [MCPServerConfig.t()]
   defp folder_mcp_configs(working_folder, configs) do
     directory =
-      if WorkingFolder.available?(working_folder),
+      if WorkingFolder.project_config_allowed?(working_folder),
         do: existing_directory(working_root(working_folder))
 
     # A folder that is gone by now (removed, unmounted) starts none either: there is nowhere to start them.
@@ -642,6 +647,7 @@ defmodule MingaAgent.Providers.Native do
 
   @spec registry_mcp_servers_from_state(map()) :: [MCPServerConfig.t()]
   defp registry_mcp_servers_from_state(%{working_folder: {:unavailable, _reason}}), do: []
+  defp registry_mcp_servers_from_state(%{working_folder: {:scratch, _dir}}), do: []
 
   defp registry_mcp_servers_from_state(state) do
     if state.read_only? do
@@ -667,6 +673,7 @@ defmodule MingaAgent.Providers.Native do
     case Keyword.get(opts, :working_folder) do
       {:unavailable, _reason} = unavailable -> unavailable
       {:folder, ^root} = folder -> folder
+      {:scratch, ^root} = scratch -> scratch
       _project_or_other -> WorkingFolder.project(root)
     end
   end
@@ -3197,6 +3204,7 @@ defmodule MingaAgent.Providers.Native do
   # Scheduling hints only. Session re-reads authoritative policy after all waits.
   @spec tool_requires_approval?(map(), loop_ctx(), approval_mode()) :: boolean()
   defp tool_requires_approval?(%{name: "set_worktree"}, _lctx, _mode), do: true
+  defp tool_requires_approval?(%{name: "move_to_project"}, _lctx, _mode), do: true
 
   defp tool_requires_approval?(tool_call, lctx, mode) do
     case tool_permission(tool_call.name, lctx.config) do
@@ -4199,7 +4207,8 @@ defmodule MingaAgent.Providers.Native do
   # Project instructions come from the session's folder. A session without one reads none.
   @spec folder_instructions(String.t(), WorkingFolder.t()) :: term()
   defp folder_instructions(project_root, working_folder) do
-    if WorkingFolder.available?(working_folder), do: Instructions.assemble(project_root)
+    if WorkingFolder.project_config_allowed?(working_folder),
+      do: Instructions.assemble(project_root)
   end
 
   # The model reads the same sentence the person and the tools give, so it asks for a folder instead of trying tools.

@@ -17,6 +17,15 @@ defmodule Minga.Git.System do
   @default_timeout_ms 2_000
   @status_timeout_ms 2_000
 
+  @doc "Initializes a Git repository at `path` using a timeout-bounded `git init` call."
+  @spec init_repo(String.t()) :: :ok | {:error, String.t()}
+  def init_repo(path) when is_binary(path) do
+    case git_cmd(["init", path], stderr_to_stdout: true) do
+      {_output, 0} -> :ok
+      {output, _status} -> {:error, String.trim(output)}
+    end
+  end
+
   @impl true
   @spec root_for(String.t()) :: {:ok, String.t()} | :not_git
   def root_for(path) when is_binary(path) do

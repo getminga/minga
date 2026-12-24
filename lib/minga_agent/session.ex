@@ -1350,6 +1350,21 @@ defmodule MingaAgent.Session do
   @spec pending_question(GenServer.server()) :: {QuestionTarget.t(), Question.t()} | nil
   def pending_question(session), do: GenServer.call(session, :pending_question)
 
+  @doc "Returns the conversation's current working folder, or nil when none is tracked."
+  @spec working_folder(GenServer.server()) :: MingaAgent.WorkingFolder.t() | nil
+  def working_folder(session), do: GenServer.call(session, :working_folder)
+
+  @doc """
+  Moves an idle, writable conversation to a new working folder in place.
+
+  Rejects active turns (`:session_busy`), read-only restored conversations (`:read_only`), and unavailable targets (`:invalid_folder`). Stops the old provider process, replaces its folder options via `ProviderLifecycle.replace/4`, restarts the provider so sandbox, skills, and MCP servers rebind to the target directory, appends one system notice, persists metadata, and broadcasts `{:working_folder_changed, session_id, folder}`. In-memory conversation history and subscriber connections stay intact.
+  """
+  @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t()) ::
+          :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
+  def change_working_folder(session, folder) do
+    GenServer.call(session, {:change_working_folder, folder}, 30_000)
+  end
+
   @doc "Answers or cancels the displayed question as the attached driver."
   @spec respond_to_question_as(
           GenServer.server(),
@@ -3300,6 +3315,15 @@ defmodule MingaAgent.Session do
     {:reply, root, state}
   end
 
+  defp session_call(:working_folder, _from, state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+    {:reply, folder, state}
+  end
+
+  defp session_call({:change_working_folder, new_folder}, _from, state) do
+    change_working_folder_workflow(state, new_folder)
+  end
+
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
     if driver_allowed?(state, client_pid) do
       handle_approval_response(target, decision, state)
@@ -3795,6 +3819,25 @@ defmodule MingaAgent.Session do
          {:ok, committed} <-
            persist_session_transition(%{state | tool_worktree: {:selected, path}}) do
       {:reply, :ok, committed}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp session_call(
+         {:move_to_project_invocation, %Invocation{name: "move_to_project"} = invocation, path},
+         {worker, _},
+         state
+       )
+       when is_binary(path) do
+    with :ok <- live_admitted_invocation(state, invocation, worker),
+         :ok <- ensure_movable_folder(state.working_folder),
+         {:ok, target} <- MingaAgent.WorkingFolder.validate_move_target(path) do
+      {status, canonical} = target
+      create? = status == :create
+
+      broadcast(state, {:move_to_project_requested, state.session_id, canonical, create?})
+      {:reply, {:ok, {:requested, canonical, create?}}, state}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -5592,12 +5635,13 @@ defmodule MingaAgent.Session do
   @spec tool_policy(ToolSpec.t(), map() | nil, atom(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
   defp tool_policy(
-         %ToolSpec{source: :builtin, name: "set_worktree"},
+         %ToolSpec{source: :builtin, name: name},
          permissions,
          _approval,
          _destructive_call?
-       ) do
-    case Map.get(permissions || %{}, "set_worktree") do
+       )
+       when name in ["set_worktree", "move_to_project"] do
+    case Map.get(permissions || %{}, name) do
       permission when permission in [:deny, "deny"] ->
         {:error, :permission_denied}
 
@@ -15156,9 +15200,14 @@ defmodule MingaAgent.Session do
       ])
 
     case answer do
-      {kind, root} = folder when kind in [:project, :folder] and is_binary(root) -> folder
-      {:unavailable, _reason} = unavailable -> unavailable
-      _not_supported -> nil
+      {kind, root} = folder when kind in [:project, :folder, :scratch] and is_binary(root) ->
+        folder
+
+      {:unavailable, _reason} = unavailable ->
+        unavailable
+
+      _not_supported ->
+        nil
     end
   catch
     :exit, _reason -> nil
@@ -17079,6 +17128,10 @@ defmodule MingaAgent.Session do
     {credential_readiness, credentials_configured} =
       loaded_selection_readiness(base, route, selection)
 
+    recorded = recorded_folder(data)
+    working = conversation_folder(state, recorded)
+    {place, lifecycle} = restore_scratch_place(state.place, lifecycle, working)
+
     candidate = %{
       state
       | session_id: data.id,
@@ -17092,8 +17145,9 @@ defmodule MingaAgent.Session do
         job_ledger:
           JobLedger.restore(Map.get(data, :job_ledger, JobLedger.new()), DateTime.utc_now()),
         provider: lifecycle,
-        recorded_folder: recorded_folder(data),
-        working_folder: conversation_folder(state, recorded_folder(data)),
+        place: place,
+        recorded_folder: recorded,
+        working_folder: working,
         stored_working_folder: Map.get(data, :stored_working_folder),
         tool_worktree: Map.get(data, :tool_worktree),
         credential_readiness: credential_readiness,
@@ -17618,6 +17672,7 @@ defmodule MingaAgent.Session do
         file_changes: staged.file_changes,
         persistence: persistence,
         provider: staged.provider,
+        place: staged.place,
         recorded_folder: staged.recorded_folder,
         working_folder: staged.working_folder,
         stored_working_folder: staged.stored_working_folder,
@@ -17813,7 +17868,21 @@ defmodule MingaAgent.Session do
     start_loaded_provider(state)
   end
 
-  defp apply_loaded_model_to_provider(state, current_selection) do
+  defp apply_loaded_model_to_provider(
+         %{working_folder: {:scratch, _dir} = scratch} = state,
+         current_selection
+       ) do
+    if provider_working_folder(state) == scratch,
+      do: apply_loaded_model_in_place(state, current_selection),
+      else: start_loaded_provider(state)
+  end
+
+  defp apply_loaded_model_to_provider(state, current_selection),
+    do: apply_loaded_model_in_place(state, current_selection)
+
+  @spec apply_loaded_model_in_place(state(), ModelSelection.t() | nil) ::
+          {:ok, state()} | {:error, term()}
+  defp apply_loaded_model_in_place(state, current_selection) do
     argument = provider_model_argument(state)
 
     case dispatch_optional(state.provider.module, :set_model, [
@@ -18120,6 +18189,7 @@ defmodule MingaAgent.Session do
     state = interrupt_question(state)
     state = release_subscriber_lifecycle(state)
     _stopped_state = stop_provider_lifecycle(state)
+    cleanup_scratch_folders(state)
 
     case reason do
       :normal ->
@@ -18138,6 +18208,189 @@ defmodule MingaAgent.Session do
         )
     end
   end
+
+  @spec cleanup_scratch_folders(state()) :: :ok
+  defp cleanup_scratch_folders(state) do
+    alias MingaAgent.WorkingFolder
+    _ = WorkingFolder.cleanup_if_empty(state.place)
+    _ = WorkingFolder.cleanup_if_empty(state.working_folder)
+    _ = WorkingFolder.cleanup_if_empty(Keyword.get(state.provider.opts, :working_folder))
+    :ok
+  end
+
+  @spec ensure_movable_folder(MingaAgent.WorkingFolder.t() | nil) :: :ok | {:error, :read_only}
+  defp ensure_movable_folder(folder) do
+    if MingaAgent.WorkingFolder.read_only?(folder), do: {:error, :read_only}, else: :ok
+  end
+
+  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t()) ::
+          {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
+  defp change_working_folder_workflow(state, new_folder) do
+    with :ok <- ensure_session_idle_for_move(state),
+         :ok <- ensure_movable_folder(state.working_folder),
+         :ok <- ensure_valid_move_destination(new_folder) do
+      perform_working_folder_change(state, new_folder)
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec ensure_session_idle_for_move(state()) :: :ok | {:error, :session_busy}
+  defp ensure_session_idle_for_move(state) do
+    if TurnExecution.active?(state.turn_execution), do: {:error, :session_busy}, else: :ok
+  end
+
+  @spec ensure_valid_move_destination(MingaAgent.WorkingFolder.t()) ::
+          :ok | {:error, :invalid_folder}
+  defp ensure_valid_move_destination(folder) do
+    if MingaAgent.WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
+  end
+
+  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t()) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp perform_working_folder_change(state, new_folder) do
+    previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
+    new_root = MingaAgent.WorkingFolder.root(new_folder)
+    updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
+
+    stopped = stop_provider_lifecycle(state)
+
+    replaced =
+      ProviderLifecycle.replace(
+        stopped.provider,
+        stopped.provider.model_name,
+        stopped.provider.provider_name,
+        updated_opts
+      )
+
+    updated = %{
+      stopped
+      | provider: replaced,
+        place: new_folder,
+        working_folder: new_folder,
+        recorded_folder: :here,
+        stored_working_folder: MingaAgent.WorkingFolder.stored(new_folder),
+        tool_worktree: nil,
+        workdir: new_root
+    }
+
+    case maybe_start_provider_result(updated) do
+      {restarted, :ok} ->
+        commit_working_folder_change(
+          state,
+          restarted,
+          previous_provider_running?,
+          new_folder,
+          new_root
+        )
+
+      {failed, {:error, reason}} ->
+        restored = rollback_working_folder_change(failed, state, previous_provider_running?)
+        {:reply, {:error, reason}, restored}
+    end
+  end
+
+  @spec commit_working_folder_change(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          String.t()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
+    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+    candidate = append_system_message(restarted, notice, :info)
+
+    case persist_session_transition(candidate) do
+      {:ok, persisted} ->
+        final =
+          persisted
+          |> notify_messages_changed()
+          |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+
+        {:reply, :ok, final}
+
+      {:error, reason} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, reason}, restored}
+    end
+  end
+
+  @spec rollback_working_folder_change(state(), state(), boolean()) :: state()
+  defp rollback_working_folder_change(failed, previous, restart_previous?) do
+    stopped = stop_provider_lifecycle(failed)
+
+    reverted_provider =
+      ProviderLifecycle.replace(
+        stopped.provider,
+        previous.provider.model_name,
+        previous.provider.provider_name,
+        previous.provider.opts
+      )
+
+    reverted = %{
+      previous
+      | provider: reverted_provider,
+        place: previous.place,
+        working_folder: previous.working_folder,
+        recorded_folder: previous.recorded_folder,
+        stored_working_folder: previous.stored_working_folder,
+        tool_worktree: previous.tool_worktree,
+        workdir: previous.workdir
+    }
+
+    if restart_previous? do
+      {restarted, _result} = maybe_start_provider_result(reverted)
+      restarted
+    else
+      reverted
+    end
+  end
+
+  @spec rebind_provider_folder_opts(keyword(), MingaAgent.WorkingFolder.t(), String.t()) ::
+          keyword()
+  defp rebind_provider_folder_opts(opts, new_folder, new_root) do
+    opts =
+      opts
+      |> Keyword.put(:working_folder, new_folder)
+      |> Keyword.put(:project_root, new_root)
+      |> Keyword.delete(:launch_folder)
+
+    case new_folder do
+      {:scratch, _dir} ->
+        Keyword.delete(opts, :project_view)
+
+      {kind, ^new_root} when kind in [:project, :folder] ->
+        case MingaAgent.ProjectView.direct(new_root) do
+          {:ok, view} -> Keyword.put(opts, :project_view, view)
+          {:error, _reason} -> Keyword.delete(opts, :project_view)
+        end
+    end
+  end
+
+  @spec restore_scratch_place(
+          MingaAgent.WorkingFolder.t() | nil,
+          ProviderLifecycle.t(),
+          MingaAgent.WorkingFolder.t() | nil
+        ) :: {MingaAgent.WorkingFolder.t() | nil, ProviderLifecycle.t()}
+  defp restore_scratch_place(_current_place, lifecycle, {:scratch, dir} = scratch) do
+    updated_opts =
+      lifecycle.opts
+      |> Keyword.put(:working_folder, scratch)
+      |> Keyword.put(:project_root, dir)
+      |> Keyword.delete(:project_view)
+      |> Keyword.delete(:launch_folder)
+
+    {scratch,
+     ProviderLifecycle.replace(
+       lifecycle,
+       lifecycle.model_name,
+       lifecycle.provider_name,
+       updated_opts
+     )}
+  end
+
+  defp restore_scratch_place(current_place, lifecycle, _other), do: {current_place, lifecycle}
 
   @spec release_subscriber_lifecycle(state()) :: state()
   defp release_subscriber_lifecycle(state) do

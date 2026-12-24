@@ -21,6 +21,7 @@ defmodule MingaAgent.Tools do
   | `fetch_url`       | Fetch a URL and return readable text content         |
   | `shell`           | Run a shell command in the project root              |
   | `set_worktree`    | Select a registered Git worktree as the working root |
+  | `move_to_project` | Propose moving the conversation to a project folder  |
   | `git_status`      | Show changed files with structured status (read-only)|
   | `git_diff`        | Show unified diff for files or all changes (read-only)|
   | `git_log`         | Show recent commits with structured output (read-only)|
@@ -85,7 +86,7 @@ defmodule MingaAgent.Tools do
   # The sandbox confines them; when it cannot start they run unconfined, so they need approval even when they only read.
   @command_backed_tools ~w(shell find grep git_status git_diff git_log git_stage git_commit)
 
-  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
+  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree move_to_project)
   @file_read_tools ~w(read_file list_directory find grep)
   @no_job_session "Jobs are unavailable: this tool call has no owning agent session."
   @read_only_tools ~w(read_file memory_read fetch_output list_directory find grep fetch_url git_status git_diff git_log diagnostics definition references hover document_symbols workspace_symbols describe_runtime describe_tools produce_rewrite job_status job_output)
@@ -131,6 +132,7 @@ defmodule MingaAgent.Tools do
   def destructive?("call_mcp_tool", _args, _destructive_list), do: true
   def destructive?("mcp_" <> _rest, _args, _destructive_list), do: true
   def destructive?("set_worktree", _args, _destructive_list), do: true
+  def destructive?("move_to_project", _args, _destructive_list), do: true
 
   def destructive?(name, _args, destructive_list) when is_list(destructive_list) do
     name in destructive_list
@@ -187,6 +189,7 @@ defmodule MingaAgent.Tools do
       fetch_url(),
       shell(),
       set_worktree(),
+      MingaAgent.Tools.MoveToProject.spec(),
       job_status(),
       job_output(),
       job_input(),

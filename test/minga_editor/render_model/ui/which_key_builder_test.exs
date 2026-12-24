@@ -131,6 +131,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
           {"t", :agent_pick_thinking},
           {"r", :agent_session_rename},
           {"a", :agent_session_archive},
+          {"p", :agent_move_to_project},
           {"k", :agent_checklist},
           {"q", :agent_queued_inputs},
           {"h", :agent_retained_history},

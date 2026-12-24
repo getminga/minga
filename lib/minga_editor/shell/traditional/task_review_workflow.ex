@@ -267,6 +267,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
+  @doc "Reports whether the mounted task review holds unreviewed entries for `task_id`."
+  @spec pending_for_task?(SessionState.t(), String.t()) :: boolean()
+  def pending_for_task?(workspace, task_id) when is_binary(task_id) do
+    match?({%TaskReview{task: ^task_id, pending: [_ | _]}, _, _, _, _}, mounted_review(workspace))
+  end
+
   @doc "Reports admitted review work and any follow-up refresh waiting for admission."
   @spec pending?(State.t()) :: boolean()
   def pending?(state) do

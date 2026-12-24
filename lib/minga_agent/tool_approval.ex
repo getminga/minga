@@ -234,6 +234,10 @@ defmodule MingaAgent.ToolApproval do
     Preview.new(:command, command, command_preview_lines(command))
   end
 
+  defp simple_preview("move_to_project", args) do
+    MingaAgent.Tools.MoveToProject.preview(Map.get(args, "path"))
+  end
+
   defp simple_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
     read_only_preview(name, args)

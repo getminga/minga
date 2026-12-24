@@ -77,7 +77,7 @@ The exceptions are places where Space is text. In the agent composer's insert mo
 
 The `SPC m` prefix resolves the active scope's `c:Minga.Keymap.Scope.localleader_keymap/1` bindings first (labeled with the scope's display name in which-key), then falls back to the current buffer's filetype bindings.
 
-For example, inside the `:agent` scope, `SPC m` is labeled **Agent** and provides conversation-local commands (`SPC m m` model, `SPC m t` thinking level, `SPC m r` rename, `SPC m a` archive/unarchive, `SPC m k` checklist, `SPC m q` queue, `SPC m h` retained messages, `SPC m l` where it runs, and `SPC m x` stop). In code buffers, `SPC m` shows filetype bindings.
+For example, inside the `:agent` scope, `SPC m` is labeled **Agent** and provides conversation-local commands (`SPC m m` model, `SPC m t` thinking level, `SPC m r` rename, `SPC m a` archive/unarchive, `SPC m p` move to project, `SPC m k` checklist, `SPC m q` queue, `SPC m h` retained messages, `SPC m l` where it runs, and `SPC m x` stop). In code buffers, `SPC m` shows filetype bindings.
 
 Define filetype bindings in your `config.exs`:
 

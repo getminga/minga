@@ -21,7 +21,7 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversations
 
-  @no_folder "This conversation has no working folder."
+  @scratch_notice "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
 
   setup do
     outside =
@@ -162,7 +162,7 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
     refute match?({:failed, _failure}, bound.workspace.agent_ui.chat_lifecycle)
   end
 
-  test "no file and no folder: the session starts without a folder, says so once, and nothing has failed" do
+  test "no file and no folder: the session starts in an isolated scratch workspace, says so once, and nothing has failed" do
     session = spawn_link(fn -> receive(do: (:never -> :ok)) end)
     test = self()
 
@@ -181,17 +181,19 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
 
     assert_receive {:start_requested, ^manager, opts}
     provider_opts = Keyword.fetch!(opts, :provider_opts)
-    assert Keyword.fetch!(provider_opts, :working_folder) == {:unavailable, :none}
-    refute Keyword.has_key?(provider_opts, :project_root)
-    assert Keyword.fetch!(provider_opts, :project_view) == nil
+    assert {:scratch, scratch_dir} = Keyword.fetch!(provider_opts, :working_folder)
+    assert Keyword.fetch!(provider_opts, :project_root) == scratch_dir
+    assert String.starts_with?(scratch_dir, WorkingFolder.scratch_base_dir() <> "/")
+    assert File.dir?(scratch_dir)
+    on_exit(fn -> File.rm_rf(scratch_dir) end)
 
     assert_receive {:trace, ^session, :receive,
-                    {:"$gen_cast", {:add_system_message, @no_folder, :info}}}
+                    {:"$gen_cast", {:add_system_message, @scratch_notice, :info}}}
 
     refute match?({:failed, _failure}, bound.workspace.agent_ui.chat_lifecycle)
   end
 
-  test "a file directly in the home directory gives no folder and names why" do
+  test "a file directly in the home directory assigns an isolated scratch folder instead of using $HOME" do
     home = Path.expand("~")
     manager = recording_manager()
 
@@ -205,8 +207,12 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
     assert_receive {:start_requested, ^manager, opts}
     {:ok, canonical_home} = Minga.Project.Root.canonical_path(home)
 
-    assert opts |> Keyword.fetch!(:provider_opts) |> Keyword.fetch!(:working_folder) ==
-             {:unavailable, {:too_broad, canonical_home}}
+    assert {:scratch, scratch_dir} =
+             opts |> Keyword.fetch!(:provider_opts) |> Keyword.fetch!(:working_folder)
+
+    refute scratch_dir == canonical_home
+    assert String.starts_with?(scratch_dir, WorkingFolder.scratch_base_dir() <> "/")
+    on_exit(fn -> File.rm_rf(scratch_dir) end)
   end
 
   test "a restored conversation that can only be read offers a new conversation by key and by click" do

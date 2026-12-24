@@ -24,7 +24,7 @@ defmodule MingaAgent.WorkingFolder do
           :none
           | {:too_broad, String.t()}
           | {:elsewhere, t()}
-          | {:gone, :project | :folder, String.t()}
+          | {:gone, :project | :folder | :scratch, String.t()}
           | {:refused, String.t()}
           | :not_recorded
 
@@ -37,13 +37,27 @@ defmodule MingaAgent.WorkingFolder do
   @max_path_bytes 4096
   @root_line_in_prompt ~r/\n## Environment\n\n- Project root: ([^\n]*)(?:\n|\z)/
 
-  @typedoc "A detected project, a plain folder, or no folder with the reason."
-  @type t :: {:project, String.t()} | {:folder, String.t()} | {:unavailable, reason()}
+  @typedoc "A detected project, a plain folder, a per-session scratch folder, or no folder with the reason."
+  @type t ::
+          {:project, String.t()}
+          | {:folder, String.t()}
+          | {:scratch, String.t()}
+          | {:unavailable, reason()}
 
   @typedoc "The folder and directory identity selected for a launch that may wait."
   @type launch_selection ::
-          {{:project | :folder, String.t()}, {:ok, String.t(), FileIdentity.t()} | :error}
+          {{:project | :folder | :scratch, String.t()},
+           {:ok, String.t(), FileIdentity.t()} | :error}
           | {{:unavailable, reason()}, nil}
+
+  @typedoc "Validated destination for moving a chat or creating a new project."
+  @type move_target :: {:existing, String.t()} | {:create, String.t()}
+
+  @typedoc "Why a move or new-project destination was rejected."
+  @type move_target_error ::
+          :invalid_path
+          | {:too_broad, String.t()}
+          | {:not_a_directory, String.t()}
 
   @typedoc "Tells what marks a root as a project: version control, another project marker, or nothing."
   @type evidence :: (String.t() -> :version_control | :marker | :none)
@@ -109,6 +123,108 @@ defmodule MingaAgent.WorkingFolder do
   def placeholder_root, do: Path.join(Minga.UserPaths.data_dir(), "no-folder")
 
   @doc """
+  The base directory under which per-session scratch folders are created.
+  """
+  @spec scratch_base_dir() :: String.t()
+  def scratch_base_dir do
+    base = Path.join(Minga.UserPaths.data_dir(), "scratch")
+
+    case resolve_target_canonical(base) do
+      {:ok, canonical} -> canonical
+      {:error, :invalid_path} -> base
+    end
+  end
+
+  @doc """
+  The path for one session's isolated scratch folder under `scratch_base_dir/0`.
+  """
+  @spec scratch_dir(String.t()) :: String.t()
+  def scratch_dir(session_id) when is_binary(session_id) do
+    if valid_scratch_id?(session_id) do
+      Path.join(scratch_base_dir(), session_id)
+    else
+      raise ArgumentError, "invalid scratch session id: #{inspect(session_id)}"
+    end
+  end
+
+  @doc """
+  Creates (or reuses) a private (`0o700`) per-conversation scratch workspace under `Minga.UserPaths.data_dir()/scratch/<session_id>`.
+
+  File reads, writes, and sandboxed shell commands work inside this folder, while project config and MCP loading stay off. Returns `{:scratch, canonical_dir}`.
+  """
+  @spec scratch(String.t()) :: t()
+  def scratch(session_id) when is_binary(session_id) do
+    dir = scratch_dir(session_id)
+    File.mkdir_p!(dir)
+    :ok = ensure_real_directory(dir, "the scratch folder for a session")
+    :ok = File.chmod(dir, 0o700)
+    :ok = verify_private_dir(dir, "the scratch folder for a session")
+
+    case Root.canonical_path(dir) do
+      {:ok, canonical} -> {:scratch, canonical}
+      {:error, _reason} -> {:scratch, dir}
+    end
+  end
+
+  @doc """
+  Removes an empty scratch directory inside `scratch_base_dir/0`.
+
+  Non-empty scratch directories and non-scratch paths are left untouched. Uses atomic `File.rmdir/1` so a concurrent file creation cannot be deleted.
+  """
+  @spec cleanup_if_empty(t() | nil) :: :ok | :kept
+  def cleanup_if_empty({:scratch, dir}) when is_binary(dir) do
+    case File.lstat(dir) do
+      {:error, :enoent} -> :ok
+      {:ok, %File.Stat{type: :directory}} -> cleanup_scratch_dir(dir)
+      _not_a_dir_or_error -> :kept
+    end
+  end
+
+  def cleanup_if_empty(_folder), do: :kept
+
+  @spec cleanup_scratch_dir(String.t()) :: :ok | :kept
+  defp cleanup_scratch_dir(dir) do
+    if inside_scratch_base?(dir),
+      do: remove_if_empty_listing(dir),
+      else: :kept
+  end
+
+  @spec remove_if_empty_listing(String.t()) :: :ok | :kept
+  defp remove_if_empty_listing(dir) do
+    case File.ls(dir) do
+      {:ok, []} -> remove_empty_dir(dir)
+      {:error, :enoent} -> :ok
+      _non_empty_or_unreadable -> :kept
+    end
+  end
+
+  @doc """
+  Returns true when project configuration, instructions, skills, and folder MCP servers may load from the session's folder.
+
+  Scratch folders isolate prototypes and experiments, so project config and MCP loading stay off until the chat moves into a real project or folder.
+  """
+  @spec project_config_allowed?(t() | nil) :: boolean()
+  def project_config_allowed?({kind, _root}) when kind in [:project, :folder], do: true
+  def project_config_allowed?(_scratch_or_unavailable), do: false
+
+  @doc """
+  Validates and canonicalizes a destination directory for moving a chat or creating a new project.
+
+  Expands `~`, resolves symlinks along the deepest existing ancestor even when the target does not exist yet, and refuses paths that are relative, contain control characters, point to an existing non-directory, or are too broad (`~`, `/`, volume roots).
+  """
+  @spec validate_move_target(String.t()) :: {:ok, move_target()} | {:error, move_target_error()}
+  def validate_move_target(input) when is_binary(input) do
+    trimmed = String.trim(input)
+
+    with :ok <- check_raw_target(trimmed),
+         expanded <- expand_target(trimmed),
+         {:ok, canonical} <- resolve_target_canonical(expanded),
+         :ok <- check_not_broad(canonical) do
+      classify_move_target(canonical)
+    end
+  end
+
+  @doc """
   The root a session's internals use: its folder, or the private empty directory when it has none.
 
   The directory is created on first use and is readable by the user only.
@@ -118,11 +234,11 @@ defmodule MingaAgent.WorkingFolder do
     root = placeholder_root()
     File.mkdir_p!(root)
     :ok = File.chmod(root, 0o700)
-    :ok = verify_placeholder(root)
+    :ok = verify_private_dir(root, "the private root for a session without a folder")
     root
   end
 
-  def root_or_placeholder({kind, root}) when kind in [:project, :folder], do: root
+  def root_or_placeholder({kind, root}) when kind in [:project, :folder, :scratch], do: root
 
   @doc """
   A plain folder with no project marker: the folder the editor was opened on, or the folder of the file the task started from.
@@ -196,7 +312,7 @@ defmodule MingaAgent.WorkingFolder do
   A conversation without a folder is recorded with its reason, because its instructions quote that reason and it can only continue under the same instructions. A folder that is gone keeps its path, so the conversation works there again once the folder is back.
   """
   @spec stored(t()) :: stored()
-  def stored({kind, root}) when kind in [:project, :folder],
+  def stored({kind, root}) when kind in [:project, :folder, :scratch],
     do: %{"kind" => Atom.to_string(kind), "root" => root}
 
   def stored({:unavailable, :none}), do: %{"kind" => "none"}
@@ -249,7 +365,21 @@ defmodule MingaAgent.WorkingFolder do
   defp restored_entry("refused", path, _evidence), do: {:unavailable, {:refused, path}}
   defp restored_entry("project", root, evidence), do: recorded_root(:project, root, evidence)
   defp restored_entry("folder", root, evidence), do: recorded_root(:folder, root, evidence)
+  defp restored_entry("scratch", root, _evidence), do: restored_scratch(root)
   defp restored_entry(_other_kind, _root, _evidence), do: {:unavailable, :not_recorded}
+
+  @spec restored_scratch(String.t()) :: t()
+  defp restored_scratch(root) do
+    case canonical_directory(root) do
+      {:ok, canonical} ->
+        if not Trust.broad?(canonical) and inside_scratch_base?(canonical),
+          do: {:scratch, canonical},
+          else: {:unavailable, {:refused, root}}
+
+      :error ->
+        {:unavailable, {:gone, :scratch, root}}
+    end
+  end
 
   # The folder a record names, as a new conversation would get it now, in the words of a restore.
   @spec recorded_root(:project | :folder, String.t(), evidence()) :: t()
@@ -315,6 +445,8 @@ defmodule MingaAgent.WorkingFolder do
       else: {:unavailable, {:elsewhere, recorded}}
   end
 
+  def in_place({:scratch, _dir} = recorded, _place), do: recorded
+
   def in_place({recorded_kind, root} = recorded, {place_kind, root})
       when recorded_kind in [:project, :folder] and place_kind in [:project, :folder],
       do: recorded
@@ -342,24 +474,36 @@ defmodule MingaAgent.WorkingFolder do
 
   @doc "The folder's path, or `nil` when the session has none."
   @spec root(t()) :: String.t() | nil
-  def root({kind, root}) when kind in [:project, :folder], do: root
+  def root({kind, root}) when kind in [:project, :folder, :scratch], do: root
   def root({:unavailable, _reason}), do: nil
 
   @doc "Tells whether the session has a folder."
   @spec available?(t()) :: boolean()
-  def available?({kind, _root}) when kind in [:project, :folder], do: true
+  def available?({kind, _root}) when kind in [:project, :folder, :scratch], do: true
   def available?({:unavailable, _reason}), do: false
 
   @doc "Captures the physical directory selected for a pending launch."
   @spec pin_launch(t()) :: launch_selection()
   def pin_launch({:unavailable, _reason} = unavailable), do: {unavailable, nil}
 
-  def pin_launch({kind, root} = folder) when kind in [:project, :folder],
+  def pin_launch({kind, root} = folder) when kind in [:project, :folder, :scratch],
     do: {folder, directory_identity(root)}
 
   @doc "Rechecks the original directory and its policy before admitting the launch."
   @spec validate_launch(launch_selection()) :: {:ok, t()} | :folder_changed
   def validate_launch({{:unavailable, _reason} = unavailable, nil}), do: {:ok, unavailable}
+
+  def validate_launch({{:scratch, root} = selected, {:ok, _path, _identity} = original}) do
+    case canonical_directory(root) do
+      {:ok, canonical} ->
+        if not Trust.broad?(canonical) and launch_directory?({selected, original}, root),
+          do: {:ok, selected},
+          else: :folder_changed
+
+      :error ->
+        :folder_changed
+    end
+  end
 
   def validate_launch({{kind, root} = selected, {:ok, _path, _identity} = original}) do
     allowed = if kind == :project, do: at(root), else: folder(root)
@@ -453,7 +597,7 @@ defmodule MingaAgent.WorkingFolder do
     "This conversation can only be read: it has no saved folder. Start a new conversation."
   end
 
-  def refusal({kind, _root}) when kind in [:project, :folder], do: nil
+  def refusal({kind, _root}) when kind in [:project, :folder, :scratch], do: nil
 
   @doc """
   The line the conversation shows once when the session does not work in a detected project, or `nil` for a project.
@@ -464,18 +608,119 @@ defmodule MingaAgent.WorkingFolder do
   def notice({:folder, root}),
     do: "Minga is working in #{Project.collapse_home(root)}. No project was detected there."
 
+  def notice({:scratch, _dir}),
+    do: "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
+
   def notice({:unavailable, _reason} = unavailable), do: refusal(unavailable)
 
-  # The placeholder must be a real directory of this user with no access for anyone else.
+  # Reject symlinks and non-directories before chmod so chmod never follows a link to another target.
+  @spec ensure_real_directory(String.t(), String.t()) :: :ok
+  defp ensure_real_directory(dir, label) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory}} ->
+        :ok
+
+      other ->
+        raise "#{label} is not a real directory: #{inspect(other)}"
+    end
+  end
+
+  # The placeholder or scratch folder must be a real directory of this user with no access for anyone else.
   # A link or a shared directory there could put another person's files in front of the session.
-  @spec verify_placeholder(String.t()) :: :ok
-  defp verify_placeholder(root) do
+  @spec verify_private_dir(String.t(), String.t()) :: :ok
+  defp verify_private_dir(root, label) do
     case File.lstat(root) do
       {:ok, %File.Stat{type: :directory, mode: mode}} when Bitwise.band(mode, 0o077) == 0 ->
         :ok
 
       other ->
-        raise "the private root for a session without a folder is not private: #{inspect(other)}"
+        raise "#{label} is not private: #{inspect(other)}"
+    end
+  end
+
+  @spec valid_scratch_id?(String.t()) :: boolean()
+  defp valid_scratch_id?(id) do
+    id != "" and id not in [".", ".."] and byte_size(id) <= 255 and
+      not String.contains?(id, ["/", "\\", <<0>>]) and printable_path?(id)
+  end
+
+  @spec inside_scratch_base?(String.t()) :: boolean()
+  defp inside_scratch_base?(dir) do
+    with {:ok, canonical_base} <- Root.canonical_path(scratch_base_dir()),
+         {:ok, canonical_dir} <- Root.canonical_path(dir) do
+      String.starts_with?(canonical_dir, canonical_base <> "/")
+    else
+      _unavailable -> false
+    end
+  end
+
+  @spec remove_empty_dir(String.t()) :: :ok | :kept
+  defp remove_empty_dir(dir) do
+    case File.rmdir(dir) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, _not_empty_or_failed} -> :kept
+    end
+  end
+
+  @spec check_raw_target(String.t()) :: :ok | {:error, :invalid_path}
+  defp check_raw_target(""), do: {:error, :invalid_path}
+
+  defp check_raw_target(trimmed) do
+    home_relative? = trimmed == "~" or String.starts_with?(trimmed, "~/")
+    absolute? = Path.type(trimmed) == :absolute
+
+    if (home_relative? or absolute?) and printable_path?(trimmed),
+      do: :ok,
+      else: {:error, :invalid_path}
+  end
+
+  @spec expand_target(String.t()) :: String.t()
+  defp expand_target(trimmed) do
+    trimmed
+    |> Project.expand_home()
+    |> Path.expand()
+  end
+
+  # Resolves symlinks on the deepest existing ancestor so a symlink to `~` or `/` is caught even
+  # when the new leaf directory does not exist yet.
+  @spec resolve_target_canonical(String.t()) :: {:ok, String.t()} | {:error, :invalid_path}
+  defp resolve_target_canonical(path) do
+    resolve_ancestor(path, [])
+  end
+
+  @spec resolve_ancestor(String.t(), [String.t()]) :: {:ok, String.t()} | {:error, :invalid_path}
+  defp resolve_ancestor(current, tail) do
+    case Root.canonical_path(current) do
+      {:ok, canonical} ->
+        {:ok, Enum.reduce(tail, canonical, &Path.join(&2, &1))}
+
+      {:error, _missing} ->
+        parent = Path.dirname(current)
+
+        if parent == current do
+          {:error, :invalid_path}
+        else
+          resolve_ancestor(parent, [Path.basename(current) | tail])
+        end
+    end
+  end
+
+  @spec check_not_broad(String.t()) :: :ok | {:error, {:too_broad, String.t()}}
+  defp check_not_broad(canonical) do
+    if Trust.broad?(canonical),
+      do: {:error, {:too_broad, canonical}},
+      else: :ok
+  end
+
+  @spec classify_move_target(String.t()) ::
+          {:ok, move_target()} | {:error, {:not_a_directory, String.t()}}
+  defp classify_move_target(canonical) do
+    case File.stat(canonical) do
+      {:ok, %File.Stat{type: :directory}} -> {:ok, {:existing, canonical}}
+      {:ok, %File.Stat{}} -> {:error, {:not_a_directory, canonical}}
+      {:error, :enoent} -> {:ok, {:create, canonical}}
+      {:error, _other} -> {:error, {:not_a_directory, canonical}}
     end
   end
 
