@@ -239,9 +239,19 @@ impl NewProjectModal {
         self.inner.root.clone().upcast()
     }
 
-    /// Returns true while the dialog is visible and its path entry owns keyboard focus.
+    /// Returns true while the dialog is visible (it owns all keyboard input while open).
     pub fn owns_input(&self) -> bool {
-        self.inner.root.is_visible() && self.inner.entry.has_focus()
+        self.inner.root.is_visible()
+    }
+
+    /// Handles a window-level key press while the modal is open so no keys leak to surfaces behind it.
+    /// Returns `None` when hidden.
+    pub fn route_key_press(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        self.inner.route_key_press(keyval, state)
     }
 
     /// Updates dialog visibility and content from the latest published `Chrome`.
@@ -323,7 +333,8 @@ impl ModalInner {
                 .action(change_action(entry.text().as_str().as_bytes().to_vec()));
         });
 
-        // Entry keys: Escape / Ctrl-G cancels, Return submits
+        // Modal Capture-phase key handling on root: Escape / Ctrl-G cancels from anywhere inside the modal,
+        // Return submits only while the path entry has focus, and keys never leak behind the dialog.
         let key_ctrl = gtk::EventControllerKey::new();
         key_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
@@ -331,22 +342,11 @@ impl ModalInner {
             let Some(inner) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
-                && state.contains(gdk::ModifierType::CONTROL_MASK)
-                && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
-            if keyval == gdk::Key::Escape || is_ctrl_g {
-                inner.sink.action(cancel_action());
-                return glib::Propagation::Stop;
-            }
-            if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
-                if !inner.submitting.get() && inner.can_submit.get() {
-                    inner.sink.action(submit_action());
-                }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
+            inner
+                .route_key_press(keyval, state)
+                .unwrap_or(glib::Propagation::Proceed)
         });
-        self.entry.add_controller(key_ctrl);
+        self.root.add_controller(key_ctrl);
 
         let weak = Rc::downgrade(self);
         self.cancel_btn.connect_clicked(move |_| {
@@ -364,6 +364,38 @@ impl ModalInner {
                 inner.sink.action(submit_action());
             }
         });
+    }
+
+    fn route_key_press(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        if !self.root.is_visible() {
+            return None;
+        }
+        let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
+            && state.contains(gdk::ModifierType::CONTROL_MASK)
+            && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
+        if keyval == gdk::Key::Escape || is_ctrl_g {
+            self.sink.action(cancel_action());
+            return Some(glib::Propagation::Stop);
+        }
+        if self.entry.has_focus() {
+            if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
+                if !self.submitting.get() && self.can_submit.get() {
+                    self.sink.action(submit_action());
+                }
+                return Some(glib::Propagation::Stop);
+            }
+            return Some(glib::Propagation::Proceed);
+        }
+        if self.cancel_btn.has_focus() || self.submit_btn.has_focus() {
+            return Some(glib::Propagation::Proceed);
+        }
+        // When focus is outside modal widgets (for example while `entry` is insensitive during submitting),
+        // swallow keys so nothing leaks behind the modal to the editor.
+        Some(glib::Propagation::Stop)
     }
 
     fn render(&self, modal: &GuiNewProjectModal, state: ModalVisualState) {

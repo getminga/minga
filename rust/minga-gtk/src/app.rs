@@ -1143,11 +1143,13 @@ impl Shell {
             ) {
                 return propagation;
             }
-            if shell.new_project_modal.owns_input()
-                || shell
-                    .home_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.home_composer_owns_input())
+            if let Some(propagation) = shell.new_project_modal.route_key_press(keyval, state) {
+                return propagation;
+            }
+            if shell
+                .home_panel
+                .as_ref()
+                .is_some_and(|panel| panel.home_composer_owns_input())
             {
                 return glib::Propagation::Proceed;
             }

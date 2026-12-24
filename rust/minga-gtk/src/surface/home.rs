@@ -733,7 +733,7 @@ impl HomeInner {
         });
         self.composer_view.add_controller(focus_ctrl);
 
-        // Composer Capture-phase key handling (Return, Alt+Return, Escape, Tab)
+        // Composer Capture-phase key handling (Return, Alt+Return, Shift+Return, Escape, Tab)
         let key_ctrl = gtk::EventControllerKey::new();
         key_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
@@ -750,7 +750,7 @@ impl HomeInner {
                 return glib::Propagation::Stop;
             }
             if is_return {
-                if state.contains(gdk::ModifierType::ALT_MASK) {
+                if state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK) {
                     inner
                         .sink
                         .action(GuiAction::EmptyStateComposerInsertNewline);
@@ -851,7 +851,9 @@ impl HomeInner {
             let mut font = pango::FontDescription::new();
             font.set_family("Instrument Serif,serif");
             font.set_style(pango::Style::Italic);
-            font.set_absolute_size(f64::from(metrics::home::WORDMARK_SIZE_PX * pango::SCALE));
+            font.set_absolute_size(
+                f64::from(metrics::home::WORDMARK_SIZE_PX) * f64::from(pango::SCALE),
+            );
             let attrs = pango::AttrList::new();
             attrs.insert(pango::AttrFontDesc::new(&font));
             wordmark.set_attributes(Some(&attrs));
@@ -1042,8 +1044,14 @@ impl HomeInner {
             .set_min_content_height(composer_height_for_lines(line_count));
 
         self.applying_focus.set(true);
-        if focused && !self.composer_view.has_focus() {
-            self.composer_view.grab_focus();
+        if focused {
+            if !self.composer_view.has_focus() {
+                self.composer_view.grab_focus();
+            }
+        } else if self.composer_view.has_focus()
+            && let Some(root) = self.composer_view.root()
+        {
+            root.set_focus(None::<&gtk::Widget>);
         }
         self.applying_focus.set(false);
 
