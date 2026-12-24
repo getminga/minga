@@ -875,10 +875,10 @@ impl OnboardingSurface {
             .spacing(metrics::spacing::LG as i32)
             .build();
 
-        // Step 1: Keys 12-column grid (7:5 wide, 12-col stacked below 840 px) without minimum-width locks.
+        // Step 1: Keys 12-column grid (7:5 wide with margin gap, 12-col stacked below 840 px), matching `home.rs`.
         let keys_grid = gtk::Grid::builder()
             .column_homogeneous(true)
-            .column_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .column_spacing(0)
             .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
             .valign(gtk::Align::Start)
             .hexpand(true)
@@ -899,7 +899,7 @@ impl OnboardingSurface {
         // Step 2: Appearance 12-column grid (persistent interactive controls inside `appearance_left`)
         let appearance_grid = gtk::Grid::builder()
             .column_homogeneous(true)
-            .column_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .column_spacing(0)
             .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
             .valign(gtk::Align::Start)
             .hexpand(true)
@@ -1293,12 +1293,30 @@ fn place_two_columns(
     let right_fr = metrics::onboarding::COLUMN_RIGHT_FR;
     let total_fr = left_fr + right_fr;
     if collapsed {
+        left.set_margin_end(0);
+        right.set_margin_start(0);
         grid.attach(left, 0, 0, total_fr, 1);
         grid.attach(right, 0, 1, total_fr, 1);
     } else {
+        let half_gap_l = (metrics::onboarding::COLUMN_GAP_PX / 2) as i32;
+        let half_gap_r = (metrics::onboarding::COLUMN_GAP_PX as i32) - half_gap_l;
+        left.set_margin_end(half_gap_l);
+        right.set_margin_start(half_gap_r);
         grid.attach(left, 0, 0, left_fr, 1);
         grid.attach(right, left_fr, 0, right_fr, 1);
     }
+}
+
+fn horizontal_code_scroller(child: &gtk::Box) -> gtk::ScrolledWindow {
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(false)
+        .hexpand(true)
+        .build();
+    scroller.set_child(Some(child));
+    scroller
 }
 
 impl OnboardingInner {
@@ -1581,14 +1599,20 @@ impl OnboardingInner {
         let max_w = metrics::onboarding::MAX_WIDTH_PX as i32;
         let side = ((width - pad - max_w).max(0)) / 2;
         for inner in [header_inner, body_inner, footer_inner] {
-            inner.set_margin_start(side);
-            inner.set_margin_end(side);
+            if inner.margin_start() != side {
+                inner.set_margin_start(side);
+            }
+            if inner.margin_end() != side {
+                inner.set_margin_end(side);
+            }
         }
 
         let collapsed = is_collapsed(width);
         let prev = self.collapsed.replace(collapsed);
-        self.header_subtitle
-            .set_visible(!collapsed && !self.header_subtitle.label().is_empty());
+        let show_sub = !collapsed && !self.header_subtitle.label().is_empty();
+        if self.header_subtitle.is_visible() != show_sub {
+            self.header_subtitle.set_visible(show_sub);
+        }
 
         if prev != collapsed {
             place_two_columns(
@@ -2447,7 +2471,7 @@ impl OnboardingInner {
             ligatures_enabled,
             false,
         ));
-        card.append(&code_body);
+        card.append(&horizontal_code_scroller(&code_body));
 
         // Ligature specimen strip
         let lig_strip = gtk::Box::builder()
@@ -2476,6 +2500,7 @@ impl OnboardingInner {
             .xalign(0.0)
             .hexpand(true)
             .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
             .css_classes([ligature_css_class(ligatures_enabled)])
             .build();
         apply_code_font(&specimen, family_list, font_size_pt);
@@ -2603,7 +2628,7 @@ impl OnboardingInner {
             ligatures_enabled,
             true,
         ));
-        card.append(&body);
+        card.append(&horizontal_code_scroller(&body));
         card
     }
 
