@@ -534,20 +534,16 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{pending_home_draft: draft}} when is_binary(draft) and draft != "" ->
         state
-        |> Conversations.update(id, &Conversation.set_pending_home_draft(&1, nil))
+        |> Conversations.update(id, fn entry ->
+          entry
+          |> Conversation.set_pending_home_draft(nil)
+          |> Conversation.set_status(:error)
+        end)
         |> MingaEditor.Commands.AgentSession.restore_home_draft(id, draft)
 
       _other ->
         state
     end
-  end
-
-  def background_conversation_event(
-        state,
-        id,
-        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running}}
-      ) do
-    Conversations.update(state, id, &Conversation.set_pending_home_draft(&1, nil))
   end
 
   def background_conversation_event(
@@ -573,7 +569,13 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, _id, _event), do: state
+  def background_conversation_event(state, id, event) do
+    if MingaEditor.Commands.AgentSession.settles_pending_home_draft?(event) do
+      Conversations.update(state, id, &Conversation.set_pending_home_draft(&1, nil))
+    else
+      state
+    end
+  end
 
   @spec end_conversation(EditorState.t(), String.t(), pid(), term()) :: EditorState.t()
   defp end_conversation(state, id, pid, reason) do
@@ -600,9 +602,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       {:ok, %Conversation{session: ^pid, ui: _ui, remote_driver: driver}} ->
         if driver, do: MingaEditor.Remote.SessionClient.Attachment.retire(driver)
 
-        state
-        |> MingaEditor.Commands.AgentSession.restore_pending_home_draft(pid)
-        |> finish_conversation(id, pid, reason)
+        state =
+          if abnormal_session_exit?(reason),
+            do: MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid),
+            else: MingaEditor.Commands.AgentSession.clear_pending_home_draft(state, pid)
+
+        finish_conversation(state, id, pid, reason)
 
       :error ->
         MingaEditor.Commands.BufferManagement.handle_agent_session_down(state, pid, reason)
@@ -611,6 +616,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         state
     end
   end
+
+  @spec abnormal_session_exit?(term()) :: boolean()
+  defp abnormal_session_exit?(reason) when reason in [:normal, :shutdown], do: false
+  defp abnormal_session_exit?({:shutdown, _detail}), do: false
+  defp abnormal_session_exit?(_reason), do: true
 
   @spec finish_conversation(EditorState.t(), String.t(), pid(), term()) ::
           EditorState.t()

@@ -514,7 +514,8 @@ defmodule MingaEditor.State.Launchpad do
   defp extension_unavailable_reason(provider_id, label) do
     case safe_registry_lookup(provider_id) do
       {:ok, %{status: %{availability: {:unavailable, _reason, remedy}}}} ->
-        "#{label} cannot send: #{remedy}"
+        bounded = Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes(remedy, 200)
+        "#{label} cannot send: #{bounded}"
 
       {:error, :disabled} ->
         "#{label} is disabled."

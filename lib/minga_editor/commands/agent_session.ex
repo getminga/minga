@@ -371,6 +371,29 @@ defmodule MingaEditor.Commands.AgentSession do
 
   def clear_pending_home_draft(state, _session), do: state
 
+  @doc "Returns true when `event` proves the initial Home request settled or produced work."
+  @spec settles_pending_home_draft?(term()) :: boolean()
+  def settles_pending_home_draft?({:display_status_changed, :idle}), do: true
+  def settles_pending_home_draft?({:status_changed, :idle}), do: true
+
+  def settles_pending_home_draft?(
+        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running}}
+      ),
+      do: true
+
+  def settles_pending_home_draft?({:tool_executing, _id, _name, _args}), do: true
+  def settles_pending_home_draft?({:approval_pending, _approval}), do: true
+  def settles_pending_home_draft?({:question_requested, _target, _question}), do: true
+  def settles_pending_home_draft?(_event), do: false
+
+  @doc "Clears a pending Home draft if `event` proves the initial Home request settled or produced work."
+  @spec maybe_clear_pending_home_draft(state(), pid() | nil, term()) :: state()
+  def maybe_clear_pending_home_draft(state, session, event) do
+    if settles_pending_home_draft?(event),
+      do: clear_pending_home_draft(state, session),
+      else: state
+  end
+
   @doc "Clears a previously restored Home draft if the composer still matches `draft` verbatim."
   @spec clear_matching_home_draft(state(), String.t(), String.t()) :: state()
   def clear_matching_home_draft(state, id, draft)
