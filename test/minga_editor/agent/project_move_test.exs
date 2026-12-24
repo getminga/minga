@@ -1412,6 +1412,335 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session) == {:project, canon_source}
       refute File.exists?(uncreated_target)
     end
+
+    test "blocks closed saved pending edits in scratch, plain folder without ReviewIndex, and symlinked project root",
+         %{tmp_dir: dir} do
+      swap_dir = Path.join(dir, "no-index-swap")
+      events = :"project_move_no_index_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Events, name: events})
+      dest = Path.join(dir, "clean-dest")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+      base = make_state(dir)
+
+      base = %{
+        base
+        | session: EditorSessionState.new(swap_dir: swap_dir),
+          extension_surfaces: %{base.extension_surfaces | events_registry: events}
+      }
+
+      # (a) Scratch folder with closed saved pending edit and no ReviewIndex.
+      scratch_id = "session-scratch-closed-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(scratch_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      scratch_file = Path.join(scratch_dir, "draft.ex")
+      save_closed_minga_edit(scratch_file, scratch_id, swap_dir, events)
+
+      scratch_session =
+        start_session(
+          session_id: scratch_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      scratch_state = attach_session(base, scratch_id, scratch_session)
+
+      refused_scratch_open = scratch_state |> ProjectMove.open() |> await_event()
+
+      assert refused_scratch_open.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in scratch folder before moving this chat."
+
+      refused_scratch_tool =
+        scratch_state
+        |> ProjectMove.handle_tool_request(scratch_id, canon_dest, false)
+        |> await_event()
+
+      assert refused_scratch_tool.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in scratch folder before moving this chat."
+
+      assert Session.working_folder(scratch_session) == scratch
+
+      # (b) Plain folder (not a git project, no ReviewIndex started) with closed saved pending edit.
+      plain_id = "session-plain-closed-#{System.unique_integer([:positive])}"
+      plain_dir = Path.join(dir, "plain-notes")
+      File.mkdir_p!(plain_dir)
+      {:ok, canon_plain} = Minga.Project.Root.canonical_path(plain_dir)
+      plain_file = Path.join(canon_plain, "note.md")
+      save_closed_minga_edit(plain_file, plain_id, swap_dir, events)
+
+      plain_session =
+        start_session(
+          session_id: plain_id,
+          provider_opts: [working_folder: {:folder, canon_plain}, project_root: canon_plain]
+        )
+
+      plain_state = attach_session(base, plain_id, plain_session)
+
+      refused_plain = plain_state |> ProjectMove.open() |> await_event()
+
+      assert refused_plain.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in plain-notes before moving this chat."
+
+      refused_plain_tool =
+        plain_state
+        |> ProjectMove.handle_tool_request(plain_id, canon_dest, false)
+        |> await_event()
+
+      assert refused_plain_tool.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in plain-notes before moving this chat."
+
+      assert Session.working_folder(plain_session) == {:folder, canon_plain}
+
+      # (c) Symlinked project root with closed saved pending edit under the real path and no ReviewIndex.
+      sym_id = "session-symlink-closed-#{System.unique_integer([:positive])}"
+      real_proj = Path.join(dir, "real-proj")
+      sym_proj = Path.join(dir, "sym-proj")
+      File.mkdir_p!(Path.join(real_proj, ".git"))
+      File.ln_s!(real_proj, sym_proj)
+      {:ok, canon_real} = Minga.Project.Root.canonical_path(real_proj)
+
+      sym_file = Path.join(canon_real, "lib.ex")
+      save_closed_minga_edit(sym_file, sym_id, swap_dir, events)
+
+      sym_session =
+        start_session(
+          session_id: sym_id,
+          provider_opts: [working_folder: {:project, sym_proj}, project_root: sym_proj]
+        )
+
+      sym_state = attach_session(base, sym_id, sym_session)
+
+      refused_sym = sym_state |> ProjectMove.open() |> await_event()
+
+      assert refused_sym.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in sym-proj before moving this chat."
+
+      assert Session.working_folder(sym_session) == {:project, sym_proj}
+    end
+
+    test "fails closed when an open buffer fails inspection with a non-noproc exit and ignores cleanly-gone noproc buffers",
+         %{tmp_dir: dir} do
+      session_id = "session-unavailable-buf-#{System.unique_integer([:positive])}"
+      proj = Path.join(dir, "unavail-proj")
+      dest = Path.join(dir, "unavail-dest")
+      File.mkdir_p!(Path.join(proj, ".git"))
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, canon_proj} = Minga.Project.Root.canonical_path(proj)
+      {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_proj}, project_root: canon_proj]
+        )
+
+      # Non-noproc exit during BufferProcess.prepare_task_reject/3 must fail closed.
+      crashing_buf =
+        spawn(fn ->
+          receive do
+            {:"$gen_call", _from, _req} -> exit(:boom)
+          end
+        end)
+
+      refused =
+        ProjectMove.check_open_eligibility(session_id, session, %{
+          displayed_pending?: false,
+          buffers: [crashing_buf],
+          events_registry: Minga.Events.default_registry(),
+          acquire_opts: [swap_dir: nil]
+        })
+
+      assert refused == {:error, {:unreviewed_edits, "unavail-proj"}}
+
+      # A cleanly exited (:noproc) buffer does not block when no persisted review exists.
+      gone_buf = spawn(fn -> :ok end)
+      mon = Process.monitor(gone_buf)
+      assert_receive {:DOWN, ^mon, :process, ^gone_buf, :normal}
+
+      assert {:ok, {:project, ^canon_proj}} =
+               ProjectMove.check_open_eligibility(session_id, session, %{
+                 displayed_pending?: false,
+                 buffers: [gone_buf],
+                 events_registry: Minga.Events.default_registry(),
+                 acquire_opts: [swap_dir: nil]
+               })
+
+      # Confirm move still succeeds when cleanly gone buffer is ignored.
+      assert {:ok, ^canon_dest, false, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_proj},
+                 {:existing, canon_dest},
+                 false
+               )
+    end
+
+    test "ignores stale open_checked and prepared events on switched chat, replaced session pid, or open modal",
+         %{tmp_dir: dir} do
+      id_a = "session-stale-a-#{System.unique_integer([:positive])}"
+      id_b = "session-stale-b-#{System.unique_integer([:positive])}"
+      {:scratch, dir_a} = scratch_a = WorkingFolder.scratch(id_a)
+      {:scratch, dir_b} = scratch_b = WorkingFolder.scratch(id_b)
+      File.write!(Path.join(dir_a, "proto.ex"), "defmodule Proto do end\n")
+
+      on_exit(fn ->
+        File.rm_rf(dir_a)
+        File.rm_rf(dir_b)
+      end)
+
+      session_a =
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: scratch_a, project_root: dir_a]
+        )
+
+      session_b =
+        start_session(
+          session_id: id_b,
+          provider_opts: [working_folder: scratch_b, project_root: dir_b]
+        )
+
+      dest = Path.join(dir, "stale-dest")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+      # 1. Switched chat: stale :open_checked and :prepared for id_a while id_b is focused.
+      switched_state =
+        make_state(dir)
+        |> attach_session(id_a, session_a)
+        |> attach_session(id_b, session_b)
+
+      assert switched_state ==
+               ProjectMove.receive_event(
+                 switched_state,
+                 {:open_checked, id_a, session_a, {:ok, scratch_a}}
+               )
+
+      assert switched_state ==
+               ProjectMove.receive_event(
+                 switched_state,
+                 {:prepared, id_a, session_a, canon_dest, :prompt,
+                  {:ready, scratch_a, {:existing, canon_dest}}}
+               )
+
+      assert Session.working_folder(session_a) == scratch_a
+
+      # 2. Replaced session pid: stale :open_checked and :prepared (:tool and :prompt) with old pid.
+      replacement =
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: scratch_a, project_root: dir_a]
+        )
+
+      replaced_state =
+        make_state(dir)
+        |> attach_session(id_a, replacement)
+
+      assert replaced_state ==
+               ProjectMove.receive_event(
+                 replaced_state,
+                 {:open_checked, id_a, session_a, {:ok, scratch_a}}
+               )
+
+      assert replaced_state ==
+               ProjectMove.receive_event(
+                 replaced_state,
+                 {:prepared, id_a, session_a, canon_dest, :tool,
+                  {:ready, scratch_a, {:existing, canon_dest}}}
+               )
+
+      assert Session.working_folder(session_a) == scratch_a
+      assert Session.working_folder(replacement) == scratch_a
+
+      # 3. Open modal: do not open MovePrompt or MoveToProjectConfirm over an active modal.
+      with_modal =
+        ProjectCommands.execute(attach_session(make_state(dir), id_a, session_a), :project_new)
+
+      assert {:new_project, _} = with_modal.shell_runtime.state.modal
+
+      after_open_checked =
+        ProjectMove.receive_event(with_modal, {:open_checked, id_a, session_a, {:ok, scratch_a}})
+
+      assert {:new_project, _} = after_open_checked.shell_runtime.state.modal
+
+      pending = %{
+        session: session_a,
+        session_id: id_a,
+        source: scratch_a,
+        target: {:existing, canon_dest},
+        scratch_entries: ["proto.ex"],
+        origin: :tool
+      }
+
+      after_confirm =
+        ProjectMove.receive_event(
+          with_modal,
+          {:prepared, id_a, session_a, canon_dest, :tool, {:prompt_scratch_confirm, pending}}
+        )
+
+      assert {:new_project, _} = after_confirm.shell_runtime.state.modal
+    end
+
+    test "refuses and cleans up newly created directory and .git repo when a refreshed check detects a late pending edit",
+         %{tmp_dir: dir} do
+      session_id = "session-mid-create-race-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "mid-create-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      late_file = Path.join(canon_source, "mid_create.ex")
+      File.write!(late_file, "initial\n")
+      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :mid_create_buf)
+
+      initial_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      parent_missing = Path.join(dir, "new-parent")
+      nested_target = Path.join(parent_missing, "mid-create-target")
+
+      # Simulate an edit arriving in a newly opened buffer while ensure_project_dir was running.
+      refresh_fn = fn ->
+        :ok =
+          BufferProcess.apply_edit(
+            late_buf,
+            0,
+            0,
+            0,
+            0,
+            "late ",
+            EditSource.minga(session_id, "mid-create-call")
+          )
+
+        %{initial_context | buffers: [late_buf]}
+      end
+
+      assert {:error, {:unreviewed_edits, "mid-create-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, nested_target},
+                 false,
+                 session_id: session_id,
+                 review_context: initial_context,
+                 refresh_review_context: refresh_fn
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(nested_target)
+      refute File.exists?(parent_missing)
+      assert File.dir?(dir)
+    end
   end
 
   defp save_closed_minga_edit(path, session_id, swap_dir, events) do
