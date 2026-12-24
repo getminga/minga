@@ -1002,46 +1002,327 @@ struct FocusReplayWindowTests {
             }
         }
 
-        // Case 1: global `j` from no focused control cycles theme, then Return passes through to BEAM (Finish).
+        // Case 1: global `j` from no focused control cycles theme, then Return immediately passes through (no echo needed).
         sendKey(keyCode: 38, chars: "j")
         try await waitUntil("global j cycled theme; actions=\(actions.snapshot())") {
             actions.snapshot().contains(.onboardingSetTheme(themeID: "catppuccin_latte"))
         }
-        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
-            stepIndex: 1,
-            theme: "catppuccin_latte",
-            customFontSelected: false,
-            fontSize: 13
-        ))
-        try await Task.sleep(for: .milliseconds(20))
         let themesAfterGlobalMove = countThemeActions()
-
         sendKey(keyCode: 36, chars: "\r")
-        try await waitUntil("Return after global j forwarded to BEAM; actions=\(actions.snapshot())") {
+        try await waitUntil("Return after global j (no echo) forwarded to BEAM; actions=\(actions.snapshot())") {
             countReturnKeyPresses() == 1
         }
         #expect(countThemeActions() == themesAfterGlobalMove)
 
-        // Case 2: Tab onto a theme card, press `j` to cycle to astrodark, echo it, then Return still finishes.
+        // Case 2: Tab onto a theme card, press `j`, then Return immediately passes through (no echo needed).
         sendKey(keyCode: 48, chars: "\t") // theme 0
-        sendKey(keyCode: 38, chars: "j") // cycles catppuccin_latte -> astrodark
-        try await waitUntil("focused j cycled theme to astrodark; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingSetTheme(themeID: "astrodark"))
+        sendKey(keyCode: 38, chars: "j")
+        try await waitUntil("focused j cycled theme; actions=\(actions.snapshot())") {
+            countThemeActions() == themesAfterGlobalMove + 1
         }
-        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
-            stepIndex: 1,
-            theme: "astrodark",
-            customFontSelected: false,
-            fontSize: 13
-        ))
-        try await Task.sleep(for: .milliseconds(20))
         let themesAfterFocusedMove = countThemeActions()
-
         sendKey(keyCode: 36, chars: "\r")
-        try await waitUntil("Return after focused j forwarded to BEAM; actions=\(actions.snapshot())") {
+        try await waitUntil("Return after focused j (no echo) forwarded to BEAM; actions=\(actions.snapshot())") {
             countReturnKeyPresses() == 2
         }
         #expect(countThemeActions() == themesAfterFocusedMove)
+
+        // Case 3: Keys step — Tab onto selected Vim, press `j`, BEAM switches to CUA while focus stays on Vim (0),
+        // then Return must still advance (Next) without reverting to Vim.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 0
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        host.layoutSubtreeIfNeeded()
+        sendKey(keyCode: 48, chars: "\t") // editingModel 0 (Vim)
+        sendKey(keyCode: 38, chars: "j") // forwarded to BEAM to switch to CUA
+        try await waitUntil("Keys j forwarded to BEAM; actions=\(actions.snapshot())") {
+            actions.snapshot().contains {
+                if case .keyPress(let codepoint, let modifiers, _, _) = $0 {
+                    return codepoint == 106 && modifiers == 0
+                }
+                return false
+            }
+        }
+        // Apply BEAM echo switching editingModel to CUA (1) while keyboard focus remains on .editingModel(0).
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 1
+        ))
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return on Keys (CUA echoed, focus on Vim) forwarded to BEAM; actions=\(actions.snapshot())") {
+            countReturnKeyPresses() == 3
+        }
+        let revertedToVim = actions.snapshot().contains(.onboardingSetEditingModel(editingModel: 0))
+        #expect(!revertedToVim)
+    }
+
+    @Test("Onboarding font size draft and field identity survive resizing across the 840 pt breakpoint")
+    func onboardingFontSizeDraftSurvivesResizeAcrossBreakpoint() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_resize_draft")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 900, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 900, height: 700))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+
+        func findField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == "onboarding.fontSize" {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Tab to fontSizeField: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField.
+        for _ in 0..<7 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        var initialField: NSTextField?
+        try await waitUntil("fontSizeField focused") {
+            guard let field = findField(in: host),
+                  window.firstResponder === field || window.firstResponder === field.currentEditor()
+            else { return false }
+            initialField = field
+            return true
+        }
+        let field = try #require(initialField)
+        if let editorView = field.currentEditor() {
+            editorView.selectAll(nil)
+            editorView.insertText("18")
+        } else {
+            field.stringValue = "18"
+        }
+
+        // Shrink across the 840 pt breakpoint while editing.
+        window.setContentSize(NSSize(width: 700, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 700, height: 700))
+        try await Task.sleep(for: .milliseconds(40))
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        let fieldAfterShrink = try #require(findField(in: host))
+        #expect(fieldAfterShrink === field)
+        let textAfterShrink = fieldAfterShrink.currentEditor()?.string ?? fieldAfterShrink.stringValue
+        #expect(textAfterShrink == "18")
+
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("submitted 18 after shrinking across 840 pt; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontSize(fontSize: 18))
+        }
+
+        // Re-focus, edit to 20, grow back across 840 pt, and submit.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: false,
+            fontSize: 18
+        ))
+        _ = window.makeFirstResponder(fieldAfterShrink)
+        try await waitUntil("fontSizeField refocused") {
+            window.firstResponder === fieldAfterShrink || window.firstResponder === fieldAfterShrink.currentEditor()
+        }
+        if let editorView = fieldAfterShrink.currentEditor() {
+            editorView.selectAll(nil)
+            editorView.insertText("20")
+        } else {
+            fieldAfterShrink.stringValue = "20"
+        }
+        window.setContentSize(NSSize(width: 900, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 900, height: 700))
+        try await Task.sleep(for: .milliseconds(40))
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        let fieldAfterGrow = try #require(findField(in: host))
+        #expect(fieldAfterGrow === field)
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("submitted 20 after growing across 840 pt; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontSize(fontSize: 20))
+        }
+    }
+
+    @Test("Onboarding font picker skips uninstalled fonts when cycling")
+    func onboardingFontPickerSkipsUninstalledFonts() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_skip_uninstalled_fonts")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let unavailableOptions = [
+            OnboardingFontOption(name: "JetBrains Mono", bundled: true, installed: false, selected: false),
+            OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: true),
+        ]
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            customFontSelected: false,
+            fontOptions: unavailableOptions
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Tab to fontPicker: theme(0,1,2) -> ligatures -> fontPicker.
+        for _ in 0..<5 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        // Down arrow from Menlo skips uninstalled JetBrains Mono and selects Custom font….
+        sendKey(keyCode: 125, chars: "\u{F701}")
+        try await waitUntil("wrapped to Custom font…; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: ""))
+        }
+        #expect(!actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "JetBrains Mono")))
+
+        // Simulate custom font active, Shift+Tab back to fontPicker, and Up arrow returns to Menlo.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            customFontSelected: true,
+            fontOptions: [
+                OnboardingFontOption(name: "JetBrains Mono", bundled: true, installed: false, selected: false),
+                OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: false),
+            ]
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        host.layoutSubtreeIfNeeded()
+        // customFontField -> fontSizeIncrease -> fontSizeField -> fontSizeDecrease -> fontPicker
+        for _ in 0..<4 {
+            // AppKit delivers Shift+Tab to NSTextView as U+0019 (backtab); using "\t" triggers insertTab.
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+                isARepeat: false, keyCode: 48
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("returned to Menlo; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "Menlo"))
+        }
+        #expect(!actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "JetBrains Mono")))
     }
 
     @Test("Onboarding Keys preview omits unbound Vim chords while keeping bound commands visible")

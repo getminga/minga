@@ -504,7 +504,8 @@ public enum PreviewFixtures {
         fontZoomHint: String = "⌘+ and ⌘- zoom live anytime",
         saveError: String = "",
         newProjectVimKey: String = "SPC p n",
-        reviewVimKey: String = "SPC a r"
+        reviewVimKey: String = "SPC a r",
+        fontOptions: [OnboardingFontOption]? = nil
     ) -> OnboardingSnapshot {
         let isCUA = editingModel == 1
         let isAppearance = stepIndex == 1
@@ -631,7 +632,7 @@ public enum PreviewFixtures {
                 OnboardingThemeOption(id: "astrodark", label: "AstroDark", description: "High-contrast deep charcoal canvas", selected: theme == "astrodark"),
             ],
             fontFamily: fontFamily,
-            fontOptions: [
+            fontOptions: fontOptions ?? [
                 OnboardingFontOption(name: "JetBrains Mono", bundled: true, installed: true, selected: !customFontSelected && fontFamily == "JetBrains Mono"),
                 OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: !customFontSelected && fontFamily == "Menlo"),
             ],

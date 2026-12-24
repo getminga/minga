@@ -370,16 +370,14 @@ final class OnboardingKeyboardController {
         }
 
         // Space or Return activates the currently focused control.
-        // Return on an already-selected radio card passes through to the BEAM so the
-        // advertised Finish / Next shortcut still works after moving between options.
+        // Return always passes through to the BEAM on radio cards (theme / editing model)
+        // so the advertised Next / Finish shortcut never depends on echo timing.
         if mods.isEmpty, (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76),
            let focusedControl {
             let isReturn = event.keyCode == 36 || event.keyCode == 76
             if isReturn {
                 switch focusedControl {
-                case .theme(let id) where state.appearance?.theme == id:
-                    return false
-                case .editingModel(let id) where state.keys?.editingModel == id:
+                case .theme, .editingModel:
                     return false
                 default:
                     break
@@ -488,14 +486,15 @@ final class OnboardingKeyboardController {
     }
 
     private func cycleFont(appearance: OnboardingAppearanceSection, delta: Int) {
-        var entries: [String] = appearance.fontOptions.map(\.name)
+        let options = OnboardingFontCard.selectableFontOptions(for: appearance)
+        var entries: [String] = options.map(\.name)
         entries.append("") // Custom font…
         guard !entries.isEmpty else { return }
         let current: Int
         if appearance.customFontSelected {
             current = entries.count - 1
         } else {
-            current = appearance.fontOptions.firstIndex(where: \.selected) ?? 0
+            current = options.firstIndex(where: \.selected) ?? 0
         }
         let next = (current + delta + entries.count) % entries.count
         let family = entries[next]
@@ -1090,23 +1089,19 @@ private struct OnboardingAppearanceStepView: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        if isNarrow {
-            VStack(alignment: .leading, spacing: OnboardingMetrics.columnGap) {
-                formColumn
-                previewColumn(width: contentWidth)
-            }
-        } else {
-            let usable = max(0, contentWidth - OnboardingMetrics.columnGap)
-            let ratioSum = OnboardingMetrics.columnLeadingRatio + OnboardingMetrics.columnTrailingRatio
-            let leftWidth = floor(usable * (OnboardingMetrics.columnLeadingRatio / ratioSum))
-            let rightWidth = max(0, usable - leftWidth)
+        let layout = isNarrow
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: OnboardingMetrics.columnGap))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: OnboardingMetrics.columnGap))
+        let usable = max(0, contentWidth - OnboardingMetrics.columnGap)
+        let ratioSum = OnboardingMetrics.columnLeadingRatio + OnboardingMetrics.columnTrailingRatio
+        let leftWidth = isNarrow ? contentWidth : floor(usable * (OnboardingMetrics.columnLeadingRatio / ratioSum))
+        let rightWidth = isNarrow ? contentWidth : max(0, usable - leftWidth)
 
-            HStack(alignment: .top, spacing: OnboardingMetrics.columnGap) {
-                formColumn
-                    .frame(width: leftWidth, alignment: .topLeading)
-                previewColumn(width: rightWidth)
-                    .frame(width: rightWidth, alignment: .topLeading)
-            }
+        layout {
+            formColumn
+                .frame(width: leftWidth, alignment: .topLeading)
+            previewColumn(width: rightWidth)
+                .frame(width: rightWidth, alignment: .topLeading)
         }
     }
 
@@ -1391,8 +1386,12 @@ struct OnboardingFontCard: View {
         .accessibilityIdentifier("onboarding.fontPicker")
     }
 
+    static func selectableFontOptions(for appearance: OnboardingAppearanceSection) -> [OnboardingFontOption] {
+        appearance.fontOptions.filter(\.installed)
+    }
+
     private func buildFontMenuItems() -> [OnboardingFontMenuItem] {
-        var items = appearance.fontOptions.map { option in
+        var items = Self.selectableFontOptions(for: appearance).map { option in
             OnboardingFontMenuItem(
                 title: fontOptionLabel(option),
                 selected: option.selected,

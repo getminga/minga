@@ -401,4 +401,20 @@ struct OnboardingViewTests {
         reducedHost.layoutSubtreeIfNeeded()
         #expect(reducedHost.bounds.width == 480)
     }
+
+    @Test("OnboardingFontCard excludes uninstalled font options from selection")
+    func excludesUninstalledFonts() throws {
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontOptions: [
+                OnboardingFontOption(name: "JetBrains Mono", bundled: true, installed: false, selected: false),
+                OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: true),
+            ]
+        ))
+        let appearance = try #require(state.appearance)
+        let selectable = OnboardingFontCard.selectableFontOptions(for: appearance)
+        #expect(selectable.map(\.name) == ["Menlo"])
+    }
 }
