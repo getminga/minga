@@ -25,8 +25,8 @@ use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
-    minibuffer, modeline, notifications, panels, picker, popups, task_review, tasks_drawer,
-    which_key,
+    minibuffer, modeline, new_project_modal, notifications, panels, picker, popups, task_review,
+    tasks_drawer, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -151,6 +151,8 @@ pub(crate) struct Shell {
     list_drawers: Vec<Rc<drawers::StructuredListDrawer>>,
     act_menu: Rc<act_menu::ActMenu>,
     picker: picker::Picker,
+    home_panel: Option<Rc<panels::Panel>>,
+    new_project_modal: Rc<new_project_modal::NewProjectModal>,
     drawers_box: gtk::Box,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
@@ -231,10 +233,13 @@ impl Shell {
             Box::new(modeline::Modeline::new(sink.clone())),
         ];
         let mut extension_panels = None;
+        let mut home_panel = None;
         for kind in panels::KINDS {
             let panel = Rc::new(panels::Panel::new(kind, sink.clone()));
             if kind == minga_gtk::surface::SurfaceKind::Extension {
                 extension_panels = Some(Rc::clone(&panel));
+            } else if kind == minga_gtk::surface::SurfaceKind::EmptyState {
+                home_panel = Some(Rc::clone(&panel));
             }
             surfaces.push(Box::new(panel));
         }
@@ -299,12 +304,14 @@ impl Shell {
             })
         };
         let notice = Notice::new();
+        let new_project_modal = Rc::new(new_project_modal::NewProjectModal::new(sink.clone()));
         let (content, drawers_box) = layout(
             &surfaces,
             &list_drawers,
             &popover_popups,
             extension_panels.as_ref(),
             &tasks_drawer,
+            &new_project_modal,
             &resync,
             &error,
             &notice,
@@ -326,6 +333,8 @@ impl Shell {
             list_drawers,
             act_menu,
             picker,
+            home_panel,
+            new_project_modal,
             drawers_box,
             surfaces,
             stylesheet,
@@ -815,6 +824,7 @@ impl Shell {
             for surface in &self.surfaces {
                 surface.present(presented);
             }
+            self.new_project_modal.present(&chrome);
             (
                 chrome.is_switcher_open(),
                 chrome.picker_query_owns_focus(),
@@ -1132,6 +1142,14 @@ impl Shell {
                 state,
             ) {
                 return propagation;
+            }
+            if shell.new_project_modal.owns_input()
+                || shell
+                    .home_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.home_composer_owns_input())
+            {
+                return glib::Propagation::Proceed;
             }
             if let Some(event) = controller.current_event()
                 && shell.ime().key_pressed(&event)
@@ -1607,6 +1625,7 @@ fn layout(
     popover_popups: &[Rc<popups::Popup>],
     extension_panels: Option<&Rc<panels::Panel>>,
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
+    new_project_modal: &Rc<new_project_modal::NewProjectModal>,
     resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
@@ -1713,6 +1732,7 @@ fn layout(
     for widget in window_overlays {
         root.add_overlay(&widget);
     }
+    root.add_overlay(&new_project_modal.widget());
     root.add_overlay(&resync.widget());
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());

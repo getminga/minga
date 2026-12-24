@@ -7,6 +7,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 
 use super::fallback::Placeholder;
+use super::home::HomeSurface;
 use super::popover_card::ExtensionPanelCardsView;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 
@@ -20,6 +21,7 @@ pub const KINDS: [SurfaceKind; 5] = [
 ];
 
 enum PanelInner {
+    Home(HomeSurface),
     ExtensionCards(ExtensionPanelCardsView),
     Placeholder(Placeholder),
 }
@@ -33,6 +35,7 @@ impl Panel {
     pub fn new(kind: SurfaceKind, sink: IntentSink) -> Panel {
         debug_assert!(KINDS.contains(&kind));
         let inner = match kind {
+            SurfaceKind::EmptyState => PanelInner::Home(HomeSurface::new(sink)),
             SurfaceKind::Extension => {
                 PanelInner::ExtensionCards(ExtensionPanelCardsView::new(sink))
             }
@@ -40,6 +43,15 @@ impl Panel {
         };
         Panel { inner }
     }
+
+    /// Returns true while `*home*` is open and its composer input owns keyboard focus.
+    pub fn home_composer_owns_input(&self) -> bool {
+        match &self.inner {
+            PanelInner::Home(home) => home.composer_owns_input(),
+            _ => false,
+        }
+    }
+
     /// Updates available height for docked extension panel extents.
     pub fn set_available_height(&self, height: i32) {
         if let PanelInner::ExtensionCards(view) = &self.inner {
@@ -57,6 +69,7 @@ impl Panel {
     /// Mounts each panel overlay child separately so empty editor space remains click-through.
     pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
         match &self.inner {
+            PanelInner::Home(home) => overlay.add_overlay(&home.widget()),
             PanelInner::ExtensionCards(view) => view.mount_on_overlay(overlay),
             PanelInner::Placeholder(placeholder) => overlay.add_overlay(&placeholder.widget()),
         }
@@ -65,6 +78,7 @@ impl Panel {
     /// Returns the overlay widgets owned by this panel surface.
     pub fn overlay_widgets(&self) -> Vec<gtk::Widget> {
         match &self.inner {
+            PanelInner::Home(home) => vec![home.widget()],
             PanelInner::ExtensionCards(view) => view.overlay_widgets().into(),
             PanelInner::Placeholder(placeholder) => vec![placeholder.widget()],
         }
@@ -74,6 +88,7 @@ impl Panel {
 impl Surface for Panel {
     fn kind(&self) -> SurfaceKind {
         match &self.inner {
+            PanelInner::Home(home) => home.kind(),
             PanelInner::ExtensionCards(view) => view.kind(),
             PanelInner::Placeholder(placeholder) => placeholder.kind(),
         }
@@ -81,6 +96,7 @@ impl Surface for Panel {
 
     fn widget(&self) -> gtk::Widget {
         match &self.inner {
+            PanelInner::Home(home) => home.widget(),
             PanelInner::ExtensionCards(view) => view.widget(),
             PanelInner::Placeholder(placeholder) => placeholder.widget(),
         }
@@ -88,6 +104,7 @@ impl Surface for Panel {
 
     fn present(&self, model: Presented<'_>) {
         match &self.inner {
+            PanelInner::Home(home) => home.present(model),
             PanelInner::ExtensionCards(view) => view.present(model),
             PanelInner::Placeholder(placeholder) => placeholder.present(model),
         }
