@@ -625,16 +625,18 @@ struct MingaMenuCommands: Commands {
         }
     }
 
+    private var editMenuFallbackAllowed: Bool {
+        appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true
+    }
+
     private func routeTextEditingCommand(_ command: NativeTextCommandRouter.Command, fallback: (OutboundActionEncoding) -> Void) {
-        guard appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true else { return }
-        guard !modalOwnsInput || command == .paste else { return }
-        NativeMenuTextRouter.perform(command, encoder: encoder, fallback: fallback)
+        let fallbackAllowed = editMenuFallbackAllowed && (!modalOwnsInput || command == .paste)
+        NativeMenuTextRouter.perform(command, encoder: encoder, fallbackAllowed: fallbackAllowed, fallback: fallback)
     }
 
     private func textEditingCommandIsAvailable(_ command: NativeTextCommandRouter.Command) -> Bool {
-        guard appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true else { return false }
-        guard !modalOwnsInput || command == .paste else { return false }
-        return NativeMenuTextRouter.isAvailable(command, encoder: encoder)
+        let fallbackAvailable = editMenuFallbackAllowed && (!modalOwnsInput || command == .paste)
+        return NativeMenuTextRouter.isAvailable(command, encoder: encoder, fallbackAvailable: fallbackAvailable)
     }
 }
 

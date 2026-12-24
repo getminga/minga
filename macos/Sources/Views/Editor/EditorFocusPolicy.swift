@@ -584,13 +584,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     private func resolvedKind(in window: NSWindow) -> Wire.FocusOwner.Responder? {
         let alreadyFocused = responderForDecodedOwner().map { hasFocus($0, in: window) } ?? false
-        // A mounted picker or Find field can hand focus to the Act menu,
-        // and a mounted Find field can hand focus to a BEAM prompt modal (such as New Project).
+        // A mounted picker or search toolbar field (Find or Replace) can hand focus to the Act menu,
+        // and either search toolbar field can hand focus to a BEAM prompt modal (such as New Project).
         // Do not interrupt marked text or an unrelated native text lease.
         let searchHasFocus = searchQuery.map { hasFocus($0, in: window) } == true
+        let searchReplaceHasFocus = SearchToolbar.isReplaceFieldResponder(window.firstResponder)
         let pickerHasFocus = pickerQuery.map { hasFocus($0, in: window) } == true
-        let overlayFieldHandsOff = ((decodedOwner?.ownsActMenu == true && (pickerHasFocus || searchHasFocus))
-            || (decodedOwner?.ownsPrompt == true && searchHasFocus))
+        let searchToolbarHasFocus = searchHasFocus || searchReplaceHasFocus
+        let overlayFieldHandsOff = ((decodedOwner?.ownsActMenu == true && (pickerHasFocus || searchToolbarHasFocus))
+            || (decodedOwner?.ownsPrompt == true && searchToolbarHasFocus))
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
             && PopoverCardView.isNativeDocumentResponder(window.firstResponder)

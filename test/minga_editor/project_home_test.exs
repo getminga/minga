@@ -1564,6 +1564,63 @@ defmodule MingaEditor.ProjectHomeTest do
       assert after_esc.shell_runtime.state.modal == :none
       assert MingaEditor.FocusOwner.derive(after_esc).responder == :search_query
     end
+
+    test "Ctrl+. in Vim Insert over a buffer does not open Act menu while New project is open",
+         _ctx do
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :vim,
+          rendering: :disabled
+        )
+
+      # Enter Vim Insert mode over the file buffer before opening New project.
+      send_key_sync(editor, ?i)
+      assert editor_state(editor).workspace.editing.mode == :insert
+
+      opened = send_gui_action_sync(editor, {:execute_command, "project_new"})
+      assert {:new_project, %{path_text: ""}} = opened.shell_runtime.state.modal
+
+      after_ctrl_period = send_key_sync(editor, ?., 0x02)
+      assert after_ctrl_period.shell_runtime.state.act_menu == nil
+
+      assert {:new_project, %{path_text: ""}} =
+               after_ctrl_period.shell_runtime.state.modal
+
+      assert %{responder: :editor_view, surface: :prompt} =
+               MingaEditor.FocusOwner.derive(after_ctrl_period)
+    end
+
+    test "open which-key panel does not intercept Escape or run commands while New project is open",
+         _ctx do
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :cua,
+          rendering: :disabled
+        )
+
+      # Open the leader which-key panel via the mode pill path, then open New project.
+      state = editor_state(editor)
+      with_which_key = MingaEditor.Input.WhichKey.open(state)
+      assert with_which_key.shell_runtime.state.whichkey.node != nil
+
+      opened = MingaEditor.Commands.execute(with_which_key, :project_new)
+      assert {:new_project, %{path_text: ""}} = opened.shell_runtime.state.modal
+
+      after_key = MingaEditor.Input.Router.route_key(opened, ?b, 0)
+      assert {:new_project, %{path_text: "b"}} = after_key.shell_runtime.state.modal
+
+      after_esc = MingaEditor.Input.Router.route_key(after_key, 27, 0)
+      assert after_esc.shell_runtime.state.modal == :none
+
+      # Clicking the mode pill path while New project is open without an existing panel stays closed.
+      fresh_opened = MingaEditor.Commands.execute(state, :project_new)
+      assert fresh_opened.shell_runtime.state.whichkey.node == nil
+
+      assert MingaEditor.Input.WhichKey.open(fresh_opened).shell_runtime.state.whichkey.node ==
+               nil
+    end
   end
 
   defp mode_pill_text(editor) do

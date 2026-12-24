@@ -1419,6 +1419,101 @@ struct KeyboardInputTests {
         view.focusPolicy.focusOwnerDidChange(searchOwner)
         #expect(window.firstResponder is NSText)
     }
+
+    @Test("Opening New Project from a focused Replace field in SearchToolbar transfers first responder and routes input to the modal")
+    @MainActor func replaceFieldHandsFocusToNewProjectModal() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        let searchState = SearchState()
+        searchState.update(
+            active: true,
+            matchCount: 1,
+            currentIndex: 1,
+            flags: SearchFlags.replaceMode,
+            query: "find",
+            sessionID: 1,
+            acknowledgedEditSeq: 0
+        )
+        var dismissed = false
+        let host = NSHostingView(
+            rootView: SearchToolbar(
+                searchState: searchState,
+                sendAction: { action in
+                    if case .dismiss = action { dismissed = true }
+                }
+            )
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 640, height: 72)
+        container.addSubview(host)
+
+        func findReplaceField(in root: NSView) -> SearchReplaceNSTextField? {
+            if let field = root as? SearchReplaceNSTextField { return field }
+            return root.subviews.lazy.compactMap { findReplaceField(in: $0) }.first
+        }
+
+        var replaceField: SearchReplaceNSTextField?
+        for _ in 0..<100 where replaceField == nil {
+            host.layoutSubtreeIfNeeded()
+            replaceField = findReplaceField(in: host)
+            if replaceField == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let field = try #require(replaceField)
+
+        let searchOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.searchQuery.rawValue, surface: 11, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        #expect(window.makeFirstResponder(field))
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        fieldEditor.string = "replacement"
+
+        // New Project opens on the BEAM while Replace is focused: focus moves to EditorNSView.
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        #expect(window.firstResponder === view)
+        #expect(!view.focusPolicy.pendingOwnerApply)
+
+        let letterA = try #require(keyEvent(
+            keyCode: 0,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            windowNumber: window.windowNumber
+        ))
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(letterA)
+        window.sendEvent(escape)
+        #expect(!dismissed)
+        #expect(spy.keyPressCalls.map(\.codepoint).suffix(2) == [0x61, 27])
+        #expect(field.stringValue == "replacement")
+    }
 }
 
 private func keyboardFileTreeEntry(

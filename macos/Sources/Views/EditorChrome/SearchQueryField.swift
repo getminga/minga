@@ -28,7 +28,8 @@ struct SearchQueryField: NSViewRepresentable {
         field.font = .systemFont(ofSize: Typography.Step.emphasis.rawValue)
         field.lineBreakMode = .byClipping
         field.isSelectable = true
-        field.isEditable = sendAction != nil
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled && sendAction != nil
         field.placeholderString = "Find"
         field.delegate = context.coordinator
         field.cell?.usesSingleLineMode = true
@@ -43,7 +44,8 @@ struct SearchQueryField: NSViewRepresentable {
     func updateNSView(_ field: SearchNSTextField, context: Context) {
         context.coordinator.sendAction = sendAction
         context.coordinator.style = style
-        field.isEditable = sendAction != nil
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled && sendAction != nil
         context.coordinator.apply(style: style, to: field)
         context.coordinator.reconcile(field: field, query: searchState.query)
 
@@ -160,4 +162,132 @@ final class SearchNSTextField: NSTextField {
         guard window != nil, let coordinator = delegate as? SearchQueryField.Coordinator else { return }
         coordinator.focusPolicy?.nativeResponderDidAttach(self, as: .searchQuery)
     }
+}
+
+/// Native single-line Replace editor identified by `SearchToolbar.isReplaceFieldResponder` for overlay handoff.
+struct SearchReplaceField: NSViewRepresentable {
+    @Environment(\.editorFocusPolicy) private var focusPolicy
+
+    @Binding var text: String
+    let style: InlineEditFieldStyle
+    let onSubmit: () -> Void
+    let onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text, style: style, onSubmit: onSubmit, onDismiss: onDismiss)
+    }
+
+    func makeNSView(context: Context) -> SearchReplaceNSTextField {
+        let field = SearchReplaceNSTextField()
+        field.setAccessibilityIdentifier("minga.search.replace")
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: Typography.Step.emphasis.rawValue)
+        field.lineBreakMode = .byClipping
+        field.isSelectable = true
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled
+        field.placeholderString = "Replace"
+        field.delegate = context.coordinator
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        context.coordinator.apply(style: style, to: field)
+        context.coordinator.reconcile(field: field, text: text)
+        context.coordinator.focusPolicy = focusPolicy
+        return field
+    }
+
+    func updateNSView(_ field: SearchReplaceNSTextField, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.style = style
+        context.coordinator.onSubmit = onSubmit
+        context.coordinator.onDismiss = onDismiss
+        context.coordinator.focusPolicy = focusPolicy
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled
+        context.coordinator.apply(style: style, to: field)
+        context.coordinator.reconcile(field: field, text: text)
+    }
+
+    static func dismantleNSView(_ field: SearchReplaceNSTextField, coordinator: Coordinator) {
+        field.window?.endEditing(for: field)
+        coordinator.focusPolicy?.nativeTextEditingDidEnd()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView field: SearchReplaceNSTextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? field.fittingSize.width, height: field.fittingSize.height)
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        var style: InlineEditFieldStyle
+        var onSubmit: () -> Void
+        var onDismiss: () -> Void
+        weak var focusPolicy: (any EditorFocusControlling)?
+        private var applyingAuthoritativeText = false
+
+        init(text: Binding<String>, style: InlineEditFieldStyle, onSubmit: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+            self.text = text
+            self.style = style
+            self.onSubmit = onSubmit
+            self.onDismiss = onDismiss
+        }
+
+        func reconcile(field: NSTextField, text: String) {
+            let editor = field.currentEditor() as? NSTextView
+            guard editor?.hasMarkedText() != true, field.stringValue != text else { return }
+
+            applyingAuthoritativeText = true
+            let selection = editor?.selectedRange()
+            field.stringValue = text
+            if let editor, let selection {
+                editor.string = text
+                editor.setSelectedRange(SearchState.clampSelection(selection, to: text))
+            }
+            applyingAuthoritativeText = false
+        }
+
+        func apply(style: InlineEditFieldStyle, to field: NSTextField) {
+            field.textColor = style.nsTextColor
+            guard let editor = field.currentEditor() as? NSTextView else { return }
+            style.apply(to: editor)
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            apply(style: style, to: field)
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            focusPolicy?.nativeTextEditingDidEnd()
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard !applyingAuthoritativeText,
+                  let field = notification.object as? NSTextField,
+                  let editor = field.currentEditor() as? NSTextView,
+                  !editor.hasMarkedText()
+            else { return }
+            text.wrappedValue = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            switch NSStringFromSelector(commandSelector) {
+            case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
+                onSubmit()
+                return true
+            case "cancelOperation:":
+                onDismiss()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+final class SearchReplaceNSTextField: NSTextField {
+    override var mouseDownCanMoveWindow: Bool { false }
 }
