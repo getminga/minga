@@ -1648,6 +1648,122 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(unknown_proto) == "keep-both-copies"
     end
 
+    test "falls back to exclusive in-place copy when publish link returns :enotsup without replacing existing entries",
+         %{tmp_dir: dir} do
+      session_id = "session-enotsup-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      secret = Path.join(scratch_dir, "secret.txt")
+      File.write!(secret, "private-data")
+      File.chmod!(secret, 0o600)
+
+      script = Path.join(scratch_dir, "run.sh")
+      File.write!(script, "#!/bin/sh\necho ok\n")
+      File.chmod!(script, 0o755)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      enotsup_link = fn _tmp, _dst -> {:error, :enotsup} end
+
+      # 1. Refuses to replace a dangling symlink appearing after preflight.
+      collision_dir = Path.join(dir, "enotsup-collision")
+      File.mkdir_p!(collision_dir)
+      {:ok, canon_collision} = Minga.Project.Root.canonical_path(collision_dir)
+      dangling_dst = Path.join(canon_collision, "secret.txt")
+
+      race_enotsup = fn _tmp, dst ->
+        if Path.basename(dst) == "secret.txt" do
+          File.ln_s!("/nonexistent/target", dst)
+        end
+
+        {:error, :enotsup}
+      end
+
+      assert {:error, {:collision, ^dangling_dst}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_collision},
+                 true,
+                 link_fn: race_enotsup
+               )
+
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(dangling_dst)
+      assert Session.working_folder(session) == scratch
+      assert File.read!(secret) == "private-data"
+
+      # 2. Succeeds cleanly via exclusive in-place copy preserving contents and modes.
+      target_dir = Path.join(dir, "enotsup-target")
+      File.mkdir_p!(target_dir)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      assert {:ok, ^canon_target, false, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 link_fn: enotsup_link
+               )
+
+      copied_secret = Path.join(canon_target, "secret.txt")
+      copied_script = Path.join(canon_target, "run.sh")
+      assert File.read!(copied_secret) == "private-data"
+      assert File.read!(copied_script) == "#!/bin/sh\necho ok\n"
+      {:ok, secret_stat} = File.lstat(copied_secret)
+      {:ok, script_stat} = File.lstat(copied_script)
+      assert Bitwise.band(secret_stat.mode, 0o777) == 0o600
+      assert Bitwise.band(script_stat.mode, 0o777) == 0o755
+      refute File.exists?(scratch_dir)
+    end
+
+    test "newly created target reports collision when a dangling symlink or file appears at target path before rename",
+         %{tmp_dir: dir} do
+      {:ok, canon_dir} = Minga.Project.Root.canonical_path(dir)
+
+      for {label, create_race} <- [
+            {"dangling", fn path -> File.ln_s!("/missing/target", path) end},
+            {"file", fn path -> File.write!(path, "race-file") end}
+          ] do
+        session_id = "session-enotdir-#{label}-#{System.unique_integer([:positive])}"
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+        File.write!(Path.join(scratch_dir, "proto.ex"), "proto")
+
+        session =
+          start_session(
+            session_id: session_id,
+            provider_opts: [working_folder: scratch, project_root: scratch_dir]
+          )
+
+        new_target = Path.join(dir, "enotdir-#{label}")
+        canon_target = Path.join(canon_dir, "enotdir-#{label}")
+
+        race_before_rename = fn tmp, dst ->
+          create_race.(new_target)
+          File.ln(tmp, dst)
+        end
+
+        assert {:error, {:collision, ^canon_target}} =
+                 ProjectMove.execute_move_io(
+                   session,
+                   scratch,
+                   {:create, new_target},
+                   true,
+                   link_fn: race_before_rename
+                 )
+
+        assert Session.working_folder(session) == scratch
+        assert File.read!(Path.join(scratch_dir, "proto.ex")) == "proto"
+        assert {:ok, _stat} = File.lstat(new_target)
+      end
+    end
+
     test "preserves private permissions during directory and cross-volume file staging",
          %{tmp_dir: dir} do
       session_id = "session-private-perms-#{System.unique_integer([:positive])}"

@@ -376,7 +376,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Worker-safe move execution.
 
-  For `{:create, path}` targets, creates missing parent directories, initializes the new project directory (including `git init`) and stages scratch entries inside a private `0o700` staging directory, syncs files and directories, and publishes the whole directory via `File.rename/2` (which refuses to overwrite non-empty directories, files, or symlinks). For `{:existing, path}` targets, checks collisions and stages independent copies inside a private `0o700` staging directory before publishing each entry with a non-replacing link. Re-verifies the entire staged set immediately before committing a correlated `Session.change_working_folder/4` call, and rolls back only transfer-owned entries on confirmed failure.
+  For `{:create, path}` targets, creates missing parent directories, initializes the new project directory (including `git init`) and stages scratch entries inside a private `0o700` staging directory, syncs files and directories, and publishes the whole directory via `File.rename/2` (which refuses non-empty directories, files, and symlinks, and only replaces an empty directory, losing no data). For `{:existing, path}` targets, checks collisions and stages independent copies inside a private `0o700` staging directory before publishing each entry with a non-replacing link (falling back to exclusive `0o600`-before-write in-place copy when hard links return `:enotsup`, `:eperm`, or `:emlink`). Re-verifies the entire staged set immediately before committing a correlated `Session.change_working_folder/4` call, and rolls back only transfer-owned entries on confirmed failure.
   """
   @spec execute_move_io(
           pid(),
@@ -474,14 +474,15 @@ defmodule MingaEditor.Agent.ProjectMove do
     shown = preserved |> Enum.take(3) |> Enum.map_join(", ", &Project.collapse_home/1)
     suffix = if count > 3, do: ", and #{count - 3} more", else: ""
 
-    "Moved chat to #{Project.collapse_home(canonical)}, but kept #{count} scratch #{noun} (#{shown}#{suffix}) because the destination changed during transfer."
+    "Moved chat to #{Project.collapse_home(canonical)}, but kept #{count} scratch #{noun} (#{shown}#{suffix}) because the transfer could not finish cleaning up scratch."
   end
 
   def format_error({:mkdir_failed, path, reason}),
     do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
 
   def format_error({:git_init_failed, path, output}),
-    do: "Created #{Project.collapse_home(path)}, but git init failed: #{String.trim(output)}"
+    do:
+      "Could not initialize Git repository for #{Project.collapse_home(path)}: #{String.trim(output)}"
 
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
@@ -1012,8 +1013,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec sync_created_parents([String.t()], sync_dir_fn()) :: :ok | {:error, move_error()}
+  defp sync_created_parents([], _sync_dir_fn), do: :ok
+
   defp sync_created_parents(created_parents, sync_dir_fn) do
-    case sync_directories(created_parents, sync_dir_fn) do
+    dirs_to_sync = [preexisting_parent(created_parents) | created_parents]
+
+    case sync_directories(dirs_to_sync, sync_dir_fn) do
       :ok ->
         :ok
 
@@ -1022,6 +1027,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         {:error, {:mkdir_failed, failed_dir, reason}}
     end
   end
+
+  @spec preexisting_parent([String.t()]) :: String.t()
+  defp preexisting_parent([topmost]), do: Path.dirname(topmost)
+  defp preexisting_parent([_child | rest]), do: preexisting_parent(rest)
 
   @spec build_and_publish_leaf(
           String.t(),
@@ -1181,6 +1190,12 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error, reason} when reason in [:enotempty, :eexist] ->
         {:error, {:collision, canonical}}
 
+      {:error, :enotdir} ->
+        case File.lstat(canonical) do
+          {:ok, _stat} -> {:error, {:collision, canonical}}
+          _other -> {:error, {:mkdir_failed, canonical, :enotdir}}
+        end
+
       {:error, reason} ->
         {:error, {:mkdir_failed, canonical, reason}}
     end
@@ -1227,6 +1242,16 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp rebase_error({:mkdir_failed, path, reason}, from_prefix, to_prefix),
     do: {:mkdir_failed, rebase_path(path, from_prefix, to_prefix), reason}
+
+  defp rebase_error({:file_move_failed, path, {:destination_identity_mismatch, dst}}, from, to),
+    do:
+      {:file_move_failed, rebase_path(path, from, to),
+       {:destination_identity_mismatch, rebase_path(dst, from, to)}}
+
+  defp rebase_error({:file_move_failed, path, {:destination_changed, dst}}, from, to),
+    do:
+      {:file_move_failed, rebase_path(path, from, to),
+       {:destination_changed, rebase_path(dst, from, to)}}
 
   defp rebase_error({:file_move_failed, path, reason}, from_prefix, to_prefix),
     do: {:file_move_failed, rebase_path(path, from_prefix, to_prefix), reason}
@@ -1745,12 +1770,65 @@ defmodule MingaEditor.Agent.ProjectMove do
         try do
           with {:ok, tmp_id} <- require_opened_identity(tmp_file, tmp_fd, opened_identity),
                {:ok, sha, size} <- copy_restrictive_and_chmod(src, tmp_file, tmp_fd, tmp_id, mode),
-               :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha),
-               :ok <- stage_ctx.link_fn.(tmp_file, dst) do
-            build_copied_fingerprint(dst, tmp_id, sha, size)
+               :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha) do
+            publish_copied_file(src, tmp_file, dst, tmp_id, sha, size, mode, stage_ctx.link_fn)
           end
         after
           remove_if_identity_matches(tmp_file, opened_identity)
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec publish_copied_file(
+          String.t(),
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          link_fn()
+        ) :: {:ok, entry_fingerprint()} | {:error, term()}
+  defp publish_copied_file(src, tmp_file, dst, tmp_id, sha, size, mode, link_fn) do
+    case link_fn.(tmp_file, dst) do
+      :ok ->
+        build_copied_fingerprint(dst, tmp_id, sha, size)
+
+      {:error, reason} when reason in [:enotsup, :eperm, :emlink] ->
+        copy_file_exclusive_in_place(src, dst, size, sha, mode)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec copy_file_exclusive_in_place(
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          binary(),
+          non_neg_integer()
+        ) :: {:ok, entry_fingerprint()} | {:error, term()}
+  defp copy_file_exclusive_in_place(src, dst, expected_size, expected_sha, mode) do
+    case :file.open(dst, [:write, :raw, :binary, :exclusive]) do
+      {:ok, dst_fd} ->
+        opened_identity = stat_identity(dst)
+
+        with {:ok, opened_id} <- require_opened_identity(dst, dst_fd, opened_identity),
+             {:ok, sha, size} <- copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode),
+             :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha),
+             {:ok, dst_fp} <- build_copied_fingerprint(dst, opened_id, sha, size) do
+          {:ok, dst_fp}
+        else
+          {:error, {:destination_identity_mismatch, _path}} = mismatch ->
+            mismatch
+
+          {:error, reason} ->
+            remove_if_identity_matches(dst, opened_identity)
+            {:error, reason}
         end
 
       {:error, reason} ->
