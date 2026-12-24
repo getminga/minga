@@ -1000,7 +1000,7 @@ defmodule MingaEditor.KeyDispatch do
   defp populate_mode_tries(%Minga.Mode.State{} = mode_state, mode, state) do
     %{
       mode_state
-      | leader_trie: fetch_leader_trie(state),
+      | leader_trie: leader_trie(state),
         normal_bindings: fetch_normal_bindings(state),
         mode_trie: fetch_mode_trie(state, mode, active_filetype(state))
     }
@@ -1023,7 +1023,7 @@ defmodule MingaEditor.KeyDispatch do
   @spec fetch_visual_leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
   defp fetch_visual_leader_trie(%{workspace: %{buffers: %{active: buffer}}} = state)
        when is_pid(buffer) do
-    root = fetch_leader_trie(state)
+    root = leader_trie(state)
     revision = Buffer.sync_revision(buffer)
 
     Enum.reduce(root.children, Bindings.new(), fn {group_key, group}, acc ->
@@ -1054,8 +1054,9 @@ defmodule MingaEditor.KeyDispatch do
 
   defp fetch_visual_leader_trie(_state), do: Bindings.new()
 
-  @spec fetch_leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
-  defp fetch_leader_trie(state) do
+  @doc "Returns the dispatch leader trie, including GUI-only extension leader bindings."
+  @spec leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
+  def leader_trie(state) do
     state.interaction.keymap_server
     |> Keymap.leader_trie()
     |> add_gui_only_leader_bindings(state)

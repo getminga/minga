@@ -612,7 +612,7 @@ defmodule MingaEditor.Commands.Movement do
 
   def execute(state, :describe_key) do
     {mode_trie, mode_label} = MingaEditor.Commands.mode_leader_for(state)
-    base_leader = Minga.Keymap.leader_trie(state.interaction.keymap_server)
+    base_leader = MingaEditor.KeyDispatch.leader_trie(state)
 
     resolved_leader =
       Minga.Keymap.Bindings.with_filetype_group(base_leader, mode_trie, mode_label)

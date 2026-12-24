@@ -873,31 +873,54 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
   defp prompt_text(%UIState{} = ui), do: MingaEditor.Agent.PromptBuffer.input_text(ui.panel)
 
   @tag :tmp_dir
-  test "overlapping archive toggles serialize atomically and report each committed status", %{
-    tmp_dir: dir
-  } do
+  test "SPC m a command dispatch archives and unarchives a saved local conversation in the built-in shell",
+       %{tmp_dir: dir} do
     {state, session, id, _owner, _buffer} = saved_composer(dir)
     assert :ok = Session.send_prompt(session, "save me")
     :sys.get_state(session, :infinity)
-    %{connection: %{target: target}} = Session.editor_snapshot(session)
-    origin = %{target: target}
 
-    # Start two overlapping toggles before processing either result.
-    state = MingaEditor.Agent.SessionOrganization.start(state, origin, :toggle_archive)
-    _state = MingaEditor.Agent.SessionOrganization.start(state, origin, :toggle_archive)
+    # First press via command dispatch archives the focused conversation on disk.
+    state = MingaEditor.Commands.execute(state, :agent_session_archive)
+    assert_receive {:agent_session_organization_result, origin1, {:archive, true}, :ok}
 
-    assert_receive {:agent_session_organization_result, ^origin, change1, :ok}
-    assert_receive {:agent_session_organization_result, ^origin, change2, :ok}
+    state =
+      MingaEditor.Agent.SessionOrganization.receive_result(state, origin1, {:archive, true}, :ok)
 
-    assert Enum.sort([change1, change2]) == [{:archive, false}, {:archive, true}]
+    assert state.shell_runtime.state.notice.message ==
+             "Agent session archived. Find it in Browse archived sessions."
 
-    # The serialized session state matches the final unarchived state.
+    assert Session.metadata(session).archived? == true
+
+    assert Enum.any?(MingaAgent.SessionStore.list_recoverable(dir), fn
+             {:conversation, %{id: ^id, archived?: true}} -> true
+             _ -> false
+           end)
+
+    # Second press via command dispatch unarchives it back to recent sessions.
+    state = MingaEditor.Commands.execute(state, :agent_session_archive)
+    assert_receive {:agent_session_organization_result, origin2, {:archive, false}, :ok}
+
+    state =
+      MingaEditor.Agent.SessionOrganization.receive_result(state, origin2, {:archive, false}, :ok)
+
+    assert state.shell_runtime.state.notice.message ==
+             "Agent session restored to recent sessions."
+
     assert Session.metadata(session).archived? == false
 
     assert Enum.any?(MingaAgent.SessionStore.list_recoverable(dir), fn
              {:conversation, %{id: ^id, archived?: false}} -> true
              _ -> false
            end)
+
+    # Two overlapping toggles through origin/1 flip cleanly without racing.
+    state = MingaEditor.Agent.SessionOrganization.toggle_archive(state)
+    _state = MingaEditor.Agent.SessionOrganization.toggle_archive(state)
+
+    assert_receive {:agent_session_organization_result, _origin3, change1, :ok}
+    assert_receive {:agent_session_organization_result, _origin4, change2, :ok}
+    assert Enum.sort([change1, change2]) == [{:archive, false}, {:archive, true}]
+    assert Session.metadata(session).archived? == false
 
     stop_session(session)
   end

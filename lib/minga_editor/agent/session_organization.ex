@@ -6,6 +6,7 @@ defmodule MingaEditor.Agent.SessionOrganization do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State
+  alias MingaEditor.State.{Conversation, Conversations}
 
   @type origin :: %{target: ConnectionTarget.t()}
   @type change :: {:rename, String.t()} | {:archive, boolean()} | :toggle_archive
@@ -13,25 +14,37 @@ defmodule MingaEditor.Agent.SessionOrganization do
 
   @doc "Captures the exact displayed local conversation."
   @spec origin(State.t()) :: origin() | nil
-  def origin(%State{
-        shell_runtime: runtime,
-        workspace: %{
-          agent_ui: %{
-            connection: %{
-              target: %ConnectionTarget{session: session} = target,
-              persistent_drafts?: true
+  def origin(
+        %State{
+          shell_runtime: runtime,
+          workspace: %{
+            agent_ui: %{
+              connection: %{
+                target: %ConnectionTarget{session: session} = target,
+                persistent_drafts?: true
+              }
             }
           }
-        }
-      })
+        } = state
+      )
       when node(session) == node() do
-    case Runtime.active_session(runtime) do
+    case active_session(state, runtime) do
       ^session -> %{target: target}
       _other -> nil
     end
   end
 
   def origin(_state), do: nil
+
+  @spec active_session(State.t(), Runtime.t()) :: pid() | nil
+  defp active_session(state, runtime) do
+    with id when is_binary(id) <- Conversations.focused_id(state),
+         {:ok, %Conversation{session: session}} <- Conversations.fetch(state, id) do
+      session
+    else
+      _none -> Runtime.active_session(runtime)
+    end
+  end
 
   @doc "Toggles archive status on the exact displayed local saved Agent session."
   @spec toggle_archive(State.t()) :: State.t()
