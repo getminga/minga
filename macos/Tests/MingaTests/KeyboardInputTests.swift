@@ -13,6 +13,7 @@ import MingaCore
 import Testing
 import Foundation
 import AppKit
+import SwiftUI
 import MingaProtocol
 
 private enum FileTreeNavigationTestConstants {
@@ -1339,6 +1340,84 @@ struct KeyboardInputTests {
         view.keyDown(with: space)
         #expect(spaceLeaderTraffic(spy) == [.space])
         #expect(spy.keyPressCalls.last?.codepoint == 32)
+    }
+
+    @Test("Opening New Project from an active mounted Find field transfers first responder and routes Escape to the modal")
+    @MainActor func findFieldHandsFocusToNewProjectModal() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        // Keep the test window offscreen (without ordering front) so EditorFocusPolicy
+        // treats it as eligible (!window.isVisible) without needing app activation.
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        let searchState = SearchState()
+        var dismissed = false
+        let style = InlineEditFieldStyle(
+            textColor: .white, selectionBackgroundColor: .blue,
+            selectionForegroundColor: .white, insertionPointColor: .white
+        )
+        let host = NSHostingView(
+            rootView: SearchQueryField(
+                searchState: searchState,
+                style: style,
+                sendAction: { action in
+                    if case .dismiss = action { dismissed = true }
+                }
+            )
+            .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 240, height: 28)
+        container.addSubview(host)
+        host.layoutSubtreeIfNeeded()
+
+        let searchOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.searchQuery.rawValue, surface: 11, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        for _ in 0..<100 where !(window.firstResponder is NSText) {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(window.firstResponder is NSText)
+
+        // New Project opens on the BEAM while Find is editing: focus moves to EditorNSView.
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        #expect(window.firstResponder === view)
+        #expect(!view.focusPolicy.pendingOwnerApply)
+
+        // Typing and Escape reach EditorNSView -> BEAM, not SearchQueryField.
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(escape)
+        #expect(!dismissed)
+        #expect(spy.keyPressCalls.last?.codepoint == 27)
+
+        // Closing New Project restores Find focus when the BEAM re-emits searchQuery.
+        gui.newProjectModalState.hide()
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        #expect(window.firstResponder is NSText)
     }
 }
 

@@ -3,6 +3,8 @@ defmodule MingaEditor.Input.NamedKey do
   Normalizes Kitty keyboard protocol and AppKit `NSEvent` named key codepoints before printable-character dispatch.
   """
 
+  require Minga.Mode
+
   @typedoc "Normalized named key atom."
   @type name ::
           :enter
@@ -39,14 +41,12 @@ defmodule MingaEditor.Input.NamedKey do
   def classify(cp) when cp in [57_362, 0xF72C], do: {:named, :page_up}
   def classify(cp) when cp in [57_363, 0xF72D], do: {:named, :page_down}
 
-  # Kitty functional PUA keys (57_344..57_454) and BMP Private Use Area (0xE000..0xF8FF, including AppKit NSEvent keys).
-  def classify(cp) when is_integer(cp) and (cp in 57_344..57_454 or cp in 0xE000..0xF8FF),
+  # Kitty functional PUA keys (57_344..57_454) and AppKit NSEvent function keys (0xF700..0xF747).
+  def classify(cp) when is_integer(cp) and (cp in 57_344..57_454 or cp in 0xF700..0xF747),
     do: {:named, :function_or_other}
 
-  def classify(cp)
-      when is_integer(cp) and cp >= 32 and cp <= 0x10FFFF and cp not in 127..159 and
-             cp not in 0xD800..0xDFFF,
-      do: {:printable, cp}
+  def classify(cp) when Minga.Mode.is_printable_codepoint(cp),
+    do: {:printable, cp}
 
   def classify(_cp), do: :control
 end

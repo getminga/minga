@@ -150,6 +150,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
              not (action in [:new_project_modal_submit, :new_project_modal_cancel] or
                     (is_tuple(action) and
                        elem(action, 0) in [
+                         :config_update,
                          :new_project_modal_change,
                          :space_leader_gesture,
                          :text_commit,

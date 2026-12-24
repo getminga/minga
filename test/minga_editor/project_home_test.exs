@@ -1386,7 +1386,7 @@ defmodule MingaEditor.ProjectHomeTest do
         0xF702,
         0xF703,
         0xF728,
-        0xF8FF,
+        0xF747,
         0xD800,
         0x110000
       ]
@@ -1396,6 +1396,23 @@ defmodule MingaEditor.ProjectHomeTest do
         assert state.workspace.launchpad.composer_text == "draft"
         assert state.workspace.launchpad.composer_focused?
       end
+    end
+
+    test "literal characters outside named-key PUA ranges are still typed into Home draft and New project path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+
+      # U+F8FF and U+E62D lie outside Kitty 57_344..57_454 and AppKit 0xF700..0xF747.
+      send_gui_action_sync(editor, {:text_commit, :ordered, <<0xF8FF::utf8, 0xE62D::utf8>>})
+
+      assert editor_state(editor).workspace.launchpad.composer_text ==
+               <<0xF8FF::utf8, 0xE62D::utf8>>
+
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_gui_action_sync(editor, {:text_commit, :ordered, <<0xF8FF::utf8>>})
+
+      assert {:new_project, %{path_text: <<0xF8FF::utf8>>}} =
+               editor_state(editor).shell_runtime.state.modal
     end
 
     test "arrow, forward Delete, and named keys never insert private-use characters into New project path",
@@ -1427,7 +1444,7 @@ defmodule MingaEditor.ProjectHomeTest do
         0xF702,
         0xF703,
         0xF728,
-        0xF8FF,
+        0xF747,
         0xD800,
         0x110000
       ]
@@ -1500,6 +1517,52 @@ defmodule MingaEditor.ProjectHomeTest do
       send_gui_action_sync(editor, {:space_leader_gesture, :begin})
       after_chord = send_gui_action_sync(editor, {:space_leader_gesture, {:chord, ?P, 0}})
       assert {:new_project, %{path_text: "~/My  P"}} = after_chord.shell_runtime.state.modal
+    end
+
+    test "Settings config_update succeeds while New project owns editor input, while open_config stays gated",
+         ctx do
+      options_server = start_supervised!({Minga.Config.Options, name: nil})
+      editor = open_home(ctx, editing_model: :cua, options_server: options_server)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_keys_sync(editor, "~/code/keep-me")
+
+      after_update = send_gui_action_sync(editor, {:config_update, :tab_width, 4})
+      assert Minga.Config.Options.get(options_server, :tab_width) == 4
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               after_update.shell_runtime.state.modal
+
+      after_open_config = send_gui_action_sync(editor, {:execute_command, "open_config"})
+      assert after_open_config.workspace.buffers.list == []
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               after_open_config.shell_runtime.state.modal
+    end
+
+    test "opening New project while GUI search is active claims prompt focus and handles Esc",
+         _ctx do
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :cua,
+          rendering: :disabled
+        )
+
+      searching = send_gui_action_sync(editor, {:search_focus, false})
+      assert MingaEditor.FocusOwner.derive(searching).responder == :search_query
+
+      opened = send_gui_action_sync(editor, {:execute_command, "project_new"})
+      assert {:new_project, _} = opened.shell_runtime.state.modal
+      assert %{responder: :editor_view, surface: :prompt} = MingaEditor.FocusOwner.derive(opened)
+
+      send_keys_sync(editor, "~/code/app")
+
+      assert {:new_project, %{path_text: "~/code/app"}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      after_esc = send_key_sync(editor, 27)
+      assert after_esc.shell_runtime.state.modal == :none
+      assert MingaEditor.FocusOwner.derive(after_esc).responder == :search_query
     end
   end
 
