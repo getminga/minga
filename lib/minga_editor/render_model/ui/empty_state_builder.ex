@@ -17,6 +17,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   alias Minga.RenderModel.UI.EmptyState.Section
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.RenderPipeline.FrameIntent
+  alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Windows
 
@@ -78,16 +80,51 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   def build(%Context{}), do: %EmptyState{visible?: false}
 
+  @doc "Returns the ordered recent-chat item IDs retained inside the Home wire frame budget."
+  @spec retained_chat_ids(EditorState.t()) :: [String.t()]
+  def retained_chat_ids(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    model = build_visible_model(home, FrameIntent.home_facts(state))
+
+    for %Section{id: :recent_chats, items: items} <- model.sections,
+        %Item{kind: :recent_chat, id: id} <- items,
+        do: id
+  end
+
+  def retained_chat_ids(_state), do: []
+
   @spec build_visible(Context.t(), Launchpad.t()) :: EmptyState.t()
   defp build_visible(ctx, home) do
-    editing_model = editing_model(ctx)
-    platform = platform(ctx)
-    trie = leader_trie(keymap_server(ctx))
-    tasks = tasks(ctx, home)
+    installing_count = Map.get(ctx.intent.frame, :home_installing_count, 0)
+    default_status = if installing_count > 0, do: :installing, else: :connected
+
+    facts = %{
+      editing_model: editing_model(ctx),
+      platform: platform(ctx),
+      keymap_server: keymap_server(ctx),
+      tasks: tasks(ctx, home),
+      installing_count: installing_count,
+      provider_status: frame_provider_status(ctx, default_status),
+      model_label: Map.get(ctx.intent.frame, :home_model_label, ""),
+      thinking_label: Map.get(ctx.intent.frame, :home_thinking_label, ""),
+      review_count: Map.get(ctx.intent.frame, :home_review_count, 0)
+    }
+
+    build_visible_model(home, facts)
+  end
+
+  @spec build_visible_model(Launchpad.t(), FrameIntent.home_facts()) :: EmptyState.t()
+  defp build_visible_model(home, facts) do
+    editing_model = facts.editing_model
+    platform = facts.platform
+    trie = leader_trie(facts.keymap_server || Active)
+    tasks = facts.tasks
     {status, note, folder_note} = header_lines(home)
     {git_branch, git_changed_count, last_commit_age} = git_header(home)
-    {provider_status, model_label, thinking_label, installing_label} = provider_summary(ctx, home)
-    review_count = review_count(ctx, home)
+
+    {provider_status, model_label, thinking_label, installing_label} =
+      provider_summary(facts, home)
+
+    review_count = review_count(facts, home)
     review_label = format_review_label(review_count)
 
     review_shortcut =
@@ -153,9 +190,23 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     sections = [next_sec, primary_sec, chats_section]
     {needs_you_count, working_count} = summary_counts(sections)
 
+    retained_chat_ids =
+      for %Item{kind: :recent_chat, id: id} <- chats_section.items,
+          do: id
+
+    visible_ids = Launchpad.item_ids(home, retained_chat_ids)
+
+    focused_id =
+      if is_binary(home.focused_id) and home.focused_id in visible_ids do
+        bounded_id(home.focused_id)
+      else
+        nil
+      end
+
     %{
       base_model
-      | composer_text: clamp_utf8(home.composer_text, EmptyState.max_composer_bytes()),
+      | focused_id: focused_id,
+        composer_text: clamp_utf8(home.composer_text, EmptyState.max_composer_bytes()),
         needs_you_count: needs_you_count,
         working_count: working_count,
         sections: sections
@@ -230,13 +281,10 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp composer_placeholder(_place, home_title, _status),
     do: "Ask Minga about #{home_title}, plan a refactor, or fix a bug…"
 
-  @spec provider_summary(Context.t(), Launchpad.t()) ::
+  @spec provider_summary(FrameIntent.home_facts(), Launchpad.t()) ::
           {EmptyState.provider_status(), String.t(), String.t(), String.t()}
-  defp provider_summary(ctx, %Launchpad{overrides: overrides}) do
-    installing_count = Map.get(ctx.intent.frame, :home_installing_count, 0)
-    default_status = if installing_count > 0, do: :installing, else: :connected
-
-    status = Map.get(overrides, :provider_status, frame_provider_status(ctx, default_status))
+  defp provider_summary(facts, %Launchpad{overrides: overrides}) do
+    status = Map.get(overrides, :provider_status, facts.provider_status)
 
     installing_label =
       cond do
@@ -244,7 +292,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           overrides[:installing_label]
 
         status == :installing ->
-          format_installing_label(installing_count)
+          format_installing_label(facts.installing_count)
 
         true ->
           ""
@@ -252,14 +300,14 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
     model_label =
       if status == :connected do
-        Map.get(overrides, :model_label, Map.get(ctx.intent.frame, :home_model_label, ""))
+        Map.get(overrides, :model_label, facts.model_label)
       else
         ""
       end
 
     thinking_label =
       if status == :connected do
-        Map.get(overrides, :thinking_label, Map.get(ctx.intent.frame, :home_thinking_label, ""))
+        Map.get(overrides, :thinking_label, facts.thinking_label)
       else
         ""
       end
@@ -276,14 +324,14 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     end
   end
 
-  @spec review_count(Context.t(), Launchpad.t()) :: non_neg_integer()
-  defp review_count(ctx, %Launchpad{overrides: overrides}) do
+  @spec review_count(FrameIntent.home_facts(), Launchpad.t()) :: non_neg_integer()
+  defp review_count(facts, %Launchpad{overrides: overrides}) do
     case Map.get(overrides, :review_count) do
       count when is_integer(count) and count >= 0 ->
         count
 
       _other ->
-        Map.get(ctx.intent.frame, :home_review_count, 0)
+        facts.review_count
     end
   end
 

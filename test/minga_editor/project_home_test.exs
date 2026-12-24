@@ -261,6 +261,89 @@ defmodule MingaEditor.ProjectHomeTest do
              editor_state(editor).shell_runtime.state.modal
   end
 
+  test "keyboard navigation and Return stay within the byte-budgeted recent chat rows", ctx do
+    long_recents =
+      for i <- 1..EmptyState.max_primary_rows() do
+        "lib/#{String.duplicate("dir_", 30)}file_#{i}.ex"
+      end
+
+    # Use long ids, labels, snippets, and tags so the 32,767-byte non-composer budget trims below max_recent_chats (50).
+    long_chats =
+      for i <- 1..EmptyState.max_recent_chats() do
+        %{
+          id: "#{String.duplicate("c", 180)}-#{i}",
+          label: "Chat #{i} #{String.duplicate("l", 120)}",
+          live_state: :done,
+          group: :earlier,
+          target_label: String.duplicate("p", 64),
+          recency_label: String.duplicate("r", 32),
+          snippet: String.duplicate("s", 160)
+        }
+      end
+
+    editor =
+      open_home(ctx,
+        home: [place: :project, recents: long_recents, recent_chats: long_chats]
+      )
+
+    state = editor_state(editor)
+
+    model =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    retained_chats =
+      model.sections
+      |> Enum.find(&(&1.id == :recent_chats))
+      |> Map.fetch!(:items)
+      |> Enum.filter(&(&1.kind == :recent_chat))
+
+    assert length(retained_chats) > 0
+    assert length(retained_chats) < EmptyState.max_recent_chats()
+
+    retained_chat_ids = Enum.map(retained_chats, & &1.id)
+    trimmed_chat_id = Launchpad.task_id(List.last(long_chats).id)
+    refute trimmed_chat_id in retained_chat_ids
+
+    visible_item_ids = Launchpad.item_ids(state.workspace.launchpad, retained_chat_ids)
+    expected_last_chat_id = List.last(retained_chat_ids)
+    first_action_id = Launchpad.action_id(:project_find_file)
+
+    # Walk Down through every row on Home and verify focus never lands on an omitted chat row.
+    visited =
+      Enum.reduce(1..(length(visible_item_ids) + 3), [state.workspace.launchpad.focused_id], fn _,
+                                                                                                acc ->
+        send_key_sync(editor, 0xF701, 0)
+        [editor_state(editor).workspace.launchpad.focused_id | acc]
+      end)
+      |> Enum.reverse()
+      |> Enum.uniq()
+
+    assert visited == visible_item_ids
+    assert Enum.all?(visited, &(&1 in visible_item_ids))
+    refute trimmed_chat_id in visited
+
+    # Verify Down steps directly from the last retained chat to the first Next action.
+    home = editor_state(editor).workspace.launchpad
+
+    moved_from_last_chat =
+      Launchpad.move_focus(%{home | focused_id: expected_last_chat_id}, :next, retained_chat_ids)
+
+    assert moved_from_last_chat.focused_id == first_action_id
+
+    # Return on a stale/omitted chat id does not activate or leave Home.
+    stale_home = %{home | focused_id: trimmed_chat_id}
+
+    :sys.replace_state(editor.editor, fn s ->
+      %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, stale_home)}
+    end)
+
+    send_key_sync(editor, 13, 0)
+    assert showing_home?(editor)
+    assert editor_state(editor).workspace.launchpad.focused_id == trimmed_chat_id
+  end
+
   test "SPC p n opens the window-level New project modal and Esc cancels it", ctx do
     editor = open_home(ctx)
     send_keys_sync(editor, "<Space>pn")

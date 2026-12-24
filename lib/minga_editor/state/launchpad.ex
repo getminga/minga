@@ -168,7 +168,8 @@ defmodule MingaEditor.State.Launchpad do
       overrides: overrides
     }
 
-    default_focus = if composer_focused?, do: nil, else: List.first(item_ids(home, []))
+    initial_chats = ordered_chat_ids(home, [])
+    default_focus = if composer_focused?, do: nil, else: List.first(item_ids(home, initial_chats))
     %{home | focused_id: default_focus}
   end
 
@@ -181,10 +182,6 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @spec chat_item_ids(t(), [String.t()]) :: [String.t()]
-  defp chat_item_ids(%__MODULE__{overrides: %{recent_chats: chats}} = home, _task_ids)
-       when is_list(chats),
-       do: ordered_chat_ids(home, [])
-
   defp chat_item_ids(%__MODULE__{}, task_ids), do: Enum.take(task_ids, @max_recent_chats)
 
   @doc "The next actions for this home, as `{command, label}` in display order."
@@ -220,13 +217,16 @@ defmodule MingaEditor.State.Launchpad do
     %{home | composer_focused?: true, pending_g?: false}
   end
 
-  @doc "Blurs the prompt composer back to list navigation, restoring a default focused row if none is set."
+  @doc "Blurs the prompt composer back to list navigation, restoring a default focused row if none is set or the previous focus is no longer visible."
   @spec blur_composer(t(), [String.t()]) :: t()
   def blur_composer(%__MODULE__{} = home, task_ids \\ []) do
+    ids = item_ids(home, task_ids)
+
     focused =
-      case home.focused_id do
-        id when is_binary(id) and id != "" -> id
-        _other -> List.first(item_ids(home, task_ids))
+      if is_binary(home.focused_id) and home.focused_id in ids do
+        home.focused_id
+      else
+        List.first(ids)
       end
 
     %{home | composer_focused?: false, focused_id: focused, pending_g?: false}
@@ -419,6 +419,44 @@ defmodule MingaEditor.State.Launchpad do
       chat_activation_at(home, tasks, number - length(recents))
     end
   end
+
+  @doc "Resolves the number key's recent file, recent project, or chat row on this home from the rendered chat item IDs."
+  @spec numbered_activation_for_chat_ids(t(), pos_integer(), [String.t()]) :: activation() | nil
+  def numbered_activation_for_chat_ids(
+        %__MODULE__{place: :outside, projects: projects} = home,
+        number,
+        chat_ids
+      )
+      when is_list(chat_ids) do
+    if number <= length(projects) do
+      row_activation(home, :project, number)
+    else
+      chat_activation_by_id(home, chat_ids, number - length(projects))
+    end
+  end
+
+  def numbered_activation_for_chat_ids(
+        %__MODULE__{recents: recents} = home,
+        number,
+        chat_ids
+      )
+      when is_list(chat_ids) do
+    if number <= length(recents) do
+      row_activation(home, :recent, number)
+    else
+      chat_activation_by_id(home, chat_ids, number - length(recents))
+    end
+  end
+
+  @spec chat_activation_by_id(t(), [String.t()], pos_integer()) :: activation() | nil
+  defp chat_activation_by_id(%__MODULE__{} = home, chat_ids, index) when index > 0 do
+    case Enum.at(chat_ids, index - 1) do
+      id when is_binary(id) -> activation(home, id)
+      nil -> nil
+    end
+  end
+
+  defp chat_activation_by_id(%__MODULE__{}, _chat_ids, _index), do: nil
 
   @spec chat_activation_at(t(), [task()], pos_integer()) :: activation() | nil
   defp chat_activation_at(%__MODULE__{} = home, tasks, index) when index > 0 do

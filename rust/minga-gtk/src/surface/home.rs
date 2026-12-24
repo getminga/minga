@@ -404,6 +404,8 @@ struct HomeInner {
     layout_mode: Cell<HomeLayoutMode>,
     composer_focused: Cell<bool>,
     composer_over_limit: Cell<bool>,
+    user_action_depth: Cell<u32>,
+    pending_user_action_change: Cell<bool>,
     applying_text: Cell<bool>,
     applying_focus: Cell<bool>,
     last_home: RefCell<Option<EmptyStateHome>>,
@@ -687,6 +689,8 @@ impl HomeSurface {
             layout_mode: Cell::new(HomeLayoutMode::TwoColumn),
             composer_focused: Cell::new(false),
             composer_over_limit: Cell::new(false),
+            user_action_depth: Cell::new(0),
+            pending_user_action_change: Cell::new(false),
             applying_text: Cell::new(false),
             applying_focus: Cell::new(false),
             last_home: RefCell::new(None),
@@ -718,8 +722,19 @@ impl HomeInner {
             }
         });
 
-        // Composer text changes -> EmptyStateComposerChange
+        // Composer text changes -> EmptyStateComposerChange (coalesced per GTK user action so a replacement paste does not emit its intermediate deletion before the oversized insert)
         let buf = self.composer_view.buffer();
+        let weak = Rc::downgrade(self);
+        buf.connect_begin_user_action(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_text.get()
+            {
+                inner
+                    .user_action_depth
+                    .set(inner.user_action_depth.get().saturating_add(1));
+            }
+        });
+
         let weak = Rc::downgrade(self);
         buf.connect_changed(move |buffer| {
             let Some(inner) = weak.upgrade() else {
@@ -734,11 +749,33 @@ impl HomeInner {
                 .composer_scroll
                 .set_min_content_height(composer_height_for_lines(line_count));
             if !inner.applying_text.get() {
-                let (payload, over_limit) = outbound_composer_change_bytes(&text);
-                inner.composer_over_limit.set(over_limit);
-                inner
-                    .sink
-                    .action(GuiAction::EmptyStateComposerChange { text: payload });
+                if inner.user_action_depth.get() > 0 {
+                    inner.pending_user_action_change.set(true);
+                } else {
+                    inner.publish_composer_change(&text);
+                }
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        buf.connect_end_user_action(move |buffer| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let depth = inner.user_action_depth.get();
+            if depth == 0 {
+                return;
+            }
+            let next_depth = depth - 1;
+            inner.user_action_depth.set(next_depth);
+            if next_depth == 0
+                && inner.pending_user_action_change.replace(false)
+                && !inner.applying_text.get()
+            {
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+                inner.publish_composer_change(&text);
             }
         });
 
@@ -790,6 +827,13 @@ impl HomeInner {
             glib::Propagation::Proceed
         });
         self.composer_view.add_controller(key_ctrl);
+    }
+
+    fn publish_composer_change(&self, text: &str) {
+        let (payload, over_limit) = outbound_composer_change_bytes(text);
+        self.composer_over_limit.set(over_limit);
+        self.sink
+            .action(GuiAction::EmptyStateComposerChange { text: payload });
     }
 
     fn apply_pane_width(&self, width: i32) {
@@ -1088,7 +1132,9 @@ impl HomeInner {
         let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
         if current.as_str() != text {
             self.applying_text.set(true);
+            self.pending_user_action_change.set(false);
             buf.set_text(&text);
+            self.pending_user_action_change.set(false);
             self.applying_text.set(false);
         }
         let line_count = buf.line_count().max(1) as usize;

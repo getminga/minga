@@ -92,6 +92,28 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert lp.focused_id == "recent-1"
       refute lp.pending_g?
     end
+
+    test "blur_composer resets stale focus when the previously focused chat is no longer retained" do
+      lp =
+        home(recents: ["a.ex"], composer_focused?: true)
+        |> Map.put(:focused_id, "task-trimmed")
+        |> Launchpad.blur_composer(["task-kept"])
+
+      refute lp.composer_focused?
+      assert lp.focused_id == "recent-1"
+    end
+
+    test "numbered_activation_for_chat_ids ignores chats omitted from retained_chat_ids" do
+      lp = home(recents: ["a.ex"])
+
+      assert Launchpad.numbered_activation_for_chat_ids(lp, 1, ["task-c1"]) ==
+               {:edit, "/work/minga/a.ex"}
+
+      assert Launchpad.numbered_activation_for_chat_ids(lp, 2, ["task-c1"]) ==
+               {:conversation, "c1"}
+
+      assert Launchpad.numbered_activation_for_chat_ids(lp, 3, ["task-c1"]) == nil
+    end
   end
 
   describe "new/1 reads the root" do
