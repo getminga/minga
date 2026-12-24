@@ -241,9 +241,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(
          state,
-         {:agent_folder_recovery, %MingaEditor.Agent.FolderRecovery{} = target}
+         {:agent_folder_recovery, %MingaEditor.Agent.FolderRecovery{}}
        ),
-       do: MingaEditor.Agent.FolderRecovery.open(state, target)
+       do: state
 
   defp dispatch_action(state, {:agent_prompt_fit, window_id, generation, columns, rows}),
     do: MingaEditor.Agent.PromptInput.fit(state, window_id, generation, columns, rows, nil)
