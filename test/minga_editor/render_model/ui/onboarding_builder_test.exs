@@ -156,6 +156,126 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
                %PaletteItem{label: "Review", key: "v r"}
              ] = model.keys.palette_items
     end
+
+    test "leaves a displaced CUA default blank on :gtk4 while preserving native macOS menu shortcuts" do
+      keymap = start_keymap()
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+
+      gtk4 =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert preview_keys(gtk4) == [
+               {"Find any file across the project", "⌃P"},
+               {"Open command palette", "⌃⇧P"},
+               {"Create a new project with git init", ""},
+               {"Keep or reject Minga's edit at cursor", "⌃↩ / ⌃⌫"}
+             ]
+
+      assert palette_keys(gtk4) == [
+               {"Find a file", "⌃P"},
+               {"New project", ""},
+               {"Review edits", "⌃⇧R"},
+               {"File tree", "⌃B"}
+             ]
+
+      assert option_hints(gtk4, :cua) == [
+               {"files", "⌃P"},
+               {"palette", "⌃⇧P"},
+               {"new project", ""},
+               {"keep edit", "⌃↩"}
+             ]
+
+      macos =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :macos)
+        )
+
+      assert preview_keys(macos) == [
+               {"Find any file across the project", "⌘P"},
+               {"Open command palette", "⇧⌘P"},
+               {"Create a new project with git init", "⇧⌘N"},
+               {"Keep or reject Minga's edit at cursor", "⌘↩ / ⌘⌫"}
+             ]
+
+      assert option_hints(macos, :cua) == [
+               {"files", "⌘P"},
+               {"palette", "⇧⌘P"},
+               {"new project", "⇧⌘N"},
+               {"keep edit", "⌘↩"}
+             ]
+    end
+
+    test "shows a live CUA replacement in {:editor, :cua} when the default is displaced" do
+      keymap = start_keymap()
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-k", :project_new, "New project")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-p", :new_buffer, "New buffer")
+
+      gtk4 =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert gtk4.keys.palette_title == "Command palette"
+
+      assert preview_keys(gtk4) == [
+               {"Find any file across the project", "⌃P"},
+               {"Open command palette", ""},
+               {"Create a new project with git init", "⌃⇧K"},
+               {"Keep or reject Minga's edit at cursor", "⌃↩ / ⌃⌫"}
+             ]
+
+      assert palette_keys(gtk4) == [
+               {"Find a file", "⌃P"},
+               {"New project", "⌃⇧K"},
+               {"Review edits", "⌃⇧R"},
+               {"File tree", "⌃B"}
+             ]
+
+      assert option_hints(gtk4, :cua) == [
+               {"files", "⌃P"},
+               {"palette", ""},
+               {"new project", "⌃⇧K"},
+               {"keep edit", "⌃↩"}
+             ]
+    end
+
+    test "formats Keep/Reject CUA preview cleanly when editor-handled review chords are displaced" do
+      cua_trie =
+        Minga.Keymap.Scope.Editor.keymap(:cua, [])
+        |> Bindings.bind([{13, 0x08}], :newline, "Newline")
+        |> Bindings.bind([{13, 0x02}], :newline, "Newline")
+        |> Bindings.bind([{127, 0x08}], :delete_before, "Delete")
+        |> Bindings.bind([{127, 0x02}], :delete_before, "Delete")
+
+      for platform <- [:macos, :gtk4] do
+        model =
+          OnboardingBuilder.build_model(
+            onboarding(editing_model: :cua),
+            nil,
+            platform,
+            cua_trie: cua_trie
+          )
+
+        assert {"Keep or reject Minga's edit at cursor", ""} in preview_keys(model)
+      end
+
+      only_reject_trie =
+        Minga.Keymap.Scope.Editor.keymap(:cua, [])
+        |> Bindings.bind([{13, 0x02}], :newline, "Newline")
+
+      gtk4_only_reject =
+        OnboardingBuilder.build_model(
+          onboarding(editing_model: :cua),
+          nil,
+          :gtk4,
+          cua_trie: only_reject_trie
+        )
+
+      assert {"Keep or reject Minga's edit at cursor", "⌃⌫"} in preview_keys(gtk4_only_reject)
+    end
   end
 
   describe "built-in Vim and CUA previews across platforms" do

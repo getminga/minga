@@ -109,6 +109,36 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       assert Scope.resolve_key(:editor, :cua, {13, 0x02}) == {:command, :keep_minga_change}
       assert Scope.resolve_key(:editor, :cua, {127, 0x02}) == {:command, :reject_minga_change}
     end
+
+    test "resolves effective :editor :cua bindings with displaced defaults and live replacements while preserving native macOS menu shortcuts" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "M-k", :keep_minga_change, "Keep")
+
+      cua_trie = Scope.keymap_node(:editor, :cua, keymap_server: keymap)
+      cua_overrides = Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      opts = [cua_trie: cua_trie, cua_overrides: cua_overrides]
+
+      # GTK4 reflects the displaced default (`C-S-n` -> :new_buffer leaves :project_new blank)
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, opts) == ""
+      assert ShortcutDisplay.format(nil, :command_palette, :cua, :gtk4, opts) == "⌃⇧P"
+      # Live replacement in {:editor, :cua} takes precedence on both platforms
+      assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :gtk4, opts) == "⌥K"
+      assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :macos, opts) == "⌥K"
+      # Native macOS menu shortcuts are preserved on :macos
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, opts) == "⇧⌘N"
+
+      # Adding a live replacement for the displaced :project_new surfaces it on :gtk4
+      :ok =
+        Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-k", :project_new, "New project")
+
+      updated_opts = [
+        cua_trie: Scope.keymap_node(:editor, :cua, keymap_server: keymap),
+        cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      ]
+
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, updated_opts) == "⌃⇧K"
+    end
   end
 
   @spec parse_ctrl_hint!(String.t()) :: Bindings.key()
