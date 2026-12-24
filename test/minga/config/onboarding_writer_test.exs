@@ -173,6 +173,56 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
+
+    test "preserves annotated legacy closers and rejects pairs that span another opener" do
+      annotated = """
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :catppuccin_frappe
+      # END minga onboarding (do not edit)
+
+      Minga.Config.set(:tab_width, 4)
+      """
+
+      first =
+        OnboardingWriter.merge_existing(annotated, %{editing_model: :cua, theme: :astrodark})
+
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, first)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding \(do not edit\)/, first)
+      assert first =~ "Minga.Config.set(:tab_width, 4)"
+
+      second =
+        OnboardingWriter.merge_existing(first, %{
+          editing_model: :vim,
+          theme: :catppuccin_latte
+        })
+
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, second)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding \(do not edit\)/, second)
+      assert second =~ "Minga.Config.set(:tab_width, 4)"
+      assert second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+      refute second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      unclosed_then_closed = """
+      # BEGIN minga onboarding (managed by :setup)
+      # incomplete block without closer
+      Minga.Config.set(:tab_width, 6)
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      replaced =
+        OnboardingWriter.merge_existing(unclosed_then_closed, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert replaced =~ "Minga.Config.set(:tab_width, 6)"
+      assert replaced =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      refute replaced =~ "set :theme, :old"
+      assert {:ok, _ast} = Code.string_to_quoted(replaced)
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do
@@ -211,6 +261,18 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert :ok = OnboardingWriter.restore(path, :missing)
       refute File.exists?(path)
+    end
+
+    test "returns an error and leaves existing bytes untouched when config.exs is invalid UTF-8" do
+      path = tmp_path("invalid-utf8/config.exs")
+      File.mkdir_p!(Path.dirname(path))
+      original = <<0x23, 0x20, 0xFF, 0xFE, 0x0A>>
+      File.write!(path, original)
+
+      assert {:error, :invalid_utf8} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
+
+      assert File.read!(path) == original
     end
   end
 

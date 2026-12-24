@@ -15,6 +15,7 @@ defmodule Minga.Config.OnboardingWriter do
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
   @begin_marker_regex ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?$/
   @end_marker "# END minga onboarding"
+  @end_marker_regex ~r/^# END minga onboarding(?:[ \t]+.*)?$/
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
   @type options_map :: %{optional(managed_key()) => term()}
@@ -107,7 +108,7 @@ defmodule Minga.Config.OnboardingWriter do
         {:minimal, {:error, :enoent}} -> {:ok, generate_minimal_default()}
         {:minimal, {:ok, existing}} -> {:ok, existing}
         {:managed, {:error, :enoent}} -> {:ok, generate_fresh(options)}
-        {:managed, {:ok, existing}} -> {:ok, merge_existing(existing, options)}
+        {:managed, {:ok, existing}} -> merge_existing_utf8(existing, options)
         {_mode, {:error, reason}} -> {:error, reason}
       end
 
@@ -162,6 +163,7 @@ defmodule Minga.Config.OnboardingWriter do
   defp error_detail(:erofs), do: "read-only filesystem"
   defp error_detail(:eisdir), do: "path is a directory"
   defp error_detail(:enotdir), do: "parent path is not a directory"
+  defp error_detail(:invalid_utf8), do: "file is not valid UTF-8"
 
   defp error_detail(reason) when is_atom(reason),
     do: reason |> :file.format_error() |> List.to_string()
@@ -180,53 +182,91 @@ defmodule Minga.Config.OnboardingWriter do
     Enum.join([@begin_marker | lines] ++ [@end_marker], "\n")
   end
 
+  @spec merge_existing_utf8(binary(), options_map()) ::
+          {:ok, String.t()} | {:error, :invalid_utf8}
+  defp merge_existing_utf8(existing, options) do
+    if String.valid?(existing) do
+      {:ok, merge_existing(existing, options)}
+    else
+      {:error, :invalid_utf8}
+    end
+  end
+
   @spec replace_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
   defp replace_bounded_block(existing, block) do
-    case Code.string_to_quoted_with_comments(existing, []) do
-      {:ok, _ast, comments} ->
-        replace_comment_bounded_block(existing, comments, block)
+    if String.valid?(existing) do
+      case Code.string_to_quoted_with_comments(existing, []) do
+        {:ok, _ast, comments} ->
+          replace_comment_bounded_block(existing, comments, block)
 
-      {:error, _reason} ->
-        replace_regex_bounded_block(existing, block)
+        {:error, _reason} ->
+          replace_regex_bounded_block(existing, block)
+      end
+    else
+      :not_found
     end
   end
 
   @spec replace_comment_bounded_block(String.t(), [map()], String.t()) ::
           {:ok, String.t()} | :not_found
   defp replace_comment_bounded_block(existing, comments, block) do
-    with %{line: begin_line} <-
-           Enum.find(comments, fn
-             %{column: 1, text: text} ->
-               Regex.match?(@begin_marker_regex, trim_trailing_horizontal(text))
+    case find_comment_block(comments) do
+      {:ok, begin_line, end_line, end_text} ->
+        annotation = String.replace_prefix(end_text, @end_marker, "")
+        newlines = :binary.matches(existing, "\n")
+        start_offset = line_start_offset(newlines, begin_line)
+        end_offset = line_end_offset(existing, newlines, end_line)
+        prefix = binary_part(existing, 0, start_offset)
+        suffix = binary_part(existing, end_offset, byte_size(existing) - end_offset)
+        {:ok, prefix <> block <> annotation <> suffix}
 
-             _other ->
-               false
-           end),
-         %{line: end_line} <-
-           Enum.find(comments, fn
-             %{line: line, column: 1, text: text} ->
-               line > begin_line and trim_trailing_horizontal(text) == @end_marker
-
-             _other ->
-               false
-           end) do
-      newlines = :binary.matches(existing, "\n")
-      start_offset = line_start_offset(newlines, begin_line)
-      end_offset = line_end_offset(existing, newlines, end_line)
-      prefix = binary_part(existing, 0, start_offset)
-      suffix = binary_part(existing, end_offset, byte_size(existing) - end_offset)
-      {:ok, prefix <> block <> suffix}
-    else
-      _not_found -> :not_found
+      :not_found ->
+        :not_found
     end
   end
+
+  @spec find_comment_block([map()]) ::
+          {:ok, pos_integer(), pos_integer(), String.t()} | :not_found
+  defp find_comment_block(comments) do
+    comments
+    |> Enum.flat_map(&classify_delimiter_comment/1)
+    |> Enum.reduce_while(nil, fn
+      {:begin, line}, _current_begin ->
+        {:cont, line}
+
+      {:end, _end_line, _end_text}, nil ->
+        {:cont, nil}
+
+      {:end, end_line, end_text}, begin_line ->
+        {:halt, {:ok, begin_line, end_line, end_text}}
+    end)
+    |> case do
+      {:ok, _begin_line, _end_line, _end_text} = found -> found
+      _unclosed -> :not_found
+    end
+  end
+
+  @spec classify_delimiter_comment(map()) ::
+          [{:begin, pos_integer()} | {:end, pos_integer(), String.t()}]
+  defp classify_delimiter_comment(%{line: line, column: 1, text: text}) do
+    trimmed = trim_trailing_horizontal(text)
+
+    cond do
+      Regex.match?(@begin_marker_regex, trimmed) -> [{:begin, line}]
+      Regex.match?(@end_marker_regex, trimmed) -> [{:end, line, trimmed}]
+      true -> []
+    end
+  end
+
+  defp classify_delimiter_comment(_comment), do: []
 
   @spec trim_trailing_horizontal(String.t()) :: String.t()
   defp trim_trailing_horizontal(text), do: String.replace(text, ~r/[ \t]+$/, "")
 
   @spec replace_regex_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
   defp replace_regex_bounded_block(existing, block) do
-    regex = ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?\r?\n.*?^# END minga onboarding/ms
+    regex =
+      ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?\r?\n(?:(?!^# BEGIN minga onboarding(?: \([^\n]*\))?$).*?\r?\n)*?^# END minga onboarding/ms
 
     if Regex.match?(regex, existing) do
       {:ok, Regex.replace(regex, existing, fn _ -> block end, global: false)}
