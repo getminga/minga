@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 127
+  def protocol_version, do: 128
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -304,6 +304,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_popover_card, do: 0xBC
   @spec gui_new_project_modal() :: non_neg_integer()
   def gui_new_project_modal, do: 0xBD
+  @spec gui_onboarding() :: non_neg_integer()
+  def gui_onboarding, do: 0xBE
 
 
   # GUI action sub-opcodes (Frontend to BEAM)
@@ -507,5 +509,33 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_new_project_modal_submit, do: 0x92
   @spec gui_action_new_project_modal_cancel() :: non_neg_integer()
   def gui_action_new_project_modal_cancel, do: 0x93
+  @spec gui_action_onboarding_select_step() :: non_neg_integer()
+  def gui_action_onboarding_select_step, do: 0x94
+  @spec gui_action_onboarding_next() :: non_neg_integer()
+  def gui_action_onboarding_next, do: 0x95
+  @spec gui_action_onboarding_back() :: non_neg_integer()
+  def gui_action_onboarding_back, do: 0x96
+  @spec gui_action_onboarding_finish() :: non_neg_integer()
+  def gui_action_onboarding_finish, do: 0x97
+  @spec gui_action_onboarding_skip() :: non_neg_integer()
+  def gui_action_onboarding_skip, do: 0x98
+  @spec gui_action_onboarding_cancel() :: non_neg_integer()
+  def gui_action_onboarding_cancel, do: 0x99
+  @spec gui_action_onboarding_set_editing_model() :: non_neg_integer()
+  def gui_action_onboarding_set_editing_model, do: 0x9A
+  @spec gui_action_onboarding_set_theme() :: non_neg_integer()
+  def gui_action_onboarding_set_theme, do: 0x9B
+  @spec gui_action_onboarding_set_font_family() :: non_neg_integer()
+  def gui_action_onboarding_set_font_family, do: 0x9C
+  @spec gui_action_onboarding_custom_font_focus() :: non_neg_integer()
+  def gui_action_onboarding_custom_font_focus, do: 0x9D
+  @spec gui_action_onboarding_custom_font_change() :: non_neg_integer()
+  def gui_action_onboarding_custom_font_change, do: 0x9E
+  @spec gui_action_onboarding_set_font_size() :: non_neg_integer()
+  def gui_action_onboarding_set_font_size, do: 0x9F
+  @spec gui_action_onboarding_set_font_ligatures() :: non_neg_integer()
+  def gui_action_onboarding_set_font_ligatures, do: 0xA0
+  @spec gui_action_onboarding_copy_config_preview() :: non_neg_integer()
+  def gui_action_onboarding_copy_config_preview, do: 0xA1
 
 end

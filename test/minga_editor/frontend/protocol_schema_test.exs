@@ -215,7 +215,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_install_output_drawer: 0xBA,
       gui_structured_list: 0xBB,
       gui_popover_card: 0xBC,
-      gui_new_project_modal: 0xBD
+      gui_new_project_modal: 0xBD,
+      gui_onboarding: 0xBE
     )
   end
 
@@ -322,7 +323,21 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       empty_state_review: 0x90,
       new_project_modal_change: 0x91,
       new_project_modal_submit: 0x92,
-      new_project_modal_cancel: 0x93
+      new_project_modal_cancel: 0x93,
+      onboarding_select_step: 0x94,
+      onboarding_next: 0x95,
+      onboarding_back: 0x96,
+      onboarding_finish: 0x97,
+      onboarding_skip: 0x98,
+      onboarding_cancel: 0x99,
+      onboarding_set_editing_model: 0x9A,
+      onboarding_set_theme: 0x9B,
+      onboarding_set_font_family: 0x9C,
+      onboarding_custom_font_focus: 0x9D,
+      onboarding_custom_font_change: 0x9E,
+      onboarding_set_font_size: 0x9F,
+      onboarding_set_font_ligatures: 0xA0,
+      onboarding_copy_config_preview: 0xA1
     )
   end
 
