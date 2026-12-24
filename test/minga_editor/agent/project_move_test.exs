@@ -813,7 +813,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(proto_file) == "keep me"
     end
 
-    test "normalizes 3-tuple :exdev copy errors, preserves partial copy for recovery, and rolls back completed entries",
+    test "normalizes 3-tuple :exdev copy errors, keeps prior copies and scratch intact for recovery",
          %{tmp_dir: dir} do
       session_id = "session-exdev-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
@@ -826,9 +826,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       target = Path.join(dir, "exdev-target")
       File.mkdir_p!(target)
+      target_a = Path.join(target, "a.txt")
       partial_b = Path.join(target, "b.txt")
 
-      assert {:error, {:file_move_failed, ^file_b, {:copy_failed, ^partial_b, :eio}}} =
+      assert {:error,
+              {:copied_files_remaining,
+               {:file_move_failed, ^file_b, {:copy_failed, ^partial_b, :eio}}, [^target_a]}} =
                ProjectMove.move_scratch_files(scratch_dir, target,
                  rename_fn: fn _, _ -> {:error, :exdev} end,
                  cp_fn: fn src, dst ->
@@ -843,8 +846,16 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(file_a) == "alpha"
       assert File.read!(file_b) == "beta"
-      refute File.exists?(Path.join(target, "a.txt"))
+      assert File.read!(target_a) == "alpha"
       assert File.read!(partial_b) == "partial"
+
+      formatted =
+        ProjectMove.format_error(
+          {:copied_files_remaining, {:file_move_failed, file_b, {:copy_failed, partial_b, :eio}},
+           [target_a]}
+        )
+
+      assert formatted =~ Minga.Project.collapse_home(target_a)
     end
 
     test "reports source_cleanup_failed without deleting or rolling back when :exdev rm_rf fails after copy",
@@ -901,7 +912,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
               {:rollback_failed, {:file_move_failed, ^file_b, {:copy_failed, ^file_b, :eio}},
                [{:collision, ^file_a}]}} =
                ProjectMove.move_scratch_files(scratch_dir, target,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 rename_fn: fn src, dst ->
+                   if Path.basename(src) == "b.txt",
+                     do: {:error, :exdev},
+                     else: File.rename(src, dst)
+                 end,
                  cp_fn: fn src, dst ->
                    if Path.basename(src) == "b.txt" do
                      File.write!(file_a, "new-in-scratch")
@@ -915,6 +930,112 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(file_a) == "new-in-scratch"
       assert File.read!(Path.join(target, "a.txt")) == "original-a"
       assert File.read!(file_b) == "original-b"
+    end
+
+    test "commits destination before retiring :exdev copies when a directory removal fails after deleting one child",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-exdev-post-commit-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      file_a = Path.join(scratch_dir, "a.txt")
+      src_nested = Path.join(scratch_dir, "nested")
+      File.mkdir_p!(src_nested)
+      File.write!(file_a, "earlier")
+      File.write!(Path.join(src_nested, "drop.txt"), "drop-me")
+      File.write!(Path.join(src_nested, "keep.txt"), "keep-me")
+
+      target = Path.join(dir, "exdev-post-commit-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_nested = Path.join(canon_target, "nested")
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "first turn before move")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert {:error, {:source_cleanup_failed, ^src_nested, ^dst_nested, :eacces}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 rm_fn: fn path ->
+                   if Path.basename(path) == "nested" do
+                     File.rm!(Path.join(path, "drop.txt"))
+                     {:error, :eacces, Path.join(path, "keep.txt")}
+                   else
+                     File.rm_rf(path)
+                   end
+                 end
+               )
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      refute File.exists?(file_a)
+      assert File.read!(Path.join(canon_target, "a.txt")) == "earlier"
+      assert File.read!(Path.join(dst_nested, "drop.txt")) == "drop-me"
+      assert File.read!(Path.join(dst_nested, "keep.txt")) == "keep-me"
+      assert File.read!(Path.join(src_nested, "keep.txt")) == "keep-me"
+
+      assert :ok = Session.send_prompt(session, "follow up after partial rm_rf")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    end
+
+    test "keeps entire :exdev source tree intact in scratch when Session refuses the move",
+         %{tmp_dir: dir} do
+      session_id = "session-exdev-refusal-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      file_a = Path.join(scratch_dir, "a.txt")
+      src_nested = Path.join(scratch_dir, "nested")
+      File.mkdir_p!(src_nested)
+      File.write!(file_a, "alpha")
+      File.write!(Path.join(src_nested, "child.txt"), "nested-content")
+
+      blocked_store = Path.join(dir, "blocked-exdev-store")
+      File.write!(blocked_store, "not a directory")
+
+      session =
+        start_session(
+          session_id: session_id,
+          persist?: true,
+          session_store_dir: blocked_store,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "exdev-refused-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_a = Path.join(canon_target, "a.txt")
+      dst_nested = Path.join(canon_target, "nested")
+
+      assert {:error, {:copied_files_remaining, _reason, [^dst_a, ^dst_nested]} = err} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 rename_fn: fn _, _ -> {:error, :exdev} end
+               )
+
+      formatted = ProjectMove.format_error(err)
+      assert formatted =~ Minga.Project.collapse_home(dst_a)
+      assert formatted =~ Minga.Project.collapse_home(dst_nested)
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(file_a) == "alpha"
+      assert File.read!(Path.join(src_nested, "child.txt")) == "nested-content"
+      assert File.read!(dst_a) == "alpha"
+      assert File.read!(Path.join(dst_nested, "child.txt")) == "nested-content"
     end
   end
 

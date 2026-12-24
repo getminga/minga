@@ -42,6 +42,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:collision, String.t()}
           | {:uncertain_move, String.t(), term()}
           | {:rollback_failed, term(), [term()]}
+          | {:copied_files_remaining, term(), [String.t()]}
           | {:source_cleanup_failed, String.t(), String.t(), term()}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
@@ -400,6 +401,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
+  @typep transferred_entry ::
+           {:moved, String.t()} | {:copied, String.t(), String.t(), String.t()}
+
   @doc """
   Moves all top-level entries from `scratch_dir` into `target_dir`, refusing without overwriting on any filename collision (including dangling symlinks).
 
@@ -407,21 +411,23 @@ defmodule MingaEditor.Agent.ProjectMove do
   """
   @spec move_scratch_files(String.t(), String.t(), keyword()) :: :ok | {:error, move_error()}
   def move_scratch_files(scratch_dir, target_dir, opts \\ []) do
-    with {:ok, _moved} <- move_scratch_entries(scratch_dir, target_dir, opts) do
+    with {:ok, transferred} <- move_scratch_entries(scratch_dir, target_dir, opts),
+         :ok <- retire_copied_sources(transferred, opts) do
       _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
       :ok
     end
   end
 
   @spec move_scratch_entries(String.t(), String.t(), keyword()) ::
-          {:ok, [String.t()]} | {:error, move_error()}
+          {:ok, [transferred_entry()]} | {:error, move_error()}
   defp move_scratch_entries(scratch_dir, target_dir, opts) do
     with {:ok, entries} <- File.ls(scratch_dir),
          :ok <- check_scratch_collisions(scratch_dir, target_dir),
-         {:ok, moved} <- move_entries_tracked(entries, scratch_dir, target_dir, opts) do
-      {:ok, moved}
+         {:ok, transferred} <- move_entries_tracked(entries, scratch_dir, target_dir, opts) do
+      {:ok, transferred}
     else
       {:error, {:collision, _} = collision} -> {:error, collision}
+      {:error, {:copied_files_remaining, _, _} = failure} -> {:error, failure}
       {:error, {:source_cleanup_failed, _, _, _} = failure} -> {:error, failure}
       {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
       {:error, {:rollback_failed, _, _} = failure} -> {:error, failure}
@@ -452,6 +458,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:rollback_failed, _reason, _failures}),
     do:
       "Move failed and some scratch files could not be moved back without overwriting existing files."
+
+  def format_error({:copied_files_remaining, reason, copied_dsts}) do
+    paths = Enum.map_join(copied_dsts, ", ", &Project.collapse_home/1)
+    "#{format_error(reason)} Copied files remain at #{paths} for recovery."
+  end
 
   def format_error({:source_cleanup_failed, src, dst, reason}),
     do:
@@ -600,14 +611,13 @@ defmodule MingaEditor.Agent.ProjectMove do
          new_folder,
          opts
        ) do
-    with {:ok, moved_names} <- move_scratch_entries(dir, canonical, opts) do
+    with {:ok, transferred} <- move_scratch_entries(dir, canonical, opts) do
       case call_change_working_folder(session, new_folder, opts) do
         :ok ->
-          _ = WorkingFolder.cleanup_if_empty(source)
-          :ok
+          finalize_copied_scratch_move(source, transferred, opts)
 
         {:refused, reason} ->
-          rollback_after_refusal(moved_names, canonical, dir, reason, opts)
+          rollback_after_refusal(transferred, canonical, dir, reason, opts)
 
         {:uncertain_commit, reason} ->
           _ = WorkingFolder.cleanup_if_empty(source)
@@ -619,7 +629,7 @@ defmodule MingaEditor.Agent.ProjectMove do
             source,
             canonical,
             new_folder,
-            moved_names,
+            transferred,
             reason,
             opts
           )
@@ -643,12 +653,37 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec rollback_after_refusal([String.t()], String.t(), String.t(), term(), keyword()) ::
+  @spec finalize_copied_scratch_move(WorkingFolder.t(), [transferred_entry()], keyword()) ::
+          :ok | {:error, move_error()}
+  defp finalize_copied_scratch_move(source, transferred, opts) do
+    with :ok <- retire_copied_sources(transferred, opts) do
+      _ = WorkingFolder.cleanup_if_empty(source)
+      :ok
+    end
+  end
+
+  @spec rollback_after_refusal([transferred_entry()], String.t(), String.t(), term(), keyword()) ::
           {:error, move_error()}
-  defp rollback_after_refusal(moved_names, canonical, dir, reason, opts) do
-    case rollback_moved_entries(moved_names, canonical, dir, opts) do
-      :ok -> {:error, reason}
-      {:error, failures} -> {:error, {:rollback_failed, reason, failures}}
+  defp rollback_after_refusal(transferred, canonical, dir, reason, opts) do
+    moved_names = for {:moved, name} <- transferred, do: name
+
+    copied_dsts =
+      transferred
+      |> Enum.reverse()
+      |> Enum.flat_map(fn
+        {:copied, _name, _src, dst} -> [dst]
+        {:moved, _name} -> []
+      end)
+
+    base_error =
+      case rollback_moved_entries(moved_names, canonical, dir, opts) do
+        :ok -> reason
+        {:error, failures} -> {:rollback_failed, reason, failures}
+      end
+
+    case copied_dsts do
+      [] -> {:error, base_error}
+      _ -> {:error, {:copied_files_remaining, base_error, copied_dsts}}
     end
   end
 
@@ -657,7 +692,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           String.t(),
           WorkingFolder.t(),
-          [String.t()],
+          [transferred_entry()],
           term(),
           keyword()
         ) :: {:error, move_error()}
@@ -666,15 +701,15 @@ defmodule MingaEditor.Agent.ProjectMove do
          source,
          canonical,
          new_folder,
-         moved_names,
+         transferred,
          exit_reason,
          opts
        ) do
     query_timeout = Keyword.get(opts, :working_folder_query_timeout, 5_000)
 
     case query_session_working_folder(session, query_timeout) do
-      {:ok, ^source} when moved_names != [] ->
-        rollback_after_refusal(moved_names, canonical, elem(source, 1), exit_reason, opts)
+      {:ok, ^source} when transferred != [] ->
+        rollback_after_refusal(transferred, canonical, elem(source, 1), exit_reason, opts)
 
       {:ok, ^source} ->
         {:error, exit_reason}
@@ -715,9 +750,11 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec rollback_one_entry(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   defp rollback_one_entry(src, dst, opts) do
+    rename_fn = Keyword.get(opts, :rename_fn, &File.rename/2)
+
     case File.lstat(dst) do
       {:error, :enoent} ->
-        case move_one(src, dst, opts) do
+        case rename_fn.(src, dst) do
           :ok -> :ok
           {:error, reason} -> {:error, {:file_move_failed, src, reason}}
         end
@@ -920,22 +957,22 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec move_entries_tracked([String.t()], String.t(), String.t(), keyword()) ::
-          {:ok, [String.t()]} | {:error, move_error()}
+          {:ok, [transferred_entry()]} | {:error, move_error()}
   defp move_entries_tracked(entries, scratch_dir, target_dir, opts) do
-    Enum.reduce_while(Enum.sort(entries), {:ok, []}, fn name, {:ok, moved} ->
+    Enum.reduce_while(Enum.sort(entries), {:ok, []}, fn name, {:ok, transferred} ->
       src = Path.join(scratch_dir, name)
       dst = Path.join(target_dir, name)
 
       case move_one(src, dst, opts) do
-        :ok ->
-          {:cont, {:ok, [name | moved]}}
+        {:ok, :moved} ->
+          {:cont, {:ok, [{:moved, name} | transferred]}}
 
-        {:error, {:source_cleanup_failed, _, _, _} = cleanup_error} ->
-          {:halt, {:error, cleanup_error}}
+        {:ok, :copied} ->
+          {:cont, {:ok, [{:copied, name, src, dst} | transferred]}}
 
         {:error, reason} ->
           rollback_after_refusal(
-            moved,
+            transferred,
             target_dir,
             scratch_dir,
             {:file_move_failed, src, reason},
@@ -946,39 +983,51 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
+  @spec retire_copied_sources([transferred_entry()], keyword()) :: :ok | {:error, move_error()}
+  defp retire_copied_sources(transferred, opts) do
+    rm_fn = Keyword.get(opts, :rm_fn, &File.rm_rf/1)
+
+    transferred
+    |> Enum.reverse()
+    |> Enum.reduce_while(:ok, fn
+      {:copied, _name, src, dst}, :ok ->
+        case rm_fn.(src) do
+          {:ok, _removed} -> {:cont, :ok}
+          {:error, reason, _path} -> {:halt, {:error, {:source_cleanup_failed, src, dst, reason}}}
+        end
+
+      {:moved, _name}, :ok ->
+        {:cont, :ok}
+    end)
+  end
+
   @spec halt_with_error({:error, move_error()}) :: {:halt, {:error, move_error()}}
   defp halt_with_error({:error, _reason} = error), do: {:halt, error}
 
-  @spec move_one(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  @spec move_one(String.t(), String.t(), keyword()) ::
+          {:ok, :moved | :copied} | {:error, term()}
   defp move_one(src, dst, opts) do
     rename_fn = Keyword.get(opts, :rename_fn, &File.rename/2)
 
     case rename_fn.(src, dst) do
       :ok ->
-        :ok
+        {:ok, :moved}
 
       {:error, :exdev} ->
-        copy_and_remove(src, dst, opts)
+        copy_only(src, dst, opts)
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  @spec copy_and_remove(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
-  defp copy_and_remove(src, dst, opts) do
+  @spec copy_only(String.t(), String.t(), keyword()) :: {:ok, :copied} | {:error, term()}
+  defp copy_only(src, dst, opts) do
     cp_fn = Keyword.get(opts, :cp_fn, &File.cp_r/2)
-    rm_fn = Keyword.get(opts, :rm_fn, &File.rm_rf/1)
 
     case cp_fn.(src, dst) do
-      {:ok, _copied} ->
-        case rm_fn.(src) do
-          {:ok, _removed} -> :ok
-          {:error, reason, _path} -> {:error, {:source_cleanup_failed, src, dst, reason}}
-        end
-
-      {:error, reason, path} ->
-        {:error, {:copy_failed, path, reason}}
+      {:ok, _copied} -> {:ok, :copied}
+      {:error, reason, path} -> {:error, {:copy_failed, path, reason}}
     end
   end
 
