@@ -1869,9 +1869,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(raced_dir)
       assert File.read!(precious) == "precious\n"
 
-      # Case 2: Target directory was created by this call, then an unrelated file appeared in it before refusal.
+      # Case 2: Target directory was created by this call and .git published,
+      # then an unrelated file appeared in it before commit_created_target's final check refused.
       nonempty_new_dir = Path.join(dir, "concurrent-file-dir")
       concurrent_file = Path.join(nonempty_new_dir, "unrelated.txt")
+      calls = :atomics.new(1, [])
 
       assert {:error, {:unreviewed_edits, "preexisting-source"}} =
                ProjectMove.execute_move_io(
@@ -1882,13 +1884,155 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  session_id: session_id,
                  review_context: clean_context,
                  refresh_review_context: fn ->
-                   File.write!(concurrent_file, "do not delete\n")
-                   %{clean_context | buffers: [late_buf]}
+                   case :atomics.add_get(calls, 1, 1) do
+                     1 ->
+                       clean_context
+
+                     _ ->
+                       File.write!(concurrent_file, "do not delete\n")
+                       %{clean_context | buffers: [late_buf]}
+                   end
                  end
                )
 
       assert File.dir?(nonempty_new_dir)
       assert File.read!(concurrent_file) == "do not delete\n"
+    end
+
+    test "never deletes a .git repository that appeared during preparation", %{tmp_dir: dir} do
+      session_id = "session-raced-git-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "raced-git-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      late_file = Path.join(canon_source, "late_git.ex")
+      File.write!(late_file, "initial\n")
+      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :raced_git_buf)
+
+      :ok =
+        BufferProcess.apply_edit(
+          late_buf,
+          0,
+          0,
+          0,
+          0,
+          "pending ",
+          EditSource.minga(session_id, "raced-git-call")
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Another process creates the target directory and its own .git repo during preparation,
+      # before the move's second commit check refuses.
+      raced_repo = Path.join(dir, "raced-existing-repo")
+      raced_git = Path.join(raced_repo, ".git")
+      raced_config = Path.join(raced_git, "config")
+      calls = :atomics.new(1, [])
+
+      assert {:error, {:unreviewed_edits, "raced-git-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, raced_repo},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: fn ->
+                   case :atomics.add_get(calls, 1, 1) do
+                     1 ->
+                       File.mkdir_p!(raced_git)
+                       File.write!(raced_config, "[core]\n\tbare = false\n# user repo\n")
+                       clean_context
+
+                     _ ->
+                       %{clean_context | buffers: [late_buf]}
+                   end
+                 end
+               )
+
+      assert File.dir?(raced_git)
+      assert File.read!(raced_config) =~ "# user repo"
+      assert Path.wildcard(Path.join(dir, ".minga-project-stage-*")) == []
+    end
+
+    test "refuses commit when a turn runs and finishes between eligibility check and Session.change_working_folder",
+         %{tmp_dir: dir} do
+      session_id = "session-stale-fence-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "fence-source")
+      target_proj = Path.join(dir, "fence-target")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      File.mkdir_p!(Path.join(target_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider: Minga.Test.SessionSlowMockProvider,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      assert :ok = Session.subscribe(session)
+
+      assert {:ok, fence} = Session.move_eligibility_fence(session)
+
+      # A turn starts, completes, and finishes before change_working_folder arrives.
+      assert :ok = Session.send_prompt(session, "Add a change")
+      assert_receive {:agent_event, ^session, {:text_delta, _}}
+      Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      refute Session.active?(session)
+
+      # The stale fence is refused atomically by Session, keeping the conversation in canon_source.
+      assert {:error, :stale_move} =
+               Session.change_working_folder(session, {:project, canon_target}, fence)
+
+      assert Session.working_folder(session) == {:project, canon_source}
+
+      # Simulate the race inside execute_move_io: turn runs during refresh_review_context.
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      uncreated_target = Path.join(dir, "fence-new-target")
+      calls = :atomics.new(1, [])
+
+      assert {:error, :stale_move} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, uncreated_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: fn ->
+                   if :atomics.add_get(calls, 1, 1) == 2 do
+                     :ok = Session.send_prompt(session, "Sneaky turn")
+                     assert_receive {:agent_event, ^session, {:text_delta, _}}
+                     Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
+                     assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+                   end
+
+                   clean_context
+                 end
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(uncreated_target)
     end
   end
 

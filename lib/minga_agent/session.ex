@@ -1350,9 +1350,19 @@ defmodule MingaAgent.Session do
   @spec pending_question(GenServer.server()) :: {QuestionTarget.t(), Question.t()} | nil
   def pending_question(session), do: GenServer.call(session, :pending_question)
 
+  @typedoc "Authoritative eligibility snapshot captured before preparing or committing a project move."
+  @type move_fence :: {MingaAgent.WorkingFolder.t(), term()}
+
   @doc "Returns the conversation's current working folder, or nil when none is tracked."
   @spec working_folder(GenServer.server()) :: MingaAgent.WorkingFolder.t() | nil
   def working_folder(session), do: GenServer.call(session, :working_folder)
+
+  @doc "Returns the current working folder and move revision token when idle and writable."
+  @spec move_eligibility_fence(GenServer.server()) ::
+          {:ok, move_fence()} | {:error, :session_busy | :read_only | :no_session}
+  def move_eligibility_fence(session) do
+    GenServer.call(session, :move_eligibility_fence)
+  end
 
   @doc """
   Moves an idle, writable conversation to a new working folder in place.
@@ -1362,7 +1372,19 @@ defmodule MingaAgent.Session do
   @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t()) ::
           :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
   def change_working_folder(session, folder) do
-    GenServer.call(session, {:change_working_folder, folder}, 30_000)
+    GenServer.call(session, {:change_working_folder, folder, nil}, 30_000)
+  end
+
+  @doc """
+  Moves an idle, writable conversation to a new working folder only when `expected_fence` still matches.
+  """
+  @spec change_working_folder(
+          GenServer.server(),
+          MingaAgent.WorkingFolder.t(),
+          move_fence() | nil
+        ) :: :ok | {:error, :session_busy | :read_only | :invalid_folder | :stale_move | term()}
+  def change_working_folder(session, folder, expected_fence) do
+    GenServer.call(session, {:change_working_folder, folder, expected_fence}, 30_000)
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -3320,8 +3342,16 @@ defmodule MingaAgent.Session do
     {:reply, folder, state}
   end
 
+  defp session_call(:move_eligibility_fence, _from, state) do
+    {:reply, current_move_fence(state), state}
+  end
+
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder)
+    change_working_folder_workflow(state, new_folder, nil)
+  end
+
+  defp session_call({:change_working_folder, new_folder, expected_fence}, _from, state) do
+    change_working_folder_workflow(state, new_folder, expected_fence)
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -18258,11 +18288,41 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.read_only?(folder), do: {:error, :read_only}, else: :ok
   end
 
-  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t()) ::
-          {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
-  defp change_working_folder_workflow(state, new_folder) do
+  @spec current_move_fence(state()) ::
+          {:ok, move_fence()} | {:error, :session_busy | :read_only | :no_session}
+  defp current_move_fence(state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+    with :ok <- ensure_session_idle_for_move(state),
+         :ok <- ensure_movable_folder(folder) do
+      if is_nil(folder),
+        do: {:error, :no_session},
+        else: {:ok, {folder, move_revision_token(state)}}
+    end
+  end
+
+  @spec move_revision_token(state()) :: term()
+  defp move_revision_token(state) do
+    {
+      state.session_id,
+      state.transcript.generation,
+      state.transcript.revision,
+      state.transcript.next_id,
+      state.continuation.revision,
+      length(state.file_changes),
+      state.stopped_request_id,
+      TurnExecution.mode(state.turn_execution)
+    }
+  end
+
+  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t(), move_fence() | nil) ::
+          {:reply,
+           :ok | {:error, :session_busy | :read_only | :invalid_folder | :stale_move | term()},
+           state()}
+  defp change_working_folder_workflow(state, new_folder, expected_fence) do
     with :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
+         :ok <- ensure_matching_move_fence(state, expected_fence),
          :ok <- ensure_valid_move_destination(new_folder) do
       perform_working_folder_change(state, new_folder)
     else
@@ -18270,9 +18330,23 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec ensure_matching_move_fence(state(), move_fence() | nil) :: :ok | {:error, :stale_move}
+  defp ensure_matching_move_fence(_state, nil), do: :ok
+
+  defp ensure_matching_move_fence(state, expected_fence) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+    if {folder, move_revision_token(state)} == expected_fence,
+      do: :ok,
+      else: {:error, :stale_move}
+  end
+
   @spec ensure_session_idle_for_move(state()) :: :ok | {:error, :session_busy}
   defp ensure_session_idle_for_move(state) do
-    if TurnExecution.active?(state.turn_execution), do: {:error, :session_busy}, else: :ok
+    if TurnExecution.active?(state.turn_execution) or not is_nil(state.admission) or
+         not is_nil(state.compaction),
+       do: {:error, :session_busy},
+       else: :ok
   end
 
   @spec ensure_valid_move_destination(MingaAgent.WorkingFolder.t()) ::

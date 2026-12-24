@@ -44,6 +44,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :session_busy
           | :read_only
           | :no_session
+          | :stale_move
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -415,7 +416,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Worker-safe move execution.
 
-  Checks turn activity and task-scoped review state before creating directories and re-checks with a refreshed editor review snapshot before calling `Session.change_working_folder/2`. Missing directories are created with `File.mkdir/1` and only empty directories created by this call (verified by `FileIdentity`) are removed with `File.rmdir/1` if a check or folder change refuses before commit. Always calls `Session.change_working_folder/2` BEFORE moving or deleting scratch files, and never cleans up the target directory once `Session.change_working_folder/2` succeeds.
+  Captures the Session's eligibility fence, checks task-scoped review state before creating directories, stages `git init` privately and re-checks with a refreshed editor review snapshot before publishing or calling `Session.change_working_folder/3`. Missing directories are created with `File.mkdir/1` and only owned files/empty directories verified by `FileIdentity` are removed if a pre-commit check or folder change refuses. Always calls `Session.change_working_folder/3` BEFORE moving or deleting scratch files, and never cleans up the target directory once `Session.change_working_folder/3` succeeds.
   """
   @spec execute_move_io(
           pid(),
@@ -425,10 +426,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   def execute_move_io(session, source, target, move_files?, opts \\ []) do
-    with :ok <- ensure_move_eligible_for_commit(session, source, opts),
+    with {:ok, fence} <- fetch_move_fence(session, source),
+         :ok <- ensure_unreviewed_clean(opts[:session_id], source, opts[:review_context]),
          :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?} <-
-           prepare_target_and_commit(session, source, target, opts) do
+           prepare_target_and_commit(session, source, fence, target, opts) do
       finalize_after_commit(source, canonical, created?, move_files?)
     end
   end
@@ -512,6 +514,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec format_error(move_error()) :: String.t()
   def format_error(:session_busy), do: @busy_message
   def format_error(:no_session), do: "Open a local agent chat to move it to a project."
+
+  def format_error(:stale_move),
+    do: "Could not move chat because its conversation state changed. Try SPC m p again."
+
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
   def format_error({:collision, path}),
@@ -675,27 +681,52 @@ defmodule MingaEditor.Agent.ProjectMove do
     :exit, _reason -> {:error, :no_session}
   end
 
-  @spec ensure_move_eligible_for_commit(pid(), WorkingFolder.t(), keyword()) ::
-          :ok | {:error, move_error()}
-  defp ensure_move_eligible_for_commit(session, source, opts) do
-    with :ok <- ensure_session_idle(session),
-         :ok <- ensure_source_matches(session, source) do
-      case {Keyword.get(opts, :session_id), Keyword.get(opts, :review_context)} do
-        {session_id, %{} = review_context} when is_binary(session_id) ->
-          ensure_no_unreviewed_edits(session_id, source, review_context)
+  @spec fetch_move_fence(pid(), WorkingFolder.t()) ::
+          {:ok, Session.move_fence()} | {:error, move_error()}
+  defp fetch_move_fence(session, expected_source) do
+    case Session.move_eligibility_fence(session) do
+      {:ok, {^expected_source, _token} = fence} -> {:ok, fence}
+      {:ok, {_changed, _token}} -> {:error, :invalid_folder}
+      {:error, _reason} = error -> error
+    end
+  catch
+    :exit, _reason -> {:error, :no_session}
+  end
 
-        _no_review_context ->
-          :ok
-      end
+  @spec ensure_unreviewed_clean(String.t() | nil, WorkingFolder.t(), review_context() | nil) ::
+          :ok | {:error, move_error()}
+  defp ensure_unreviewed_clean(session_id, source, %{} = review_context)
+       when is_binary(session_id),
+       do: ensure_no_unreviewed_edits(session_id, source, review_context)
+
+  defp ensure_unreviewed_clean(_session_id, _source, _review_context), do: :ok
+
+  @spec ensure_move_eligible_for_commit(
+          pid(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          keyword()
+        ) :: :ok | {:error, move_error()}
+  defp ensure_move_eligible_for_commit(session, source, expected_fence, opts) do
+    with {:ok, current_fence} <- fetch_move_fence(session, source),
+         :ok <- if(current_fence == expected_fence, do: :ok, else: {:error, :stale_move}) do
+      ensure_unreviewed_clean(
+        Keyword.get(opts, :session_id),
+        source,
+        Keyword.get(opts, :review_context)
+      )
     end
   end
 
-  @spec ensure_source_matches(pid(), WorkingFolder.t()) :: :ok | {:error, move_error()}
-  defp ensure_source_matches(session, source) do
-    case fetch_movable_folder(session) do
-      {:ok, ^source} -> :ok
-      {:ok, _changed} -> {:error, :invalid_folder}
+  @spec reconcile_stale_move_error(WorkingFolder.t(), keyword()) :: move_error()
+  defp reconcile_stale_move_error(source, opts) do
+    case ensure_unreviewed_clean(
+           Keyword.get(opts, :session_id),
+           source,
+           Keyword.get(opts, :review_context)
+         ) do
       {:error, _reason} = error -> error
+      :ok -> :stale_move
     end
   end
 
@@ -809,92 +840,240 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @typep created_dir :: {String.t(), FileIdentity.t() | nil}
+  @typep owned_entry :: {String.t(), FileIdentity.t()}
+  @typep owned_tree :: {FileIdentity.t() | nil, [owned_entry()], [owned_entry()]}
+  @typep published_git :: {:published, String.t(), owned_tree()} | :not_published
 
   @spec prepare_target_and_commit(
           pid(),
           WorkingFolder.t(),
+          Session.move_fence(),
           WorkingFolder.move_target(),
           keyword()
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
-  defp prepare_target_and_commit(session, source, {:existing, canonical}, opts) do
+  defp prepare_target_and_commit(session, source, fence, {:existing, canonical}, opts) do
     new_folder = WorkingFolder.at(canonical)
 
     with :ok <- ensure_movable_destination(new_folder),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, refreshed_opts),
-         :ok <- call_change_working_folder(session, new_folder) do
+         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts),
+         :ok <- call_change_working_folder(session, new_folder, fence) do
       {:ok, canonical, false}
+    else
+      {:error, :stale_move} ->
+        {:error, reconcile_stale_after_refresh(source, opts)}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
-  defp prepare_target_and_commit(session, source, {:create, path}, opts) do
-    dot_git_existed? = File.exists?(Path.join(path, ".git"))
+  defp prepare_target_and_commit(session, source, fence, {:create, path}, opts) do
+    parent = Path.dirname(path)
 
-    with {:ok, created_dirs} <- create_missing_dirs(path),
-         {:ok, canonical, git_initialized?} <-
-           initialize_created_target(session, source, path, created_dirs, dot_git_existed?, opts) do
-      commit_created_target(
+    with {:ok, created_parents} <- create_missing_dirs(parent),
+         {:ok, stage_dir, stage_identity, owned_git} <- stage_git_init(parent, created_parents) do
+      publish_and_commit_created_target(
         session,
         source,
-        canonical,
+        fence,
         path,
-        created_dirs,
-        git_initialized?,
+        created_parents,
+        {stage_dir, stage_identity, owned_git},
         opts
       )
     end
   end
 
-  @spec initialize_created_target(
-          pid(),
-          WorkingFolder.t(),
-          String.t(),
-          [created_dir()],
-          boolean(),
-          keyword()
-        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
-  defp initialize_created_target(session, source, path, created_dirs, dot_git_existed?, opts) do
-    with {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, refreshed_opts),
-         :ok <- git_init(path) do
-      {:ok, resolve_canonical_dir(path), not dot_git_existed?}
+  @spec stage_git_init(String.t(), [created_dir()]) ::
+          {:ok, String.t(), FileIdentity.t() | nil, owned_tree()} | {:error, move_error()}
+  defp stage_git_init(parent, created_parents) do
+    unique = "#{System.unique_integer([:positive])}-#{System.monotonic_time(:nanosecond)}"
+    stage_dir = Path.join(parent, ".minga-project-stage-#{unique}")
+
+    with {:ok, stage_identity} <- mkdir_private_stage(stage_dir),
+         :ok <- init_staged_repo(stage_dir, stage_identity) do
+      {:ok, stage_dir, stage_identity, snapshot_owned_tree(Path.join(stage_dir, ".git"))}
     else
       {:error, _reason} = error ->
-        cleanup_created_dirs(created_dirs)
+        cleanup_created_dirs(created_parents)
         error
+    end
+  end
+
+  @spec mkdir_private_stage(String.t()) :: {:ok, FileIdentity.t() | nil} | {:error, move_error()}
+  defp mkdir_private_stage(stage_dir) do
+    with :ok <- mkdir_stage(stage_dir),
+         :ok <- chmod_private(stage_dir) do
+      {:ok, dir_identity(stage_dir)}
+    end
+  end
+
+  @spec mkdir_stage(String.t()) :: :ok | {:error, move_error()}
+  defp mkdir_stage(stage_dir) do
+    case File.mkdir(stage_dir) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:mkdir_failed, stage_dir, reason}}
+    end
+  end
+
+  @spec chmod_private(String.t()) :: :ok | {:error, move_error()}
+  defp chmod_private(stage_dir) do
+    case File.chmod(stage_dir, 0o700) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        _ = File.rmdir(stage_dir)
+        {:error, {:mkdir_failed, stage_dir, reason}}
+    end
+  end
+
+  @spec init_staged_repo(String.t(), FileIdentity.t() | nil) :: :ok | {:error, move_error()}
+  defp init_staged_repo(stage_dir, stage_identity) do
+    case git_init(stage_dir) do
+      :ok ->
+        :ok
+
+      {:error, _reason} = error ->
+        staged_git = Path.join(stage_dir, ".git")
+        cleanup_stage_dir(stage_dir, stage_identity, snapshot_owned_tree(staged_git))
+        error
+    end
+  end
+
+  @spec publish_and_commit_created_target(
+          pid(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          String.t(),
+          [created_dir()],
+          {String.t(), FileIdentity.t() | nil, owned_tree()},
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp publish_and_commit_created_target(
+         session,
+         source,
+         fence,
+         path,
+         created_parents,
+         {stage_dir, stage_identity, owned_git},
+         opts
+       ) do
+    with {:ok, refreshed_opts} <- refresh_opts(opts, source),
+         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts),
+         {:ok, created_dirs} <- claim_target_dir(path, created_parents) do
+      published_git = publish_staged_git(stage_dir, stage_identity, owned_git, path)
+
+      commit_created_target(
+        session,
+        source,
+        fence,
+        resolve_canonical_dir(path),
+        created_dirs,
+        published_git,
+        opts
+      )
+    else
+      {:error, :stale_move} ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        cleanup_created_dirs(created_parents)
+        {:error, reconcile_stale_after_refresh(source, opts)}
+
+      {:error, _reason} = error ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        cleanup_created_dirs(created_parents)
+        error
+    end
+  end
+
+  @spec claim_target_dir(String.t(), [created_dir()]) ::
+          {:ok, [created_dir()]} | {:error, move_error()}
+  defp claim_target_dir(path, created_parents) do
+    case File.mkdir(path) do
+      :ok ->
+        {:ok, [{path, dir_identity(path)} | created_parents]}
+
+      {:error, :eexist} ->
+        if File.dir?(path),
+          do: {:ok, created_parents},
+          else: {:error, {:mkdir_failed, path, :eexist}}
+
+      {:error, reason} ->
+        {:error, {:mkdir_failed, path, reason}}
+    end
+  end
+
+  @spec publish_staged_git(String.t(), FileIdentity.t() | nil, owned_tree(), String.t()) ::
+          published_git()
+  defp publish_staged_git(stage_dir, stage_identity, owned_git, path) do
+    staged_git = Path.join(stage_dir, ".git")
+    dest_git = Path.join(path, ".git")
+
+    with {:error, :enoent} <- File.lstat(dest_git),
+         :ok <- File.rename(staged_git, dest_git) do
+      if is_tuple(stage_identity) and dir_identity(stage_dir) == stage_identity do
+        _ = File.rmdir(stage_dir)
+      end
+
+      {:published, dest_git, owned_git}
+    else
+      _exists_or_failed ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        :not_published
     end
   end
 
   @spec commit_created_target(
           pid(),
           WorkingFolder.t(),
-          String.t(),
+          Session.move_fence(),
           String.t(),
           [created_dir()],
-          boolean(),
+          published_git(),
           keyword()
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
   defp commit_created_target(
          session,
          source,
+         fence,
          canonical,
-         path,
          created_dirs,
-         git_initialized?,
+         published_git,
          opts
        ) do
     new_folder = WorkingFolder.at(canonical)
 
     with :ok <- ensure_movable_destination(new_folder),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, refreshed_opts),
-         :ok <- call_change_working_folder(session, new_folder) do
+         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts),
+         :ok <- call_change_working_folder(session, new_folder, fence) do
       {:ok, canonical, created_dirs != []}
     else
+      {:error, :stale_move} ->
+        rollback_published_target(published_git, created_dirs)
+        {:error, reconcile_stale_after_refresh(source, opts)}
+
       {:error, _reason} = error ->
-        if git_initialized?, do: cleanup_initialized_git(path, created_dirs)
-        cleanup_created_dirs(created_dirs)
+        rollback_published_target(published_git, created_dirs)
         error
+    end
+  end
+
+  @spec rollback_published_target(published_git(), [created_dir()]) :: :ok
+  defp rollback_published_target({:published, dest_git, owned_git}, created_dirs) do
+    cleanup_owned_tree(dest_git, owned_git)
+    cleanup_created_dirs(created_dirs)
+  end
+
+  defp rollback_published_target(:not_published, created_dirs),
+    do: cleanup_created_dirs(created_dirs)
+
+  @spec reconcile_stale_after_refresh(WorkingFolder.t(), keyword()) :: move_error()
+  defp reconcile_stale_after_refresh(source, opts) do
+    case refresh_opts(opts, source) do
+      {:ok, refreshed_opts} -> reconcile_stale_move_error(source, refreshed_opts)
+      {:error, reason} -> reason
     end
   end
 
@@ -996,25 +1175,116 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec cleanup_initialized_git(String.t(), [created_dir()]) :: :ok
-  defp cleanup_initialized_git(path, created_dirs) do
-    case List.keyfind(created_dirs, path, 0) do
-      {^path, expected_identity} when is_tuple(expected_identity) ->
-        if dir_identity(path) == expected_identity do
-          _ = File.rm_rf(Path.join(path, ".git"))
-        end
+  @spec entry_identity(String.t()) :: FileIdentity.t() | nil
+  defp entry_identity(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{} = stat} -> FileIdentity.from_stat(stat)
+      _other -> nil
+    end
+  end
 
-      _not_created_by_us ->
-        :ok
+  @spec snapshot_owned_tree(String.t()) :: owned_tree()
+  defp snapshot_owned_tree(root) do
+    case dir_identity(root) do
+      nil ->
+        {nil, [], []}
+
+      root_id ->
+        {files, subdirs} = walk_owned_tree(root, "", [], [])
+        {root_id, files, subdirs}
+    end
+  end
+
+  @spec walk_owned_tree(String.t(), String.t(), [owned_entry()], [owned_entry()]) ::
+          {[owned_entry()], [owned_entry()]}
+  defp walk_owned_tree(base, rel, files, subdirs) do
+    current = if rel == "", do: base, else: Path.join(base, rel)
+
+    case File.ls(current) do
+      {:ok, names} -> walk_owned_names(base, rel, names, files, subdirs)
+      {:error, _reason} -> {files, subdirs}
+    end
+  end
+
+  @spec walk_owned_names(
+          String.t(),
+          String.t(),
+          [String.t()],
+          [owned_entry()],
+          [owned_entry()]
+        ) :: {[owned_entry()], [owned_entry()]}
+  defp walk_owned_names(base, rel, names, files, subdirs) do
+    Enum.reduce(names, {files, subdirs}, fn name, {acc_files, acc_subdirs} ->
+      child_rel = if rel == "", do: name, else: Path.join(rel, name)
+      child_abs = Path.join(base, child_rel)
+      accumulate_owned_entry(base, child_rel, child_abs, acc_files, acc_subdirs)
+    end)
+  end
+
+  @spec accumulate_owned_entry(
+          String.t(),
+          String.t(),
+          String.t(),
+          [owned_entry()],
+          [owned_entry()]
+        ) :: {[owned_entry()], [owned_entry()]}
+  defp accumulate_owned_entry(base, child_rel, child_abs, files, subdirs) do
+    case File.lstat(child_abs) do
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        walk_owned_tree(base, child_rel, files, [
+          {child_rel, FileIdentity.from_stat(stat)} | subdirs
+        ])
+
+      {:ok, %File.Stat{} = stat} ->
+        {[{child_rel, FileIdentity.from_stat(stat)} | files], subdirs}
+
+      {:error, _reason} ->
+        {files, subdirs}
+    end
+  end
+
+  @spec cleanup_stage_dir(String.t(), FileIdentity.t() | nil, owned_tree()) :: :ok
+  defp cleanup_stage_dir(stage_dir, stage_identity, owned_git) do
+    cleanup_owned_tree(Path.join(stage_dir, ".git"), owned_git)
+
+    if is_tuple(stage_identity) and dir_identity(stage_dir) == stage_identity do
+      _ = File.rmdir(stage_dir)
     end
 
+    :ok
+  end
+
+  @spec cleanup_owned_tree(String.t(), owned_tree()) :: :ok
+  defp cleanup_owned_tree(_root, {nil, _files, _subdirs}), do: :ok
+
+  defp cleanup_owned_tree(root, {root_id, files, subdirs}) do
+    if dir_identity(root) == root_id do
+      Enum.each(files, &remove_owned_file(root, &1))
+      Enum.each(subdirs, &remove_owned_subdir(root, &1))
+      if dir_identity(root) == root_id, do: _ = File.rmdir(root)
+    end
+
+    :ok
+  end
+
+  @spec remove_owned_file(String.t(), owned_entry()) :: :ok
+  defp remove_owned_file(root, {rel, expected_id}) do
+    abs = Path.join(root, rel)
+    if entry_identity(abs) == expected_id, do: _ = File.rm(abs)
+    :ok
+  end
+
+  @spec remove_owned_subdir(String.t(), owned_entry()) :: :ok
+  defp remove_owned_subdir(root, {rel, expected_id}) do
+    abs = Path.join(root, rel)
+    if dir_identity(abs) == expected_id, do: _ = File.rmdir(abs)
     :ok
   end
 
   @spec cleanup_created_dirs([created_dir()]) :: :ok
   defp cleanup_created_dirs(created_dirs) do
     Enum.each(created_dirs, fn {dir, expected_identity} ->
-      if expected_identity != nil and dir_identity(dir) == expected_identity do
+      if is_tuple(expected_identity) and dir_identity(dir) == expected_identity do
         _ = File.rmdir(dir)
       end
     end)
@@ -1082,9 +1352,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec call_change_working_folder(pid(), WorkingFolder.t()) :: :ok | {:error, term()}
-  defp call_change_working_folder(session, new_folder) do
-    Session.change_working_folder(session, new_folder)
+  @spec call_change_working_folder(pid(), WorkingFolder.t(), Session.move_fence()) ::
+          :ok | {:error, term()}
+  defp call_change_working_folder(session, new_folder, fence) do
+    Session.change_working_folder(session, new_folder, fence)
   catch
     :exit, reason -> {:error, reason}
   end
