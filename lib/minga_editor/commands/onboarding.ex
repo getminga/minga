@@ -90,12 +90,14 @@ defmodule MingaEditor.Commands.Onboarding do
 
     storyboard? =
       Keyword.get_lazy(opts, :storyboard?, fn ->
-        Application.get_env(:minga, :storyboard, false)
+        state.session.storyboard? or Application.get_env(:minga, :storyboard, false)
       end)
+
+    env_fn = Keyword.get(opts, :env_fn, &System.get_env/1)
 
     driver? =
       Keyword.get_lazy(opts, :driver?, fn ->
-        match?(val when is_binary(val) and val != "", System.get_env("MINGA_DRIVER_SOCKET"))
+        match?(val when is_binary(val) and val != "", env_fn.("MINGA_DRIVER_SOCKET"))
       end)
 
     %{

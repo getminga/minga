@@ -29,6 +29,10 @@ defmodule MingaEditor.Input.Onboarding do
   @arrow_up [57_352, 0xF700]
   @arrow_down [57_353, 0xF701]
 
+  defguardp printable_scalar?(cp)
+            when (cp in 32..0xD7FF or cp in 0xE000..0x10FFFF) and cp not in 0xF700..0xF8FF and
+                   cp not in 57_344..63_743
+
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
@@ -93,7 +97,7 @@ defmodule MingaEditor.Input.Onboarding do
   end
 
   defp route_text_input_key(state, %Onboarding{custom_font_text: text}, cp, mods)
-       when cp >= 32 and band(mods, @shortcut_mods) == 0 do
+       when printable_scalar?(cp) and band(mods, @shortcut_mods) == 0 do
     OnboardingCommands.set_custom_font_change(state, text <> <<cp::utf8>>)
   end
 

@@ -45,6 +45,52 @@ defmodule MingaEditor.OnboardingTest do
       File.write!(Path.join(base.session_dir, "session.json"), "{}")
       refute Onboarding.should_auto_open?(base)
     end
+
+    test "build_first_run_facts/2 reflects MINGA_DRIVER_SOCKET and state.session.storyboard?" do
+      ctx = start_editor("", storyboard?: true)
+      dir = tmp_dir()
+      socket_path = Path.join(dir, "driver.sock")
+
+      facts =
+        OnboardingCommands.build_first_run_facts(state(ctx),
+          env_fn: fn
+            "MINGA_DRIVER_SOCKET" -> socket_path
+            _other -> nil
+          end,
+          config_path: Path.join(dir, "config.exs"),
+          gui_settings_path: Path.join(dir, "gui_settings.exs"),
+          known_projects: [],
+          session_dir: Path.join(dir, "sessions")
+        )
+
+      assert facts.storyboard?
+      assert facts.driver?
+      refute Onboarding.should_auto_open?(facts)
+
+      # With GUI capabilities and nothing on disk, a storyboard session never auto-opens.
+      gui_state =
+        %{
+          state(ctx)
+          | frontend: %{
+              state(ctx).frontend
+              | backend: :gui,
+                capabilities: %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+            }
+        }
+
+      updated =
+        OnboardingCommands.maybe_open_first_run(gui_state,
+          driver?: false,
+          startup_file: nil,
+          startup_directory: nil,
+          config_path: Path.join(dir, "config.exs"),
+          gui_settings_path: Path.join(dir, "gui_settings.exs"),
+          known_projects: [],
+          session_dir: Path.join(dir, "sessions")
+        )
+
+      assert current_onboarding(updated) == nil
+    end
   end
 
   describe ":setup ex command from *home* with no file open" do
@@ -305,6 +351,22 @@ defmodule MingaEditor.OnboardingTest do
       {:handled, st} = OnboardingInput.handle_key(st, 27, 0)
       assert %Onboarding{} = onb = current_onboarding(st)
       refute onb.custom_font_focused?
+    end
+
+    test "ignores arrow keys, PUA codepoints, surrogates, and out-of-range scalars without crashing" do
+      ctx = start_editor("")
+
+      st =
+        open_setup(state(ctx), available_fonts: ["Menlo", "JetBrains Mono"])
+        |> OnboardingCommands.set_font_family("JetBrains Mono")
+        |> OnboardingCommands.set_custom_font_change("SF Mono")
+        |> OnboardingCommands.select_step(:appearance)
+        |> OnboardingCommands.set_custom_font_focus(true)
+
+      for cp <- [0xF700, 0xF701, 0xF8FF, 57_344, 57_352, 63_743, 0xD800, 0xDFFF, 0x110000] do
+        assert {:handled, next} = OnboardingInput.handle_key(st, cp, 0)
+        assert current_onboarding(next).custom_font_text == "SF Mono"
+      end
     end
   end
 

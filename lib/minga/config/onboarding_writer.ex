@@ -184,7 +184,7 @@ defmodule Minga.Config.OnboardingWriter do
     regex = ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?\r?\n.*?^# END minga onboarding/ms
 
     if Regex.match?(regex, existing) do
-      {:ok, Regex.replace(regex, existing, block, global: false)}
+      {:ok, Regex.replace(regex, existing, fn _ -> block end, global: false)}
     else
       :not_found
     end

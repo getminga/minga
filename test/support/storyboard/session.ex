@@ -279,7 +279,7 @@ defmodule Minga.Test.Storyboard.Session do
     ctx =
       EditorCase.start_editor(
         if(initial_file?, do: content || File.read!(file), else: ""),
-        editor_opts ++
+        [{:storyboard?, true} | editor_opts] ++
           Keyword.take(opts, [
             :capabilities,
             :text_inset,

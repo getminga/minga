@@ -77,6 +77,24 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
     end
 
+    test "preserves backslashes and \\1 sequences inside a bounded block replacement" do
+      existing = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :font_family, "Menlo"
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          font_family: "Foo\\1Bar\\Baz"
+        })
+
+      assert merged =~ ~s(set :font_family, "Foo\\\\1Bar\\\\Baz")
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
     test "appends a bounded block when existing config has no markers" do
       existing = """
       use Minga.Config
