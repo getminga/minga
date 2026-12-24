@@ -1499,6 +1499,7 @@ struct OnboardingFontCard: View {
         return HStack(spacing: 0) {
             Button {
                 keyboard.stepFontSize(delta: -1)
+                fontSizeDraft = "\(appearance.fontSize)"
                 fontSizeDraftDirty = false
                 isFontSizeEditing = false
             } label: {
@@ -1521,7 +1522,10 @@ struct OnboardingFontCard: View {
 
             HStack(alignment: .center, spacing: Spacing.xs) {
                 OnboardingTextField(
-                    text: $fontSizeDraft,
+                    text: Binding(
+                        get: { isFontSizeEditing ? fontSizeDraft : "\(appearance.fontSize)" },
+                        set: { fontSizeDraft = $0 }
+                    ),
                     placeholder: "",
                     font: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .medium),
                     textColor: NSColor(theme.roleColor(.text)),
@@ -1532,15 +1536,18 @@ struct OnboardingFontCard: View {
                     accessibilityLabel: "Font size",
                     accessibilityIdentifier: "onboarding.fontSize",
                     onFocusChange: { editing in
-                        isFontSizeEditing = editing
                         if editing {
-                            keyboard.focusedControl = .fontSizeField
                             if !fontSizeDraftDirty {
                                 fontSizeDraft = "\(appearance.fontSize)"
                             }
-                        } else if fontSizeDraftDirty {
-                            commitFontSizeDraft()
-                            fontSizeDraftDirty = false
+                            isFontSizeEditing = true
+                            keyboard.focusedControl = .fontSizeField
+                        } else {
+                            if fontSizeDraftDirty {
+                                commitFontSizeDraft()
+                                fontSizeDraftDirty = false
+                            }
+                            isFontSizeEditing = false
                         }
                     },
                     onTextChange: { _ in
@@ -1587,6 +1594,7 @@ struct OnboardingFontCard: View {
 
             Button {
                 keyboard.stepFontSize(delta: 1)
+                fontSizeDraft = "\(appearance.fontSize)"
                 fontSizeDraftDirty = false
                 isFontSizeEditing = false
             } label: {
@@ -1620,7 +1628,7 @@ struct OnboardingFontCard: View {
             return
         }
         let clamped = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, parsed))
-        fontSizeDraft = "\(clamped)"
+        fontSizeDraft = "\(appearance.fontSize)"
         keyboard.selectFontSize(clamped)
     }
 

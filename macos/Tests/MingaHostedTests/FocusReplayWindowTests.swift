@@ -1859,10 +1859,83 @@ struct FocusReplayWindowTests {
                 && findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "71"
         }
 
-        // `+` remains enabled and in keyboard focus, so pressing Space emits another relative increase.
+        // Shift+Tab into fontSizeField and Tab back to confirm `+` stayed in orderedControls(),
+        // then Space emits a third relative increase.
+        if let backtab = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+            isARepeat: false, keyCode: 48
+        ) {
+            editor.keyDown(with: backtab)
+        }
+        try await waitUntil("Shift+Tab reached fontSizeField") {
+            window.firstResponder is NSTextView
+        }
+        sendKey(keyCode: 48, chars: "\t")
+        try await waitUntil("Tab returned from fontSizeField to +") {
+            !(window.firstResponder is NSTextView)
+        }
         sendKey(keyCode: 49, chars: " ")
         try await waitUntil("subsequent + Space emitted third adjust; adjusts=\(adjustActions())") {
             adjustActions() == [0x01, 0x00, 0x01]
+        }
+
+        // Case 2: At 13 pt, type 14 + Return, then ⌘- before any 14 pt frame; only coalesced 13 pt arrives.
+        // Idle field must display committed 13 (not the submitted 14).
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 13
+        ))
+        try await waitUntil("reset to 13 pt") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "13"
+        }
+        if let backtab = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+            isARepeat: false, keyCode: 48
+        ) {
+            editor.keyDown(with: backtab)
+        }
+        var sizeField: NSTextField?
+        try await waitUntil("fontSizeField focused for typed 14") {
+            guard let field = findField(in: host, identifier: "onboarding.fontSize"),
+                  window.firstResponder === field || window.firstResponder === field.currentEditor()
+            else { return false }
+            sizeField = field
+            return true
+        }
+        let field = try #require(sizeField)
+        if let fieldEditor = field.currentEditor() {
+            fieldEditor.selectAll(nil)
+            fieldEditor.insertText("1")
+            fieldEditor.insertText("4")
+        }
+        sendKey(keyCode: 36, chars: "\r")
+        #expect(menu.performKeyEquivalent(with: cmdMinus))
+
+        try await waitUntil("typed 14 and ⌘- sent; actions=\(actions.snapshot())") {
+            let relevant = actions.snapshot().filter {
+                switch $0 {
+                case .onboardingSetFontSize(let s) where s == 14: return true
+                case .fontSizeAdjust(let d) where d == 0x00: return true
+                default: return false
+                }
+            }
+            return relevant.contains(.onboardingSetFontSize(fontSize: 14))
+                && relevant.filter { $0 == .fontSizeAdjust(direction: 0x00) }.count >= 2
+        }
+
+        // Present only the final coalesced 13 pt snapshot.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 13
+        ))
+        try await waitUntil("idle field stayed synced to committed 13 after coalesced 14 + ⌘-; value=\(String(describing: findField(in: host, identifier: "onboarding.fontSize")?.stringValue))") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "13"
         }
     }
 
