@@ -10,7 +10,9 @@ use std::sync::{Arc, OnceLock};
 
 use minga_model::model::Theme;
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::generated::messages::{GuiNewProjectModal, GuiNotifications, NotificationCard};
+use minga_wire::generated::messages::{
+    GuiNewProjectModal, GuiNotifications, GuiOnboarding, NotificationCard,
+};
 use minga_wire::hand::gui_config_state::GuiConfigState;
 use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
@@ -122,6 +124,16 @@ impl Chrome {
             self.new_project_modal.as_ref(),
             other.new_project_modal.as_ref(),
         )
+    }
+
+    /// The last `Servus.` onboarding wizard a frame sent since the last keyframe, hidden or not, or `None` when none did.
+    pub fn onboarding(&self) -> Option<&GuiOnboarding> {
+        self.onboarding.as_deref()
+    }
+
+    /// Whether `self` and `other` hold the very onboarding command one frame sent.
+    pub fn same_onboarding_command(&self, other: &Chrome) -> bool {
+        same_arc(self.onboarding.as_ref(), other.onboarding.as_ref())
     }
 
     /// The last config state any frame sent, kept across keyframes, or `None` before the first.

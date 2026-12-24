@@ -1,0 +1,182 @@
+defmodule Minga.Config.OnboardingWriterTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.Config.OnboardingWriter
+
+  describe "generate_fresh/1" do
+    test "generates formatted Elixir config with use Minga.Config and managed block" do
+      content =
+        OnboardingWriter.generate_fresh(%{
+          editing_model: :vim,
+          theme: :catppuccin_frappe,
+          font_family: "JetBrains Mono",
+          font_size: 14,
+          font_ligatures: true
+        })
+
+      assert content =~ "use Minga.Config"
+      assert content =~ "# BEGIN minga onboarding (managed by :setup)"
+      assert content =~ "set :editing_model, :vim"
+      assert content =~ "set :theme, :catppuccin_frappe"
+      assert content =~ ~s(set :font_family, "JetBrains Mono")
+      assert content =~ "set :font_size, 14"
+      assert content =~ "set :font_ligatures, true"
+      assert content =~ "# END minga onboarding"
+      assert {:ok, _ast} = Code.string_to_quoted(content)
+    end
+
+    test "never writes secret keys into config.exs" do
+      content =
+        OnboardingWriter.generate_fresh(%{
+          editing_model: :vim,
+          api_key: "sk-should-never-be-written",
+          token: "secret-token"
+        })
+
+      refute content =~ "api_key"
+      refute content =~ "sk-should-never-be-written"
+      refute content =~ "secret-token"
+    end
+  end
+
+  describe "generate_minimal_default/0" do
+    test "writes clean minimal default config" do
+      assert OnboardingWriter.generate_minimal_default() == "use Minga.Config\n"
+      assert {:ok, _ast} = Code.string_to_quoted(OnboardingWriter.generate_minimal_default())
+    end
+  end
+
+  describe "merge_existing/2" do
+    test "replaces only the bounded onboarding block without disturbing hand-written code" do
+      existing = """
+      use Minga.Config
+
+      bind :normal, "SPC x", :custom_cmd
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :editing_model, :vim
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+
+      after_save :reload_hook
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark,
+          font_size: 15
+        })
+
+      assert merged =~ ~s(bind :normal, "SPC x", :custom_cmd)
+      assert merged =~ "after_save :reload_hook"
+      assert merged =~ "set :editing_model, :cua"
+      assert merged =~ "set :theme, :astrodark"
+      assert merged =~ "set :font_size, 15"
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
+    end
+
+    test "preserves backslashes and \\1 sequences inside a bounded block replacement" do
+      existing = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :font_family, "Menlo"
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          font_family: "Foo\\1Bar\\Baz"
+        })
+
+      assert merged =~ ~s(set :font_family, "Foo\\\\1Bar\\\\Baz")
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "appends a bounded block when existing config has no markers" do
+      existing = """
+      use Minga.Config
+      bind :normal, "SPC y", :yank_all
+      """
+
+      merged = OnboardingWriter.merge_existing(existing, %{editing_model: :cua})
+
+      assert merged =~ ~s(bind :normal, "SPC y", :yank_all)
+      assert merged =~ "# BEGIN minga onboarding"
+      assert merged =~ "set :editing_model, :cua"
+      assert merged =~ "# END minga onboarding"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+  end
+
+  describe "snapshot/1, write/2, and restore/2" do
+    test "minimal mode creates config.exs only when missing" do
+      path = tmp_path("config.exs")
+      refute File.exists?(path)
+
+      assert :ok = OnboardingWriter.write(%{}, path: path, mode: :minimal)
+      assert File.read!(path) == "use Minga.Config\n"
+
+      File.write!(path, "use Minga.Config\nset :theme, :astrodark\n")
+      assert :ok = OnboardingWriter.write(%{}, path: path, mode: :minimal)
+      assert File.read!(path) =~ ":astrodark"
+    end
+
+    test "restores pre-existing bytes on rollback" do
+      path = tmp_path("existing/config.exs")
+      File.mkdir_p!(Path.dirname(path))
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(path, original)
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+      assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
+      assert File.read!(path) =~ ":astrodark"
+
+      assert :ok = OnboardingWriter.restore(path, snap)
+      assert File.read!(path) == original
+    end
+
+    test "deletes newly created file on rollback" do
+      path = tmp_path("new/config.exs")
+
+      assert {:ok, :missing} = OnboardingWriter.snapshot(path)
+      assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
+      assert File.exists?(path)
+
+      assert :ok = OnboardingWriter.restore(path, :missing)
+      refute File.exists?(path)
+    end
+  end
+
+  describe "preview_lines/2" do
+    test "marks active step lines and assigns twist kinds and syntax tones" do
+      lines =
+        OnboardingWriter.preview_lines(
+          %{editing_model: :vim, theme: :catppuccin_frappe, font_size: 14},
+          :appearance
+        )
+
+      assert [use_line, model_line, theme_line, size_line] = lines
+      assert use_line.line_number == 1
+      refute use_line.is_active_step?
+      assert use_line.twist_kind == :none
+
+      refute model_line.is_active_step?
+      assert model_line.twist_kind == :head
+
+      assert theme_line.is_active_step?
+      assert theme_line.twist_kind == :body
+
+      assert size_line.is_active_step?
+      assert size_line.twist_kind == :last
+      assert Enum.any?(size_line.tokens, &(&1.tone == :syntax_number and &1.text == "14"))
+    end
+  end
+
+  defp tmp_path(rel) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
+    Path.join([System.tmp_dir!(), "minga-onboarding-writer-#{suffix}", rel])
+  end
+end

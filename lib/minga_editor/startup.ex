@@ -265,7 +265,7 @@ defmodule MingaEditor.Startup do
       session:
         EditorSessionState.new([
           {:project_session?, project_open?(active_buf, opts)}
-          | Keyword.take(opts, [:swap_dir, :session_dir])
+          | Keyword.take(opts, [:swap_dir, :session_dir, :storyboard?])
         ])
     }
 

@@ -1131,6 +1131,13 @@ defmodule MingaEditor.State do
     ShellRuntime.install_traditional_state(runtime, shell_state)
   end
 
+  @doc "Updates the active editing model (`:vim` or `:cua`) on interaction state."
+  @spec set_editing_model(t(), :vim | :cua) :: t()
+  def set_editing_model(%__MODULE__{interaction: interaction} = state, model)
+      when model in [:vim, :cua] do
+    %{state | interaction: Interaction.put_editing_model(interaction, model)}
+  end
+
   @spec lsp_operation_tab_departure_message(:references | :rename) :: String.t()
   defp lsp_operation_tab_departure_message(:references),
     do: "References response ignored after tab switch"

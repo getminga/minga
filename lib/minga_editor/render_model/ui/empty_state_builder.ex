@@ -596,21 +596,23 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp editing_model(%Context{intent: %{frame: %{editing_model: :cua}}}), do: :cua
   defp editing_model(%Context{}), do: :vim
 
+  @doc "Resolves the frontend platform from frame capabilities, defaulting to `:macos`."
   @spec platform(Context.t()) :: ShortcutDisplay.platform()
-  defp platform(%Context{intent: %{frame: %{capabilities: %{platform: plat}}}})
-       when plat in [:macos, :gtk4, :tui, :web, :headless],
-       do: plat
+  def platform(%Context{intent: %{frame: %{capabilities: %{platform: plat}}}})
+      when plat in [:macos, :gtk4, :tui, :web, :headless],
+      do: plat
 
-  defp platform(%Context{}), do: :macos
+  def platform(%Context{}), do: :macos
 
-  # The keymap the frame was built with, so the home's chords match the keys this editor runs.
+  @doc "Returns the keymap server the frame was built with, defaulting to `Minga.Keymap.Active`."
   @spec keymap_server(Context.t()) :: GenServer.server()
-  defp keymap_server(%Context{intent: %{frame: %{keymap_server: nil}}}), do: Active
-  defp keymap_server(%Context{intent: %{frame: %{keymap_server: server}}}), do: server
-  defp keymap_server(%Context{}), do: Active
+  def keymap_server(%Context{intent: %{frame: %{keymap_server: nil}}}), do: Active
+  def keymap_server(%Context{intent: %{frame: %{keymap_server: server}}}), do: server
+  def keymap_server(%Context{}), do: Active
 
+  @doc "Reads the live leader trie from `keymap`, returning `nil` if the server is unavailable."
   @spec leader_trie(GenServer.server()) :: Bindings.node_t() | nil
-  defp leader_trie(keymap) do
+  def leader_trie(keymap) do
     Active.leader_trie(keymap)
   catch
     :exit, _ -> nil

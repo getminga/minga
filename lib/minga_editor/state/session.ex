@@ -40,6 +40,7 @@ defmodule MingaEditor.State.Session do
           session_dir: String.t() | nil,
           session_started?: boolean(),
           project_session?: boolean(),
+          storyboard?: boolean(),
           pending_quit: pending_quit(),
           application_quit: application_quit(),
           application_quit_format: application_quit_format(),
@@ -53,6 +54,7 @@ defmodule MingaEditor.State.Session do
             session_dir: nil,
             session_started?: false,
             project_session?: true,
+            storyboard?: false,
             pending_quit: nil,
             application_quit: :idle,
             application_quit_format: nil,
@@ -66,7 +68,8 @@ defmodule MingaEditor.State.Session do
     %__MODULE__{
       swap_dir: Keyword.get(opts, :swap_dir),
       session_dir: Keyword.get(opts, :session_dir),
-      project_session?: Keyword.get(opts, :project_session?, true)
+      project_session?: Keyword.get(opts, :project_session?, true),
+      storyboard?: Keyword.get(opts, :storyboard?, false)
     }
   end
 

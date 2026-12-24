@@ -1,0 +1,551 @@
+defmodule MingaEditor.Commands.Onboarding do
+  @moduledoc """
+  Orchestrates the `Servus.` onboarding wizard lifecycle (#6085).
+
+  Handles strict first-run gating, `:setup` opening with pre-wizard rollback snapshots, live in-memory previews, atomic `config.exs` writes with synchronous `gui_settings.exs` key clearing and rollback on failure, first-run minimal-default skip writes, cancel rollback, and clipboard copy of the config preview.
+  """
+
+  alias Minga.Config.Loader
+  alias Minga.Config.OnboardingWriter
+  alias Minga.Config.Options
+  alias Minga.Config.Writer
+  alias Minga.Project
+  alias MingaEditor.AgentLifecycle
+  alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.Startup
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Appearance
+  alias MingaEditor.State.Onboarding
+  alias MingaEditor.UI.Theme
+
+  @type state :: EditorState.t()
+
+  @doc "Opens the onboarding wizard if none is blocked by a conflict or quit prompt."
+  @spec open(state(), keyword()) :: state()
+  def open(%EditorState{} = state, opts \\ []) do
+    origin = Keyword.get(opts, :origin, :setup)
+    config_path = Keyword.get_lazy(opts, :config_path, &resolved_config_path/0)
+    gui_settings_path = Keyword.get_lazy(opts, :gui_settings_path, &resolved_gui_settings_path/0)
+    available_fonts = Keyword.get(opts, :available_fonts, [])
+
+    snapshot = capture_snapshot(state)
+
+    onboarding =
+      Onboarding.new(
+        origin: origin,
+        config_path: config_path,
+        gui_settings_path: gui_settings_path,
+        rollback_snapshot: snapshot,
+        available_fonts: available_fonts
+      )
+
+    ModalWorkflow.open(state, {:onboarding, onboarding})
+  end
+
+  @doc """
+  Opens first-run onboarding ONLY when all four strict conditions hold:
+  GUI launch (not headless/TUI/Storyboard/driver), no CLI file/dir arg, neither `config.exs` nor `gui_settings.exs` exists at `Minga.Config.Loader` paths, and no known projects or saved sessions exist.
+  """
+  @spec maybe_open_first_run(state(), keyword()) :: state()
+  def maybe_open_first_run(%EditorState{} = state, opts \\ []) do
+    facts = build_first_run_facts(state, opts)
+
+    if state.workspace.buffers.active == nil and state.workspace.buffers.list == [] and
+         Onboarding.should_auto_open?(facts) do
+      open(state,
+        origin: :first_run,
+        config_path: facts.config_path,
+        gui_settings_path: facts.gui_settings_path,
+        available_fonts: Keyword.get(opts, :available_fonts, [])
+      )
+    else
+      state
+    end
+  end
+
+  @doc "Builds the explicit facts map evaluated by `MingaEditor.State.Onboarding.should_auto_open?/1`."
+  @spec build_first_run_facts(state(), keyword()) :: Onboarding.first_run_facts()
+  def build_first_run_facts(%EditorState{} = state, opts \\ []) do
+    infer? =
+      Keyword.get_lazy(opts, :infer_startup, fn ->
+        Application.get_env(:minga, :infer_startup_project_root, true)
+      end)
+
+    startup_file =
+      Keyword.get_lazy(opts, :startup_file, fn ->
+        if infer?, do: Minga.CLI.startup_file()
+      end)
+
+    startup_directory =
+      Keyword.get_lazy(opts, :startup_directory, fn ->
+        if infer?, do: Minga.CLI.startup_directory()
+      end)
+
+    config_path = Keyword.get_lazy(opts, :config_path, &resolved_config_path/0)
+    gui_settings_path = Keyword.get_lazy(opts, :gui_settings_path, &resolved_gui_settings_path/0)
+    known_projects = Keyword.get_lazy(opts, :known_projects, fn -> safe_known_projects(state) end)
+    session_dir = Keyword.get_lazy(opts, :session_dir, &resolved_session_dir/0)
+
+    storyboard? =
+      Keyword.get_lazy(opts, :storyboard?, fn ->
+        state.session.storyboard? or Application.get_env(:minga, :storyboard, false)
+      end)
+
+    env_fn = Keyword.get(opts, :env_fn, &System.get_env/1)
+
+    driver? =
+      Keyword.get_lazy(opts, :driver?, fn ->
+        match?(val when is_binary(val) and val != "", env_fn.("MINGA_DRIVER_SOCKET"))
+      end)
+
+    %{
+      backend: state.frontend.backend,
+      gui?: Capabilities.gui?(state.frontend.capabilities),
+      startup_file: startup_file,
+      startup_directory: startup_directory,
+      config_path: config_path,
+      gui_settings_path: gui_settings_path,
+      known_projects: known_projects,
+      session_dir: session_dir,
+      storyboard?: storyboard?,
+      driver?: driver?
+    }
+  end
+
+  @doc "Jumps directly to a registered step while preserving drafts."
+  @spec select_step(state(), Onboarding.step_id() | String.t()) :: state()
+  def select_step(state, step_id) do
+    update_onboarding(state, &Onboarding.select_step(&1, step_id))
+  end
+
+  @doc "Advances to the next registered step."
+  @spec next(state()) :: state()
+  def next(state) do
+    update_onboarding(state, &Onboarding.next/1)
+  end
+
+  @doc "Moves back to the previous registered step."
+  @spec back(state()) :: state()
+  def back(state) do
+    update_onboarding(state, &Onboarding.back/1)
+  end
+
+  @doc "Updates the draft editing model and previews it live in memory."
+  @spec set_editing_model(state(), :vim | :cua) :: state()
+  def set_editing_model(state, model) when model in [:vim, :cua] do
+    with_onboarding(state, fn onboarding ->
+      updated = Onboarding.set_editing_model(onboarding, model)
+
+      state
+      |> put_onboarding(updated)
+      |> preview_editing_model(model)
+    end)
+  end
+
+  @doc "Updates the draft theme and previews it live in memory."
+  @spec set_theme(state(), String.t() | atom()) :: state()
+  def set_theme(state, theme_id) when is_binary(theme_id) do
+    case resolve_theme_atom(theme_id) do
+      {:ok, theme_atom} -> set_theme(state, theme_atom)
+      :error -> state
+    end
+  end
+
+  def set_theme(state, theme_atom) when is_atom(theme_atom) do
+    with_onboarding(state, fn onboarding ->
+      case Theme.get(theme_atom) do
+        {:ok, %Theme{} = theme} ->
+          updated = Onboarding.set_theme(onboarding, theme_atom)
+
+          state
+          |> put_onboarding(updated)
+          |> preview_theme(theme_atom, theme)
+
+        :error ->
+          state
+      end
+    end)
+  end
+
+  @doc "Selects an installed/bundled font family, or `\"\"` for custom font mode, and previews live."
+  @spec set_font_family(state(), String.t()) :: state()
+  def set_font_family(state, family) when is_binary(family) do
+    with_onboarding(state, fn onboarding ->
+      updated = Onboarding.set_font_family(onboarding, family)
+
+      state
+      |> put_onboarding(updated)
+      |> preview_font(updated)
+    end)
+  end
+
+  @doc "Focuses or blurs the custom font text input."
+  @spec set_custom_font_focus(state(), boolean()) :: state()
+  def set_custom_font_focus(state, focused?) when is_boolean(focused?) do
+    update_onboarding(state, &Onboarding.set_custom_font_focus(&1, focused?))
+  end
+
+  @doc "Updates the custom font text input and previews matching font or monospace fallback live."
+  @spec set_custom_font_change(state(), String.t()) :: state()
+  def set_custom_font_change(state, text) when is_binary(text) do
+    with_onboarding(state, fn onboarding ->
+      updated = Onboarding.set_custom_font_text(onboarding, text)
+
+      state
+      |> put_onboarding(updated)
+      |> preview_font(updated)
+    end)
+  end
+
+  @doc "Sets the draft font size (clamped to `6..72` pt) and previews it live."
+  @spec set_font_size(state(), integer()) :: state()
+  def set_font_size(state, size) when is_integer(size) do
+    with_onboarding(state, fn onboarding ->
+      updated = Onboarding.set_font_size(onboarding, size)
+
+      state
+      |> put_onboarding(updated)
+      |> preview_font(updated)
+    end)
+  end
+
+  @doc "Sets the draft font ligatures toggle and previews it live."
+  @spec set_font_ligatures(state(), boolean()) :: state()
+  def set_font_ligatures(state, enabled?) when is_boolean(enabled?) do
+    with_onboarding(state, fn onboarding ->
+      updated = Onboarding.set_font_ligatures(onboarding, enabled?)
+
+      state
+      |> put_onboarding(updated)
+      |> preview_font(updated)
+    end)
+  end
+
+  @doc "Stores frontend-reported monospace font families and updates `custom_font_status`."
+  @spec set_available_fonts(state(), String.t() | [String.t()]) :: state()
+  def set_available_fonts(state, families) do
+    with_onboarding(state, fn onboarding ->
+      updated = Onboarding.set_available_fonts(onboarding, families)
+
+      state
+      |> put_onboarding(updated)
+      |> preview_font(updated)
+    end)
+  end
+
+  @doc "Copies the generated `config.exs` preview text to the clipboard."
+  @spec copy_config_preview(state()) :: state()
+  def copy_config_preview(state) do
+    with_onboarding(state, fn onboarding ->
+      text = OnboardingWriter.preview_text(Onboarding.draft_options(onboarding))
+      Minga.Clipboard.write(text, state.interaction.clipboard_server)
+      state
+    end)
+  catch
+    :exit, _ -> state
+  end
+
+  @doc """
+  Cancels onboarding.
+
+  On `:setup`, immediately restores all pre-wizard options in memory and leaves `config.exs` and `gui_settings.exs` untouched on disk.
+  On `:first_run`, writes the minimal default `config.exs` via `skip/1` so subsequent launches never loop back into onboarding.
+  """
+  @spec cancel(state(), keyword()) :: state()
+  def cancel(state, opts \\ []) do
+    with_onboarding(state, fn
+      %Onboarding{origin: :first_run} ->
+        skip(state, opts)
+
+      %Onboarding{origin: :setup} = onboarding ->
+        state
+        |> restore_snapshot(onboarding.rollback_snapshot)
+        |> ModalWorkflow.close()
+    end)
+  end
+
+  @doc """
+  Skips onboarding with defaults.
+
+  On `:first_run`, writes a clean minimal default `config.exs` before entering `*home*`.
+  If writing fails, keeps the wizard open with an inline `save_error`.
+  On `:setup`, behaves as `cancel/2` without touching disk.
+  """
+  @spec skip(state(), keyword()) :: state()
+  def skip(state, _opts \\ []) do
+    with_onboarding(state, fn
+      %Onboarding{origin: :setup} = onboarding ->
+        state
+        |> restore_snapshot(onboarding.rollback_snapshot)
+        |> ModalWorkflow.close()
+
+      %Onboarding{origin: :first_run} = onboarding ->
+        case OnboardingWriter.write(%{}, path: onboarding.config_path, mode: :minimal) do
+          :ok ->
+            state
+            |> restore_snapshot(onboarding.rollback_snapshot)
+            |> ModalWorkflow.close()
+
+          {:error, reason} ->
+            error = OnboardingWriter.format_error(onboarding.config_path, reason)
+            put_onboarding(state, Onboarding.set_save_error(onboarding, error))
+        end
+    end)
+  end
+
+  @doc """
+  Persists onboarding choices atomically to `config.exs` and clears overlapping keys from `gui_settings.exs` synchronously.
+
+  Snapshots prior `config.exs` existence and bytes before writing. If `Minga.Config.Writer.clear_options/2` fails after `config.exs` succeeds, rolls back `config.exs` (restoring prior bytes or deleting a newly created file) and keeps the wizard open with an inline `save_error`.
+  """
+  @spec finish(state(), keyword()) :: state()
+  def finish(state, opts \\ []) do
+    writer_server = Keyword.get(opts, :writer_server, Writer)
+
+    with_onboarding(state, fn onboarding ->
+      path = onboarding.config_path
+      draft = Onboarding.draft_options(onboarding)
+
+      case persist_with_rollback(path, draft, writer_server, onboarding.gui_settings_path) do
+        :ok ->
+          state
+          |> apply_committed_draft(draft)
+          |> put_onboarding(Onboarding.clear_save_error(onboarding))
+          |> ModalWorkflow.close()
+
+        {:error, message} ->
+          put_onboarding(state, Onboarding.set_save_error(onboarding, message))
+      end
+    end)
+  end
+
+  # ── Persistence helper ────────────────────────────────────────────────────
+
+  @spec persist_with_rollback(String.t(), map(), GenServer.server(), String.t()) ::
+          :ok | {:error, String.t()}
+  defp persist_with_rollback(config_path, draft, writer_server, gui_settings_path) do
+    case OnboardingWriter.snapshot(config_path) do
+      {:error, reason} ->
+        {:error, OnboardingWriter.format_error(config_path, reason)}
+
+      {:ok, snapshot} ->
+        case OnboardingWriter.write(draft, path: config_path, mode: :managed) do
+          {:error, reason} ->
+            {:error, OnboardingWriter.format_error(config_path, reason)}
+
+          :ok ->
+            clear_settings_or_rollback(
+              config_path,
+              snapshot,
+              writer_server,
+              gui_settings_path
+            )
+        end
+    end
+  end
+
+  @spec clear_settings_or_rollback(
+          String.t(),
+          OnboardingWriter.snapshot(),
+          GenServer.server(),
+          String.t()
+        ) :: :ok | {:error, String.t()}
+  defp clear_settings_or_rollback(config_path, snapshot, writer_server, gui_settings_path) do
+    case Writer.clear_options(writer_server, OnboardingWriter.managed_keys()) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        rollback_result = OnboardingWriter.restore(config_path, snapshot)
+
+        if rollback_result != :ok do
+          Minga.Log.warning(
+            :config,
+            "Failed to roll back #{config_path} after gui_settings clear failure: #{inspect(rollback_result)}"
+          )
+        end
+
+        {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
+    end
+  end
+
+  # ── State helpers ─────────────────────────────────────────────────────────
+
+  @spec with_onboarding(state(), (Onboarding.t() -> state())) :: state()
+  defp with_onboarding(
+         %EditorState{
+           shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}}}
+         },
+         fun
+       ) do
+    fun.(onb)
+  end
+
+  defp with_onboarding(state, _fun), do: state
+
+  @spec update_onboarding(state(), (Onboarding.t() -> Onboarding.t())) :: state()
+  defp update_onboarding(state, fun) do
+    with_onboarding(state, fn onboarding ->
+      put_onboarding(state, fun.(onboarding))
+    end)
+  end
+
+  @spec put_onboarding(state(), Onboarding.t()) :: state()
+  defp put_onboarding(state, %Onboarding{} = onboarding) do
+    ModalWorkflow.transition(state, {:onboarding, onboarding})
+  end
+
+  @spec capture_snapshot(state()) :: Onboarding.rollback_snapshot()
+  defp capture_snapshot(%EditorState{} = state) do
+    opts = state.interaction.options_server
+
+    %{
+      editing_model: safe_option(opts, :editing_model, state.interaction.editing_model || :vim),
+      theme: safe_option(opts, :theme, state.appearance.theme.name || :catppuccin_frappe),
+      font_family: safe_option(opts, :font_family, "Menlo"),
+      font_size: safe_option(opts, :font_size, 13),
+      font_ligatures: safe_option(opts, :font_ligatures, true),
+      font_size_override: state.appearance.font_size_override
+    }
+  end
+
+  @spec restore_snapshot(state(), Onboarding.rollback_snapshot()) :: state()
+  defp restore_snapshot(%EditorState{} = state, snapshot) do
+    opts = state.interaction.options_server
+    safe_set(opts, :editing_model, snapshot.editing_model)
+    safe_set(opts, :theme, snapshot.theme)
+    safe_set(opts, :font_family, snapshot.font_family)
+    safe_set(opts, :font_size, snapshot.font_size)
+    safe_set(opts, :font_ligatures, snapshot.font_ligatures)
+
+    state =
+      state
+      |> EditorState.set_editing_model(snapshot.editing_model)
+      |> put_font_size_override(snapshot.font_size_override)
+
+    state =
+      case Theme.get(snapshot.theme) do
+        {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
+        :error -> state
+      end
+
+    Startup.send_font_config(state)
+    EditorState.reset_frontend_render_state(state)
+  end
+
+  @spec preview_editing_model(state(), :vim | :cua) :: state()
+  defp preview_editing_model(%EditorState{} = state, model) do
+    safe_set(state.interaction.options_server, :editing_model, model)
+    EditorState.set_editing_model(state, model)
+  end
+
+  @spec preview_theme(state(), atom(), Theme.t()) :: state()
+  defp preview_theme(%EditorState{} = state, theme_atom, %Theme{} = theme) do
+    safe_set(state.interaction.options_server, :theme, theme_atom)
+    apply_theme_live(state, theme)
+  end
+
+  @spec apply_theme_live(state(), Theme.t()) :: state()
+  defp apply_theme_live(state, %Theme{} = theme) do
+    state
+    |> EditorState.apply_theme(theme)
+    |> AgentLifecycle.restyle_transcript()
+    |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.restyle()
+  end
+
+  @spec preview_font(state(), Onboarding.t()) :: state()
+  defp preview_font(%EditorState{} = state, %Onboarding{} = onboarding) do
+    opts = state.interaction.options_server
+    safe_set(opts, :font_family, Onboarding.effective_font_family(onboarding))
+    safe_set(opts, :font_size, onboarding.font_size)
+    safe_set(opts, :font_ligatures, onboarding.font_ligatures?)
+
+    state = %{
+      state
+      | appearance: Appearance.override_font_size(state.appearance, onboarding.font_size)
+    }
+
+    Startup.send_font_config(state)
+    EditorState.reset_frontend_render_state(state)
+  end
+
+  @spec apply_committed_draft(state(), OnboardingWriter.options_map()) :: state()
+  defp apply_committed_draft(%EditorState{} = state, draft) do
+    opts = state.interaction.options_server
+    safe_set(opts, :editing_model, draft.editing_model)
+    safe_set(opts, :theme, draft.theme)
+    safe_set(opts, :font_family, draft.font_family)
+    safe_set(opts, :font_size, draft.font_size)
+    safe_set(opts, :font_ligatures, draft.font_ligatures)
+
+    state =
+      state
+      |> EditorState.set_editing_model(draft.editing_model)
+      |> put_font_size_override(nil)
+
+    state =
+      case Theme.get(draft.theme) do
+        {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
+        :error -> state
+      end
+
+    Startup.send_font_config(state)
+    EditorState.reset_frontend_render_state(state)
+  end
+
+  @spec put_font_size_override(state(), pos_integer() | nil) :: state()
+  defp put_font_size_override(%EditorState{} = state, size) do
+    %{state | appearance: Appearance.override_font_size(state.appearance, size)}
+  end
+
+  @spec resolve_theme_atom(String.t()) :: {:ok, atom()} | :error
+  defp resolve_theme_atom(theme_id) do
+    atom = String.to_existing_atom(theme_id)
+
+    case Theme.get(atom) do
+      {:ok, _theme} -> {:ok, atom}
+      :error -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  @spec resolved_config_path() :: String.t()
+  defp resolved_config_path, do: OnboardingWriter.config_path()
+
+  @spec resolved_gui_settings_path() :: String.t()
+  defp resolved_gui_settings_path, do: Loader.gui_settings_path()
+
+  @spec resolved_session_dir() :: String.t()
+  defp resolved_session_dir do
+    Path.join(
+      System.get_env("XDG_DATA_HOME") || Path.expand("~/.local/share"),
+      "minga/sessions"
+    )
+  end
+
+  @spec safe_known_projects(state()) :: [term()]
+  defp safe_known_projects(%EditorState{interaction: %{project_server: server}}) do
+    Project.known_projects(server)
+  catch
+    :exit, _ -> []
+  end
+
+  @spec safe_option(Options.server(), Options.option_name(), term()) :: term()
+  defp safe_option(server, name, fallback) do
+    Options.get(server, name)
+  catch
+    :exit, _ -> fallback
+  end
+
+  @spec safe_set(Options.server(), Options.option_name(), term()) :: :ok
+  defp safe_set(server, name, value) do
+    _ = Options.set(server, name, value)
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+end

@@ -189,7 +189,8 @@ defmodule Minga.Test.EditorCase do
       agent_monotonic_clock: Keyword.get(opts, :agent_monotonic_clock),
       # The CLI's remembered file argument is global; a test editor never inherits it.
       startup_file: Keyword.get(opts, :startup_file),
-      startup_directory: Keyword.get(opts, :startup_directory)
+      startup_directory: Keyword.get(opts, :startup_directory),
+      storyboard?: Keyword.get(opts, :storyboard?, false)
     ]
 
     editor_opts =

@@ -1278,6 +1278,7 @@ struct PreparedChrome: Sendable {
     var editTimeline: EditTimelineProjection?
     var emptyState: EmptyStateProjection??
     var newProjectModal: NewProjectModalSnapshot??
+    var onboarding: OnboardingSnapshot??
     var configState: Wire.ConfigState?
     var menuBar: [Wire.MenuBarItem]?
     var extensionOverlay: [Wire.ExtensionOverlayEntry]?
@@ -1344,6 +1345,9 @@ struct PreparedChrome: Sendable {
         if !chrome.hasSameEmptyState(as: previous) { out.emptyState = .some(EmptyStateProjection.projected(from: chrome)) }
         if !chrome.hasSameNewProjectModal(as: previous) {
             out.newProjectModal = .some(chrome.newProjectModal.map(NewProjectModalSnapshot.init))
+        }
+        if !chrome.hasSameOnboarding(as: previous) {
+            out.onboarding = .some(chrome.onboarding.map(OnboardingSnapshot.init))
         }
         if !chrome.hasSameConfigState(as: previous) { out.configState = Wire.ConfigState.projected(from: chrome) }
         if !chrome.hasSameMenuBar(as: previous) { out.menuBar = Wire.MenuBarItem.projected(from: chrome) }
@@ -2317,6 +2321,14 @@ extension CommandDispatcher {
             }
             impact.formUnion(.windowOverlay)
         }
+        if let onboarding = chrome.onboarding {
+            if let onboarding {
+                guiState.onboardingState.update(snapshot: onboarding)
+            } else {
+                guiState.onboardingState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
         if let config = chrome.configState {
             guiState.settingsState.apply(configState: config)
         }
@@ -2552,6 +2564,90 @@ struct EmptyStateProjection: Sendable {
                 )
             )
         }
+    }
+}
+
+extension OnboardingSnapshot {
+    init(_ raw: MingaOnboarding) {
+        func mapLine(_ line: MingaOnboardingConfigPreviewLine) -> OnboardingConfigPreviewLine {
+            OnboardingConfigPreviewLine(
+                lineNumber: line.lineNumber,
+                isActiveStep: line.isActiveStep,
+                twistKind: line.twistKind,
+                tokens: line.tokens.map { OnboardingToken(text: $0.text, tone: $0.tone) }
+            )
+        }
+
+        self.init(
+            stepIndex: raw.stepIndex,
+            steps: raw.steps.map {
+                OnboardingStep(id: $0.id, label: $0.label, subtitle: $0.subtitle, completed: $0.completed)
+            },
+            header: OnboardingHeader(
+                headerSubtitle: raw.header.headerSubtitle,
+                configPathDisplay: raw.header.configPathDisplay,
+                saveError: raw.header.saveError,
+                statusLabel: raw.header.statusLabel
+            ),
+            keys: OnboardingKeysSection(
+                editingModel: raw.keys.editingModel,
+                options: raw.keys.options.map { opt in
+                    OnboardingEditingModelOption(
+                        id: opt.id,
+                        title: opt.title,
+                        badge: opt.badge,
+                        description: opt.description,
+                        selected: opt.selected,
+                        hints: opt.hints.map { OnboardingKeyHint(key: $0.key, label: $0.label, tone: $0.tone) }
+                    )
+                },
+                previewTitle: raw.keys.previewTitle,
+                previewBadge: raw.keys.previewBadge,
+                previewRows: raw.keys.previewRows.map {
+                    OnboardingPreviewRow(description: $0.description, key: $0.key)
+                },
+                paletteTitle: raw.keys.paletteTitle,
+                paletteCrumb: raw.keys.paletteCrumb,
+                paletteItems: raw.keys.paletteItems.map {
+                    OnboardingPaletteItem(label: $0.label, key: $0.key, muted: $0.muted)
+                }
+            ),
+            appearance: OnboardingAppearanceSection(
+                theme: raw.appearance.theme,
+                themeOptions: raw.appearance.themeOptions.map {
+                    OnboardingThemeOption(id: $0.id, label: $0.label, description: $0.description, selected: $0.selected)
+                },
+                fontFamily: raw.appearance.fontFamily,
+                fontOptions: raw.appearance.fontOptions.map {
+                    OnboardingFontOption(name: $0.name, bundled: $0.bundled, installed: $0.installed, selected: $0.selected)
+                },
+                customFontSelected: raw.appearance.customFontSelected,
+                customFontText: raw.appearance.customFontText,
+                customFontFocused: raw.appearance.customFontFocused,
+                customFontStatus: raw.appearance.customFontStatus,
+                customFontStatusText: raw.appearance.customFontStatusText,
+                fontSize: raw.appearance.fontSize,
+                fontLigatures: raw.appearance.fontLigatures,
+                fontZoomHint: raw.appearance.fontZoomHint,
+                ligatureSample: raw.appearance.ligatureSample,
+                sampleLines: raw.appearance.sampleLines.map(mapLine)
+            ),
+            configPreviewLines: raw.configPreviewLines.map(mapLine),
+            nav: OnboardingNav(
+                canBack: raw.nav.canBack,
+                canNext: raw.nav.canNext,
+                nextLabel: raw.nav.nextLabel,
+                nextKey: raw.nav.nextKey,
+                backLabel: raw.nav.backLabel,
+                backKey: raw.nav.backKey,
+                skipLabel: raw.nav.skipLabel,
+                skipKey: raw.nav.skipKey,
+                footerMoveKey: raw.nav.footerMoveKey,
+                footerMoveLabel: raw.nav.footerMoveLabel,
+                footerNextKey: raw.nav.footerNextKey,
+                footerNextLabel: raw.nav.footerNextLabel
+            )
+        )
     }
 }
 

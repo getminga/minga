@@ -52,6 +52,17 @@ defmodule Minga.Config.Writer do
     :exit, _ -> :ok
   end
 
+  @doc "Removes the given option keys from `gui_settings.exs` and flushes synchronously to disk."
+  @spec clear_options([option_name()]) :: :ok | {:error, term()}
+  @spec clear_options(GenServer.server(), [option_name()]) :: :ok | {:error, term()}
+  def clear_options(names) when is_list(names), do: clear_options(__MODULE__, names)
+
+  def clear_options(server, names) when is_list(names) do
+    GenServer.call(server, {:clear_options, names})
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   @doc "Marks whether config reload is in progress so pending GUI writes cannot race reload."
   @spec set_reloading(boolean()) :: :ok
   @spec set_reloading(GenServer.server(), boolean()) :: :ok
@@ -125,6 +136,29 @@ defmodule Minga.Config.Writer do
     }
 
     {:reply, :ok, schedule_flush(state)}
+  end
+
+  def handle_call({:clear_options, names}, _from, state) do
+    state = cancel_timer(state)
+    remaining = Map.drop(state.values, names)
+
+    if remaining == state.values and not state.dirty? and not File.exists?(state.path) and
+         parent_dir_or_missing?(state.path) do
+      {:reply, :ok, state}
+    else
+      case write_values(state.path, remaining) do
+        :ok ->
+          {:reply, :ok, %{state | values: remaining, dirty?: false}}
+
+        {:error, reason} ->
+          Minga.Log.warning(
+            :config,
+            "Failed to clear options from GUI settings overlay #{state.path}: #{inspect(reason)}"
+          )
+
+          {:reply, {:error, reason}, state}
+      end
+    end
   end
 
   def handle_call({:set_reloading, reloading?}, _from, state) do
@@ -292,11 +326,21 @@ defmodule Minga.Config.Writer do
     ArgumentError -> :error
   end
 
+  @spec parent_dir_or_missing?(String.t()) :: boolean()
+  defp parent_dir_or_missing?(path) do
+    case File.stat(Path.dirname(path)) do
+      {:ok, %File.Stat{type: :directory}} -> true
+      {:error, :enoent} -> true
+      _other -> false
+    end
+  end
+
+  @doc "Formats an Elixir config option value for generated `set` directives."
   @spec format_value(term()) :: String.t()
-  defp format_value(value) when is_boolean(value), do: inspect(value)
-  defp format_value(value) when is_atom(value), do: inspect(value)
-  defp format_value(value) when is_binary(value), do: inspect(value)
-  defp format_value(value) when is_integer(value), do: Integer.to_string(value)
-  defp format_value(value) when is_float(value), do: Float.to_string(value)
-  defp format_value(value), do: inspect(value, limit: :infinity)
+  def format_value(value) when is_boolean(value), do: inspect(value)
+  def format_value(value) when is_atom(value), do: inspect(value)
+  def format_value(value) when is_binary(value), do: inspect(value)
+  def format_value(value) when is_integer(value), do: Integer.to_string(value)
+  def format_value(value) when is_float(value), do: Float.to_string(value)
+  def format_value(value), do: inspect(value, limit: :infinity)
 end

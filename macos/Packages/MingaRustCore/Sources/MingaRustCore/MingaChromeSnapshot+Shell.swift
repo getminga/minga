@@ -163,6 +163,177 @@ extension MingaChromeSnapshot {
         minga_chrome_snapshot_same_new_project_modal(handle, previous?.handle)
     }
 
+    // MARK: Onboarding (0xBE)
+
+    /// The visible `Servus.` onboarding wizard, or `nil` while hidden or not sent since the last keyframe.
+    public var onboarding: MingaOnboarding? {
+        var raw = CMingaMacosCore.MingaOnboarding()
+        guard minga_chrome_snapshot_onboarding(handle, &raw) else { return nil }
+
+        let steps: [MingaOnboardingStep] = (0..<raw.step_count).compactMap { index in
+            var s = CMingaMacosCore.MingaOnboardingStep()
+            guard minga_chrome_snapshot_onboarding_step(handle, index, &s) else { return nil }
+            return MingaOnboardingStep(
+                id: MingaText.display(s.id),
+                label: MingaText.display(s.label),
+                subtitle: MingaText.display(s.subtitle),
+                completed: s.completed != 0
+            )
+        }
+
+        let modelOptions: [MingaOnboardingEditingModelOption] = (0..<raw.keys.option_count).compactMap { optIdx in
+            var opt = CMingaMacosCore.MingaOnboardingEditingModelOption()
+            guard minga_chrome_snapshot_onboarding_model_option(handle, optIdx, &opt) else { return nil }
+            let hints: [MingaOnboardingKeyHint] = (0..<opt.hint_count).compactMap { hintIdx in
+                var h = CMingaMacosCore.MingaOnboardingKeyHint()
+                guard minga_chrome_snapshot_onboarding_model_option_hint(handle, optIdx, hintIdx, &h) else { return nil }
+                return MingaOnboardingKeyHint(
+                    key: MingaText.display(h.key),
+                    label: MingaText.display(h.label),
+                    tone: h.tone
+                )
+            }
+            return MingaOnboardingEditingModelOption(
+                id: opt.id,
+                title: MingaText.display(opt.title),
+                badge: MingaText.display(opt.badge),
+                description: MingaText.display(opt.description),
+                selected: opt.selected != 0,
+                hints: hints
+            )
+        }
+
+        let previewRows: [MingaOnboardingPreviewRow] = (0..<raw.keys.preview_row_count).compactMap { index in
+            var r = CMingaMacosCore.MingaOnboardingPreviewRow()
+            guard minga_chrome_snapshot_onboarding_preview_row(handle, index, &r) else { return nil }
+            return MingaOnboardingPreviewRow(
+                description: MingaText.display(r.description),
+                key: MingaText.display(r.key)
+            )
+        }
+
+        let paletteItems: [MingaOnboardingPaletteItem] = (0..<raw.keys.palette_item_count).compactMap { index in
+            var item = CMingaMacosCore.MingaOnboardingPaletteItem()
+            guard minga_chrome_snapshot_onboarding_palette_item(handle, index, &item) else { return nil }
+            return MingaOnboardingPaletteItem(
+                label: MingaText.display(item.label),
+                key: MingaText.display(item.key),
+                muted: item.muted != 0
+            )
+        }
+
+        let themeOptions: [MingaOnboardingThemeOption] = (0..<raw.appearance.theme_option_count).compactMap { index in
+            var opt = CMingaMacosCore.MingaOnboardingThemeOption()
+            guard minga_chrome_snapshot_onboarding_theme_option(handle, index, &opt) else { return nil }
+            return MingaOnboardingThemeOption(
+                id: MingaText.display(opt.id),
+                label: MingaText.display(opt.label),
+                description: MingaText.display(opt.description),
+                selected: opt.selected != 0
+            )
+        }
+
+        let fontOptions: [MingaOnboardingFontOption] = (0..<raw.appearance.font_option_count).compactMap { index in
+            var opt = CMingaMacosCore.MingaOnboardingFontOption()
+            guard minga_chrome_snapshot_onboarding_font_option(handle, index, &opt) else { return nil }
+            return MingaOnboardingFontOption(
+                name: MingaText.display(opt.name),
+                bundled: opt.bundled != 0,
+                installed: opt.installed != 0,
+                selected: opt.selected != 0
+            )
+        }
+
+        let sampleLines: [MingaOnboardingConfigPreviewLine] = (0..<raw.appearance.sample_line_count).compactMap { lineIdx in
+            var line = CMingaMacosCore.MingaOnboardingConfigPreviewLine()
+            guard minga_chrome_snapshot_onboarding_sample_line(handle, lineIdx, &line) else { return nil }
+            let tokens: [MingaOnboardingToken] = (0..<line.token_count).compactMap { tokIdx in
+                var tok = CMingaMacosCore.MingaOnboardingToken()
+                guard minga_chrome_snapshot_onboarding_sample_line_token(handle, lineIdx, tokIdx, &tok) else { return nil }
+                return MingaOnboardingToken(text: MingaText.display(tok.text), tone: tok.tone)
+            }
+            return MingaOnboardingConfigPreviewLine(
+                lineNumber: line.line_number,
+                isActiveStep: line.is_active_step != 0,
+                twistKind: line.twist_kind,
+                tokens: tokens
+            )
+        }
+
+        let configPreviewLines: [MingaOnboardingConfigPreviewLine] = (0..<raw.config_preview_line_count).compactMap { lineIdx in
+            var line = CMingaMacosCore.MingaOnboardingConfigPreviewLine()
+            guard minga_chrome_snapshot_onboarding_config_line(handle, lineIdx, &line) else { return nil }
+            let tokens: [MingaOnboardingToken] = (0..<line.token_count).compactMap { tokIdx in
+                var tok = CMingaMacosCore.MingaOnboardingToken()
+                guard minga_chrome_snapshot_onboarding_config_line_token(handle, lineIdx, tokIdx, &tok) else { return nil }
+                return MingaOnboardingToken(text: MingaText.display(tok.text), tone: tok.tone)
+            }
+            return MingaOnboardingConfigPreviewLine(
+                lineNumber: line.line_number,
+                isActiveStep: line.is_active_step != 0,
+                twistKind: line.twist_kind,
+                tokens: tokens
+            )
+        }
+
+        return MingaOnboarding(
+            stepIndex: raw.step_index,
+            steps: steps,
+            header: MingaOnboardingHeader(
+                headerSubtitle: MingaText.display(raw.header.header_subtitle),
+                configPathDisplay: MingaText.display(raw.header.config_path_display),
+                saveError: MingaText.display(raw.header.save_error),
+                statusLabel: MingaText.display(raw.header.status_label)
+            ),
+            keys: MingaOnboardingKeysSection(
+                editingModel: raw.keys.editing_model,
+                options: modelOptions,
+                previewTitle: MingaText.display(raw.keys.preview_title),
+                previewBadge: MingaText.display(raw.keys.preview_badge),
+                previewRows: previewRows,
+                paletteTitle: MingaText.display(raw.keys.palette_title),
+                paletteCrumb: MingaText.display(raw.keys.palette_crumb),
+                paletteItems: paletteItems
+            ),
+            appearance: MingaOnboardingAppearanceSection(
+                theme: MingaText.display(raw.appearance.theme),
+                themeOptions: themeOptions,
+                fontFamily: MingaText.display(raw.appearance.font_family),
+                fontOptions: fontOptions,
+                customFontSelected: raw.appearance.custom_font_selected != 0,
+                customFontText: MingaText.display(raw.appearance.custom_font_text),
+                customFontFocused: raw.appearance.custom_font_focused != 0,
+                customFontStatus: raw.appearance.custom_font_status,
+                customFontStatusText: MingaText.display(raw.appearance.custom_font_status_text),
+                fontSize: raw.appearance.font_size,
+                fontLigatures: raw.appearance.font_ligatures != 0,
+                fontZoomHint: MingaText.display(raw.appearance.font_zoom_hint),
+                ligatureSample: MingaText.display(raw.appearance.ligature_sample),
+                sampleLines: sampleLines
+            ),
+            configPreviewLines: configPreviewLines,
+            nav: MingaOnboardingNav(
+                canBack: raw.nav.can_back != 0,
+                canNext: raw.nav.can_next != 0,
+                nextLabel: MingaText.display(raw.nav.next_label),
+                nextKey: MingaText.display(raw.nav.next_key),
+                backLabel: MingaText.display(raw.nav.back_label),
+                backKey: MingaText.display(raw.nav.back_key),
+                skipLabel: MingaText.display(raw.nav.skip_label),
+                skipKey: MingaText.display(raw.nav.skip_key),
+                footerMoveKey: MingaText.display(raw.nav.footer_move_key),
+                footerMoveLabel: MingaText.display(raw.nav.footer_move_label),
+                footerNextKey: MingaText.display(raw.nav.footer_next_key),
+                footerNextLabel: MingaText.display(raw.nav.footer_next_label)
+            )
+        )
+    }
+
+    /// Whether this snapshot holds the very onboarding command `previous` holds, hidden or not.
+    public func hasSameOnboarding(as previous: MingaChromeSnapshot?) -> Bool {
+        minga_chrome_snapshot_same_onboarding(handle, previous?.handle)
+    }
+
     // MARK: Config state
 
     /// The last config state any frame sent, or `nil` before the first; a keyframe keeps it.
@@ -374,6 +545,139 @@ public struct MingaNewProjectModal: Sendable, Equatable {
     public let cancelLabel: String
     public let cancelKey: String
     public let steps: [String]
+}
+
+/// One step in `gui_onboarding` (0xBE).
+public struct MingaOnboardingStep: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let subtitle: String
+    public let completed: Bool
+}
+
+/// A key hint pill on an editing-model option card.
+public struct MingaOnboardingKeyHint: Sendable, Equatable {
+    public let key: String
+    public let label: String
+    public let tone: UInt8
+}
+
+/// An editing-model option card in Step 1 (`Keys`).
+public struct MingaOnboardingEditingModelOption: Sendable, Equatable {
+    public let id: UInt8
+    public let title: String
+    public let badge: String
+    public let description: String
+    public let selected: Bool
+    public let hints: [MingaOnboardingKeyHint]
+}
+
+/// A live workflow preview row in Step 1 (`Keys`).
+public struct MingaOnboardingPreviewRow: Sendable, Equatable {
+    public let description: String
+    public let key: String
+}
+
+/// A palette preview row in Step 1 (`Keys`).
+public struct MingaOnboardingPaletteItem: Sendable, Equatable {
+    public let label: String
+    public let key: String
+    public let muted: Bool
+}
+
+/// A theme card option in Step 2 (`Appearance`).
+public struct MingaOnboardingThemeOption: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let description: String
+    public let selected: Bool
+}
+
+/// A monospace font option in Step 2 (`Appearance`).
+public struct MingaOnboardingFontOption: Sendable, Equatable {
+    public let name: String
+    public let bundled: Bool
+    public let installed: Bool
+    public let selected: Bool
+}
+
+/// A syntax-toned token inside a preview line.
+public struct MingaOnboardingToken: Sendable, Equatable {
+    public let text: String
+    public let tone: UInt8
+}
+
+/// A line in the config preview or Step 2 sample code preview.
+public struct MingaOnboardingConfigPreviewLine: Sendable, Equatable {
+    public let lineNumber: UInt16
+    public let isActiveStep: Bool
+    public let twistKind: UInt8
+    public let tokens: [MingaOnboardingToken]
+}
+
+/// Header fields of `gui_onboarding` (0xBE).
+public struct MingaOnboardingHeader: Sendable, Equatable {
+    public let headerSubtitle: String
+    public let configPathDisplay: String
+    public let saveError: String
+    public let statusLabel: String
+}
+
+/// Step 1 (`Keys`) section fields of `gui_onboarding` (0xBE).
+public struct MingaOnboardingKeysSection: Sendable, Equatable {
+    public let editingModel: UInt8
+    public let options: [MingaOnboardingEditingModelOption]
+    public let previewTitle: String
+    public let previewBadge: String
+    public let previewRows: [MingaOnboardingPreviewRow]
+    public let paletteTitle: String
+    public let paletteCrumb: String
+    public let paletteItems: [MingaOnboardingPaletteItem]
+}
+
+/// Step 2 (`Appearance`) section fields of `gui_onboarding` (0xBE).
+public struct MingaOnboardingAppearanceSection: Sendable, Equatable {
+    public let theme: String
+    public let themeOptions: [MingaOnboardingThemeOption]
+    public let fontFamily: String
+    public let fontOptions: [MingaOnboardingFontOption]
+    public let customFontSelected: Bool
+    public let customFontText: String
+    public let customFontFocused: Bool
+    public let customFontStatus: UInt8
+    public let customFontStatusText: String
+    public let fontSize: UInt8
+    public let fontLigatures: Bool
+    public let fontZoomHint: String
+    public let ligatureSample: String
+    public let sampleLines: [MingaOnboardingConfigPreviewLine]
+}
+
+/// Footer and navigation chrome fields of `gui_onboarding` (0xBE).
+public struct MingaOnboardingNav: Sendable, Equatable {
+    public let canBack: Bool
+    public let canNext: Bool
+    public let nextLabel: String
+    public let nextKey: String
+    public let backLabel: String
+    public let backKey: String
+    public let skipLabel: String
+    public let skipKey: String
+    public let footerMoveKey: String
+    public let footerMoveLabel: String
+    public let footerNextKey: String
+    public let footerNextLabel: String
+}
+
+/// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
+public struct MingaOnboarding: Sendable, Equatable {
+    public let stepIndex: UInt8
+    public let steps: [MingaOnboardingStep]
+    public let header: MingaOnboardingHeader
+    public let keys: MingaOnboardingKeysSection
+    public let appearance: MingaOnboardingAppearanceSection
+    public let configPreviewLines: [MingaOnboardingConfigPreviewLine]
+    public let nav: MingaOnboardingNav
 }
 
 /// The settings panel's state.

@@ -1715,6 +1715,140 @@ typedef struct MingaNewProjectModal {
     size_t step_count;
 } MingaNewProjectModal;
 
+/** One step in `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingStep {
+    MingaBytes id;
+    MingaBytes label;
+    MingaBytes subtitle;
+    uint8_t completed;
+} MingaOnboardingStep;
+
+/** A key hint pill on an editing-model option card. */
+typedef struct MingaOnboardingKeyHint {
+    MingaBytes key;
+    MingaBytes label;
+    uint8_t tone;
+} MingaOnboardingKeyHint;
+
+/** An editing-model option card in Step 1 (`Keys`). */
+typedef struct MingaOnboardingEditingModelOption {
+    uint8_t id;
+    MingaBytes title;
+    MingaBytes badge;
+    MingaBytes description;
+    uint8_t selected;
+    size_t hint_count;
+} MingaOnboardingEditingModelOption;
+
+/** A live workflow preview row in Step 1 (`Keys`). */
+typedef struct MingaOnboardingPreviewRow {
+    MingaBytes description;
+    MingaBytes key;
+} MingaOnboardingPreviewRow;
+
+/** A palette preview row in Step 1 (`Keys`). */
+typedef struct MingaOnboardingPaletteItem {
+    MingaBytes label;
+    MingaBytes key;
+    uint8_t muted;
+} MingaOnboardingPaletteItem;
+
+/** A theme card option in Step 2 (`Appearance`). */
+typedef struct MingaOnboardingThemeOption {
+    MingaBytes id;
+    MingaBytes label;
+    MingaBytes description;
+    uint8_t selected;
+} MingaOnboardingThemeOption;
+
+/** A monospace font option in Step 2 (`Appearance`). */
+typedef struct MingaOnboardingFontOption {
+    MingaBytes name;
+    uint8_t bundled;
+    uint8_t installed;
+    uint8_t selected;
+} MingaOnboardingFontOption;
+
+/** A syntax-toned token inside a preview line. */
+typedef struct MingaOnboardingToken {
+    MingaBytes text;
+    uint8_t tone;
+} MingaOnboardingToken;
+
+/** A line in the config preview or Step 2 sample code preview. */
+typedef struct MingaOnboardingConfigPreviewLine {
+    uint16_t line_number;
+    uint8_t is_active_step;
+    uint8_t twist_kind;
+    size_t token_count;
+} MingaOnboardingConfigPreviewLine;
+
+/** Header fields of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingHeader {
+    MingaBytes header_subtitle;
+    MingaBytes config_path_display;
+    MingaBytes save_error;
+    MingaBytes status_label;
+} MingaOnboardingHeader;
+
+/** Step 1 (`Keys`) section fields of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingKeysSection {
+    uint8_t editing_model;
+    size_t option_count;
+    MingaBytes preview_title;
+    MingaBytes preview_badge;
+    size_t preview_row_count;
+    MingaBytes palette_title;
+    MingaBytes palette_crumb;
+    size_t palette_item_count;
+} MingaOnboardingKeysSection;
+
+/** Step 2 (`Appearance`) section fields of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingAppearanceSection {
+    MingaBytes theme;
+    size_t theme_option_count;
+    MingaBytes font_family;
+    size_t font_option_count;
+    uint8_t custom_font_selected;
+    MingaBytes custom_font_text;
+    uint8_t custom_font_focused;
+    uint8_t custom_font_status;
+    MingaBytes custom_font_status_text;
+    uint8_t font_size;
+    uint8_t font_ligatures;
+    MingaBytes font_zoom_hint;
+    MingaBytes ligature_sample;
+    size_t sample_line_count;
+} MingaOnboardingAppearanceSection;
+
+/** Footer and navigation chrome fields of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingNav {
+    uint8_t can_back;
+    uint8_t can_next;
+    MingaBytes next_label;
+    MingaBytes next_key;
+    MingaBytes back_label;
+    MingaBytes back_key;
+    MingaBytes skip_label;
+    MingaBytes skip_key;
+    MingaBytes footer_move_key;
+    MingaBytes footer_move_label;
+    MingaBytes footer_next_key;
+    MingaBytes footer_next_label;
+} MingaOnboardingNav;
+
+/** The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboarding {
+    uint8_t visible;
+    uint8_t step_index;
+    size_t step_count;
+    MingaOnboardingHeader header;
+    MingaOnboardingKeysSection keys;
+    MingaOnboardingAppearanceSection appearance;
+    size_t config_preview_line_count;
+    MingaOnboardingNav nav;
+} MingaOnboarding;
+
 /** The last config state's child counts. */
 typedef struct MingaConfigState {
     size_t option_count;
@@ -1792,6 +1926,20 @@ bool minga_chrome_snapshot_same_empty_state(const MingaChromeSnapshot *snapshot,
 bool minga_chrome_snapshot_new_project_modal(const MingaChromeSnapshot *snapshot, MingaNewProjectModal *out);
 bool minga_chrome_snapshot_new_project_modal_step(const MingaChromeSnapshot *snapshot, size_t index, MingaBytes *out);
 bool minga_chrome_snapshot_same_new_project_modal(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the visible `Servus.` onboarding wizard; false while hidden or not sent since the last keyframe. */
+bool minga_chrome_snapshot_onboarding(const MingaChromeSnapshot *snapshot, MingaOnboarding *out);
+bool minga_chrome_snapshot_onboarding_step(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingStep *out);
+bool minga_chrome_snapshot_onboarding_model_option(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingEditingModelOption *out);
+bool minga_chrome_snapshot_onboarding_model_option_hint(const MingaChromeSnapshot *snapshot, size_t option_index, size_t hint_index, MingaOnboardingKeyHint *out);
+bool minga_chrome_snapshot_onboarding_preview_row(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingPreviewRow *out);
+bool minga_chrome_snapshot_onboarding_palette_item(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingPaletteItem *out);
+bool minga_chrome_snapshot_onboarding_theme_option(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingThemeOption *out);
+bool minga_chrome_snapshot_onboarding_font_option(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingFontOption *out);
+bool minga_chrome_snapshot_onboarding_sample_line(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingConfigPreviewLine *out);
+bool minga_chrome_snapshot_onboarding_sample_line_token(const MingaChromeSnapshot *snapshot, size_t line_index, size_t token_index, MingaOnboardingToken *out);
+bool minga_chrome_snapshot_onboarding_config_line(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingConfigPreviewLine *out);
+bool minga_chrome_snapshot_onboarding_config_line_token(const MingaChromeSnapshot *snapshot, size_t line_index, size_t token_index, MingaOnboardingToken *out);
+bool minga_chrome_snapshot_same_onboarding(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
 bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);
 bool minga_chrome_snapshot_config_theme_preview(const MingaChromeSnapshot *snapshot, size_t index, MingaThemePreview *out);

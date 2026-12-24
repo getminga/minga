@@ -29,6 +29,7 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.Interrupt
   alias MingaEditor.Input.MentionCompletion
   alias MingaEditor.Input.NewProjectModal
+  alias MingaEditor.Input.Onboarding
   alias MingaEditor.Input.OperationCancellation
   alias MingaEditor.Input.OutputDrawer
   alias MingaEditor.Input.Picker
@@ -112,6 +113,7 @@ defmodule MingaEditor.Input do
       Interrupt,
       WhichKey,
       ActMenu,
+      Onboarding,
       NewProjectModal,
       Picker,
       Prompt,

@@ -57,6 +57,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Overlays/MenuBarState.swift#MenuBarState": "protocol presentation owner",
         "Sources/Views/Overlays/MinibufferState.swift#MinibufferState": "protocol presentation owner",
         "Sources/Views/Overlays/NewProjectModalState.swift#NewProjectModalState": "protocol presentation owner",
+        "Sources/Views/EditorChrome/OnboardingState.swift#OnboardingState": "protocol presentation owner",
         "Sources/Views/Overlays/NotificationCenterState.swift#NotificationCenterState": "protocol presentation owner",
         "Sources/Views/Overlays/PickerState.swift#PickerState": "protocol presentation owner",
         "Sources/Views/Overlays/PopoverCardState.swift#PopoverCardState": "protocol presentation owner",

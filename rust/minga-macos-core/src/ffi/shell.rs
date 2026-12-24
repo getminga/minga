@@ -4,7 +4,7 @@
 
 use minga_frontend_core::Chrome;
 use minga_frontend_core::chrome::NOTIFICATIONS_VERSION;
-use minga_wire::generated::messages::{GuiNewProjectModal, NotificationCard};
+use minga_wire::generated::messages::{GuiNewProjectModal, GuiOnboarding, NotificationCard};
 use minga_wire::hand::gui_config_state::{ConfigOption, OptionValue};
 use minga_wire::hand::gui_edit_timeline::TimelineVisibility;
 use minga_wire::hand::gui_empty_state::{EmptyStateHome, EmptyStateSection, GuiEmptyState};
@@ -265,6 +265,10 @@ fn home(chrome: &Chrome) -> Option<&EmptyStateHome> {
 
 fn new_project_modal(chrome: &Chrome) -> Option<&GuiNewProjectModal> {
     chrome.new_project_modal()
+}
+
+fn onboarding(chrome: &Chrome) -> Option<&GuiOnboarding> {
+    chrome.onboarding().filter(|o| o.visible != 0)
 }
 
 fn section(chrome: &Chrome, index: usize) -> Option<&EmptyStateSection> {
@@ -697,6 +701,527 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_new_project_modal(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe { same(snapshot, previous, Chrome::same_new_project_modal_command) }
+}
+
+// --- Onboarding (0xBE) ---
+
+/// One step in `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingStep {
+    pub id: MingaBytes,
+    pub label: MingaBytes,
+    pub subtitle: MingaBytes,
+    pub completed: u8,
+}
+
+/// A key hint pill on an editing-model option card.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingKeyHint {
+    pub key: MingaBytes,
+    pub label: MingaBytes,
+    pub tone: u8,
+}
+
+/// An editing-model option card in Step 1 (`Keys`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingEditingModelOption {
+    pub id: u8,
+    pub title: MingaBytes,
+    pub badge: MingaBytes,
+    pub description: MingaBytes,
+    pub selected: u8,
+    pub hint_count: usize,
+}
+
+/// A live workflow preview row in Step 1 (`Keys`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingPreviewRow {
+    pub description: MingaBytes,
+    pub key: MingaBytes,
+}
+
+/// A palette preview row in Step 1 (`Keys`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingPaletteItem {
+    pub label: MingaBytes,
+    pub key: MingaBytes,
+    pub muted: u8,
+}
+
+/// A theme card option in Step 2 (`Appearance`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingThemeOption {
+    pub id: MingaBytes,
+    pub label: MingaBytes,
+    pub description: MingaBytes,
+    pub selected: u8,
+}
+
+/// A monospace font option in Step 2 (`Appearance`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingFontOption {
+    pub name: MingaBytes,
+    pub bundled: u8,
+    pub installed: u8,
+    pub selected: u8,
+}
+
+/// A syntax-toned token inside a preview line.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingToken {
+    pub text: MingaBytes,
+    pub tone: u8,
+}
+
+/// A line in the config preview or Step 2 sample code preview.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingConfigPreviewLine {
+    pub line_number: u16,
+    pub is_active_step: u8,
+    pub twist_kind: u8,
+    pub token_count: usize,
+}
+
+/// Header fields of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingHeader {
+    pub header_subtitle: MingaBytes,
+    pub config_path_display: MingaBytes,
+    pub save_error: MingaBytes,
+    pub status_label: MingaBytes,
+}
+
+/// Step 1 (`Keys`) section fields of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingKeysSection {
+    pub editing_model: u8,
+    pub option_count: usize,
+    pub preview_title: MingaBytes,
+    pub preview_badge: MingaBytes,
+    pub preview_row_count: usize,
+    pub palette_title: MingaBytes,
+    pub palette_crumb: MingaBytes,
+    pub palette_item_count: usize,
+}
+
+/// Step 2 (`Appearance`) section fields of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingAppearanceSection {
+    pub theme: MingaBytes,
+    pub theme_option_count: usize,
+    pub font_family: MingaBytes,
+    pub font_option_count: usize,
+    pub custom_font_selected: u8,
+    pub custom_font_text: MingaBytes,
+    pub custom_font_focused: u8,
+    pub custom_font_status: u8,
+    pub custom_font_status_text: MingaBytes,
+    pub font_size: u8,
+    pub font_ligatures: u8,
+    pub font_zoom_hint: MingaBytes,
+    pub ligature_sample: MingaBytes,
+    pub sample_line_count: usize,
+}
+
+/// Footer and navigation chrome fields of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingNav {
+    pub can_back: u8,
+    pub can_next: u8,
+    pub next_label: MingaBytes,
+    pub next_key: MingaBytes,
+    pub back_label: MingaBytes,
+    pub back_key: MingaBytes,
+    pub skip_label: MingaBytes,
+    pub skip_key: MingaBytes,
+    pub footer_move_key: MingaBytes,
+    pub footer_move_label: MingaBytes,
+    pub footer_next_key: MingaBytes,
+    pub footer_next_label: MingaBytes,
+}
+
+/// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboarding {
+    pub visible: u8,
+    pub step_index: u8,
+    pub step_count: usize,
+    pub header: MingaOnboardingHeader,
+    pub keys: MingaOnboardingKeysSection,
+    pub appearance: MingaOnboardingAppearanceSection,
+    pub config_preview_line_count: usize,
+    pub nav: MingaOnboardingNav,
+}
+
+/// Writes the last visible `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). Returns false when hidden or absent.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaOnboarding,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let o = onboarding(c)?;
+            Some(MingaOnboarding {
+                visible: o.visible,
+                step_index: o.step_index,
+                step_count: o.steps.len(),
+                header: MingaOnboardingHeader {
+                    header_subtitle: bytes(&o.header.header_subtitle),
+                    config_path_display: bytes(&o.header.config_path_display),
+                    save_error: bytes(&o.header.save_error),
+                    status_label: bytes(&o.header.status_label),
+                },
+                keys: MingaOnboardingKeysSection {
+                    editing_model: o.keys.editing_model.to_wire(),
+                    option_count: o.keys.options.len(),
+                    preview_title: bytes(&o.keys.preview_title),
+                    preview_badge: bytes(&o.keys.preview_badge),
+                    preview_row_count: o.keys.preview_rows.len(),
+                    palette_title: bytes(&o.keys.palette_title),
+                    palette_crumb: bytes(&o.keys.palette_crumb),
+                    palette_item_count: o.keys.palette_items.len(),
+                },
+                appearance: MingaOnboardingAppearanceSection {
+                    theme: bytes(&o.appearance.theme),
+                    theme_option_count: o.appearance.theme_options.len(),
+                    font_family: bytes(&o.appearance.font_family),
+                    font_option_count: o.appearance.font_options.len(),
+                    custom_font_selected: o.appearance.custom_font_selected,
+                    custom_font_text: bytes(&o.appearance.custom_font_text),
+                    custom_font_focused: o.appearance.custom_font_focused,
+                    custom_font_status: o.appearance.custom_font_status.to_wire(),
+                    custom_font_status_text: bytes(&o.appearance.custom_font_status_text),
+                    font_size: o.appearance.font_size,
+                    font_ligatures: o.appearance.font_ligatures,
+                    font_zoom_hint: bytes(&o.appearance.font_zoom_hint),
+                    ligature_sample: bytes(&o.appearance.ligature_sample),
+                    sample_line_count: o.appearance.sample_lines.len(),
+                },
+                config_preview_line_count: o.config_preview_lines.len(),
+                nav: MingaOnboardingNav {
+                    can_back: o.nav.can_back,
+                    can_next: o.nav.can_next,
+                    next_label: bytes(&o.nav.next_label),
+                    next_key: bytes(&o.nav.next_key),
+                    back_label: bytes(&o.nav.back_label),
+                    back_key: bytes(&o.nav.back_key),
+                    skip_label: bytes(&o.nav.skip_label),
+                    skip_key: bytes(&o.nav.skip_key),
+                    footer_move_key: bytes(&o.nav.footer_move_key),
+                    footer_move_label: bytes(&o.nav.footer_move_label),
+                    footer_next_key: bytes(&o.nav.footer_next_key),
+                    footer_next_label: bytes(&o.nav.footer_next_label),
+                },
+            })
+        })
+    }
+}
+
+/// Writes onboarding step `index`. Returns false when hidden or out of bounds.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_step(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingStep,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let s = onboarding(c)?.steps.get(index)?;
+            Some(MingaOnboardingStep {
+                id: bytes(&s.id),
+                label: bytes(&s.label),
+                subtitle: bytes(&s.subtitle),
+                completed: s.completed,
+            })
+        })
+    }
+}
+
+/// Writes editing-model option `index` from onboarding Step 1.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_model_option(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingEditingModelOption,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let opt = onboarding(c)?.keys.options.get(index)?;
+            Some(MingaOnboardingEditingModelOption {
+                id: opt.id.to_wire(),
+                title: bytes(&opt.title),
+                badge: bytes(&opt.badge),
+                description: bytes(&opt.description),
+                selected: opt.selected,
+                hint_count: opt.hints.len(),
+            })
+        })
+    }
+}
+
+/// Writes key hint `hint_index` for editing-model option `option_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_model_option_hint(
+    snapshot: *const MingaChromeSnapshot,
+    option_index: usize,
+    hint_index: usize,
+    out: *mut MingaOnboardingKeyHint,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let h = onboarding(c)?
+                .keys
+                .options
+                .get(option_index)?
+                .hints
+                .get(hint_index)?;
+            Some(MingaOnboardingKeyHint {
+                key: bytes(&h.key),
+                label: bytes(&h.label),
+                tone: h.tone.to_wire(),
+            })
+        })
+    }
+}
+
+/// Writes live workflow preview row `index` from onboarding Step 1.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_preview_row(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingPreviewRow,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let r = onboarding(c)?.keys.preview_rows.get(index)?;
+            Some(MingaOnboardingPreviewRow {
+                description: bytes(&r.description),
+                key: bytes(&r.key),
+            })
+        })
+    }
+}
+
+/// Writes palette item `index` from onboarding Step 1.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_palette_item(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingPaletteItem,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let item = onboarding(c)?.keys.palette_items.get(index)?;
+            Some(MingaOnboardingPaletteItem {
+                label: bytes(&item.label),
+                key: bytes(&item.key),
+                muted: item.muted,
+            })
+        })
+    }
+}
+
+/// Writes theme option `index` from onboarding Step 2.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_theme_option(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingThemeOption,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let opt = onboarding(c)?.appearance.theme_options.get(index)?;
+            Some(MingaOnboardingThemeOption {
+                id: bytes(&opt.id),
+                label: bytes(&opt.label),
+                description: bytes(&opt.description),
+                selected: opt.selected,
+            })
+        })
+    }
+}
+
+/// Writes font option `index` from onboarding Step 2.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_font_option(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingFontOption,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let opt = onboarding(c)?.appearance.font_options.get(index)?;
+            Some(MingaOnboardingFontOption {
+                name: bytes(&opt.name),
+                bundled: opt.bundled,
+                installed: opt.installed,
+                selected: opt.selected,
+            })
+        })
+    }
+}
+
+/// Writes Step 2 sample code line `index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_sample_line(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingConfigPreviewLine,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let line = onboarding(c)?.appearance.sample_lines.get(index)?;
+            Some(MingaOnboardingConfigPreviewLine {
+                line_number: line.line_number,
+                is_active_step: line.is_active_step,
+                twist_kind: line.twist_kind.to_wire(),
+                token_count: line.tokens.len(),
+            })
+        })
+    }
+}
+
+/// Writes token `token_index` of Step 2 sample code line `line_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_sample_line_token(
+    snapshot: *const MingaChromeSnapshot,
+    line_index: usize,
+    token_index: usize,
+    out: *mut MingaOnboardingToken,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let tok = onboarding(c)?
+                .appearance
+                .sample_lines
+                .get(line_index)?
+                .tokens
+                .get(token_index)?;
+            Some(MingaOnboardingToken {
+                text: bytes(&tok.text),
+                tone: tok.tone.to_wire(),
+            })
+        })
+    }
+}
+
+/// Writes config preview line `index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_config_line(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingConfigPreviewLine,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let line = onboarding(c)?.config_preview_lines.get(index)?;
+            Some(MingaOnboardingConfigPreviewLine {
+                line_number: line.line_number,
+                is_active_step: line.is_active_step,
+                twist_kind: line.twist_kind.to_wire(),
+                token_count: line.tokens.len(),
+            })
+        })
+    }
+}
+
+/// Writes token `token_index` of config preview line `line_index`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_config_line_token(
+    snapshot: *const MingaChromeSnapshot,
+    line_index: usize,
+    token_index: usize,
+    out: *mut MingaOnboardingToken,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let tok = onboarding(c)?
+                .config_preview_lines
+                .get(line_index)?
+                .tokens
+                .get(token_index)?;
+            Some(MingaOnboardingToken {
+                text: bytes(&tok.text),
+                tone: tok.tone.to_wire(),
+            })
+        })
+    }
+}
+
+/// Whether both hold the very onboarding command one frame sent, hidden or not. NULL `previous` is the empty chrome.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_onboarding(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe { same(snapshot, previous, Chrome::same_onboarding_command) }
 }
 
 // --- Config state ---

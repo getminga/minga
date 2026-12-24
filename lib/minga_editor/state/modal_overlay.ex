@@ -13,13 +13,20 @@ defmodule MingaEditor.State.ModalOverlay do
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
   alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
   alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
+  alias MingaEditor.State.Onboarding, as: OnboardingPayload
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
   alias MingaEditor.State.ModalOverlay.Prompt, as: PromptPayload
   alias MingaEditor.State.Tab
   alias MingaEditor.Window
 
   @type variant ::
-          :picker | :prompt | :completion | :command_completion | :conflict | :new_project
+          :picker
+          | :prompt
+          | :completion
+          | :command_completion
+          | :conflict
+          | :new_project
+          | :onboarding
   @type active ::
           {:picker, PickerPayload.t()}
           | {:prompt, PromptPayload.t()}
@@ -27,9 +34,18 @@ defmodule MingaEditor.State.ModalOverlay do
           | {:command_completion, CommandCompletionPayload.t()}
           | {:conflict, ConflictPayload.t()}
           | {:new_project, NewProjectPayload.t()}
+          | {:onboarding, OnboardingPayload.t()}
   @type t :: :none | active()
 
-  @variants [:picker, :prompt, :completion, :command_completion, :conflict, :new_project]
+  @variants [
+    :picker,
+    :prompt,
+    :completion,
+    :command_completion,
+    :conflict,
+    :new_project,
+    :onboarding
+  ]
 
   @doc "Returns every registered active modal tag."
   @spec variants() :: [variant()]
@@ -57,6 +73,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def render_snapshot({:command_completion, %CommandCompletionPayload{}} = modal), do: modal
   def render_snapshot({:conflict, %ConflictPayload{}} = modal), do: modal
   def render_snapshot({:new_project, %NewProjectPayload{}} = modal), do: modal
+  def render_snapshot({:onboarding, %OnboardingPayload{}} = modal), do: modal
 
   @doc "Returns the active tag, or `:none`."
   @spec tag(t()) :: :none | variant()
@@ -67,6 +84,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def tag({:command_completion, %CommandCompletionPayload{}}), do: :command_completion
   def tag({:conflict, %ConflictPayload{}}), do: :conflict
   def tag({:new_project, %NewProjectPayload{}}), do: :new_project
+  def tag({:onboarding, %OnboardingPayload{}}), do: :onboarding
 
   @doc "Returns whether a modal is active."
   @spec active?(t()) :: boolean()
@@ -94,6 +112,9 @@ defmodule MingaEditor.State.ModalOverlay do
   def open({:conflict, %ConflictPayload{}} = modal, {:new_project, %NewProjectPayload{}}),
     do: modal
 
+  def open({:conflict, %ConflictPayload{}} = modal, {:onboarding, %OnboardingPayload{}}),
+    do: modal
+
   def open({:conflict, %ConflictPayload{}} = modal, {:conflict, %ConflictPayload{}}),
     do: modal
 
@@ -105,6 +126,13 @@ defmodule MingaEditor.State.ModalOverlay do
     do: next
 
   def open(modal, {:new_project, %NewProjectPayload{}}), do: modal
+
+  def open(:none, {:onboarding, %OnboardingPayload{}} = next), do: next
+
+  def open({:onboarding, %OnboardingPayload{}}, {:onboarding, %OnboardingPayload{}} = next),
+    do: next
+
+  def open(modal, {:onboarding, %OnboardingPayload{}}), do: modal
 
   def open(:none, {:picker, %PickerPayload{}} = next), do: next
   def open(modal, {:picker, %PickerPayload{}}), do: modal
@@ -150,6 +178,12 @@ defmodule MingaEditor.State.ModalOverlay do
       do: modal
 
   def transition(
+        {:conflict, %ConflictPayload{}} = modal,
+        {:onboarding, %OnboardingPayload{}}
+      ),
+      do: modal
+
+  def transition(
         {:conflict, %ConflictPayload{buffer: buffer}},
         {:conflict, %ConflictPayload{buffer: buffer}} = next
       ),
@@ -164,6 +198,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def transition(_modal, {:command_completion, %CommandCompletionPayload{}} = next), do: next
   def transition(_modal, {:conflict, %ConflictPayload{}} = next), do: next
   def transition(_modal, {:new_project, %NewProjectPayload{}} = next), do: next
+  def transition(_modal, {:onboarding, %OnboardingPayload{}} = next), do: next
 
   @doc "Closes a completed modal."
   @spec close(t()) :: :none
@@ -174,6 +209,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def close({:command_completion, %CommandCompletionPayload{}}), do: :none
   def close({:conflict, %ConflictPayload{}}), do: :none
   def close({:new_project, %NewProjectPayload{}}), do: :none
+  def close({:onboarding, %OnboardingPayload{}}), do: :none
 
   @doc "Dismisses a canceled modal."
   @spec dismiss(t()) :: :none
@@ -184,6 +220,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def dismiss({:command_completion, %CommandCompletionPayload{}}), do: :none
   def dismiss({:conflict, %ConflictPayload{}}), do: :none
   def dismiss({:new_project, %NewProjectPayload{}}), do: :none
+  def dismiss({:onboarding, %OnboardingPayload{}}), do: :none
 
   @doc "Returns the inner completion value when completion is active."
   @spec completion(t()) :: Completion.t() | nil
@@ -194,6 +231,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def completion({:command_completion, %CommandCompletionPayload{}}), do: nil
   def completion({:conflict, %ConflictPayload{}}), do: nil
   def completion({:new_project, %NewProjectPayload{}}), do: nil
+  def completion({:onboarding, %OnboardingPayload{}}), do: nil
 
   @doc "Returns the source-owned generation for the active completion presentation."
   @spec completion_generation(t()) :: non_neg_integer()
@@ -216,6 +254,7 @@ defmodule MingaEditor.State.ModalOverlay do
 
   def completion_trigger({:conflict, %ConflictPayload{}}), do: CompletionTrigger.new()
   def completion_trigger({:new_project, %NewProjectPayload{}}), do: CompletionTrigger.new()
+  def completion_trigger({:onboarding, %OnboardingPayload{}}), do: CompletionTrigger.new()
 
   @doc "Installs or replaces the active inner completion value."
   @spec put_completion(t(), Completion.t()) :: t()
@@ -255,6 +294,10 @@ defmodule MingaEditor.State.ModalOverlay do
     do: modal
 
   def update_completion({:new_project, %NewProjectPayload{}} = modal, fun)
+      when is_function(fun, 1),
+      do: modal
+
+  def update_completion({:onboarding, %OnboardingPayload{}} = modal, fun)
       when is_function(fun, 1),
       do: modal
 
@@ -449,6 +492,16 @@ defmodule MingaEditor.State.ModalOverlay do
        ),
        do: modal
 
+  defp do_put_completion_trigger(
+         {:onboarding, %OnboardingPayload{}} = modal,
+         _trigger,
+         _active_tab_id,
+         _presentation_generation,
+         _active_window_id,
+         _active_buffer
+       ),
+       do: modal
+
   @doc "Returns the active command-completion payload."
   @spec command_completion(t()) :: CommandCompletionPayload.t() | nil
   def command_completion({:command_completion, %CommandCompletionPayload{} = payload}),
@@ -460,6 +513,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def command_completion({:completion, %CompletionPayload{}}), do: nil
   def command_completion({:conflict, %ConflictPayload{}}), do: nil
   def command_completion({:new_project, %NewProjectPayload{}}), do: nil
+  def command_completion({:onboarding, %OnboardingPayload{}}), do: nil
 
   @doc "Returns whether completion matches the current active tab, pane, and buffer."
   @spec completion_origin_matches?(t(), Tab.id() | nil, Window.id() | nil, pid() | nil) ::

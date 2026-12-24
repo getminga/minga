@@ -198,6 +198,11 @@ defmodule MingaEditor.State.Interaction do
     end
   end
 
+  @doc "Updates the active editing model (`:vim` or `:cua`)."
+  @spec put_editing_model(t(), :vim | :cua) :: t()
+  def put_editing_model(%__MODULE__{} = interaction, model) when model in [:vim, :cua],
+    do: %{interaction | editing_model: model}
+
   @doc "Installs the editor's shared list of locations without depending on the producing tab."
   @spec put_quickfix(t(), Quickfix.t()) :: t()
   def put_quickfix(%__MODULE__{} = interaction, %Quickfix{} = list),

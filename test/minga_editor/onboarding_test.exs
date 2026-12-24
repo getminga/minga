@@ -1,0 +1,468 @@
+defmodule MingaEditor.OnboardingTest do
+  use Minga.Test.EditorCase, async: true
+
+  alias Minga.Config.OnboardingWriter
+  alias Minga.Config.Options
+  alias Minga.Config.Writer
+  alias Minga.Protocol.Opcodes
+  alias MingaEditor.Commands
+  alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+  alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias MingaEditor.Input.Onboarding, as: OnboardingInput
+  alias MingaEditor.RenderModel.UI.OnboardingBuilder
+  alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.State.Onboarding
+
+  describe "strict first-run gating" do
+    test "opens only when GUI, no CLI arg, no config.exs/gui_settings.exs, and no prior usage" do
+      base = fresh_first_run_facts()
+      assert Onboarding.should_auto_open?(base)
+
+      refute Onboarding.should_auto_open?(%{base | backend: :headless})
+      refute Onboarding.should_auto_open?(%{base | gui?: false})
+      refute Onboarding.should_auto_open?(%{base | storyboard?: true})
+      refute Onboarding.should_auto_open?(%{base | driver?: true})
+      refute Onboarding.should_auto_open?(%{base | startup_file: "file.ex"})
+      refute Onboarding.should_auto_open?(%{base | startup_directory: "lib/"})
+      refute Onboarding.should_auto_open?(%{base | known_projects: ["/some/project"]})
+    end
+
+    test "skips when config.exs, gui_settings.exs, or saved sessions exist (honoring $XDG_CONFIG_HOME paths)" do
+      base = fresh_first_run_facts()
+
+      File.mkdir_p!(Path.dirname(base.config_path))
+      File.write!(base.config_path, "use Minga.Config\n")
+      refute Onboarding.should_auto_open?(base)
+      File.rm!(base.config_path)
+
+      File.mkdir_p!(Path.dirname(base.gui_settings_path))
+      File.write!(base.gui_settings_path, "use Minga.Config\n")
+      refute Onboarding.should_auto_open?(base)
+      File.rm!(base.gui_settings_path)
+
+      File.mkdir_p!(base.session_dir)
+      File.write!(Path.join(base.session_dir, "session.json"), "{}")
+      refute Onboarding.should_auto_open?(base)
+    end
+
+    test "build_first_run_facts/2 reflects MINGA_DRIVER_SOCKET and state.session.storyboard?" do
+      ctx = start_editor("", storyboard?: true)
+      dir = tmp_dir()
+      socket_path = Path.join(dir, "driver.sock")
+
+      facts =
+        OnboardingCommands.build_first_run_facts(state(ctx),
+          env_fn: fn
+            "MINGA_DRIVER_SOCKET" -> socket_path
+            _other -> nil
+          end,
+          config_path: Path.join(dir, "config.exs"),
+          gui_settings_path: Path.join(dir, "gui_settings.exs"),
+          known_projects: [],
+          session_dir: Path.join(dir, "sessions")
+        )
+
+      assert facts.storyboard?
+      assert facts.driver?
+      refute Onboarding.should_auto_open?(facts)
+
+      # With GUI capabilities and nothing on disk, a storyboard session never auto-opens.
+      gui_state =
+        %{
+          state(ctx)
+          | frontend: %{
+              state(ctx).frontend
+              | backend: :gui,
+                capabilities: %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+            }
+        }
+
+      updated =
+        OnboardingCommands.maybe_open_first_run(gui_state,
+          driver?: false,
+          startup_file: nil,
+          startup_directory: nil,
+          config_path: Path.join(dir, "config.exs"),
+          gui_settings_path: Path.join(dir, "gui_settings.exs"),
+          known_projects: [],
+          session_dir: Path.join(dir, "sessions")
+        )
+
+      assert current_onboarding(updated) == nil
+    end
+  end
+
+  describe ":setup ex command from *home* with no file open" do
+    test "executes {:setup, []} even when buffers.active is nil" do
+      ctx = start_home_editor()
+      assert state(ctx).workspace.buffers.active == nil
+
+      updated = Commands.execute(state(ctx), {:execute_ex_command, {:setup, []}})
+      assert %Onboarding{} = onb = current_onboarding(updated)
+      assert onb.origin == :setup
+      assert onb.steps == [:keys, :appearance]
+      assert onb.active_step == :keys
+    end
+
+    test "typing :setup from *home* opens onboarding wizard" do
+      ctx = start_home_editor()
+      assert state(ctx).workspace.buffers.active == nil
+      send_keys(ctx, ":setup<CR>")
+
+      assert %Onboarding{} = onb = current_onboarding(state(ctx))
+      assert onb.origin == :setup
+      assert onb.active_step == :keys
+    end
+  end
+
+  describe "steps, drafts, live previews, and rollback" do
+    test "registers [:keys, :appearance], jumps directly preserving drafts, and shows Finish on final step" do
+      ctx = start_editor("")
+      st = open_setup(state(ctx))
+
+      st = OnboardingCommands.set_editing_model(st, :cua)
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :macos).nav.next_label ==
+               "Next: Appearance"
+
+      st = OnboardingCommands.select_step(st, "appearance")
+      onb = current_onboarding(st)
+      assert onb.active_step == :appearance
+      assert onb.editing_model == :cua
+      assert OnboardingBuilder.build_model(onb, nil, :macos).nav.next_label == "Finish"
+    end
+
+    test "clamps font size to 6..72 pt and computes custom_font_status case-insensitively" do
+      ctx = start_editor("")
+      st = open_setup(state(ctx), available_fonts: ["JetBrains Mono", "SF Mono"])
+
+      st = OnboardingCommands.set_font_size(st, 2)
+      assert current_onboarding(st).font_size == 6
+
+      st = OnboardingCommands.set_font_size(st, 120)
+      assert current_onboarding(st).font_size == 72
+
+      st = OnboardingCommands.set_custom_font_change(st, "sf mono")
+      assert current_onboarding(st).custom_font_status == :found
+      assert Onboarding.effective_font_family(current_onboarding(st)) == "sf mono"
+
+      st = OnboardingCommands.set_custom_font_change(st, "Missing Font")
+      assert current_onboarding(st).custom_font_status == :not_found
+      assert Onboarding.effective_font_family(current_onboarding(st)) == "monospace"
+
+      st = OnboardingCommands.set_custom_font_change(st, "")
+      assert current_onboarding(st).custom_font_status == :empty
+    end
+
+    test "pre-selects Custom font when active font_family is absent from detected list and keeps custom theme unselected" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :font_family, "My Custom Mono")
+      {:ok, _} = Options.set(opts, :theme, :astrodark)
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st = open_setup(st, available_fonts: ["JetBrains Mono", "SF Mono"])
+      onb = current_onboarding(st)
+      assert onb.custom_font_selected?
+      assert onb.custom_font_text == "My Custom Mono"
+      assert onb.custom_font_status == :not_found
+
+      custom_theme_onb = %{onb | theme: :my_custom_theme}
+      model = OnboardingBuilder.build_model(custom_theme_onb, nil, :macos)
+      assert Enum.all?(model.appearance.theme_options, &(not &1.selected?))
+    end
+
+    test ":setup cancel restores pre-wizard options and leaves disk untouched" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
+      File.write!(config_path, original)
+
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :editing_model, :vim)
+      {:ok, _} = Options.set(opts, :font_size, 13)
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        OnboardingCommands.open(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+
+      st =
+        st
+        |> OnboardingCommands.set_editing_model(:cua)
+        |> OnboardingCommands.set_font_size(22)
+        |> OnboardingCommands.cancel()
+
+      assert current_onboarding(st) == nil
+      assert Options.get(opts, :editing_model) == :vim
+      assert Options.get(opts, :font_size) == 13
+      assert File.read!(config_path) == original
+      refute File.exists?(gui_path)
+    end
+
+    test "first-run skip writes minimal default config.exs before closing" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+
+      st = OnboardingCommands.skip(st)
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) == OnboardingWriter.generate_minimal_default()
+    end
+
+    test "Finish writes config.exs and synchronously clears gui_settings.exs keys" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :font_size, 19\nset :wrap, true\n"
+      )
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:cua)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(15)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) =~ "set :editing_model, :cua"
+      assert File.read!(config_path) =~ "set :theme, :astrodark"
+      assert File.read!(config_path) =~ "set :font_size, 15"
+
+      gui_content = File.read!(gui_path)
+      refute gui_content =~ "set :theme"
+      refute gui_content =~ "set :font_size"
+      assert gui_content =~ "set :wrap, true"
+    end
+
+    test "Finish rolls back pre-existing config.exs when clear_options fails so Esc leaves both untouched" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original)
+
+      blocker = Path.join(dir, "not_a_dir")
+      File.write!(blocker, "file")
+      gui_path = Path.join(blocker, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error != ""
+      assert File.read!(config_path) == original
+
+      st = OnboardingCommands.cancel(st)
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) == original
+    end
+
+    test "Finish deletes newly created config.exs when clear_options fails" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+
+      blocker = Path.join(dir, "not_a_dir")
+      File.write!(blocker, "file")
+      gui_path = Path.join(blocker, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error != ""
+      refute File.exists?(config_path)
+
+      st = OnboardingCommands.cancel(st)
+      assert current_onboarding(st) == nil
+      refute File.exists?(config_path)
+    end
+  end
+
+  describe "text-input focus isolation" do
+    test "printable keys, Backspace, Esc, and Enter stay isolated inside custom font input" do
+      ctx = start_editor("")
+
+      st =
+        open_setup(state(ctx), available_fonts: ["Menlo", "JetBrains Mono"])
+        |> OnboardingCommands.set_font_family("JetBrains Mono")
+        |> OnboardingCommands.set_custom_font_change("")
+        |> OnboardingCommands.select_step(:appearance)
+        |> OnboardingCommands.set_custom_font_focus(true)
+
+      {:handled, st} = OnboardingInput.handle_key(st, ?A, 0)
+      {:handled, st} = OnboardingInput.handle_key(st, ?B, 0)
+      assert current_onboarding(st).custom_font_text == "AB"
+
+      # Backspace deletes only a character, never moves back to Step 1
+      {:handled, st} = OnboardingInput.handle_key(st, 127, 0)
+      assert current_onboarding(st).custom_font_text == "A"
+      assert current_onboarding(st).active_step == :appearance
+
+      # Enter blurs without finishing/closing
+      {:handled, st} = OnboardingInput.handle_key(st, 13, 0)
+      assert %Onboarding{} = onb = current_onboarding(st)
+      refute onb.custom_font_focused?
+
+      # Re-focus and press Esc: blurs without closing the wizard
+      st = OnboardingCommands.set_custom_font_focus(st, true)
+      {:handled, st} = OnboardingInput.handle_key(st, 27, 0)
+      assert %Onboarding{} = onb = current_onboarding(st)
+      refute onb.custom_font_focused?
+    end
+
+    test "ignores arrow keys, PUA codepoints, surrogates, and out-of-range scalars without crashing" do
+      ctx = start_editor("")
+
+      st =
+        open_setup(state(ctx), available_fonts: ["Menlo", "JetBrains Mono"])
+        |> OnboardingCommands.set_font_family("JetBrains Mono")
+        |> OnboardingCommands.set_custom_font_change("SF Mono")
+        |> OnboardingCommands.select_step(:appearance)
+        |> OnboardingCommands.set_custom_font_focus(true)
+
+      for cp <- [0xF700, 0xF701, 0xF8FF, 57_344, 57_352, 63_743, 0xD800, 0xDFFF, 0x110000] do
+        assert {:handled, next} = OnboardingInput.handle_key(st, cp, 0)
+        assert current_onboarding(next).custom_font_text == "SF Mono"
+      end
+    end
+  end
+
+  describe "platform-gated copy and shortcuts" do
+    test "emits font_zoom_hint only on :macos and ⌃ chords with zero ⌘ on :gtk4" do
+      ctx = start_editor("")
+      st = open_setup(state(ctx))
+      st = OnboardingCommands.set_editing_model(st, :cua)
+      onb = current_onboarding(st)
+
+      macos_model = OnboardingBuilder.build_model(onb, nil, :macos)
+      gtk4_model = OnboardingBuilder.build_model(onb, nil, :gtk4)
+
+      assert macos_model.appearance.font_zoom_hint == "⌘+ and ⌘- zoom live anytime"
+      assert gtk4_model.appearance.font_zoom_hint == ""
+      assert gtk4_model.nav.footer_move_key == "↑↓"
+
+      gtk4_cua_keys =
+        Enum.map(gtk4_model.keys.preview_rows, & &1.key) ++
+          Enum.map(gtk4_model.keys.palette_items, & &1.key)
+
+      assert Enum.any?(gtk4_cua_keys, &String.contains?(&1, "⌃"))
+      assert Enum.all?(gtk4_cua_keys, &(not String.contains?(&1, "⌘")))
+    end
+  end
+
+  describe "gui_action decoding for 0x94..0xA2" do
+    test "decodes onboarding_set_available_fonts splitting, trimming, and filtering empties" do
+      raw = "  JetBrains Mono \n\n SF Mono\n   \nFira Code"
+
+      assert {:ok, {:onboarding_set_available_fonts, ["JetBrains Mono", "SF Mono", "Fira Code"]}} =
+               ProtocolGUI.decode_gui_action(
+                 Opcodes.gui_action_onboarding_set_available_fonts(),
+                 <<byte_size(raw)::16, raw::binary>>
+               )
+    end
+  end
+
+  defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
+
+  defp start_home_editor do
+    ctx = start_editor("")
+
+    Minga.Test.Call.replace_state(ctx.editor, fn st ->
+      ws = st.workspace
+      %{st | workspace: %{ws | buffers: %{ws.buffers | active: nil, list: []}}}
+    end)
+
+    ctx
+  end
+
+  defp open_setup(st, opts \\ []) do
+    dir = tmp_dir()
+
+    OnboardingCommands.open(
+      st,
+      Keyword.merge(
+        [
+          origin: :setup,
+          config_path: Path.join(dir, "config.exs"),
+          gui_settings_path: Path.join(dir, "gui_settings.exs")
+        ],
+        opts
+      )
+    )
+  end
+
+  defp current_onboarding(%{
+         shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}}}
+       }),
+       do: onb
+
+  defp current_onboarding(_state), do: nil
+
+  defp fresh_first_run_facts do
+    dir = tmp_dir()
+
+    %{
+      backend: :gui,
+      gui?: true,
+      startup_file: nil,
+      startup_directory: nil,
+      config_path: Path.join(dir, "config.exs"),
+      gui_settings_path: Path.join(dir, "gui_settings.exs"),
+      known_projects: [],
+      session_dir: Path.join(dir, "sessions"),
+      storyboard?: false,
+      driver?: false
+    }
+  end
+
+  defp tmp_dir do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
+    dir = Path.join(System.tmp_dir!(), "minga-onboarding-test-#{suffix}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    dir
+  end
+end

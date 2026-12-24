@@ -523,6 +523,39 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         },
         op::GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT => GuiAction::NewProjectModalSubmit,
         op::GUI_ACTION_NEW_PROJECT_MODAL_CANCEL => GuiAction::NewProjectModalCancel,
+        op::GUI_ACTION_ONBOARDING_SELECT_STEP => GuiAction::OnboardingSelectStep {
+            step_id: s.bytes(0),
+        },
+        op::GUI_ACTION_ONBOARDING_NEXT => GuiAction::OnboardingNext,
+        op::GUI_ACTION_ONBOARDING_BACK => GuiAction::OnboardingBack,
+        op::GUI_ACTION_ONBOARDING_FINISH => GuiAction::OnboardingFinish,
+        op::GUI_ACTION_ONBOARDING_SKIP => GuiAction::OnboardingSkip,
+        op::GUI_ACTION_ONBOARDING_CANCEL => GuiAction::OnboardingCancel,
+        op::GUI_ACTION_ONBOARDING_SET_EDITING_MODEL => GuiAction::OnboardingSetEditingModel {
+            editing_model: s.u8s[0],
+        },
+        op::GUI_ACTION_ONBOARDING_SET_THEME => GuiAction::OnboardingSetTheme {
+            theme_id: s.bytes(0),
+        },
+        op::GUI_ACTION_ONBOARDING_SET_FONT_FAMILY => GuiAction::OnboardingSetFontFamily {
+            font_family: s.bytes(0),
+        },
+        op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_FOCUS => GuiAction::OnboardingCustomFontFocus {
+            focused: s.u8s[0] != 0,
+        },
+        op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_CHANGE => {
+            GuiAction::OnboardingCustomFontChange { text: s.bytes(0) }
+        }
+        op::GUI_ACTION_ONBOARDING_SET_FONT_SIZE => GuiAction::OnboardingSetFontSize {
+            font_size: s.u8s[0],
+        },
+        op::GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES => GuiAction::OnboardingSetFontLigatures {
+            enabled: s.u8s[0] != 0,
+        },
+        op::GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW => GuiAction::OnboardingCopyConfigPreview,
+        op::GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS => GuiAction::OnboardingSetAvailableFonts {
+            families: s.bytes(0),
+        },
         op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM => GuiAction::ChatScrolledAwayFromBottom,
         op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM => GuiAction::ChatReturnedToBottom,
         // chat_visible_anchor: u32s[0] epoch, u32s[1] entry id, i32s[0] block index (-1 whole entry/rail, >= 0 code block).

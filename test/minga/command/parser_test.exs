@@ -45,6 +45,8 @@ defmodule Minga.Command.ParserTest do
         {"xyz", {:unknown, "xyz"}},
         {"", {:unknown, ""}},
         {"wo", {:unknown, "wo"}},
+        {"setup", {:setup, []}},
+        {"  setup  ", {:setup, []}},
         {"agent-provider native", {:unknown, "agent-provider native"}}
       ])
     end

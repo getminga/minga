@@ -19,6 +19,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.Frontend.Adapter.GUI.NewProjectModalEncoder
+  alias Minga.Frontend.Adapter.GUI.OnboardingEncoder
   alias Minga.Frontend.Adapter.GUI.EncodedFrame
   alias Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoder
   alias Minga.Frontend.Adapter.GUI.FileTreeEncoder
@@ -65,6 +66,7 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:agent_help, AgentHelpEncoder},
     {:empty_state, EmptyStateEncoder},
     {:new_project_modal, NewProjectModalEncoder},
+    {:onboarding, OnboardingEncoder},
     # Resident transcript stream (0x86) reads the same agent_chat model and emits
     # alongside the 0x78 chrome frame.
     {:agent_chat, AgentTranscriptEncoder},
