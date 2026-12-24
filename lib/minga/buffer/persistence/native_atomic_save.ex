@@ -21,6 +21,9 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   @typep cleanup :: :ok | {:error, :io}
   @typep result :: {:ok, cleanup()} | {:error, term()}
   @typep reply :: binary() | {:error, atom()} | :closed
+  @typep observer :: {pid(), reference()} | nil
+  @typep terminal_status ::
+           :committed | :aborted | {:refused, term()} | {:unconfirmed, term()}
 
   @doc "Stages an authorized target and installs it only if the caller approves the prepared write."
   @spec write(
@@ -36,7 +39,9 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
     owner = self()
     args = [mode(policy), durability(opts), target, staging_name]
     commit = Keyword.get(opts, :file_commit)
-    {worker, monitor} = spawn_monitor(fn -> run(owner, args, commit) end)
+    observer = Keyword.get(opts, :commit_observer)
+    {worker, monitor} = spawn_monitor(fn -> run(owner, args, commit, observer) end)
+    notify_observer(observer, {:native_save_participant, worker})
 
     receive do
       {^worker, {:opened, port}} ->
@@ -109,29 +114,69 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
     outcome
   end
 
-  @spec run(pid(), [String.t()], CancellationGate.write_participant() | nil) ::
+  @spec run(pid(), [String.t()], CancellationGate.write_participant() | nil, observer()) ::
           {pid(), {:done, result()}}
-  defp run(owner, args, commit) do
+  defp run(owner, args, commit, observer) do
     # A broken stdin pipe can terminate the Port abnormally. Trap that link here,
     # not in the buffer that owns cancellation, authorization and backing state.
     Process.flag(:trap_exit, true)
     owner_ref = Process.monitor(owner)
 
-    outcome =
-      with {:ok, port} <- open(args) do
-        try do
-          with :ok <- expect(reply(port, owner_ref), "O") do
-            send(owner, {self(), {:opened, port}})
-
-            with :ok <- expect(reply(port, owner_ref), "P"),
-                 do: prepared(port, owner, owner_ref, commit)
+    {outcome, terminal} =
+      case open(args) do
+        {:ok, port} ->
+          try do
+            run_opened(port, owner, owner_ref, commit)
+          after
+            close(port)
           end
-        after
-          close(port)
-        end
+
+        {:error, reason} = error ->
+          {error, {:refused, reason}}
       end
 
+    notify_observer(observer, {:native_save_outcome, terminal})
     send(owner, {self(), {:done, outcome}})
+  end
+
+  @spec run_opened(port(), pid(), reference(), CancellationGate.write_participant() | nil) ::
+          {result(), terminal_status()}
+  defp run_opened(port, owner, owner_ref, commit) do
+    case expect(reply(port, owner_ref), "O") do
+      :ok ->
+        send(owner, {self(), {:opened, port}})
+        await_prepared_phase(port, owner, owner_ref, commit)
+
+      {:error, reason} = error ->
+        {error, {:refused, reason}}
+    end
+  end
+
+  @spec await_prepared_phase(
+          port(),
+          pid(),
+          reference(),
+          CancellationGate.write_participant() | nil
+        ) ::
+          {result(), terminal_status()}
+  defp await_prepared_phase(port, owner, owner_ref, commit) do
+    case expect(reply(port, owner_ref), "P") do
+      :ok -> prepared(port, owner, owner_ref, commit)
+      {:error, reason} = error -> {error, {:refused, reason}}
+    end
+  end
+
+  @spec notify_observer(observer(), term()) :: :ok
+  defp notify_observer(nil, _event), do: :ok
+
+  defp notify_observer({pid, token}, {:native_save_participant, worker}) do
+    send(pid, {:native_save_participant, token, worker})
+    :ok
+  end
+
+  defp notify_observer({pid, token}, {:native_save_outcome, status}) do
+    send(pid, {:native_save_outcome, token, status})
+    :ok
   end
 
   @spec open([String.t()]) :: {:ok, port()} | {:error, {:atomic_save_unavailable, term()}}
@@ -172,7 +217,7 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   defp send_content(port, bytes), do: send_packet(port, [1, bytes])
 
   @spec prepared(port(), pid(), reference(), CancellationGate.write_participant() | nil) ::
-          result()
+          {result(), terminal_status()}
   defp prepared(port, owner, owner_ref, commit) do
     :ok = CancellationGate.join_file_commit(commit)
 
@@ -184,28 +229,37 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
     end
   end
 
-  @spec await_decision(port(), pid(), reference()) :: result()
+  @spec await_decision(port(), pid(), reference()) :: {result(), terminal_status()}
   defp await_decision(port, owner, owner_ref) do
     receive do
       {^owner, :commit} ->
-        commit(port, owner_ref)
+        resolve_commit(commit(port, owner_ref))
 
       {^owner, :abort} ->
-        abort(port, owner_ref)
+        {abort(port, owner_ref), :aborted}
 
       {^port, {:data, packet}} ->
-        precommit_failure(decode(packet))
+        err = precommit_failure(decode(packet))
+        {err, {:refused, elem(err, 1)}}
 
       {^port, :eof} ->
-        {:error, :io}
+        {{:error, :io}, {:refused, :io}}
 
       {:EXIT, ^port, _reason} ->
-        {:error, :io}
+        {{:error, :io}, {:refused, :io}}
 
       {:DOWN, ^owner_ref, :process, ^owner, _reason} ->
-        abort(port, owner_ref)
+        {abort(port, owner_ref), :aborted}
     end
   end
+
+  @spec resolve_commit(result()) :: {result(), terminal_status()}
+  defp resolve_commit({:ok, _cleanup} = ok), do: {ok, :committed}
+
+  defp resolve_commit({:error, :write_outcome_unconfirmed} = error),
+    do: {error, {:unconfirmed, :write_outcome_unconfirmed}}
+
+  defp resolve_commit({:error, reason} = error), do: {error, {:refused, reason}}
 
   @spec abort(port(), reference()) :: result()
   defp abort(port, owner_ref) do

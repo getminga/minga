@@ -249,6 +249,22 @@ defmodule Minga.Config.WriterTest do
       assert band(File.stat!(ro_path).mode, 0o7777) == 0o400
       assert File.read!(ro_path) =~ "set :theme, :astrodark"
 
+      # Write-only 0o200 unreadable overlay must be declined before discarding existing settings
+      wo_path = Path.join(root, "wo_gui_settings.exs")
+      wo_original = "use Minga.Config\n\nset :wrap, true\n"
+      File.write!(wo_path, wo_original)
+      File.chmod!(wo_path, 0o200)
+      on_exit(fn -> File.chmod(wo_path, 0o600) end)
+
+      wo_writer =
+        start_supervised!({Writer, name: nil, path: wo_path, debounce_ms: 10_000}, id: :wo)
+
+      assert {:error, :eacces} = Writer.preflight_clear(wo_writer, [:theme], wo_path)
+      assert {:error, :eacces} = Writer.clear_options(wo_writer, [:theme])
+      assert band(File.stat!(wo_path).mode, 0o7777) == 0o200
+      File.chmod!(wo_path, 0o600)
+      assert File.read!(wo_path) == wo_original
+
       # Hard-linked file
       hard_a = Path.join(root, "hard_a.exs")
       hard_b = Path.join(root, "hard_b.exs")
@@ -322,6 +338,62 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.persist(ro_writer, :wrap, true)
       File.chmod!(ro_dir, 0o555)
       assert {:error, :eacces} = Writer.preflight_clear(ro_writer, [:theme], ro_gui)
+
+      # Missing parent under a group-writable (0o775) ancestor is refused without creating child dir
+      unsafe_ancestor = Path.join(root, "unsafe_0775_ancestor")
+      File.mkdir_p!(unsafe_ancestor)
+      File.chmod!(unsafe_ancestor, 0o775)
+      missing_sub = Path.join(unsafe_ancestor, "missing_sub")
+      missing_gui = Path.join(missing_sub, "gui_settings.exs")
+
+      unsafe_writer =
+        start_supervised!({Writer, name: nil, path: missing_gui, debounce_ms: 10_000},
+          id: :unsafe_missing_parent
+        )
+
+      assert :ok = Writer.persist(unsafe_writer, :wrap, true)
+
+      assert {:error, :unsafe_staging} =
+               Writer.preflight_clear(unsafe_writer, [:theme], missing_gui)
+
+      refute File.exists?(missing_sub)
+    end
+
+    test "NativeAtomicSave commit_observer reports participant and confirmed abort when owner exits mid-check" do
+      root = tmp_dir("native-observer-abort")
+      target = Path.join(root, "gui_settings.exs")
+      File.write!(target, "original\n")
+      assert {:ok, target_info} = Writer.inspect_target(target)
+
+      test_pid = self()
+      token = make_ref()
+
+      owner =
+        spawn(fn ->
+          Minga.Buffer.Persistence.NativeAtomicSave.write(
+            target_info.target_path,
+            ".gui_settings.exs.minga-save-teststage1234567.tmp",
+            "replacement\n",
+            :replace,
+            [synchronous: :off, commit_observer: {test_pid, token}],
+            fn ->
+              send(test_pid, :owner_in_check)
+
+              receive do
+                :never -> {:ok, :ok}
+              end
+            end
+          )
+        end)
+
+      assert_receive {:native_save_participant, ^token, worker}
+      ref = Process.monitor(worker)
+      assert_receive :owner_in_check
+      Process.exit(owner, :kill)
+
+      assert_receive {:native_save_outcome, ^token, :aborted}
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
+      assert File.read!(target) == "original\n"
     end
 
     test "write_target_preserving/4 aborts rename and cleans temp file when target changes before commit" do

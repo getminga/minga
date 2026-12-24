@@ -327,11 +327,36 @@ defmodule MingaEditor.Effects.OnboardingSave do
          pre_clear_stamp,
          keys
        ) do
-    case Writer.clear_options(writer_server, keys, expected_target: gui_preflight.target_info) do
+    commit_token = make_ref()
+
+    result =
+      Writer.clear_options(
+        writer_server,
+        keys,
+        expected_target: gui_preflight.target_info,
+        commit_observer: {self(), commit_token}
+      )
+
+    case result do
       :ok ->
+        drain_commit_observer(commit_token)
         {:ok, :committed}
 
+      {:error, {:writer_exited, _exit_reason} = reason} ->
+        resolve_writer_exit(
+          commit_token,
+          reason,
+          config_path,
+          snapshot,
+          receipt,
+          gui_settings_path,
+          gui_preflight,
+          pre_clear_stamp
+        )
+
       {:error, reason} ->
+        drain_commit_observer(commit_token)
+
         handle_clear_failure(
           reason,
           config_path,
@@ -342,6 +367,154 @@ defmodule MingaEditor.Effects.OnboardingSave do
           pre_clear_stamp
         )
     end
+  end
+
+  @spec resolve_writer_exit(
+          reference(),
+          term(),
+          String.t(),
+          OnboardingWriter.snapshot(),
+          OnboardingWriter.write_receipt() | nil,
+          String.t(),
+          Writer.preflight_result(),
+          WriteTarget.stamp() | nil
+        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp resolve_writer_exit(
+         commit_token,
+         reason,
+         config_path,
+         snapshot,
+         receipt,
+         gui_settings_path,
+         gui_preflight,
+         pre_clear_stamp
+       ) do
+    case take_commit_participant(commit_token) do
+      nil ->
+        drain_commit_observer(commit_token)
+        rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
+
+      worker ->
+        status = await_participant_outcome(commit_token, worker)
+        drain_commit_observer(commit_token)
+
+        resolve_participant_status(
+          status,
+          reason,
+          config_path,
+          snapshot,
+          receipt,
+          gui_settings_path,
+          gui_preflight,
+          pre_clear_stamp
+        )
+    end
+  end
+
+  @spec take_commit_participant(reference()) :: pid() | nil
+  defp take_commit_participant(commit_token) do
+    receive do
+      {:native_save_participant, ^commit_token, worker} when is_pid(worker) -> worker
+    after
+      0 -> nil
+    end
+  end
+
+  @spec await_participant_outcome(reference(), pid()) ::
+          :committed | :aborted | {:refused, term()} | {:unconfirmed, term()}
+  defp await_participant_outcome(commit_token, worker) do
+    ref = Process.monitor(worker)
+
+    status =
+      receive do
+        {:native_save_outcome, ^commit_token, outcome_status} ->
+          outcome_status
+
+        {:DOWN, ^ref, :process, ^worker, _reason} ->
+          {:unconfirmed, :write_outcome_unconfirmed}
+      end
+
+    Process.demonitor(ref, [:flush])
+    status
+  end
+
+  @spec drain_commit_observer(reference()) :: :ok
+  defp drain_commit_observer(commit_token) do
+    receive do
+      {:native_save_participant, ^commit_token, _worker} -> drain_commit_observer(commit_token)
+      {:native_save_outcome, ^commit_token, _status} -> drain_commit_observer(commit_token)
+    after
+      0 -> :ok
+    end
+  end
+
+  @spec resolve_participant_status(
+          :committed | :aborted | {:refused, term()} | {:unconfirmed, term()},
+          term(),
+          String.t(),
+          OnboardingWriter.snapshot(),
+          OnboardingWriter.write_receipt() | nil,
+          String.t(),
+          Writer.preflight_result(),
+          WriteTarget.stamp() | nil
+        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp resolve_participant_status(
+         :committed,
+         _reason,
+         _config_path,
+         _snapshot,
+         _receipt,
+         _gui_settings_path,
+         _gui_preflight,
+         _pre_clear_stamp
+       ),
+       do: {:ok, :committed}
+
+  defp resolve_participant_status(
+         :aborted,
+         reason,
+         config_path,
+         snapshot,
+         receipt,
+         gui_settings_path,
+         _gui_preflight,
+         _pre_clear_stamp
+       ) do
+    rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
+  end
+
+  defp resolve_participant_status(
+         {:refused, refusal_reason},
+         _reason,
+         config_path,
+         snapshot,
+         receipt,
+         gui_settings_path,
+         _gui_preflight,
+         _pre_clear_stamp
+       ) do
+    rollback_config(config_path, snapshot, receipt, gui_settings_path, refusal_reason)
+  end
+
+  defp resolve_participant_status(
+         {:unconfirmed, unconfirmed_reason},
+         _reason,
+         config_path,
+         snapshot,
+         receipt,
+         gui_settings_path,
+         gui_preflight,
+         pre_clear_stamp
+       ) do
+    handle_clear_failure(
+      unconfirmed_reason,
+      config_path,
+      snapshot,
+      receipt,
+      gui_settings_path,
+      gui_preflight,
+      pre_clear_stamp
+    )
   end
 
   @spec handle_clear_failure(

@@ -35,6 +35,7 @@ defmodule Minga.Config.Writer do
   @type state :: %{
           path: String.t(),
           values: %{option_name() => term()},
+          load_error: term() | nil,
           pending_options: %{Options.server() => %{option_name() => term()}},
           timer: reference() | nil,
           debounce_ms: pos_integer(),
@@ -134,10 +135,17 @@ defmodule Minga.Config.Writer do
     path = Keyword.get_lazy(opts, :path, &Loader.gui_settings_path/0)
     debounce_ms = Keyword.get(opts, :debounce_ms, @debounce_ms)
 
+    {values, load_error} =
+      case load_existing_values(path) do
+        {:ok, loaded} -> {loaded, nil}
+        {:error, reason} -> {%{}, reason}
+      end
+
     {:ok,
      %{
        path: path,
-       values: read_existing_values(path),
+       values: values,
+       load_error: load_error,
        pending_options: %{},
        timer: nil,
        debounce_ms: debounce_ms,
@@ -179,7 +187,8 @@ defmodule Minga.Config.Writer do
     expected_bytes = render_values(remaining)
 
     reply =
-      with :ok <- verify_expected_path(state.path, expected_path),
+      with :ok <- verify_loaded_overlay(state.load_error),
+           :ok <- verify_expected_path(state.path, expected_path),
            {:ok, target_info} <- inspect_target(state.path),
            :ok <- check_clear_preflight(target_info, write_needed?, expected_bytes) do
         {:ok,
@@ -202,10 +211,12 @@ defmodule Minga.Config.Writer do
     remaining = Map.drop(state.values, names)
     pending_options = drop_pending_options(state.pending_options, names)
     expected_target = Keyword.get(opts, :expected_target)
+    native_opts = Keyword.take(opts, [:commit_observer])
 
-    with {:ok, target_info} <- inspect_target(state.path),
+    with :ok <- verify_loaded_overlay(state.load_error),
+         {:ok, target_info} <- inspect_target(state.path),
          :ok <- verify_expected_clear_target(target_info, expected_target) do
-      perform_clear_options(target_info, remaining, pending_options, state)
+      perform_clear_options(target_info, remaining, pending_options, native_opts, state)
     else
       {:error, reason} ->
         Minga.Log.warning(
@@ -320,13 +331,14 @@ defmodule Minga.Config.Writer do
   @spec write_values(String.t(), %{option_name() => term()}) :: :ok | {:error, term()}
   defp write_values(path, values) do
     with {:ok, target_info} <- inspect_target(path) do
-      write_target_values(target_info, values)
+      write_target_values(target_info, values, [])
     end
   end
 
-  @spec write_target_values(target_info(), %{option_name() => term()}) :: :ok | {:error, term()}
-  defp write_target_values(target_info, values) do
-    write_target_preserving(target_info, render_values(values))
+  @spec write_target_values(target_info(), %{option_name() => term()}, keyword()) ::
+          :ok | {:error, term()}
+  defp write_target_values(target_info, values, opts) do
+    write_target_preserving(target_info, render_values(values), nil, opts)
   end
 
   @spec render_values(%{option_name() => term()}) :: binary()
@@ -516,12 +528,14 @@ defmodule Minga.Config.Writer do
       end
     end
 
+    native_opts = Keyword.take(opts, [:synchronous, :commit_observer])
+
     case NativeAtomicSave.write(
            target_path,
            stage_name,
            bytes,
            :replace,
-           [synchronous: sync],
+           Keyword.put_new(native_opts, :synchronous, sync),
            check_fn
          ) do
       {:ok, :verified, :ok} ->
@@ -544,12 +558,14 @@ defmodule Minga.Config.Writer do
           target_info(),
           %{option_name() => term()},
           %{Options.server() => %{option_name() => term()}},
+          keyword(),
           state()
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp perform_clear_options(
          %{exists?: false, target_path: target_path},
          remaining,
          pending_options,
+         _native_opts,
          state
        )
        when remaining == state.values and not state.dirty? do
@@ -560,8 +576,8 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  defp perform_clear_options(target_info, remaining, pending_options, state) do
-    case write_target_values(target_info, remaining) do
+  defp perform_clear_options(target_info, remaining, pending_options, native_opts, state) do
+    case write_target_values(target_info, remaining, native_opts) do
       :ok ->
         {:reply, :ok,
          %{state | values: remaining, pending_options: pending_options, dirty?: false}}
@@ -575,6 +591,10 @@ defmodule Minga.Config.Writer do
         {:reply, {:error, reason}, state}
     end
   end
+
+  @spec verify_loaded_overlay(term() | nil) :: :ok | {:error, term()}
+  defp verify_loaded_overlay(nil), do: :ok
+  defp verify_loaded_overlay(reason), do: {:error, reason}
 
   @spec verify_expected_clear_target(target_info(), target_info() | nil) ::
           :ok | {:error, :write_target_changed}
@@ -642,16 +662,57 @@ defmodule Minga.Config.Writer do
   end
 
   @spec maybe_preflight_native_prepare(target_info(), binary()) :: :ok | {:error, term()}
-  defp maybe_preflight_native_prepare(%{target_path: target_path} = target_info, expected_bytes) do
+  defp maybe_preflight_native_prepare(%{target_path: target_path}, expected_bytes) do
     if File.dir?(Path.dirname(target_path)) do
-      preflight_native_prepare(target_info, expected_bytes)
+      run_native_preflight_probe(target_path, expected_bytes)
     else
-      check_safe_staging_ancestor(Path.dirname(target_path))
+      preflight_missing_parent_ancestor(Path.dirname(target_path), expected_bytes)
     end
   end
 
   @spec preflight_native_prepare(target_info(), binary()) :: :ok | {:error, term()}
   defp preflight_native_prepare(%{target_path: target_path}, bytes) do
+    run_native_preflight_probe(target_path, bytes)
+  end
+
+  @spec preflight_missing_parent_ancestor(String.t(), binary()) :: :ok | {:error, term()}
+  defp preflight_missing_parent_ancestor(dir, bytes) do
+    with {:ok, ancestor} <- nearest_existing_ancestor(dir) do
+      probe_target = unique_probe_target(ancestor)
+      run_native_preflight_probe(probe_target, bytes)
+    end
+  end
+
+  @spec nearest_existing_ancestor(String.t()) :: {:ok, String.t()} | {:error, term()}
+  defp nearest_existing_ancestor(dir) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory}} ->
+        {:ok, dir}
+
+      {:ok, %File.Stat{}} ->
+        {:error, :enotdir}
+
+      {:error, :enoent} ->
+        parent = Path.dirname(dir)
+        if parent == dir, do: {:error, :enoent}, else: nearest_existing_ancestor(parent)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec unique_probe_target(String.t()) :: String.t()
+  defp unique_probe_target(ancestor) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    candidate = Path.join(ancestor, ".minga-preflight-#{suffix}")
+
+    if File.lstat(candidate) == {:error, :enoent},
+      do: candidate,
+      else: unique_probe_target(ancestor)
+  end
+
+  @spec run_native_preflight_probe(String.t(), binary()) :: :ok | {:error, term()}
+  defp run_native_preflight_probe(target_path, bytes) do
     stage_name = unique_stage_name(target_path)
     sync = Application.get_env(:minga, :storage_default_synchronous, :full)
 
@@ -666,24 +727,6 @@ defmodule Minga.Config.Writer do
       {:error, :preflight_ok} -> :ok
       {:error, reason} -> {:error, reason}
       {:ok, _evidence, _cleanup} -> :ok
-    end
-  end
-
-  @spec check_safe_staging_ancestor(String.t()) :: :ok | {:error, term()}
-  defp check_safe_staging_ancestor(dir) do
-    case File.stat(dir) do
-      {:ok, %File.Stat{type: :directory, mode: mode}} ->
-        if band(mode, 0o022) == 0, do: :ok, else: {:error, :unsafe_staging}
-
-      {:ok, %File.Stat{}} ->
-        {:error, :enotdir}
-
-      {:error, :enoent} ->
-        parent = Path.dirname(dir)
-        if parent == dir, do: {:error, :enoent}, else: check_safe_staging_ancestor(parent)
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 
@@ -877,7 +920,7 @@ defmodule Minga.Config.Writer do
   end
 
   defp validate_regular_target(%File.Stat{access: access, mode: mode} = stat) do
-    if access in [:write, :read_write] and band(mode, 0o222) != 0 do
+    if access == :read_write and band(mode, 0o222) != 0 and band(mode, 0o444) != 0 do
       {:ok, true, stat}
     else
       {:error, :eacces}
@@ -994,13 +1037,26 @@ defmodule Minga.Config.Writer do
     Map.new(pending_options, fn {server, values} -> {server, Map.drop(values, names)} end)
   end
 
-  @spec read_existing_values(String.t()) :: %{option_name() => term()}
-  defp read_existing_values(path) do
-    with {:ok, %File.Stat{type: :regular}} <- File.stat(path),
-         {:ok, content} <- File.read(path) do
-      parse_existing_values(content)
-    else
-      _ -> %{}
+  @spec load_existing_values(String.t()) :: {:ok, %{option_name() => term()}} | {:error, term()}
+  defp load_existing_values(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular}} ->
+        case File.read(path) do
+          {:ok, content} -> {:ok, parse_existing_values(content)}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, %File.Stat{type: :directory}} ->
+        {:error, :eisdir}
+
+      {:ok, %File.Stat{}} ->
+        {:error, :not_regular_file}
+
+      {:error, :enoent} ->
+        {:ok, %{}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

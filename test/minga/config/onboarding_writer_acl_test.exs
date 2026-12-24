@@ -2,12 +2,12 @@ defmodule Minga.Config.OnboardingWriterAclTest do
   # Uses /bin/chmod to attach an OS ACL and minga-atomic-save Port to detect it.
   use ExUnit.Case, async: false
 
-  alias Minga.Config.OnboardingWriter
-  alias Minga.Config.Writer
-
   @moduletag :tmp_dir
 
   if :os.type() == {:unix, :darwin} do
+    alias Minga.Config.OnboardingWriter
+    alias Minga.Config.Writer
+
     test "declines config.exs and gui_settings.exs targets with unsupported macOS ACLs", %{
       tmp_dir: tmp_dir
     } do
@@ -58,6 +58,39 @@ defmodule Minga.Config.OnboardingWriterAclTest do
       assert msg =~ "access control lists"
       assert File.stat!(config_path).inode == original_inode
       assert File.read!(config_path) == original_config
+    end
+
+    test "Finish refuses missing overlay parent under an ACL-protected ancestor before touching config.exs",
+         %{tmp_dir: tmp_dir} do
+      config_path = Path.join(tmp_dir, "config.exs")
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.chmod!(config_path, 0o600)
+      original_inode = File.stat!(config_path).inode
+
+      acl_ancestor = Path.join(tmp_dir, "acl_ancestor")
+      File.mkdir_p!(acl_ancestor)
+      File.chmod!(acl_ancestor, 0o755)
+      missing_sub = Path.join(acl_ancestor, "missing_sub")
+      gui_path = Path.join(missing_sub, "gui_settings.exs")
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      assert :ok = Writer.persist(writer, :wrap, true)
+      assert {_, 0} = System.cmd("/bin/chmod", ["+a", "everyone allow read", acl_ancestor])
+
+      effect =
+        MingaEditor.Effects.OnboardingSave.request(
+          config_path,
+          gui_path,
+          %{theme: :astrodark},
+          writer
+        )
+
+      assert {:error, {:save_error, msg}} = MingaEditor.Effects.OnboardingSave.run(effect.effect)
+      assert msg =~ "safe atomic staging"
+      assert File.stat!(config_path).inode == original_inode
+      assert File.read!(config_path) == original_config
+      refute File.exists?(missing_sub)
     end
   end
 end
