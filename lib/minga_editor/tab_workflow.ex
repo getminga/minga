@@ -65,7 +65,33 @@ defmodule MingaEditor.TabWorkflow do
     |> ShellWorkflow.ensure_available()
     |> TaskReviewWorkflow.clear_open()
     |> EditorState.show_home()
+    |> snapshot_buffer_cursors()
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+  end
+
+  @spec snapshot_buffer_cursors(EditorState.t()) :: EditorState.t()
+  defp snapshot_buffer_cursors(%EditorState{} = state) do
+    entries =
+      for {pid, source} <- state.buffer_lifecycle.file_identities.by_pid,
+          path = source_path(source),
+          is_binary(path),
+          line = safe_buffer_cursor_line(pid),
+          is_integer(line),
+          do: {path, line}
+
+    EditorState.record_recent_cursors(state, entries)
+  end
+
+  @spec source_path(MingaEditor.State.BufferLifecycle.FileIdentities.source()) :: String.t() | nil
+  defp source_path({:local, %{path: path}}), do: path
+  defp source_path({:named, _label, path}), do: path
+
+  @spec safe_buffer_cursor_line(pid()) :: non_neg_integer() | nil
+  defp safe_buffer_cursor_line(pid) when is_pid(pid) do
+    {line, _col} = Minga.Buffer.cursor(pid)
+    line
+  catch
+    :exit, _ -> nil
   end
 
   @doc "Stages the pure root transition for an already validated tab target."

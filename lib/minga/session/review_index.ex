@@ -120,6 +120,13 @@ defmodule Minga.Session.ReviewIndex do
     end
   end
 
+  @doc "True when a review index is currently running for `root`."
+  @spec running?(String.t(), [option()]) :: boolean()
+  def running?(root, opts \\ []) when is_binary(root) do
+    registry = Keyword.get(opts, :registry, @registry)
+    is_pid(Process.whereis(registry)) and lookup(key(root), opts) != nil
+  end
+
   @doc "Finds the most specific started review index containing a file, without filesystem or Git calls."
   @spec root_for_path(String.t()) :: String.t() | nil
   def root_for_path(path), do: if(Path.type(path) == :absolute, do: find_root(path))

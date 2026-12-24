@@ -1700,6 +1700,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec destroy_released_buffer(state(), pid()) :: state()
   defp destroy_released_buffer(state, buf) do
     {buf_name, source} = close_source(buf)
+    cursor_line = close_cursor_line(buf, source)
 
     :ok = complete_active_wait_on_close(state)
 
@@ -1715,6 +1716,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       :exit, _ -> :ok
     end
 
+    state = maybe_record_closed_cursor(state, source, cursor_line)
     state = HighlightSync.close_buffer(state, buf)
 
     state = MessageLog.log_file(state, "Closed", "Closed: #{buf_name}", source)
@@ -2854,6 +2856,24 @@ defmodule MingaEditor.Commands.BufferManagement do
   catch
     :exit, _reason -> {"[unknown]", nil}
   end
+
+  @spec close_cursor_line(pid(), String.t() | nil) :: non_neg_integer() | nil
+  defp close_cursor_line(buffer, path) when is_pid(buffer) and is_binary(path) do
+    {line, _col} = Buffer.cursor(buffer)
+    line
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp close_cursor_line(_buffer, _path), do: nil
+
+  @spec maybe_record_closed_cursor(state(), String.t() | nil, non_neg_integer() | nil) :: state()
+  defp maybe_record_closed_cursor(state, path, line)
+       when is_binary(path) and is_integer(line) and line >= 0 do
+    EditorState.record_recent_cursors(state, [{path, line}])
+  end
+
+  defp maybe_record_closed_cursor(state, _path, _line), do: state
 
   @doc "Shows project Home when the last file buffer closes."
   @spec restore_after_last_buffer(state()) :: state()

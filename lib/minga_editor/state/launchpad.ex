@@ -57,11 +57,13 @@ defmodule MingaEditor.State.Launchpad do
           canonical_root: String.t() | nil,
           launch_directory: String.t(),
           git: git() | nil,
+          git_statuses: %{String.t() => String.t()},
           recents: [String.t()],
           recent_visits: %{String.t() => non_neg_integer() | nil},
           projects: [String.t()],
           canonical_projects: %{String.t() => String.t()},
           project_visits: %{String.t() => non_neg_integer() | nil},
+          project_git: %{String.t() => git()},
           focused_id: String.t() | nil,
           composer_focused?: boolean(),
           composer_text: String.t(),
@@ -75,11 +77,13 @@ defmodule MingaEditor.State.Launchpad do
             canonical_root: nil,
             launch_directory: "",
             git: nil,
+            git_statuses: %{},
             recents: [],
             recent_visits: %{},
             projects: [],
             canonical_projects: %{},
             project_visits: %{},
+            project_git: %{},
             focused_id: nil,
             composer_focused?: false,
             composer_text: "",
@@ -145,24 +149,30 @@ defmodule MingaEditor.State.Launchpad do
     composer_focused? =
       Keyword.get_lazy(opts, :composer_focused?, fn -> editing_model == :cua end)
 
+    {git, git_statuses} =
+      resolve_initial_git(
+        opts,
+        place,
+        root,
+        Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+      )
+
+    project_git =
+      Keyword.get_lazy(opts, :project_git, fn -> project_git_of(projects) end)
+
     home = %__MODULE__{
       place: place,
       root: root,
       canonical_root: if(root, do: canonical(root)),
       launch_directory: Keyword.get_lazy(opts, :launch_directory, &launch_directory/0),
-      git:
-        Keyword.get_lazy(opts, :git, fn ->
-          git_of(
-            place,
-            root,
-            Keyword.get(opts, :events_registry, Minga.Events.default_registry())
-          )
-        end),
+      git: git,
+      git_statuses: git_statuses,
       recents: Enum.take(recents, @max_rows),
       recent_visits: visits |> Enum.take(@max_rows) |> Map.new(),
       project_visits: project_visits |> Enum.take(@max_rows) |> Map.new(),
       projects: projects,
       canonical_projects: Map.new(projects, &{&1, canonical(&1)}),
+      project_git: project_git,
       composer_focused?: composer_focused?,
       composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
       overrides: overrides
@@ -554,16 +564,36 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @doc """
-  Takes a repository's new status for the header, when the home's root is inside that repository.
+  Takes a repository's new status for the header and matching recent project rows, when a tracked path is inside that repository.
 
   `Git.Repo` publishes status on `:git_status_changed`; the home starts without it when the repository was not tracked yet.
   """
   @spec accept_git(t(), Minga.Events.GitStatusEvent.t()) :: t()
-  def accept_git(%__MODULE__{root: root} = home, %Minga.Events.GitStatusEvent{} = event)
-      when is_binary(root) and is_binary(event.branch) do
-    if root == event.git_root or String.starts_with?(root, event.git_root <> "/"),
-      do: %{home | git: git_facts(event)},
-      else: home
+  def accept_git(%__MODULE__{} = home, %Minga.Events.GitStatusEvent{} = event)
+      when is_binary(event.branch) do
+    git_root_canonical = canonical(event.git_root)
+
+    {git, git_statuses} =
+      if is_binary(home.root) and
+           path_in_git_root?(home.root, home.canonical_root, event.git_root, git_root_canonical) do
+        base = Map.get(event, :entry_base_path) || event.git_root
+        {git_facts(event), git_statuses_from_entries(event.entries, base)}
+      else
+        {home.git, home.git_statuses}
+      end
+
+    project_git =
+      Enum.reduce(home.projects, home.project_git, fn proj_root, acc ->
+        proj_canonical = Map.get(home.canonical_projects, proj_root)
+
+        if path_in_git_root?(proj_root, proj_canonical, event.git_root, git_root_canonical) do
+          Map.put(acc, proj_root, git_facts(event))
+        else
+          acc
+        end
+      end)
+
+    %{home | git: git, git_statuses: git_statuses, project_git: project_git}
   end
 
   def accept_git(%__MODULE__{} = home, _event), do: home
@@ -666,23 +696,133 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec git_of(place(), String.t() | nil, Minga.Events.registry()) :: git() | nil
+  @spec resolve_initial_git(keyword(), place(), String.t() | nil, Minga.Events.registry()) ::
+          {git() | nil, %{String.t() => String.t()}}
+  defp resolve_initial_git(opts, place, root, registry) do
+    if Keyword.has_key?(opts, :git) do
+      git = Keyword.get(opts, :git)
+      {git, explicit_git_statuses(opts, git, root)}
+    else
+      git_of(place, root, registry)
+    end
+  end
+
+  @spec explicit_git_statuses(keyword(), git() | map() | nil, String.t() | nil) ::
+          %{String.t() => String.t()}
+  defp explicit_git_statuses(opts, git, root) do
+    case {Keyword.fetch(opts, :git_statuses), git} do
+      {{:ok, map}, _} when is_map(map) ->
+        map
+
+      {:error, %{entries: entries} = map} ->
+        base = Map.get(map, :entry_base_path) || Map.get(map, :git_root) || root
+        if is_binary(base), do: git_statuses_from_entries(entries, base), else: %{}
+
+      _other ->
+        %{}
+    end
+  end
+
+  @spec git_of(place(), String.t() | nil, Minga.Events.registry()) ::
+          {git() | nil, %{String.t() => String.t()}}
   defp git_of(:project, root, registry) do
     case Minga.Git.Repo.cached_status_for_path(root) do
       {:ok, %{branch: branch} = facts} when is_binary(branch) ->
-        git_facts(facts)
+        base = Map.get(facts, :entry_base_path) || Map.get(facts, :git_root) || root
+        {git_facts(facts), git_statuses_from_entries(facts.entries, base)}
 
       :not_tracked ->
         request_git_status(root, registry)
 
-        nil
+        {nil, %{}}
 
       _pending ->
-        nil
+        {nil, %{}}
     end
   end
 
-  defp git_of(_place, _root, _registry), do: nil
+  defp git_of(_place, _root, _registry), do: {nil, %{}}
+
+  @spec project_git_of([String.t()]) :: %{String.t() => git()}
+  defp project_git_of([]), do: %{}
+
+  defp project_git_of(projects) do
+    Enum.reduce(projects, %{}, fn root, acc ->
+      case Minga.Git.Repo.cached_status_for_path(root) do
+        {:ok, %{branch: branch} = facts} when is_binary(branch) ->
+          Map.put(acc, root, git_facts(facts))
+
+        _other ->
+          acc
+      end
+    end)
+  end
+
+  @spec path_in_git_root?(String.t(), String.t() | nil, String.t(), String.t()) :: boolean()
+  defp path_in_git_root?(path, canonical_path, git_root, canonical_git_root) do
+    under_git_root?(path, git_root) or
+      (is_binary(canonical_path) and under_git_root?(canonical_path, canonical_git_root))
+  end
+
+  @spec under_git_root?(String.t(), String.t()) :: boolean()
+  defp under_git_root?(path, git_root) do
+    expanded_path = Path.expand(path)
+    expanded_root = Path.expand(git_root)
+    prefix = if expanded_root == "/", do: "/", else: expanded_root <> "/"
+    expanded_path == expanded_root or String.starts_with?(expanded_path, prefix)
+  end
+
+  @spec git_statuses_from_entries(term(), String.t()) :: %{String.t() => String.t()}
+  defp git_statuses_from_entries(entries, base) when is_list(entries) and is_binary(base) do
+    entries
+    |> Enum.reduce(%{}, fn
+      %{path: path, status: status}, acc when is_binary(path) ->
+        abs_path = Path.expand(path, base)
+        merge_git_status(acc, abs_path, status)
+
+      _other, acc ->
+        acc
+    end)
+    |> Map.new(fn {abs_path, status} -> {abs_path, git_status_code(status)} end)
+  end
+
+  defp git_statuses_from_entries(_entries, _base), do: %{}
+
+  @spec merge_git_status(%{String.t() => atom()}, String.t(), atom()) :: %{String.t() => atom()}
+  defp merge_git_status(acc, abs_path, status) do
+    if git_status_code(status) == "" do
+      acc
+    else
+      Map.update(acc, abs_path, status, &higher_priority_status(status, &1))
+    end
+  end
+
+  @spec higher_priority_status(atom(), atom()) :: atom()
+  defp higher_priority_status(candidate, existing) do
+    if git_status_priority(candidate) > git_status_priority(existing),
+      do: candidate,
+      else: existing
+  end
+
+  @spec git_status_priority(atom()) :: non_neg_integer()
+  defp git_status_priority(:conflict), do: 7
+  defp git_status_priority(:modified), do: 6
+  defp git_status_priority(:deleted), do: 5
+  defp git_status_priority(:renamed), do: 4
+  defp git_status_priority(:copied), do: 3
+  defp git_status_priority(:added), do: 2
+  defp git_status_priority(:untracked), do: 1
+  defp git_status_priority(_status), do: 0
+
+  @spec git_status_code(atom()) :: String.t()
+  defp git_status_code(:modified), do: "M"
+  defp git_status_code(:added), do: "A"
+  defp git_status_code(:deleted), do: "D"
+  defp git_status_code(:untracked), do: "?"
+  defp git_status_code(:renamed), do: "R"
+  defp git_status_code(:copied), do: "C"
+  defp git_status_code(:conflict), do: "!"
+  defp git_status_code(_status), do: ""
 
   @spec request_git_status(String.t(), Minga.Events.registry()) :: :ok
   defp request_git_status(root, registry) do

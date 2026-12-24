@@ -21,6 +21,7 @@ defmodule MingaEditor.State do
   alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Appearance
   alias MingaEditor.State.BufferLifecycle
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.ExtensionSurfaces
@@ -756,7 +757,13 @@ defmodule MingaEditor.State do
     %{state | buffer_lifecycle: lifecycle}
   end
 
-  @doc "Records the crash a monitored buffer announced before it exited."
+  @doc "Records recent 0-based cursor lines for file paths in `buffer_lifecycle`."
+  @spec record_recent_cursors(t(), [{String.t(), non_neg_integer()}]) :: t()
+  def record_recent_cursors(%__MODULE__{} = state, entries) when is_list(entries) do
+    %{state | buffer_lifecycle: BufferLifecycle.record_cursors(state.buffer_lifecycle, entries)}
+  end
+
+  @doc "Records crash-announcement metadata before a buffer exits."
   @spec record_buffer_crash(t(), Minga.Events.BufferCrashedEvent.t()) :: t()
   def record_buffer_crash(%__MODULE__{} = state, %Minga.Events.BufferCrashedEvent{} = crash),
     do: %{state | buffer_lifecycle: BufferLifecycle.record_crash(state.buffer_lifecycle, crash)}
@@ -794,7 +801,11 @@ defmodule MingaEditor.State do
   @spec do_remove_buffer(t(), pid(), LSPState.t(), Feedback.t()) :: t()
   defp do_remove_buffer(state, pid, lsp, feedback) do
     parser = ParserState.retire_buffer(state.parser, pid)
-    lifecycle = BufferLifecycle.retire_monitor(state.buffer_lifecycle, pid)
+
+    lifecycle =
+      state.buffer_lifecycle
+      |> record_window_cursors_for_buffer(state.workspace.windows.map, pid)
+      |> BufferLifecycle.retire_monitor(pid)
 
     workspace =
       state.workspace
@@ -853,7 +864,11 @@ defmodule MingaEditor.State do
   @doc "Enters the zero-buffer launchpad and retires every departing file tab operation."
   @spec enter_empty_state(t()) :: t()
   def enter_empty_state(%__MODULE__{} = state) do
-    state = retire_file_tab_operations(state)
+    state =
+      state
+      |> record_open_window_cursors()
+      |> retire_file_tab_operations()
+
     runtime = remove_file_tabs(state.shell_runtime)
 
     workspace = SessionState.enter_empty_state(state.workspace, home_opts(state))
@@ -881,6 +896,8 @@ defmodule MingaEditor.State do
   """
   @spec show_home(t()) :: t()
   def show_home(%__MODULE__{} = state) do
+    state = record_open_window_cursors(state)
+
     case traditional_tab_bar(state.shell_runtime) do
       %TabBar{active_id: current_id} = tab_bar when is_integer(current_id) ->
         state = retire_file_tab_operations(state)
@@ -903,6 +920,28 @@ defmodule MingaEditor.State do
       events_registry: state.extension_surfaces.events_registry,
       editing_model: state.interaction.editing_model
     ]
+  end
+
+  @spec record_open_window_cursors(t()) :: t()
+  defp record_open_window_cursors(%__MODULE__{} = state) do
+    entries =
+      for {_id, %{content: {:buffer, pid}, cursor: {line, _col}}} <- state.workspace.windows.map,
+          path = FileIdentities.path(state.buffer_lifecycle.file_identities, pid),
+          is_binary(path),
+          do: {path, line}
+
+    record_recent_cursors(state, entries)
+  end
+
+  @spec record_window_cursors_for_buffer(BufferLifecycle.t(), map(), pid()) :: BufferLifecycle.t()
+  defp record_window_cursors_for_buffer(lifecycle, windows_map, pid) do
+    entries =
+      for {_id, %{content: {:buffer, ^pid}, cursor: {line, _col}}} <- windows_map,
+          path = FileIdentities.path(lifecycle.file_identities, pid),
+          is_binary(path),
+          do: {path, line}
+
+    BufferLifecycle.record_cursors(lifecycle, entries)
   end
 
   @doc "Restores a tab context and installs synthesized defaults for a brand-new tab."

@@ -107,7 +107,12 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       provider_status: frame_provider_status(ctx, default_status),
       model_label: Map.get(ctx.intent.frame, :home_model_label, ""),
       thinking_label: Map.get(ctx.intent.frame, :home_thinking_label, ""),
-      review_count: Map.get(ctx.intent.frame, :home_review_count, 0)
+      review_count: Map.get(ctx.intent.frame, :home_review_count, 0),
+      pinned_paths: Map.get(ctx.intent.frame, :home_pinned_paths, MapSet.new()),
+      edited_paths: Map.get(ctx.intent.frame, :home_edited_paths, MapSet.new()),
+      recent_locations: Map.get(ctx.intent.frame, :home_recent_locations, %{}),
+      file_errors: Map.get(ctx.intent.frame, :home_file_errors, %{}),
+      open_files: Map.get(ctx.intent.frame, :home_open_files, %{})
     }
 
     build_visible_model(home, facts)
@@ -146,7 +151,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     composer_focus_hint =
       if editing_model == :vim and not home.composer_focused?, do: "i", else: ""
 
-    {next_sec, primary_sec} = base_sections(home, tasks, trie, editing_model, platform)
+    {next_sec, primary_sec} = base_sections(home, facts, tasks, trie, editing_model, platform)
     all_sessions = all_sessions_item(trie, editing_model, platform)
 
     base_model = %EmptyState{
@@ -345,28 +350,43 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   @spec base_sections(
           Launchpad.t(),
+          FrameIntent.home_facts(),
           [Launchpad.task()],
           Bindings.node_t() | nil,
           ShortcutDisplay.editing_model(),
           ShortcutDisplay.platform()
         ) :: {Section.t(), Section.t()}
-  defp base_sections(%Launchpad{place: :outside} = home, tasks, trie, editing_model, platform) do
+  defp base_sections(
+         %Launchpad{place: :outside} = home,
+         facts,
+         tasks,
+         trie,
+         editing_model,
+         platform
+       ) do
     {
       next_section(home, trie, editing_model, platform),
-      project_section(home, tasks)
+      project_section(home, tasks, facts)
     }
   end
 
-  defp base_sections(%Launchpad{} = home, _tasks, trie, editing_model, platform) do
+  defp base_sections(%Launchpad{} = home, facts, _tasks, trie, editing_model, platform) do
     {
       next_section(home, trie, editing_model, platform),
-      recent_section(home)
+      recent_section(home, facts)
     }
   end
 
-  @spec recent_section(Launchpad.t()) :: Section.t()
-  defp recent_section(%Launchpad{recents: recents, recent_visits: visits, overrides: overrides}) do
+  @spec recent_section(Launchpad.t(), FrameIntent.home_facts()) :: Section.t()
+  defp recent_section(
+         %Launchpad{recents: recents, recent_visits: visits, overrides: overrides} = home,
+         facts
+       ) do
     file_meta = Map.get(overrides, :file_meta, %{})
+    pinned_paths = Map.get(facts, :pinned_paths, MapSet.new())
+    edited_paths = Map.get(facts, :edited_paths, MapSet.new())
+    recent_locations = Map.get(facts, :recent_locations, %{})
+    file_errors = Map.get(facts, :file_errors, %{})
 
     items =
       recents
@@ -378,6 +398,12 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         name = truncate_utf8(Path.basename(path), @max_label_bytes)
         age = visit_age(Map.get(visits, path))
         extra = Map.get(file_meta, path, %{})
+        candidates = candidate_paths(path, home)
+        live_git_status = first_match(candidates, home.git_statuses, "")
+        live_line_hint = format_line_hint(first_match(candidates, recent_locations, nil))
+        live_pinned? = Enum.any?(candidates, &MapSet.member?(pinned_paths, &1))
+        live_minga_edit? = Enum.any?(candidates, &MapSet.member?(edited_paths, &1))
+        live_error_count = first_match(candidates, file_errors, 0)
 
         %Item{
           id: Launchpad.recent_id(i),
@@ -392,23 +418,26 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           dir_path: dir,
           filename: name,
           recency_label: truncate_utf8(Map.get(extra, :recency_label, age), 32),
-          git_status: truncate_utf8(Map.get(extra, :git_status, ""), 16),
-          line_hint: truncate_utf8(Map.get(extra, :line_hint, ""), 32),
-          pinned?: Map.get(extra, :pinned?, false),
-          minga_edit?: Map.get(extra, :minga_edit?, false),
-          error_count: Map.get(extra, :error_count, 0)
+          git_status: truncate_utf8(Map.get(extra, :git_status, live_git_status), 16),
+          line_hint: truncate_utf8(Map.get(extra, :line_hint, live_line_hint), 32),
+          pinned?: Map.get(extra, :pinned?, live_pinned?),
+          minga_edit?: Map.get(extra, :minga_edit?, live_minga_edit?),
+          error_count: Map.get(extra, :error_count, live_error_count)
         }
       end)
 
     %Section{id: :recent, title: "Recent files", empty: "Nothing opened here yet.", items: items}
   end
 
-  @spec project_section(Launchpad.t(), [Launchpad.task()]) :: Section.t()
+  @spec project_section(Launchpad.t(), [Launchpad.task()], FrameIntent.home_facts()) ::
+          Section.t()
   defp project_section(
          %Launchpad{projects: projects, project_visits: visits, overrides: overrides} = home,
-         tasks
+         tasks,
+         facts
        ) do
     project_meta = Map.get(overrides, :project_meta, %{})
+    open_files = Map.get(facts, :open_files, %{})
 
     task_counts =
       Enum.reduce(tasks, %{}, fn {_id, entry, root}, acc ->
@@ -425,6 +454,10 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         age = project_age(Map.get(visits, root))
         unsaved? = Launchpad.waiting?(home, root)
         extra = Map.get(project_meta, root, %{})
+        git = Map.get(home.project_git, root)
+        live_branch = if git, do: git.branch, else: ""
+        live_changed = if git, do: git.changed, else: 0
+        live_open_files = Map.get(open_files, root, 0)
 
         %Item{
           id: Launchpad.project_id(i),
@@ -446,9 +479,9 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           unsaved_recovery?: unsaved?,
           needs_you_count: Map.get(extra, :needs_you_count, needs_you),
           working_count: Map.get(extra, :working_count, working),
-          branch: truncate_utf8(Map.get(extra, :branch, ""), 64),
-          changed_count: Map.get(extra, :changed_count, 0),
-          open_files_count: Map.get(extra, :open_files_count, 0),
+          branch: truncate_utf8(Map.get(extra, :branch, live_branch), 64),
+          changed_count: Map.get(extra, :changed_count, live_changed),
+          open_files_count: Map.get(extra, :open_files_count, live_open_files),
           recency_label: truncate_utf8(Map.get(extra, :recency_label, age), 32)
         }
       end)
@@ -460,6 +493,58 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       items: items
     }
   end
+
+  @spec candidate_paths(String.t(), Launchpad.t()) :: [String.t()]
+  defp candidate_paths(path, %Launchpad{root: root, canonical_root: canonical_root}) do
+    candidates =
+      case Path.type(path) do
+        :absolute ->
+          expanded = Path.expand(path)
+
+          swapped =
+            swap_root_prefix(expanded, root, canonical_root) ++
+              swap_root_prefix(expanded, canonical_root, root)
+
+          [expanded | swapped] ++ [path]
+
+        _relative ->
+          [
+            if(is_binary(root), do: Path.expand(path, root)),
+            if(is_binary(canonical_root) and canonical_root != root,
+              do: Path.expand(path, canonical_root)
+            ),
+            path
+          ]
+      end
+
+    candidates |> Enum.filter(&is_binary/1) |> Enum.uniq()
+  end
+
+  @spec swap_root_prefix(String.t(), String.t() | nil, String.t() | nil) :: [String.t()]
+  defp swap_root_prefix(path, from_root, to_root)
+       when is_binary(from_root) and is_binary(to_root) and from_root != to_root do
+    expanded_from = Path.expand(from_root)
+    prefix = if expanded_from == "/", do: "/", else: expanded_from <> "/"
+
+    if String.starts_with?(path, prefix) do
+      [Path.expand(String.replace_prefix(path, expanded_from, ""), to_root)]
+    else
+      []
+    end
+  end
+
+  defp swap_root_prefix(_path, _from_root, _to_root), do: []
+
+  @spec first_match([String.t()], map(), term()) :: term()
+  defp first_match(candidates, map, default) when map_size(map) > 0 do
+    Enum.find_value(candidates, default, &Map.get(map, &1))
+  end
+
+  defp first_match(_candidates, _map, default), do: default
+
+  @spec format_line_hint(non_neg_integer() | nil) :: String.t()
+  defp format_line_hint(line) when is_integer(line) and line >= 0, do: "Ln #{line + 1}"
+  defp format_line_hint(_line), do: ""
 
   @spec all_sessions_item(
           Bindings.node_t() | nil,

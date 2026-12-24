@@ -30,7 +30,8 @@ defmodule MingaEditor.State.BufferLifecycle do
           },
           result_open: MingaEditor.ResultListWorkflow.batch() | nil,
           buffer_add_context: MingaEditor.Shell.buffer_add_context(),
-          virtual_buffers: VirtualBuffers.t()
+          virtual_buffers: VirtualBuffers.t(),
+          recent_cursors: %{String.t() => non_neg_integer()}
         }
 
   @typedoc """
@@ -47,7 +48,8 @@ defmodule MingaEditor.State.BufferLifecycle do
             result_lists: %{},
             result_open: nil,
             buffer_add_context: :open,
-            virtual_buffers: VirtualBuffers.new()
+            virtual_buffers: VirtualBuffers.new(),
+            recent_cursors: %{}
 
   @doc "Returns whether a monitor is already recorded for a buffer."
   @spec monitored?(t(), pid()) :: boolean()
@@ -127,6 +129,25 @@ defmodule MingaEditor.State.BufferLifecycle do
   @spec record_file_identity(t(), pid(), FileIdentities.source() | nil) :: t()
   def record_file_identity(%__MODULE__{} = lifecycle, pid, source),
     do: %{lifecycle | file_identities: FileIdentities.put(lifecycle.file_identities, pid, source)}
+
+  @doc "Records the last known 0-based cursor line for a file path."
+  @spec record_cursor(t(), String.t(), non_neg_integer()) :: t()
+  def record_cursor(%__MODULE__{} = lifecycle, path, line)
+      when is_binary(path) and path != "" and is_integer(line) and line >= 0 do
+    %{lifecycle | recent_cursors: Map.put(lifecycle.recent_cursors, Path.expand(path), line)}
+  end
+
+  @doc "Records last known 0-based cursor lines for a list of `{path, line}` pairs."
+  @spec record_cursors(t(), [{String.t(), non_neg_integer()}]) :: t()
+  def record_cursors(%__MODULE__{} = lifecycle, entries) when is_list(entries) do
+    Enum.reduce(entries, lifecycle, fn
+      {path, line}, acc when is_binary(path) and path != "" and is_integer(line) and line >= 0 ->
+        record_cursor(acc, path, line)
+
+      _other, acc ->
+        acc
+    end)
+  end
 
   @doc "Retires display identities after a tab closes without stopping its buffers."
   @spec retain_file_identities(t(), MapSet.t(pid())) :: t()

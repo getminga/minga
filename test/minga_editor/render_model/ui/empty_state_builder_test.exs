@@ -295,6 +295,207 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
            ]
   end
 
+  @tag :tmp_dir
+  test "recent Git projects show live branch and changed count without project_meta overrides", %{
+    tmp_dir: dir
+  } do
+    git_proj = Path.join(dir, "minga")
+    plain_proj = Path.join(dir, "notes")
+    File.mkdir_p!(git_proj)
+    File.mkdir_p!(plain_proj)
+
+    Minga.Git.Stub.set_root(git_proj, git_proj)
+    Minga.Git.Stub.set_branch(git_proj, "feat/live-details")
+
+    Minga.Git.Stub.set_status(git_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "lib/b.ex", status: :added, staged: true},
+      %Minga.Git.StatusEntry{path: "c.ex", status: :untracked, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(git_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(git_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(git_proj)
+    end)
+
+    lp = Launchpad.new(project_root: nil, place: :outside, projects: [git_proj, plain_proj])
+    assert lp.overrides == %{}
+
+    projects = section(EmptyStateBuilder.build(ctx(lp)), :projects)
+
+    assert [
+             %{label: "minga", branch: "feat/live-details", changed_count: 3},
+             %{label: "notes", branch: "", changed_count: 0}
+           ] = projects.items
+  end
+
+  @tag :tmp_dir
+  test "recent file rows show live git status, location, pin, edit, and error indicators without file_meta overrides",
+       %{tmp_dir: dir} do
+    alias Minga.Diagnostics
+    alias Minga.Diagnostics.Diagnostic
+    alias Minga.LSP.SyncServer
+    alias Minga.Session.ReviewIndex
+    alias MingaEditor.State, as: EditorState
+    alias MingaEditor.State.Pins
+
+    file_a = Path.join(dir, "lib/a.ex")
+    file_b = Path.join(dir, "lib/b.ex")
+    file_c = Path.join(dir, "README.md")
+    File.mkdir_p!(Path.dirname(file_a))
+    File.write!(file_a, "defmodule A, do: nil\n")
+    File.write!(file_b, "defmodule B, do: nil\n")
+    File.write!(file_c, "# Readme\n")
+
+    Minga.Git.Stub.set_root(dir, dir)
+    Minga.Git.Stub.set_branch(dir, "main")
+
+    Minga.Git.Stub.set_status(dir, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "lib/b.ex", status: :untracked, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(dir)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    swap_dir = Path.join(dir, "swaps")
+    {:ok, review_index} = ReviewIndex.ensure_started(dir, swap_opts: [swap_dir: swap_dir])
+    :ok = ReviewIndex.rebuild(dir, swap_opts: [swap_dir: swap_dir])
+
+    source = {__MODULE__, self()}
+    uri_a = SyncServer.path_to_uri(file_a)
+    uri_b = SyncServer.path_to_uri(file_b)
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(dir) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(dir)
+
+      if Process.alive?(review_index) do
+        DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, review_index)
+      end
+
+      Diagnostics.clear_source(source)
+    end)
+
+    Diagnostics.publish(source, uri_a, [
+      %Diagnostic{
+        range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 5},
+        severity: :error,
+        message: "err 1"
+      },
+      %Diagnostic{
+        range: %{start_line: 1, start_col: 0, end_line: 1, end_col: 5},
+        severity: :error,
+        message: "err 2"
+      },
+      %Diagnostic{
+        range: %{start_line: 2, start_col: 0, end_line: 2, end_col: 5},
+        severity: :warning,
+        message: "warn only"
+      }
+    ])
+
+    Diagnostics.publish(source, uri_b, [
+      %Diagnostic{
+        range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 5},
+        severity: :warning,
+        message: "warning does not count as error"
+      }
+    ])
+
+    lp =
+      Launchpad.new(
+        project_root: dir,
+        place: :project,
+        recents: ["lib/a.ex", "lib/b.ex", "README.md"],
+        projects: []
+      )
+
+    assert lp.overrides == %{}
+
+    state =
+      TestHelpers.base_state()
+      |> EditorState.put_pins(Pins.restore(dir, [file_a]))
+      |> EditorState.record_recent_cursors([{file_a, 141}, {file_b, 0}])
+
+    timeline =
+      MingaEditor.Agent.EditTimeline.record_edit(
+        state.workspace.agent_ui.edit_timeline,
+        %MingaEditor.Agent.FileChange{
+          path: "lib/a.ex",
+          before_content: "old",
+          after_content: "new",
+          tool_call_id: "tc-1",
+          tool_name: "write_file"
+        }
+      )
+
+    agent_ui = MingaEditor.Agent.UIState.replace_edit_timeline(state.workspace.agent_ui, timeline)
+    workspace = %{state.workspace | launchpad: lp, agent_ui: agent_ui}
+    state = %{state | workspace: workspace}
+
+    input = Input.from_editor_state(state)
+    window = render_window(Window.new_empty_state(1, 24, 80))
+
+    context = %Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: %Windows{tree: {:leaf, 1}, map: %{1 => window}, active: 1, next_id: 2},
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(context)
+    recent = section(model, :recent)
+
+    assert [
+             %{
+               filename: "a.ex",
+               git_status: "M",
+               line_hint: "Ln 142",
+               pinned?: true,
+               minga_edit?: false,
+               error_count: 2
+             },
+             %{
+               filename: "b.ex",
+               git_status: "?",
+               line_hint: "Ln 1",
+               pinned?: false,
+               minga_edit?: false,
+               error_count: 0
+             },
+             %{
+               filename: "README.md",
+               git_status: "",
+               line_hint: "",
+               pinned?: false,
+               minga_edit?: false,
+               error_count: 0
+             }
+           ] = recent.items
+
+    # Stop the empty ReviewIndex so EditTimeline supplies live in-session edit state.
+    DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, review_index)
+    input_from_timeline = Input.from_editor_state(state)
+
+    model_from_timeline =
+      EmptyStateBuilder.build(%{context | intent: input_from_timeline.intent})
+
+    assert [%{filename: "a.ex", minga_edit?: true} | _] =
+             section(model_from_timeline, :recent).items
+  end
+
   test "empty recent_chats shows calm empty-card copy and keeps All sessions footer" do
     chats = section(EmptyStateBuilder.build(ctx(home([]))), :recent_chats)
 

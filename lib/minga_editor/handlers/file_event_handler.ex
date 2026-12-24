@@ -461,7 +461,8 @@ defmodule MingaEditor.Handlers.FileEventHandler do
         {next, [{:render, 16}]}
 
       :unchanged ->
-        if FileTreeFreshness.diagnostic_uri_under_tree?(state, uri) do
+        if FileTreeFreshness.diagnostic_uri_under_tree?(state, uri) or
+             MingaEditor.Input.EmptyState.showing_home?(state) do
           {state, [{:render, 16}]}
         else
           {state, []}

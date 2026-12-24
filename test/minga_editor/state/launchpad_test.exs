@@ -294,5 +294,72 @@ defmodule MingaEditor.State.LaunchpadTest do
       other = %{event | git_root: "/work/other"}
       assert Launchpad.accept_git(home([]), other).git == nil
     end
+
+    test "updates git_statuses for project files and project_git for recent projects" do
+      project_home = home(recents: ["lib/a.ex", "lib/b.ex"])
+
+      file_event = %Minga.Events.GitStatusEvent{
+        git_root: "/work/minga",
+        entry_base_path: "/work/minga",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "lib/a.ex", status: :added, staged: true},
+          %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false},
+          %Minga.Git.StatusEntry{path: "lib/b.ex", status: :untracked, staged: false}
+        ]
+      }
+
+      updated_project = Launchpad.accept_git(project_home, file_event)
+
+      assert updated_project.git_statuses == %{
+               "/work/minga/lib/a.ex" => "M",
+               "/work/minga/lib/b.ex" => "?"
+             }
+
+      outside =
+        home(project_root: nil, place: :outside, projects: ["/work/minga", "/work/notes"])
+
+      updated_outside = Launchpad.accept_git(outside, file_event)
+
+      assert updated_outside.project_git == %{
+               "/work/minga" => %{branch: "main", changed: 3}
+             }
+    end
+  end
+
+  test "outside Home snapshots cached branch and change count for tracked recent Git projects", %{
+    tmp_dir: dir
+  } do
+    git_proj = Path.join(dir, "tracked")
+    plain_proj = Path.join(dir, "plain")
+    File.mkdir_p!(git_proj)
+    File.mkdir_p!(plain_proj)
+
+    Minga.Git.Stub.set_root(git_proj, git_proj)
+    Minga.Git.Stub.set_branch(git_proj, "feat/live-home")
+
+    Minga.Git.Stub.set_status(git_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "README.md", status: :untracked, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(git_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(git_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(git_proj)
+    end)
+
+    lp = Launchpad.new(project_root: nil, place: :outside, projects: [git_proj, plain_proj])
+
+    assert lp.project_git == %{
+             git_proj => %{branch: "feat/live-home", changed: 2}
+           }
   end
 end
