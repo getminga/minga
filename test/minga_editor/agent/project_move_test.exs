@@ -631,6 +631,103 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(scratch_dir)
     end
 
+    test "closing after a saved conversation between two resets keeps its scratch directory and reopens writable",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      initial_id = "session-reset-init-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(initial_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: initial_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.subscribe(session)
+
+      # First reset creates an intermediate conversation ID that completes a turn without touching files.
+      assert :ok = Session.new_session(session)
+      intermediate_id = Session.session_id(session)
+      refute intermediate_id == initial_id
+
+      assert :ok = Session.send_prompt(session, "Intermediate brainstorm")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      assert File.ls!(scratch_dir) == []
+
+      # Second reset leaves an unused conversation whose ID matches neither basename nor intermediate_id.
+      assert :ok = Session.new_session(session)
+      final_id = Session.session_id(session)
+      refute final_id == intermediate_id
+
+      stop_and_wait(session)
+      assert File.dir?(scratch_dir)
+      assert [{:conversation, %{id: ^intermediate_id}}] = SessionStore.list_recoverable(store_dir)
+
+      # Reopen the intermediate conversation from Home and verify it stays writable and accepts a follow-up.
+      reopened =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:unavailable, :none}]
+        )
+
+      assert :ok = Session.load_session(reopened, intermediate_id)
+      assert :ok = Session.subscribe(reopened)
+      assert Session.working_folder(reopened) == scratch
+      refute WorkingFolder.read_only?(Session.working_folder(reopened))
+      assert :ok = Session.send_prompt(reopened, "Follow up after reopening")
+      assert_receive {:agent_event, ^reopened, {:status_changed, :idle}}
+    end
+
+    test "retains an empty scratch directory when the session store lookup fails or is inconclusive",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-inconclusive-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Saved turn before store outage")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      assert File.ls!(scratch_dir) == []
+
+      sessions_dir = SessionStore.sessions_dir(store_dir)
+      corrupt_path = Path.join(sessions_dir, "unreadable-record.json")
+      File.write!(corrupt_path, "{broken json")
+
+      # Even if the session's own record were temporarily unreadable alongside an inconclusive store error,
+      # termination cleanup preserves the empty scratch directory.
+      File.rename!(
+        Path.join(sessions_dir, "#{session_id}.json"),
+        Path.join(sessions_dir, "#{session_id}.json.bak")
+      )
+
+      stop_and_wait(session)
+      assert File.dir?(scratch_dir)
+
+      # Restore the saved record and verify it reopens writable.
+      File.rm!(corrupt_path)
+
+      File.rename!(
+        Path.join(sessions_dir, "#{session_id}.json.bak"),
+        Path.join(sessions_dir, "#{session_id}.json")
+      )
+
+      reopened =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:unavailable, :none}]
+        )
+
+      assert :ok = Session.load_session(reopened, session_id)
+      assert Session.working_folder(reopened) == scratch
+      refute WorkingFolder.read_only?(Session.working_folder(reopened))
+    end
+
     test "closing an unused persistent scratch session removes its empty directory even after a notice save",
          %{tmp_dir: dir} do
       store_dir = Path.join(dir, "store")

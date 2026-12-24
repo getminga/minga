@@ -18214,7 +18214,7 @@ defmodule MingaAgent.Session do
   defp cleanup_scratch_folders(state) do
     state
     |> scratch_folders()
-    |> Enum.each(&cleanup_unused_scratch_folder(state, &1, [state.session_id]))
+    |> Enum.each(&cleanup_unused_scratch_folder(state, &1))
 
     :ok
   end
@@ -18226,9 +18226,7 @@ defmodule MingaAgent.Session do
     previous
     |> scratch_folders()
     |> Enum.reject(&MapSet.member?(kept, &1))
-    |> Enum.each(
-      &cleanup_unused_scratch_folder(loaded, &1, [previous.session_id, loaded.session_id])
-    )
+    |> Enum.each(&cleanup_unused_scratch_folder(loaded, &1))
 
     :ok
   end
@@ -18244,17 +18242,12 @@ defmodule MingaAgent.Session do
     |> Enum.uniq()
   end
 
-  @spec cleanup_unused_scratch_folder(state(), MingaAgent.WorkingFolder.t(), [String.t()]) :: :ok
-  defp cleanup_unused_scratch_folder(state, {:scratch, dir} = scratch, candidate_ids) do
-    owner_id = Path.basename(dir)
-
-    backed_by_record? =
-      [owner_id | candidate_ids]
-      |> Enum.uniq()
-      |> Enum.any?(&SessionStore.resumable_scratch?(&1, dir, state.session_store_dir))
-
-    if not backed_by_record? do
-      _ = MingaAgent.WorkingFolder.cleanup_if_empty(scratch)
+  @spec cleanup_unused_scratch_folder(state(), MingaAgent.WorkingFolder.t()) :: :ok
+  defp cleanup_unused_scratch_folder(state, {:scratch, dir} = scratch) do
+    case SessionStore.scratch_cleanup_status(dir, state.session_store_dir) do
+      {:ok, :unused} -> _ = MingaAgent.WorkingFolder.cleanup_if_empty(scratch)
+      {:ok, :resumable} -> :ok
+      {:error, _reason} -> :ok
     end
 
     :ok
