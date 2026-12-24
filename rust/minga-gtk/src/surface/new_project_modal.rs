@@ -83,6 +83,7 @@ pub struct NewProjectModal {
 struct ModalInner {
     sink: IntentSink,
     root: gtk::Overlay,
+    card_wrap: gtk::Box,
     card: gtk::Box,
     title_label: gtk::Label,
     entry: gtk::Entry,
@@ -216,6 +217,7 @@ impl NewProjectModal {
         let inner = Rc::new(ModalInner {
             sink,
             root,
+            card_wrap,
             card,
             title_label,
             entry,
@@ -298,7 +300,7 @@ impl NewProjectModal {
 impl ModalInner {
     fn connect_signals(self: &Rc<Self>, backdrop: &gtk::Box, sizer: &gtk::DrawingArea) {
         let weak: Weak<ModalInner> = Rc::downgrade(self);
-        sizer.connect_resize(move |_, width, _height| {
+        sizer.connect_resize(move |_, width, height| {
             if let Some(inner) = weak.upgrade()
                 && width > 0
             {
@@ -306,6 +308,15 @@ impl ModalInner {
                 let inset = (2 * metrics::spacing::XXL) as i32;
                 let target_w = (width - inset).clamp(0, max_w);
                 inner.card.set_width_request(target_w);
+                if height > 0 {
+                    let card_h = if inner.card.height() > 0 {
+                        f64::from(inner.card.height())
+                    } else {
+                        190.0
+                    };
+                    let top = ((f64::from(height) * 0.35) - (card_h / 2.0)).max(42.0) as i32;
+                    inner.card_wrap.set_margin_top(top);
+                }
             }
         });
 
@@ -519,28 +530,36 @@ impl ModalInner {
                 }
             }
             ModalVisualState::ValidPreview => {
-                if !resolved.is_empty() {
-                    let preview_lbl = gtk::Label::builder()
-                        .label(format!("Creates {resolved}"))
-                        .xalign(0.0)
-                        .wrap(true)
-                        .css_classes(["minga-new-project-preview"])
+                if !resolved.is_empty() || !modal.steps.is_empty() {
+                    let preview_box = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(metrics::spacing::MD as i32)
+                        .css_classes(["minga-new-project-preview-box"])
                         .build();
-                    self.body_content.append(&preview_lbl);
-                }
-                if !modal.steps.is_empty() {
-                    let steps_row = gtk::Box::builder()
-                        .orientation(gtk::Orientation::Horizontal)
-                        .spacing(metrics::spacing::SM as i32)
-                        .build();
-                    for step in &modal.steps {
-                        let lbl = gtk::Label::builder()
-                            .label(decode_utf8(&step.label))
-                            .css_classes(["minga-new-project-step"])
+                    if !resolved.is_empty() {
+                        let preview_lbl = gtk::Label::builder()
+                            .label(format!("Creates {resolved}"))
+                            .xalign(0.0)
+                            .wrap(true)
+                            .css_classes(["minga-new-project-preview"])
                             .build();
-                        steps_row.append(&lbl);
+                        preview_box.append(&preview_lbl);
                     }
-                    self.body_content.append(&steps_row);
+                    if !modal.steps.is_empty() {
+                        let steps_row = gtk::Box::builder()
+                            .orientation(gtk::Orientation::Horizontal)
+                            .spacing(metrics::spacing::SM as i32)
+                            .build();
+                        for step in &modal.steps {
+                            let lbl = gtk::Label::builder()
+                                .label(decode_utf8(&step.label))
+                                .css_classes(["minga-new-project-step"])
+                                .build();
+                            steps_row.append(&lbl);
+                        }
+                        preview_box.append(&steps_row);
+                    }
+                    self.body_content.append(&preview_box);
                 }
             }
             ModalVisualState::Hidden => {}
@@ -568,7 +587,7 @@ impl ModalInner {
                 &gtk::Label::builder()
                     .label(&cancel_key)
                     .single_line_mode(true)
-                    .css_classes(["minga-new-project-key"])
+                    .css_classes(["minga-new-project-cancel-key"])
                     .build(),
             );
         }

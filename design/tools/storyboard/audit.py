@@ -499,10 +499,12 @@ def home(audit, frame, parts, mac):
         return
     scale = audit.scale
     chats_cards = [p for p in by_part(parts, "home.chatsCard") if not p.get("missing")]
-    for card in chats_cards:
-        _, _, _, ch = card["frame"]
-        if ch + MAC_TOLERANCE < scale.home_chats_min_height:
-            audit.flag(frame, "home.chatsCard", "min height", f">= {scale.home_chats_min_height}", ch)
+    pane_width = int(str(frame["size"]).split("x")[0])
+    if pane_width >= scale.home_collapse_width:
+        for card in chats_cards:
+            _, _, _, ch = card["frame"]
+            if ch + MAC_TOLERANCE < scale.home_chats_min_height:
+                audit.flag(frame, "home.chatsCard", "min height", f">= {scale.home_chats_min_height}", ch)
     for footer in [p for p in by_part(parts, "home.chatsFooter") if not p.get("missing")]:
         fx, fy, fw, fh = footer["frame"]
         audit.check(frame, "home.chatsFooter", "footer height", scale.home_card_footer_height, fh, MAC_TOLERANCE)

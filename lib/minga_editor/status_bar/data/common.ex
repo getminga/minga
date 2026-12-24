@@ -19,6 +19,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
           status: StatusData.t(),
           raw_diagnostic_counts: Diagnostics.counts() | nil,
           mode_state: Minga.Mode.state() | nil,
+          mode_override: String.t() | nil,
           buf_index: pos_integer(),
           buf_count: non_neg_integer(),
           notice: String.t() | nil,
@@ -79,6 +80,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
   ]
   defstruct [
               conflict_notice?: false,
+              mode_override: nil,
               notice_actions: [],
               plan_limit: nil,
               needs_you_count: 0,

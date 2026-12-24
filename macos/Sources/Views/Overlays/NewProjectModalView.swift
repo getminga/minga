@@ -26,7 +26,7 @@ public struct NewProjectModalView: View {
 
     public var body: some View {
         if state.visible {
-            ZStack(alignment: .top) {
+            ZStack {
                 theme.roleColor(.surfaceBar)
                     .opacity(HomeMetrics.dialogBackdropOpacity)
                     .ignoresSafeArea()
@@ -36,11 +36,15 @@ public struct NewProjectModalView: View {
                     }
                     .accessibilityHidden(true)
 
-                dialogCard
-                    .padding(.top, HomeMetrics.dialogTopOffset)
-                    .padding(.horizontal, HomeMetrics.columnGap)
+                VStack(spacing: 0) {
+                    Spacer(minLength: HomeMetrics.dialogTopOffset)
+                    dialogCard
+                        .padding(.horizontal, HomeMetrics.columnGap)
+                    Spacer(minLength: 0)
+                    Spacer(minLength: 0)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(state.title)
         }
@@ -240,16 +244,20 @@ public struct NewProjectModalView: View {
                             .foregroundStyle(theme.roleColor(.textMuted))
                             .padding(.vertical, HomeMetrics.dialogStepPaddingV)
                             .padding(.horizontal, HomeMetrics.dialogStepPaddingH)
-                            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.sm))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Radius.sm)
-                                    .stroke(theme.roleColor(.border).opacity(HomeMetrics.tagBorderOpacity), lineWidth: Spacing.pixel)
-                            )
+                            .background(theme.roleColor(.text).opacity(HomeMetrics.tagFillOpacity), in: RoundedRectangle(cornerRadius: Radius.sm))
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
         }
+        .padding(.horizontal, HomeMetrics.rowPaddingH)
+        .padding(.vertical, HomeMetrics.rowPaddingV)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.lg))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .stroke(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+        )
     }
 
     private var footer: some View {
@@ -264,7 +272,10 @@ public struct NewProjectModalView: View {
                         .font(Typography.font(.body, weight: .medium))
                         .foregroundStyle(theme.roleColor(.textMuted))
                     if !state.cancelKey.isEmpty {
-                        HomeShortcutLabel(chord: formattedCancelKey, color: theme.roleColor(.textMuted))
+                        Text(formattedCancelKey)
+                            .font(Typography.font(.small, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .padding(.horizontal, HomeMetrics.actionPaddingH)

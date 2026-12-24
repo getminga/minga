@@ -97,7 +97,9 @@ defmodule MingaEditor.StatusBar.Data do
     state
     |> from_window(file_identities)
     |> with_tasks_focus(state, focus_owner)
+    |> with_home_composer_focus(state, focus_owner)
     |> with_new_task_focus(state, focus_owner)
+    |> with_new_project_focus(state, focus_owner)
     |> with_commands_key(state, focus_owner)
   end
 
@@ -196,6 +198,79 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   defp with_new_task_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  # The focused Home composer reports INSERT in Vim and CUA in CUA mode without changing editing mode.
+  @spec with_home_composer_focus(
+          t(),
+          EditorState.t() | map(),
+          Minga.RenderModel.UI.FocusOwner.t() | nil
+        ) :: t()
+  defp with_home_composer_focus(
+         %__MODULE__{common: %Common{status: status} = common} = data,
+         %EditorState{
+           interaction: %{editing_model: editing_model},
+           workspace: %{launchpad: %MingaEditor.State.Launchpad{composer_focused?: true}}
+         },
+         %Minga.RenderModel.UI.FocusOwner{surface: :empty_state}
+       ) do
+    case editing_model do
+      :cua ->
+        %{data | common: %{common | mode_override: "CUA"}}
+
+      _vim ->
+        %{
+          data
+          | common: %{
+              common
+              | status: struct!(status, mode: :insert, pending_keys: ""),
+                mode_state: nil
+            }
+        }
+    end
+  end
+
+  defp with_home_composer_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  # The New project modal owns the keyboard like New task, so the modeline reports INSERT and names the dialog.
+  @spec with_new_project_focus(
+          t(),
+          EditorState.t() | map(),
+          Minga.RenderModel.UI.FocusOwner.t() | nil
+        ) :: t()
+  defp with_new_project_focus(
+         %__MODULE__{common: %Common{status: status} = common} = data,
+         %EditorState{
+           shell_runtime: %{
+             state: %{modal: {:new_project, %MingaEditor.State.ModalOverlay.NewProject{}}}
+           }
+         },
+         %Minga.RenderModel.UI.FocusOwner{surface: :prompt}
+       ) do
+    status =
+      struct!(status,
+        mode: :insert,
+        file: %StatusFile{name: "New project", filetype: :text},
+        dirty?: false,
+        selection: %StatusSelection{},
+        pending_keys: ""
+      )
+
+    %{
+      data
+      | common: %{
+          common
+          | status: status,
+            mode_state: nil,
+            mode_override: nil,
+            prompt_focus?: true,
+            key_hints?: false,
+            compact_file_name: nil,
+            result_list_hint: nil
+        }
+    }
+  end
+
+  defp with_new_project_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
 
   @spec tasks_focus_name(EditorState.t() | map()) :: String.t()
   defp tasks_focus_name(
@@ -1104,6 +1179,7 @@ defmodule MingaEditor.StatusBar.Data do
     %{
       mode: status.mode,
       mode_state: common.mode_state,
+      mode_override: common.mode_override,
       safe_mode: status.safe_mode?,
       file_name: status.file.name,
       file_basename: file_part(common.file_parts, status.file.name, :basename),

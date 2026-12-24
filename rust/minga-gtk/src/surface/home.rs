@@ -378,6 +378,7 @@ struct HomeInner {
     primary_card: gtk::Box,
     primary_header: gtk::Box,
     primary_body: gtk::Box,
+    chats_card: gtk::Box,
     chats_header: gtk::Box,
     chats_body: gtk::Box,
     chats_footer: gtk::Box,
@@ -659,6 +660,7 @@ impl HomeSurface {
             primary_card,
             primary_header,
             primary_body,
+            chats_card,
             chats_header,
             chats_body,
             chats_footer,
@@ -783,6 +785,9 @@ impl HomeInner {
         }
         self.layout_mode.set(next_mode);
         self.reparent_columns(next_mode);
+        if let Some(home) = self.last_home.borrow().as_ref() {
+            self.render_header(home);
+        }
     }
 
     fn reparent_columns(&self, mode: HomeLayoutMode) {
@@ -802,6 +807,9 @@ impl HomeInner {
         }
         match mode {
             HomeLayoutMode::TwoColumn => {
+                self.chats_card.remove_css_class("minga-home-chats-stacked");
+                self.chats_card
+                    .set_height_request(metrics::home::CHATS_MIN_HEIGHT_PX as i32);
                 let half_gap_l = (metrics::home::COLUMN_GAP_PX / 2 + 2) as i32;
                 let half_gap_r = (metrics::home::COLUMN_GAP_PX as i32) - half_gap_l;
                 self.left_col.set_margin_end(half_gap_l);
@@ -819,6 +827,8 @@ impl HomeInner {
                 self.stacked_box.set_visible(false);
             }
             HomeLayoutMode::Stacked => {
+                self.chats_card.add_css_class("minga-home-chats-stacked");
+                self.chats_card.set_height_request(-1);
                 self.left_col.set_margin_end(0);
                 self.right_col.set_margin_start(0);
                 self.stacked_box.append(&self.left_col);
@@ -843,8 +853,10 @@ impl HomeInner {
         let path = decode_utf8(&home.path);
 
         if home.place == PLACE_OUTSIDE {
+            self.header_box.set_spacing(metrics::spacing::MD as i32);
             let wordmark = gtk::Label::builder()
                 .label("minga")
+                .valign(gtk::Align::Baseline)
                 .css_classes(["minga-home-wordmark"])
                 .accessible_role(gtk::AccessibleRole::Presentation)
                 .build();
@@ -865,13 +877,14 @@ impl HomeInner {
                     .ellipsize(pango::EllipsizeMode::Middle)
                     .single_line_mode(true)
                     .valign(gtk::Align::Baseline)
-                    .css_classes(["minga-home-path"])
+                    .css_classes(["minga-home-outside-path"])
                     .build();
                 self.header_box.append(&path_lbl);
             }
             return;
         }
 
+        self.header_box.set_spacing(metrics::spacing::LG as i32);
         // Project Home (place == 1) or Plain folder Home (place == 2)
         let icon_kind = if home.place == PLACE_FOLDER {
             ICON_FOLDER
@@ -891,13 +904,22 @@ impl HomeInner {
             .spacing(metrics::spacing::HAIRLINE as i32)
             .hexpand(true)
             .build();
-        let top = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
-            .valign(gtk::Align::Center)
-            .build();
+        let top = if self.layout_mode.get() == HomeLayoutMode::Stacked {
+            gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(metrics::spacing::HAIRLINE as i32)
+                .halign(gtk::Align::Start)
+                .build()
+        } else {
+            gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::MD as i32)
+                .valign(gtk::Align::Center)
+                .build()
+        };
         let title_lbl = gtk::Label::builder()
             .label(&title)
+            .xalign(0.0)
             .ellipsize(pango::EllipsizeMode::End)
             .single_line_mode(true)
             .css_classes(["minga-home-project-title"])
@@ -907,6 +929,7 @@ impl HomeInner {
         if !path.is_empty() {
             let path_lbl = gtk::Label::builder()
                 .label(&path)
+                .xalign(0.0)
                 .ellipsize(pango::EllipsizeMode::Middle)
                 .single_line_mode(true)
                 .css_classes(["minga-home-path"])
@@ -1005,7 +1028,7 @@ impl HomeInner {
                 "Add as project",
                 &chord,
                 None,
-                true,
+                false,
                 ["minga-home-action", "minga-home-action-primary"],
             );
             let sink = self.sink.clone();
@@ -1031,6 +1054,13 @@ impl HomeInner {
         let placeholder = decode_utf8(&home.composer_placeholder);
         self.composer_placeholder.set_label(&placeholder);
         self.composer_placeholder.set_visible(text.is_empty());
+        if focused && text.is_empty() {
+            self.composer_placeholder
+                .add_css_class("minga-home-placeholder-caret-gap");
+        } else {
+            self.composer_placeholder
+                .remove_css_class("minga-home-placeholder-caret-gap");
+        }
 
         let buf = self.composer_view.buffer();
         let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
@@ -1128,7 +1158,11 @@ impl HomeInner {
                     .build();
                 let dot = gtk::Box::builder()
                     .valign(gtk::Align::Center)
-                    .css_classes(["minga-home-provider-dot"])
+                    .css_classes(if home.model_label.is_empty() {
+                        vec!["minga-home-provider-dot", "minga-home-provider-dot-muted"]
+                    } else {
+                        vec!["minga-home-provider-dot"]
+                    })
                     .build();
                 content.append(&dot);
                 content.append(
@@ -1273,7 +1307,9 @@ impl HomeInner {
         }
 
         for item in &section.items {
-            let focused = !home.focused_id.is_empty() && item.id == home.focused_id;
+            let focused = home.composer_focused == 0
+                && !home.focused_id.is_empty()
+                && item.id == home.focused_id;
             let row = if item.kind == ItemKind::Project {
                 self.build_project_row(item, focused)
             } else {
@@ -1328,8 +1364,16 @@ impl HomeInner {
         );
         let branch = decode_utf8(&item.branch);
         if !branch.is_empty() {
-            let changed = (item.changed_count > 0).then_some(item.changed_count);
-            line1.append(&build_branch_tag(&branch, changed));
+            line1.append(&build_branch_tag(&branch, None));
+            if item.changed_count > 0 {
+                line1.append(
+                    &gtk::Label::builder()
+                        .label(format!("· {} changed", item.changed_count))
+                        .single_line_mode(true)
+                        .css_classes(["minga-home-row-meta"])
+                        .build(),
+                );
+            }
         }
         if item.flags & FLAG_UNSAVED_RECOVERY != 0 {
             line1.append(
@@ -1624,7 +1668,9 @@ impl HomeInner {
                         false,
                     ));
                     for item in &split.active {
-                        let focused = !home.focused_id.is_empty() && item.id == home.focused_id;
+                        let focused = home.composer_focused == 0
+                            && !home.focused_id.is_empty()
+                            && item.id == home.focused_id;
                         self.chats_body.append(&self.build_chat_row(item, focused));
                     }
                 }
@@ -1635,7 +1681,9 @@ impl HomeInner {
                         !split.active.is_empty(),
                     ));
                     for item in &split.earlier {
-                        let focused = !home.focused_id.is_empty() && item.id == home.focused_id;
+                        let focused = home.composer_focused == 0
+                            && !home.focused_id.is_empty()
+                            && item.id == home.focused_id;
                         self.chats_body.append(&self.build_chat_row(item, focused));
                     }
                 }
@@ -1883,14 +1931,10 @@ fn build_legend_pair(key: &str, verb: &str) -> gtk::Box {
         .spacing(metrics::spacing::XS as i32)
         .valign(gtk::Align::Center)
         .build();
-    let has_mod = key.chars().any(is_modifier_glyph);
-    let key_widget = build_shortcut_label(
+    let key_widget = build_shortcut_label_with_mod_class(
         key,
-        if has_mod {
-            "minga-home-legend-key-mod"
-        } else {
-            "minga-home-legend-key"
-        },
+        "minga-home-legend-key",
+        "minga-home-legend-key-mod",
     );
     row.append(&key_widget);
     row.append(&gtk::Label::builder().label(verb).build());
@@ -1945,6 +1989,10 @@ fn build_action_button<'a>(
 }
 
 fn build_shortcut_label(chord: &str, mono_class: &str) -> gtk::Box {
+    build_shortcut_label_with_mod_class(chord, mono_class, "minga-home-shortcut-mod")
+}
+
+fn build_shortcut_label_with_mod_class(chord: &str, mono_class: &str, mod_class: &str) -> gtk::Box {
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(metrics::home::MODIFIER_GAP_PX as i32)
@@ -1957,7 +2005,7 @@ fn build_shortcut_label(chord: &str, mono_class: &str) -> gtk::Box {
                     let lbl = gtk::Label::builder()
                         .label(ch.to_string())
                         .single_line_mode(true)
-                        .css_classes(["minga-home-shortcut-mod"])
+                        .css_classes([mod_class])
                         .build();
                     container.append(&lbl);
                 }

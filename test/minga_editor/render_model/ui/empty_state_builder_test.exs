@@ -293,9 +293,19 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
            ]
   end
 
-  test "empty recent_chats shows calm empty-card copy" do
+  test "empty recent_chats shows calm empty-card copy and keeps All sessions footer" do
     chats = section(EmptyStateBuilder.build(ctx(home([]))), :recent_chats)
-    assert chats.items == []
+
+    assert [
+             %{
+               id: "action-agent_session_history",
+               kind: :action,
+               label: "All sessions",
+               icon_kind: :sessions
+             }
+           ] =
+             chats.items
+
     assert chats.empty == "No conversations in this folder yet."
 
     outside_chats =
@@ -304,7 +314,16 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
         :recent_chats
       )
 
-    assert outside_chats.items == []
+    assert [
+             %{
+               id: "action-agent_session_history",
+               kind: :action,
+               label: "All sessions",
+               icon_kind: :sessions
+             }
+           ] =
+             outside_chats.items
+
     assert outside_chats.empty == "No conversations yet. Type a prompt to start in Scratch."
   end
 
