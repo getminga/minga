@@ -8,12 +8,17 @@ defmodule MingaEditor.Commands.ProjectTest do
   alias Minga.Project.Root
   alias Minga.Test.Call
   alias MingaEditor.Commands.Project, as: ProjectCommands
-  alias MingaEditor.UI.Picker.Item
-  alias MingaEditor.UI.Picker.ProjectSource
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.Windows
+  alias MingaEditor.UI.Picker.Context
+  alias MingaEditor.UI.Picker.DirectorySource
+  alias MingaEditor.UI.Picker.FileSource
+  alias MingaEditor.UI.Picker.FilesystemContext
+  alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.ProjectSource
 
   @moduletag :tmp_dir
 
@@ -137,6 +142,137 @@ defmodule MingaEditor.Commands.ProjectTest do
              conversation_origin: "conv-1",
              directory_activation: {%Root{path: ^canonical_root}, _activation_id}
            } = picker.context
+  end
+
+  test "project_find_file opens DirectorySource from a focused conversation without an active directory",
+       %{tmp_dir: tmp_dir} do
+    previous_cwd = File.cwd!()
+    Project.close()
+    _ = Call.state(Project)
+    File.write!(Path.join(tmp_dir, "loose.txt"), "hello")
+    File.cd!(tmp_dir)
+    {:ok, canonical_cwd} = Root.canonical_path(tmp_dir)
+
+    on_exit(fn -> File.cd!(previous_cwd) end)
+
+    state =
+      TestHelpers.base_state(content: "buffer")
+      |> focus_conversation("conv-no-project")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: picker}} = state.shell_runtime.state.modal
+    assert picker.source == DirectorySource
+    assert %FilesystemContext{query: query} = picker.context
+    assert {:browse, ^canonical_cwd, ""} = query.resolution
+
+    assert {:ok, items, %{}} = DirectorySource.async_fetch(Context.from_editor_state(state))
+    assert Enum.any?(items, &(&1.search_text == "loose.txt"))
+  end
+
+  test "project_find_file opens DirectorySource from an unrooted conversation even when Project has another active workspace",
+       %{tmp_dir: tmp_dir} do
+    previous_cwd = File.cwd!()
+    project_root = Path.join(tmp_dir, "other-project")
+    browse_dir = Path.join(tmp_dir, "browse")
+    File.mkdir_p!(project_root)
+    File.mkdir_p!(browse_dir)
+    File.write!(Path.join(browse_dir, "notes.md"), "notes")
+    Project.switch(project_root)
+    _ = Call.state(Project)
+    File.cd!(browse_dir)
+    {:ok, canonical_browse} = Root.canonical_path(browse_dir)
+
+    on_exit(fn ->
+      File.cd!(previous_cwd)
+      Project.close()
+      _ = Call.state(Project)
+    end)
+
+    state =
+      TestHelpers.base_state(content: "buffer")
+      |> focus_conversation("conv-unrooted")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: picker}} = state.shell_runtime.state.modal
+    assert picker.source == DirectorySource
+    assert %FilesystemContext{query: query} = picker.context
+    assert {:browse, ^canonical_browse, ""} = query.resolution
+  end
+
+  test "project_find_file rejects stale activation when a rooted conversation loses its active project",
+       %{tmp_dir: tmp_dir} do
+    project_root = Path.join(tmp_dir, "rooted-project")
+    other_root = Path.join(tmp_dir, "other-project")
+    File.mkdir_p!(project_root)
+    File.mkdir_p!(other_root)
+
+    Project.switch(project_root)
+    _ = Call.state(Project)
+
+    rooted_state =
+      TestHelpers.base_state(content: "buffer")
+      |> set_file_tree_root(project_root)
+      |> focus_conversation("conv-rooted")
+
+    Project.close()
+    _ = Call.state(Project)
+
+    closed_picker_state = ProjectCommands.execute(rooted_state, :project_find_file)
+    {:picker, %{picker_ui: closed_picker}} = closed_picker_state.shell_runtime.state.modal
+    assert closed_picker.source == FileSource
+
+    assert %{
+             conversation_origin: "conv-rooted",
+             project_error: "Directory workspace is no longer active"
+           } = closed_picker.context
+
+    assert {:error, "Directory workspace is no longer active"} =
+             FileSource.async_fetch(Context.from_editor_state(closed_picker_state))
+
+    Project.switch(other_root)
+    _ = Call.state(Project)
+
+    on_exit(fn ->
+      Project.close()
+      _ = Call.state(Project)
+    end)
+
+    switched_picker_state = ProjectCommands.execute(rooted_state, :project_find_file)
+    {:picker, %{picker_ui: switched_picker}} = switched_picker_state.shell_runtime.state.modal
+    assert switched_picker.source == FileSource
+
+    assert %{
+             conversation_origin: "conv-rooted",
+             project_error: "Directory workspace is no longer active"
+           } = switched_picker.context
+
+    assert {:error, "Directory workspace is no longer active"} =
+             FileSource.async_fetch(Context.from_editor_state(switched_picker_state))
+  end
+
+  test "project_find_file preserves unavailable Project service error in a focused conversation" do
+    dead_project = spawn(fn -> :ok end)
+    ref = Process.monitor(dead_project)
+    assert_receive {:DOWN, ^ref, :process, ^dead_project, _reason}
+
+    state = TestHelpers.base_state(content: "buffer") |> focus_conversation("conv-dead-project")
+    state = %{state | interaction: %{state.interaction | project_server: dead_project}}
+
+    opened = ProjectCommands.execute(state, :project_find_file)
+    {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
+    assert picker.source == FileSource
+
+    assert %{
+             conversation_origin: "conv-dead-project",
+             project_error: "Project service is unavailable"
+           } = picker.context
+  end
+
+  @spec focus_conversation(EditorState.t(), String.t()) :: EditorState.t()
+  defp focus_conversation(state, id) do
+    window = MingaEditor.Window.new_agent_chat(1, id, MingaEditor.Viewport.new(24, 80), nil)
+    windows = Windows.set_map(state.workspace.windows, %{1 => window})
+    %{state | workspace: SessionState.set_windows(state.workspace, windows)}
   end
 
   @spec set_file_tree_root(EditorState.t(), String.t()) :: EditorState.t()

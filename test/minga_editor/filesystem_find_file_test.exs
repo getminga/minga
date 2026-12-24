@@ -1371,6 +1371,70 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Buffer.content(draft) == "Picker draft"
     end
 
+    test "Find a File from a conversation without an active directory browses the filesystem and opens beside it",
+         %{tmp_dir: dir} do
+      original_workspace = Project.snapshot()
+      previous_cwd = File.cwd!()
+      Project.close()
+      _ = Call.state(Project)
+
+      browse_dir = Path.join(dir, "browse")
+      File.mkdir_p!(browse_dir)
+      note_path = project_file!(browse_dir, "note.txt", "from filesystem")
+      File.cd!(browse_dir)
+
+      on_exit(fn ->
+        File.cd!(previous_cwd)
+        restore_project(original_workspace)
+      end)
+
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      empty =
+        TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+        |> EditorState.enter_empty_state()
+
+      {conversation, b, draft} = add_conversation(empty, "Keep my chat draft")
+
+      loading = keys(conversation, " pf")
+      assert picker_state(loading).source == DirectorySource
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
+                        outcome}
+
+      assert :ok = EffectScheduler.claim(scheduler, outcome)
+      {ready, applied} = FetchEffect.apply(loading, outcome)
+      assert :ok = EffectScheduler.finalize(scheduler, applied)
+      assert picker_state(ready).load_status == :ready
+
+      note_item =
+        Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "note.txt"))
+
+      assert note_item != nil
+
+      selected =
+        ready
+        |> picker_state()
+        |> select_item(note_item)
+        |> then(&replace_picker_state(ready, &1))
+
+      opened = keys(selected, "\r")
+      on_exit(fn -> stop_added_buffers(opened, empty) end)
+
+      buffer = opened.workspace.buffers.active
+      assert Buffer.file_path(buffer) == note_path
+      assert Buffer.content(buffer) == "from filesystem"
+      assert %Window{content: {:buffer, ^buffer}} = active_window(opened)
+
+      returned = keys(opened, " av")
+      assert Conversations.focused_id(returned) == b
+      assert returned.workspace.agent_ui.panel.prompt_buffer == draft
+      assert Buffer.content(draft) == "Keep my chat draft"
+    end
+
     test "a conversation whose session stopped keeps its receipt and never returns to another one",
          %{tmp_dir: dir} do
       path = project_file!(dir, "stopped.txt", "stopped")

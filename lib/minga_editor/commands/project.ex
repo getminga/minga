@@ -35,12 +35,15 @@ defmodule MingaEditor.Commands.Project do
 
   def execute(state, :project_find_file) do
     case focused_conversation_context(state) do
-      nil ->
+      :no_conversation ->
         if active_project?(state.interaction.project_server) do
           PickerUI.open(state, FileSource, nil)
         else
           FindFileWorkflow.open(state)
         end
+
+      :no_workspace ->
+        FindFileWorkflow.open_filesystem(state)
 
       context ->
         PickerUI.open(state, FileSource, context)
@@ -83,11 +86,11 @@ defmodule MingaEditor.Commands.Project do
     PickerUI.open(state, MingaEditor.UI.Picker.ProjectRemoveSource)
   end
 
-  @spec focused_conversation_context(state()) :: map() | nil
+  @spec focused_conversation_context(state()) :: map() | :no_conversation | :no_workspace
   defp focused_conversation_context(state) do
     case MingaEditor.State.Conversations.focused_id(state) do
       id when is_binary(id) -> FileSource.conversation_context(state, id)
-      nil -> nil
+      nil -> :no_conversation
     end
   end
 

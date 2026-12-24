@@ -150,27 +150,33 @@ defmodule MingaEditor.UI.Picker.FileSource do
   @typep candidate_result ::
            {:ok, {[Item.t()], WorkspaceSnapshot.activation_id()}} | {:error, String.t()}
 
-  @doc "Captures the directory activation under which a conversation opened this picker."
-  @spec conversation_context(MingaEditor.State.t(), String.t()) :: map()
+  @doc """
+  Captures the directory activation under which a conversation opened this picker,
+  or `:no_workspace` when the workspace has no directory root.
+  """
+  @spec conversation_context(MingaEditor.State.t(), String.t()) :: map() | :no_workspace
   def conversation_context(state, origin) do
     context = %{conversation_origin: origin}
 
-    with {:ok, %WorkspaceSnapshot{root: root, activation_id: id}} <-
-           active_workspace(state.interaction.project_server),
-         {:ok, path} <- conversation_root(state.workspace),
-         ^path <- root.path do
-      Map.put(context, :directory_activation, {root, id})
-    else
-      {:error, message} when is_binary(message) -> Map.put(context, :project_error, message)
-      _inactive -> Map.put(context, :project_error, @inactive_workspace)
-    end
-  end
+    case {active_workspace(state.interaction.project_server),
+          SessionState.project_root(state.workspace)} do
+      {{:error, message}, _root} ->
+        Map.put(context, :project_error, message)
 
-  @spec conversation_root(SessionState.t()) :: {:ok, String.t()} | {:error, term()}
-  defp conversation_root(workspace) do
-    case SessionState.project_root(workspace) do
-      root when is_binary(root) -> Root.canonical_path(root)
-      nil -> {:error, "No directory workspace active. Open a folder or switch project."}
+      {_workspace, nil} ->
+        :no_workspace
+
+      {{:ok, %WorkspaceSnapshot{root: root, activation_id: id}}, root_path} ->
+        case Root.canonical_path(root_path) do
+          {:ok, path} when path == root.path ->
+            Map.put(context, :directory_activation, {root, id})
+
+          _stale_or_missing ->
+            Map.put(context, :project_error, @inactive_workspace)
+        end
+
+      {{:ok, nil}, _root_path} ->
+        Map.put(context, :project_error, @inactive_workspace)
     end
   end
 
