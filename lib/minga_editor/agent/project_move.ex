@@ -8,6 +8,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   """
 
   alias Minga.Buffer
+  alias Minga.Core.FileIdentity
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
@@ -42,9 +43,15 @@ defmodule MingaEditor.Agent.ProjectMove do
            created_dirs: [String.t()]
          }
 
+  @typep entry_fingerprint ::
+           {:regular, FileIdentity.t(), non_neg_integer(), binary()}
+           | {:symlink, FileIdentity.t(), String.t()}
+           | {:dir, FileIdentity.t(), non_neg_integer()}
+
   @typep staged_item ::
-           {:entry, String.t(), String.t()}
-           | {:dir, String.t(), String.t(), non_neg_integer()}
+           {:entry, String.t(), String.t(), entry_fingerprint(), entry_fingerprint()}
+           | {:dir, String.t(), String.t(), entry_fingerprint(), entry_fingerprint(),
+              non_neg_integer()}
 
   @typedoc "Outcome of preparing or moving a scratch folder's contents."
   @type move_error ::
@@ -55,6 +62,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
           | {:cannot_move_into_self, String.t()}
+          | {:snapshot_commit_uncertain, term()}
+          | {:working_folder_commit_uncertain, term()}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
           | {:file_move_failed, String.t(), term()}
@@ -434,6 +443,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:cannot_move_into_self, path}),
     do: "Cannot move scratch workspace into itself (#{Project.collapse_home(path)})."
 
+  def format_error({:snapshot_commit_uncertain, _reason}),
+    do: "Moved files, but saving the chat folder could not be confirmed; kept both copies intact."
+
+  def format_error({:working_folder_commit_uncertain, _reason}),
+    do:
+      "Chat move timed out or was interrupted before confirmation; kept both destination and scratch files intact."
+
   def format_error({:mkdir_failed, path, reason}),
     do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
 
@@ -600,7 +616,7 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     with :ok <- check_scratch_collisions(scratch_dir, target_info.canonical),
          {:ok, staged} <- stage_scratch_entries(scratch_dir, target_info.canonical, opts) do
-      commit_session_and_cleanup(session, source, target_info, staged, true)
+      commit_session_and_cleanup(session, source, target_info, staged, true, opts)
     else
       {:error, reason} ->
         rollback_created_dirs(target_info)
@@ -608,8 +624,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp execute_with_initialized_target(session, source, target_info, _move_files?, _opts) do
-    commit_session_and_cleanup(session, source, target_info, [], false)
+  defp execute_with_initialized_target(session, source, target_info, _move_files?, opts) do
+    commit_session_and_cleanup(session, source, target_info, [], false, opts)
   end
 
   @spec commit_session_and_cleanup(
@@ -617,16 +633,41 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           target_info(),
           [staged_item()],
-          boolean()
+          boolean(),
+          keyword()
         ) :: execute_result()
-  defp commit_session_and_cleanup(session, source, target_info, staged, move_files?) do
+  defp commit_session_and_cleanup(session, source, target_info, staged, move_files?, opts) do
     new_folder = WorkingFolder.at(target_info.canonical)
 
-    with :ok <- ensure_movable_destination(new_folder),
-         :ok <- call_change_working_folder(session, new_folder) do
-      finalize_source_after_commit(source, staged, move_files?)
-      {:ok, target_info.canonical, target_info.created?, move_files?}
-    else
+    case ensure_movable_destination(new_folder) do
+      :ok ->
+        finish_session_commit(session, new_folder, source, target_info, staged, move_files?, opts)
+
+      {:error, reason} ->
+        rollback_staged(staged)
+        rollback_created_dirs(target_info)
+        {:error, reason}
+    end
+  end
+
+  @spec finish_session_commit(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          target_info(),
+          [staged_item()],
+          boolean(),
+          keyword()
+        ) :: execute_result()
+  defp finish_session_commit(session, new_folder, source, target_info, staged, move_files?, opts) do
+    case call_change_working_folder(session, new_folder, opts) do
+      :ok ->
+        finalize_source_after_commit(source, staged, move_files?)
+        {:ok, target_info.canonical, target_info.created?, move_files?}
+
+      {:error, {:uncertain, reason}} ->
+        {:error, reason}
+
       {:error, reason} ->
         rollback_staged(staged)
         rollback_created_dirs(target_info)
@@ -653,11 +694,47 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec call_change_working_folder(pid(), WorkingFolder.t()) :: :ok | {:error, term()}
-  defp call_change_working_folder(session, new_folder) do
-    Session.change_working_folder(session, new_folder)
+  @spec call_change_working_folder(pid(), WorkingFolder.t(), keyword()) ::
+          :ok | {:error, term()}
+  defp call_change_working_folder(session, new_folder, opts) do
+    timeout = Keyword.get(opts, :session_timeout, 30_000)
+
+    case Session.change_working_folder(session, new_folder, timeout) do
+      :ok ->
+        :ok
+
+      {:error, {:snapshot_commit_uncertain, _reason} = uncertain} ->
+        {:error, {:uncertain, uncertain}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   catch
-    :exit, reason -> {:error, reason}
+    :exit, {:timeout, _} = timeout_reason ->
+      resolve_timeout_outcome(session, new_folder, opts, timeout_reason)
+
+    :exit, exit_reason ->
+      {:error, {:uncertain, {:working_folder_commit_uncertain, exit_reason}}}
+  end
+
+  @spec resolve_timeout_outcome(pid(), WorkingFolder.t(), keyword(), term()) ::
+          :ok | {:error, term()}
+  defp resolve_timeout_outcome(session, new_folder, opts, timeout_reason) do
+    resolve_timeout = Keyword.get(opts, :resolve_timeout, 30_000)
+
+    case Session.working_folder_commit_status(session, resolve_timeout) do
+      {^new_folder, false} ->
+        :ok
+
+      {^new_folder, true} ->
+        {:error, {:uncertain, {:snapshot_commit_uncertain, timeout_reason}}}
+
+      {_other_folder, _dirty?} ->
+        {:error, timeout_reason}
+    end
+  catch
+    :exit, exit_reason ->
+      {:error, {:uncertain, {:working_folder_commit_uncertain, exit_reason}}}
   end
 
   @spec register_and_activate_project(EditorState.t(), String.t()) :: EditorState.t()
@@ -1005,14 +1082,14 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
   defp stage_one(src, dst, staged, link_fn) do
     case File.lstat(src) do
-      {:ok, %File.Stat{type: :directory, mode: mode}} ->
-        stage_directory(src, dst, mode, staged, link_fn)
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        stage_directory(src, dst, stat, staged, link_fn)
 
-      {:ok, %File.Stat{type: :symlink}} ->
-        stage_symlink(src, dst, staged)
+      {:ok, %File.Stat{type: :symlink} = stat} ->
+        stage_symlink(src, dst, stat, staged)
 
-      {:ok, %File.Stat{type: :regular, mode: mode}} ->
-        stage_regular(src, dst, mode, staged, link_fn)
+      {:ok, %File.Stat{type: :regular} = stat} ->
+        stage_regular(src, dst, stat, staged, link_fn)
 
       {:ok, %File.Stat{type: other_type}} ->
         {:error, {:file_move_failed, src, {:unsupported_file_type, other_type}}, staged}
@@ -1022,18 +1099,25 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec stage_directory(String.t(), String.t(), non_neg_integer(), [staged_item()], link_fn()) ::
+  @spec stage_directory(String.t(), String.t(), File.Stat.t(), [staged_item()], link_fn()) ::
           {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
-  defp stage_directory(src, dst, mode, staged, link_fn) do
-    case File.mkdir(dst) do
-      :ok ->
-        populate_directory(src, dst, mode, [{:dir, src, dst, mode} | staged], link_fn)
+  defp stage_directory(src, dst, %File.Stat{mode: mode} = src_stat, staged, link_fn) do
+    src_fp = {:dir, FileIdentity.from_stat(src_stat), mode}
 
-      {:error, :eexist} ->
-        {:error, {:collision, dst}, staged}
+    with :ok <- File.mkdir(dst),
+         {:ok, %File.Stat{type: :directory} = dst_stat} <- File.lstat(dst) do
+      dst_fp = {:dir, FileIdentity.from_stat(dst_stat), mode}
 
-      {:error, reason} ->
-        {:error, {:file_move_failed, src, reason}, staged}
+      populate_directory(
+        src,
+        dst,
+        mode,
+        [{:dir, src, dst, src_fp, dst_fp, mode} | staged],
+        link_fn
+      )
+    else
+      {:error, :eexist} -> {:error, {:collision, dst}, staged}
+      {:error, reason} -> {:error, {:file_move_failed, src, reason}, staged}
     end
   end
 
@@ -1048,34 +1132,40 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec stage_symlink(String.t(), String.t(), [staged_item()]) ::
+  @spec stage_symlink(String.t(), String.t(), File.Stat.t(), [staged_item()]) ::
           {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
-  defp stage_symlink(src, dst, staged) do
+  defp stage_symlink(src, dst, src_stat, staged) do
     with {:ok, link_target} <- File.read_link(src),
-         :ok <- File.ln_s(link_target, dst) do
-      {:ok, [{:entry, src, dst} | staged]}
+         :ok <- File.ln_s(link_target, dst),
+         {:ok, %File.Stat{type: :symlink} = dst_stat} <- File.lstat(dst) do
+      src_fp = {:symlink, FileIdentity.from_stat(src_stat), link_target}
+      dst_fp = {:symlink, FileIdentity.from_stat(dst_stat), link_target}
+      {:ok, [{:entry, src, dst, src_fp, dst_fp} | staged]}
     else
       {:error, :eexist} -> {:error, {:collision, dst}, staged}
       {:error, reason} -> {:error, {:file_move_failed, src, reason}, staged}
     end
   end
 
-  @spec stage_regular(String.t(), String.t(), non_neg_integer(), [staged_item()], link_fn()) ::
+  @spec stage_regular(String.t(), String.t(), File.Stat.t(), [staged_item()], link_fn()) ::
           {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
-  defp stage_regular(src, dst, mode, staged, link_fn) do
-    case stage_regular_file(src, dst, mode, link_fn) do
-      :ok -> {:ok, [{:entry, src, dst} | staged]}
+  defp stage_regular(src, dst, %File.Stat{size: size, mode: mode} = src_stat, staged, link_fn) do
+    with {:ok, src_sha} <- sha256_file(src),
+         {:ok, dst_fp} <- stage_regular_file(src, dst, mode, link_fn) do
+      src_fp = {:regular, FileIdentity.from_stat(src_stat), size, src_sha}
+      {:ok, [{:entry, src, dst, src_fp, dst_fp} | staged]}
+    else
       {:error, :eexist} -> {:error, {:collision, dst}, staged}
       {:error, reason} -> {:error, {:file_move_failed, src, reason}, staged}
     end
   end
 
   @spec stage_regular_file(String.t(), String.t(), non_neg_integer(), link_fn()) ::
-          :ok | {:error, term()}
+          {:ok, entry_fingerprint()} | {:error, term()}
   defp stage_regular_file(src, dst, mode, link_fn) do
     case link_fn.(src, dst) do
       :ok ->
-        :ok
+        fingerprint_regular_file(dst)
 
       {:error, reason} when reason in [:exdev, :enotsup, :eperm, :emlink] ->
         copy_file_exclusive(src, dst, mode)
@@ -1085,13 +1175,36 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec copy_file_exclusive(String.t(), String.t(), non_neg_integer()) :: :ok | {:error, term()}
+  @spec copy_file_exclusive(String.t(), String.t(), non_neg_integer()) ::
+          {:ok, entry_fingerprint()} | {:error, term()}
   defp copy_file_exclusive(src, dst, mode) do
     case :file.open(dst, [:write, :raw, :binary, :exclusive]) do
       {:ok, dst_fd} ->
-        result = copy_and_chmod(src, dst, dst_fd, mode)
-        if result != :ok, do: _ = File.rm(dst)
-        result
+        opened_identity = stat_identity(dst)
+
+        case copy_and_chmod(src, dst, dst_fd, mode) do
+          {:ok, sha, size} ->
+            build_copied_fingerprint(dst, sha, size)
+
+          {:error, reason} ->
+            remove_if_identity_matches(dst, opened_identity)
+            {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec build_copied_fingerprint(String.t(), binary(), non_neg_integer()) ::
+          {:ok, entry_fingerprint()} | {:error, term()}
+  defp build_copied_fingerprint(dst, sha, size) do
+    case File.lstat(dst) do
+      {:ok, %File.Stat{type: :regular} = dst_stat} ->
+        {:ok, {:regular, FileIdentity.from_stat(dst_stat), size, sha}}
+
+      {:ok, _other} ->
+        {:error, :enoent}
 
       {:error, reason} ->
         {:error, reason}
@@ -1099,7 +1212,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec copy_and_chmod(String.t(), String.t(), :file.io_device(), non_neg_integer()) ::
-          :ok | {:error, term()}
+          {:ok, binary(), non_neg_integer()} | {:error, term()}
   defp copy_and_chmod(src, dst, dst_fd, mode) do
     copy_result =
       case :file.open(src, [:read, :raw, :binary]) do
@@ -1111,42 +1224,100 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:error, reason}
       end
 
-    with :ok <- copy_result do
-      apply_mode(dst, mode)
+    with {:ok, sha, size} <- copy_result,
+         :ok <- apply_mode(dst, mode) do
+      {:ok, sha, size}
     end
   end
 
-  @spec copy_with_open_src(:file.io_device(), :file.io_device()) :: :ok | {:error, term()}
+  @spec copy_with_open_src(:file.io_device(), :file.io_device()) ::
+          {:ok, binary(), non_neg_integer()} | {:error, term()}
   defp copy_with_open_src(src_fd, dst_fd) do
     result =
       try do
-        copy_stream(src_fd, dst_fd)
+        copy_stream(src_fd, dst_fd, :crypto.hash_init(:sha256), 0)
       after
         _ = :file.close(src_fd)
       end
 
     case {result, :file.close(dst_fd)} do
-      {:ok, :ok} -> :ok
-      {:ok, {:error, close_err}} -> {:error, close_err}
+      {{:ok, sha, size}, :ok} -> {:ok, sha, size}
+      {{:ok, _sha, _size}, {:error, close_err}} -> {:error, close_err}
       {{:error, copy_err}, _} -> {:error, copy_err}
     end
   end
 
-  @spec copy_stream(:file.io_device(), :file.io_device()) :: :ok | {:error, term()}
-  defp copy_stream(src_fd, dst_fd) do
+  @spec copy_stream(:file.io_device(), :file.io_device(), :crypto.hash_state(), non_neg_integer()) ::
+          {:ok, binary(), non_neg_integer()} | {:error, term()}
+  defp copy_stream(src_fd, dst_fd, hash_state, total_bytes) do
     case :file.read(src_fd, @copy_chunk_bytes) do
       {:ok, data} ->
         case :file.write(dst_fd, data) do
-          :ok -> copy_stream(src_fd, dst_fd)
-          {:error, reason} -> {:error, reason}
+          :ok ->
+            next_hash = :crypto.hash_update(hash_state, data)
+            copy_stream(src_fd, dst_fd, next_hash, total_bytes + byte_size(data))
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       :eof ->
-        :ok
+        {:ok, :crypto.hash_final(hash_state), total_bytes}
 
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  @spec fingerprint_regular_file(String.t()) :: {:ok, entry_fingerprint()} | {:error, term()}
+  defp fingerprint_regular_file(path) do
+    with {:ok, %File.Stat{type: :regular, size: size} = stat} <- File.lstat(path),
+         {:ok, sha} <- sha256_file(path) do
+      {:ok, {:regular, FileIdentity.from_stat(stat), size, sha}}
+    else
+      {:ok, _other} -> {:error, :enoent}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec sha256_file(String.t()) :: {:ok, binary()} | {:error, term()}
+  defp sha256_file(path) do
+    case :file.open(path, [:read, :raw, :binary]) do
+      {:ok, fd} ->
+        try do
+          hash_stream(fd, :crypto.hash_init(:sha256))
+        after
+          _ = :file.close(fd)
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec hash_stream(:file.io_device(), :crypto.hash_state()) :: {:ok, binary()} | {:error, term()}
+  defp hash_stream(fd, hash_state) do
+    case :file.read(fd, @copy_chunk_bytes) do
+      {:ok, data} -> hash_stream(fd, :crypto.hash_update(hash_state, data))
+      :eof -> {:ok, :crypto.hash_final(hash_state)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec stat_identity(String.t()) :: {:ok, FileIdentity.t()} | :error
+  defp stat_identity(path) do
+    case File.lstat(path) do
+      {:ok, stat} -> {:ok, FileIdentity.from_stat(stat)}
+      {:error, _reason} -> :error
+    end
+  end
+
+  @spec remove_if_identity_matches(String.t(), {:ok, FileIdentity.t()} | :error) :: :ok
+  defp remove_if_identity_matches(_path, :error), do: :ok
+
+  defp remove_if_identity_matches(path, {:ok, identity}) do
+    if stat_identity(path) == {:ok, identity}, do: _ = File.rm(path)
+    :ok
   end
 
   @spec apply_mode(String.t(), non_neg_integer()) :: :ok | {:error, File.posix()}
@@ -1164,27 +1335,104 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp remove_staged_paths([], _side), do: :ok
 
   defp remove_staged_paths(staged, side) do
-    # Restore directory write bits outer-to-inner before unlinking children inner-to-outer.
+    chmodded_dirs = unlock_matching_dirs(staged, side)
+    unlink_matching_entries(staged, side, chmodded_dirs)
+    :ok
+  end
+
+  @spec unlock_matching_dirs([staged_item()], :src | :dst) :: MapSet.t(String.t())
+  defp unlock_matching_dirs(staged, side) do
     staged
     |> Enum.reverse()
-    |> Enum.each(fn
-      {:dir, _src, _dst, _mode} = item -> _ = File.chmod(staged_path(item, side), 0o700)
-      {:entry, _src, _dst} -> :ok
-    end)
+    |> Enum.reduce(MapSet.new(), fn
+      {:dir, _src, _dst, _src_fp, _dst_fp, _mode} = item, acc ->
+        path = staged_path(item, side)
+        fp = staged_fp(item, side)
 
-    Enum.each(staged, fn
-      {:entry, _src, _dst} = item -> _ = File.rm(staged_path(item, side))
-      {:dir, _src, _dst, _mode} = item -> _ = File.rmdir(staged_path(item, side))
+        if matches_fingerprint?(path, fp) do
+          _ = File.chmod(path, 0o700)
+          MapSet.put(acc, path)
+        else
+          acc
+        end
+
+      _entry, acc ->
+        acc
     end)
+  end
+
+  @spec unlink_matching_entries([staged_item()], :src | :dst, MapSet.t(String.t())) :: :ok
+  defp unlink_matching_entries(staged, side, chmodded_dirs) do
+    Enum.each(staged, fn
+      {:entry, _src, _dst, _src_fp, _dst_fp} = item ->
+        path = staged_path(item, side)
+        fp = staged_fp(item, side)
+        if matches_fingerprint?(path, fp), do: _ = File.rm(path)
+
+      {:dir, _src, _dst, _src_fp, _dst_fp, mode} = item ->
+        remove_unlocked_dir(staged_path(item, side), staged_fp(item, side), mode, chmodded_dirs)
+    end)
+  end
+
+  @spec remove_unlocked_dir(
+          String.t(),
+          entry_fingerprint(),
+          non_neg_integer(),
+          MapSet.t(String.t())
+        ) :: :ok
+  defp remove_unlocked_dir(path, fp, mode, chmodded_dirs) do
+    if MapSet.member?(chmodded_dirs, path) and matches_fingerprint?(path, fp) do
+      case File.rmdir(path) do
+        :ok -> :ok
+        {:error, _preserved} -> _ = apply_mode(path, mode)
+      end
+    end
 
     :ok
   end
 
+  @spec matches_fingerprint?(String.t(), entry_fingerprint()) :: boolean()
+  defp matches_fingerprint?(path, {:regular, identity, size, sha}) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, size: ^size} = stat} ->
+        FileIdentity.from_stat(stat) == identity and sha256_file(path) == {:ok, sha}
+
+      _changed_or_missing ->
+        false
+    end
+  end
+
+  defp matches_fingerprint?(path, {:symlink, identity, target}) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :symlink} = stat} ->
+        FileIdentity.from_stat(stat) == identity and File.read_link(path) == {:ok, target}
+
+      _changed_or_missing ->
+        false
+    end
+  end
+
+  defp matches_fingerprint?(path, {:dir, identity, _mode}) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        FileIdentity.from_stat(stat) == identity
+
+      _changed_or_missing ->
+        false
+    end
+  end
+
   @spec staged_path(staged_item(), :src | :dst) :: String.t()
-  defp staged_path({:entry, src, _dst}, :src), do: src
-  defp staged_path({:entry, _src, dst}, :dst), do: dst
-  defp staged_path({:dir, src, _dst, _mode}, :src), do: src
-  defp staged_path({:dir, _src, dst, _mode}, :dst), do: dst
+  defp staged_path({:entry, src, _dst, _src_fp, _dst_fp}, :src), do: src
+  defp staged_path({:entry, _src, dst, _src_fp, _dst_fp}, :dst), do: dst
+  defp staged_path({:dir, src, _dst, _src_fp, _dst_fp, _mode}, :src), do: src
+  defp staged_path({:dir, _src, dst, _src_fp, _dst_fp, _mode}, :dst), do: dst
+
+  @spec staged_fp(staged_item(), :src | :dst) :: entry_fingerprint()
+  defp staged_fp({:entry, _src, _dst, src_fp, _dst_fp}, :src), do: src_fp
+  defp staged_fp({:entry, _src, _dst, _src_fp, dst_fp}, :dst), do: dst_fp
+  defp staged_fp({:dir, _src, _dst, src_fp, _dst_fp, _mode}, :src), do: src_fp
+  defp staged_fp({:dir, _src, _dst, _src_fp, dst_fp, _mode}, :dst), do: dst_fp
 
   @spec put_pending_tool_move(EditorState.t(), String.t(), String.t()) :: EditorState.t()
   defp put_pending_tool_move(state, session_id, canonical_path) do

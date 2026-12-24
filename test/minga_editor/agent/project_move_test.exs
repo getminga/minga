@@ -64,6 +64,26 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     ProjectMove.receive_event(state, event)
   end
 
+  defp wait_for_queued_call(pid, call_tag) do
+    deadline = System.monotonic_time(:millisecond) + 5_000
+    do_wait_for_queued_call(pid, call_tag, deadline)
+  end
+
+  defp do_wait_for_queued_call(pid, call_tag, deadline) do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    if Enum.any?(messages, &match?({:"$gen_call", _from, ^call_tag}, &1)) do
+      :ok
+    else
+      if System.monotonic_time(:millisecond) >= deadline do
+        flunk("Timed out waiting for #{inspect(call_tag)} to arrive in #{inspect(pid)} mailbox")
+      end
+
+      :erlang.yield()
+      do_wait_for_queued_call(pid, call_tag, deadline)
+    end
+  end
+
   describe "create_project/2 and :project_new" do
     test "creates a new directory, initializes git, registers it, and activates it", %{
       tmp_dir: dir
@@ -807,6 +827,291 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       refute File.exists?(nested_new)
+    end
+
+    test "resolves delayed successful session commit after call timeout before touching staged or source files",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "delayed-store")
+      File.mkdir_p!(store_dir)
+      session_id = "session-delayed-ok-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      proto = Path.join(scratch_dir, "proto.ex")
+      File.write!(proto, "defmodule Proto do end")
+
+      test_pid = self()
+
+      gated_injector = fn
+        :before_session_snapshot_rename ->
+          send(test_pid, {:rename_paused, self()})
+
+          receive do
+            {:release_rename, reply} -> reply
+          end
+
+        _other_point ->
+          :ok
+      end
+
+      session =
+        start_session(
+          session_id: session_id,
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: gated_injector,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target_dir = Path.join(dir, "delayed-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      task =
+        Task.async(fn ->
+          ProjectMove.execute_move_io(
+            session,
+            scratch,
+            {:existing, canon_target},
+            true,
+            session_timeout: 30,
+            resolve_timeout: 10_000
+          )
+        end)
+
+      assert_receive {:rename_paused, session_pid}
+      wait_for_queued_call(session_pid, :working_folder_commit_status)
+
+      # While the timeout resolution is pending, neither staged nor source files are deleted.
+      assert File.read!(Path.join(canon_target, "proto.ex")) == "defmodule Proto do end"
+      assert File.read!(proto) == "defmodule Proto do end"
+
+      send(session_pid, {:release_rename, :ok})
+
+      assert {:ok, ^canon_target, false, true} = Task.await(task)
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.read!(Path.join(canon_target, "proto.ex")) == "defmodule Proto do end"
+      refute File.exists?(scratch_dir)
+    end
+
+    test "rolls back staged files if a timed-out session call resolves as refused", %{
+      tmp_dir: dir
+    } do
+      store_dir = Path.join(dir, "delayed-refuse-store")
+      File.mkdir_p!(store_dir)
+      session_id = "session-delayed-refuse-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      proto = Path.join(scratch_dir, "proto.ex")
+      File.write!(proto, "defmodule Proto do end")
+
+      test_pid = self()
+
+      gated_injector = fn
+        :before_session_snapshot_rename ->
+          send(test_pid, {:rename_paused, self()})
+
+          receive do
+            {:release_rename, reply} -> reply
+          end
+
+        _other_point ->
+          :ok
+      end
+
+      session =
+        start_session(
+          session_id: session_id,
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: gated_injector,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target_dir = Path.join(dir, "delayed-refuse-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      task =
+        Task.async(fn ->
+          ProjectMove.execute_move_io(
+            session,
+            scratch,
+            {:existing, canon_target},
+            true,
+            session_timeout: 30,
+            resolve_timeout: 10_000
+          )
+        end)
+
+      assert_receive {:rename_paused, session_pid}
+      wait_for_queued_call(session_pid, :working_folder_commit_status)
+
+      send(session_pid, {:release_rename, {:error, :disk_full}})
+
+      assert {:error, {:timeout, _}} = Task.await(task)
+      assert Session.working_folder(session) == scratch
+      refute File.exists?(Path.join(canon_target, "proto.ex"))
+      assert File.read!(proto) == "defmodule Proto do end"
+    end
+
+    test "keeps both staged and source files on snapshot_commit_uncertain after record rename", %{
+      tmp_dir: dir
+    } do
+      store_dir = Path.join(dir, "uncertain-store")
+      File.mkdir_p!(store_dir)
+      session_id = "session-uncertain-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      proto = Path.join(scratch_dir, "proto.ex")
+      File.write!(proto, "defmodule Proto do end")
+
+      session =
+        start_session(
+          session_id: session_id,
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: %{after_session_snapshot_rename: {:error, :after_rename}},
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target_dir = Path.join(dir, "uncertain-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      assert {:error, {:snapshot_commit_uncertain, :after_rename}} =
+               ProjectMove.execute_move_io(session, scratch, {:existing, canon_target}, true)
+
+      # Both staged destination files and original scratch files survive when post-rename sync is uncertain.
+      assert File.read!(Path.join(canon_target, "proto.ex")) == "defmodule Proto do end"
+      assert File.read!(proto) == "defmodule Proto do end"
+
+      # A restart loads the new folder from the renamed record and finds its staged files intact.
+      restarted =
+        start_session(
+          persist?: true,
+          session_store_dir: store_dir,
+          provider_opts: [working_folder: {:project, canon_target}, project_root: canon_target]
+        )
+
+      assert :ok = Session.load_session(restarted, session_id)
+      assert Session.working_folder(restarted) == {:project, canon_target}
+    end
+
+    test "preserves destination and source files replaced or modified after staging", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-save-during-move-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+
+      on_exit(fn ->
+        if File.exists?(Path.join(scratch_dir, "b_ro_dir")),
+          do: File.chmod(Path.join(scratch_dir, "b_ro_dir"), 0o700)
+
+        File.rm_rf(scratch_dir)
+      end)
+
+      src_a = Path.join(scratch_dir, "a_file.txt")
+      ro_dir = Path.join(scratch_dir, "b_ro_dir")
+      src_z = Path.join(scratch_dir, "z_file.txt")
+      File.mkdir_p!(ro_dir)
+      ro_file = Path.join(ro_dir, "nested.txt")
+
+      File.write!(src_a, "v1-a")
+      File.write!(ro_file, "v1-ro")
+      File.write!(src_z, "v1-z")
+      File.chmod!(ro_dir, 0o555)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      # 1. Atomic save replaces staged dst a_file.txt and b_ro_dir/nested.txt before a mid-transfer rollback.
+      dst_rollback = Path.join(dir, "replace-dst-rollback")
+      File.mkdir_p!(dst_rollback)
+
+      on_exit(fn ->
+        if File.exists?(Path.join(dst_rollback, "b_ro_dir")),
+          do: File.chmod(Path.join(dst_rollback, "b_ro_dir"), 0o700)
+      end)
+
+      replace_dst_then_fail = fn src, dst ->
+        case Path.basename(dst) do
+          "z_file.txt" ->
+            dst_a = Path.join(dst_rollback, "a_file.txt")
+            tmp_a = dst_a <> ".tmp"
+            File.write!(tmp_a, "user-saved-a")
+            File.rename!(tmp_a, dst_a)
+
+            dst_ro = Path.join(dst_rollback, "b_ro_dir")
+            File.chmod!(dst_ro, 0o700)
+            dst_nested = Path.join(dst_ro, "nested.txt")
+            tmp_nested = dst_nested <> ".tmp"
+            File.write!(tmp_nested, "user-saved-nested")
+            File.rename!(tmp_nested, dst_nested)
+            File.chmod!(dst_ro, 0o555)
+
+            {:error, :enospc}
+
+          _other ->
+            File.ln(src, dst)
+        end
+      end
+
+      assert {:error, {:file_move_failed, _, :enospc}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, dst_rollback},
+                 true,
+                 link_fn: replace_dst_then_fail
+               )
+
+      assert File.read!(Path.join(dst_rollback, "a_file.txt")) == "user-saved-a"
+      assert File.read!(Path.join(dst_rollback, "b_ro_dir/nested.txt")) == "user-saved-nested"
+      {:ok, dst_ro_stat} = File.lstat(Path.join(dst_rollback, "b_ro_dir"))
+      assert Bitwise.band(dst_ro_stat.mode, 0o777) == 0o555
+      assert File.read!(src_a) == "v1-a"
+      assert File.read!(src_z) == "v1-z"
+
+      # 2. Atomic save replaces src a_file.txt after cross-volume copy; commit cleanup keeps newer src a_file.txt.
+      dst_exdev = Path.join(dir, "replace-src-exdev")
+      File.mkdir_p!(dst_exdev)
+      {:ok, canon_exdev} = Minga.Project.Root.canonical_path(dst_exdev)
+
+      on_exit(fn ->
+        if File.exists?(Path.join(canon_exdev, "b_ro_dir")),
+          do: File.chmod(Path.join(canon_exdev, "b_ro_dir"), 0o700)
+      end)
+
+      replace_src_on_z = fn _src, dst ->
+        if Path.basename(dst) == "z_file.txt" do
+          tmp_src = src_a <> ".tmp"
+          File.write!(tmp_src, "newer-source-never-copied")
+          File.rename!(tmp_src, src_a)
+        end
+
+        {:error, :exdev}
+      end
+
+      assert {:ok, ^canon_exdev, false, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_exdev},
+                 true,
+                 link_fn: replace_src_on_z
+               )
+
+      assert File.read!(Path.join(canon_exdev, "a_file.txt")) == "v1-a"
+      assert File.read!(Path.join(canon_exdev, "z_file.txt")) == "v1-z"
+      assert File.read!(src_a) == "newer-source-never-copied"
+      refute File.exists?(src_z)
+      refute File.exists?(ro_dir)
     end
 
     test "stops an unused scratch session and deletes its empty scratch directory" do
