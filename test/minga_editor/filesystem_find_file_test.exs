@@ -42,6 +42,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Handlers.SessionRestore
+  alias MingaEditor.Input
+  alias MingaEditor.Input.ActMenu, as: ActMenuInput
   alias MingaEditor.Input.Router
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.{AgentChatBuilder, AgentChatResident}
@@ -74,6 +76,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias MingaEditor.UI.Picker.FilesystemQuery
   alias MingaEditor.UI.Picker.FindFileSession
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.MatchEffect
   alias MingaEditor.UI.Picker.ProjectFileCandidate
   alias MingaEditor.UI.Picker.Source
   alias MingaEditor.Window
@@ -1503,6 +1506,144 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Buffer.file_path(rejected.workspace.buffers.active) == existing_path
       refute Enum.any?(rejected.workspace.buffers.list, &(Buffer.file_path(&1) == target_path))
       assert %Window{content: {:buffer, ^existing_buffer}} = active_window(rejected)
+
+      # Ctrl+V (:picker_open_split) is unbound on DirectorySource by default and, even when
+      # explicitly bound via user config, rejects stale origin without splitting or closing.
+      selected_toggled =
+        toggled
+        |> picker_state()
+        |> select_item(target_item)
+        |> then(&replace_picker_state(toggled, &1))
+
+      assert PickerUI.handle_key(selected_toggled, ?v, Input.mod_ctrl()) == selected_toggled
+
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      assert :ok =
+               Minga.Keymap.Active.bind(
+                 keymap,
+                 {:picker, :insert},
+                 "C-v",
+                 :picker_open_split,
+                 "Open in a split"
+               )
+
+      with_split_binding = %{
+        selected_toggled
+        | interaction: %{selected_toggled.interaction | keymap_server: keymap}
+      }
+
+      split_rejected = PickerUI.handle_key(with_split_binding, ?v, Input.mod_ctrl())
+      assert NoticeWorkflow.message(split_rejected) == "Conversation is no longer available"
+      assert picker_state(split_rejected).source == DirectorySource
+      assert WindowTree.leaves(split_rejected.workspace.windows.tree) == [1]
+
+      refute Enum.any?(
+               split_rejected.workspace.buffers.list,
+               &(Buffer.file_path(&1) == target_path)
+             )
+
+      # Ctrl+Q (Quickfix) and Act Menu A ({:matches, :open}) are also rejected after toggle.
+      qf_rejected = PickerUI.handle_key(selected_toggled, ?q, Input.mod_ctrl())
+      assert NoticeWorkflow.message(qf_rejected) == "Picker choice changed; select it again"
+      assert qf_rejected.interaction.quickfix == selected_toggled.interaction.quickfix
+
+      menu = PickerUI.handle_key(selected_toggled, ?., Input.mod_ctrl())
+      {:handled, act_rejected} = ActMenuInput.handle_key(menu, ?A, 0)
+
+      assert NoticeWorkflow.message(act_rejected) ==
+               "The target changed. Open the act menu again."
+
+      refute Enum.any?(
+               act_rejected.workspace.buffers.list,
+               &(Buffer.file_path(&1) == target_path)
+             )
+    end
+
+    test "toggling away while a DirectorySource MatchEffect or FetchEffect is in flight rejects the result",
+         %{tmp_dir: dir} do
+      original_workspace = Project.snapshot()
+      previous_cwd = File.cwd!()
+      Project.close()
+      _ = Call.state(Project)
+
+      subdir = Path.join(dir, "nested")
+      File.mkdir_p!(subdir)
+      existing_path = project_file!(dir, "existing.txt", "keep existing pane")
+      target_path = project_file!(subdir, "target.txt", "should not open")
+      File.cd!(dir)
+
+      on_exit(fn ->
+        File.cd!(previous_cwd)
+        restore_project(original_workspace)
+      end)
+
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      base0 = TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+
+      assert {:ok, base, existing_buffer, _status} =
+               BufferRegistry.open_or_activate_path(base0, existing_path)
+
+      on_exit(fn -> stop_added_buffers(base, base0) end)
+
+      {conversation, b, _draft} = add_conversation(base, "Chat before async toggle")
+
+      # In-flight FetchEffect is rejected as stale if conversation closes before apply.
+      loading = keys(conversation, " pf")
+      toggled_during_fetch = AgentCommands.toggle_agent_split(loading)
+      assert Conversations.focused_id(toggled_during_fetch) == nil
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
+                        fetch_outcome}
+
+      assert :ok = EffectScheduler.claim(scheduler, fetch_outcome)
+      {after_fetch, applied_fetch} = FetchEffect.apply(toggled_during_fetch, fetch_outcome)
+      assert :ok = EffectScheduler.finalize(scheduler, applied_fetch)
+      assert %Outcome{value: {:stale, :picker_closed_or_replaced}} = applied_fetch
+      assert picker_state(after_fetch).load_status == :loading
+
+      # In-flight MatchEffect is rejected as stale if conversation closes before apply.
+      ready = conversation |> keys(" pf") |> complete_directory_fetch(scheduler)
+      dir_item = Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "nested"))
+      assert dir_item != nil
+
+      nested_ready =
+        ready
+        |> picker_state()
+        |> select_item(dir_item)
+        |> then(&replace_picker_state(ready, &1))
+        |> keys("\r")
+        |> complete_directory_fetch(scheduler)
+
+      assert picker_state(nested_ready).context.query.session.conversation_origin == b
+
+      target_item =
+        Enum.find(picker_state(nested_ready).picker.filtered, &(&1.search_text == "target.txt"))
+
+      selected =
+        nested_ready
+        |> picker_state()
+        |> select_item(target_item)
+        |> then(&replace_picker_state(nested_ready, &1))
+
+      menu = PickerUI.handle_key(selected, ?., Input.mod_ctrl())
+      {:handled, pending} = ActMenuInput.handle_key(menu, ?A, 0)
+      toggled_during_match = AgentCommands.toggle_agent_split(pending)
+      assert Conversations.focused_id(toggled_during_match) == nil
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %MatchEffect{}}} = match_outcome}
+
+      assert :ok = EffectScheduler.claim(scheduler, match_outcome)
+      {after_match, applied_match} = MatchEffect.apply(toggled_during_match, match_outcome)
+      assert :ok = EffectScheduler.finalize(scheduler, applied_match)
+      assert %Outcome{value: {:stale, _reason}} = applied_match
+      assert after_match.workspace.buffers.active == existing_buffer
+      refute Enum.any?(after_match.workspace.buffers.list, &(Buffer.file_path(&1) == target_path))
     end
 
     test "a conversation whose session stopped keeps its receipt and never returns to another one",

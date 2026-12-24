@@ -477,6 +477,14 @@ defmodule MingaEditor.PickerUI do
        ),
        do: AgentRetainedOutputSource.current_fetch?(state, context)
 
+  defp current_source_fetch?(
+         state,
+         %{source: DirectorySource, context: context},
+         _identity,
+         _meta
+       ),
+       do: DirectorySource.origin_current?(context, state)
+
   defp current_source_fetch?(_state, _picker, _fetch_identity, _meta), do: true
 
   defp apply_fetch_status(state, %{status: status}) when is_binary(status) do
@@ -1216,9 +1224,48 @@ defmodule MingaEditor.PickerUI do
   # A selection the source keeps open or rejects behaves as it does on Enter.
   @spec open_in_split(state(), Picker.item(), module(), PickerState.callback_source()) ::
           state() | {state(), action()}
+  defp open_in_split(state, item, DirectorySource, callback_source) do
+    context = picker_state(state).context
+
+    if DirectorySource.origin_current?(context, state) do
+      do_open_in_split(state, item, DirectorySource, callback_source, context)
+    else
+      reject_stale_origin(state)
+    end
+  end
+
   defp open_in_split(state, item, source, callback_source) do
     context = selection_context(state, source)
+    do_open_in_split(state, item, source, callback_source, context)
+  end
 
+  @spec do_open_in_split(
+          state(),
+          Picker.item(),
+          module(),
+          PickerState.callback_source(),
+          term()
+        ) :: state() | {state(), action()}
+  defp do_open_in_split(state, item, DirectorySource, callback_source, context) do
+    case DirectorySource.selection_disposition(item, context) do
+      :accept ->
+        split_state =
+          state
+          |> restore_picker_origin()
+          |> close()
+          |> MingaEditor.Commands.Movement.execute(:split_vertical)
+
+        case DirectorySource.open_split(item, split_state, context) do
+          {:ok, opened} -> opened
+          {:error, preserved, _message} -> preserved
+        end
+
+      _stay_open_or_reject ->
+        select_single_item(state, item, DirectorySource, callback_source)
+    end
+  end
+
+  defp do_open_in_split(state, item, source, callback_source, context) do
     case Source.selection_disposition(source, item, context, callback_source) do
       :accept ->
         state
@@ -1602,7 +1649,11 @@ defmodule MingaEditor.PickerUI do
          :directory_files
        ) do
     %PickerState{context: %FilesystemContext{} = context} = picker_state(state)
-    if DirectorySource.current_candidate?(candidate, context), do: :ok, else: :stale
+
+    if DirectorySource.origin_current?(context, state) and
+         DirectorySource.current_candidate?(candidate, context),
+       do: :ok,
+       else: :stale
   end
 
   defp current_match_context(_state, _item, _kind), do: :ok
