@@ -163,7 +163,10 @@ defmodule MingaEditor.Startup do
 
     project_root = project_root_from_opts(opts)
 
-    file_tree = %MingaEditor.State.FileTree{project_root: project_root}
+    file_tree = %MingaEditor.State.FileTree{
+      project_root: project_root,
+      browsing_only?: is_binary(project_root) and is_binary(startup_file(opts))
+    }
 
     register_sidebar_contributions(file_tree, sidebar_registry)
 

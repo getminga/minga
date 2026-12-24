@@ -383,6 +383,98 @@ defmodule MingaEditor.Commands.ProjectTest do
            } = picker.context
   end
 
+  test "project_find_file opens DirectorySource from a single-file launch inside a repo while retaining inferred root",
+       %{tmp_dir: tmp_dir} do
+    previous_cwd = File.cwd!()
+    repo_root = Path.join(tmp_dir, "repo")
+    lib_dir = Path.join(repo_root, "lib")
+    file_path = Path.join(lib_dir, "app.ex")
+    File.mkdir_p!(lib_dir)
+    File.write!(Path.join(repo_root, "mix.exs"), "defmodule Repo.MixProject do\nend\n")
+    File.write!(file_path, "defmodule Repo.App do\nend\n")
+    File.cd!(lib_dir)
+    {:ok, canonical_cwd} = Root.canonical_path(lib_dir)
+    on_exit(fn -> File.cd!(previous_cwd) end)
+
+    Project.close()
+    _ = Call.state(Project)
+
+    {:ok, options} = Minga.Config.Options.start_link(name: nil)
+    sidebar = :"project_test_sidebar_#{System.unique_integer([:positive])}"
+    start_supervised!({MingaEditor.Extension.Sidebar, name: sidebar, notify: false})
+    events = :"project_test_events_#{System.unique_integer([:positive])}"
+    start_supervised!(Minga.Events.child_spec(name: events))
+
+    single_file_state =
+      MingaEditor.Startup.build_initial_state(
+        backend: :headless,
+        rendering: :disabled,
+        port_manager: nil,
+        parser_manager: nil,
+        options_server: options,
+        sidebar_registry: sidebar,
+        events_registry: events,
+        project_root: repo_root,
+        startup_file: file_path,
+        session_dir: Path.join(tmp_dir, "sessions-single-file")
+      )
+      |> MingaEditor.Startup.open_startup_file(startup_file: file_path)
+
+    assert single_file_state.workspace.file_tree.project_root == repo_root
+    assert single_file_state.workspace.file_tree.browsing_only? == true
+    assert FileTreeState.workspace_root(single_file_state.workspace.file_tree) == nil
+    assert SessionState.project_root(single_file_state.workspace) == nil
+
+    opened =
+      single_file_state
+      |> focus_conversation("conv-single-file")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
+    assert picker.source == DirectorySource
+
+    assert %FilesystemContext{
+             query: %{
+               resolution: {:browse, ^canonical_cwd, ""},
+               session: %{conversation_origin: "conv-single-file"}
+             }
+           } = picker.context
+
+    assert {:ok, items, %{}} = DirectorySource.async_fetch(Context.from_editor_state(opened))
+    assert Enum.any?(items, &(&1.search_text == "app.ex"))
+
+    rooted_startup_state =
+      MingaEditor.Startup.build_initial_state(
+        backend: :headless,
+        rendering: :disabled,
+        port_manager: nil,
+        parser_manager: nil,
+        options_server: options,
+        sidebar_registry: sidebar,
+        events_registry: events,
+        project_root: repo_root,
+        startup_file: nil,
+        session_dir: Path.join(tmp_dir, "sessions-rooted")
+      )
+
+    assert rooted_startup_state.workspace.file_tree.browsing_only? == false
+    assert FileTreeState.workspace_root(rooted_startup_state.workspace.file_tree) == repo_root
+    assert SessionState.project_root(rooted_startup_state.workspace) == repo_root
+
+    stale_opened =
+      rooted_startup_state
+      |> focus_conversation("conv-rooted-startup")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: stale_picker}} = stale_opened.shell_runtime.state.modal
+    assert stale_picker.source == FileSource
+
+    assert %{
+             conversation_origin: "conv-rooted-startup",
+             project_error: "Directory workspace is no longer active"
+           } = stale_picker.context
+  end
+
   @spec focus_conversation(EditorState.t(), String.t()) :: EditorState.t()
   defp focus_conversation(state, id) do
     window = MingaEditor.Window.new_agent_chat(1, id, MingaEditor.Viewport.new(24, 80), nil)
