@@ -15821,55 +15821,39 @@ defmodule MingaAgent.Session do
           {:ok, state(), term()} | {:pending, reference()} | {:error, term()}
   defp refresh_continuation_prefix(state, operation, wait \\ :wait, admission \\ :not_required)
 
-  defp refresh_continuation_prefix(
-         %{continuation: %Continuation{tool_checkpoint: %{}} = continuation},
-         _operation,
-         _wait,
-         _admission
-       ) do
+  defp refresh_continuation_prefix(state, operation, wait, admission) do
+    case ensure_prefix_transition_idle(state) do
+      :ok -> do_refresh_continuation_prefix(state, operation, wait, admission)
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec ensure_prefix_transition_idle(state()) ::
+          :ok | {:error, :effect_reconciliation_required | :request_active}
+  defp ensure_prefix_transition_idle(%{
+         continuation: %Continuation{tool_checkpoint: %{}} = continuation
+       }) do
     if Continuation.interrupted_checkpoint?(continuation) or is_nil(continuation.active_request),
       do: {:error, :effect_reconciliation_required},
       else: {:error, :request_active}
   end
 
-  defp refresh_continuation_prefix(
-         %{continuation: %Continuation{active_request: %Request{}}},
-         _operation,
-         _wait,
-         _admission
-       ),
-       do: {:error, :request_active}
-
-  defp refresh_continuation_prefix(%{admission: %{}}, _operation, _wait, _admission),
+  defp ensure_prefix_transition_idle(%{continuation: %Continuation{active_request: %Request{}}}),
     do: {:error, :request_active}
 
-  defp refresh_continuation_prefix(
+  defp ensure_prefix_transition_idle(%{admission: %{}}), do: {:error, :request_active}
+  defp ensure_prefix_transition_idle(_state), do: :ok
+
+  @spec do_refresh_continuation_prefix(state(), term(), :wait | :defer, route_admission()) ::
+          {:ok, state(), term()} | {:pending, reference()} | {:error, term()}
+  defp do_refresh_continuation_prefix(
          %{provider: %{module: MingaAgent.Providers.Native}} = state,
          operation,
          wait,
          admission
        ) do
     provider_pid = ProviderLifecycle.pid(state.provider)
-
-    selected =
-      PrefixStore.resolve(state.continuation.prefixes, state.continuation.prefixes.selected)
-
-    preview_operation =
-      case operation do
-        {:model, selection, transition, _previous} -> {:model, selection, transition}
-        other -> other
-      end
-
-    preview_operation =
-      case selected do
-        %Prefix{skills: skills} -> {:selected, preview_operation, skills}
-        :unknown -> preview_operation
-      end
-
-    preview_operation =
-      if question_schema_enabled?(state, selected, operation),
-        do: {:with_questions, preview_operation},
-        else: preview_operation
+    preview_operation = native_preview_operation(state, operation)
 
     case preview_native_prefix(
            provider_pid,
@@ -15889,7 +15873,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(state, :current, _wait, _admission) do
+  defp do_refresh_continuation_prefix(state, :current, _wait, _admission) do
     case state.provider.module.get_state(ProviderLifecycle.pid(state.provider)) do
       {:ok, %{system_prompt: prompt}} when is_binary(prompt) ->
         identity = %{native_contract: :provider_owned, provider: state.provider.module}
@@ -15907,11 +15891,37 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(_state, _operation, _wait, _admission),
+  defp do_refresh_continuation_prefix(_state, _operation, _wait, _admission),
     do: {:error, :provider_prefix_transition_unavailable}
+
+  @spec native_preview_operation(state(), term()) :: term()
+  defp native_preview_operation(state, operation) do
+    selected =
+      PrefixStore.resolve(state.continuation.prefixes, state.continuation.prefixes.selected)
+
+    preview_operation =
+      case operation do
+        {:model, selection, transition, _previous} -> {:model, selection, transition}
+        {:working_folder, _selection, _previous} -> :current
+        other -> other
+      end
+
+    preview_operation =
+      case selected do
+        %Prefix{skills: skills} -> {:selected, preview_operation, skills}
+        :unknown -> preview_operation
+      end
+
+    if question_schema_enabled?(state, selected, operation),
+      do: {:with_questions, preview_operation},
+      else: preview_operation
+  end
 
   @spec question_schema_enabled?(state(), Prefix.t() | :unknown, term()) :: boolean()
   defp question_schema_enabled?(state, _selected, {:model, _selection, :handoff, _previous}),
+    do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
+
+  defp question_schema_enabled?(state, _selected, {:working_folder, _selection, _previous}),
     do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
 
   defp question_schema_enabled?(
@@ -16010,6 +16020,75 @@ defmodule MingaAgent.Session do
     GenServer.cast(provider, {:discard_prefix_preview, token, self()})
   end
 
+  @typep working_folder_prefix_preview :: {pid(), reference(), Prefix.t()} | nil
+
+  @spec prepare_working_folder_prefix(state()) ::
+          {:ok, state(), :applied | :unchanged, working_folder_prefix_preview()}
+          | {:error, term()}
+  defp prepare_working_folder_prefix(
+         %{provider: %{module: MingaAgent.Providers.Native} = provider} = state
+       ) do
+    case ProviderLifecycle.pid(provider) do
+      provider_pid when is_pid(provider_pid) ->
+        operation = {:working_folder, state.model_selection, saved_model_selection(state)}
+
+        with :ok <- ensure_prefix_transition_idle(state),
+             {:ok, prefix, token, _result} <-
+               preview_native_prefix(
+                 provider_pid,
+                 native_preview_operation(state, operation),
+                 :wait,
+                 state.prefix_preview_timeout,
+                 state.prefix_count_wait
+               ),
+             {:ok, status, candidate} <-
+               stage_native_prefix_preview(state, operation, prefix, token) do
+          {:ok, candidate, status, {provider_pid, token, prefix}}
+        end
+
+      nil ->
+        {:ok, state, :unchanged, nil}
+    end
+  end
+
+  defp prepare_working_folder_prefix(state), do: {:ok, state, :unchanged, nil}
+
+  @spec commit_working_folder_prefix(
+          state(),
+          :applied | :unchanged,
+          working_folder_prefix_preview()
+        ) :: state()
+  defp commit_working_folder_prefix(state, _status, nil), do: state
+
+  defp commit_working_folder_prefix(state, status, {provider, token, _prefix}) do
+    commit_native_provider_preview_best_effort(provider, token)
+    announce_prefix_transition(state, status)
+  end
+
+  @spec discard_working_folder_prefix(working_folder_prefix_preview()) :: :ok
+  defp discard_working_folder_prefix(nil), do: :ok
+
+  defp discard_working_folder_prefix({provider, token, _prefix}),
+    do: discard_native_prefix_preview(provider, token)
+
+  @spec append_working_folder_omission_notice(
+          state(),
+          :applied | :unchanged,
+          working_folder_prefix_preview()
+        ) :: state()
+  defp append_working_folder_omission_notice(state, _status, nil), do: state
+
+  defp append_working_folder_omission_notice(state, status, {_provider, _token, prefix}),
+    do: elem(append_prefix_omission_notice(state, status, prefix), 0)
+
+  @spec commit_native_provider_preview_best_effort(pid(), reference()) :: :ok
+  defp commit_native_provider_preview_best_effort(provider, token) do
+    _reply = GenServer.call(provider, {:commit_prefix_preview, token})
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   @spec commit_native_prefix_preview(
           state(),
           term(),
@@ -16029,10 +16108,7 @@ defmodule MingaAgent.Session do
        ) do
     provider = ProviderLifecycle.pid(state.provider)
 
-    with {:ok, status, continuation} <-
-           transition_model_prefix(state.continuation, operation, prefix),
-         :ok <- validate_native_prefix_preview(provider, token, continuation.messages),
-         candidate = prefix_transition_candidate(state, operation, continuation),
+    with {:ok, status, candidate} <- stage_native_prefix_preview(state, operation, prefix, token),
          :ok <- validate_route_admission(admission),
          {:ok, committed} <- commit_prefix_transition(state, candidate, status),
          :ok <- GenServer.call(provider, {:commit_prefix_preview, token}) do
@@ -16042,6 +16118,22 @@ defmodule MingaAgent.Session do
         |> disclose_prefix_omission(status, prefix)
 
       {:ok, committed, result}
+    else
+      {:error, _reason} = error ->
+        discard_native_prefix_preview(provider, token)
+        error
+    end
+  end
+
+  @spec stage_native_prefix_preview(state(), term(), Prefix.t(), reference()) ::
+          {:ok, :applied | :unchanged, state()} | {:error, term()}
+  defp stage_native_prefix_preview(state, operation, prefix, token) do
+    provider = ProviderLifecycle.pid(state.provider)
+
+    with {:ok, status, continuation} <-
+           transition_model_prefix(state.continuation, operation, prefix),
+         :ok <- validate_native_prefix_preview(provider, token, continuation.messages) do
+      {:ok, status, prefix_transition_candidate(state, operation, continuation)}
     else
       {:error, _reason} = error ->
         discard_native_prefix_preview(provider, token)
@@ -16071,8 +16163,40 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp transition_model_prefix(
+         continuation,
+         {:working_folder, selection, previous},
+         prefix
+       ) do
+    with :ok <- validate_folder_model_replay(continuation, previous, selection, prefix) do
+      case Continuation.change_prefix(continuation, prefix) do
+        {:error, {:portable_context_transition_required, _}} ->
+          handoff_model_prefix(continuation, prefix)
+
+        result ->
+          result
+      end
+    end
+  end
+
   defp transition_model_prefix(continuation, _operation, prefix),
     do: Continuation.change_prefix(continuation, prefix)
+
+  @spec validate_folder_model_replay(
+          Continuation.t(),
+          ModelSelection.t() | Stored.t() | nil,
+          ModelSelection.t() | nil,
+          Prefix.t()
+        ) :: :ok | {:error, String.t()}
+  defp validate_folder_model_replay(
+         continuation,
+         previous,
+         %ModelSelection{} = selection,
+         prefix
+       ),
+       do: Continuation.validate_model_replay(continuation, previous, selection, prefix)
+
+  defp validate_folder_model_replay(_continuation, _previous, nil, _prefix), do: :ok
 
   @spec handoff_model_prefix(Continuation.t(), Prefix.t()) ::
           {:ok, :applied, Continuation.t()} | {:error, term()}
@@ -16111,18 +16235,27 @@ defmodule MingaAgent.Session do
 
   # A route that leaves instruction parts out of its prefix says so in the transcript.
   @spec disclose_prefix_omission(state(), :applied | :unchanged, Prefix.t()) :: state()
-  defp disclose_prefix_omission(
+  defp disclose_prefix_omission(state, status, prefix) do
+    case append_prefix_omission_notice(state, status, prefix) do
+      {updated, true} -> notify_messages_changed(updated)
+      {updated, false} -> updated
+    end
+  end
+
+  @spec append_prefix_omission_notice(state(), :applied | :unchanged, Prefix.t()) ::
+          {state(), boolean()}
+  defp append_prefix_omission_notice(
          %{model_selection: %ModelSelection{route: route}} = state,
          :applied,
          %Prefix{} = prefix
        ) do
     case Prefix.omission_notice(prefix, route.display_name) do
-      nil -> state
-      notice -> state |> append_system_message(notice, :info) |> notify_messages_changed()
+      nil -> {state, false}
+      notice -> {append_system_message(state, notice, :info), true}
     end
   end
 
-  defp disclose_prefix_omission(state, _status, _prefix), do: state
+  defp append_prefix_omission_notice(state, _status, _prefix), do: {state, false}
 
   @spec commit_prefix_transition(state(), state(), :unchanged | :applied) ::
           {:ok, state()} | {:error, term()}
@@ -18333,17 +18466,30 @@ defmodule MingaAgent.Session do
           String.t()
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
-    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
-    candidate = append_system_message(restarted, notice, :info)
+    case prepare_working_folder_prefix(restarted) do
+      {:ok, transitioned, status, preview_commit} ->
+        notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
 
-    case persist_session_transition(candidate) do
-      {:ok, persisted} ->
-        final =
-          persisted
-          |> notify_messages_changed()
-          |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+        candidate =
+          transitioned
+          |> append_working_folder_omission_notice(status, preview_commit)
+          |> append_system_message(notice, :info)
 
-        {:reply, :ok, final}
+        case persist_session_transition(candidate) do
+          {:ok, persisted} ->
+            final =
+              persisted
+              |> commit_working_folder_prefix(status, preview_commit)
+              |> notify_messages_changed()
+              |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+
+            {:reply, :ok, final}
+
+          {:error, reason} ->
+            discard_working_folder_prefix(preview_commit)
+            restored = rollback_working_folder_change(restarted, previous, previous_running?)
+            {:reply, {:error, reason}, restored}
+        end
 
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)

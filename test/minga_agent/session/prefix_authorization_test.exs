@@ -1061,6 +1061,219 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute File.exists?(Path.join(elsewhere, "where.txt"))
   end
 
+  test "a chat with completed turns moved with SPC m p continues with destination instructions, tools, and after reopen",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
+
+    assert :ok = Project.close()
+
+    for spec <- MingaAgent.Tools.specs_for_source({:bundle, :read_only_tools}),
+        spec.name == "read_file" do
+      assert :ok = ToolRegistry.register(context.registry, spec)
+    end
+
+    git_status_spec = Enum.find(MingaAgent.Tools.specs(), &(&1.name == "git_status"))
+    assert git_status_spec != nil
+    assert :ok = ToolRegistry.register(context.registry, git_status_spec)
+
+    dest = Path.join(context.dir, "dest-project")
+    File.mkdir_p!(Path.join(dest, "lib"))
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.write!(Path.join(dest, "AGENTS.md"), "Destination project instructions for 6116.\n")
+    File.write!(Path.join(dest, "lib/dest.ex"), "destination file content\n")
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    Minga.Git.Stub.set_root(canon_dest, canon_dest)
+    on_exit(fn -> Minga.Git.Stub.clear(canon_dest) end)
+
+    session_id = "moved-chat-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+    owner = self()
+    calls = :atomics.new(1, [])
+
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(calls, 1, 1)
+        send(owner, {:moved_chat_request, count, messages, options})
+
+        chunks =
+          case count do
+            2 ->
+              [
+                StreamChunk.tool_call("read_file", %{"path" => "lib/dest.ex"}, %{
+                  id: "dest-read-call"
+                }),
+                StreamChunk.meta(%{finish_reason: :tool_use})
+              ]
+
+            _other ->
+              [StreamChunk.text("reply-#{count}"), StreamChunk.meta(%{finish_reason: :stop})]
+          end
+
+        stream_response(model, chunks)
+      end
+    end
+
+    session =
+      start_session(context,
+        session_opts: [session_id: session_id],
+        provider_opts: [
+          working_folder: scratch,
+          project_root: scratch_dir,
+          llm_client: client
+        ]
+      )
+
+    record = Session.session_id(session)
+    assert record == session_id
+
+    # Turn 1 completes in scratch: no destination instructions and no git tools yet.
+    assert :ok = Session.send_prompt(session, "prototype in scratch")
+    assert_receive {:moved_chat_request, 1, req1_messages, req1_options}
+    await_idle(session)
+
+    req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+    refute req1_system =~ "Destination project instructions for 6116."
+    refute "git_status" in Enum.map(req1_options[:tools], & &1.name)
+
+    before_messages = Session.messages(session)
+
+    # Move the chat via the SPC m p prompt flow (ProjectMove.open -> MoveToProject.on_submit).
+    config_file = Path.join(context.dir, "known-projects")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(record, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(record)
+
+    opened = ProjectMove.open(editor_state)
+
+    assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} = opened.shell_runtime.state.modal
+
+    prepared = MovePrompt.on_submit(dest, opened)
+    assert_receive {:project_move_event, prepared_event}
+    executing = ProjectMove.receive_event(prepared, prepared_event)
+    assert_receive {:project_move_event, moved_event}
+    _done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+
+    assert_receive {:agent_event, ^session,
+                    {:working_folder_changed, ^record, {:project, ^canon_dest}}}
+
+    notice = "Working folder changed to #{Project.collapse_home(canon_dest)}."
+    after_messages = Session.messages(session)
+    assert length(after_messages) == length(before_messages) + 1
+    assert Enum.take(after_messages, length(before_messages)) == before_messages
+    assert Enum.count(system_lines(session), &(&1 == notice)) == 1
+
+    # Turn 2 continues in the same conversation using the destination's instructions and tools.
+    assert :ok = Session.send_prompt(session, "read lib/dest.ex")
+    assert_receive {:moved_chat_request, 2, req2_messages, req2_options}
+    assert_receive {:moved_chat_request, 3, req3_messages, _req3_options}
+    await_done(session, "read_file")
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Destination project instructions for 6116."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+    assert "git_status" in Enum.map(req2_options[:tools], & &1.name)
+    assert Enum.any?(req2_messages, &(&1 == ReqLLM.Context.user("prototype in scratch")))
+
+    assert Enum.any?(
+             req2_messages,
+             &match?(%ReqLLM.Message{role: :assistant, content: [%{text: "reply-1"}]}, &1)
+           )
+
+    tool_result = saved_tool_result(context, session, "dest-read-call")
+    assert tool_result.metadata.is_error == false
+    assert Enum.map_join(tool_result.content, "", & &1.text) =~ "destination file content"
+    assert List.last(req3_messages).role == :tool
+
+    # Save and reopen the moved chat in its destination project, then send a follow-up.
+    send(session, :save_session)
+    Call.state(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    reopened =
+      start_session(context,
+        provider_opts: [
+          working_folder: {:project, canon_dest},
+          project_root: canon_dest,
+          llm_client: client
+        ]
+      )
+
+    assert :ok = Session.load_session(reopened, record)
+    refute read_only_line?(reopened)
+    assert Session.working_folder(reopened) == {:project, canon_dest}
+    assert Enum.count(system_lines(reopened), &(&1 == notice)) == 1
+
+    assert :ok = Session.send_prompt(reopened, "follow up after reopen")
+    assert_receive {:moved_chat_request, 4, req4_messages, req4_options}
+    await_idle(reopened)
+
+    req4_system = Enum.map_join(hd(req4_messages).content, "", &(&1.text || ""))
+    assert req4_system =~ "Destination project instructions for 6116."
+    assert req4_system =~ "- Project root: #{canon_dest}"
+    assert "git_status" in Enum.map(req4_options[:tools], & &1.name)
+    assert Enum.any?(req4_messages, &(&1 == ReqLLM.Context.user("prototype in scratch")))
+    assert Enum.any?(req4_messages, &(&1 == ReqLLM.Context.user("read lib/dest.ex")))
+    assert List.last(req4_messages) == ReqLLM.Context.user("follow up after reopen")
+  end
+
+  test "a failed move persistence rolls back the prefix transition so the original conversation continues",
+       context do
+    File.write!(Path.join(context.project, "AGENTS.md"), "Original project instructions.\n")
+    dest = Path.join(context.dir, "blocked-dest")
+    File.mkdir_p!(Path.join(dest, ".git"))
+    File.write!(Path.join(dest, "AGENTS.md"), "Destination instructions.\n")
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session = start_session(context, tool_call?: false)
+    assert :ok = Session.send_prompt(session, "turn in original project")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    directory = SessionStore.sessions_dir(context.store_dir)
+    backup = directory <> ".saved"
+    assert :ok = File.rename(directory, backup)
+    File.write!(directory, "blocked fixture directory")
+
+    result = Session.change_working_folder(session, {:project, canon_dest})
+    assert {:error, _reason} = result
+
+    assert :ok = File.rm(directory)
+    assert :ok = File.rename(backup, directory)
+
+    assert Session.working_folder(session) == {:project, context.project}
+    refute Enum.any?(system_lines(session), &(&1 =~ "Working folder changed to"))
+
+    assert :ok = Session.send_prompt(session, "continue in original project")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Original project instructions."
+    refute req2_system =~ "Destination instructions."
+  end
+
   defp replace_advice_result do
     owner = self()
 
