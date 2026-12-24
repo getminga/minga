@@ -153,10 +153,6 @@ extension OutboundAction {
                 u64s: [offer, rowID, auxID],
                 bytes: [Data(actionID.utf8), Data(payload.utf8)]
             )
-        case .installOutputDrawerAction(let offer, let kind, let line):
-            return .guiAction(GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION, kind: kind, u32s: [line], u64s: [offer])
-        case .outputDrawerAction(let offer, let stream, let intent):
-            return intent.wireMessage(offer: offer, streamInstance: stream)
         case .agentNotificationOpen(let alert):
             let identity = withUnsafeBytes(of: alert.uuid) { Data($0) }
             return .guiAction(GUI_ACTION_AGENT_NOTIFICATION_OPEN, bytes: [identity])
@@ -428,28 +424,5 @@ private extension AgentApprovalDecision {
         case .approveRuleProject: .approveRuleProject
         }
         return wire.rawValue
-    }
-}
-
-private extension Wire.OutputDrawerIntent {
-    nonisolated func wireMessage(offer: UInt64, streamInstance: UInt32) -> MingaOutboundMessage {
-        let action = GUI_ACTION_OUTPUT_DRAWER_ACTION
-        let u64s = [offer]
-        switch self {
-        case .close: return .guiAction(action, kind: 0, u32s: [streamInstance], u64s: u64s)
-        case .visit(let id): return .guiAction(action, kind: 1, u32s: [streamInstance, id], u64s: u64s)
-        case .toggleLevel(let index): return .guiAction(action, kind: 2, u8s: [index], u32s: [streamInstance], u64s: u64s)
-        case .toggleSubsystem(let index): return .guiAction(action, kind: 3, u8s: [index], u32s: [streamInstance], u64s: u64s)
-        case .query(let query): return .guiAction(action, kind: 4, u32s: [streamInstance], u64s: u64s, bytes: [Data(query.utf8)])
-        case .resetFilters: return .guiAction(action, kind: 5, u32s: [streamInstance], u64s: u64s)
-        case .scrolledAway(let id, let sequence): return .guiAction(action, kind: 6, u32s: [streamInstance, id, sequence], u64s: u64s)
-        case .latest: return .guiAction(action, kind: 7, u32s: [streamInstance], u64s: u64s)
-        case .resize(let percent): return .guiAction(action, kind: 8, u8s: [percent], u32s: [streamInstance], u64s: u64s)
-        case .select(let id): return .guiAction(action, kind: 9, u32s: [streamInstance, id], u64s: u64s)
-        case .openQuery: return .guiAction(action, kind: 10, u32s: [streamInstance], u64s: u64s)
-        case .openLevels: return .guiAction(action, kind: 11, u32s: [streamInstance], u64s: u64s)
-        case .openSubsystems: return .guiAction(action, kind: 12, u32s: [streamInstance], u64s: u64s)
-        case .viewport(let id, let generation): return .guiAction(action, kind: 13, u32s: [streamInstance, id, generation], u64s: u64s)
-        }
     }
 }

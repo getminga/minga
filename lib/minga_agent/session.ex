@@ -17701,6 +17701,7 @@ defmodule MingaAgent.Session do
     loaded = retain_resolution_problem(loaded, staged.connection.resolver_problem)
     loaded = settle_loaded_provider(loaded, state.provider)
     loaded = say_read_only(loaded)
+    cleanup_replaced_scratch_folders(state, loaded)
     finish_loaded_session_restore(loaded)
   end
 
@@ -18211,10 +18212,44 @@ defmodule MingaAgent.Session do
 
   @spec cleanup_scratch_folders(state()) :: :ok
   defp cleanup_scratch_folders(state) do
-    alias MingaAgent.WorkingFolder
-    _ = WorkingFolder.cleanup_if_empty(state.place)
-    _ = WorkingFolder.cleanup_if_empty(state.working_folder)
-    _ = WorkingFolder.cleanup_if_empty(Keyword.get(state.provider.opts, :working_folder))
+    state
+    |> scratch_folders()
+    |> Enum.each(&cleanup_unused_scratch_folder(state, &1))
+
+    :ok
+  end
+
+  @spec cleanup_replaced_scratch_folders(state(), state()) :: :ok
+  defp cleanup_replaced_scratch_folders(previous, loaded) do
+    kept = MapSet.new(scratch_folders(loaded))
+
+    previous
+    |> scratch_folders()
+    |> Enum.reject(&MapSet.member?(kept, &1))
+    |> Enum.each(&cleanup_unused_scratch_folder(loaded, &1))
+
+    :ok
+  end
+
+  @spec scratch_folders(state()) :: [MingaAgent.WorkingFolder.t()]
+  defp scratch_folders(state) do
+    [
+      state.place,
+      state.working_folder,
+      Keyword.get(state.provider.opts, :working_folder)
+    ]
+    |> Enum.filter(&match?({:scratch, dir} when is_binary(dir), &1))
+    |> Enum.uniq()
+  end
+
+  @spec cleanup_unused_scratch_folder(state(), MingaAgent.WorkingFolder.t()) :: :ok
+  defp cleanup_unused_scratch_folder(state, {:scratch, dir} = scratch) do
+    case SessionStore.scratch_cleanup_status(dir, state.session_store_dir) do
+      {:ok, :unused} -> _ = MingaAgent.WorkingFolder.cleanup_if_empty(scratch)
+      {:ok, :resumable} -> :ok
+      {:error, _reason} -> :ok
+    end
+
     :ok
   end
 

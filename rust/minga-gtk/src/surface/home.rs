@@ -29,6 +29,24 @@ pub const ALL_SESSIONS_ITEM_ID: &str = "action-agent_session_history";
 pub const NEW_PROJECT_ITEM_ID: &str = "action-project_new";
 /// The action item id for `Add as project`.
 pub const ADD_PROJECT_ITEM_ID: &str = "action-project_add";
+/// Maximum UTF-8 byte length accepted by the BEAM for the Home prompt composer draft (#6126).
+pub const MAX_COMPOSER_BYTES: usize = 32_768;
+
+/// Clamps outbound `empty_state_composer_change` text to `u16::MAX` at a UTF-8 boundary when oversized so the BEAM always receives a valid wire string and can preserve the draft with a visible notice.
+pub fn outbound_composer_change_bytes(text: &str) -> (Vec<u8>, bool) {
+    if text.len() <= MAX_COMPOSER_BYTES {
+        return (text.as_bytes().to_vec(), false);
+    }
+    let max_wire = u16::MAX as usize;
+    if text.len() <= max_wire {
+        return (text.as_bytes().to_vec(), true);
+    }
+    let mut end = max_wire;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text.as_bytes()[..end].to_vec(), true)
+}
 
 /// Flag bits on `EmptyStateItem::flags` (`EmptyStateEncoder.item_flags/1`).
 pub const FLAG_UNSAVED_RECOVERY: u8 = 0x01;
@@ -385,6 +403,9 @@ struct HomeInner {
     pane_width: Cell<i32>,
     layout_mode: Cell<HomeLayoutMode>,
     composer_focused: Cell<bool>,
+    composer_over_limit: Cell<bool>,
+    user_action_depth: Cell<u32>,
+    pending_user_action_change: Cell<bool>,
     applying_text: Cell<bool>,
     applying_focus: Cell<bool>,
     last_home: RefCell<Option<EmptyStateHome>>,
@@ -667,6 +688,9 @@ impl HomeSurface {
             pane_width: Cell::new(0),
             layout_mode: Cell::new(HomeLayoutMode::TwoColumn),
             composer_focused: Cell::new(false),
+            composer_over_limit: Cell::new(false),
+            user_action_depth: Cell::new(0),
+            pending_user_action_change: Cell::new(false),
             applying_text: Cell::new(false),
             applying_focus: Cell::new(false),
             last_home: RefCell::new(None),
@@ -698,8 +722,19 @@ impl HomeInner {
             }
         });
 
-        // Composer text changes -> EmptyStateComposerChange
+        // Composer text changes -> EmptyStateComposerChange (coalesced per GTK user action so a replacement paste does not emit its intermediate deletion before the oversized insert)
         let buf = self.composer_view.buffer();
+        let weak = Rc::downgrade(self);
+        buf.connect_begin_user_action(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_text.get()
+            {
+                inner
+                    .user_action_depth
+                    .set(inner.user_action_depth.get().saturating_add(1));
+            }
+        });
+
         let weak = Rc::downgrade(self);
         buf.connect_changed(move |buffer| {
             let Some(inner) = weak.upgrade() else {
@@ -714,9 +749,33 @@ impl HomeInner {
                 .composer_scroll
                 .set_min_content_height(composer_height_for_lines(line_count));
             if !inner.applying_text.get() {
-                inner.sink.action(GuiAction::EmptyStateComposerChange {
-                    text: text.into_bytes(),
-                });
+                if inner.user_action_depth.get() > 0 {
+                    inner.pending_user_action_change.set(true);
+                } else {
+                    inner.publish_composer_change(&text);
+                }
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        buf.connect_end_user_action(move |buffer| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let depth = inner.user_action_depth.get();
+            if depth == 0 {
+                return;
+            }
+            let next_depth = depth - 1;
+            inner.user_action_depth.set(next_depth);
+            if next_depth == 0
+                && inner.pending_user_action_change.replace(false)
+                && !inner.applying_text.get()
+            {
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+                inner.publish_composer_change(&text);
             }
         });
 
@@ -768,6 +827,13 @@ impl HomeInner {
             glib::Propagation::Proceed
         });
         self.composer_view.add_controller(key_ctrl);
+    }
+
+    fn publish_composer_change(&self, text: &str) {
+        let (payload, over_limit) = outbound_composer_change_bytes(text);
+        self.composer_over_limit.set(over_limit);
+        self.sink
+            .action(GuiAction::EmptyStateComposerChange { text: payload });
     }
 
     fn apply_pane_width(&self, width: i32) {
@@ -1066,7 +1132,9 @@ impl HomeInner {
         let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
         if current.as_str() != text {
             self.applying_text.set(true);
+            self.pending_user_action_change.set(false);
             buf.set_text(&text);
+            self.pending_user_action_change.set(false);
             self.applying_text.set(false);
         }
         let line_count = buf.line_count().max(1) as usize;
@@ -1898,8 +1966,11 @@ impl Surface for HomeSurface {
         }
         let changed = self.inner.last_home.borrow().as_ref() != Some(home);
         if changed {
+            self.inner.composer_over_limit.set(false);
             self.inner.render_home(home);
             *self.inner.last_home.borrow_mut() = Some(home.clone());
+        } else if self.inner.composer_over_limit.replace(false) {
+            self.inner.render_composer(home);
         }
     }
 }
@@ -2533,5 +2604,21 @@ mod tests {
         );
         assert_eq!(review_action(), GuiAction::EmptyStateReview);
         assert_eq!(pick_model_action(), GuiAction::EmptyStatePickModel);
+    }
+
+    #[test]
+    fn outbound_composer_change_keeps_supported_drafts_and_flags_oversized_input() {
+        let ok_draft = "a".repeat(MAX_COMPOSER_BYTES);
+        assert_eq!(
+            outbound_composer_change_bytes(&ok_draft),
+            (ok_draft.as_bytes().to_vec(), false)
+        );
+
+        let over_limit = "λ".repeat(40_000);
+        let (wire_bytes, over) = outbound_composer_change_bytes(&over_limit);
+        assert!(over);
+        assert!(wire_bytes.len() > MAX_COMPOSER_BYTES);
+        assert!(wire_bytes.len() <= u16::MAX as usize);
+        assert!(std::str::from_utf8(&wire_bytes).is_ok());
     }
 }

@@ -62,7 +62,6 @@ defmodule Minga.Test.Storyboard.Model do
             :you
             | :minga
             | {:step, atom(), String.t()}
-            | {:folder_recovery, String.t(), String.t(), String.t()}
             | {:source_link, String.t(), String.t()}
             | {:notice, atom(), String.t()}
             | atom()
@@ -184,7 +183,6 @@ defmodule Minga.Test.Storyboard.Model do
           :you
           | :minga
           | {:step, atom(), String.t()}
-          | {:folder_recovery, String.t(), String.t(), String.t()}
           | {:source_link, String.t(), String.t()}
           | {:notice, atom(), String.t()}
           | atom()
@@ -195,9 +193,6 @@ defmodule Minga.Test.Storyboard.Model do
 
   defp block({kind, _body}) when kind in [:assistant, :styled_assistant, :assistant_markdown],
     do: :minga
-
-  defp block({:tool_call, %{folder_recovery: {_offer, label, hint}, step: step}}),
-    do: {:folder_recovery, step, label, hint}
 
   defp block({:tool_call, %{source_link: {_offer, label}, step: step}}),
     do: {:source_link, step, label}

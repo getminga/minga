@@ -4005,6 +4005,102 @@ struct HomeHubViewTests {
         #expect(strings.contains("Add as project"))
         #expect(!strings.contains("clean"))
     }
+
+    @Test("Home exports stacked mode at 839.75 pt and twoColumn at 840 pt despite half-point rounding")
+    @MainActor func homeBreakpointExportRoundTrip() throws {
+        func exportHome(width: CGFloat) throws -> [[String: Any]] {
+            let state = EmptyStateState()
+            state.update(snapshot: PreviewFixtures.emptyStateOutsideSnapshot())
+            let recorder = AnatomyPartRecorder()
+            AnatomyPartRecorder.shared = recorder
+            defer { AnatomyPartRecorder.shared = nil }
+
+            let root = EmptyStateView(state: state, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.displayScale, 2)
+            let host = NSHostingView(rootView: root)
+            host.frame = CGRect(x: 0, y: 0, width: width, height: 900)
+            host.layoutSubtreeIfNeeded()
+            return AnatomyExport.parts(recorder.frames)
+        }
+
+        func exportedPart(_ name: String, in parts: [[String: Any]]) throws -> (frame: [Double], text: String?) {
+            let entry = try #require(parts.first { ($0["part"] as? String) == name })
+            let frame = try #require(entry["frame"] as? [Double])
+            return (frame, entry["text"] as? String)
+        }
+
+        let stackedParts = try exportHome(width: 839.75)
+        let stackedPane = try exportedPart("home.pane", in: stackedParts)
+        let stackedComposer = try exportedPart("home.composer", in: stackedParts)
+        let stackedChats = try exportedPart("home.chatsCard", in: stackedParts)
+        #expect(stackedPane.frame[2] == 840.0)
+        #expect(stackedPane.text == "stacked")
+        #expect(stackedChats.frame[1] >= stackedComposer.frame[1] + stackedComposer.frame[3])
+
+        let twoColParts = try exportHome(width: 840)
+        let twoColPane = try exportedPart("home.pane", in: twoColParts)
+        let twoColComposer = try exportedPart("home.composer", in: twoColParts)
+        let twoColChats = try exportedPart("home.chatsCard", in: twoColParts)
+        #expect(twoColPane.frame[2] == 840.0)
+        #expect(twoColPane.text == "twoColumn")
+        #expect(twoColChats.frame[0] >= twoColComposer.frame[0] + twoColComposer.frame[2])
+        #expect(twoColChats.frame[3] >= Double(HomeMetrics.chatsMinHeight))
+    }
+
+    @Test("Home renders a 32,768-byte composer draft alongside bounded recent chats and keeps All sessions")
+    @MainActor func largeComposerAndBoundedRecentChats() throws {
+        let largeDraft = String(repeating: "a", count: 32_768)
+        let chats: [EmptyStateItemModel] = (1...50).map { i in
+            EmptyStateItemModel(
+                kind: EmptyStateItemKind.recentChat.rawValue,
+                itemId: "task-session-\(i)",
+                label: "Chat \(i)",
+                detail: "Done",
+                jumpKey: "",
+                chord: "",
+                icon: "",
+                iconColor: nil,
+                iconKind: EmptyStateIconKind.chat.rawValue,
+                group: EmptyStateChatGroup.earlier.rawValue
+            )
+        } + [
+            EmptyStateItemModel(
+                kind: EmptyStateItemKind.action.rawValue,
+                itemId: "action-agent_session_history",
+                label: "All sessions",
+                detail: "",
+                jumpKey: "",
+                chord: "SPC '",
+                icon: "",
+                iconColor: nil,
+                iconKind: EmptyStateIconKind.sessions.rawValue
+            )
+        ]
+
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            composerFocused: true,
+            composerText: largeDraft,
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recentChats.rawValue,
+                    title: "Recent chats",
+                    items: chats
+                )
+            ]
+        ))
+
+        let strings = try textStrings(in: EmptyStateView(state: state, sendAction: nil).environment(\.themeColors, ThemeColors()))
+        #expect(strings.contains(largeDraft))
+        #expect(strings.filter { $0 == "All sessions" }.count == 1)
+    }
 }
 
 // MARK: - Window-level NewProjectModalView (#6094)

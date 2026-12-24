@@ -2163,6 +2163,30 @@ defmodule MingaAgent.SessionStore do
   end
 
   @doc """
+  Checks whether any resumable saved record in `config_dir` references `scratch_dir`.
+
+  Returns `{:ok, :resumable}` when at least one resumable conversation record points to `scratch_dir`, `{:ok, :unused}` when the store is absent or every record was read and none claim `scratch_dir`, or `{:error, reason}` when the store or any record could not be inspected reliably.
+  """
+  @spec scratch_cleanup_status(String.t(), String.t() | nil) ::
+          {:ok, :resumable | :unused} | {:error, term()}
+  def scratch_cleanup_status(scratch_dir, config_dir \\ nil) when is_binary(scratch_dir) do
+    dir = sessions_dir(config_dir)
+
+    case File.ls(dir) do
+      {:ok, files} ->
+        files
+        |> Enum.filter(&(String.ends_with?(&1, ".json") and not String.ends_with?(&1, ".tmp")))
+        |> scan_scratch_records(dir, scratch_dir, :ok)
+
+      {:error, :enoent} ->
+        {:ok, :unused}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
   Lists conversations and non-empty draft-only records without exposing unsent input.
 
   A conversation that was never prompted and holds no draft is not listed: there is nothing in it to go back to. Such a record, for example the session a resume started before it restored the chosen conversation, stays on disk untouched; it is only left out of the list.
@@ -3200,6 +3224,186 @@ defmodule MingaAgent.SessionStore do
   @spec draft?(map()) :: boolean()
   defp draft?(record),
     do: match?({:ok, {_revision, %DraftSnapshot{}}}, decode_presentation(record))
+
+  @spec scan_scratch_records([String.t()], String.t(), String.t(), :ok | {:error, term()}) ::
+          {:ok, :resumable | :unused} | {:error, term()}
+  defp scan_scratch_records([], _dir, _scratch_dir, :ok), do: {:ok, :unused}
+  defp scan_scratch_records([], _dir, _scratch_dir, {:error, _reason} = error), do: error
+
+  defp scan_scratch_records([file | rest], dir, scratch_dir, status) do
+    case inspect_scratch_record_file(Path.join(dir, file), scratch_dir) do
+      {:ok, :resumable} ->
+        {:ok, :resumable}
+
+      {:ok, :unused} ->
+        scan_scratch_records(rest, dir, scratch_dir, status)
+
+      {:error, _reason} = error ->
+        next_status = if status == :ok, do: error, else: status
+        scan_scratch_records(rest, dir, scratch_dir, next_status)
+    end
+  end
+
+  @spec inspect_scratch_record_file(String.t(), String.t()) ::
+          {:ok, :resumable | :unused} | {:error, term()}
+  defp inspect_scratch_record_file(path, scratch_dir) do
+    case File.read(path) do
+      {:ok, json} ->
+        case decode_json(json) do
+          {:ok, record} when is_map(record) -> record_scratch_claim(record, scratch_dir)
+          {:ok, _other} -> {:error, :invalid_session_record}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:error, :enoent} ->
+        {:ok, :unused}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec record_scratch_claim(map(), String.t()) :: {:ok, :resumable | :unused} | {:error, term()}
+  defp record_scratch_claim(record, scratch_dir) do
+    case decode_presentation(record) do
+      {:ok, {_revision, draft}} ->
+        has_draft? = not is_nil(draft)
+        classify_record_scratch_claim(record, has_draft?, scratch_dir)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec classify_record_scratch_claim(map(), boolean(), String.t()) ::
+          {:ok, :resumable | :unused} | {:error, term()}
+  defp classify_record_scratch_claim(
+         %{"version" => @envelope_version, "conversation" => nil},
+         _has_draft?,
+         _scratch_dir
+       ),
+       do: {:ok, :unused}
+
+  defp classify_record_scratch_claim(
+         %{"version" => @envelope_version, "conversation" => conversation},
+         has_draft?,
+         scratch_dir
+       )
+       when is_map(conversation),
+       do: conversation_scratch_claim(conversation, has_draft?, scratch_dir)
+
+  defp classify_record_scratch_claim(
+         %{"version" => @envelope_version},
+         _has_draft?,
+         _scratch_dir
+       ),
+       do: {:error, :invalid_session_record}
+
+  defp classify_record_scratch_claim(record, has_draft?, scratch_dir),
+    do: conversation_scratch_claim(record, has_draft?, scratch_dir)
+
+  @spec conversation_scratch_claim(map(), boolean(), String.t()) ::
+          {:ok, :resumable | :unused} | {:error, term()}
+  defp conversation_scratch_claim(conversation, has_draft?, scratch_dir) do
+    if valid_scratch_conversation_shape?(conversation) do
+      messages = Map.get(conversation, "messages") || []
+
+      resumable? =
+        Enum.any?(messages, &(Map.get(&1, "type") == "user")) or has_draft? or
+          non_empty_continuation?(conversation)
+
+      matching_scratch_claim(conversation, resumable?, scratch_dir)
+    else
+      {:error, :invalid_session_record}
+    end
+  end
+
+  @spec valid_scratch_conversation_shape?(map()) :: boolean()
+  defp valid_scratch_conversation_shape?(%{"id" => id} = conversation)
+       when is_binary(id) and id != "" do
+    conversation["version"] in [nil, 1, 2, 3, 4, 5, @version] and
+      valid_messages_shape?(Map.get(conversation, "messages")) and
+      valid_continuation_shape?(Map.get(conversation, "continuation")) and
+      valid_working_folder_shape?(Map.get(conversation, "working_folder"))
+  end
+
+  defp valid_scratch_conversation_shape?(_conversation), do: false
+
+  @spec valid_messages_shape?(term()) :: boolean()
+  defp valid_messages_shape?(nil), do: true
+  defp valid_messages_shape?(messages) when is_list(messages), do: Enum.all?(messages, &is_map/1)
+  defp valid_messages_shape?(_other), do: false
+
+  @spec valid_continuation_shape?(term()) :: boolean()
+  defp valid_continuation_shape?(nil), do: true
+
+  defp valid_continuation_shape?(%{} = continuation) do
+    valid_optional_list?(Map.get(continuation, "messages")) and
+      valid_optional_list?(Map.get(continuation, "boundaries"))
+  end
+
+  defp valid_continuation_shape?(_other), do: false
+
+  @spec valid_optional_list?(term()) :: boolean()
+  defp valid_optional_list?(nil), do: true
+  defp valid_optional_list?(list) when is_list(list), do: true
+  defp valid_optional_list?(_other), do: false
+
+  @spec valid_working_folder_shape?(term()) :: boolean()
+  defp valid_working_folder_shape?(nil), do: true
+
+  defp valid_working_folder_shape?(%{"kind" => "scratch", "root" => root}),
+    do: is_binary(root) and root != ""
+
+  defp valid_working_folder_shape?(%{"kind" => kind}) when is_binary(kind) and kind != "scratch",
+    do: true
+
+  defp valid_working_folder_shape?(_other), do: false
+
+  @spec matching_scratch_claim(map(), boolean(), String.t()) ::
+          {:ok, :resumable | :unused} | {:error, term()}
+  defp matching_scratch_claim(
+         %{"working_folder" => %{"kind" => "scratch", "root" => root} = entry},
+         resumable?,
+         scratch_dir
+       )
+       when is_binary(root) do
+    case MingaAgent.WorkingFolder.restored(entry) do
+      {:scratch, dir} ->
+        if same_directory?(dir, scratch_dir) and resumable?,
+          do: {:ok, :resumable},
+          else: {:ok, :unused}
+
+      {:unavailable, {:gone, :scratch, _root}} ->
+        if same_directory?(root, scratch_dir) and resumable? and
+             match?({:ok, _stat}, File.lstat(scratch_dir)),
+           do: {:error, :scratch_unresolvable},
+           else: {:ok, :unused}
+
+      _other ->
+        {:ok, :unused}
+    end
+  end
+
+  defp matching_scratch_claim(_conversation, _resumable?, _scratch_dir), do: {:ok, :unused}
+
+  @spec non_empty_continuation?(map()) :: boolean()
+  defp non_empty_continuation?(%{"continuation" => %{"messages" => [_ | _]}}), do: true
+  defp non_empty_continuation?(%{"continuation" => %{"boundaries" => [_ | _]}}), do: true
+  defp non_empty_continuation?(_conversation), do: false
+
+  @spec same_directory?(String.t(), String.t()) :: boolean()
+  defp same_directory?(dir, dir), do: true
+
+  defp same_directory?(a, b), do: canonical_or_expand(a) == canonical_or_expand(b)
+
+  @spec canonical_or_expand(String.t()) :: String.t()
+  defp canonical_or_expand(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
+    end
+  end
 
   @spec draft_recovery_entry(map(), String.t()) :: recovery_entry() | nil
   defp draft_recovery_entry(

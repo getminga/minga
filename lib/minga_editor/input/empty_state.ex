@@ -15,6 +15,8 @@ defmodule MingaEditor.Input.EmptyState do
 
   alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Launchpad
 
@@ -65,7 +67,7 @@ defmodule MingaEditor.Input.EmptyState do
       )
       when is_binary(text) do
     if showing_home?(state) do
-      {:handled, put_home(state, Launchpad.append_composer_text(home, text))}
+      {:handled, append_composer_text_or_notify(state, home, text)}
     else
       {:passthrough, state}
     end
@@ -102,7 +104,7 @@ defmodule MingaEditor.Input.EmptyState do
 
   defp route_composer_key(state, home, cp, mods)
        when cp >= 32 and band(mods, @chord_mods) == 0 do
-    {:handled, put_home(state, Launchpad.append_composer_text(home, <<cp::utf8>>))}
+    {:handled, append_composer_text_or_notify(state, home, <<cp::utf8>>)}
   end
 
   defp route_composer_key(state, _home, _cp, _mods), do: {:passthrough, state}
@@ -121,12 +123,19 @@ defmodule MingaEditor.Input.EmptyState do
   defp route_list_key(state, home, ?G, 0), do: {:handled, move(state, home, :last)}
 
   defp route_list_key(state, home, ?g, 0) do
-    {:handled, put_home(state, Launchpad.press_g(home, task_ids(state, home)))}
+    {:handled, put_home(state, Launchpad.press_g(home, retained_chat_ids(state)))}
   end
 
   defp route_list_key(state, %Launchpad{focused_id: focused} = home, @enter, 0)
        when is_binary(focused) do
-    {:handled, LaunchpadCommands.activate(disarm(state, home), focused)}
+    state = disarm(state, home)
+    visible_ids = Launchpad.item_ids(home, retained_chat_ids(state))
+
+    if focused in visible_ids do
+      {:handled, LaunchpadCommands.activate(state, focused)}
+    else
+      {:handled, state}
+    end
   end
 
   # `1` to `9` open the numbered row, when there is one.
@@ -150,22 +159,31 @@ defmodule MingaEditor.Input.EmptyState do
     home =
       home
       |> Launchpad.clear_pending_g()
-      |> Launchpad.move_focus(direction, task_ids(state, home))
+      |> Launchpad.move_focus(direction, retained_chat_ids(state))
 
     put_home(state, home)
   end
 
-  @spec task_ids(EditorState.t(), Launchpad.t()) :: [String.t()]
-  defp task_ids(state, home) do
-    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
-    Launchpad.ordered_chat_ids(home, tasks)
-  end
+  @spec retained_chat_ids(EditorState.t()) :: [String.t()]
+  defp retained_chat_ids(state), do: EmptyStateBuilder.retained_chat_ids(state)
 
   @spec disarm(EditorState.t(), Launchpad.t()) :: EditorState.t()
   defp disarm(state, %Launchpad{pending_g?: true} = home),
     do: put_home(state, Launchpad.clear_pending_g(home))
 
   defp disarm(state, _home), do: state
+
+  @spec append_composer_text_or_notify(EditorState.t(), Launchpad.t(), String.t()) ::
+          EditorState.t()
+  defp append_composer_text_or_notify(state, home, text) do
+    case Launchpad.append_composer_text_checked(home, text) do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        NoticeWorkflow.publish(state, Launchpad.composer_limit_notice())
+    end
+  end
 
   @spec put_home(EditorState.t(), Launchpad.t()) :: EditorState.t()
   defp put_home(state, home) do

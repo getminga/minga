@@ -10,6 +10,18 @@ defmodule Minga.RenderModel.UI.EmptyState do
   alias Minga.RenderModel.UI.EmptyState.Item
   alias Minga.RenderModel.UI.EmptyState.Section
 
+  # Wire and frame budgets for `gui_empty_state` (`0xA5`, payload v3).
+  # The command payload is length-prefixed with uint16 (`65_535` bytes max) and
+  # each section's item count is a uint8 (`255` items max). Reserving
+  # `32_768` bytes for `composer_text` and `32_767` bytes for the rest of Home
+  # guarantees the largest supported snapshot always encodes inside one frame.
+  @max_payload_bytes 65_535
+  @max_composer_bytes 32_768
+  @max_non_composer_bytes @max_payload_bytes - @max_composer_bytes
+  @max_section_items 255
+  @max_primary_rows 9
+  @max_recent_chats 50
+
   @typedoc "Where the home was opened."
   @type place :: :outside | :project | :folder
 
@@ -79,4 +91,28 @@ defmodule Minga.RenderModel.UI.EmptyState do
   def items(%__MODULE__{sections: sections}) do
     Enum.flat_map(sections, & &1.items)
   end
+
+  @doc "Maximum byte size of a `gui_empty_state` (`0xA5`) frame payload (`uint16`)."
+  @spec max_payload_bytes() :: pos_integer()
+  def max_payload_bytes, do: @max_payload_bytes
+
+  @doc "Maximum UTF-8 byte size of `composer_text` accepted by the Home prompt composer."
+  @spec max_composer_bytes() :: pos_integer()
+  def max_composer_bytes, do: @max_composer_bytes
+
+  @doc "Maximum encoded payload bytes reserved for Home chrome, header, and sections outside `composer_text`."
+  @spec max_non_composer_bytes() :: pos_integer()
+  def max_non_composer_bytes, do: @max_non_composer_bytes
+
+  @doc "Maximum number of items any single Home section can encode (`uint8`)."
+  @spec max_section_items() :: pos_integer()
+  def max_section_items, do: @max_section_items
+
+  @doc "Maximum number of recent files or recent projects shown in the primary Home card."
+  @spec max_primary_rows() :: pos_integer()
+  def max_primary_rows, do: @max_primary_rows
+
+  @doc "Maximum number of recent chat rows shown in `Recent chats` before `All sessions`."
+  @spec max_recent_chats() :: pos_integer()
+  def max_recent_chats, do: @max_recent_chats
 end

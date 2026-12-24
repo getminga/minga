@@ -1,0 +1,232 @@
+//! Headless Xvfb GTK4 widget tests for `HomeSurface` (#6126).
+//!
+//! Covers replacement paste in the Home composer so deleting a selection and pasting an oversized prompt in one GTK edit transaction emits a single `EmptyStateComposerChange` and restores the original draft including the selected text when the BEAM rejects the change.
+
+#[path = "support/xserver.rs"]
+mod xserver;
+
+use std::cell::RefCell;
+use std::process::Command as ProcessCommand;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+use minga_gtk::shell::chrome::Chrome;
+use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::surface::home::{HomeSurface, MAX_COMPOSER_BYTES};
+use minga_gtk::surface::{Presented, Surface};
+use minga_model::{Frame, FrameEnd, Model, Status};
+use minga_reference::build::theme;
+use minga_reference::frame::{Frame as ReferenceFrame, FrameEnd as ReferenceEnd};
+use minga_wire::Command;
+use minga_wire::hand::gui_empty_state::{EmptyStateHome, GuiEmptyState};
+use minga_wire::outbound::{GuiAction, Outbound};
+
+const CHILD: &str = "MINGA_HOME_TEST_CHILD";
+
+fn main() {
+    if std::env::var_os(CHILD).is_some() {
+        child();
+        return;
+    }
+    let server = xserver::XServer::start();
+    let mut cmd = ProcessCommand::new(std::env::current_exe().expect("the test binary"));
+    cmd.env(CHILD, "1")
+        .env("DISPLAY", &server.display)
+        .env("GDK_BACKEND", "x11")
+        .env("GSK_RENDERER", "cairo")
+        .env("GDK_DISABLE", "gl,vulkan")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GTK_THEME", "Adwaita")
+        .env("GTK_A11Y", "none")
+        .env_remove("WAYLAND_DISPLAY");
+    let output = cmd.output().expect("the child runs");
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "home widget test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("test home ... ok");
+}
+
+fn find_descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
+    if let Ok(typed) = root.clone().downcast::<T>() {
+        return Some(typed);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_descendant::<T>(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn stage_home(model: &mut Model, chrome: &Chrome, seq: u32, home: EmptyStateHome) -> Chrome {
+    let rf = ReferenceFrame::committed(
+        1,
+        seq,
+        seq.saturating_sub(1),
+        vec![
+            theme(1),
+            Command::GuiEmptyState(GuiEmptyState::Visible(home)),
+        ],
+    );
+    let ReferenceEnd::Commit(end) = rf.end() else {
+        unreachable!("committed frame")
+    };
+    let (status, staged) = model.apply_checked(
+        &Frame {
+            begin: rf.begin(),
+            commands: rf.commands(),
+            end: FrameEnd::Commit(end),
+        },
+        |next, frame| chrome.stage(next, frame),
+    );
+    assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
+    staged.expect("frame applied").chrome
+}
+
+fn pump_until(pred: impl Fn() -> bool) {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pred() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for GTK clipboard paste"
+        );
+        context.iteration(true);
+    }
+    while context.iteration(false) {}
+}
+
+fn home_payload(composer_text: &[u8]) -> EmptyStateHome {
+    EmptyStateHome {
+        version: 3,
+        place: 1,
+        title: b"minga".to_vec(),
+        path: b"~/code/minga".to_vec(),
+        composer_focused: 1,
+        composer_text: composer_text.to_vec(),
+        composer_target_label: b"minga".to_vec(),
+        provider_status: 1,
+        ..EmptyStateHome::default()
+    }
+}
+
+fn child() {
+    gtk::init().expect("GTK initializes on private Xvfb");
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+
+    let themes = bundled_themes().expect("bundled themes load");
+    let display = gdk::Display::default().expect("default display");
+    let _sheet = Stylesheet::install(&display, &themes[0].roles);
+
+    let sent_actions: Rc<RefCell<Vec<GuiAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = {
+        let sent_actions = Rc::clone(&sent_actions);
+        IntentSink::new(move |msg| {
+            if let Outbound::GuiAction(action) = msg {
+                sent_actions.borrow_mut().push(action.clone());
+            }
+            true
+        })
+    };
+
+    let surface = HomeSurface::new(sink);
+    let root = surface.widget();
+    let window = gtk::Window::builder()
+        .default_width(1160)
+        .default_height(820)
+        .child(&root)
+        .build();
+    window.present();
+
+    let mut model = Model::default();
+    let chrome = Chrome::default();
+    let initial = home_payload(b"alpha beta gamma");
+    let chrome = stage_home(&mut model, &chrome, 1, initial);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+
+    let composer_view: gtk::TextView =
+        find_descendant(&root).expect("HomeSurface contains composer TextView");
+    let buf = composer_view.buffer();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "alpha beta gamma"
+    );
+    sent_actions.borrow_mut().clear();
+
+    // 1. A supported replacement paste coalesces delete + insert into one change and never emits the intermediate deletion.
+    let clipboard = display.clipboard();
+    clipboard.set_text("delta");
+    buf.select_range(&buf.iter_at_offset(6), &buf.iter_at_offset(10));
+    buf.paste_clipboard(&clipboard, None, true);
+    pump_until(|| !sent_actions.borrow().is_empty());
+
+    assert_eq!(
+        sent_actions.borrow().as_slice(),
+        &[GuiAction::EmptyStateComposerChange {
+            text: b"alpha delta gamma".to_vec(),
+        }]
+    );
+    sent_actions.borrow_mut().clear();
+
+    // BEAM commits the valid replacement draft.
+    let committed_draft = home_payload(b"alpha delta gamma");
+    let chrome = stage_home(&mut model, &chrome, 2, committed_draft.clone());
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "alpha delta gamma"
+    );
+    sent_actions.borrow_mut().clear();
+
+    // 2. An oversized replacement paste over a selection emits only the oversized payload (never the shortened post-delete draft), so BEAM rejection restores "alpha delta gamma" intact.
+    let oversized = "x".repeat(MAX_COMPOSER_BYTES + 1_024);
+    clipboard.set_text(&oversized);
+    buf.select_range(&buf.iter_at_offset(6), &buf.iter_at_offset(11));
+    buf.paste_clipboard(&clipboard, None, true);
+    pump_until(|| !sent_actions.borrow().is_empty());
+
+    let actions = sent_actions.borrow();
+    assert_eq!(
+        actions.len(),
+        1,
+        "replacement paste must emit exactly one change, not the intermediate deletion: {actions:?}"
+    );
+    let GuiAction::EmptyStateComposerChange { text } = &actions[0] else {
+        panic!("expected EmptyStateComposerChange, got {:?}", actions[0]);
+    };
+    assert!(
+        text.len() > MAX_COMPOSER_BYTES,
+        "single emitted change must carry the oversized paste ({} bytes) so the BEAM rejects it before any deletion is accepted",
+        text.len()
+    );
+    drop(actions);
+
+    // BEAM rejects the oversized change, keeps "alpha delta gamma", and re-presents the committed frame.
+    let chrome = stage_home(&mut model, &chrome, 3, committed_draft);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "alpha delta gamma"
+    );
+}
