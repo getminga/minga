@@ -53,7 +53,8 @@ defmodule MingaEditor.Commands.Onboarding do
   def maybe_open_first_run(%EditorState{} = state, opts \\ []) do
     facts = build_first_run_facts(state, opts)
 
-    if Onboarding.should_auto_open?(facts) do
+    if state.workspace.buffers.active == nil and state.workspace.buffers.list == [] and
+         Onboarding.should_auto_open?(facts) do
       open(state,
         origin: :first_run,
         config_path: facts.config_path,

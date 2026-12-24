@@ -6,9 +6,9 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   """
 
   alias Minga.Config.OnboardingWriter
-  alias Minga.Keymap.Active
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.ShortcutDisplay
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias Minga.RenderModel.UI.Onboarding, as: OnboardingModel
   alias Minga.RenderModel.UI.Onboarding.AppearanceSection
   alias Minga.RenderModel.UI.Onboarding.EditingModelOption
@@ -44,8 +44,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
           }
         } = ctx
       ) do
-    trie = leader_trie(keymap_server(ctx))
-    plat = platform(ctx)
+    trie = EmptyStateBuilder.leader_trie(EmptyStateBuilder.keymap_server(ctx))
+    plat = EmptyStateBuilder.platform(ctx)
     build_model(onboarding, trie, plat)
   end
 
@@ -325,23 +325,4 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   @spec fallback_when_empty(String.t(), String.t()) :: String.t()
   defp fallback_when_empty("", fallback), do: fallback
   defp fallback_when_empty(value, _fallback), do: value
-
-  @spec platform(Context.t()) :: ShortcutDisplay.platform()
-  defp platform(%Context{intent: %{frame: %{capabilities: %{platform: plat}}}})
-       when plat in [:macos, :gtk4, :tui, :web, :headless],
-       do: plat
-
-  defp platform(%Context{}), do: :macos
-
-  @spec keymap_server(Context.t()) :: GenServer.server()
-  defp keymap_server(%Context{intent: %{frame: %{keymap_server: nil}}}), do: Active
-  defp keymap_server(%Context{intent: %{frame: %{keymap_server: server}}}), do: server
-  defp keymap_server(%Context{}), do: Active
-
-  @spec leader_trie(GenServer.server()) :: Bindings.node_t() | nil
-  defp leader_trie(keymap) do
-    Active.leader_trie(keymap)
-  catch
-    :exit, _ -> nil
-  end
 end

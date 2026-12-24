@@ -7,6 +7,7 @@ defmodule Minga.Config.OnboardingWriter do
 
   alias Minga.Config.Loader
   alias Minga.Config.Options
+  alias Minga.Config.Writer
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
   alias Minga.RenderModel.UI.Onboarding.Token
 
@@ -173,7 +174,7 @@ defmodule Minga.Config.OnboardingWriter do
       @managed_keys
       |> Enum.filter(&Map.has_key?(options, &1))
       |> Enum.map(fn key ->
-        "set :#{key}, #{format_value(Map.fetch!(options, key))}"
+        "set :#{key}, #{Writer.format_value(Map.fetch!(options, key))}"
       end)
 
     Enum.join([@begin_marker | lines] ++ [@end_marker], "\n")
@@ -232,7 +233,7 @@ defmodule Minga.Config.OnboardingWriter do
       %Token{text: "set", tone: :syntax_keyword},
       %Token{text: " :#{key}", tone: :syntax_constant},
       %Token{text: ", ", tone: :syntax_punctuation},
-      %Token{text: format_value(value), tone: value_tone(value)}
+      %Token{text: format_value_str(value), tone: value_tone(value)}
     ]
   end
 
@@ -247,13 +248,8 @@ defmodule Minga.Config.OnboardingWriter do
   defp preview_twist_kind(idx, total) when idx == total, do: :last
   defp preview_twist_kind(_idx, _total), do: :body
 
-  @spec format_value(term()) :: String.t()
-  defp format_value(value) when is_boolean(value), do: inspect(value)
-  defp format_value(value) when is_atom(value), do: inspect(value)
-  defp format_value(value) when is_binary(value), do: inspect(value)
-  defp format_value(value) when is_integer(value), do: Integer.to_string(value)
-  defp format_value(value) when is_float(value), do: Float.to_string(value)
-  defp format_value(value), do: inspect(value, limit: :infinity)
+  @spec format_value_str(term()) :: String.t()
+  defp format_value_str(value), do: Writer.format_value(value)
 
   @doc "Validates a managed option value using `Minga.Config.Options.validate_option/2`."
   @spec valid_option?(managed_key(), term()) :: boolean()
