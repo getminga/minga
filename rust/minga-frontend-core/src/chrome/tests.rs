@@ -4858,6 +4858,83 @@ mod shell {
         assert_eq!(menu.label, BAD);
         assert_eq!(menu.section, BAD);
     }
+
+    #[test]
+    fn shell_chrome_stages_largest_supported_v3_home_snapshot() {
+        let recent_files: Vec<EmptyStateItem> = (1..=9)
+            .map(|i| EmptyStateItem {
+                kind: ItemKind::RecentFile,
+                id: format!("recent-{i}").into_bytes(),
+                label: format!("file_{i}.ex").into_bytes(),
+                detail: b"lib/minga".to_vec(),
+                icon_kind: 1,
+                ..EmptyStateItem::default()
+            })
+            .collect();
+
+        let mut chats: Vec<EmptyStateItem> = (1..=50)
+            .map(|i| EmptyStateItem {
+                kind: ItemKind::RecentChat,
+                id: format!("task-session-{i}").into_bytes(),
+                label: format!("Chat {i}").into_bytes(),
+                snippet: b"Completed".to_vec(),
+                icon_kind: 4,
+                group: 2,
+                ..EmptyStateItem::default()
+            })
+            .collect();
+
+        chats.push(EmptyStateItem {
+            kind: ItemKind::Action,
+            id: b"action-agent_session_history".to_vec(),
+            label: b"All sessions".to_vec(),
+            icon_kind: 11,
+            ..EmptyStateItem::default()
+        });
+
+        let command = Command::GuiEmptyState(GuiEmptyState::Visible(EmptyStateHome {
+            version: 3,
+            place: 1,
+            title: b"minga".to_vec(),
+            path: b"~/code/minga".to_vec(),
+            focused_id: b"recent-1".to_vec(),
+            composer_focused: 1,
+            composer_text: vec![b'a'; 32_768],
+            composer_target_label: b"minga".to_vec(),
+            sections: vec![
+                EmptyStateSection {
+                    section_id: SectionId::RecentFiles,
+                    title: b"Recent files".to_vec(),
+                    items: recent_files,
+                    ..EmptyStateSection::default()
+                },
+                EmptyStateSection {
+                    section_id: SectionId::RecentChats,
+                    title: b"Recent chats".to_vec(),
+                    items: chats,
+                    ..EmptyStateSection::default()
+                },
+            ],
+            ..EmptyStateHome::default()
+        }));
+
+        let mut model = Model::new();
+        let chrome = stage(&mut model, &Chrome::default(), &keyframe(1, vec![command]))
+            .unwrap()
+            .chrome;
+
+        assert!(chrome.is_open(SurfaceKind::EmptyState));
+        let Some(GuiEmptyState::Visible(home)) = chrome.empty_state() else {
+            panic!("expected visible home");
+        };
+        assert_eq!(home.composer_text.len(), 32_768);
+        assert_eq!(home.sections[0].items.len(), 9);
+        assert_eq!(home.sections[1].items.len(), 51);
+        assert_eq!(
+            home.sections[1].items.last().map(|i| i.id.as_slice()),
+            Some(b"action-agent_session_history".as_slice())
+        );
+    }
 }
 
 /// A rows delta for resident window 1 that keeps its rows and carries `sections`.

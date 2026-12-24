@@ -1110,4 +1110,163 @@ mod tests {
             GuiEmptyState::Hidden => panic!("expected visible"),
         }
     }
+
+    fn push_str8(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.push(bytes.len() as u8);
+        out.extend_from_slice(bytes);
+    }
+
+    fn push_str16(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        out.extend_from_slice(bytes);
+    }
+
+    fn push_v3_item(
+        out: &mut Vec<u8>,
+        kind: u8,
+        id: &[u8],
+        label: &[u8],
+        detail: &[u8],
+        snippet: &[u8],
+        icon_kind: u8,
+    ) {
+        out.push(kind);
+        push_str8(out, id);
+        push_str16(out, label);
+        push_str16(out, detail);
+        push_str16(out, b"now"); // meta
+        push_str8(out, b""); // jump_key
+        push_str8(out, b""); // chord
+        push_str8(out, b""); // icon
+        out.extend_from_slice(&0u32.to_be_bytes()); // icon_color
+        out.push(icon_kind);
+        out.push(0); // state_code
+        out.push(2); // group: earlier
+        out.push(0); // flags
+        out.extend_from_slice(&0u16.to_be_bytes()); // needs_you_count
+        out.extend_from_slice(&0u16.to_be_bytes()); // working_count
+        push_str8(out, b""); // branch
+        out.extend_from_slice(&0u32.to_be_bytes()); // changed_count
+        out.extend_from_slice(&0u16.to_be_bytes()); // open_files_count
+        push_str8(out, b""); // git_status
+        push_str8(out, b""); // line_hint
+        push_str16(out, detail); // dir_path
+        push_str16(out, label); // filename
+        out.extend_from_slice(&0u16.to_be_bytes()); // error_count
+        push_str8(out, b"now"); // recency_label
+        push_str8(out, b"minga"); // target_label
+        push_str16(out, snippet); // snippet
+    }
+
+    #[test]
+    fn decodes_largest_supported_v3_snapshot_within_65535_bytes() {
+        let mut bytes = vec![3, 1]; // version 3, place project
+        push_str16(&mut bytes, b"minga");
+        push_str16(&mut bytes, b"~/code/minga");
+        push_str8(&mut bytes, b"minga");
+        push_str16(&mut bytes, b"main");
+        bytes.extend_from_slice(&3u32.to_be_bytes());
+        push_str8(&mut bytes, b"2 h ago");
+        push_str16(&mut bytes, b"");
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        push_str16(&mut bytes, b"Review 1 file");
+        push_str8(&mut bytes, b"SPC a r");
+        push_str16(&mut bytes, b"main");
+        push_str16(&mut bytes, b"");
+        push_str8(&mut bytes, b"recent-1");
+        bytes.push(1); // composer_focused
+        let draft = vec![b'a'; 32_768];
+        push_str16(&mut bytes, &draft);
+        push_str8(&mut bytes, b"minga");
+        bytes.push(0); // composer_is_scratch
+        push_str16(&mut bytes, b"Ask Minga anything");
+        push_str8(&mut bytes, b"");
+        push_str16(&mut bytes, b"Sonnet 5");
+        push_str8(&mut bytes, b"Low");
+        bytes.push(1); // provider_status = connected
+        push_str16(&mut bytes, b"");
+        bytes.push(3); // 3 sections: Next, Recent files, Recent chats
+
+        // Next (4 items)
+        bytes.push(6);
+        push_str8(&mut bytes, b"Next");
+        push_str16(&mut bytes, b"");
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.push(4);
+        for i in 1..=4 {
+            push_v3_item(
+                &mut bytes,
+                2,
+                format!("action-{i}").as_bytes(),
+                b"Action",
+                b"",
+                b"",
+                5,
+            );
+        }
+
+        // Recent files (9 items)
+        bytes.push(1);
+        push_str8(&mut bytes, b"Recent files");
+        push_str16(&mut bytes, b"None.");
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.push(9);
+        for i in 1..=9 {
+            push_v3_item(
+                &mut bytes,
+                1,
+                format!("recent-{i}").as_bytes(),
+                format!("file_{i}.ex").as_bytes(),
+                b"lib/minga",
+                b"",
+                1,
+            );
+        }
+
+        // Recent chats (50 chats + All sessions = 51 items)
+        bytes.push(7);
+        push_str8(&mut bytes, b"Recent chats");
+        push_str16(&mut bytes, b"No conversations yet.");
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.push(51);
+        for i in 1..=50 {
+            push_v3_item(
+                &mut bytes,
+                6,
+                format!("task-session-{i}").as_bytes(),
+                format!("Chat {i}").as_bytes(),
+                b"Done",
+                b"Completed task",
+                4,
+            );
+        }
+        push_v3_item(
+            &mut bytes,
+            2,
+            b"action-agent_session_history",
+            b"All sessions",
+            b"",
+            b"",
+            11,
+        );
+
+        assert!(bytes.len() <= u16::MAX as usize);
+        let mut cursor = Cursor::new(&bytes);
+        let decoded = decode(&mut cursor).expect("largest supported v3 snapshot decodes");
+        assert!(cursor.is_at_end());
+        match decoded {
+            GuiEmptyState::Visible(home) => {
+                assert_eq!(home.composer_text.len(), 32_768);
+                assert_eq!(home.sections.len(), 3);
+                assert_eq!(home.sections[1].items.len(), 9);
+                assert_eq!(home.sections[2].items.len(), 51);
+                assert_eq!(
+                    home.sections[2].items.last().map(|i| i.id.as_slice()),
+                    Some(b"action-agent_session_history".as_slice())
+                );
+            }
+            GuiEmptyState::Hidden => panic!("expected visible"),
+        }
+    }
 }

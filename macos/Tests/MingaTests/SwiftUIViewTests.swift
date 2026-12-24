@@ -4047,6 +4047,60 @@ struct HomeHubViewTests {
         #expect(twoColChats.frame[0] >= twoColComposer.frame[0] + twoColComposer.frame[2])
         #expect(twoColChats.frame[3] >= Double(HomeMetrics.chatsMinHeight))
     }
+
+    @Test("Home renders a 32,768-byte composer draft alongside bounded recent chats and keeps All sessions")
+    @MainActor func largeComposerAndBoundedRecentChats() throws {
+        let largeDraft = String(repeating: "a", count: 32_768)
+        let chats: [EmptyStateItemModel] = (1...50).map { i in
+            EmptyStateItemModel(
+                kind: EmptyStateItemKind.recentChat.rawValue,
+                itemId: "task-session-\(i)",
+                label: "Chat \(i)",
+                detail: "Done",
+                jumpKey: "",
+                chord: "",
+                icon: "",
+                iconColor: nil,
+                iconKind: EmptyStateIconKind.chat.rawValue,
+                group: EmptyStateChatGroup.earlier.rawValue
+            )
+        } + [
+            EmptyStateItemModel(
+                kind: EmptyStateItemKind.action.rawValue,
+                itemId: "action-agent_session_history",
+                label: "All sessions",
+                detail: "",
+                jumpKey: "",
+                chord: "SPC '",
+                icon: "",
+                iconColor: nil,
+                iconKind: EmptyStateIconKind.sessions.rawValue
+            )
+        ]
+
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            composerFocused: true,
+            composerText: largeDraft,
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recentChats.rawValue,
+                    title: "Recent chats",
+                    items: chats
+                )
+            ]
+        ))
+
+        let strings = try textStrings(in: EmptyStateView(state: state, sendAction: nil).environment(\.themeColors, ThemeColors()))
+        #expect(strings.contains(largeDraft))
+        #expect(strings.filter { $0 == "All sessions" }.count == 1)
+    }
 }
 
 // MARK: - Window-level NewProjectModalView (#6094)
