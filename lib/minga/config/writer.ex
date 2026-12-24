@@ -27,6 +27,11 @@ defmodule Minga.Config.Writer do
           exists?: boolean(),
           stat: File.Stat.t() | nil
         }
+  @type preflight_result :: %{
+          target_info: target_info(),
+          expected_bytes: binary(),
+          write_needed?: boolean()
+        }
   @type state :: %{
           path: String.t(),
           values: %{option_name() => term()},
@@ -82,9 +87,9 @@ defmodule Minga.Config.Writer do
     :exit, reason -> {:error, {:writer_exited, reason}}
   end
 
-  @doc "Checks that `server` is running, manages `expected_path` when given, and returns the inspected target."
+  @doc "Checks that `server` is running, manages `expected_path` when given, and prepares native staging checks."
   @spec preflight_clear(GenServer.server(), [option_name()], String.t() | nil) ::
-          {:ok, target_info()} | {:error, term()}
+          {:ok, preflight_result()} | {:error, term()}
   def preflight_clear(server, names, expected_path \\ nil) when is_list(names) do
     GenServer.call(server, {:preflight_clear, names, expected_path}, :infinity)
   catch
@@ -171,12 +176,18 @@ defmodule Minga.Config.Writer do
   def handle_call({:preflight_clear, names, expected_path}, _from, state) do
     remaining = Map.drop(state.values, names)
     write_needed? = remaining != state.values or state.dirty?
+    expected_bytes = render_values(remaining)
 
     reply =
       with :ok <- verify_expected_path(state.path, expected_path),
            {:ok, target_info} <- inspect_target(state.path),
-           :ok <- check_clear_preflight(target_info, write_needed?) do
-        {:ok, target_info}
+           :ok <- check_clear_preflight(target_info, write_needed?, expected_bytes) do
+        {:ok,
+         %{
+           target_info: target_info,
+           expected_bytes: expected_bytes,
+           write_needed?: write_needed?
+         }}
       end
 
     {:reply, reply, state}
@@ -315,13 +326,18 @@ defmodule Minga.Config.Writer do
 
   @spec write_target_values(target_info(), %{option_name() => term()}) :: :ok | {:error, term()}
   defp write_target_values(target_info, values) do
+    write_target_preserving(target_info, render_values(values))
+  end
+
+  @spec render_values(%{option_name() => term()}) :: binary()
+  defp render_values(values) do
     body =
       values
       |> Enum.sort_by(fn {name, _value} -> Atom.to_string(name) end)
       |> Enum.map(fn {name, value} -> "set :#{name}, #{format_value(value)}\n" end)
       |> IO.iodata_to_binary()
 
-    write_target_preserving(target_info, @generated_header <> body)
+    @generated_header <> body
   end
 
   @doc "Resolves symlinks and checks that `path` is missing or a writable, single-link regular file."
@@ -343,51 +359,115 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @doc "Checks whether `target_path` on disk holds a valid generated overlay with none of `cleared_keys` present."
-  @spec verify_cleared_overlay(String.t(), WriteTarget.stamp() | nil, [option_name()]) ::
-          :committed | :not_committed | :ambiguous
-  def verify_cleared_overlay(target_path, pre_clear_stamp, cleared_keys)
-      when is_binary(target_path) and is_list(cleared_keys) do
-    case File.lstat(target_path, time: :posix) do
-      {:error, :enoent} ->
-        if pre_clear_stamp == nil, do: :not_committed, else: :ambiguous
+  @doc "Verifies whether `gui_settings_path` on disk committed exact `expected_bytes` while preserving target identity."
+  @spec verify_cleared_overlay(
+          String.t(),
+          target_info(),
+          WriteTarget.stamp() | nil,
+          binary(),
+          term()
+        ) :: :committed | :not_committed | :ambiguous
+  def verify_cleared_overlay(
+        gui_settings_path,
+        expected_target,
+        pre_clear_stamp,
+        expected_bytes,
+        clear_reason
+      )
+      when is_binary(gui_settings_path) and is_binary(expected_bytes) do
+    case inspect_target(gui_settings_path) do
+      {:ok, %{exists?: false} = current} ->
+        classify_missing_overlay(current, expected_target, pre_clear_stamp, clear_reason)
 
-      {:ok, %File.Stat{type: :regular} = stat} ->
-        current_stamp = WriteTarget.regular_stamp(stat)
+      {:ok, %{exists?: true} = current} ->
+        classify_existing_overlay(
+          current,
+          expected_target,
+          pre_clear_stamp,
+          expected_bytes,
+          clear_reason
+        )
 
-        if pre_clear_stamp != nil and current_stamp == pre_clear_stamp do
-          :not_committed
-        else
-          verify_cleared_overlay_contents(target_path, cleared_keys)
-        end
-
-      _other ->
+      {:error, _reason} ->
         :ambiguous
     end
   end
 
-  @spec verify_cleared_overlay_contents(String.t(), [option_name()]) :: :committed | :ambiguous
-  defp verify_cleared_overlay_contents(target_path, cleared_keys) do
-    case File.read(target_path) do
-      {:ok, content} -> check_overlay_content(content, cleared_keys)
-      {:error, _reason} -> :ambiguous
-    end
-  end
-
-  @spec check_overlay_content(String.t(), [option_name()]) :: :committed | :ambiguous
-  defp check_overlay_content(content, cleared_keys) do
-    if String.starts_with?(content, @generated_header) and
-         not contains_cleared_key?(content, cleared_keys) do
-      :committed
+  @spec classify_missing_overlay(target_info(), target_info(), WriteTarget.stamp() | nil, term()) ::
+          :not_committed | :ambiguous
+  defp classify_missing_overlay(current, expected_target, nil, :noproc) do
+    if current.target_path == expected_target.target_path and
+         current.symlink? == expected_target.symlink? do
+      :not_committed
     else
       :ambiguous
     end
   end
 
-  @spec contains_cleared_key?(String.t(), [option_name()]) :: boolean()
-  defp contains_cleared_key?(content, cleared_keys) do
-    parsed = parse_existing_values(content)
-    Enum.any?(cleared_keys, &Map.has_key?(parsed, &1))
+  defp classify_missing_overlay(_current, _expected_target, _pre_clear_stamp, _clear_reason),
+    do: :ambiguous
+
+  @spec classify_existing_overlay(
+          target_info(),
+          target_info(),
+          WriteTarget.stamp() | nil,
+          binary(),
+          term()
+        ) :: :committed | :not_committed | :ambiguous
+  defp classify_existing_overlay(
+         current,
+         expected_target,
+         pre_clear_stamp,
+         expected_bytes,
+         clear_reason
+       ) do
+    with :ok <- check_target_place(current, expected_target),
+         {:ok, content} <- File.read(current.target_path) do
+      decide_existing_overlay(
+        WriteTarget.regular_stamp(current.stat),
+        pre_clear_stamp,
+        content,
+        expected_bytes,
+        clear_reason
+      )
+    else
+      _mismatch -> :ambiguous
+    end
+  end
+
+  @spec check_target_place(target_info(), target_info()) :: :ok | {:error, :mismatch}
+  defp check_target_place(current, expected) do
+    if current.target_path == expected.target_path and current.symlink? == expected.symlink?,
+      do: :ok,
+      else: {:error, :mismatch}
+  end
+
+  @spec decide_existing_overlay(
+          WriteTarget.stamp(),
+          WriteTarget.stamp() | nil,
+          binary(),
+          binary(),
+          term()
+        ) :: :committed | :not_committed | :ambiguous
+  defp decide_existing_overlay(
+         current_stamp,
+         pre_clear_stamp,
+         content,
+         expected_bytes,
+         clear_reason
+       ) do
+    stamp_advanced? = pre_clear_stamp == nil or current_stamp != pre_clear_stamp
+
+    cond do
+      stamp_advanced? and content == expected_bytes ->
+        :committed
+
+      clear_reason == :noproc and pre_clear_stamp != nil and current_stamp == pre_clear_stamp ->
+        :not_committed
+
+      true ->
+        :ambiguous
+    end
   end
 
   @doc "Checks that the target directory (or nearest existing ancestor for creates) is writable."
@@ -431,7 +511,7 @@ defmodule Minga.Config.Writer do
        ) do
     check_fn = fn ->
       with :ok <- run_before_commit(opts),
-           :ok <- verify_target_for_commit(target_info) do
+           :ok <- verify_target_for_commit(target_info, opts) do
         {:ok, :verified}
       end
     end
@@ -511,6 +591,15 @@ defmodule Minga.Config.Writer do
     end
   end
 
+  @spec identity_matches?(boolean(), File.Stat.t() | nil, File.Stat.t() | nil) :: boolean()
+  defp identity_matches?(false, _expected_stat, _current_stat), do: true
+
+  defp identity_matches?(true, %File.Stat{} = expected_stat, %File.Stat{} = current_stat) do
+    FileIdentity.from_stat(expected_stat) == FileIdentity.from_stat(current_stat)
+  end
+
+  defp identity_matches?(_exists?, _expected_stat, _current_stat), do: false
+
   @spec verify_expected_path(String.t(), String.t() | nil) :: :ok | {:error, term()}
   defp verify_expected_path(_state_path, nil), do: :ok
 
@@ -535,15 +624,67 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec check_clear_preflight(target_info(), boolean()) :: :ok | {:error, term()}
-  defp check_clear_preflight(%{exists?: true} = target_info, _write_needed?),
-    do: ensure_writable_parent(target_info)
+  @spec check_clear_preflight(target_info(), boolean(), binary()) :: :ok | {:error, term()}
+  defp check_clear_preflight(%{exists?: true} = target_info, _write_needed?, expected_bytes) do
+    with :ok <- ensure_writable_parent(target_info) do
+      preflight_native_prepare(target_info, expected_bytes)
+    end
+  end
 
-  defp check_clear_preflight(%{exists?: false} = target_info, true),
-    do: ensure_writable_parent(target_info)
+  defp check_clear_preflight(%{exists?: false} = target_info, true, expected_bytes) do
+    with :ok <- ensure_writable_parent(target_info) do
+      maybe_preflight_native_prepare(target_info, expected_bytes)
+    end
+  end
 
-  defp check_clear_preflight(%{exists?: false, target_path: target_path}, false) do
+  defp check_clear_preflight(%{exists?: false, target_path: target_path}, false, _expected_bytes) do
     if parent_dir_or_missing?(target_path), do: :ok, else: {:error, :enotdir}
+  end
+
+  @spec maybe_preflight_native_prepare(target_info(), binary()) :: :ok | {:error, term()}
+  defp maybe_preflight_native_prepare(%{target_path: target_path} = target_info, expected_bytes) do
+    if File.dir?(Path.dirname(target_path)) do
+      preflight_native_prepare(target_info, expected_bytes)
+    else
+      check_safe_staging_ancestor(Path.dirname(target_path))
+    end
+  end
+
+  @spec preflight_native_prepare(target_info(), binary()) :: :ok | {:error, term()}
+  defp preflight_native_prepare(%{target_path: target_path}, bytes) do
+    stage_name = unique_stage_name(target_path)
+    sync = Application.get_env(:minga, :storage_default_synchronous, :full)
+
+    case NativeAtomicSave.write(
+           target_path,
+           stage_name,
+           bytes,
+           :replace,
+           [synchronous: sync],
+           fn -> {:error, :preflight_ok} end
+         ) do
+      {:error, :preflight_ok} -> :ok
+      {:error, reason} -> {:error, reason}
+      {:ok, _evidence, _cleanup} -> :ok
+    end
+  end
+
+  @spec check_safe_staging_ancestor(String.t()) :: :ok | {:error, term()}
+  defp check_safe_staging_ancestor(dir) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory, mode: mode}} ->
+        if band(mode, 0o022) == 0, do: :ok, else: {:error, :unsafe_staging}
+
+      {:ok, %File.Stat{}} ->
+        {:error, :enotdir}
+
+      {:error, :enoent} ->
+        parent = Path.dirname(dir)
+        if parent == dir, do: {:error, :enoent}, else: check_safe_staging_ancestor(parent)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @spec check_writable_directory(String.t()) :: :ok | {:error, term()}
@@ -588,7 +729,7 @@ defmodule Minga.Config.Writer do
 
   @spec link_status(String.t()) :: {:ok, boolean()} | {:error, term()}
   defp link_status(path) do
-    case File.lstat(path) do
+    case File.lstat(path, time: :posix) do
       {:ok, %File.Stat{type: :symlink}} -> {:ok, true}
       {:ok, _stat} -> {:ok, false}
       {:error, :enoent} -> {:ok, false}
@@ -617,9 +758,18 @@ defmodule Minga.Config.Writer do
 
   @spec split_anchor(String.t()) :: {String.t(), [String.t()]}
   defp split_anchor(path) do
-    case Path.split(path) do
+    case split_preserving_trailing_slash(path) do
       [anchor | parts] -> {anchor, parts}
       [] -> {path, []}
+    end
+  end
+
+  @spec split_preserving_trailing_slash(String.t()) :: [String.t()]
+  defp split_preserving_trailing_slash(path) do
+    if String.ends_with?(path, "/") and path != "/" do
+      Path.split(path <> ".")
+    else
+      Path.split(path)
     end
   end
 
@@ -640,7 +790,7 @@ defmodule Minga.Config.Writer do
   defp resolve_components([part | rest], current, depth, through_leaf_symlink?) do
     candidate = Path.join(current, part)
 
-    case File.lstat(candidate) do
+    case File.lstat(candidate, time: :posix) do
       {:ok, %File.Stat{type: :symlink}} ->
         resolve_symlink_component(candidate, current, rest, depth, through_leaf_symlink?)
 
@@ -675,10 +825,11 @@ defmodule Minga.Config.Writer do
       {:ok, target} ->
         case Path.type(target) do
           :relative ->
-            resolve_components(Path.split(target) ++ rest, current, depth + 1, leaf_link?)
+            link_parts = split_preserving_trailing_slash(target)
+            resolve_components(link_parts ++ rest, current, depth + 1, leaf_link?)
 
           _absolute ->
-            {anchor, link_parts} = target |> Path.absname(current) |> split_anchor()
+            {anchor, link_parts} = split_anchor(target)
             resolve_components(link_parts ++ rest, anchor, depth + 1, leaf_link?)
         end
 
@@ -702,7 +853,7 @@ defmodule Minga.Config.Writer do
   @spec inspect_resolved_target(String.t()) ::
           {:ok, boolean(), File.Stat.t() | nil} | {:error, term()}
   defp inspect_resolved_target(target_path) do
-    case File.lstat(target_path) do
+    case File.lstat(target_path, time: :posix) do
       {:ok, %File.Stat{type: :regular} = stat} ->
         validate_regular_target(stat)
 
@@ -747,38 +898,89 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec verify_target_for_commit(target_info()) :: :ok | {:error, term()}
-  defp verify_target_for_commit(%{
-         requested_path: requested_path,
-         target_path: expected_target_path,
-         symlink?: expected_symlink?,
-         exists?: expected_exists?,
-         stat: expected_stat
-       }) do
+  @spec verify_target_for_commit(target_info(), keyword()) :: :ok | {:error, term()}
+  defp verify_target_for_commit(
+         %{
+           requested_path: requested_path,
+           target_path: expected_target_path,
+           symlink?: expected_symlink?,
+           exists?: expected_exists?,
+           stat: expected_stat
+         },
+         opts
+       ) do
     case inspect_target(requested_path) do
       {:ok, current} ->
-        if current.target_path == expected_target_path and
-             current.symlink? == expected_symlink? and
-             current.exists? == expected_exists? and
-             identity_matches?(expected_exists?, expected_stat, current.stat) do
-          :ok
-        else
-          {:error, :write_target_changed}
-        end
+        verify_current_target_matches(
+          current,
+          expected_target_path,
+          expected_symlink?,
+          expected_exists?,
+          expected_stat,
+          opts
+        )
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  @spec identity_matches?(boolean(), File.Stat.t() | nil, File.Stat.t() | nil) :: boolean()
-  defp identity_matches?(false, _expected_stat, _current_stat), do: true
-
-  defp identity_matches?(true, %File.Stat{} = expected_stat, %File.Stat{} = current_stat) do
-    FileIdentity.from_stat(expected_stat) == FileIdentity.from_stat(current_stat)
+  @spec verify_current_target_matches(
+          target_info(),
+          String.t(),
+          boolean(),
+          boolean(),
+          File.Stat.t() | nil,
+          keyword()
+        ) :: :ok | {:error, :write_target_changed}
+  defp verify_current_target_matches(
+         current,
+         expected_target_path,
+         expected_symlink?,
+         expected_exists?,
+         expected_stat,
+         opts
+       ) do
+    if current.target_path == expected_target_path and
+         current.symlink? == expected_symlink? and
+         current.exists? == expected_exists? and
+         revision_matches?(expected_exists?, expected_stat, current, opts) do
+      :ok
+    else
+      {:error, :write_target_changed}
+    end
   end
 
-  defp identity_matches?(_exists?, _expected_stat, _current_stat), do: false
+  @spec revision_matches?(boolean(), File.Stat.t() | nil, target_info(), keyword()) :: boolean()
+  defp revision_matches?(false, _expected_stat, _current, _opts), do: true
+
+  defp revision_matches?(
+         true,
+         %File.Stat{} = expected_stat,
+         %{target_path: target_path, stat: %File.Stat{} = current_stat},
+         opts
+       ) do
+    expected_stamp =
+      Keyword.get(opts, :expected_stamp) || WriteTarget.regular_stamp(expected_stat)
+
+    expected_hash = Keyword.get(opts, :expected_content_hash)
+
+    FileIdentity.from_stat(expected_stat) == FileIdentity.from_stat(current_stat) and
+      WriteTarget.regular_stamp(current_stat) == expected_stamp and
+      content_hash_matches?(target_path, expected_hash)
+  end
+
+  defp revision_matches?(_exists?, _expected_stat, _current, _opts), do: false
+
+  @spec content_hash_matches?(String.t(), binary() | nil) :: boolean()
+  defp content_hash_matches?(_target_path, nil), do: true
+
+  defp content_hash_matches?(target_path, expected_hash) when is_binary(expected_hash) do
+    case File.read(target_path) do
+      {:ok, bytes} -> :crypto.hash(:sha256, bytes) == expected_hash
+      {:error, _reason} -> false
+    end
+  end
 
   @spec unique_stage_name(String.t()) :: String.t()
   defp unique_stage_name(target_path) do

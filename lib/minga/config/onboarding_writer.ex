@@ -23,11 +23,13 @@ defmodule Minga.Config.OnboardingWriter do
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
   @type options_map :: %{optional(managed_key()) => term()}
   @type snapshot_entry :: %{
-          target_path: String.t(),
-          symlink?: boolean(),
-          bytes: binary(),
-          stat: File.Stat.t(),
-          identity: FileIdentity.t()
+          required(:target_path) => String.t(),
+          required(:symlink?) => boolean(),
+          required(:bytes) => binary(),
+          required(:stat) => File.Stat.t(),
+          required(:identity) => FileIdentity.t(),
+          optional(:stamp) => WriteTarget.stamp(),
+          optional(:content_hash) => binary()
         }
   @type snapshot ::
           {:existing, snapshot_entry()}
@@ -119,20 +121,24 @@ defmodule Minga.Config.OnboardingWriter do
          symlink?: symlink?,
          stat: stat
        }) do
-    case File.read(target_path) do
-      {:ok, bytes} ->
-        {:ok,
-         {:existing,
-          %{
-            target_path: target_path,
-            symlink?: symlink?,
-            bytes: bytes,
-            stat: stat,
-            identity: FileIdentity.from_stat(stat)
-          }}}
+    stamp = WriteTarget.regular_stamp(stat)
 
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, bytes} <- File.read(target_path),
+         {:ok, ^stamp} <- WriteTarget.file_stamp(target_path) do
+      {:ok,
+       {:existing,
+        %{
+          target_path: target_path,
+          symlink?: symlink?,
+          bytes: bytes,
+          stat: stat,
+          identity: FileIdentity.from_stat(stat),
+          stamp: stamp,
+          content_hash: :crypto.hash(:sha256, bytes)
+        }}}
+    else
+      {:ok, _changed_stamp} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -175,20 +181,50 @@ defmodule Minga.Config.OnboardingWriter do
       )
       when is_binary(path) and is_binary(expected_target_path) and is_binary(bytes) and
              is_list(opts) do
+    receipt = Keyword.get(opts, :expected_receipt)
+
     with {:ok, current} <- Writer.inspect_target(path),
          :ok <-
            verify_restore_existing(
              current,
              expected_target_path,
              expected_symlink?,
-             Keyword.get(opts, :expected_receipt)
+             receipt
            ) do
-      Writer.write_target_preserving(current, bytes, original_stat)
+      restore_preserving_with_receipt(current, bytes, original_stat, receipt)
     end
   end
 
   def restore(path, {:existing, bytes}, _opts) when is_binary(path) and is_binary(bytes) do
     atomic_write(path, bytes)
+  end
+
+  @spec restore_preserving_with_receipt(
+          Writer.target_info(),
+          binary(),
+          File.Stat.t(),
+          write_receipt() | nil
+        ) :: :ok | {:error, term()}
+  defp restore_preserving_with_receipt(current, bytes, original_stat, nil) do
+    Writer.write_target_preserving(current, bytes, original_stat)
+  end
+
+  defp restore_preserving_with_receipt(
+         current,
+         bytes,
+         original_stat,
+         %{stamp: stamp, content_hash: content_hash}
+       ) do
+    case Writer.write_target_preserving(
+           current,
+           bytes,
+           original_stat,
+           expected_stamp: stamp,
+           expected_content_hash: content_hash
+         ) do
+      {:error, :write_target_changed} -> {:error, :rollback_conflict}
+      other -> other
+    end
   end
 
   @spec verify_restore_missing(Writer.target_info(), write_receipt() | nil) ::
@@ -317,7 +353,7 @@ defmodule Minga.Config.OnboardingWriter do
 
     with {:ok, target_info} <- Writer.inspect_target(path),
          :ok <- verify_expected_snapshot(target_info, expected_snapshot) do
-      write_to_target(target_info, mode, options)
+      write_to_target(target_info, mode, options, expected_snapshot, opts)
     end
   end
 
@@ -340,48 +376,126 @@ defmodule Minga.Config.OnboardingWriter do
            symlink?: symlink?,
            stat: %File.Stat{} = stat
          },
-         {:existing, %{target_path: target_path, symlink?: symlink?, identity: identity}}
+         {:existing, %{target_path: target_path, symlink?: symlink?, identity: identity} = entry}
        ) do
-    if FileIdentity.from_stat(stat) == identity, do: :ok, else: {:error, :write_target_changed}
+    if FileIdentity.from_stat(stat) == identity and
+         snapshot_revision_matches?(target_path, stat, entry),
+       do: :ok,
+       else: {:error, :write_target_changed}
   end
 
   defp verify_expected_snapshot(_target_info, _expected_snapshot),
     do: {:error, :write_target_changed}
 
-  @spec write_to_target(Writer.target_info(), :managed | :minimal, options_map()) ::
-          {:ok, write_receipt() | nil} | {:error, term()}
-  defp write_to_target(%{exists?: true}, :minimal, _options), do: {:ok, nil}
-
-  defp write_to_target(%{exists?: false} = target_info, :minimal, _options) do
-    commit_and_build_receipt(target_info, generate_minimal_default())
+  @spec snapshot_revision_matches?(String.t(), File.Stat.t(), snapshot_entry()) :: boolean()
+  defp snapshot_revision_matches?(target_path, stat, %{stamp: stamp, content_hash: hash}) do
+    WriteTarget.regular_stamp(stat) == stamp and
+      case File.read(target_path) do
+        {:ok, bytes} -> :crypto.hash(:sha256, bytes) == hash
+        {:error, _reason} -> false
+      end
   end
 
-  defp write_to_target(%{exists?: false} = target_info, :managed, options) do
-    commit_and_build_receipt(target_info, generate_fresh(options))
+  defp snapshot_revision_matches?(_target_path, _stat, _entry), do: true
+
+  @spec write_to_target(
+          Writer.target_info(),
+          :managed | :minimal,
+          options_map(),
+          snapshot() | nil,
+          keyword()
+        ) ::
+          {:ok, write_receipt() | nil} | {:error, term()}
+  defp write_to_target(%{exists?: true}, :minimal, _options, _expected_snapshot, _opts),
+    do: {:ok, nil}
+
+  defp write_to_target(
+         %{exists?: false} = target_info,
+         :minimal,
+         _options,
+         _expected_snapshot,
+         opts
+       ) do
+    commit_and_build_receipt(
+      target_info,
+      generate_minimal_default(),
+      Keyword.take(opts, [:before_commit])
+    )
   end
 
   defp write_to_target(
-         %{exists?: true, target_path: target_path} = target_info,
+         %{exists?: false} = target_info,
          :managed,
-         options
+         options,
+         _expected_snapshot,
+         opts
        ) do
+    commit_and_build_receipt(
+      target_info,
+      generate_fresh(options),
+      Keyword.take(opts, [:before_commit])
+    )
+  end
+
+  defp write_to_target(
+         %{exists?: true} = target_info,
+         :managed,
+         options,
+         {:existing, %{bytes: existing, stamp: stamp, content_hash: hash}},
+         opts
+       ) do
+    write_opts =
+      Keyword.merge(
+        Keyword.take(opts, [:before_commit]),
+        expected_stamp: stamp,
+        expected_content_hash: hash
+      )
+
+    commit_and_build_receipt(
+      target_info,
+      merge_existing(existing, options),
+      write_opts
+    )
+  end
+
+  defp write_to_target(
+         %{exists?: true, target_path: target_path, stat: stat} = target_info,
+         :managed,
+         options,
+         _expected_snapshot,
+         opts
+       ) do
+    stamp = WriteTarget.regular_stamp(stat)
+
     case File.read(target_path) do
       {:ok, existing} ->
-        commit_and_build_receipt(target_info, merge_existing(existing, options))
+        write_opts =
+          Keyword.merge(
+            Keyword.take(opts, [:before_commit]),
+            expected_stamp: stamp,
+            expected_content_hash: :crypto.hash(:sha256, existing)
+          )
+
+        commit_and_build_receipt(
+          target_info,
+          merge_existing(existing, options),
+          write_opts
+        )
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  @spec commit_and_build_receipt(Writer.target_info(), binary()) ::
+  @spec commit_and_build_receipt(Writer.target_info(), binary(), keyword()) ::
           {:ok, write_receipt()} | {:error, term()}
   defp commit_and_build_receipt(
          %{requested_path: requested_path, target_path: target_path, symlink?: symlink?} =
            target_info,
-         bytes
+         bytes,
+         write_opts
        ) do
-    with :ok <- Writer.write_target_preserving(target_info, bytes),
+    with :ok <- Writer.write_target_preserving(target_info, bytes, nil, write_opts),
          {:ok, stamp} <- WriteTarget.file_stamp(target_path) do
       {:ok,
        %{

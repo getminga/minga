@@ -29,5 +29,35 @@ defmodule Minga.Config.OnboardingWriterAclTest do
       assert {:error, :unsupported_acl} = Writer.clear_options(writer, [:theme])
       assert File.read!(gui_path) =~ "set :theme, :catppuccin_latte"
     end
+
+    test "Finish leaves config.exs inode untouched when gui_settings.exs has an unsupported macOS ACL",
+         %{tmp_dir: tmp_dir} do
+      config_path = Path.join(tmp_dir, "config.exs")
+      gui_path = Path.join(tmp_dir, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.chmod!(config_path, 0o600)
+      original_inode = File.stat!(config_path).inode
+
+      File.write!(gui_path, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      File.chmod!(gui_path, 0o600)
+      assert {_, 0} = System.cmd("/bin/chmod", ["+a", "everyone allow read", gui_path])
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      effect =
+        MingaEditor.Effects.OnboardingSave.request(
+          config_path,
+          gui_path,
+          %{theme: :astrodark},
+          writer
+        )
+
+      assert {:error, {:save_error, msg}} = MingaEditor.Effects.OnboardingSave.run(effect.effect)
+      assert msg =~ "access control lists"
+      assert File.stat!(config_path).inode == original_inode
+      assert File.read!(config_path) == original_config
+    end
   end
 end

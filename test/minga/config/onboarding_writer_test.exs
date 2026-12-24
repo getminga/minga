@@ -295,6 +295,55 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert File.read!(missing_path) == "user created\n"
     end
 
+    test "write_with_receipt/2 refuses an in-place edit (same inode, newer bytes) after snapshot" do
+      root = tmp_dir("onboarding-inplace-edit")
+      path = Path.join(root, "config.exs")
+      initial = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(path, initial)
+      inode = File.stat!(path).inode
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Same-inode in-place overwrite between snapshot and write_with_receipt.
+      external_edit =
+        "use Minga.Config\n# external in-place edit\nset :theme, :catppuccin_frappe\n"
+
+      File.write!(path, external_edit)
+      assert File.stat!(path).inode == inode
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      assert File.read!(path) == external_edit
+
+      # Same-inode, identical-length in-place overwrite during native prepare check is also refused.
+      path2 = Path.join(root, "config2.exs")
+      orig2 = "use Minga.Config\nset :theme, :catppuccin_aaaaa\n"
+      same_len_edit = "use Minga.Config\nset :theme, :catppuccin_bbbbb\n"
+      assert byte_size(orig2) == byte_size(same_len_edit)
+      File.write!(path2, orig2)
+      inode2 = File.stat!(path2).inode
+
+      assert {:ok, snap2} = OnboardingWriter.snapshot(path2)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path2,
+                 mode: :managed,
+                 expected_snapshot: snap2,
+                 before_commit: fn ->
+                   File.write!(path2, same_len_edit)
+                   assert File.stat!(path2).inode == inode2
+                 end
+               )
+
+      assert File.read!(path2) == same_len_edit
+    end
+
     test "restore/2 refuses without clobbering when target is swapped to symlink, hard link, or read-only file" do
       root = tmp_dir("onboarding-restore-swap")
 

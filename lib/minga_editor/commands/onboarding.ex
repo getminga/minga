@@ -21,6 +21,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Appearance
+  alias MingaEditor.State.Interaction
   alias MingaEditor.State.Onboarding
   alias MingaEditor.UI.Theme
 
@@ -319,23 +320,32 @@ defmodule MingaEditor.Commands.Onboarding do
         state
 
       %Onboarding{} = onboarding ->
-        draft = Onboarding.draft_options(onboarding)
+        if Interaction.onboarding_save?(state.interaction) do
+          state
+        else
+          draft = Onboarding.draft_options(onboarding)
 
-        request =
-          OnboardingSave.request(
-            onboarding.config_path,
-            onboarding.gui_settings_path,
-            draft,
-            writer_server
-          )
+          request =
+            OnboardingSave.request(
+              onboarding.config_path,
+              onboarding.gui_settings_path,
+              draft,
+              writer_server
+            )
 
-        dispatch_finish(state, onboarding, request)
+          dispatch_finish(state, onboarding, request)
+        end
     end)
   end
 
   @spec dispatch_finish(state(), Onboarding.t(), MingaEditor.Effect.Request.t()) :: state()
   defp dispatch_finish(%EditorState{effect_scheduler: nil} = state, onboarding, request) do
-    saving_state = put_onboarding(state, Onboarding.begin_save(onboarding))
+    saving_onb = Onboarding.begin_save(onboarding, request.id)
+
+    saving_state =
+      state
+      |> put_onboarding(saving_onb)
+      |> EditorState.start_onboarding_save(request.id, saving_onb)
 
     outcome =
       case OnboardingSave.run(request.effect) do
@@ -350,7 +360,11 @@ defmodule MingaEditor.Commands.Onboarding do
   defp dispatch_finish(%EditorState{effect_scheduler: scheduler} = state, onboarding, request) do
     case EffectScheduler.schedule(scheduler, request) do
       {:ok, _id, _disposition} ->
-        put_onboarding(state, Onboarding.begin_save(onboarding))
+        saving_onb = Onboarding.begin_save(onboarding, request.id)
+
+        state
+        |> put_onboarding(saving_onb)
+        |> EditorState.start_onboarding_save(request.id, saving_onb)
 
       {:error, reason} when reason in [:already_admitted, :queue_full] ->
         state

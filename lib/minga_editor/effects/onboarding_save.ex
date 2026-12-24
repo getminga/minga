@@ -17,6 +17,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
   alias MingaEditor.Effect.Request
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Onboarding
@@ -62,11 +63,18 @@ defmodule MingaEditor.Effects.OnboardingSave do
       }) do
     keys = OnboardingWriter.managed_keys()
 
-    with {:ok, gui_target_info} <- preflight_gui_settings(writer_server, keys, gui_settings_path),
+    with {:ok, gui_preflight} <- preflight_gui_settings(writer_server, keys, gui_settings_path),
          {:ok, config_target_info, snapshot} <- snapshot_config(config_path),
-         :ok <- reject_shared_target(config_target_info, gui_target_info, gui_settings_path) do
+         :ok <-
+           reject_shared_target(config_target_info, gui_preflight.target_info, gui_settings_path) do
       pre_clear_stamp =
-        if gui_target_info.exists?, do: WriteTarget.regular_stamp(gui_target_info.stat)
+        case gui_preflight.target_info do
+          %{exists?: true, stat: %File.Stat{type: :regular} = stat} ->
+            WriteTarget.regular_stamp(stat)
+
+          _other ->
+            nil
+        end
 
       commit_with_rollback(
         config_path,
@@ -74,7 +82,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
         draft,
         writer_server,
         gui_settings_path,
-        gui_target_info,
+        gui_preflight,
         pre_clear_stamp,
         keys
       )
@@ -84,68 +92,123 @@ defmodule MingaEditor.Effects.OnboardingSave do
   @impl true
   @spec apply(EditorState.t(), Outcome.t()) :: {EditorState.t(), Outcome.t()}
   def apply(
-        %EditorState{
-          shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}}}
-        } = state,
+        %EditorState{} = state,
         %Outcome{
-          request: %Request{effect: %__MODULE__{draft: draft}},
-          value: {:completed, :committed}
-        } =
-          outcome
-      ) do
-    next_state =
-      state
-      |> OnboardingCommands.apply_committed_draft(draft)
-      |> ModalWorkflow.transition({:onboarding, Onboarding.clear_save_error(onb)})
-      |> ModalWorkflow.close()
-
-    {next_state, outcome}
-  end
-
-  def apply(
-        %EditorState{
-          shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}}}
-        } = state,
-        %Outcome{value: {:failed, {:save_error, message}}} = outcome
+          request: %Request{id: request_id, effect: %__MODULE__{}},
+          value: {status, _payload}
+        } = outcome
       )
-      when is_binary(message) do
-    next_state =
-      ModalWorkflow.transition(state, {:onboarding, Onboarding.finish_save_error(onb, message)})
+      when status in [:completed, :failed, :canceled] do
+    case EditorState.take_onboarding_save(state, request_id) do
+      :stale ->
+        {state, outcome}
 
-    {next_state, outcome}
-  end
-
-  def apply(
-        %EditorState{
-          shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}}}
-        } = state,
-        %Outcome{
-          request: %Request{effect: %__MODULE__{config_path: config_path}},
-          value: {:failed, reason}
-        } =
-          outcome
-      ) do
-    message = OnboardingWriter.format_error(config_path, reason)
-
-    next_state =
-      ModalWorkflow.transition(state, {:onboarding, Onboarding.finish_save_error(onb, message)})
-
-    {next_state, outcome}
-  end
-
-  def apply(
-        %EditorState{
-          shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}}}
-        } = state,
-        %Outcome{value: {:canceled, _reason}} = outcome
-      ) do
-    next_state =
-      ModalWorkflow.transition(state, {:onboarding, Onboarding.clear_saving(onb)})
-
-    {next_state, outcome}
+      {:ok, saved_onb, next_state} ->
+        {apply_save_outcome(next_state, saved_onb, request_id, outcome), outcome}
+    end
   end
 
   def apply(state, %Outcome{} = outcome), do: {state, outcome}
+
+  @spec apply_save_outcome(EditorState.t(), Onboarding.t(), reference(), Outcome.t()) ::
+          EditorState.t()
+  defp apply_save_outcome(
+         state,
+         saved_onb,
+         request_id,
+         %Outcome{
+           request: %Request{effect: %__MODULE__{draft: draft}},
+           value: {:completed, :committed}
+         }
+       ) do
+    apply_committed_outcome(state, saved_onb, request_id, draft)
+  end
+
+  defp apply_save_outcome(
+         state,
+         saved_onb,
+         request_id,
+         %Outcome{value: {:failed, {:save_error, message}}}
+       )
+       when is_binary(message) do
+    apply_failed_outcome(state, saved_onb, request_id, message)
+  end
+
+  defp apply_save_outcome(
+         state,
+         saved_onb,
+         request_id,
+         %Outcome{
+           request: %Request{effect: %__MODULE__{config_path: config_path}},
+           value: {:failed, reason}
+         }
+       ) do
+    message = OnboardingWriter.format_error(config_path, reason)
+    apply_failed_outcome(state, saved_onb, request_id, message)
+  end
+
+  defp apply_save_outcome(state, _saved_onb, request_id, %Outcome{value: {:canceled, _reason}}) do
+    apply_canceled_outcome(state, request_id)
+  end
+
+  @spec apply_committed_outcome(
+          EditorState.t(),
+          Onboarding.t(),
+          reference(),
+          OnboardingWriter.options_map()
+        ) :: EditorState.t()
+  defp apply_committed_outcome(state, saved_onb, request_id, draft) do
+    next_state = OnboardingCommands.apply_committed_draft(state, draft)
+
+    case current_modal(next_state) do
+      {:onboarding, %Onboarding{save_request_id: ^request_id} = live_onb} ->
+        next_state
+        |> ModalWorkflow.transition({:onboarding, Onboarding.clear_save_error(live_onb)})
+        |> ModalWorkflow.close()
+
+      _other ->
+        NoticeWorkflow.publish(next_state, "Setup saved to #{saved_onb.config_path_display}")
+    end
+  end
+
+  @spec apply_failed_outcome(EditorState.t(), Onboarding.t(), reference(), String.t()) ::
+          EditorState.t()
+  defp apply_failed_outcome(state, saved_onb, request_id, message) do
+    case current_modal(state) do
+      {:onboarding, %Onboarding{save_request_id: ^request_id} = live_onb} ->
+        ModalWorkflow.transition(
+          state,
+          {:onboarding, Onboarding.finish_save_error(live_onb, message)}
+        )
+
+      :none ->
+        reopened = Onboarding.finish_save_error(saved_onb, message)
+
+        state
+        |> NoticeWorkflow.publish_failure("Setup failed to save: #{message}")
+        |> ModalWorkflow.open({:onboarding, reopened})
+
+      _other ->
+        NoticeWorkflow.publish_failure(state, "Setup failed to save: #{message}")
+    end
+  end
+
+  @spec apply_canceled_outcome(EditorState.t(), reference()) :: EditorState.t()
+  defp apply_canceled_outcome(state, request_id) do
+    case current_modal(state) do
+      {:onboarding, %Onboarding{save_request_id: ^request_id} = live_onb} ->
+        ModalWorkflow.transition(state, {:onboarding, Onboarding.clear_saving(live_onb)})
+
+      _other ->
+        NoticeWorkflow.publish(state, "Setup save canceled")
+    end
+  end
+
+  @spec current_modal(EditorState.t()) :: term()
+  defp current_modal(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}}),
+    do: modal
+
+  defp current_modal(_state), do: :none
 
   @impl true
   @spec render?(Outcome.t()) :: boolean()
@@ -161,11 +224,11 @@ defmodule MingaEditor.Effects.OnboardingSave do
           GenServer.server(),
           [OnboardingWriter.managed_key()],
           String.t()
-        ) :: {:ok, Writer.target_info()} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, Writer.preflight_result()} | {:error, {:save_error, String.t()}}
   defp preflight_gui_settings(writer_server, keys, gui_settings_path) do
     case Writer.preflight_clear(writer_server, keys, gui_settings_path) do
-      {:ok, target_info} ->
-        {:ok, target_info}
+      {:ok, preflight} ->
+        {:ok, preflight}
 
       {:error, reason} ->
         {:error, {:save_error, OnboardingWriter.format_error(gui_settings_path, reason)}}
@@ -208,7 +271,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           OnboardingWriter.options_map(),
           GenServer.server(),
           String.t(),
-          Writer.target_info(),
+          Writer.preflight_result(),
           WriteTarget.stamp() | nil,
           [OnboardingWriter.managed_key()]
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
@@ -218,7 +281,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
          draft,
          writer_server,
          gui_settings_path,
-         gui_target_info,
+         gui_preflight,
          pre_clear_stamp,
          keys
        ) do
@@ -237,7 +300,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           receipt,
           writer_server,
           gui_settings_path,
-          gui_target_info,
+          gui_preflight,
           pre_clear_stamp,
           keys
         )
@@ -250,7 +313,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           OnboardingWriter.write_receipt() | nil,
           GenServer.server(),
           String.t(),
-          Writer.target_info(),
+          Writer.preflight_result(),
           WriteTarget.stamp() | nil,
           [OnboardingWriter.managed_key()]
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
@@ -260,11 +323,11 @@ defmodule MingaEditor.Effects.OnboardingSave do
          receipt,
          writer_server,
          gui_settings_path,
-         gui_target_info,
+         gui_preflight,
          pre_clear_stamp,
          keys
        ) do
-    case Writer.clear_options(writer_server, keys, expected_target: gui_target_info) do
+    case Writer.clear_options(writer_server, keys, expected_target: gui_preflight.target_info) do
       :ok ->
         {:ok, :committed}
 
@@ -275,9 +338,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           snapshot,
           receipt,
           gui_settings_path,
-          gui_target_info,
-          pre_clear_stamp,
-          keys
+          gui_preflight,
+          pre_clear_stamp
         )
     end
   end
@@ -288,9 +350,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           OnboardingWriter.snapshot(),
           OnboardingWriter.write_receipt() | nil,
           String.t(),
-          Writer.target_info(),
-          WriteTarget.stamp() | nil,
-          [OnboardingWriter.managed_key()]
+          Writer.preflight_result(),
+          WriteTarget.stamp() | nil
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
   defp handle_clear_failure(
          reason,
@@ -298,12 +359,17 @@ defmodule MingaEditor.Effects.OnboardingSave do
          snapshot,
          receipt,
          gui_settings_path,
-         gui_target_info,
-         pre_clear_stamp,
-         keys
+         gui_preflight,
+         pre_clear_stamp
        ) do
     if ambiguous_clear_error?(reason) do
-      case Writer.verify_cleared_overlay(gui_target_info.target_path, pre_clear_stamp, keys) do
+      case Writer.verify_cleared_overlay(
+             gui_settings_path,
+             gui_preflight.target_info,
+             pre_clear_stamp,
+             gui_preflight.expected_bytes,
+             reason
+           ) do
         :committed ->
           {:ok, :committed}
 

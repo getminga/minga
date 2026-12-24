@@ -64,6 +64,7 @@ defmodule MingaEditor.State.Onboarding do
           font_size: pos_integer(),
           font_ligatures?: boolean(),
           saving?: boolean(),
+          save_request_id: reference() | nil,
           save_error: String.t()
         }
 
@@ -87,6 +88,7 @@ defmodule MingaEditor.State.Onboarding do
             font_size: 13,
             font_ligatures?: true,
             saving?: false,
+            save_request_id: nil,
             save_error: ""
 
   @doc "Returns the ordered list of registered steps in Slice 1."
@@ -162,6 +164,7 @@ defmodule MingaEditor.State.Onboarding do
       font_size: clamped_size,
       font_ligatures?: snapshot.font_ligatures,
       saving?: false,
+      save_request_id: nil,
       save_error: ""
     }
   end
@@ -378,22 +381,23 @@ defmodule MingaEditor.State.Onboarding do
   @spec saving?(t()) :: boolean()
   def saving?(%__MODULE__{saving?: saving?}), do: saving?
 
-  @doc "Marks the wizard as actively saving and clears any stale error."
-  @spec begin_save(t()) :: t()
-  def begin_save(%__MODULE__{} = state) do
-    %{state | saving?: true, save_error: ""}
+  @doc "Marks the wizard as actively saving for `request_id` and clears any stale error."
+  @spec begin_save(t(), reference() | nil) :: t()
+  def begin_save(%__MODULE__{} = state, request_id \\ nil)
+      when is_reference(request_id) or is_nil(request_id) do
+    %{state | saving?: true, save_request_id: request_id, save_error: ""}
   end
 
   @doc "Ends an in-flight save with an inline error message."
   @spec finish_save_error(t(), String.t()) :: t()
   def finish_save_error(%__MODULE__{} = state, message) when is_binary(message) do
-    %{state | saving?: false, save_error: message}
+    %{state | saving?: false, save_request_id: nil, save_error: message}
   end
 
   @doc "Clears the saving flag without modifying `save_error`."
   @spec clear_saving(t()) :: t()
   def clear_saving(%__MODULE__{} = state) do
-    %{state | saving?: false}
+    %{state | saving?: false, save_request_id: nil}
   end
 
   @doc "Sets the inline save error message shown in the wizard header."
@@ -405,7 +409,7 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Clears any inline save error message."
   @spec clear_save_error(t()) :: t()
   def clear_save_error(%__MODULE__{} = state) do
-    %{state | saving?: false, save_error: ""}
+    %{state | saving?: false, save_request_id: nil, save_error: ""}
   end
 
   @doc "Returns the display status text for `custom_font_status`."

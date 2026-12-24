@@ -172,6 +172,26 @@ defmodule MingaEditor.State do
   def put_quickfix(%__MODULE__{} = state, list),
     do: %{state | interaction: Interaction.put_quickfix(state.interaction, list)}
 
+  @doc "Records an in-flight onboarding save request and the wizard snapshot it owns."
+  @spec start_onboarding_save(t(), reference(), MingaEditor.State.Onboarding.t()) :: t()
+  def start_onboarding_save(%__MODULE__{} = state, request_id, snapshot)
+      when is_reference(request_id) do
+    %{
+      state
+      | interaction: Interaction.start_onboarding_save(state.interaction, request_id, snapshot)
+    }
+  end
+
+  @doc "Consumes the in-flight onboarding save when its exact request id matches."
+  @spec take_onboarding_save(t(), reference()) ::
+          {:ok, MingaEditor.State.Onboarding.t(), t()} | :stale
+  def take_onboarding_save(%__MODULE__{} = state, request_id) when is_reference(request_id) do
+    case Interaction.take_onboarding_save(state.interaction, request_id) do
+      {:ok, snapshot, interaction} -> {:ok, snapshot, %{state | interaction: interaction}}
+      :stale -> :stale
+    end
+  end
+
   @doc "Drops one feature source across the live workspace, tab snapshots, and shell stash."
   @spec drop_feature_state_source(t(), [Entry.t()], FeatureState.source()) :: t()
   def drop_feature_state_source(%__MODULE__{} = state, entries, source) when is_list(entries) do
