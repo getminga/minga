@@ -3351,8 +3351,13 @@ defmodule MingaAgent.SessionStore do
 
   @spec valid_working_folder_shape?(term()) :: boolean()
   defp valid_working_folder_shape?(nil), do: true
-  defp valid_working_folder_shape?(%{"kind" => "scratch", "root" => root}), do: is_binary(root)
-  defp valid_working_folder_shape?(%{"kind" => kind}) when is_binary(kind), do: true
+
+  defp valid_working_folder_shape?(%{"kind" => "scratch", "root" => root}),
+    do: is_binary(root) and root != ""
+
+  defp valid_working_folder_shape?(%{"kind" => kind}) when is_binary(kind) and kind != "scratch",
+    do: true
+
   defp valid_working_folder_shape?(_other), do: false
 
   @spec matching_scratch_claim(map(), boolean(), String.t()) ::

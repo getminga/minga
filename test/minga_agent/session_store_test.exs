@@ -3143,6 +3143,16 @@ defmodule MingaAgent.SessionStoreTest do
               "id" => "bad-folder",
               "version" => 6,
               "working_folder" => %{"kind" => "scratch", "root" => 123}
+            },
+            %{
+              "id" => "bad-folder-missing-root",
+              "version" => 6,
+              "working_folder" => %{"kind" => "scratch"}
+            },
+            %{
+              "id" => "bad-folder-empty-root",
+              "version" => 6,
+              "working_folder" => %{"kind" => "scratch", "root" => ""}
             }
           ] do
         bad_path = Path.join(SessionStore.sessions_dir(dir), "invalid-shape.json")
