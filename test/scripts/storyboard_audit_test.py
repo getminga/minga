@@ -247,6 +247,30 @@ class RuleTest(unittest.TestCase):
         audit.home(self.audit, FRAME, two_col_without_pane, mac=True)
         self.assertEqual(self.rules(), {("home.chatsCard", "min height")})
 
+    def test_home_exported_layout_mode_disambiguates_839_75_rounded_to_840_from_840(self):
+        # 839.75 pt rounds to 840.0 in AnatomyExport, but text="stacked" keeps stacked rules.
+        rounded_stacked = [
+            part("home.pane", 0, 35, 840.0, 865, text="stacked"),
+            part("home.composer", 24, 117, 791.5, 97),
+            part("home.chatsCard", 24, 228, 791.5, 181),
+        ]
+        audit.home(self.audit, FRAME, rounded_stacked, mac=True)
+        self.assertEqual(self.audit.findings, [])
+
+        # At true 840.0 pt, text="twoColumn" enforces two-column rules (min height >= 420 and 20 pt column gap).
+        exact_two_col_short = [
+            part("home.pane", 0, 35, 840.0, 865, text="twoColumn"),
+            part("home.composer", 24, 117, 450, 97),
+            part("home.chatsCard", 494, 117, 322, 181),
+        ]
+        audit.home(self.audit, FRAME, exact_two_col_short, mac=True)
+        self.assertEqual(self.rules(), {("home.chatsCard", "min height")})
+
+        # An explicit layout mode that disagrees with a clear non-boundary pane width is flagged.
+        mismatch_audit = audit.Audit(audit.Scale())
+        audit.home(mismatch_audit, FRAME, [part("home.pane", 0, 35, 841.0, 865, text="stacked")], mac=True)
+        self.assertEqual({(f["part"], f["rule"]) for f in mismatch_audit.findings}, {("home.pane", "layout mode")})
+
 
 class ExceptionTest(unittest.TestCase):
     FINDING = {**FRAME, "part": "whichKey.entry", "rule": "entry pitch"}

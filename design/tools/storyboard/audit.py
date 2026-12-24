@@ -495,11 +495,22 @@ def pane_headers(audit, frame, parts, mac):
                 audit.flag(frame, "pane.header", "non-overlapping body", f"body starts at >= {hy + hh}", cp["frame"])
 
 
-def _home_pane_width(frame, parts, scale):
-    """Width of the Home pane in points: reported `home.pane` extent, else inferred from Home cards, else window width."""
+def _home_is_stacked(audit, frame, parts, scale):
+    """Whether Home is in stacked layout: explicit `home.pane` mode (safe across half-pt rounding), else pane/card width."""
     panes = [p for p in by_part(parts, "home.pane") if not p.get("missing")]
     if panes:
-        return panes[0]["frame"][2]
+        pane = panes[0]
+        pane_width = pane["frame"][2]
+        mode = pane.get("text")
+        if mode in ("stacked", "twoColumn"):
+            is_stacked = mode == "stacked"
+            # Half-point rounding can map < 840 up to 840.0, never >= 840.5, and >= 840 never <= 839.5.
+            if is_stacked and pane_width >= scale.home_collapse_width + MAC_TOLERANCE:
+                audit.flag(frame, "home.pane", "layout mode", "twoColumn", mode)
+            elif not is_stacked and pane_width <= scale.home_collapse_width - MAC_TOLERANCE:
+                audit.flag(frame, "home.pane", "layout mode", "stacked", mode)
+            return is_stacked
+        return pane_width < scale.home_collapse_width
 
     left_cards = [
         p for p in by_part(parts, "home.composer") + by_part(parts, "home.primaryCard")
@@ -511,12 +522,12 @@ def _home_pane_width(frame, parts, scale):
         chats = chats_cards[0]["frame"]
         if chats[0] >= left[0] + left[2] - MAC_TOLERANCE and chats[1] < left[1] + left[3] - MAC_TOLERANCE:
             content_width = (chats[0] + chats[2]) - left[0]
-            return content_width + 2 * scale.home_outer_padding_h
+            return content_width + 2 * scale.home_outer_padding_h < scale.home_collapse_width
         if chats[1] >= left[1] + left[3] - MAC_TOLERANCE:
             content_width = max(left[2], chats[2])
-            return content_width + 2 * scale.home_outer_padding_h
+            return content_width + 2 * scale.home_outer_padding_h < scale.home_collapse_width
 
-    return int(str(frame["size"]).split("x")[0])
+    return int(str(frame["size"]).split("x")[0]) < scale.home_collapse_width
 
 
 def home(audit, frame, parts, mac):
@@ -529,8 +540,13 @@ def home(audit, frame, parts, mac):
         if not p.get("missing")
     ]
     chats_cards = [p for p in by_part(parts, "home.chatsCard") if not p.get("missing")]
-    pane_width = _home_pane_width(frame, parts, scale)
-    if pane_width >= scale.home_collapse_width:
+    if _home_is_stacked(audit, frame, parts, scale):
+        for card in chats_cards:
+            if left_cards:
+                bottom_y = max(p["frame"][1] + p["frame"][3] for p in left_cards)
+                if card["frame"][1] + MAC_TOLERANCE < bottom_y:
+                    audit.flag(frame, "home.chatsCard", "stacked below", f">= {bottom_y}", card["frame"][1])
+    else:
         for card in chats_cards:
             _, _, _, ch = card["frame"]
             if ch + MAC_TOLERANCE < scale.home_chats_min_height:
@@ -545,12 +561,6 @@ def home(audit, frame, parts, mac):
                     card["frame"][0] - (left[0] + left[2]),
                     MAC_TOLERANCE,
                 )
-    else:
-        for card in chats_cards:
-            if left_cards:
-                bottom_y = max(p["frame"][1] + p["frame"][3] for p in left_cards)
-                if card["frame"][1] + MAC_TOLERANCE < bottom_y:
-                    audit.flag(frame, "home.chatsCard", "stacked below", f">= {bottom_y}", card["frame"][1])
     for footer in [p for p in by_part(parts, "home.chatsFooter") if not p.get("missing")]:
         fx, fy, fw, fh = footer["frame"]
         audit.check(frame, "home.chatsFooter", "footer height", scale.home_card_footer_height, fh, MAC_TOLERANCE)
