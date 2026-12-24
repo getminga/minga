@@ -818,6 +818,7 @@ impl Shell {
         self.task_review
             .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         let picker_had_focus = self.picker.query_has_focus();
+        let modal_was_open = self.new_project_modal.owns_input() || self.onboarding.owns_input();
         let (switcher_open, picker_owns_focus, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -841,6 +842,7 @@ impl Shell {
         match picker_focus_transition(
             picker_owns_focus,
             picker_had_focus,
+            self.home_composer_wants_focus(),
             self.composer_focused(),
             focus_surface,
         ) {
@@ -849,8 +851,19 @@ impl Shell {
                     self.picker.grab_query_focus();
                 }
             }
+            PickerFocusTransition::RestoreHomeComposer => {
+                if !self.resync.retry_has_focus()
+                    && !self.new_project_modal.owns_input()
+                    && !self.onboarding.owns_input()
+                    && let Some(panel) = &self.home_panel
+                {
+                    panel.grab_home_composer_focus();
+                }
+            }
             PickerFocusTransition::RestoreComposer => {
                 if !self.resync.retry_has_focus()
+                    && !self.new_project_modal.owns_input()
+                    && !self.onboarding.owns_input()
                     && let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
                 {
                     chat.composer().editor_view().grab_focus();
@@ -858,6 +871,8 @@ impl Shell {
             }
             PickerFocusTransition::RestoreEditor => {
                 if !self.resync.retry_has_focus()
+                    && !self.new_project_modal.owns_input()
+                    && !self.onboarding.owns_input()
                     && let Some(view) = self.editor.active_view()
                 {
                     view.grab_focus();
@@ -871,6 +886,22 @@ impl Shell {
                 }
             }
             PickerFocusTransition::Unchanged => {}
+        }
+        if modal_was_open
+            && !self.new_project_modal.owns_input()
+            && !self.onboarding.owns_input()
+            && !picker_owns_focus
+            && !self.resync.retry_has_focus()
+        {
+            self.restore_primary_focus();
+        } else if self.new_project_modal.owns_input()
+            && !self.new_project_modal.is_submitting()
+            && !self.new_project_modal.focus_inside()
+            && !self.onboarding.owns_input()
+            && !picker_owns_focus
+            && !self.resync.retry_has_focus()
+        {
+            self.new_project_modal.grab_entry_focus();
         }
         self.update_primary();
         // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
@@ -922,6 +953,12 @@ impl Shell {
     fn restore_primary_focus(&self) {
         if self.chrome.borrow().picker_query_owns_focus() {
             self.picker.grab_query_focus();
+        } else if self.new_project_modal.owns_input() {
+            self.new_project_modal.grab_entry_focus();
+        } else if self.home_composer_wants_focus() {
+            if let Some(panel) = &self.home_panel {
+                panel.grab_home_composer_focus();
+            }
         } else if self.composer_focused() {
             if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
                 chat.composer().editor_view().grab_focus();
@@ -1159,11 +1196,14 @@ impl Shell {
             if let Some(propagation) = shell.new_project_modal.route_key_press(keyval, state) {
                 return propagation;
             }
-            if shell
-                .home_panel
-                .as_ref()
-                .is_some_and(|panel| panel.home_composer_owns_input())
-            {
+            if shell.home_composer_owns_input() {
+                let unshifted = unshifted_key(controller, keycode);
+                if let Some((codepoint, modifiers)) =
+                    keys::home_composer_editor_chord(keys::route(keyval, unshifted, state))
+                {
+                    shell.send_key(codepoint, modifiers);
+                    return glib::Propagation::Stop;
+                }
                 return glib::Propagation::Proceed;
             }
             if let Some(event) = controller.current_event()
@@ -1171,19 +1211,7 @@ impl Shell {
             {
                 return glib::Propagation::Stop;
             }
-            let widget = controller.widget();
-            // A benchmark signal has no underlying GdkEvent or keyboard group.
-            #[cfg(feature = "visible-response")]
-            let widget = widget.filter(|_| controller.current_event().is_some());
-            let unshifted = widget
-                .and_then(|w| {
-                    w.display().translate_key(
-                        keycode,
-                        gdk::ModifierType::empty(),
-                        controller.group() as i32,
-                    )
-                })
-                .map(|(key, ..)| key);
+            let unshifted = unshifted_key(controller, keycode);
             match keys::route(keyval, unshifted, state) {
                 KeyRoute::Key {
                     codepoint,
@@ -1215,6 +1243,9 @@ impl Shell {
         keys.connect_key_released(move |controller, _, _, _| {
             if let Some(shell) = weak.upgrade()
                 && !shell.picker_owns_query_input()
+                && !shell.onboarding.owns_input()
+                && !shell.new_project_modal.owns_input()
+                && !shell.home_composer_owns_input()
                 && !shell.resync.retry_has_focus()
                 && let Some(event) = controller.current_event()
             {
@@ -1241,6 +1272,18 @@ impl Shell {
 
     fn picker_owns_query_input(&self) -> bool {
         self.chrome.borrow().picker_query_owns_focus() && self.picker.query_has_focus()
+    }
+
+    fn home_composer_owns_input(&self) -> bool {
+        self.home_panel
+            .as_ref()
+            .is_some_and(|panel| panel.home_composer_owns_input())
+    }
+
+    fn home_composer_wants_focus(&self) -> bool {
+        self.home_panel
+            .as_ref()
+            .is_some_and(|panel| panel.home_composer_wants_focus())
     }
 
     fn composer_focused(&self) -> bool {
@@ -1756,9 +1799,26 @@ fn layout(
     (root.upcast(), drawers_box)
 }
 
+fn unshifted_key(controller: &gtk::EventControllerKey, keycode: u32) -> Option<gdk::Key> {
+    let widget = controller.widget();
+    // A benchmark signal has no underlying GdkEvent or keyboard group.
+    #[cfg(feature = "visible-response")]
+    let widget = widget.filter(|_| controller.current_event().is_some());
+    widget
+        .and_then(|w| {
+            w.display().translate_key(
+                keycode,
+                gdk::ModifierType::empty(),
+                controller.group() as i32,
+            )
+        })
+        .map(|(key, ..)| key)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PickerFocusTransition {
     GrabQuery,
+    RestoreHomeComposer,
     RestoreComposer,
     RestoreEditor,
     ReleaseQuery,
@@ -1768,6 +1828,7 @@ enum PickerFocusTransition {
 fn picker_focus_transition(
     picker_owns_focus: bool,
     picker_had_focus: bool,
+    home_composer_wants_focus: bool,
     composer_focused: bool,
     focus_surface: Option<u8>,
 ) -> PickerFocusTransition {
@@ -1775,6 +1836,8 @@ fn picker_focus_transition(
         PickerFocusTransition::GrabQuery
     } else if !picker_had_focus {
         PickerFocusTransition::Unchanged
+    } else if home_composer_wants_focus {
+        PickerFocusTransition::RestoreHomeComposer
     } else if composer_focused {
         PickerFocusTransition::RestoreComposer
     } else if focus_surface.is_none_or(|s| s == 0) {
@@ -1867,27 +1930,31 @@ mod tests {
     #[test]
     fn picker_focus_transition_restores_underlying_surface_when_picker_loses_ownership() {
         assert_eq!(
-            picker_focus_transition(true, false, false, Some(8)),
+            picker_focus_transition(true, false, false, false, Some(8)),
             PickerFocusTransition::GrabQuery
         );
         assert_eq!(
-            picker_focus_transition(false, false, false, Some(0)),
+            picker_focus_transition(false, false, false, false, Some(0)),
             PickerFocusTransition::Unchanged
         );
         assert_eq!(
-            picker_focus_transition(false, true, true, Some(2)),
+            picker_focus_transition(false, true, true, false, Some(0)),
+            PickerFocusTransition::RestoreHomeComposer
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, false, true, Some(2)),
             PickerFocusTransition::RestoreComposer
         );
         assert_eq!(
-            picker_focus_transition(false, true, false, Some(0)),
+            picker_focus_transition(false, true, false, false, Some(0)),
             PickerFocusTransition::RestoreEditor
         );
         assert_eq!(
-            picker_focus_transition(false, true, false, None),
+            picker_focus_transition(false, true, false, false, None),
             PickerFocusTransition::RestoreEditor
         );
         assert_eq!(
-            picker_focus_transition(false, true, false, Some(16)),
+            picker_focus_transition(false, true, false, false, Some(16)),
             PickerFocusTransition::ReleaseQuery
         );
     }

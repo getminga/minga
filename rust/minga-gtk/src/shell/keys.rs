@@ -147,6 +147,26 @@ pub fn route(key: gdk::Key, unshifted: Option<gdk::Key>, state: gdk::ModifierTyp
     }
 }
 
+/// Returns `Some((codepoint, modifiers))` when a key routed while the `*home*` prompt composer owns GTK focus is a registered editor command chord that must bypass the `gtk::TextView` and reach the BEAM.
+///
+/// Desktop workspace chords (`Ctrl+P`, `Ctrl+Shift+P`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+B`, `Ctrl+Shift+R`), global bindings (`Ctrl+S`, `Ctrl+Q`), and their `Super` equivalents return `Some`. Text entry, clipboard/undo/selection shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), and input-method composition keys (`Ctrl+Shift+U`, `Ctrl+Shift+E`, `Ctrl+Space`, dead keys) return `None` so the `gtk::TextView` handles them natively.
+pub fn home_composer_editor_chord(route: KeyRoute) -> Option<(char, u8)> {
+    let KeyRoute::Key {
+        codepoint,
+        modifiers,
+    } = route
+    else {
+        return None;
+    };
+    let matches_ctrl = (modifiers == mods::CTRL
+        && matches!(codepoint, 'p' | 'n' | 'b' | 's' | 'q'))
+        || (modifiers == (mods::CTRL | mods::SHIFT) && matches!(codepoint, 'p' | 'n' | 'r'));
+    let matches_super = (modifiers == mods::SUPER
+        && matches!(codepoint, 's' | 'p' | 'n' | 'b' | '.'))
+        || (modifiers == (mods::SUPER | mods::SHIFT) && matches!(codepoint, 'p' | 'n' | 'r'));
+    (matches_ctrl || matches_super).then_some((codepoint, modifiers))
+}
+
 /// What to send for one input method commit (`IMEComposition.commitDisposition`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Commit {
@@ -391,5 +411,57 @@ mod tests {
             commit("é", true, CommitOwner::ActMenuBound { offer_id: 0 }),
             Commit::Discard
         );
+    }
+
+    #[test]
+    fn home_composer_editor_chord_routes_registered_command_chords_and_leaves_editing_to_text_view()
+    {
+        for (k, unshifted, state, expected) in [
+            (
+                K::N,
+                Some(K::n),
+                M::CONTROL_MASK | M::SHIFT_MASK,
+                Some(('n', mods::CTRL | mods::SHIFT)),
+            ),
+            (K::p, Some(K::p), M::CONTROL_MASK, Some(('p', mods::CTRL))),
+            (
+                K::P,
+                Some(K::p),
+                M::CONTROL_MASK | M::SHIFT_MASK,
+                Some(('p', mods::CTRL | mods::SHIFT)),
+            ),
+            (K::n, Some(K::n), M::CONTROL_MASK, Some(('n', mods::CTRL))),
+            (K::b, Some(K::b), M::CONTROL_MASK, Some(('b', mods::CTRL))),
+            (
+                K::R,
+                Some(K::r),
+                M::CONTROL_MASK | M::SHIFT_MASK,
+                Some(('r', mods::CTRL | mods::SHIFT)),
+            ),
+            (K::s, Some(K::s), M::CONTROL_MASK, Some(('s', mods::CTRL))),
+            (K::q, Some(K::q), M::CONTROL_MASK, Some(('q', mods::CTRL))),
+            (K::s, Some(K::s), M::SUPER_MASK, Some(('s', mods::SUPER))),
+            // Text editing, clipboard, undo, and IM shortcuts stay in the GtkTextView.
+            (K::c, Some(K::c), M::CONTROL_MASK, None),
+            (K::v, Some(K::v), M::CONTROL_MASK, None),
+            (K::x, Some(K::x), M::CONTROL_MASK, None),
+            (K::a, Some(K::a), M::CONTROL_MASK, None),
+            (K::z, Some(K::z), M::CONTROL_MASK, None),
+            (K::Z, Some(K::z), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::y, Some(K::y), M::CONTROL_MASK, None),
+            (K::U, Some(K::u), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::E, Some(K::e), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::space, Some(K::space), M::CONTROL_MASK, None),
+            (K::C, Some(K::c), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::V, Some(K::v), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::a, Some(K::a), M::empty(), None),
+            (K::Return, None, M::empty(), None),
+        ] {
+            assert_eq!(
+                home_composer_editor_chord(route(k, unshifted, state)),
+                expected,
+                "unexpected chord decision for {k:?} ({state:?})"
+            );
+        }
     }
 }

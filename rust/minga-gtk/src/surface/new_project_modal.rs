@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
-use gtk::{cairo, gdk, glib};
+use gtk::{cairo, gdk, gio, glib};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::messages::GuiNewProjectModal;
@@ -93,6 +93,7 @@ struct ModalInner {
     submit_btn: gtk::Button,
     submit_box: gtk::Box,
     applying_text: Cell<bool>,
+    composing: Cell<bool>,
     submitting: Cell<bool>,
     can_submit: Cell<bool>,
     last_modal: RefCell<Option<GuiNewProjectModal>>,
@@ -227,6 +228,7 @@ impl NewProjectModal {
             submit_btn,
             submit_box,
             applying_text: Cell::new(false),
+            composing: Cell::new(false),
             submitting: Cell::new(false),
             can_submit: Cell::new(false),
             last_modal: RefCell::new(None),
@@ -239,6 +241,46 @@ impl NewProjectModal {
     /// Root overlay widget mounted at window level above panes, drawers, and modeline.
     pub fn widget(&self) -> gtk::Widget {
         self.inner.root.clone().upcast()
+    }
+
+    /// Path input entry widget inside the modal header.
+    pub fn entry(&self) -> &gtk::Entry {
+        &self.inner.entry
+    }
+
+    /// Returns true while the path entry or its internal `gtk::Text` delegate owns GTK focus.
+    pub fn entry_has_focus(&self) -> bool {
+        self.inner.root.is_visible() && entry_has_focus(&self.inner.entry)
+    }
+
+    /// Returns true while GTK focus sits on the modal's path entry (including its delegate) or action buttons.
+    pub fn focus_inside(&self) -> bool {
+        self.inner.root.is_visible()
+            && (entry_has_focus(&self.inner.entry)
+                || self.inner.cancel_btn.has_focus()
+                || self.inner.submit_btn.has_focus())
+    }
+
+    /// Returns true while the dialog is in its submitting state.
+    pub fn is_submitting(&self) -> bool {
+        self.inner.submitting.get()
+    }
+
+    /// Moves GTK focus onto the dialog path entry and places the caret at the end.
+    pub fn grab_entry_focus(&self) -> bool {
+        if self.inner.root.is_visible()
+            && !self.inner.submitting.get()
+            && !entry_has_focus(&self.inner.entry)
+        {
+            let focused = self.inner.entry.grab_focus();
+            if focused {
+                let end = self.inner.entry.text_length() as i32;
+                self.inner.entry.set_position(end);
+            }
+            focused
+        } else {
+            false
+        }
     }
 
     /// Returns true while the dialog is visible (it owns all keyboard input while open).
@@ -272,8 +314,14 @@ impl NewProjectModal {
         let state = modal_visual_state(modal);
         if state == ModalVisualState::Hidden {
             if self.inner.root.is_visible() {
+                if entry_has_focus(&self.inner.entry)
+                    && let Some(root) = self.inner.root.root()
+                {
+                    root.set_focus(None::<&gtk::Widget>);
+                }
                 self.inner.root.set_visible(false);
             }
+            self.inner.composing.set(false);
             self.inner.submitting.set(false);
             self.inner.can_submit.set(false);
             self.inner.last_modal.borrow_mut().take();
@@ -283,6 +331,7 @@ impl NewProjectModal {
             return;
         };
         let was_visible = self.inner.root.is_visible();
+        let was_submitting = self.inner.submitting.get();
         if !was_visible {
             self.inner.root.set_visible(true);
         }
@@ -291,10 +340,54 @@ impl NewProjectModal {
             self.inner.render(modal, state);
             *self.inner.last_modal.borrow_mut() = Some(modal.clone());
         }
-        if !was_visible && modal.submitting == 0 {
-            self.inner.entry.grab_focus();
+        if (!was_visible || was_submitting)
+            && modal.submitting == 0
+            && !entry_has_focus(&self.inner.entry)
+            && self.inner.entry.grab_focus()
+        {
+            let end = self.inner.entry.text_length() as i32;
+            self.inner.entry.set_position(end);
         }
     }
+}
+
+fn entry_has_focus(entry: &gtk::Entry) -> bool {
+    entry.has_focus() || entry.delegate().is_some_and(|d| d.has_focus())
+}
+
+fn copy_entry_selection(entry: &gtk::Entry) {
+    if let Some((start, end)) = entry.selection_bounds() {
+        let s = start.min(end) as usize;
+        let e = start.max(end) as usize;
+        let text: String = entry
+            .text()
+            .chars()
+            .skip(s)
+            .take(e.saturating_sub(s))
+            .collect();
+        if !text.is_empty() {
+            entry.clipboard().set_text(&text);
+        }
+    }
+}
+
+fn paste_into_entry(entry: &gtk::Entry) {
+    let entry = entry.clone();
+    entry
+        .clipboard()
+        .read_text_async(None::<&gio::Cancellable>, move |res| {
+            if let Ok(Some(text)) = res {
+                let clean: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+                if !clean.is_empty() {
+                    if let Some((start, end)) = entry.selection_bounds() {
+                        entry.delete_text(start.min(end), start.max(end));
+                    }
+                    let mut pos = entry.position();
+                    entry.insert_text(&clean, &mut pos);
+                    entry.set_position(pos);
+                }
+            }
+        });
 }
 
 impl ModalInner {
@@ -329,6 +422,18 @@ impl ModalInner {
             }
         });
         backdrop.add_controller(click);
+
+        // Preedit tracking on entry's internal gtk::Text delegate
+        if let Some(delegate) = self.entry.delegate()
+            && let Ok(text_widget) = delegate.downcast::<gtk::Text>()
+        {
+            let weak: Weak<ModalInner> = Rc::downgrade(self);
+            text_widget.connect_preedit_changed(move |_, preedit| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.composing.set(!preedit.is_empty());
+                }
+            });
+        }
 
         // Path edits -> NewProjectModalChange
         let weak = Rc::downgrade(self);
@@ -385,6 +490,9 @@ impl ModalInner {
         if !self.root.is_visible() {
             return None;
         }
+        if entry_has_focus(&self.entry) && self.composing.get() {
+            return Some(glib::Propagation::Proceed);
+        }
         let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
             && state.contains(gdk::ModifierType::CONTROL_MASK)
             && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
@@ -392,10 +500,23 @@ impl ModalInner {
             self.sink.action(cancel_action());
             return Some(glib::Propagation::Stop);
         }
-        if self.entry.has_focus() {
+        if entry_has_focus(&self.entry) {
             if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
                 if !self.submitting.get() && self.can_submit.get() {
                     self.sink.action(submit_action());
+                }
+                return Some(glib::Propagation::Stop);
+            }
+            let is_ctrl_shift = state
+                .contains(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+                && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
+            if is_ctrl_shift && matches!(keyval, gdk::Key::c | gdk::Key::C) {
+                copy_entry_selection(&self.entry);
+                return Some(glib::Propagation::Stop);
+            }
+            if is_ctrl_shift && matches!(keyval, gdk::Key::v | gdk::Key::V) {
+                if !self.submitting.get() {
+                    paste_into_entry(&self.entry);
                 }
                 return Some(glib::Propagation::Stop);
             }

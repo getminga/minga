@@ -683,6 +683,28 @@ impl HomeSurface {
             && self.inner.composer_view.has_focus()
     }
 
+    /// Returns true while `*home*` is visible and the BEAM expects its composer to hold focus.
+    pub fn composer_wants_focus(&self) -> bool {
+        self.inner.root.is_visible() && self.inner.composer_focused.get()
+    }
+
+    /// Restores GTK focus to the `*home*` composer when `*home*` is open and BEAM focus is on the composer.
+    pub fn grab_composer_focus(&self) -> bool {
+        if self.composer_wants_focus() && !self.inner.composer_view.has_focus() {
+            self.inner.applying_focus.set(true);
+            let focused = self.inner.composer_view.grab_focus();
+            self.inner.applying_focus.set(false);
+            focused
+        } else {
+            false
+        }
+    }
+
+    /// Composer `gtk::TextView` widget.
+    pub fn composer_view(&self) -> &gtk::TextView {
+        &self.inner.composer_view
+    }
+
     /// Forces a pane width measurement (useful in tests and Storyboard sizing).
     pub fn set_pane_width(&self, width: i32) {
         self.inner.apply_pane_width(width);
