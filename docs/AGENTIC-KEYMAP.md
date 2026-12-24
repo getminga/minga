@@ -314,10 +314,10 @@ Typing `/` at the start of the draft lists commands, `/thinking` and a space lis
 
 ### With desktop shortcuts
 
-With `set :editing_model, :cua`, letters type text in a file at all times, as in a desktop text field. The leader is still there. Hold Space and press the next key, for example hold Space and press `f`, then press `f` again for Find file.
+With `set :editing_model, :cua`, letters type text in a file at all times, as in a desktop text field. The leader is still there. Hold Space and press the next key, for example hold Space and press `f`, then press `f` again for Find file. On macOS, the menu shortcuts below (`⌘P`, `⇧⌘P`, `⌘N`, `⇧⌘N`, `⌘O`, `⌘B`, `⇧⌘R`) also work in Vim mode. On Linux and in a terminal, the `⌃` desktop chords apply when `:editing_model` is `:cua`, and `⌘O` stays unbound on Linux because the GTK4 app does not open native OS file dialogs.
 
-| macOS app | Terminal | Action |
-|-----------|----------|--------|
+| macOS app | Linux and terminal | Action |
+|-----------|--------------------|--------|
 | `⌘C` | `⌃C` | Copy |
 | `⌘X` | | Cut |
 | `⌘V` | `⌃V` | Paste |
@@ -328,7 +328,7 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 | `⌘↩` | `⌃↩` | Keep Minga change at the cursor or selection |
 | `⌘⌫` | `⌃⌫` | Reject Minga change at the cursor or selection |
 | `⌘P` | `⌃P` | Find a file (falls back outside a project) |
-| `⇧⌘P` | `⌃⇧P` | Run a command by name |
+| `⇧⌘P` | `⌃⇧P` | Command palette (run a command by name) |
 | `⌘N` | `⌃N` | New buffer |
 | `⇧⌘N` | `⌃⇧N` | New project |
 | `⌘O` | | Open… (macOS only) |
@@ -463,8 +463,8 @@ When every change is accepted or rejected, the view returns to the plain file.
 
 With desktop shortcuts the review uses modifier keys, so nothing you press while reviewing can be mistaken for typing. They apply only while the review has focus; with the composer focused, the same keys keep their composer meaning. Both columns work in the macOS app.
 
-| macOS app | Terminal | Action |
-|-----------|----------|--------|
+| macOS app | Linux and terminal | Action |
+|-----------|--------------------|--------|
 | `⌥↓` | `⌥↓` | Next change |
 | `⌥↑` | `⌥↑` | Previous change |
 | `⌘↩` | `⌃↩` | Accept this change (**Use Agent version**) |
