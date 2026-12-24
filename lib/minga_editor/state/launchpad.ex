@@ -14,15 +14,16 @@ defmodule MingaEditor.State.Launchpad do
   alias Minga.RenderModel.UI.EmptyState
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Credentials
+  alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
   alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ModelCandidate
   alias MingaAgent.ModelDiscovery
   alias MingaAgent.ModelResolver
   alias MingaAgent.ModelSelection
+  alias MingaAgent.ModelSelection.Credential.{ApiKey, OAuth, RouteOwned}
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.Providers.Native
-  alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Feedback
@@ -75,6 +76,8 @@ defmodule MingaEditor.State.Launchpad do
   @typedoc "Cached readiness snapshot refreshed at Home entry, events, and Home actions."
   @type readiness_cache :: %{
           native?: boolean(),
+          any_native?: boolean(),
+          choice: model_choice() | nil,
           provider_id: String.t() | nil,
           extension_ready?: boolean()
         }
@@ -397,7 +400,9 @@ defmodule MingaEditor.State.Launchpad do
     provider_id = target_extension_provider_id(state, home)
 
     cache = %{
-      native?: compute_native_ready?(state, provider_opts),
+      native?: compute_native_ready?(state, home, provider_opts),
+      any_native?: compute_any_native_ready?(provider_opts),
+      choice: home.model_choice,
       provider_id: provider_id,
       extension_ready?:
         if(is_binary(provider_id),
@@ -471,7 +476,7 @@ defmodule MingaEditor.State.Launchpad do
 
     (not is_nil(provider_module) and provider_module != Native) or
       (is_nil(provider_module) and not is_nil(test_provider) and test_provider != Native) or
-      native_ready?(state, state.workspace.launchpad, provider_opts) or
+      any_native_ready?(state.workspace.launchpad, provider_opts) or
       any_extension_provider_ready?()
   end
 
@@ -480,9 +485,11 @@ defmodule MingaEditor.State.Launchpad do
   """
   @spec unavailable_reason(map()) :: String.t()
   def unavailable_reason(state) do
+    provider_opts = state.agent_connection.agent_provider_opts
+
     case home_model_choice(state.workspace.launchpad) do
-      %ModelSelection{} ->
-        "No LLM credentials are configured for the selected Native model."
+      %ModelSelection{} = selection ->
+        selected_unavailable_reason(selection, provider_opts)
 
       {:provider, provider_id, label} ->
         extension_unavailable_reason(provider_id, label)
@@ -491,8 +498,49 @@ defmodule MingaEditor.State.Launchpad do
         extension_unavailable_reason(provider_id, label)
 
       nil ->
-        default_unavailable_reason(state.interaction.options_server)
+        default_unavailable_reason(state, state.interaction.options_server, provider_opts)
     end
+  end
+
+  @spec selected_unavailable_reason(ModelSelection.t(), keyword()) :: String.t()
+  defp selected_unavailable_reason(
+         %ModelSelection{
+           route: %{origin: {:contributed, route_id, _model_id}, provider_label: label}
+         },
+         provider_opts
+       ) do
+    case Map.get(cached_route_statuses(provider_opts), route_id) do
+      %InferenceRouteStatus{availability: {:unavailable, _reason, remedy}} ->
+        remedy
+
+      %InferenceRouteStatus{availability: {:ready, _other_account}} ->
+        "#{label} is signed in to a different account. Choose a model again."
+
+      %InferenceRouteStatus{availability: :unknown} ->
+        "#{label} is not ready yet. Choose another model or wait for it to connect."
+
+      nil ->
+        InferenceRouteRegistry.unregistered_message(route_id)
+    end
+  end
+
+  defp selected_unavailable_reason(%ModelSelection{route: %{request_provider: :apple}}, _opts) do
+    "Apple Intelligence is unavailable on this device. Choose another model in /model."
+  end
+
+  defp selected_unavailable_reason(%ModelSelection{credential: %OAuth{}}, _opts) do
+    "OpenAI Codex credentials are unavailable. Sign in again or choose another model."
+  end
+
+  defp selected_unavailable_reason(
+         %ModelSelection{credential: %ApiKey{provider: provider}},
+         _opts
+       ) do
+    "No LLM credentials are configured for #{provider}."
+  end
+
+  defp selected_unavailable_reason(%ModelSelection{}, _opts) do
+    "No LLM credentials are configured for the selected Native model."
   end
 
   @spec any_extension_provider_ready?() :: boolean()
@@ -528,15 +576,88 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec default_unavailable_reason(Minga.Config.Options.server()) :: String.t()
-  defp default_unavailable_reason(options_server) do
+  @spec default_unavailable_reason(map(), Minga.Config.Options.server(), keyword()) ::
+          String.t()
+  defp default_unavailable_reason(state, options_server, provider_opts) do
     case configured_agent_provider(options_server) do
       provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
         extension_unavailable_reason(provider_id, provider_id)
 
       _native_or_auto ->
+        native_default_unavailable_reason(state, options_server, provider_opts)
+    end
+  end
+
+  @spec native_default_unavailable_reason(map(), Minga.Config.Options.server(), keyword()) ::
+          String.t()
+  defp native_default_unavailable_reason(state, options_server, provider_opts) do
+    configured = safe_configured_model(options_server)
+
+    cond do
+      is_binary(configured) and String.starts_with?(configured, "apple:") ->
+        "Apple Intelligence is unavailable on this device. Choose another model in /model."
+
+      is_binary(configured) and String.starts_with?(configured, "openai_codex:") ->
+        "Choose a model offered by your Codex account in /model."
+
+      is_binary(configured) and configured != "" ->
+        configured_string_unavailable_reason(configured, provider_opts)
+
+      oauth_only_for_default?(provider_opts) ->
+        "Choose a model offered by your Codex account in /model."
+
+      any_provider_ready?(state) ->
+        "Choose a model in /model before sending."
+
+      true ->
         "No Agent provider is configured yet."
     end
+  end
+
+  @spec configured_string_unavailable_reason(String.t(), keyword()) :: String.t()
+  defp configured_string_unavailable_reason(configured, provider_opts) do
+    {_model_id, prefix} = AgentConfig.split_model_spec(configured)
+
+    cond do
+      is_binary(prefix) and Map.has_key?(cached_route_statuses(provider_opts), prefix) ->
+        case Map.fetch!(cached_route_statuses(provider_opts), prefix) do
+          %InferenceRouteStatus{availability: {:unavailable, _reason, remedy}} -> remedy
+          _other -> "No Agent provider is configured yet."
+        end
+
+      is_binary(prefix) and prefix in Credentials.known_providers() ->
+        "No LLM credentials are configured for #{prefix}."
+
+      true ->
+        "No Agent provider is configured yet."
+    end
+  end
+
+  @spec oauth_only_for_default?(keyword()) :: boolean()
+  defp oauth_only_for_default?(provider_opts) do
+    if isolated_provider_opts?(provider_opts) do
+      snapshot_oauth_only?(provider_opts)
+    else
+      shared_oauth_only?(provider_opts)
+    end
+  end
+
+  @spec shared_oauth_only?(keyword()) :: boolean()
+  defp shared_oauth_only?(provider_opts) do
+    case ModelDiscovery.cached_shared() do
+      {:ok, candidates, _notice, _token} ->
+        Enum.any?(candidates, &(&1.selection.route.request_provider == :openai_codex)) and
+          not Enum.any?(candidates, &default_selectable_candidate?(&1, %{}))
+
+      :unavailable ->
+        snapshot_oauth_only?(provider_opts)
+    end
+  end
+
+  @spec snapshot_oauth_only?(keyword()) :: boolean()
+  defp snapshot_oauth_only?(provider_opts) do
+    snapshot = read_credential_snapshot(provider_opts)
+    not is_nil(snapshot.oauth_ref) and map_size(snapshot.provider_sources) == 0
   end
 
   @spec safe_registry_lookup(String.t()) :: {:ok, ProviderRegistry.Entry.t()} | {:error, term()}
@@ -679,33 +800,431 @@ defmodule MingaEditor.State.Launchpad do
 
   @spec native_ready?(map(), t() | nil, keyword()) :: boolean()
   defp native_ready?(state, home, provider_opts) do
-    Keyword.has_key?(provider_opts, :llm_client) or
-      configured_fn_ready?(provider_opts) or
-      (not isolated_provider_opts?(provider_opts) and shared_discovery_usable?()) or
-      ready_conversation?(state.conversations) or
+    if Keyword.has_key?(provider_opts, :credentials_configured_fn) do
+      compute_native_ready?(state, home, provider_opts)
+    else
       cached_native_ready?(state, home, provider_opts)
+    end
   end
 
   @spec cached_native_ready?(map(), t() | nil, keyword()) :: boolean()
   defp cached_native_ready?(
          _state,
-         %__MODULE__{readiness_cache: %{native?: ready?}},
-         provider_opts
+         %__MODULE__{model_choice: choice, readiness_cache: %{native?: ready?, choice: choice}},
+         _provider_opts
        )
-       when is_boolean(ready?) do
-    if Keyword.has_key?(provider_opts, :credentials_configured_fn), do: false, else: ready?
+       when is_boolean(ready?),
+       do: ready?
+
+  defp cached_native_ready?(state, home, provider_opts),
+    do: compute_native_ready?(state, home, provider_opts)
+
+  @spec any_native_ready?(t() | nil, keyword()) :: boolean()
+  defp any_native_ready?(home, provider_opts) do
+    if Keyword.has_key?(provider_opts, :credentials_configured_fn) do
+      compute_any_native_ready?(provider_opts)
+    else
+      case home do
+        %__MODULE__{readiness_cache: %{any_native?: ready?}} when is_boolean(ready?) -> ready?
+        _other -> compute_any_native_ready?(provider_opts)
+      end
+    end
   end
 
-  defp cached_native_ready?(state, _home, provider_opts),
-    do: compute_native_ready?(state, provider_opts)
+  @spec compute_native_ready?(map(), t() | nil, keyword()) :: boolean()
+  defp compute_native_ready?(state, home, provider_opts) do
+    case home_model_choice(home) do
+      %ModelSelection{} = selection ->
+        selected_native_ready?(selection, provider_opts)
 
-  @spec compute_native_ready?(map(), keyword()) :: boolean()
-  defp compute_native_ready?(state, provider_opts) do
-    Keyword.has_key?(provider_opts, :llm_client) or
-      configured_credentials?(provider_opts) or
-      (not isolated_provider_opts?(provider_opts) and shared_discovery_usable?()) or
-      ready_inference_route?(provider_opts) or
-      ready_conversation?(state.conversations)
+      {:provider, _provider_id, _label} ->
+        false
+
+      {:provider_model, _provider_id, _model_id, _label} ->
+        false
+
+      nil ->
+        configured_native_ready?(state.interaction.options_server, provider_opts)
+    end
+  end
+
+  @spec selected_native_ready?(ModelSelection.t(), keyword()) :: boolean()
+  defp selected_native_ready?(
+         %ModelSelection{route: %{origin: {:contributed, route_id, _model_id}}, credential: cred},
+         provider_opts
+       ) do
+    case Map.get(cached_route_statuses(provider_opts), route_id) do
+      %InferenceRouteStatus{availability: {:ready, account}} ->
+        match?(%RouteOwned{account_ref: ^account}, cred)
+
+      _unavailable_or_missing ->
+        false
+    end
+  end
+
+  defp selected_native_ready?(%ModelSelection{route: %{request_provider: :apple}}, provider_opts),
+    do: apple_ready?(provider_opts)
+
+  defp selected_native_ready?(
+         %ModelSelection{credential: %OAuth{} = oauth} = selection,
+         provider_opts
+       ) do
+    cond do
+      Keyword.has_key?(provider_opts, :credentials_configured_fn) ->
+        configured_fn_ready?(provider_opts)
+
+      Keyword.has_key?(provider_opts, :llm_client) and
+          not Keyword.has_key?(provider_opts, :credential_opts) ->
+        true
+
+      not isolated_provider_opts?(provider_opts) ->
+        case ModelDiscovery.cached_shared() do
+          {:ok, candidates, _notice, _token} ->
+            Enum.any?(
+              candidates,
+              &(ModelSelection.id(&1.selection) == ModelSelection.id(selection))
+            )
+
+          :unavailable ->
+            oauth_matches_snapshot?(oauth, read_credential_snapshot(provider_opts))
+        end
+
+      true ->
+        oauth_matches_snapshot?(oauth, read_credential_snapshot(provider_opts))
+    end
+  end
+
+  defp selected_native_ready?(
+         %ModelSelection{credential: %ApiKey{provider: cred_provider, source: cred_source}} =
+           selection,
+         provider_opts
+       ) do
+    cond do
+      Keyword.has_key?(provider_opts, :credentials_configured_fn) ->
+        configured_fn_ready?(provider_opts)
+
+      Keyword.has_key?(provider_opts, :llm_client) and
+          not Keyword.has_key?(provider_opts, :credential_opts) ->
+        true
+
+      not isolated_provider_opts?(provider_opts) ->
+        case ModelDiscovery.cached_shared() do
+          {:ok, candidates, _notice, _token} ->
+            Enum.any?(
+              candidates,
+              &(ModelSelection.id(&1.selection) == ModelSelection.id(selection))
+            )
+
+          :unavailable ->
+            CredentialSnapshot.provider_source(
+              read_credential_snapshot(provider_opts),
+              cred_provider
+            ) == cred_source
+        end
+
+      true ->
+        CredentialSnapshot.provider_source(
+          read_credential_snapshot(provider_opts),
+          cred_provider
+        ) == cred_source
+    end
+  end
+
+  defp selected_native_ready?(%ModelSelection{}, _provider_opts), do: false
+
+  @spec oauth_matches_snapshot?(OAuth.t(), CredentialSnapshot.t()) :: boolean()
+  defp oauth_matches_snapshot?(oauth, %CredentialSnapshot{oauth_ref: %OAuth{} = current}) do
+    current.account_id == oauth.account_id and current.source_id == oauth.source_id
+  end
+
+  defp oauth_matches_snapshot?(_oauth, _snapshot), do: false
+
+  @spec configured_native_ready?(Minga.Config.Options.server(), keyword()) :: boolean()
+  defp configured_native_ready?(options_server, provider_opts) do
+    case safe_configured_model(options_server) do
+      nil ->
+        default_native_ready?(provider_opts)
+
+      "ms2_" <> _ = configured ->
+        configured_reference_ready?(configured, provider_opts)
+
+      configured ->
+        configured_spec_ready?(configured, provider_opts)
+    end
+  end
+
+  @spec configured_reference_ready?(String.t(), keyword()) :: boolean()
+  defp configured_reference_ready?(configured, provider_opts) do
+    if isolated_provider_opts?(provider_opts) do
+      isolated_reference_ready?(configured, provider_opts)
+    else
+      shared_reference_ready?(configured, provider_opts)
+    end
+  end
+
+  @spec shared_reference_ready?(String.t(), keyword()) :: boolean()
+  defp shared_reference_ready?(configured, provider_opts) do
+    case ModelDiscovery.cached_shared() do
+      {:ok, candidates, _notice, _token} ->
+        candidate_reference_ready?(candidates, configured, provider_opts)
+
+      :unavailable ->
+        isolated_reference_ready?(configured, provider_opts)
+    end
+  end
+
+  @spec candidate_reference_ready?([ModelCandidate.t()], String.t(), keyword()) :: boolean()
+  defp candidate_reference_ready?(candidates, configured, provider_opts) do
+    case Enum.find(candidates, &matching_configured_candidate?(&1, configured)) do
+      %ModelCandidate{} = candidate ->
+        candidate_ready?(candidate, cached_route_statuses_snapshot(provider_opts))
+
+      nil ->
+        false
+    end
+  end
+
+  @spec isolated_reference_ready?(String.t(), keyword()) :: boolean()
+  defp isolated_reference_ready?(configured, provider_opts) do
+    case String.split(configured, ":", parts: 2) do
+      [_id, route_id] ->
+        route_id_ready?(route_id, provider_opts)
+
+      _other ->
+        default_native_ready?(provider_opts)
+    end
+  end
+
+  @spec configured_spec_ready?(String.t(), keyword()) :: boolean()
+  defp configured_spec_ready?(configured, provider_opts) do
+    {model_id, prefix} = AgentConfig.split_model_spec(configured)
+    statuses = cached_route_statuses(provider_opts)
+
+    cond do
+      prefix == "apple" ->
+        model_id == "system" and apple_ready?(provider_opts)
+
+      prefix == "openai_codex" ->
+        oauth_ready?(provider_opts)
+
+      is_binary(prefix) and Map.has_key?(statuses, prefix) ->
+        InferenceRouteStatus.ready?(Map.fetch!(statuses, prefix))
+
+      is_binary(prefix) and prefix in Credentials.known_providers() ->
+        hosted_provider_ready?(prefix, provider_opts)
+
+      true ->
+        default_native_ready?(provider_opts)
+    end
+  end
+
+  @spec default_native_ready?(keyword()) :: boolean()
+  defp default_native_ready?(provider_opts) do
+    cond do
+      Keyword.has_key?(provider_opts, :credentials_configured_fn) ->
+        configured_fn_ready?(provider_opts)
+
+      Keyword.has_key?(provider_opts, :llm_client) and
+          not Keyword.has_key?(provider_opts, :credential_opts) ->
+        true
+
+      true ->
+        route_snapshot = cached_route_statuses_snapshot(provider_opts)
+
+        shared_default_ready?(provider_opts, route_snapshot) or
+          ready_inference_route?(route_snapshot) or
+          default_api_key_ready?(provider_opts)
+    end
+  end
+
+  @spec shared_default_ready?(keyword(), route_status_snapshot()) :: boolean()
+  defp shared_default_ready?(provider_opts, route_snapshot) do
+    if isolated_provider_opts?(provider_opts) do
+      false
+    else
+      case ModelDiscovery.cached_shared() do
+        {:ok, candidates, _notice, _token} ->
+          Enum.any?(candidates, &default_selectable_candidate?(&1, route_snapshot))
+
+        :unavailable ->
+          false
+      end
+    end
+  end
+
+  @spec default_api_key_ready?(keyword()) :: boolean()
+  defp default_api_key_ready?(provider_opts) do
+    if not isolated_provider_opts?(provider_opts) and
+         match?({:ok, _candidates, _notice, _token}, ModelDiscovery.cached_shared()) do
+      false
+    else
+      snapshot = read_credential_snapshot(provider_opts)
+
+      map_size(snapshot.provider_sources) > 0 and
+        catalog_has_models_for_snapshot?(provider_opts, snapshot)
+    end
+  end
+
+  @spec catalog_has_models_for_snapshot?(keyword(), CredentialSnapshot.t()) :: boolean()
+  defp catalog_has_models_for_snapshot?(provider_opts, snapshot) do
+    resolver_opts = Keyword.get(provider_opts, :model_resolver_opts, [])
+
+    case Keyword.fetch(resolver_opts, :models) do
+      {:ok, []} ->
+        false
+
+      {:ok, models} when is_list(models) ->
+        Enum.any?(models, fn model ->
+          provider = model_provider_string(model)
+          not is_nil(CredentialSnapshot.provider_source(snapshot, provider))
+        end)
+
+      :error ->
+        true
+    end
+  end
+
+  defguardp valid_provider_value(v)
+            when (is_binary(v) and v != "") or (is_atom(v) and v not in [nil, false, true])
+
+  @spec model_provider_string(map()) :: String.t()
+  defp model_provider_string(%{provider: provider}) when valid_provider_value(provider),
+    do: normalize_provider_prefix(provider)
+
+  defp model_provider_string(%{"provider" => provider}) when valid_provider_value(provider),
+    do: normalize_provider_prefix(provider)
+
+  defp model_provider_string(%{id: id}) when valid_provider_value(id),
+    do: normalize_provider_prefix(id)
+
+  defp model_provider_string(%{"id" => id}) when valid_provider_value(id),
+    do: normalize_provider_prefix(id)
+
+  defp model_provider_string(_model), do: ""
+
+  @spec normalize_provider_prefix(atom() | String.t()) :: String.t()
+  defp normalize_provider_prefix(atom) when is_atom(atom), do: Atom.to_string(atom)
+
+  defp normalize_provider_prefix(bin) when is_binary(bin),
+    do: bin |> String.split("/", parts: 2) |> hd()
+
+  @spec compute_any_native_ready?(keyword()) :: boolean()
+  defp compute_any_native_ready?(provider_opts) do
+    cond do
+      Keyword.has_key?(provider_opts, :credentials_configured_fn) ->
+        configured_fn_ready?(provider_opts)
+
+      Keyword.has_key?(provider_opts, :llm_client) and
+          not Keyword.has_key?(provider_opts, :credential_opts) ->
+        true
+
+      true ->
+        route_snapshot = cached_route_statuses_snapshot(provider_opts)
+
+        shared_any_ready?(provider_opts, route_snapshot) or
+          ready_inference_route?(route_snapshot) or
+          apple_ready?(provider_opts) or
+          fallback_any_credentials?(provider_opts)
+    end
+  end
+
+  @spec shared_any_ready?(keyword(), route_status_snapshot()) :: boolean()
+  defp shared_any_ready?(provider_opts, route_snapshot) do
+    if isolated_provider_opts?(provider_opts) do
+      false
+    else
+      case ModelDiscovery.cached_shared() do
+        {:ok, candidates, _notice, _token} ->
+          Enum.any?(candidates, &candidate_ready?(&1, route_snapshot))
+
+        :unavailable ->
+          false
+      end
+    end
+  end
+
+  @spec fallback_any_credentials?(keyword()) :: boolean()
+  defp fallback_any_credentials?(provider_opts) do
+    if not isolated_provider_opts?(provider_opts) and
+         match?({:ok, _candidates, _notice, _token}, ModelDiscovery.cached_shared()) do
+      false
+    else
+      Credentials.any_configured?(read_credential_snapshot(provider_opts))
+    end
+  end
+
+  @spec hosted_provider_ready?(String.t(), keyword()) :: boolean()
+  defp hosted_provider_ready?(provider, provider_opts) do
+    cond do
+      Keyword.has_key?(provider_opts, :credentials_configured_fn) ->
+        configured_fn_ready?(provider_opts)
+
+      Keyword.has_key?(provider_opts, :llm_client) and
+          not Keyword.has_key?(provider_opts, :credential_opts) ->
+        true
+
+      not isolated_provider_opts?(provider_opts) ->
+        case ModelDiscovery.cached_shared() do
+          {:ok, candidates, _notice, _token} ->
+            Enum.any?(candidates, &(&1.selection.route.model_provider == provider))
+
+          :unavailable ->
+            not is_nil(
+              CredentialSnapshot.provider_source(
+                read_credential_snapshot(provider_opts),
+                provider
+              )
+            )
+        end
+
+      true ->
+        not is_nil(
+          CredentialSnapshot.provider_source(read_credential_snapshot(provider_opts), provider)
+        )
+    end
+  end
+
+  @spec oauth_ready?(keyword()) :: boolean()
+  defp oauth_ready?(provider_opts) do
+    cond do
+      Keyword.has_key?(provider_opts, :credentials_configured_fn) ->
+        configured_fn_ready?(provider_opts)
+
+      not isolated_provider_opts?(provider_opts) ->
+        case ModelDiscovery.cached_shared() do
+          {:ok, candidates, _notice, _token} ->
+            Enum.any?(candidates, &(&1.selection.route.request_provider == :openai_codex))
+
+          :unavailable ->
+            not is_nil(read_credential_snapshot(provider_opts).oauth_ref)
+        end
+
+      true ->
+        not is_nil(read_credential_snapshot(provider_opts).oauth_ref)
+    end
+  end
+
+  @spec apple_ready?(keyword()) :: boolean()
+  defp apple_ready?(provider_opts) do
+    resolver_opts = Keyword.get(provider_opts, :model_resolver_opts, [])
+
+    case Keyword.fetch(resolver_opts, :apple_discovery) do
+      {:ok, {:ok, limit}} when is_integer(limit) and limit > 0 ->
+        true
+
+      {:ok, _unavailable} ->
+        false
+
+      :error ->
+        not isolated_provider_opts?(provider_opts) and
+          case ModelDiscovery.cached_shared() do
+            {:ok, candidates, _notice, _token} ->
+              Enum.any?(candidates, &(&1.selection.route.request_provider == :apple))
+
+            :unavailable ->
+              false
+          end
+    end
   end
 
   @spec configured_fn_ready?(keyword()) :: boolean()
@@ -716,59 +1235,88 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec configured_credentials?(keyword()) :: boolean()
-  defp configured_credentials?(provider_opts) do
-    case Keyword.get(provider_opts, :credentials_configured_fn) do
-      fun when is_function(fun, 0) -> fun.() == true
-      _other -> Credentials.any_configured?(Keyword.get(provider_opts, :credential_opts, []))
-    end
+  @spec read_credential_snapshot(keyword()) :: CredentialSnapshot.t()
+  defp read_credential_snapshot(provider_opts) do
+    Credentials.snapshot(Keyword.get(provider_opts, :credential_opts, []))
   end
 
-  @spec shared_discovery_usable?() :: boolean()
-  defp shared_discovery_usable? do
-    case ModelDiscovery.cached_shared() do
-      {:ok, candidates, _notice, _token} -> Enum.any?(candidates, &usable_candidate?/1)
-      :unavailable -> false
-    end
-  end
+  @typep route_status_snapshot :: {:ok, %{String.t() => InferenceRouteStatus.t()}} | :unavailable
 
-  @spec usable_candidate?(ModelCandidate.t()) :: boolean()
-  defp usable_candidate?(%{
-         selection: %ModelSelection{route: %{request_provider: :contributed}},
-         inference_route: %{status: status}
-       }),
-       do: InferenceRouteStatus.ready?(status)
-
-  defp usable_candidate?(%ModelCandidate{}), do: true
-
-  @spec ready_inference_route?(keyword()) :: boolean()
-  defp ready_inference_route?(provider_opts) do
+  @spec cached_route_statuses_snapshot(keyword()) :: route_status_snapshot()
+  defp cached_route_statuses_snapshot(provider_opts) do
     registry =
       provider_opts
       |> Keyword.get(:model_resolver_opts, [])
       |> Keyword.get(:inference_routes, InferenceRouteRegistry)
 
-    if GenServer.whereis(registry) do
-      registry
-      |> InferenceRouteRegistry.list()
-      |> Enum.any?(&InferenceRouteStatus.ready?(&1.status))
-    else
-      false
+    InferenceRouteRegistry.cached_statuses_snapshot(registry)
+  end
+
+  @spec cached_route_statuses(keyword()) :: %{String.t() => InferenceRouteStatus.t()}
+  defp cached_route_statuses(provider_opts) do
+    case cached_route_statuses_snapshot(provider_opts) do
+      {:ok, statuses} -> statuses
+      :unavailable -> %{}
     end
-  catch
-    :exit, _reason -> false
   end
 
-  @spec ready_conversation?(map()) :: boolean()
-  defp ready_conversation?(conversations) do
-    Enum.any?(conversations, fn
-      {_id, %{ui: %{connection: %ConnectionSnapshot{} = conn}}} ->
-        ConnectionSnapshot.status(conn) == :ready
-
-      _other ->
-        false
-    end)
+  @spec route_id_ready?(String.t(), keyword()) :: boolean()
+  defp route_id_ready?(route_id, provider_opts) do
+    case Map.get(cached_route_statuses(provider_opts), route_id) do
+      %InferenceRouteStatus{} = status -> InferenceRouteStatus.ready?(status)
+      nil -> false
+    end
   end
+
+  @spec candidate_ready?(ModelCandidate.t(), route_status_snapshot()) :: boolean()
+  defp candidate_ready?(
+         %ModelCandidate{
+           selection: %ModelSelection{route: %{origin: {:contributed, route_id, _}}}
+         },
+         {:ok, statuses}
+       ) do
+    case Map.get(statuses, route_id) do
+      %InferenceRouteStatus{} = status -> InferenceRouteStatus.ready?(status)
+      nil -> false
+    end
+  end
+
+  defp candidate_ready?(
+         %ModelCandidate{
+           selection: %ModelSelection{route: %{request_provider: :contributed}},
+           inference_route: %{status: status}
+         },
+         :unavailable
+       ),
+       do: InferenceRouteStatus.ready?(status)
+
+  defp candidate_ready?(%ModelCandidate{}, _route_snapshot), do: true
+
+  @spec default_selectable_candidate?(ModelCandidate.t(), route_status_snapshot() | map()) ::
+          boolean()
+  defp default_selectable_candidate?(
+         %ModelCandidate{selection: %ModelSelection{route: %{request_provider: provider}}},
+         _route_snapshot
+       )
+       when provider in [:apple, :openai_codex],
+       do: false
+
+  defp default_selectable_candidate?(%ModelCandidate{} = candidate, {:ok, _} = route_snapshot),
+    do: candidate_ready?(candidate, route_snapshot)
+
+  defp default_selectable_candidate?(%ModelCandidate{} = candidate, :unavailable),
+    do: candidate_ready?(candidate, :unavailable)
+
+  defp default_selectable_candidate?(%ModelCandidate{} = candidate, statuses)
+       when is_map(statuses),
+       do: candidate_ready?(candidate, {:ok, statuses})
+
+  @spec ready_inference_route?(route_status_snapshot()) :: boolean()
+  defp ready_inference_route?({:ok, statuses}) do
+    Enum.any?(statuses, fn {_id, status} -> InferenceRouteStatus.ready?(status) end)
+  end
+
+  defp ready_inference_route?(:unavailable), do: false
 
   @spec extension_provider_ready?(String.t(), map(), t() | nil, keyword()) :: boolean()
   defp extension_provider_ready?(
@@ -787,7 +1335,7 @@ defmodule MingaEditor.State.Launchpad do
   defp compute_extension_provider_ready?(provider_id, state, provider_opts) do
     if GenServer.whereis(ProviderRegistry) do
       case ProviderRegistry.lookup(provider_id) do
-        {:ok, %{spec: %{module: Native}}} -> compute_native_ready?(state, provider_opts)
+        {:ok, %{spec: %{module: Native}}} -> compute_native_ready?(state, nil, provider_opts)
         {:ok, %{status: %{availability: {:unavailable, _reason, _remedy}}}} -> false
         {:ok, _entry} -> true
         {:error, _reason} -> false
@@ -847,19 +1395,26 @@ defmodule MingaEditor.State.Launchpad do
     if isolated_provider_opts?(provider_opts) do
       summary_from_configured_string(configured, options_server)
     else
-      shared_native_model_summary(configured, remembered, options_server)
+      shared_native_model_summary(configured, remembered, options_server, provider_opts)
     end
   end
 
   @spec shared_native_model_summary(
           String.t() | nil,
           ModelChoices.remembered(),
-          Minga.Config.Options.server()
+          Minga.Config.Options.server(),
+          keyword()
         ) :: {String.t(), String.t()}
-  defp shared_native_model_summary(configured, remembered, options_server) do
+  defp shared_native_model_summary(configured, remembered, options_server, provider_opts) do
     case ModelDiscovery.cached_shared() do
       {:ok, candidates, _notice, _token} ->
-        summary_from_candidates(candidates, configured, remembered, options_server)
+        summary_from_candidates(
+          candidates,
+          configured,
+          remembered,
+          options_server,
+          cached_route_statuses_snapshot(provider_opts)
+        )
 
       :unavailable ->
         summary_from_configured_string(configured, options_server)
@@ -887,14 +1442,15 @@ defmodule MingaEditor.State.Launchpad do
           [ModelCandidate.t()],
           String.t() | nil,
           ModelChoices.remembered(),
-          Minga.Config.Options.server()
+          Minga.Config.Options.server(),
+          route_status_snapshot()
         ) :: {String.t(), String.t()}
-  defp summary_from_candidates(candidates, configured, remembered, options_server) do
+  defp summary_from_candidates(candidates, configured, remembered, options_server, route_snapshot) do
     candidate =
       if configured do
         Enum.find(candidates, &matching_configured_candidate?(&1, configured))
       else
-        Enum.find(candidates, &ModelCandidate.selectable_by_default?/1)
+        default_candidate(candidates, route_snapshot)
       end
 
     case candidate do
@@ -905,6 +1461,13 @@ defmodule MingaEditor.State.Launchpad do
       nil ->
         summary_from_configured_string(configured, options_server)
     end
+  end
+
+  @doc false
+  @spec default_candidate([ModelCandidate.t()], route_status_snapshot() | map()) ::
+          ModelCandidate.t() | nil
+  def default_candidate(candidates, route_snapshot \\ :unavailable) do
+    Enum.find(candidates, &default_selectable_candidate?(&1, route_snapshot))
   end
 
   @spec summary_from_configured_string(String.t() | nil, Minga.Config.Options.server()) ::
@@ -934,7 +1497,8 @@ defmodule MingaEditor.State.Launchpad do
       {model_id, provider} = AgentConfig.split_model_spec(configured)
 
       selection.route.model_id == model_id and
-        (is_nil(provider) or selection.route.model_provider == provider)
+        (is_nil(provider) or selection.route.model_provider == provider or
+           Atom.to_string(selection.route.request_provider) == provider)
     end
   end
 

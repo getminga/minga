@@ -234,6 +234,38 @@ defmodule MingaAgent.InferenceRouteRegistry do
     ArgumentError -> :unavailable
   end
 
+  @doc "Reads each registered route's last known `Status` from the ETS snapshot without messaging the registry."
+  @spec cached_statuses(server()) :: %{String.t() => Status.t()}
+  def cached_statuses(server) do
+    case cached_statuses_snapshot(server) do
+      {:ok, statuses} -> statuses
+      :unavailable -> %{}
+    end
+  end
+
+  @doc "Reads the ETS route status map if the registry's snapshot table is available, without messaging the registry."
+  @spec cached_statuses_snapshot(server()) :: {:ok, %{String.t() => Status.t()}} | :unavailable
+  def cached_statuses_snapshot(server) when is_atom(server) and not is_nil(server) do
+    case :ets.lookup(server, :route_statuses) do
+      [{:route_statuses, statuses}] -> {:ok, statuses}
+      [] -> {:ok, %{}}
+    end
+  rescue
+    ArgumentError -> :unavailable
+  end
+
+  def cached_statuses_snapshot(server) when is_pid(server) and node(server) == node() do
+    case Process.info(server, :registered_name) do
+      {:registered_name, name} when is_atom(name) and not is_nil(name) ->
+        cached_statuses_snapshot(name)
+
+      _unregistered ->
+        :unavailable
+    end
+  end
+
+  def cached_statuses_snapshot(_server), do: :unavailable
+
   @doc "Reads the revision and catalog usage facts from one atomic owner publication."
   @spec discovery_snapshot(discovery_ref()) :: {non_neg_integer(), UsageLimits.t()} | :unavailable
   def discovery_snapshot(ref) do
@@ -326,11 +358,18 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @impl true
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
-    maybe_register_cleanup_callback(Keyword.get(opts, :name, __MODULE__))
+    name = Keyword.get(opts, :name, __MODULE__)
+    maybe_register_cleanup_callback(name)
 
-    # The registry is the sole writer; cached discovery readers never wait on its mailbox.
-    discovery = :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
-    :ets.insert(discovery, {:discovery, 0, UsageLimits.new()})
+    # The registry is the sole writer; cached discovery and readiness readers never wait on its mailbox.
+    discovery =
+      if is_atom(name) and not is_nil(name) do
+        :ets.new(name, [:set, :protected, :named_table, read_concurrency: true])
+      else
+        :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+      end
+
+    :ets.insert(discovery, [{:discovery, 0, UsageLimits.new()}, {:route_statuses, %{}}])
 
     {:ok,
      %{
@@ -489,15 +528,19 @@ defmodule MingaAgent.InferenceRouteRegistry do
         id
       end
 
-    if removed != [], do: discovery_changed(state, :registration)
+    next_state = %{
+      state
+      | routes: Map.drop(state.routes, removed),
+        reporters: Map.drop(state.reporters, removed),
+        discovery_guards: Map.drop(state.discovery_guards, removed)
+    }
 
-    {:reply, :ok,
-     %{
-       state
-       | routes: Map.drop(state.routes, removed),
-         reporters: Map.drop(state.reporters, removed),
-         discovery_guards: Map.drop(state.discovery_guards, removed)
-     }}
+    if removed != [] do
+      sync_route_statuses(next_state)
+      discovery_changed(next_state, :registration)
+    end
+
+    {:reply, :ok, next_state}
   end
 
   def handle_call({:usage_limit_observed, selection, limit}, _from, state) do
@@ -567,15 +610,23 @@ defmodule MingaAgent.InferenceRouteRegistry do
       end
       |> Entry.with_status(status)
 
-    state = %{
-      state
-      | routes: Map.put(state.routes, spec.id, entry),
-        reporters: Map.put(state.reporters, spec.id, reporter)
-    }
+    state =
+      %{
+        state
+        | routes: Map.put(state.routes, spec.id, entry),
+          reporters: Map.put(state.reporters, spec.id, reporter)
+      }
+      |> replace_discovery_guard(spec.id)
 
-    state = replace_discovery_guard(state, spec.id)
+    sync_route_statuses(state)
     discovery_changed(state, :registration)
     {state, reporter}
+  end
+
+  @spec sync_route_statuses(state()) :: true
+  defp sync_route_statuses(state) do
+    statuses = Map.new(state.routes, fn {id, entry} -> {id, entry.status} end)
+    :ets.insert(state.discovery_revision, {:route_statuses, statuses})
   end
 
   @spec discovery_changed(state(), :registration | :result) :: :ok
@@ -640,10 +691,16 @@ defmodule MingaAgent.InferenceRouteRegistry do
          do: replace_discovery_guard(state, spec.id),
          else: state
 
-    if previous.models != entry.models or previous.status != entry.status,
-      do: discovery_changed(state, :result)
+    next_state = %{state | routes: Map.put(state.routes, spec.id, entry)}
 
-    %{state | routes: Map.put(state.routes, spec.id, entry)}
+    if previous.status != entry.status do
+      sync_route_statuses(next_state)
+    end
+
+    if previous.models != entry.models or previous.status != entry.status,
+      do: discovery_changed(next_state, :result)
+
+    next_state
   end
 
   @spec replace_discovery_guard(state(), String.t()) :: state()

@@ -2317,6 +2317,363 @@ defmodule MingaEditor.ProjectHomeTest do
           state.shell_runtime.state.notice.message =~ "Could not send prompt"
       end)
     end
+
+    test "implicit Codex OAuth-only or Apple-only setup stays :none until a model is picked, while keeping the picker available",
+         ctx do
+      oauth_dir = Minga.Test.TempDir.create!()
+      oauth_path = Path.join(oauth_dir, "oauth.json")
+
+      File.write!(
+        oauth_path,
+        JSON.encode!(%{"openai-codex" => %{"accountId" => "codex-acct-1"}})
+      )
+
+      codex_only =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{},
+              credentials_reader: fn _path -> {:ok, %{}} end,
+              oauth_path: oauth_path
+            ],
+            model_resolver_opts: [
+              inference_routes: :"codex_only_routes_#{System.unique_integer([:positive])}",
+              models: [native_test_model("gpt-5.4", "GPT 5.4", [])],
+              providers: [
+                %{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}
+              ]
+            ]
+          ]
+        )
+
+      codex_model = home_empty_state(editor_state(codex_only))
+      assert codex_model.provider_status == :none
+      assert codex_model.model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(codex_only))
+
+      send(
+        codex_only.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Codex"}}}
+      )
+
+      send(codex_only.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      codex_state = editor_state(codex_only)
+      assert codex_state.workspace.launchpad.composer_text == "Use Codex"
+      assert codex_state.shell_runtime.state.notice.message =~ "Codex"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               codex_state.shell_runtime.state.modal
+
+      await_picker_fetch(codex_only)
+      {:picker, %{picker_ui: cpui}} = editor_state(codex_only).shell_runtime.state.modal
+
+      {codex_idx, _i, _item} =
+        Enum.find(cpui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT 5.4"
+        end)
+
+      send(
+        codex_only.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, cpui.activation_offer.generation, codex_idx}}}
+      )
+
+      assert home_empty_state(editor_state(codex_only)).provider_status == :connected
+      assert home_empty_state(editor_state(codex_only)).model_label == "GPT 5.4"
+      assert editor_state(codex_only).workspace.launchpad.composer_text == "Use Codex"
+
+      apple_only =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [
+              inference_routes: :"apple_only_routes_#{System.unique_integer([:positive])}",
+              apple_discovery: {:ok, 4096},
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      apple_model = home_empty_state(editor_state(apple_only))
+      assert apple_model.provider_status == :none
+      assert apple_model.model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(apple_only))
+
+      send(
+        apple_only.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Apple"}}}
+      )
+
+      send(apple_only.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert editor_state(apple_only).workspace.launchpad.composer_text == "Use Apple"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               editor_state(apple_only).shell_runtime.state.modal
+
+      await_picker_fetch(apple_only)
+      {:picker, %{picker_ui: apui}} = editor_state(apple_only).shell_runtime.state.modal
+
+      {apple_idx, _i, _item} =
+        Enum.find(apui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label =~ "Apple Intelligence"
+        end)
+
+      send(
+        apple_only.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, apui.activation_offer.generation, apple_idx}}}
+      )
+
+      assert home_empty_state(editor_state(apple_only)).provider_status == :connected
+      assert home_empty_state(editor_state(apple_only)).model_label =~ "Apple Intelligence"
+      assert editor_state(apple_only).workspace.launchpad.composer_text == "Use Apple"
+    end
+
+    test "selected Native contributed route going offline drops readiness to :none while another route stays ready, and Home switches without losing the draft",
+         ctx do
+      events = :"route_home_events_#{System.unique_integer([:positive])}"
+      registry = :"route_home_registry_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: events})
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+      model_a =
+        MingaAgent.Test.FixtureInferenceRoute.model(
+          id: "model-a",
+          display_name: "Model A",
+          reasoning_levels: ["off"]
+        )
+
+      model_b =
+        MingaAgent.Test.FixtureInferenceRoute.model(
+          id: "model-b",
+          display_name: "Model B",
+          reasoning_levels: ["off"]
+        )
+
+      {:ok, reporter_a} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_a},
+            id: "route_a",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route A"
+          ],
+          config: [models: [model_a]]
+        )
+
+      {:ok, reporter_b} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_b},
+            id: "route_b",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route B"
+          ],
+          config: [models: [model_b]]
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_a, {:ready, "acct"})
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_b, {:ready, "acct"})
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_session_manager: self(),
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [
+              inference_routes: registry,
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      # Open an unrelated ready conversation so we also verify open chats do not mask an offline route.
+      ready_pid = start_supervised!({Minga.Test.StubServer, []}, id: :unrelated_ready_chat)
+
+      Call.replace_state(editor.editor, fn st ->
+        conn = %MingaAgent.Session.ConnectionSnapshot{
+          target:
+            MingaAgent.Session.ConnectionTarget.new(ready_pid, "chat-ready", nil, make_ref()),
+          credential_readiness: :configured,
+          model_selection: nil,
+          provider_phase: :idle,
+          operation: :idle,
+          problem: nil
+        }
+
+        conv =
+          MingaEditor.State.Conversation.new(
+            "chat-ready",
+            MingaEditor.Agent.UIState.new()
+            |> MingaEditor.Agent.UIState.project_connection(conn)
+          )
+          |> MingaEditor.State.Conversation.attach(ready_pid)
+
+        MingaEditor.State.Conversations.open(st, conv)
+      end)
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      await_picker_fetch(editor)
+      {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+      {idx_a, _i, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "Model A"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx_a}}}
+      )
+
+      assert home_empty_state(editor_state(editor)).provider_status == :connected
+      assert home_empty_state(editor_state(editor)).model_label == "Model A"
+
+      # Route A goes offline while Route B and the unrelated chat remain ready.
+      offline = {:unavailable, :disconnected, "Start Route A daemon."}
+      :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_a, offline)
+      {:ok, validated} = MingaAgent.InferenceRoute.Status.new(offline)
+
+      send(
+        editor.editor,
+        {:minga_event, :inference_route_status_changed,
+         %MingaAgent.InferenceRoute.StatusChangedEvent{
+           route_id: "route_a",
+           short_name: "Route A",
+           status: validated
+         }}
+      )
+
+      wait_until(editor, fn st ->
+        home_empty_state(st).provider_status == :none
+      end)
+
+      assert home_empty_state(editor_state(editor)).model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(editor))
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep route draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      state = editor_state(editor)
+      assert state.workspace.launchpad.composer_text == "Keep route draft"
+      assert state.shell_runtime.state.notice.message =~ "Start Route A daemon."
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               state.shell_runtime.state.modal
+
+      await_picker_fetch(editor)
+      {:picker, %{picker_ui: pui2}} = editor_state(editor).shell_runtime.state.modal
+
+      {idx_b, _i, _item} =
+        Enum.find(pui2.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "Model B"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui2.activation_offer.generation, idx_b}}}
+      )
+
+      assert home_empty_state(editor_state(editor)).provider_status == :connected
+      assert home_empty_state(editor_state(editor)).model_label == "Model B"
+      assert editor_state(editor).workspace.launchpad.composer_text == "Keep route draft"
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:"$gen_call", _from, {:start_session, start_opts}}
+      assert Keyword.get(start_opts, :model_name) =~ "ms2_"
+    end
+
+    test "Home readiness refresh and Submit do not block while InferenceRouteRegistry persists a connection",
+         ctx do
+      registry = :"blocked_route_registry_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry})
+
+      model_a =
+        MingaAgent.Test.FixtureInferenceRoute.model(id: "model-ets", display_name: "ETS Model")
+
+      {:ok, reporter} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_ets},
+            id: "route_ets",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route ETS"
+          ],
+          config: [models: [model_a]]
+        )
+
+      :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+      {:ok, entry} = MingaAgent.InferenceRouteRegistry.lookup(registry, "route_ets")
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_session_manager: self(),
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [
+              inference_routes: registry,
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      test_pid = self()
+
+      blocker =
+        Task.async(fn ->
+          MingaAgent.InferenceRouteRegistry.commit_connection(
+            registry,
+            "route_ets",
+            entry.registration,
+            entry.models,
+            {:ready, "acct"},
+            fn ->
+              send(test_pid, {:registry_blocked, self()})
+
+              receive do
+                :release_registry -> :ok
+              end
+            end
+          )
+        end)
+
+      assert_receive {:registry_blocked, registry_pid}
+
+      # Typing, FrameIntent, and Submit all complete promptly while the registry mailbox is blocked.
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Nonblocking send"}}}
+      )
+
+      state = editor_state(editor)
+      assert home_empty_state(state).provider_status == :connected
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:"$gen_call", _from, {:start_session, _opts}}
+
+      send(registry_pid, :release_registry)
+      assert :ok = Task.await(blocker)
+    end
   end
 
   defp reject_loop(test_pid) do

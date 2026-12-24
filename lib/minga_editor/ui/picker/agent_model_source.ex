@@ -867,7 +867,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       {model_id, provider} = MingaAgent.Config.split_model_spec(current_id)
 
       selection.route.model_id == model_id and
-        (is_nil(provider) or selection.route.model_provider == provider)
+        (is_nil(provider) or selection.route.model_provider == provider or
+           Atom.to_string(selection.route.request_provider) == provider)
     end
   end
 

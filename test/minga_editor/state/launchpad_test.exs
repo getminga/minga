@@ -338,5 +338,98 @@ defmodule MingaEditor.State.LaunchpadTest do
 
       assert {:none, "", ""} = Launchpad.home_summary(state, state.workspace.launchpad)
     end
+
+    test "default_candidate/2 skips Apple and Codex OAuth candidates to match ModelResolver.default_selection/1" do
+      apple =
+        MingaAgent.ModelCandidate.new(
+          MingaAgent.Test.ModelSelectionFixture.selection(
+            request_provider: :apple,
+            origin: {:local, "apple", "system"},
+            route_id: "apple/system",
+            model_id: "system",
+            model_provider: "apple",
+            display_name: "Apple Intelligence (On Device)",
+            credential: :none
+          ),
+          [],
+          nil
+        )
+
+      codex =
+        MingaAgent.ModelCandidate.new(
+          MingaAgent.Test.ModelSelectionFixture.selection(
+            request_provider: :openai_codex,
+            model_id: "gpt-5.4",
+            model_provider: "openai",
+            display_name: "GPT 5.4",
+            credential:
+              MingaAgent.ModelSelection.Credential.OAuth.new("acct-1", "/work/minga/oauth.json")
+          ),
+          [],
+          nil
+        )
+
+      openai =
+        MingaAgent.ModelCandidate.new(
+          MingaAgent.Test.ModelSelectionFixture.selection(
+            request_provider: :openai,
+            model_id: "gpt-6.1-sol",
+            model_provider: "openai",
+            display_name: "GPT 6.1 Sol"
+          ),
+          [],
+          nil
+        )
+
+      assert Launchpad.default_candidate([apple, codex]) == nil
+      assert Launchpad.default_candidate([apple, codex, openai]) == openai
+    end
+
+    test "an unavailable selected Native model reports :none even when another Native provider is configured" do
+      options = start_supervised!({Minga.Config.Options, name: nil})
+
+      apple_selection =
+        MingaAgent.Test.ModelSelectionFixture.selection(
+          request_provider: :apple,
+          origin: {:local, "apple", "system"},
+          route_id: "apple/system",
+          model_id: "system",
+          model_provider: "apple",
+          display_name: "Apple Intelligence (On Device)",
+          credential: :none
+        )
+
+      state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> then(fn st ->
+          %{
+            st
+            | interaction: %{st.interaction | options_server: options},
+              agent_connection: %{
+                st.agent_connection
+                | agent_provider_module: MingaAgent.Providers.Native,
+                  agent_provider_opts: [
+                    credential_opts: [
+                      env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+                      credentials_reader: fn _ -> {:ok, %{}} end
+                    ],
+                    model_resolver_opts: [
+                      inference_routes:
+                        :"apple_unavail_routes_#{System.unique_integer([:positive])}",
+                      apple_discovery: {:error, :unsupported},
+                      models: [],
+                      providers: []
+                    ]
+                  ]
+              }
+          }
+        end)
+        |> MingaEditor.State.enter_empty_state()
+        |> MingaEditor.Commands.Launchpad.select_model(apple_selection)
+
+      assert {:none, "", ""} = Launchpad.home_summary(state, state.workspace.launchpad)
+      assert Launchpad.any_provider_ready?(state)
+      assert Launchpad.unavailable_reason(state) =~ "Apple Intelligence is unavailable"
+    end
   end
 end

@@ -561,4 +561,54 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
                InferenceRouteRegistry.lookup(registry, "fixture")
     end
   end
+
+  describe "cached_statuses_snapshot/1" do
+    test "tracks route registration, status updates, and removal without waiting on a blocked registry",
+         %{registry: registry} do
+      assert {:ok, %{}} = InferenceRouteRegistry.cached_statuses_snapshot(registry)
+
+      {:ok, reporter} = InferenceRouteRegistry.register(registry, spec({:extension, :one}))
+      {:ok, entry} = InferenceRouteRegistry.lookup(registry, "fixture")
+
+      assert {:ok, %{"fixture" => %Status{availability: :unknown}}} =
+               InferenceRouteRegistry.cached_statuses_snapshot(registry)
+
+      :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "me"})
+
+      assert {:ok, %{"fixture" => %Status{availability: {:ready, "me"}}}} =
+               InferenceRouteRegistry.cached_statuses_snapshot(registry)
+
+      test_pid = self()
+
+      blocker =
+        Task.async(fn ->
+          InferenceRouteRegistry.commit_connection(
+            registry,
+            "fixture",
+            entry.registration,
+            entry.models,
+            {:ready, "me"},
+            fn ->
+              send(test_pid, {:persist_started, self()})
+
+              receive do
+                :release -> :ok
+              end
+            end
+          )
+        end)
+
+      assert_receive {:persist_started, registry_pid}
+
+      # Reading cached statuses returns immediately from ETS while commit_connection holds the mailbox.
+      assert %{"fixture" => %Status{availability: {:ready, "me"}}} =
+               InferenceRouteRegistry.cached_statuses(registry)
+
+      send(registry_pid, :release)
+      assert :ok = Task.await(blocker)
+
+      :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
+      assert {:ok, %{}} = InferenceRouteRegistry.cached_statuses_snapshot(registry)
+    end
+  end
 end
