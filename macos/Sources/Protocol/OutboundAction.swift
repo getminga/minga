@@ -186,6 +186,15 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case textCommit(String, origin: TextCommitOrigin)
     case log(level: UInt8, message: String)
     case emptyStateActivate(id: String)
+    case emptyStateComposerFocus(focused: Bool)
+    case emptyStateComposerChange(text: String)
+    case emptyStateComposerSubmit
+    case emptyStateComposerInsertNewline
+    case emptyStatePickModel
+    case emptyStateReview
+    case newProjectModalChange(pathText: String)
+    case newProjectModalSubmit
+    case newProjectModalCancel
     /// A pointer interaction with the committed row and its approval offer, if any.
     case tasksDrawerAction(rowID: String, action: String, offer: UInt64, targetVisible: Bool = false)
     /// A raw key in the committed Tasks drawer. The BEAM resolves the binding.

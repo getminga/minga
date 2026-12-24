@@ -22,7 +22,10 @@ struct OutboundWireMessageTests {
         case ready, keyPress, resize, frontendForeground, requestKeyframe, frameApplied, frameRejected, windowReferenceMiss
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
-        case paste, textCommit, log, emptyStateActivate, tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
+        case paste, textCommit, log, emptyStateActivate, emptyStateComposerFocus, emptyStateComposerChange
+        case emptyStateComposerSubmit, emptyStateComposerInsertNewline, emptyStatePickModel, emptyStateReview
+        case newProjectModalChange, newProjectModalSubmit, newProjectModalCancel
+        case tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
         case installOutputDrawerAction, outputDrawerAction, agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
         case fileTreeDrop, fileTreeCollapseAll, fileTreeRefresh, semanticItemActivate, togglePanel, extensionAction, systemWillSleep
@@ -64,6 +67,15 @@ struct OutboundWireMessageTests {
             case .textCommit: self = .textCommit
             case .log: self = .log
             case .emptyStateActivate: self = .emptyStateActivate
+            case .emptyStateComposerFocus: self = .emptyStateComposerFocus
+            case .emptyStateComposerChange: self = .emptyStateComposerChange
+            case .emptyStateComposerSubmit: self = .emptyStateComposerSubmit
+            case .emptyStateComposerInsertNewline: self = .emptyStateComposerInsertNewline
+            case .emptyStatePickModel: self = .emptyStatePickModel
+            case .emptyStateReview: self = .emptyStateReview
+            case .newProjectModalChange: self = .newProjectModalChange
+            case .newProjectModalSubmit: self = .newProjectModalSubmit
+            case .newProjectModalCancel: self = .newProjectModalCancel
             case .tasksDrawerAction: self = .tasksDrawerAction
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
@@ -224,6 +236,18 @@ struct OutboundWireMessageTests {
         (.textCommit("日本", origin: .document(windowID: 3, presentationID: maxU64)), .fixture("gui_action.text_commit.document_composition")),
         (.log(level: 2, message: multibyte), .fixture("log_message.info")),
         (.emptyStateActivate(id: "recent:lib/café.ex"), .fixture("gui_action.empty_state_activate.typical")),
+        (.emptyStateComposerFocus(focused: false), .fixture("gui_action.empty_state_composer_focus.blur")),
+        (.emptyStateComposerFocus(focused: true), .fixture("gui_action.empty_state_composer_focus.focus")),
+        (.emptyStateComposerChange(text: "Plan refactor λ"), .fixture("gui_action.empty_state_composer_change.typical")),
+        (.emptyStateComposerChange(text: ""), .fixture("gui_action.empty_state_composer_change.empty")),
+        (.emptyStateComposerSubmit, .fixture("gui_action.empty_state_composer_submit.empty")),
+        (.emptyStateComposerInsertNewline, .fixture("gui_action.empty_state_composer_insert_newline.empty")),
+        (.emptyStatePickModel, .fixture("gui_action.empty_state_pick_model.empty")),
+        (.emptyStateReview, .fixture("gui_action.empty_state_review.empty")),
+        (.newProjectModalChange(pathText: "~/code/pulse-cli"), .fixture("gui_action.new_project_modal_change.typical")),
+        (.newProjectModalChange(pathText: ""), .fixture("gui_action.new_project_modal_change.empty")),
+        (.newProjectModalSubmit, .fixture("gui_action.new_project_modal_submit.empty")),
+        (.newProjectModalCancel, .fixture("gui_action.new_project_modal_cancel.empty")),
         (.tasksDrawerAction(rowID: "task-1", action: "select", offer: 5), .fixture("gui_action.tasks_drawer_action.click")),
         (.tasksDrawerAction(rowID: "", action: "empty:agent_new", offer: 5, targetVisible: true), .fixture("gui_action.tasks_drawer_action.click_visible_empty_row")),
         (.tasksDrawerKey(codepoint: 121, modifiers: 0, offer: 5), .fixture("gui_action.tasks_drawer_action.key")),

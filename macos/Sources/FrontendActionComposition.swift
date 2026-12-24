@@ -121,6 +121,20 @@ nonisolated public enum FrontendActionComposition {
     public static func outbound(_ action: EmptyStateView.Action) -> OutboundAction {
         switch action {
         case .activate(let id): .emptyStateActivate(id: id)
+        case .focusComposer(let focused): .emptyStateComposerFocus(focused: focused)
+        case .changeComposer(let text): .emptyStateComposerChange(text: text)
+        case .submitComposer: .emptyStateComposerSubmit
+        case .insertComposerNewline: .emptyStateComposerInsertNewline
+        case .pickModel: .emptyStatePickModel
+        case .review: .emptyStateReview
+        }
+    }
+
+    public static func outbound(_ action: NewProjectModalView.Action) -> OutboundAction {
+        switch action {
+        case .changePath(let pathText): .newProjectModalChange(pathText: pathText)
+        case .submit: .newProjectModalSubmit
+        case .cancel: .newProjectModalCancel
         }
     }
 

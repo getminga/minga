@@ -1277,6 +1277,7 @@ struct PreparedChrome: Sendable {
     var notifications: [Wire.EditorNotification]?
     var editTimeline: EditTimelineProjection?
     var emptyState: EmptyStateProjection??
+    var newProjectModal: NewProjectModalSnapshot??
     var configState: Wire.ConfigState?
     var menuBar: [Wire.MenuBarItem]?
     var extensionOverlay: [Wire.ExtensionOverlayEntry]?
@@ -1341,6 +1342,9 @@ struct PreparedChrome: Sendable {
         if !chrome.hasSameNotifications(as: previous) { out.notifications = Wire.EditorNotification.projected(from: chrome) }
         if !chrome.hasSameEditTimeline(as: previous) { out.editTimeline = EditTimelineProjection.projected(from: chrome) }
         if !chrome.hasSameEmptyState(as: previous) { out.emptyState = .some(EmptyStateProjection.projected(from: chrome)) }
+        if !chrome.hasSameNewProjectModal(as: previous) {
+            out.newProjectModal = .some(chrome.newProjectModal.map(NewProjectModalSnapshot.init))
+        }
         if !chrome.hasSameConfigState(as: previous) { out.configState = Wire.ConfigState.projected(from: chrome) }
         if !chrome.hasSameMenuBar(as: previous) { out.menuBar = Wire.MenuBarItem.projected(from: chrome) }
         // Extension chrome.
@@ -2299,11 +2303,19 @@ extension CommandDispatcher {
         }
         if let home = chrome.emptyState {
             if let home {
-                guiState.emptyStateState.update(header: home.header, focusedId: home.focusedID, sections: home.sections)
+                guiState.emptyStateState.update(snapshot: home.snapshot)
             } else {
                 guiState.emptyStateState.hide()
             }
             impact.formUnion([.shell, .editor])
+        }
+        if let modal = chrome.newProjectModal {
+            if let modal {
+                guiState.newProjectModalState.update(snapshot: modal)
+            } else {
+                guiState.newProjectModalState.hide()
+            }
+            impact.formUnion(.windowOverlay)
         }
         if let config = chrome.configState {
             guiState.settingsState.apply(configState: config)
@@ -2464,18 +2476,103 @@ struct EditTimelineProjection: Sendable {
 
 /// The visible project home a chrome snapshot holds, as `EmptyStateState` takes it.
 struct EmptyStateProjection: Sendable {
-    let header: Wire.EmptyStateHeader
-    let focusedID: String
-    let sections: [Wire.EmptyStateSection]
+    let snapshot: EmptyStateSnapshot
 
     /// The home `chrome` holds, or nil while it is hidden.
     nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EmptyStateProjection? {
         chrome.emptyState.map { home in
-            EmptyStateProjection(
-                header: Wire.EmptyStateHeader(title: home.title, path: home.path, status: home.status, note: home.note),
-                focusedID: home.focusedID, sections: home.sections.map(Wire.EmptyStateSection.init)
+            let sections = home.sections.map { section in
+                EmptyStateSectionModel(
+                    sectionId: section.sectionID,
+                    title: section.title,
+                    items: section.items.map { item in
+                        EmptyStateItemModel(
+                            kind: item.kind,
+                            itemId: item.id,
+                            label: item.label,
+                            detail: item.detail,
+                            jumpKey: item.jumpKey,
+                            chord: item.chord,
+                            icon: item.icon,
+                            iconColor: EmptyStateState.color(from: item.iconColor),
+                            meta: item.meta,
+                            state: item.state,
+                            iconKind: item.iconKind,
+                            stateCode: item.stateCode,
+                            group: item.group,
+                            flags: item.flags,
+                            needsYouCount: item.needsYouCount,
+                            workingCount: item.workingCount,
+                            branch: item.branch,
+                            changedCount: item.changedCount,
+                            openFilesCount: item.openFilesCount,
+                            gitStatus: item.gitStatus,
+                            lineHint: item.lineHint,
+                            dirPath: item.dirPath,
+                            filename: item.filename,
+                            errorCount: item.errorCount,
+                            recencyLabel: item.recencyLabel,
+                            targetLabel: item.targetLabel,
+                            snippet: item.snippet
+                        )
+                    },
+                    empty: section.empty,
+                    activeCount: section.activeCount
+                )
+            }
+            return EmptyStateProjection(
+                snapshot: EmptyStateSnapshot(
+                    version: home.version,
+                    place: home.place,
+                    title: home.title,
+                    path: home.path,
+                    projectIcon: home.projectIcon,
+                    gitBranch: home.gitBranch,
+                    gitChangedCount: home.gitChangedCount,
+                    lastCommitAge: home.lastCommitAge,
+                    folderNote: home.folderNote,
+                    needsYouCount: home.needsYouCount,
+                    workingCount: home.workingCount,
+                    reviewLabel: home.reviewLabel,
+                    reviewShortcut: home.reviewShortcut,
+                    status: home.status,
+                    note: home.note,
+                    focusedId: home.focusedID,
+                    composerFocused: home.composerFocused,
+                    composerText: home.composerText,
+                    composerTargetLabel: home.composerTargetLabel,
+                    composerIsScratch: home.composerIsScratch,
+                    composerPlaceholder: home.composerPlaceholder,
+                    composerFocusHint: home.composerFocusHint,
+                    modelLabel: home.modelLabel,
+                    thinkingLabel: home.thinkingLabel,
+                    providerStatus: home.providerStatus,
+                    installingLabel: home.installingLabel,
+                    sections: sections
+                )
             )
         }
+    }
+}
+
+extension NewProjectModalSnapshot {
+    nonisolated init(_ modal: MingaNewProjectModal) {
+        self.init(
+            isExistingGit: modal.isExistingGit,
+            submitting: modal.submitting,
+            canSubmit: modal.canSubmit,
+            title: modal.title,
+            pathText: modal.pathText,
+            resolvedPath: modal.resolvedPath,
+            error: modal.error,
+            statusText: modal.statusText,
+            createHint: modal.createHint,
+            submitLabel: modal.submitLabel,
+            submitKey: modal.submitKey,
+            cancelLabel: modal.cancelLabel,
+            cancelKey: modal.cancelKey,
+            steps: modal.steps
+        )
     }
 }
 

@@ -1,10 +1,11 @@
-/// The project home, `*home*` (#4056), shown in the editor window when it rests on the home.
+/// Two-column `*home*` workspace hub matching `design/boards/Chrome_Home.dc.html` (#6094).
 ///
-/// Swapped in over the Metal editor surface (like `AgentChatView`) when `EmptyStateState.visible`.
-/// A quiet, left-aligned resting view: the header says where you are (name, path, git line, an
-/// optional note), then recent files or recent projects with their number keys, Minga's tasks with
-/// their state marks, and the next actions with their keys in a fixed column. Keyboard still flows
-/// to the BEAM; this view is display and mouse only. Activation (click) is BEAM-authoritative.
+/// Rendered over the Metal editor surface when `EmptyStateState.visible` is true. Every layout
+/// measurement comes from `HomeMetrics` / `Spacing` / `Radius` / `Typography`, every colour comes
+/// from shipping `ThemeColors` roles (`surface`, `surfaceBar`, `border`, `text`, `textMuted`,
+/// `focus`, `minga`, `done`, `needsYou`, `warning`, `failure`), and every state word comes from
+/// `SpineState`. Keyboard input flows through `EditorNSView` to the BEAM; pointer actions emit
+/// semantic `Action` values.
 
 import SwiftUI
 import MingaProtocol
@@ -12,6 +13,12 @@ import MingaProtocol
 public struct EmptyStateView: View {
     public enum Action: Equatable, Sendable {
         case activate(id: String)
+        case focusComposer(Bool)
+        case changeComposer(String)
+        case submitComposer
+        case insertComposerNewline
+        case pickModel
+        case review
     }
 
     public init(state: EmptyStateState, sendAction: ViewActionHandler<Action>?) {
@@ -20,157 +27,1141 @@ public struct EmptyStateView: View {
     }
 
     public let state: EmptyStateState
-    @Environment(\.themeColors) private var theme
     public let sendAction: ViewActionHandler<Action>?
 
-    /// Row currently hovered by the mouse (for hover fills).
+    @Environment(\.themeColors) private var theme
     @State private var hoverId: String?
+    @State private var composerContentHeight: CGFloat = 0
 
-    private let nerdFont = "SymbolsNerdFontMono-Regular"
-
-    /// Width of the key column: wide enough for "SPC SPC" in the monospaced key font.
-    private let keyColumnWidth: CGFloat = 64
-    private let numberColumnWidth: CGFloat = 12
-
-    /// Rows never stretch past a readable measure on a wide window.
-    private let maxContentWidth: CGFloat = 640
+    private let nerdFont = "Symbols Nerd Font Mono"
 
     public var body: some View {
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: Spacing.xxl) {
-                header
-                ForEach(state.sections) { section in
-                    sectionView(section)
+        GeometryReader { proxy in
+            let paneWidth = proxy.size.width
+            let isStacked = paneWidth < HomeMetrics.collapseWidth
+            let availableInnerWidth = max(0, paneWidth - HomeMetrics.outerPaddingH * 2)
+            let contentWidth = min(availableInnerWidth, HomeMetrics.maxWidth)
+
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: HomeMetrics.headerToGridGap) {
+                    heroHeader
+                    if isStacked {
+                        stackedBody
+                    } else {
+                        twoColumnBody(contentWidth: contentWidth)
+                    }
                 }
+                .frame(width: contentWidth, alignment: .leading)
+                .padding(.horizontal, HomeMetrics.outerPaddingH)
+                .padding(.top, HomeMetrics.outerPaddingTop)
+                .padding(.bottom, HomeMetrics.outerPaddingBottom)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
-            .frame(maxWidth: maxContentWidth, alignment: .leading)
-            .padding(.horizontal, Spacing.section)
-            .padding(.vertical, Spacing.panel)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .scrollIndicators(.never)
+            .background(theme.roleColor(.surface))
         }
-        .scrollIndicators(.never)
-        .background(theme.editorBg)
     }
 
-    // MARK: - Header
+    // MARK: - Grid Layouts
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(state.title)
-                .font(Typography.font(.heading, weight: .semibold))
-                .foregroundStyle(theme.editorFg)
-            ForEach([state.path, state.status, state.note].filter { !$0.isEmpty }, id: \.self) { line in
-                Text(line)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.chromeMutedFg)
+    private func twoColumnBody(contentWidth: CGFloat) -> some View {
+        let usable = max(0, contentWidth - HomeMetrics.columnGap)
+        let ratioSum = HomeMetrics.columnLeadingRatio + HomeMetrics.columnTrailingRatio
+        let leftWidth = floor(usable * (HomeMetrics.columnLeadingRatio / ratioSum))
+        let rightWidth = max(0, usable - leftWidth)
+
+        return HStack(alignment: .top, spacing: HomeMetrics.columnGap) {
+            VStack(alignment: .leading, spacing: HomeMetrics.leftColumnGap) {
+                composerSection
+                if let nextSection, !nextSection.items.isEmpty {
+                    quickActionsStrip(nextSection)
+                }
+                if let primarySection {
+                    primaryCard(primarySection)
+                }
+            }
+            .frame(width: leftWidth, alignment: .topLeading)
+
+            if let chatsSection {
+                chatsCard(chatsSection, stretchToFill: true)
+                    .frame(width: rightWidth, alignment: .topLeading)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var stackedBody: some View {
+        VStack(alignment: .leading, spacing: HomeMetrics.leftColumnGap) {
+            composerSection
+            if let nextSection, !nextSection.items.isEmpty {
+                quickActionsStrip(nextSection)
+            }
+            if let primarySection {
+                primaryCard(primarySection)
+            }
+            if let chatsSection {
+                chatsCard(chatsSection, stretchToFill: false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Sections Lookup
+
+    private var nextSection: EmptyStateSectionModel? {
+        state.sections.first { $0.kindEnum == .next }
+    }
+
+    private var primarySection: EmptyStateSectionModel? {
+        if state.placeEnum == .outside {
+            return state.sections.first { $0.kindEnum == .projects }
+                ?? state.sections.first { $0.kindEnum == .recent }
+        }
+        return state.sections.first { $0.kindEnum == .recent }
+            ?? state.sections.first { $0.kindEnum == .projects }
+    }
+
+    private var chatsSection: EmptyStateSectionModel? {
+        state.sections.first { $0.kindEnum == .recentChats }
+            ?? state.sections.first { $0.kindEnum == .tasks }
+    }
+
+    // MARK: - Top Hero Header
+
+    @ViewBuilder
+    private var heroHeader: some View {
+        if state.placeEnum == .outside {
+            outsideHeader
+        } else {
+            projectHeader
+        }
+    }
+
+    private var outsideHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.lg) {
+            Text(verbatim: "minga")
+                .font(heroWordmarkFont)
+                .foregroundStyle(theme.roleColor(.minga))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Text(state.path.isEmpty ? "~" : state.path)
+                .font(Typography.font(.body, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, Spacing.hairline)
+        .anatomyPart("home.header", text: "minga", font: .toolbar)
+    }
+
+    private var heroWordmarkFont: Font {
+        WordmarkFont.isAvailable
+            ? Font.custom(WordmarkFont.postScriptName, fixedSize: HomeMetrics.wordmarkHeroSize)
+            : Font.system(size: HomeMetrics.wordmarkHeroSize, design: .serif).italic()
+    }
+
+    private var projectHeader: some View {
+        HStack(alignment: .center, spacing: Spacing.lg) {
+            heroIconWell
+
+            VStack(alignment: .leading, spacing: Spacing.hairline) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+                    Text(state.title)
+                        .font(Typography.relative(to: HomeMetrics.projectTitleSize, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if !state.path.isEmpty {
+                        Text(state.path)
+                            .font(Typography.font(.small, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                projectMetaLine
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !state.reviewLabel.isEmpty {
+                reviewButton
+            }
+        }
+        .anatomyPart("home.header", text: state.title, font: .completion)
+    }
+
+    private var heroIconWell: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Radius.md)
+                .fill(theme.roleColor(.text).opacity(HomeMetrics.wellFillOpacity))
+            RoundedRectangle(cornerRadius: Radius.md)
+                .stroke(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+            HomeGlyph(
+                kind: state.placeEnum == .folder ? .folder : .project,
+                color: theme.roleColor(.textMuted),
+                size: HomeMetrics.heroWellIconSize
+            )
+        }
+        .frame(width: HomeMetrics.heroWellSize, height: HomeMetrics.heroWellSize)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var projectMetaLine: some View {
+        if !state.gitBranch.isEmpty {
+            HStack(spacing: Spacing.sm) {
+                HomeBranchTag(
+                    branch: state.gitBranch,
+                    changedCount: state.gitChangedCount,
+                    showZeroAsClean: true
+                )
+                if !state.lastCommitAge.isEmpty {
+                    Text("· last commit \(state.lastCommitAge)")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                }
+            }
+        } else if !state.folderNote.isEmpty {
+            Text(state.folderNote)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        } else if !state.status.isEmpty {
+            Text(state.status)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    private var reviewButton: some View {
+        Button {
+            sendAction?(.review)
+        } label: {
+            HStack(spacing: Spacing.md) {
+                Text(state.reviewLabel)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.text))
+                if !state.reviewShortcut.isEmpty {
+                    HomeShortcutLabel(chord: state.reviewShortcut, color: theme.roleColor(.textMuted))
+                }
+            }
+            .padding(.horizontal, HomeMetrics.actionPaddingH)
+            .frame(height: HomeMetrics.actionHeight)
+            .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .stroke(theme.roleColor(.border).opacity(HomeMetrics.neutralButtonBorderOpacity), lineWidth: Spacing.pixel)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor(isEnabled: true)
+        .fixedSize(horizontal: true, vertical: false)
+        .anatomyPart("home.reviewButton", text: state.reviewLabel, font: .body)
+    }
+
+    // MARK: - Hero Composer Card (Option A + Style 3)
+
+    private var composerSection: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            VStack(alignment: .leading, spacing: 0) {
+                composerTextZone
+                composerControlBar
+            }
+            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: HomeMetrics.cardRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: HomeMetrics.cardRadius)
+                    .stroke(composerBorderColor, lineWidth: Spacing.pixel)
+            )
+            .overlay {
+                if state.composerFocused {
+                    RoundedRectangle(cornerRadius: HomeMetrics.cardRadius + HomeMetrics.leadingBarWidth)
+                        .stroke(theme.roleColor(.focus).opacity(HomeMetrics.composerFocusRingOpacity), lineWidth: HomeMetrics.leadingBarWidth)
+                        .allowsHitTesting(false)
+                }
+            }
+            .anatomyPart("home.composer")
+
+            if state.composerFocused {
+                composerLegend
+            }
+        }
+    }
+
+    private var composerBorderColor: Color {
+        state.composerFocused
+            ? theme.roleColor(.focus).opacity(HomeMetrics.composerFocusBorderOpacity)
+            : theme.roleColor(.border).opacity(HomeMetrics.composerBorderOpacity)
+    }
+
+    private var composerTextZone: some View {
+        let clampedHeight = min(max(composerContentHeight, composerTextMinHeight), composerTextMaxHeight)
+
+        return HStack(alignment: .top, spacing: HomeMetrics.rowPaddingH) {
+            ScrollView(.vertical) {
+                composerDraftContent
+                    .frame(maxWidth: .infinity, minHeight: composerTextMinHeight, alignment: .topLeading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerContentHeight = $0 }
+            }
+            .scrollIndicators(.never)
+            .frame(height: clampedHeight, alignment: .topLeading)
+
+            if !state.composerFocused && !state.composerFocusHint.isEmpty {
+                HStack(spacing: Spacing.xs) {
+                    Text(state.composerFocusHint)
+                        .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                    Text("type")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                }
+                .padding(.top, HomeMetrics.dialogStepPaddingV)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.top, HomeMetrics.composerPaddingTop)
+        .padding(.trailing, HomeMetrics.composerPaddingTrailing)
+        .padding(.bottom, HomeMetrics.composerPaddingBottom)
+        .padding(.leading, HomeMetrics.composerPaddingLeading)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            sendAction?(.focusComposer(true))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(state.composerText.isEmpty ? state.composerPlaceholder : state.composerText)
+        .accessibilityAction {
+            sendAction?(.focusComposer(true))
+        }
+    }
+
+    @ViewBuilder
+    private var composerDraftContent: some View {
+        if state.composerText.isEmpty {
+            HStack(alignment: .top, spacing: Spacing.hairline) {
+                if state.composerFocused {
+                    composerCaret
+                }
+                Text(state.composerPlaceholder.isEmpty ? "Ask Minga anything…" : state.composerPlaceholder)
+                    .font(Typography.font(.title))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineSpacing(HomeMetrics.composerLineSpacing)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
-
-    // MARK: - Sections
-
-    private func sectionView(_ section: EmptyStateSectionModel) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.hairline) {
-            Text(section.title)
-                .font(Typography.font(.emphasis, weight: .semibold))
-                .foregroundStyle(theme.chromeMutedFg)
-                .padding(.bottom, Spacing.xs)
-            if section.items.isEmpty, !section.empty.isEmpty {
-                Text(section.empty)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.chromeMutedFg)
-            }
-            ForEach(section.items) { item in
-                row(item, keyWidth: keyColumnWidth(for: section))
-            }
-        }
-    }
-
-    // MARK: - Rows
-
-    /// One row: the key column (number key, chord, or a task's state mark), the label, then muted
-    /// detail and meta. The focused row carries the selection fill.
-    private func row(_ item: EmptyStateItemModel, keyWidth: CGFloat) -> some View {
-        rowButton(item) {
-            HStack(spacing: Spacing.lg) {
-                keyColumn(item)
-                    .frame(width: keyWidth, alignment: .leading)
-                if item.kindEnum == .recentFile, !item.icon.isEmpty {
-                    Text(item.icon)
-                        .font(.custom(nerdFont, size: Typography.Step.emphasis.rawValue))
-                        .foregroundStyle(item.iconColor ?? theme.chromeMutedFg)
-                        .frame(width: 18, alignment: .center)
-                }
-                Text(item.label)
-                    .font(Typography.font(.emphasis))
-                    .foregroundStyle(theme.editorFg)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                if !item.detail.isEmpty {
-                    Text(item.detail)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(detailColor(item))
-                        .lineLimit(1)
-                }
-                if !item.meta.isEmpty {
-                    Text(item.meta)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.chromeMutedFg)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    /// The key column is as wide as the section's widest key (anatomy, "Empty state"): a number key column is
-    /// narrow, a chord column fits the longest chord.
-    private func keyColumnWidth(for section: EmptyStateSectionModel) -> CGFloat {
-        let widest = section.items.map(\.keyText.count).max() ?? 0
-        return widest <= 1 ? numberColumnWidth : keyColumnWidth
-    }
-
-    @ViewBuilder
-    private func keyColumn(_ item: EmptyStateItemModel) -> some View {
-        if item.kindEnum == .task {
-            StateMark(state: SpineState(rawValue: item.state) ?? .waiting)
-                .frame(width: 10, height: 10)
         } else {
-            Text(item.keyText)
-                .font(Typography.monospacedSmall)
-                .foregroundStyle(theme.accent)
+            HStack(alignment: .bottom, spacing: Spacing.pixel) {
+                Text(state.composerText)
+                    .font(Typography.font(.title))
+                    .foregroundStyle(theme.roleColor(.text))
+                    .lineSpacing(HomeMetrics.composerLineSpacing)
+                    .fixedSize(horizontal: false, vertical: true)
+                if state.composerFocused {
+                    composerCaret
+                }
+            }
         }
     }
 
-    private func detailColor(_ item: EmptyStateItemModel) -> Color {
-        if item.kindEnum == .task, let state = SpineState(rawValue: item.state) {
-            return theme.stateColor(state)
-        }
-        return theme.chromeMutedFg
+    private var composerCaret: some View {
+        Rectangle()
+            .fill(theme.roleColor(.focus))
+            .frame(width: HomeMetrics.caretWidth, height: HomeMetrics.caretHeight)
+            .accessibilityHidden(true)
     }
 
-    /// Wraps a row in the selection and hover fills and click activation.
-    @ViewBuilder
-    private func rowButton<Content: View>(_ item: EmptyStateItemModel, @ViewBuilder content: () -> Content) -> some View {
+    private var composerTextMinHeight: CGFloat {
+        HomeMetrics.composerMinHeight - HomeMetrics.composerPaddingTop - HomeMetrics.composerPaddingBottom
+    }
+
+    private var composerTextMaxHeight: CGFloat {
+        HomeMetrics.composerMaxHeight - HomeMetrics.composerPaddingTop - HomeMetrics.composerPaddingBottom
+    }
+
+    private var composerControlBar: some View {
+        HStack(alignment: .center, spacing: Spacing.md) {
+            HomeWrapFlowLayout(horizontalSpacing: Spacing.sm, verticalSpacing: Spacing.xs) {
+                composerTargetBadge
+                composerProviderControl
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            composerSendButton
+        }
+        .padding(.top, HomeMetrics.composerControlsPaddingTop)
+        .padding(.horizontal, HomeMetrics.composerControlsPaddingH)
+        .padding(.bottom, HomeMetrics.composerControlsPaddingBottom)
+    }
+
+    private var composerTargetBadge: some View {
+        let isScratch = state.composerIsScratch
+        let label = state.composerTargetLabel.isEmpty ? (isScratch ? "Scratch" : state.title) : state.composerTargetLabel
+
+        return HStack(spacing: Spacing.sm) {
+            HomeGlyph(
+                kind: isScratch ? .scratch : .folder,
+                color: isScratch ? theme.roleColor(.textMuted) : theme.roleColor(.focus),
+                size: Typography.Step.body.rawValue
+            )
+            Text(label)
+                .font(Typography.font(.body, weight: .medium))
+                .foregroundStyle(isScratch ? theme.roleColor(.text) : theme.roleColor(.focus))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, Spacing.md)
+        .frame(height: HomeMetrics.targetBadgeHeight)
+        .background {
+            if !isScratch {
+                RoundedRectangle(cornerRadius: Radius.sm)
+                    .fill(theme.roleColor(.focus).opacity(HomeMetrics.dialogInfoFillOpacity))
+            }
+        }
+        .overlay {
+            if isScratch {
+                RoundedRectangle(cornerRadius: Radius.sm)
+                    .strokeBorder(
+                        theme.roleColor(.border).opacity(HomeMetrics.dashedBorderOpacity),
+                        style: StrokeStyle(lineWidth: Spacing.pixel, dash: [3, 2])
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: Radius.sm)
+                    .stroke(theme.roleColor(.focus).opacity(HomeMetrics.attentionRowBorderOpacity), lineWidth: Spacing.pixel)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .anatomyPart("home.composerTarget", text: label, font: .body)
+    }
+
+    private var composerProviderControl: some View {
+        Button {
+            sendAction?(.pickModel)
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                switch state.providerStatusEnum {
+                case .none:
+                    Text("Connect provider ›")
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.text))
+                case .installing:
+                    StateMark(state: .working, color: theme.roleColor(.minga))
+                        .frame(width: HomeMetrics.badgeMarkSize, height: HomeMetrics.badgeMarkSize)
+                    Text(state.installingLabel.isEmpty ? "Installing…" : state.installingLabel)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                case .connected:
+                    Circle()
+                        .fill(theme.roleColor(.done))
+                        .frame(width: HomeMetrics.statusDotSize, height: HomeMetrics.statusDotSize)
+                    Text(connectedModelText)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, Spacing.md)
+            .frame(height: HomeMetrics.targetBadgeHeight)
+            .background(
+                hoverId == "composer-model" ? theme.roleColor(.text).opacity(HomeMetrics.washOpacity) : Color.clear,
+                in: RoundedRectangle(cornerRadius: Radius.md)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoverId = "composer-model"
+            } else if hoverId == "composer-model" {
+                hoverId = nil
+            }
+        }
+        .pointingHandCursor(isEnabled: true)
+        .fixedSize(horizontal: true, vertical: false)
+        .anatomyPart("home.composerModel", text: providerAnatomyText, font: .body)
+    }
+
+    private var connectedModelText: String {
+        let model = state.modelLabel.isEmpty ? "Select model" : state.modelLabel
+        if state.thinkingLabel.isEmpty {
+            return "\(model) ▾"
+        }
+        return "\(model) · \(state.thinkingLabel) ▾"
+    }
+
+    private var providerAnatomyText: String {
+        switch state.providerStatusEnum {
+        case .none: return "Connect provider ›"
+        case .installing: return state.installingLabel.isEmpty ? "Installing…" : state.installingLabel
+        case .connected: return connectedModelText
+        }
+    }
+
+    private var composerSendButton: some View {
+        let hasText = !state.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return Button {
+            if hasText {
+                sendAction?(.submitComposer)
+            }
+        } label: {
+            Image(systemName: "arrow.up")
+                .font(Typography.font(.body, weight: .bold))
+                .foregroundStyle(hasText ? theme.roleColor(.surfaceBar) : theme.roleColor(.textMuted))
+                .frame(width: HomeMetrics.sendButtonSize, height: HomeMetrics.sendButtonSize)
+                .background(
+                    hasText
+                        ? theme.roleColor(.focus)
+                        : theme.roleColor(.text).opacity(HomeMetrics.disabledSendWashOpacity),
+                    in: Circle()
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasText)
+        .pointingHandCursor(isEnabled: hasText)
+        .help(hasText ? "Send prompt (↩)" : "Type a prompt to send")
+        .anatomyPart("home.composerSend")
+    }
+
+    private var composerLegend: some View {
+        let target = state.composerTargetLabel.isEmpty ? "Scratch" : state.composerTargetLabel
+        let listKey = state.isCUA ? "Tab / esc" : "esc"
+
+        return HomeWrapFlowLayout(horizontalSpacing: Spacing.xl, verticalSpacing: Spacing.xs) {
+            legendPair(key: "↩", verb: "send to \(target)")
+            legendPair(key: "⌥↩", verb: "newline")
+            legendPair(key: listKey, verb: "list")
+        }
+        .padding(.horizontal, Spacing.xs)
+        .anatomyPart("home.composerLegend")
+    }
+
+    private func legendPair(key: String, verb: String) -> some View {
+        HStack(spacing: Spacing.xs) {
+            HomeShortcutLabel(chord: key, color: theme.roleColor(.text))
+            Text(verb)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    // MARK: - Quick Actions Strip
+
+    private func quickActionsStrip(_ section: EmptyStateSectionModel) -> some View {
+        HomeWrapFlowLayout(horizontalSpacing: Spacing.md, verticalSpacing: Spacing.sm) {
+            ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
+                quickActionButton(item, isPrimary: index == 0)
+            }
+        }
+        .anatomyPart("home.quickActions")
+    }
+
+    private func quickActionButton(_ item: EmptyStateItemModel, isPrimary: Bool) -> some View {
+        let hovered = hoverId == item.itemId
+
+        return Button {
+            sendAction?(.activate(id: item.itemId))
+        } label: {
+            HStack(spacing: Spacing.md) {
+                HStack(spacing: Spacing.sm) {
+                    if isPrimary && item.iconKindEnum == .add {
+                        Text("+")
+                            .font(Typography.font(.body, weight: .semibold))
+                            .foregroundStyle(theme.roleColor(.focus))
+                    }
+                    Text(item.label)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(1)
+                }
+
+                if !item.chord.isEmpty {
+                    HomeShortcutLabel(
+                        chord: item.chord,
+                        color: isPrimary ? theme.roleColor(.focus) : theme.roleColor(.textMuted)
+                    )
+                }
+            }
+            .padding(.horizontal, HomeMetrics.actionPaddingH)
+            .frame(height: HomeMetrics.actionHeight)
+            .background(
+                quickActionFill(isPrimary: isPrimary, hovered: hovered),
+                in: RoundedRectangle(cornerRadius: Radius.md)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .stroke(
+                        isPrimary
+                            ? theme.roleColor(.focus).opacity(HomeMetrics.focusRowBorderOpacity)
+                            : theme.roleColor(.border).opacity(HomeMetrics.neutralButtonBorderOpacity),
+                        lineWidth: Spacing.pixel
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoverId = item.itemId
+            } else if hoverId == item.itemId {
+                hoverId = nil
+            }
+        }
+        .pointingHandCursor(isEnabled: true)
+        .fixedSize(horizontal: true, vertical: false)
+        .anatomyPart("home.quickAction", text: item.label, font: .body)
+    }
+
+    private func quickActionFill(isPrimary: Bool, hovered: Bool) -> Color {
+        if isPrimary {
+            return theme.roleColor(.focus).opacity(hovered ? HomeMetrics.badgeFillOpacity + 0.04 : HomeMetrics.focusRowFillOpacity)
+        }
+        if hovered {
+            return theme.roleColor(.text).opacity(HomeMetrics.washOpacity)
+        }
+        return theme.roleColor(.surface)
+    }
+
+    // MARK: - Primary List Card (Recent projects / Recent files)
+
+    private func primaryCard(_ section: EmptyStateSectionModel) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            cardHeader(title: section.title, badgeText: section.items.isEmpty ? nil : "\(section.items.count)")
+
+            if section.items.isEmpty {
+                emptyCardBody(section.empty)
+            } else {
+                VStack(alignment: .leading, spacing: Spacing.hairline) {
+                    ForEach(section.items) { item in
+                        if item.kindEnum == .project {
+                            projectRow(item)
+                        } else {
+                            fileRow(item)
+                        }
+                    }
+                }
+                .padding(HomeMetrics.cardInnerPadding)
+            }
+        }
+        .background(theme.roleColor(.surface))
+        .clipShape(RoundedRectangle(cornerRadius: HomeMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: HomeMetrics.cardRadius)
+                .stroke(theme.roleColor(.border).opacity(HomeMetrics.borderOpacity), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("home.primaryCard")
+    }
+
+    private func projectRow(_ item: EmptyStateItemModel) -> some View {
         let focused = state.isFocused(item.itemId)
         let hovered = hoverId == item.itemId
-        content()
-            .padding(.horizontal, Spacing.md)
-            .padding(.vertical, Spacing.xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: Radius.md)
-                    .fill(rowFill(focused: focused, hovered: hovered))
-            )
-            .overlay(alignment: .leading) {
-                if focused {
-                    RoundedRectangle(cornerRadius: Radius.accent)
-                        .fill(theme.accent)
-                        .frame(width: ListDrawerMetrics.selectionEdgeWidth)
+        let attention = item.needsYouCount > 0
+        let edgeColor: Color? = focused ? theme.roleColor(.focus) : (attention ? theme.roleColor(.needsYou) : nil)
+
+        return rowSurface(item: item, focused: focused, hovered: hovered, edgeColor: edgeColor, attentionTint: false) {
+            HStack(spacing: Spacing.lg) {
+                rowIconWell(kind: .project, icon: "", color: nil)
+
+                VStack(alignment: .leading, spacing: Spacing.hairline) {
+                    HStack(spacing: Spacing.md) {
+                        Text(item.label)
+                            .font(Typography.font(.emphasis, weight: .semibold))
+                            .foregroundStyle(theme.roleColor(.text))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        if !item.branch.isEmpty {
+                            HomeBranchTag(branch: item.branch, changedCount: item.changedCount, showZeroAsClean: false)
+                        }
+
+                        if item.itemFlags.contains(.unsavedRecovery) {
+                            statusCapsule(text: "unsaved recovery", color: theme.roleColor(.warning), state: nil)
+                        }
+                    }
+
+                    HStack(spacing: Spacing.sm) {
+                        Text(item.detail)
+                            .font(Typography.font(.small, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        if item.openFilesCount > 0 {
+                            Text("· \(item.openFilesCount) open")
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: Spacing.md) {
+                    if item.needsYouCount > 0 {
+                        statusCapsule(
+                            text: "\(item.needsYouCount) \(SpineState.needsYou.word.lowercased())",
+                            color: theme.roleColor(.needsYou),
+                            state: .needsYou
+                        )
+                    }
+
+                    if item.workingCount > 0 {
+                        statusCapsule(
+                            text: "\(item.workingCount) \(SpineState.working.word.lowercased())",
+                            color: theme.roleColor(.minga),
+                            state: .working
+                        )
+                    }
+
+                    let recency = item.recencyLabel.isEmpty ? item.meta : item.recencyLabel
+                    if !recency.isEmpty && !recency.contains("·") {
+                        Text(recency)
+                            .font(Typography.font(.small).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                    }
+
+                    if !item.jumpKey.isEmpty {
+                        Text(item.jumpKey)
+                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(focused ? theme.roleColor(.focus) : theme.roleColor(.textMuted))
+                            .frame(width: HomeMetrics.jumpKeyWidth, alignment: .trailing)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .anatomyPart("home.primaryRow", text: item.label, font: .emphasis)
+    }
+
+    private func fileRow(_ item: EmptyStateItemModel) -> some View {
+        let focused = state.isFocused(item.itemId)
+        let hovered = hoverId == item.itemId
+        let displayName = item.filename.isEmpty ? item.label : item.filename
+        let displayDir = item.dirPath.isEmpty ? item.detail : item.dirPath
+        let recency = item.recencyLabel.isEmpty ? item.meta : item.recencyLabel
+
+        return rowSurface(item: item, focused: focused, hovered: hovered, edgeColor: focused ? theme.roleColor(.focus) : nil, attentionTint: false) {
+            HStack(spacing: Spacing.lg) {
+                rowIconWell(kind: .file, icon: item.icon, color: nil)
+
+                VStack(alignment: .leading, spacing: Spacing.hairline) {
+                    HStack(spacing: Spacing.sm) {
+                        Text(displayName)
+                            .font(Typography.font(.emphasis, weight: .semibold))
+                            .foregroundStyle(theme.roleColor(.text))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        if item.itemFlags.contains(.pinned) {
+                            Image(systemName: "star.fill")
+                                .font(Typography.font(.caption))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        if item.itemFlags.contains(.mingaEdit) {
+                            statusCapsule(text: "Minga edit", color: theme.roleColor(.minga), state: nil)
+                        }
+
+                        if item.errorCount > 0 {
+                            HStack(spacing: Spacing.xs) {
+                                StateMark(state: .failed, color: theme.roleColor(.failure))
+                                    .frame(width: HomeMetrics.badgeMarkSize, height: HomeMetrics.badgeMarkSize)
+                                Text("\(item.errorCount)")
+                                    .font(Typography.font(.small, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(theme.roleColor(.failure))
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+
+                    if !displayDir.isEmpty {
+                        Text(displayDir)
+                            .font(Typography.font(.small, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: Spacing.md) {
+                    if !item.gitStatus.isEmpty {
+                        Text(item.gitStatus)
+                            .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.warning))
+                    }
+
+                    if !item.lineHint.isEmpty {
+                        Text(item.lineHint)
+                            .font(Typography.font(.small, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                    }
+
+                    if !recency.isEmpty {
+                        Text(recency)
+                            .font(Typography.font(.small).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                    }
+
+                    if !item.jumpKey.isEmpty {
+                        Text(item.jumpKey)
+                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(focused ? theme.roleColor(.focus) : theme.roleColor(.textMuted))
+                            .frame(width: HomeMetrics.jumpKeyWidth, alignment: .trailing)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .anatomyPart("home.primaryRow", text: displayName, font: .emphasis)
+    }
+
+    // MARK: - Recent Chats Card (Right Column)
+
+    private func chatsCard(_ section: EmptyStateSectionModel, stretchToFill: Bool) -> some View {
+        let allSessionsItem = section.items.first { $0.isAllSessionsAction }
+        let chatRows = section.items.filter { !$0.isAllSessionsAction }
+        let activeRows = chatRows.filter { $0.groupEnum == .active }
+        let earlierRows = chatRows.filter { $0.groupEnum != .active }
+        let activeBadge = section.activeCount > 0 ? "\(section.activeCount) active" : nil
+
+        return VStack(alignment: .leading, spacing: 0) {
+            cardHeader(title: section.title, badgeText: activeBadge)
+                .anatomyPart("home.chatsHeader", text: section.title, font: .body)
+
+            if chatRows.isEmpty {
+                emptyCardBody(section.empty)
+                    .frame(maxWidth: .infinity, maxHeight: stretchToFill ? .infinity : nil)
+            } else {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: Spacing.hairline) {
+                        if !activeRows.isEmpty {
+                            chatGroupHeader(title: "Active", count: activeRows.count, first: true)
+                            ForEach(activeRows) { item in
+                                chatRow(item)
+                            }
+                        }
+
+                        if !earlierRows.isEmpty {
+                            chatGroupHeader(title: "Earlier", count: earlierRows.count, first: activeRows.isEmpty)
+                            ForEach(earlierRows) { item in
+                                chatRow(item)
+                            }
+                        }
+                    }
+                    .padding(HomeMetrics.cardInnerPadding)
+                }
+                .scrollIndicators(.automatic)
+                .frame(maxWidth: .infinity, maxHeight: stretchToFill ? .infinity : nil, alignment: .topLeading)
+            }
+
+            if let allSessionsItem {
+                chatsFooter(allSessionsItem)
+            }
+        }
+        .frame(minHeight: HomeMetrics.chatsMinHeight, maxHeight: stretchToFill ? .infinity : nil, alignment: .topLeading)
+        .background(theme.roleColor(.surface))
+        .clipShape(RoundedRectangle(cornerRadius: HomeMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: HomeMetrics.cardRadius)
+                .stroke(theme.roleColor(.border).opacity(HomeMetrics.borderOpacity), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("home.chatsCard")
+    }
+
+    private func chatGroupHeader(title: String, count: Int, first: Bool) -> some View {
+        HStack {
+            Text(title.uppercased())
+                .font(Typography.font(.small, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(theme.roleColor(.textMuted))
+            Spacer(minLength: 0)
+            Text("\(count)")
+                .font(Typography.font(.small).monospacedDigit())
+                .foregroundStyle(theme.roleColor(.textMuted))
+        }
+        .padding(.top, first ? Spacing.xs : HomeMetrics.rowPaddingH)
+        .padding(.horizontal, Spacing.md)
+        .padding(.bottom, Spacing.hairline)
+    }
+
+    private func chatRow(_ item: EmptyStateItemModel) -> some View {
+        let focused = state.isFocused(item.itemId)
+        let hovered = hoverId == item.itemId
+        let liveState = item.resolvedState
+        let isNeedsYou = liveState == .needsYou
+        let edgeColor: Color? = focused ? theme.roleColor(.focus) : (isNeedsYou ? theme.roleColor(.needsYou) : nil)
+        let snippetText = item.snippet.isEmpty ? item.detail : item.snippet
+        let recencyText = item.recencyLabel.isEmpty ? (item.snippet.isEmpty ? "" : item.meta) : item.recencyLabel
+
+        return rowSurface(
+            item: item,
+            focused: focused,
+            hovered: hovered,
+            edgeColor: edgeColor,
+            attentionTint: isNeedsYou && !focused
+        ) {
+            VStack(alignment: .leading, spacing: Spacing.hairline + Spacing.pixel) {
+                HStack(alignment: .top, spacing: Spacing.md) {
+                    chatMark(liveState)
+                        .padding(.top, Spacing.hairline)
+
+                    Text(item.label)
+                        .font(Typography.font(.emphasis, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !recencyText.isEmpty {
+                        Text(recencyText)
+                            .font(Typography.font(.small).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+
+                if !snippetText.isEmpty {
+                    Text(snippetText)
+                        .font(Typography.font(.body))
+                        .foregroundStyle(isNeedsYou ? theme.roleColor(.needsYou) : theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, HomeMetrics.chatBodyIndent)
+                }
+
+                if liveState != nil || !item.targetLabel.isEmpty {
+                    HomeWrapFlowLayout(horizontalSpacing: Spacing.sm, verticalSpacing: Spacing.xs) {
+                        if let liveState {
+                            chatStateBadge(item: item, state: liveState)
+                        }
+                        if !item.targetLabel.isEmpty {
+                            chatTargetTag(label: item.targetLabel, isScratch: item.itemFlags.contains(.isScratch))
+                        }
+                    }
+                    .padding(.leading, HomeMetrics.chatBodyIndent)
+                    .padding(.top, Spacing.hairline)
                 }
             }
-            .contentShape(Rectangle())
+        }
+        .anatomyPart("home.chatRow", text: item.label, font: .emphasis)
+    }
+
+    @ViewBuilder
+    private func chatMark(_ state: SpineState?) -> some View {
+        if let state {
+            StateMark(state: state, color: theme.stateColor(state))
+                .frame(width: HomeMetrics.rowMarkSize, height: HomeMetrics.rowMarkSize)
+        } else {
+            Image(systemName: "bubble.left")
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .frame(width: HomeMetrics.rowMarkSize, height: HomeMetrics.rowMarkSize)
+        }
+    }
+
+    private func chatStateBadge(item: EmptyStateItemModel, state: SpineState) -> some View {
+        let label: String = {
+            if state == .done && !item.meta.isEmpty {
+                return item.meta
+            }
+            return state.word
+        }()
+        return statusCapsule(text: label, color: theme.stateColor(state), state: state)
+    }
+
+    private func chatTargetTag(label: String, isScratch: Bool) -> some View {
+        Text(label)
+            .font(isScratch ? Typography.font(.small) : Typography.font(.small, design: .monospaced))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .lineLimit(1)
+            .padding(.horizontal, HomeMetrics.tagPaddingH)
+            .frame(height: HomeMetrics.badgeHeight)
+            .background {
+                if !isScratch {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(theme.roleColor(.text).opacity(HomeMetrics.tagFillOpacity))
+                }
+            }
+            .overlay {
+                if isScratch {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .strokeBorder(
+                            theme.roleColor(.border).opacity(HomeMetrics.dashedBorderOpacity),
+                            style: StrokeStyle(lineWidth: Spacing.pixel, dash: [3, 2])
+                        )
+                } else {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .stroke(theme.roleColor(.border).opacity(HomeMetrics.tagBorderOpacity), lineWidth: Spacing.pixel)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func chatsFooter(_ item: EmptyStateItemModel) -> some View {
+        let hovered = hoverId == item.itemId
+
+        return HStack {
+            Button {
+                sendAction?(.activate(id: item.itemId))
+            } label: {
+                HStack(spacing: Spacing.md) {
+                    Text(item.label)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                    Spacer(minLength: Spacing.md)
+                    if !item.chord.isEmpty {
+                        HomeShortcutLabel(chord: item.chord, color: theme.roleColor(.textMuted))
+                    }
+                }
+                .padding(.horizontal, Spacing.md)
+                .frame(maxWidth: .infinity)
+                .frame(height: HomeMetrics.targetBadgeHeight)
+                .background(
+                    hovered ? theme.roleColor(.text).opacity(HomeMetrics.washOpacity) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: Radius.md)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                if hovering {
+                    hoverId = item.itemId
+                } else if hoverId == item.itemId {
+                    hoverId = nil
+                }
+            }
+            .pointingHandCursor(isEnabled: true)
+            .anatomyPart("home.allSessions", text: item.label, font: .body)
+        }
+        .padding(.horizontal, HomeMetrics.cardFooterPaddingH)
+        .frame(height: HomeMetrics.cardFooterHeight)
+        .background(theme.roleColor(.surfaceBar))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity))
+                .frame(height: Spacing.pixel)
+        }
+        .anatomyPart("home.chatsFooter")
+    }
+
+    // MARK: - Shared Card & Row Primitives
+
+    private func cardHeader(title: String, badgeText: String?) -> some View {
+        HStack(spacing: Spacing.md) {
+            Text(title)
+                .font(Typography.font(.body, weight: .semibold))
+                .foregroundStyle(theme.roleColor(.text))
+                .lineLimit(1)
+            Spacer(minLength: Spacing.md)
+            if let badgeText {
+                Text(badgeText)
+                    .font(Typography.font(.small).monospacedDigit())
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .padding(.horizontal, HomeMetrics.badgePaddingH)
+                    .frame(height: HomeMetrics.badgeHeight)
+                    .background(theme.roleColor(.text).opacity(HomeMetrics.washOpacity), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(.horizontal, HomeMetrics.cardHeaderPaddingH)
+        .frame(height: HomeMetrics.cardHeaderHeight)
+        .background(theme.roleColor(.surfaceBar))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity))
+                .frame(height: Spacing.pixel)
+        }
+    }
+
+    private func emptyCardBody(_ text: String) -> some View {
+        Text(text)
+            .font(Typography.font(.body))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Spacing.panel)
+            .padding(.vertical, Spacing.section)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private func rowIconWell(kind: HomeGlyph.GlyphKind, icon: String, color: Color?) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Radius.md)
+                .fill(theme.roleColor(.text).opacity(HomeMetrics.wellFillOpacity))
+            RoundedRectangle(cornerRadius: Radius.md)
+                .stroke(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+            if !icon.isEmpty {
+                Text(icon)
+                    .font(.custom(nerdFont, size: HomeMetrics.wellIconSize))
+                    .foregroundStyle(color ?? theme.roleColor(.textMuted))
+            } else {
+                HomeGlyph(kind: kind, color: color ?? theme.roleColor(.textMuted), size: HomeMetrics.wellIconSize)
+            }
+        }
+        .frame(width: HomeMetrics.rowWellSize, height: HomeMetrics.rowWellSize)
+        .accessibilityHidden(true)
+    }
+
+    private func statusCapsule(text: String, color: Color, state: SpineState?) -> some View {
+        HStack(spacing: Spacing.xs + Spacing.pixel) {
+            if let state {
+                StateMark(state: state, color: color)
+                    .frame(width: HomeMetrics.badgeMarkSize, height: HomeMetrics.badgeMarkSize)
+            }
+            Text(text)
+                .font(Typography.font(.small, weight: .medium))
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, HomeMetrics.badgePaddingH)
+        .frame(height: HomeMetrics.badgeHeight)
+        .background(color.opacity(HomeMetrics.badgeFillOpacity), in: Capsule())
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private func rowSurface<Content: View>(
+        item: EmptyStateItemModel,
+        focused: Bool,
+        hovered: Bool,
+        edgeColor: Color?,
+        attentionTint: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let fill: Color = {
+            if focused { return theme.roleColor(.focus).opacity(HomeMetrics.focusRowFillOpacity) }
+            if attentionTint { return theme.roleColor(.needsYou).opacity(HomeMetrics.attentionRowFillOpacity) }
+            if hovered { return theme.roleColor(.text).opacity(HomeMetrics.washOpacity) }
+            return Color.clear
+        }()
+
+        content()
+            .padding(.horizontal, HomeMetrics.rowPaddingH)
+            .padding(.vertical, HomeMetrics.rowPaddingV)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill, in: RoundedRectangle(cornerRadius: Radius.lg))
+            .overlay {
+                if attentionTint {
+                    RoundedRectangle(cornerRadius: Radius.lg)
+                        .stroke(theme.roleColor(.needsYou).opacity(HomeMetrics.attentionRowBorderOpacity), lineWidth: Spacing.pixel)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if let edgeColor {
+                    Rectangle()
+                        .fill(edgeColor)
+                        .frame(width: HomeMetrics.leadingBarWidth)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
             .onHover { hovering in
                 if hovering {
                     hoverId = item.itemId
@@ -182,7 +1173,6 @@ public struct EmptyStateView: View {
             .onTapGesture {
                 sendAction?(.activate(id: item.itemId))
             }
-            .help([item.keyText, item.label, item.detail, item.meta].filter { !$0.isEmpty }.joined(separator: " · "))
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(focused ? .isSelected : [])
@@ -190,10 +1180,177 @@ public struct EmptyStateView: View {
                 sendAction?(.activate(id: item.itemId))
             }
     }
+}
 
-    private func rowFill(focused: Bool, hovered: Bool) -> Color {
-        if focused { return theme.selectionBg }
-        if hovered { return theme.editorFg.opacity(0.06) }
-        return Color.clear
+// MARK: - Shared Home Helpers
+
+/// Renders shortcuts obeying the inline key glyph rule: macOS modifier clusters use proportional
+/// system text with `2 pt` between glyphs (`⇧ ⌘ N`), and leader chords use semibold monospaced text.
+struct HomeShortcutLabel: View {
+    let chord: String
+    let color: Color
+
+    private static let modifierGlyphs: Set<Character> = ["⇧", "⌘", "⌥", "⌃", "↩"]
+
+    var body: some View {
+        if usesModifierCluster {
+            HStack(spacing: HomeMetrics.modifierGap) {
+                ForEach(Array(chord.enumerated()), id: \.offset) { _, ch in
+                    Text(String(ch))
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(color)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Text(chord)
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .foregroundStyle(color)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var usesModifierCluster: Bool {
+        !chord.contains(" ") && chord.contains(where: { Self.modifierGlyphs.contains($0) })
+    }
+}
+
+/// Compact technical branch tag (`Radius.sm`, monochrome branch glyph + branch + optional changed count).
+private struct HomeBranchTag: View {
+    let branch: String
+    let changedCount: UInt32
+    let showZeroAsClean: Bool
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            HomeGlyph(kind: .git, color: theme.roleColor(.textMuted), size: HomeMetrics.badgeMarkSize)
+            Text(branch)
+                .font(Typography.font(.small, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+            if changedCount > 0 {
+                Text("· \(changedCount)")
+                    .font(Typography.font(.small, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(theme.roleColor(.textMuted))
+            } else if showZeroAsClean {
+                Text("· clean")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+            }
+        }
+        .padding(.horizontal, HomeMetrics.tagPaddingH)
+        .frame(height: HomeMetrics.badgeHeight)
+        .background(theme.roleColor(.text).opacity(HomeMetrics.tagFillOpacity), in: RoundedRectangle(cornerRadius: Radius.sm))
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// Monochrome vector glyphs matched to `Chrome_Home.dc.html`.
+private struct HomeGlyph: View {
+    enum GlyphKind {
+        case project
+        case folder
+        case file
+        case scratch
+        case git
+    }
+
+    let kind: GlyphKind
+    let color: Color
+    let size: CGFloat
+
+    init(kind: GlyphKind, color: Color, size: CGFloat) {
+        self.kind = kind
+        self.color = color
+        self.size = size
+    }
+
+    var body: some View {
+        switch kind {
+        case .project:
+            Image(systemName: "flame")
+                .font(Typography.relative(to: size, weight: .regular))
+                .foregroundStyle(color)
+        case .folder:
+            Image(systemName: "folder")
+                .font(Typography.relative(to: size, weight: .regular))
+                .foregroundStyle(color)
+        case .file:
+            Image(systemName: "doc.text")
+                .font(Typography.relative(to: size, weight: .regular))
+                .foregroundStyle(color)
+        case .scratch:
+            Image(systemName: "note.text")
+                .font(Typography.relative(to: size, weight: .regular))
+                .foregroundStyle(color)
+        case .git:
+            Image(systemName: "arrow.triangle.branch")
+                .font(Typography.relative(to: size, weight: .regular))
+                .foregroundStyle(color)
+        }
+    }
+}
+
+/// Wrapping horizontal flow layout used by the quick-action strip, composer controls, badges, and modal steps.
+struct HomeWrapFlowLayout: Layout {
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = computeRows(maxWidth: proposal.width ?? .infinity, subviews: subviews)
+        let height = rows.reduce(CGFloat(0)) { $0 + $1.height } + CGFloat(max(0, rows.count - 1)) * verticalSpacing
+        let width = rows.map(\.width).max() ?? 0
+        return CGSize(width: min(width, proposal.width ?? width), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            var x = bounds.minX
+            for item in row.items {
+                item.subview.place(
+                    at: CGPoint(x: x, y: y + (row.height - item.size.height) / 2),
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+
+    private struct RowItem {
+        let subview: LayoutSubview
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [RowItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        let limit = maxWidth.isFinite && maxWidth > 0 ? maxWidth : .infinity
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            let needed = current.items.isEmpty ? size.width : current.width + horizontalSpacing + size.width
+            if !current.items.isEmpty && needed > limit {
+                rows.append(current)
+                current = Row()
+            }
+            current.width = current.items.isEmpty ? size.width : current.width + horizontalSpacing + size.width
+            current.height = max(current.height, size.height)
+            current.items.append(RowItem(subview: subview, size: size))
+        }
+        if !current.items.isEmpty {
+            rows.append(current)
+        }
+        return rows
     }
 }

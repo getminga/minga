@@ -397,27 +397,27 @@ In the macOS Agents drawer, the selected action uses the panel foreground for bo
 
 ## Home (*home*)
 
-The resting launch hub outside a project (`start.empty`, `start.empty.cua`, `start.empty.composer`, `start.empty.fresh`, `start.empty.no_provider`), inside a project (`start.open_dir.home`, `start.open_dir.home.cua`), in a plain directory without project markers (`start.open_dir.not_project`), and the window-level `New project` dialog (`start.new_project`). Boards: `Chrome_Home` and `Chrome_Home_Dialog`. On macOS, frame metrics live in `HomeMetrics` (planned, until `#6094` through `#6097` define it).
+The resting launch hub outside a project (`start.empty`, `start.empty.cua`, `start.empty.composer`, `start.empty.fresh`, `start.empty.no_provider`), inside a project (`start.open_dir.home`, `start.open_dir.home.cua`), in a plain directory without project markers (`start.open_dir.not_project`), and the window-level `New project` dialog (`start.new_project`). Boards: `Chrome_Home` and `Chrome_Home_Dialog`. On macOS, frame metrics live in `HomeMetrics` (`ChromeTokens.swift`).
 
 Every colour maps strictly to shipping [themes.md](themes.md) roles: canvas uses `surface`; card body uses plain `surface` with a `border` hairline (no tint formula, keeping `text_muted` at 4.53:1 in Frappé, 4.77:1 in AstroDark, and 5.53:1 in Latte at 11 pt); card header and footer, composer, and code blocks use `surface_bar`; primary text uses `text`; secondary text, paths, timestamps, and muted shortcuts use `text_muted`; and states and accents use `focus`, `minga`, `done`, `needs_you`, `warning`, `failure`, `info`, `waiting`, `group`, and `border`.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Resting max width | `HomeMetrics.maxWidth` (planned) | `1100 pt` centered inside the pane | full width |
-| Two-column ratio and gap | `HomeMetrics.columnRatio` / `xxl` (planned) | `7:5` (`grid-template-columns: 7fr 5fr`) with `20 pt` gap | single column |
-| Collapse breakpoint | `HomeMetrics.collapseWidth` (planned) | `840 pt` **Home-pane** width (not window width) collapses to stacked layout while keeping `All sessions` in the `36 pt` footer | single column |
-| Card corner radius | `Radius.xl` (`HomeMetrics.cardRadius`, planned) | `12 pt`, plain `surface` body with `border` hairline | rounded border |
-| Card header and footer height | `HomeMetrics.cardHeaderHeight` / `cardFooterHeight` (planned) | `36 pt`, `surface_bar` fill with `border` hairline | top and bottom border rows |
-| Row icon well | `HomeMetrics.rowWellSize` (planned) | `28 × 28 pt`, `Radius.md` (`6 pt`), monochrome icon in `text_muted` | 1–2 columns |
-| Project Home hero icon well | `HomeMetrics.heroWellSize` (planned) | `36 × 36 pt`, `Radius.md` (`6 pt`), monochrome icon in `text_muted` | 1–2 columns |
-| `Recent chats` min height | `HomeMetrics.chatsMinHeight` (planned) | `420 pt` on both Outside Home and Project Home | remaining rows |
-| Leading focus and attention bar | `HomeMetrics.leadingBarWidth` (planned) | `3 pt` flush leading bar (`focus` when selected, `needs_you` on attention rows) | `▌` in column 0 |
-| Composer padding | `HomeMetrics.composerPadding` (planned) | `14 pt` top, `16 pt` right, `6 pt` bottom, `16 pt` left; `24 pt` circular Send button | bordered prompt |
-| Composer auto-grow | `HomeMetrics.composerMinLines` / `composerMaxLines` (planned) | `2` to `6` lines (`~58 pt` to `~142 pt`), then scrolls inside itself | `2` to `6` rows |
+| Resting max width | `HomeMetrics.maxWidth` | `1100 pt` centered inside the pane | full width |
+| Two-column ratio and gap | `HomeMetrics.columnLeadingRatio` / `columnTrailingRatio` / `columnGap` | `7:5` (`grid-template-columns: 7fr 5fr`) with `20 pt` gap | single column |
+| Collapse breakpoint | `HomeMetrics.collapseWidth` | `840 pt` **Home-pane** width (not window width) collapses to stacked layout while keeping `All sessions` in the `36 pt` footer | single column |
+| Card corner radius | `Radius.xl` (`HomeMetrics.cardRadius`) | `12 pt`, plain `surface` body with `border` hairline | rounded border |
+| Card header and footer height | `HomeMetrics.cardHeaderHeight` / `cardFooterHeight` | `36 pt`, `surface_bar` fill with `border` hairline | top and bottom border rows |
+| Row icon well | `HomeMetrics.rowWellSize` | `28 × 28 pt`, `Radius.md` (`6 pt`), monochrome icon in `text_muted` | 1–2 columns |
+| Project Home hero icon well | `HomeMetrics.heroWellSize` | `36 × 36 pt`, `Radius.md` (`6 pt`), monochrome icon in `text_muted` | 1–2 columns |
+| `Recent chats` min height | `HomeMetrics.chatsMinHeight` | `420 pt` on both Outside Home and Project Home | remaining rows |
+| Leading focus and attention bar | `HomeMetrics.leadingBarWidth` | `3 pt` flush leading bar (`focus` when selected, `needs_you` on attention rows) | `▌` in column 0 |
+| Composer padding | `HomeMetrics.composerPadding*` | `14 pt` top, `16 pt` right, `6 pt` bottom, `16 pt` left; `24 pt` circular Send button | bordered prompt |
+| Composer auto-grow | `HomeMetrics.composerMinLines` / `composerMaxLines` | `2` to `6` lines (`~58 pt` to `~142 pt`), then scrolls inside itself | `2` to `6` rows |
 | Composer target badge | `Radius.sm` | `24 pt` tall (`4 pt` radius), dashed `border` for `Scratch`, subtle `focus` for projects | `[Scratch]` / `[project]` |
-| Quick action strip | `HomeMetrics.actionHeight` (planned) | `28 pt` tall `Radius.md` (`6 pt`) buttons wrapping cleanly at `840 pt` pane width | inline key hints |
-| `New project` dialog | `HomeMetrics.dialogMaxWidth` / `dialogHeaderHeight` (planned) | Window-level `MingaEditor.State.ModalOverlay`, `560 pt` max width, `40 pt` `surface_bar` header, `12 pt` radius, `16 pt` body padding, `28 pt` compact primary button | centered popup |
-| CUA modifier spacing | `HomeMetrics.modifierGap` (planned) | `2 pt` gap between stacked modifier glyphs (`⇧ ⌘ N` on macOS, `⌃ ⇧ N` on Linux with zero `⌘` glyphs) | plain ASCII/glyphs |
+| Quick action strip | `HomeMetrics.actionHeight` | `28 pt` tall `Radius.md` (`6 pt`) buttons wrapping cleanly at `840 pt` pane width | inline key hints |
+| `New project` dialog | `HomeMetrics.dialogMaxWidth` / `dialogHeaderHeight` | Window-level `MingaEditor.State.ModalOverlay`, `560 pt` max width, `40 pt` `surface_bar` header, `12 pt` radius, `16 pt` body padding, `28 pt` compact primary button | centered popup |
+| CUA modifier spacing | `HomeMetrics.modifierGap` | `2 pt` gap between stacked modifier glyphs (`⇧ ⌘ N` on macOS, `⌃ ⇧ N` on Linux with zero `⌘` glyphs) | plain ASCII/glyphs |
 | Motion | Reduce Motion | Static orbit ring SVG when spinning state marks appear with Reduce Motion enabled | static glyph |
 
 ## Onboarding (Servus.)

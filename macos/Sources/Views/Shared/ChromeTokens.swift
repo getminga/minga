@@ -348,3 +348,131 @@ public enum TaskReviewMetrics {
     /// 172pt: conservative pinned-top height fallback before the first geometry measurement pass.
     public static let estimatedPinnedHeight: CGFloat = 172
 }
+
+/// Home (`*home*`) and window-level `New project` dialog metrics (docs/design/anatomy.md, "Home (*home*)").
+/// All fills and borders reference shipping theme roles (`surface`, `surface_bar`, `border`, `focus`, `text`, `text_muted`, etc.).
+public enum HomeMetrics {
+    /// 1100pt: resting max content width centered inside the Home pane.
+    public static let maxWidth: CGFloat = 1100
+    /// 7:5 leading-to-trailing column ratio in two-column desktop layout.
+    public static let columnLeadingRatio: CGFloat = 7
+    public static let columnTrailingRatio: CGFloat = 5
+    /// 20pt: gap between the two columns (`xxl`).
+    public static let columnGap: CGFloat = Spacing.xxl
+    /// 840pt: Home-pane width (not window width) at or above which the two-column grid holds; below it stacks vertically.
+    public static let collapseWidth: CGFloat = 840
+    /// 12pt: card corner radius (`Radius.xl`) for composer, list cards, and the `New project` dialog.
+    public static let cardRadius: CGFloat = Radius.xl
+    /// 36pt: tonal card header height.
+    public static let cardHeaderHeight: CGFloat = 36
+    /// 36pt: tonal card footer height (pins `All sessions`).
+    public static let cardFooterHeight: CGFloat = 36
+    /// 28×28pt: monochrome icon well inside list rows.
+    public static let rowWellSize: CGFloat = 28
+    /// 36×36pt: monochrome icon well beside the Project Home hero heading.
+    public static let heroWellSize: CGFloat = 36
+    /// 420pt: minimum height of `Recent chats` on both Outside Home and Project Home.
+    public static let chatsMinHeight: CGFloat = 420
+    /// 3pt: flush leading bar width for focused and `needs_you` attention rows.
+    public static let leadingBarWidth: CGFloat = 3
+    /// 14pt / 16pt / 6pt / 16pt: composer writing-zone padding.
+    public static let composerPaddingTop: CGFloat = Spacing.lg + Spacing.hairline
+    public static let composerPaddingTrailing: CGFloat = Spacing.xl
+    public static let composerPaddingBottom: CGFloat = Spacing.sm
+    public static let composerPaddingLeading: CGFloat = Spacing.xl
+    /// 2..6 line auto-grow bounds for the inline composer.
+    public static let composerMinLines: Int = 2
+    public static let composerMaxLines: Int = 6
+    public static let composerLineHeight: CGFloat = 21
+    /// Line spacing added to 14pt system prose in the composer to reach 21pt leading.
+    public static let composerLineSpacing: CGFloat = {
+        let font = NSFont.systemFont(ofSize: Typography.Step.title.rawValue, weight: .regular)
+        return max(0, composerLineHeight - (font.ascender - font.descender + font.leading))
+    }()
+    public static let composerMinHeight: CGFloat = 58
+    public static let composerMaxHeight: CGFloat = 146
+    /// Composer bottom control bar padding (`4pt` top, `12pt` horizontal, `10pt` bottom).
+    public static let composerControlsPaddingTop: CGFloat = Spacing.xs
+    public static let composerControlsPaddingH: CGFloat = Spacing.lg
+    public static let composerControlsPaddingBottom: CGFloat = Spacing.md + Spacing.hairline
+    /// 24pt: circular Send button diameter and composer target badge height.
+    public static let sendButtonSize: CGFloat = 24
+    public static let targetBadgeHeight: CGFloat = 24
+    /// 28pt: quick-action button height and Project Home `Review` header button height.
+    public static let actionHeight: CGFloat = 28
+    public static let actionPaddingH: CGFloat = Spacing.md + Spacing.hairline
+    /// 10pt H / 8pt V: row padding inside project, file, and chat cards.
+    public static let rowPaddingH: CGFloat = Spacing.md + Spacing.hairline
+    public static let rowPaddingV: CGFloat = Spacing.md
+    /// 20pt: passive status badge and technical tag height.
+    public static let badgeHeight: CGFloat = 20
+    public static let badgePaddingH: CGFloat = Spacing.md
+    public static let tagPaddingH: CGFloat = Spacing.sm
+    /// 6pt: inner inset around rows inside a card body.
+    public static let cardInnerPadding: CGFloat = Spacing.sm
+    /// 16pt: horizontal inset inside tonal card headers.
+    public static let cardHeaderPaddingH: CGFloat = Spacing.xl
+    /// 8pt: horizontal inset inside tonal card footers.
+    public static let cardFooterPaddingH: CGFloat = Spacing.md
+    /// 24pt / 24pt / 26pt: outer padding around the centered Home grid.
+    public static let outerPaddingH: CGFloat = Spacing.panel
+    public static let outerPaddingTop: CGFloat = Spacing.panel
+    public static let outerPaddingBottom: CGFloat = Spacing.panel + Spacing.hairline
+    /// 16pt: gap between top hero header and the two-column grid.
+    public static let headerToGridGap: CGFloat = Spacing.xl
+    /// 14pt: vertical stack gap between composer, quick actions, and primary list card.
+    public static let leftColumnGap: CGFloat = Spacing.lg + Spacing.hairline
+    /// 21pt: leading indent aligning chat snippets and badges beneath the row title (`13pt` mark + `8pt` gap).
+    public static let chatBodyIndent: CGFloat = Typography.Step.emphasis.rawValue + Spacing.md
+    /// 32pt: Instrument Serif italic hero wordmark size on Outside Home.
+    public static let wordmarkHeroSize: CGFloat = Spacing.section
+    /// 22pt: Project Home / Folder Home title size.
+    public static let projectTitleSize: CGFloat = Typography.Step.completion.rawValue
+    /// 560pt max-width, 40pt header, 16pt body padding, 28pt button for `New project` dialog.
+    public static let dialogMaxWidth: CGFloat = 560
+    public static let dialogHeaderHeight: CGFloat = 40
+    public static let dialogBodyPadding: CGFloat = Spacing.xl
+    public static let dialogButtonHeight: CGFloat = 28
+    public static let dialogTopOffset: CGFloat = 42
+    public static let dialogStepPaddingV: CGFloat = Spacing.xs - Spacing.pixel
+    public static let dialogStepPaddingH: CGFloat = Spacing.md - Spacing.pixel
+    /// 2pt: gap between stacked macOS CUA modifier glyphs (`⇧ ⌘ N`).
+    public static let modifierGap: CGFloat = Spacing.hairline
+    /// 12pt: fixed width for right-aligned row jump ordinals `1`..`9`.
+    public static let jumpKeyWidth: CGFloat = Spacing.lg
+    /// State mark diameters inside Home badges, composer status, and chat rows.
+    public static let badgeMarkSize: CGFloat = Typography.Step.small.rawValue
+    public static let rowMarkSize: CGFloat = Typography.Step.emphasis.rawValue
+    public static let wellIconSize: CGFloat = Typography.Step.title.rawValue
+    public static let heroWellIconSize: CGFloat = Typography.Step.heading.rawValue
+    public static let statusDotSize: CGFloat = Spacing.sm
+    public static let caretWidth: CGFloat = Spacing.hairline
+    public static let caretHeight: CGFloat = Typography.Step.toolbar.rawValue
+    /// Hairline, ring, wash, and tint opacities matched to `Chrome_Home` and `Chrome_Home_Dialog`.
+    public static let borderOpacity: Double = 0.42
+    public static let neutralButtonBorderOpacity: Double = 0.34
+    public static let subtleBorderOpacity: Double = 0.28
+    public static let tagBorderOpacity: Double = 0.25
+    public static let composerBorderOpacity: Double = 0.50
+    public static let composerFocusBorderOpacity: Double = 0.80
+    public static let composerFocusRingOpacity: Double = 0.14
+    public static let washOpacity: Double = 0.08
+    public static let disabledSendWashOpacity: Double = 0.08
+    public static let wellFillOpacity: Double = 0.055
+    public static let tagFillOpacity: Double = 0.06
+    public static let badgeFillOpacity: Double = 0.16
+    public static let attentionRowFillOpacity: Double = 0.09
+    public static let attentionRowBorderOpacity: Double = 0.36
+    public static let focusRowFillOpacity: Double = 0.14
+    public static let focusRowBorderOpacity: Double = 0.42
+    public static let dashedBorderOpacity: Double = 0.60
+    public static let dialogBackdropOpacity: Double = 0.58
+    public static let dialogFocusBorderOpacity: Double = 0.65
+    public static let dialogErrorBorderOpacity: Double = 0.40
+    public static let dialogErrorFillOpacity: Double = 0.12
+    public static let dialogInfoBorderOpacity: Double = 0.35
+    public static let dialogInfoFillOpacity: Double = 0.12
+    public static let dialogHeaderDividerOpacity: Double = 0.35
+    public static let dialogFooterDividerOpacity: Double = 0.25
+    public static let primaryDisabledTextOpacity: Double = 0.78
+}

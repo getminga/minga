@@ -101,12 +101,31 @@
       }
     },
     {
+      "width": 840,
+      "height": 900,
+      "cols": 107,
+      "text_inset": 3,
+      "rows": 45,
+      "chrome_grid": {
+        "empty_state": {
+          "cols": 107,
+          "rows": 45,
+          "text_inset": 0
+        }
+      }
+    },
+    {
       "width": 480,
       "height": 800,
       "cols": 61,
       "text_inset": 3,
       "rows": 39,
       "chrome_grid": {
+        "empty_state": {
+          "cols": 61,
+          "rows": 39,
+          "text_inset": 0
+        },
         "task_review": {
           "cols": 61,
           "rows": 39

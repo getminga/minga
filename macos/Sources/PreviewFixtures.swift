@@ -200,6 +200,105 @@ public enum PreviewFixtures {
         ]
     }
 
+    /// Rich v3 Outside Home snapshot matching `Chrome_Home.dc.html`.
+    public static func emptyStateOutsideSnapshot(focusedId: String = "project-1") -> EmptyStateSnapshot {
+        EmptyStateSnapshot(
+            place: EmptyStatePlace.outside.rawValue,
+            title: "Minga",
+            path: "~",
+            focusedId: focusedId,
+            composerFocused: false,
+            composerText: "",
+            composerTargetLabel: "Scratch",
+            composerIsScratch: true,
+            composerPlaceholder: "Ask Minga anything, explore an idea, or start a Scratch task…",
+            composerFocusHint: "i",
+            modelLabel: "Sonnet 5",
+            thinkingLabel: "Low",
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.next.rawValue, title: "Next", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_new", label: "New project", detail: "", jumpKey: "", chord: "SPC p n", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.add.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_switch", label: "Switch project", detail: "", jumpKey: "", chord: "SPC p p", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.switchProject.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-find_file", label: "Find a file", detail: "", jumpKey: "", chord: "SPC f f", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.search.rawValue),
+                ]),
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.projects.rawValue, title: "Recent projects", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.project.rawValue, itemId: "project-1", label: "minga", detail: "~/code/minga", jumpKey: "1", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.project.rawValue, needsYouCount: 1, workingCount: 1, branch: "main", changedCount: 11, openFilesCount: 3, recencyLabel: "today"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.project.rawValue, itemId: "project-2", label: "acme-api", detail: "~/code/acme-api", jumpKey: "2", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.project.rawValue, branch: "feat/queue-sync", changedCount: 4, openFilesCount: 2, recencyLabel: "yesterday"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.project.rawValue, itemId: "project-3", label: "notes", detail: "~/Documents/notes", jumpKey: "3", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.project.rawValue, flags: EmptyStateItemFlags.unsavedRecovery.rawValue, recencyLabel: "last week"),
+                ], empty: "No projects opened yet. Create or switch to a project above."),
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recentChats.rawValue, title: "Recent chats", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.recentChat.rawValue, itemId: "task-1", label: "Add tests for the usage-limit classifier", detail: "", jumpKey: "4", chord: "", icon: "", iconColor: nil, state: "needs_you", iconKind: EmptyStateIconKind.chat.rawValue, stateCode: EmptyStateItemStateCode.needsYou.rawValue, group: EmptyStateChatGroup.active.rawValue, recencyLabel: "2m", targetLabel: "minga", snippet: "Approval pending: create test/minga_agent/usage_limit_test.exs (+86)"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.recentChat.rawValue, itemId: "task-2", label: "Draft a CLI for parsing CSV billing exports", detail: "", jumpKey: "5", chord: "", icon: "", iconColor: nil, state: "working", iconKind: EmptyStateIconKind.chat.rawValue, stateCode: EmptyStateItemStateCode.working.rawValue, group: EmptyStateChatGroup.active.rawValue, flags: EmptyStateItemFlags.isScratch.rawValue, recencyLabel: "now", targetLabel: "Scratch", snippet: "Running mix test on scratch/billing_parser_test.exs · step 2 of 4"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.recentChat.rawValue, itemId: "task-3", label: "Update the agent docs for the Spine", detail: "", jumpKey: "6", chord: "", icon: "", iconColor: nil, meta: "2 to review", state: "done", iconKind: EmptyStateIconKind.chat.rawValue, stateCode: EmptyStateItemStateCode.done.rawValue, group: EmptyStateChatGroup.active.rawValue, recencyLabel: "12m", targetLabel: "minga", snippet: "2 files ready to review · docs/design/surfaces.md, anatomy.md"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.recentChat.rawValue, itemId: "task-4", label: "Compare SQLite WAL checkpoint tradeoffs", detail: "", jumpKey: "7", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.chat.rawValue, group: EmptyStateChatGroup.earlier.rawValue, flags: EmptyStateItemFlags.isScratch.rawValue, recencyLabel: "2h", targetLabel: "Scratch", snippet: "Summarized passive vs. truncate modes for SessionStore durability"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-agent_session_history", label: "All sessions", detail: "", jumpKey: "", chord: "SPC '", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.sessions.rawValue),
+                ], empty: "No conversations yet. Type a prompt to start in Scratch.", activeCount: 2),
+            ]
+        )
+    }
+
+    /// Rich v3 Project Home snapshot matching `Chrome_Home.dc.html`.
+    public static func emptyStateProjectSnapshot(focusedId: String = "recent-1") -> EmptyStateSnapshot {
+        EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            projectIcon: "minga",
+            gitBranch: "main",
+            gitChangedCount: 11,
+            lastCommitAge: "2 h ago",
+            reviewLabel: "Review 2 files",
+            reviewShortcut: "SPC a r",
+            focusedId: focusedId,
+            composerFocused: false,
+            composerText: "",
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            composerPlaceholder: "Ask Minga about minga, plan a refactor, or fix a bug…",
+            composerFocusHint: "i",
+            modelLabel: "Sonnet 5",
+            thinkingLabel: "Low",
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.next.rawValue, title: "Next", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_find_file", label: "Find a file", detail: "", jumpKey: "", chord: "SPC SPC", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.search.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-toggle_file_tree", label: "File tree", detail: "", jumpKey: "", chord: "SPC o p", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.tree.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-git_status", label: "Git status", detail: "", jumpKey: "", chord: "SPC g g", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.git.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_switch", label: "Switch project", detail: "", jumpKey: "", chord: "SPC p p", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.switchProject.rawValue),
+                ]),
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recent.rawValue, title: "Recent files", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.recentFile.rawValue, itemId: "recent-1", label: "empty_state_builder.ex", detail: "lib/minga_editor/render_model/ui", jumpKey: "1", chord: "", icon: "\u{E62D}", iconColor: nil, iconKind: EmptyStateIconKind.file.rawValue, flags: EmptyStateItemFlags.pinned.rawValue | EmptyStateItemFlags.mingaEdit.rawValue, gitStatus: "M", lineHint: "Ln 142", dirPath: "lib/minga_editor/render_model/ui", filename: "empty_state_builder.ex", recencyLabel: "10m"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.recentFile.rawValue, itemId: "recent-2", label: "EmptyStateView.swift", detail: "macos/Sources/Views/EditorChrome", jumpKey: "2", chord: "", icon: "\u{E755}", iconColor: nil, iconKind: EmptyStateIconKind.file.rawValue, gitStatus: "M", lineHint: "Ln 88", dirPath: "macos/Sources/Views/EditorChrome", filename: "EmptyStateView.swift", errorCount: 2, recencyLabel: "42m"),
+                ], empty: "Nothing opened here yet."),
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recentChats.rawValue, title: "Recent chats", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.recentChat.rawValue, itemId: "task-1", label: "Add tests for the usage-limit classifier", detail: "", jumpKey: "3", chord: "", icon: "", iconColor: nil, state: "needs_you", iconKind: EmptyStateIconKind.chat.rawValue, stateCode: EmptyStateItemStateCode.needsYou.rawValue, group: EmptyStateChatGroup.active.rawValue, recencyLabel: "2m", targetLabel: "minga", snippet: "Approval pending: create test/minga_agent/usage_limit_test.exs (+86)"),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-agent_session_history", label: "All sessions", detail: "", jumpKey: "", chord: "SPC '", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.sessions.rawValue),
+                ], empty: "No conversations in this folder yet.", activeCount: 1),
+            ]
+        )
+    }
+
+    /// Valid-path `New project` modal snapshot matching `Chrome_Home_Dialog.dc.html`.
+    public static func newProjectModalSnapshot() -> NewProjectModalSnapshot {
+        NewProjectModalSnapshot(
+            isExistingGit: false,
+            submitting: false,
+            canSubmit: true,
+            title: "New project",
+            pathText: "~/code/pulse-cli",
+            resolvedPath: "~/code/pulse-cli",
+            error: "",
+            statusText: "",
+            createHint: "",
+            submitLabel: "Create project",
+            submitKey: "↩",
+            cancelLabel: "Cancel",
+            cancelKey: "Esc",
+            steps: ["1. mkdir -p", "2. git init", "3. Register and open Home"]
+        )
+    }
+
     public static func populateCompletion(_ state: CompletionState) {
         state.update(visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 1, rawItems: completionItems(), documentation: [])
     }

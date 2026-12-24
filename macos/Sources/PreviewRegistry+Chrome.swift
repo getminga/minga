@@ -51,24 +51,27 @@ extension PreviewRegistry {
             .environment(theme)
     }
 
-    // MARK: - EmptyStateView (project home, #4056)
+    // MARK: - EmptyStateView (project home, #4056, #6094)
 
     static func emptyStatePreview() -> some View {
-        emptyStateView(header: PreviewFixtures.emptyStateReturningUserHeader(), sections: PreviewFixtures.emptyStateReturningUser(), focusedId: "recent-1")
+        let state = EmptyStateState()
+        let theme = PreviewFixtures.theme()
+        state.update(snapshot: PreviewFixtures.emptyStateProjectSnapshot())
+
+        return EmptyStateView(state: state, sendAction: { _ in })
+            .frame(width: 1200, height: 720)
+            .background(theme.roleColor(.surface))
+            .environment(theme)
     }
 
     static func emptyStateFirstRunPreview() -> some View {
-        emptyStateView(header: Wire.EmptyStateHeader(title: "Minga", path: "~", status: "No project here."), sections: PreviewFixtures.emptyStateFirstRun(), focusedId: "project-1")
-    }
-
-    static func emptyStateView(header: Wire.EmptyStateHeader, sections: [Wire.EmptyStateSection], focusedId: String) -> some View {
         let state = EmptyStateState()
         let theme = PreviewFixtures.theme()
-        state.update(header: header, focusedId: focusedId, sections: sections)
+        state.update(snapshot: PreviewFixtures.emptyStateOutsideSnapshot())
 
         return EmptyStateView(state: state, sendAction: { _ in })
-            .frame(width: 900, height: 640)
-            .background(theme.editorBg)
+            .frame(width: 1200, height: 720)
+            .background(theme.roleColor(.surface))
             .environment(theme)
     }
 
