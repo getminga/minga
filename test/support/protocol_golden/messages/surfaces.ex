@@ -2341,56 +2341,68 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       visible: 0,
       step_index: 0,
       steps: [],
-      header_subtitle: "",
-      config_path_display: "",
-      editing_model: 0,
-      editing_model_options: [],
-      preview_title: "",
-      preview_badge: "",
-      preview_rows: [],
-      palette_title: "",
-      palette_crumb: "",
-      palette_items: [],
-      theme: "",
-      theme_options: [],
-      font_family: "",
-      font_options: [],
-      custom_font_selected: 0,
-      custom_font_text: "",
-      custom_font_focused: 0,
-      custom_font_status: 0,
-      custom_font_status_text: "",
-      font_size: 0,
-      font_ligatures: 0,
-      font_zoom_hint: "",
-      ligature_sample: "",
+      header: %{
+        header_subtitle: "",
+        config_path_display: "",
+        save_error: "",
+        status_label: ""
+      },
+      keys: %{
+        editing_model: 0,
+        options: [],
+        preview_title: "",
+        preview_badge: "",
+        preview_rows: [],
+        palette_title: "",
+        palette_crumb: "",
+        palette_items: []
+      },
+      appearance: %{
+        theme: "",
+        theme_options: [],
+        font_family: "",
+        font_options: [],
+        custom_font_selected: 0,
+        custom_font_text: "",
+        custom_font_focused: 0,
+        custom_font_status: 0,
+        custom_font_status_text: "",
+        font_size: 0,
+        font_ligatures: 0,
+        font_zoom_hint: "",
+        ligature_sample: "",
+        sample_lines: []
+      },
       config_preview_lines: [],
-      sample_lines: [],
-      save_error: "",
-      can_back: 0,
-      can_next: 0,
-      next_label: "",
-      next_key: "",
-      back_label: "",
-      back_key: "",
-      skip_label: "",
-      skip_key: "",
-      footer_move_key: "",
-      footer_move_label: "",
-      footer_next_key: "",
-      footer_next_label: "",
-      status_label: ""
+      nav: %{
+        can_back: 0,
+        can_next: 0,
+        next_label: "",
+        next_key: "",
+        back_label: "",
+        back_key: "",
+        skip_label: "",
+        skip_key: "",
+        footer_move_key: "",
+        footer_move_label: "",
+        footer_next_key: "",
+        footer_next_label: ""
+      }
     }
 
     keys_vim_macos = %{
-      hidden
-      | visible: 1,
-        step_index: 0,
-        steps: steps_step1_vim,
+      visible: 1,
+      step_index: 0,
+      steps: steps_step1_vim,
+      header: %{
         header_subtitle: "Set up once, edit anytime in ~/.config/minga/config.exs.",
         config_path_display: "~/.config/minga/config.exs",
+        save_error: "",
+        status_label: "1 of 2"
+      },
+      keys: %{
         editing_model: 0,
-        editing_model_options: vim_options,
+        options: vim_options,
         preview_title: "Live workflow preview",
         preview_badge: "NORMAL · VIM",
         preview_rows: [
@@ -2406,26 +2418,39 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
           %{label: "Project ›", key: "p", muted: 1},
           %{label: "New project", key: "p n", muted: 0},
           %{label: "Review", key: "a r", muted: 0}
-        ],
+        ]
+      },
+      appearance: %{
         theme: "catppuccin_frappe",
         theme_options: themes_frappe,
         font_family: "JetBrains Mono",
         font_options: fonts,
+        custom_font_selected: 0,
+        custom_font_text: "",
+        custom_font_focused: 0,
+        custom_font_status: 0,
+        custom_font_status_text: "",
         font_size: 14,
         font_ligatures: 1,
         font_zoom_hint: "⌘+ and ⌘- zoom live anytime",
         ligature_sample: "|> -> != <= >= =>",
-        config_preview_lines: config_lines,
+        sample_lines: []
+      },
+      config_preview_lines: config_lines,
+      nav: %{
+        can_back: 0,
         can_next: 1,
         next_label: "Next: Appearance",
         next_key: "↩",
+        back_label: "",
+        back_key: "",
         skip_label: "Skip with defaults",
         skip_key: "esc",
         footer_move_key: "j/k",
         footer_move_label: "move",
         footer_next_key: "↩",
-        footer_next_label: "next",
-        status_label: "1 of 2"
+        footer_next_label: "next"
+      }
     }
 
     keys_cua_linux = %{
@@ -2434,38 +2459,44 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
           %{id: "keys", label: "Keys", subtitle: "CUA", completed: 0},
           %{id: "appearance", label: "Appearance", subtitle: "Up next", completed: 0}
         ],
-        editing_model: 1,
-        editing_model_options: cua_linux_options,
-        preview_badge: "CUA · MODELESS",
-        preview_rows: [
-          %{description: "Find any file across the project", key: "⌃P"},
-          %{description: "Open command palette", key: "⌃⇧P"},
-          %{description: "Create a new project with git init", key: "⌃⇧N"},
-          %{description: "Keep or reject Minga's edit at cursor", key: "⌃↩ / ⌃⌫"}
-        ],
-        palette_title: "Command palette (⌃⇧P)",
-        palette_crumb: "Agent actions ›",
-        palette_items: [
-          %{label: "Find a file", key: "⌃P", muted: 0},
-          %{label: "New project", key: "⌃⇧N", muted: 0},
-          %{label: "Review edits", key: "⌃⇧R", muted: 0},
-          %{label: "File tree", key: "⌃B", muted: 0}
-        ],
-        font_zoom_hint: "",
-        footer_move_key: "↑↓"
+        keys: %{
+          editing_model: 1,
+          options: cua_linux_options,
+          preview_title: "Live workflow preview",
+          preview_badge: "CUA · MODELESS",
+          preview_rows: [
+            %{description: "Find any file across the project", key: "⌃P"},
+            %{description: "Open command palette", key: "⌃⇧P"},
+            %{description: "Create a new project with git init", key: "⌃⇧N"},
+            %{description: "Keep or reject Minga's edit at cursor", key: "⌃↩ / ⌃⌫"}
+          ],
+          palette_title: "Command palette (⌃⇧P)",
+          palette_crumb: "Agent actions ›",
+          palette_items: [
+            %{label: "Find a file", key: "⌃P", muted: 0},
+            %{label: "New project", key: "⌃⇧N", muted: 0},
+            %{label: "Review edits", key: "⌃⇧R", muted: 0},
+            %{label: "File tree", key: "⌃B", muted: 0}
+          ]
+        },
+        appearance: %{keys_vim_macos.appearance | font_zoom_hint: ""},
+        nav: %{keys_vim_macos.nav | footer_move_key: "↑↓"}
     }
 
     appearance_macos = %{
       keys_vim_macos
       | step_index: 1,
         steps: steps_step2_done,
-        sample_lines: sample_lines,
-        can_back: 1,
-        next_label: "Finish",
-        back_label: "Back",
-        back_key: "⌫",
-        footer_next_label: "finish",
-        status_label: "2 of 2"
+        header: %{keys_vim_macos.header | status_label: "2 of 2"},
+        appearance: %{keys_vim_macos.appearance | sample_lines: sample_lines},
+        nav: %{
+          keys_vim_macos.nav
+          | can_back: 1,
+            next_label: "Finish",
+            back_label: "Back",
+            back_key: "⌫",
+            footer_next_label: "finish"
+        }
     }
 
     vim_linux_options = [
@@ -2501,17 +2532,20 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
 
     appearance_linux_custom_font = %{
       appearance_macos
-      | editing_model_options: vim_linux_options,
-        font_family: "JetBrains Mono",
-        font_options: Enum.map(fonts, &Map.put(&1, :selected, 0)),
-        custom_font_selected: 1,
-        custom_font_text: "Input Mono",
-        custom_font_focused: 1,
-        custom_font_status: 2,
-        custom_font_status_text: "Font not found on this machine; previewing fallback",
-        font_size: 16,
-        font_ligatures: 0,
-        font_zoom_hint: ""
+      | keys: %{appearance_macos.keys | options: vim_linux_options},
+        appearance: %{
+          appearance_macos.appearance
+          | font_family: "JetBrains Mono",
+            font_options: Enum.map(fonts, &Map.put(&1, :selected, 0)),
+            custom_font_selected: 1,
+            custom_font_text: "Input Mono",
+            custom_font_focused: 1,
+            custom_font_status: 2,
+            custom_font_status_text: "Font not found on this machine; previewing fallback",
+            font_size: 16,
+            font_ligatures: 0,
+            font_zoom_hint: ""
+        }
     }
 
     custom_theme_config_lines = [
@@ -2539,15 +2573,21 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
 
     save_error_custom_theme = %{
       appearance_macos
-      | theme: "my_custom_theme",
-        theme_options: themes_none_selected,
-        custom_font_selected: 1,
-        custom_font_text: "SF Mono",
-        custom_font_focused: 0,
-        custom_font_status: 1,
-        custom_font_status_text: "Found on this machine",
-        config_preview_lines: custom_theme_config_lines,
-        save_error: "Could not write ~/.config/minga/config.exs: permission denied"
+      | header: %{
+          appearance_macos.header
+          | save_error: "Could not write ~/.config/minga/config.exs: permission denied"
+        },
+        appearance: %{
+          appearance_macos.appearance
+          | theme: "my_custom_theme",
+            theme_options: themes_none_selected,
+            custom_font_selected: 1,
+            custom_font_text: "SF Mono",
+            custom_font_focused: 0,
+            custom_font_status: 1,
+            custom_font_status_text: "Found on this machine"
+        },
+        config_preview_lines: custom_theme_config_lines
     }
 
     for {label, value} <- [

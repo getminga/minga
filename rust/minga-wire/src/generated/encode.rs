@@ -2436,6 +2436,154 @@ pub fn encode_onboarding_config_preview_line(value: &OnboardingConfigPreviewLine
     Ok(())
 }
 
+/// Encodes one `OnboardingHeader`.
+pub fn encode_onboarding_header(value: &OnboardingHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.header_subtitle) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.config_path_display) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.save_error) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.status_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingKeysSection`.
+pub fn encode_onboarding_keys_section(value: &OnboardingKeysSection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.editing_model.to_wire());
+    match write_array_u8_onboarding_editing_model_option(out, &value.options) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.preview_title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.preview_badge) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_preview_row(out, &value.preview_rows) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.palette_title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.palette_crumb) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_palette_item(out, &value.palette_items) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingAppearanceSection`.
+pub fn encode_onboarding_appearance_section(value: &OnboardingAppearanceSection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.theme) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_theme_option(out, &value.theme_options) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.font_family) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_onboarding_font_option(out, &value.font_options) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.custom_font_selected);
+    match write_string16(out, &value.custom_font_text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.custom_font_focused);
+    out.push(value.custom_font_status.to_wire());
+    match write_string16(out, &value.custom_font_status_text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.font_size);
+    out.push(value.font_ligatures);
+    match write_string16(out, &value.font_zoom_hint) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.ligature_sample) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_onboarding_config_preview_line(out, &value.sample_lines) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingNav`.
+pub fn encode_onboarding_nav(value: &OnboardingNav, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.can_back);
+    out.push(value.can_next);
+    match write_string16(out, &value.next_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.next_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.back_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.back_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.skip_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.skip_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.footer_move_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.footer_move_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.footer_next_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.footer_next_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `PopoverBlock`.
 pub fn encode_popover_block(value: &PopoverBlock, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.kind.to_wire());
@@ -4048,77 +4196,15 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    match write_string16(out, &value.header_subtitle) {
+    match encode_onboarding_header(&value.header, out) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    match write_string16(out, &value.config_path_display) {
+    match encode_onboarding_keys_section(&value.keys, out) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    out.push(value.editing_model.to_wire());
-    match write_array_u8_onboarding_editing_model_option(out, &value.editing_model_options) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.preview_title) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.preview_badge) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u8_onboarding_preview_row(out, &value.preview_rows) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.palette_title) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.palette_crumb) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u8_onboarding_palette_item(out, &value.palette_items) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.theme) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u8_onboarding_theme_option(out, &value.theme_options) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.font_family) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u16_onboarding_font_option(out, &value.font_options) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.custom_font_selected);
-    match write_string16(out, &value.custom_font_text) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.custom_font_focused);
-    out.push(value.custom_font_status.to_wire());
-    match write_string16(out, &value.custom_font_status_text) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.font_size);
-    out.push(value.font_ligatures);
-    match write_string16(out, &value.font_zoom_hint) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.ligature_sample) {
+    match encode_onboarding_appearance_section(&value.appearance, out) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -4126,57 +4212,7 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    match write_array_u16_onboarding_config_preview_line(out, &value.sample_lines) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.save_error) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.can_back);
-    out.push(value.can_next);
-    match write_string16(out, &value.next_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string8(out, &value.next_key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.back_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string8(out, &value.back_key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.skip_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string8(out, &value.skip_key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string8(out, &value.footer_move_key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.footer_move_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string8(out, &value.footer_next_key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.footer_next_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.status_label) {
+    match encode_onboarding_nav(&value.nav, out) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

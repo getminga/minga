@@ -649,6 +649,64 @@ pub fn golden_onboarding_config_preview_line(value: &OnboardingConfigPreviewLine
     ])
 }
 
+pub fn golden_onboarding_header(value: &OnboardingHeader) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("HeaderSubtitle", GoldenValue::Bytes(value.header_subtitle.clone())),
+        ("ConfigPathDisplay", GoldenValue::Bytes(value.config_path_display.clone())),
+        ("SaveError", GoldenValue::Bytes(value.save_error.clone())),
+        ("StatusLabel", GoldenValue::Bytes(value.status_label.clone())),
+    ])
+}
+
+pub fn golden_onboarding_keys_section(value: &OnboardingKeysSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("EditingModel", GoldenValue::Int(u64::from(value.editing_model.to_wire()))),
+        ("Options", GoldenValue::List(value.options.iter().map(golden_onboarding_editing_model_option).collect())),
+        ("PreviewTitle", GoldenValue::Bytes(value.preview_title.clone())),
+        ("PreviewBadge", GoldenValue::Bytes(value.preview_badge.clone())),
+        ("PreviewRows", GoldenValue::List(value.preview_rows.iter().map(golden_onboarding_preview_row).collect())),
+        ("PaletteTitle", GoldenValue::Bytes(value.palette_title.clone())),
+        ("PaletteCrumb", GoldenValue::Bytes(value.palette_crumb.clone())),
+        ("PaletteItems", GoldenValue::List(value.palette_items.iter().map(golden_onboarding_palette_item).collect())),
+    ])
+}
+
+pub fn golden_onboarding_appearance_section(value: &OnboardingAppearanceSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Theme", GoldenValue::Bytes(value.theme.clone())),
+        ("ThemeOptions", GoldenValue::List(value.theme_options.iter().map(golden_onboarding_theme_option).collect())),
+        ("FontFamily", GoldenValue::Bytes(value.font_family.clone())),
+        ("FontOptions", GoldenValue::List(value.font_options.iter().map(golden_onboarding_font_option).collect())),
+        ("CustomFontSelected", GoldenValue::Int(u64::from(value.custom_font_selected))),
+        ("CustomFontText", GoldenValue::Bytes(value.custom_font_text.clone())),
+        ("CustomFontFocused", GoldenValue::Int(u64::from(value.custom_font_focused))),
+        ("CustomFontStatus", GoldenValue::Int(u64::from(value.custom_font_status.to_wire()))),
+        ("CustomFontStatusText", GoldenValue::Bytes(value.custom_font_status_text.clone())),
+        ("FontSize", GoldenValue::Int(u64::from(value.font_size))),
+        ("FontLigatures", GoldenValue::Int(u64::from(value.font_ligatures))),
+        ("FontZoomHint", GoldenValue::Bytes(value.font_zoom_hint.clone())),
+        ("LigatureSample", GoldenValue::Bytes(value.ligature_sample.clone())),
+        ("SampleLines", GoldenValue::List(value.sample_lines.iter().map(golden_onboarding_config_preview_line).collect())),
+    ])
+}
+
+pub fn golden_onboarding_nav(value: &OnboardingNav) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("CanBack", GoldenValue::Int(u64::from(value.can_back))),
+        ("CanNext", GoldenValue::Int(u64::from(value.can_next))),
+        ("NextLabel", GoldenValue::Bytes(value.next_label.clone())),
+        ("NextKey", GoldenValue::Bytes(value.next_key.clone())),
+        ("BackLabel", GoldenValue::Bytes(value.back_label.clone())),
+        ("BackKey", GoldenValue::Bytes(value.back_key.clone())),
+        ("SkipLabel", GoldenValue::Bytes(value.skip_label.clone())),
+        ("SkipKey", GoldenValue::Bytes(value.skip_key.clone())),
+        ("FooterMoveKey", GoldenValue::Bytes(value.footer_move_key.clone())),
+        ("FooterMoveLabel", GoldenValue::Bytes(value.footer_move_label.clone())),
+        ("FooterNextKey", GoldenValue::Bytes(value.footer_next_key.clone())),
+        ("FooterNextLabel", GoldenValue::Bytes(value.footer_next_label.clone())),
+    ])
+}
+
 pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
@@ -1619,45 +1677,11 @@ pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("StepIndex", GoldenValue::Int(u64::from(value.step_index))),
         ("Steps", GoldenValue::List(value.steps.iter().map(golden_onboarding_step).collect())),
-        ("HeaderSubtitle", GoldenValue::Bytes(value.header_subtitle.clone())),
-        ("ConfigPathDisplay", GoldenValue::Bytes(value.config_path_display.clone())),
-        ("EditingModel", GoldenValue::Int(u64::from(value.editing_model.to_wire()))),
-        ("EditingModelOptions", GoldenValue::List(value.editing_model_options.iter().map(golden_onboarding_editing_model_option).collect())),
-        ("PreviewTitle", GoldenValue::Bytes(value.preview_title.clone())),
-        ("PreviewBadge", GoldenValue::Bytes(value.preview_badge.clone())),
-        ("PreviewRows", GoldenValue::List(value.preview_rows.iter().map(golden_onboarding_preview_row).collect())),
-        ("PaletteTitle", GoldenValue::Bytes(value.palette_title.clone())),
-        ("PaletteCrumb", GoldenValue::Bytes(value.palette_crumb.clone())),
-        ("PaletteItems", GoldenValue::List(value.palette_items.iter().map(golden_onboarding_palette_item).collect())),
-        ("Theme", GoldenValue::Bytes(value.theme.clone())),
-        ("ThemeOptions", GoldenValue::List(value.theme_options.iter().map(golden_onboarding_theme_option).collect())),
-        ("FontFamily", GoldenValue::Bytes(value.font_family.clone())),
-        ("FontOptions", GoldenValue::List(value.font_options.iter().map(golden_onboarding_font_option).collect())),
-        ("CustomFontSelected", GoldenValue::Int(u64::from(value.custom_font_selected))),
-        ("CustomFontText", GoldenValue::Bytes(value.custom_font_text.clone())),
-        ("CustomFontFocused", GoldenValue::Int(u64::from(value.custom_font_focused))),
-        ("CustomFontStatus", GoldenValue::Int(u64::from(value.custom_font_status.to_wire()))),
-        ("CustomFontStatusText", GoldenValue::Bytes(value.custom_font_status_text.clone())),
-        ("FontSize", GoldenValue::Int(u64::from(value.font_size))),
-        ("FontLigatures", GoldenValue::Int(u64::from(value.font_ligatures))),
-        ("FontZoomHint", GoldenValue::Bytes(value.font_zoom_hint.clone())),
-        ("LigatureSample", GoldenValue::Bytes(value.ligature_sample.clone())),
+        ("Header", golden_onboarding_header(&value.header)),
+        ("Keys", golden_onboarding_keys_section(&value.keys)),
+        ("Appearance", golden_onboarding_appearance_section(&value.appearance)),
         ("ConfigPreviewLines", GoldenValue::List(value.config_preview_lines.iter().map(golden_onboarding_config_preview_line).collect())),
-        ("SampleLines", GoldenValue::List(value.sample_lines.iter().map(golden_onboarding_config_preview_line).collect())),
-        ("SaveError", GoldenValue::Bytes(value.save_error.clone())),
-        ("CanBack", GoldenValue::Int(u64::from(value.can_back))),
-        ("CanNext", GoldenValue::Int(u64::from(value.can_next))),
-        ("NextLabel", GoldenValue::Bytes(value.next_label.clone())),
-        ("NextKey", GoldenValue::Bytes(value.next_key.clone())),
-        ("BackLabel", GoldenValue::Bytes(value.back_label.clone())),
-        ("BackKey", GoldenValue::Bytes(value.back_key.clone())),
-        ("SkipLabel", GoldenValue::Bytes(value.skip_label.clone())),
-        ("SkipKey", GoldenValue::Bytes(value.skip_key.clone())),
-        ("FooterMoveKey", GoldenValue::Bytes(value.footer_move_key.clone())),
-        ("FooterMoveLabel", GoldenValue::Bytes(value.footer_move_label.clone())),
-        ("FooterNextKey", GoldenValue::Bytes(value.footer_next_key.clone())),
-        ("FooterNextLabel", GoldenValue::Bytes(value.footer_next_label.clone())),
-        ("StatusLabel", GoldenValue::Bytes(value.status_label.clone())),
+        ("Nav", golden_onboarding_nav(&value.nav)),
     ])
 }
 

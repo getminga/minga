@@ -3886,6 +3886,220 @@ pub fn decode_onboarding_config_preview_line(cursor: &mut Cursor<'_>) -> Result<
     })
 }
 
+/// Decodes one `OnboardingHeader`.
+pub fn decode_onboarding_header(cursor: &mut Cursor<'_>) -> Result<OnboardingHeader, ErrorKind> {
+    let f_header_subtitle = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_config_path_display = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_save_error = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingHeader {
+        header_subtitle: f_header_subtitle,
+        config_path_display: f_config_path_display,
+        save_error: f_save_error,
+        status_label: f_status_label,
+    })
+}
+
+/// Decodes one `OnboardingKeysSection`.
+pub fn decode_onboarding_keys_section(cursor: &mut Cursor<'_>) -> Result<OnboardingKeysSection, ErrorKind> {
+    let f_editing_model = match read_onboarding_editing_model(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_options = match read_array_u8_onboarding_editing_model_option(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_preview_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_preview_badge = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_preview_rows = match read_array_u8_onboarding_preview_row(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_palette_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_palette_crumb = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_palette_items = match read_array_u8_onboarding_palette_item(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingKeysSection {
+        editing_model: f_editing_model,
+        options: f_options,
+        preview_title: f_preview_title,
+        preview_badge: f_preview_badge,
+        preview_rows: f_preview_rows,
+        palette_title: f_palette_title,
+        palette_crumb: f_palette_crumb,
+        palette_items: f_palette_items,
+    })
+}
+
+/// Decodes one `OnboardingAppearanceSection`.
+pub fn decode_onboarding_appearance_section(cursor: &mut Cursor<'_>) -> Result<OnboardingAppearanceSection, ErrorKind> {
+    let f_theme = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_theme_options = match read_array_u8_onboarding_theme_option(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_family = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_options = match read_array_u16_onboarding_font_option(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_focused = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_status = match read_onboarding_custom_font_status(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_status_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_size = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_ligatures = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_zoom_hint = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_ligature_sample = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_sample_lines = match read_array_u16_onboarding_config_preview_line(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingAppearanceSection {
+        theme: f_theme,
+        theme_options: f_theme_options,
+        font_family: f_font_family,
+        font_options: f_font_options,
+        custom_font_selected: f_custom_font_selected,
+        custom_font_text: f_custom_font_text,
+        custom_font_focused: f_custom_font_focused,
+        custom_font_status: f_custom_font_status,
+        custom_font_status_text: f_custom_font_status_text,
+        font_size: f_font_size,
+        font_ligatures: f_font_ligatures,
+        font_zoom_hint: f_font_zoom_hint,
+        ligature_sample: f_ligature_sample,
+        sample_lines: f_sample_lines,
+    })
+}
+
+/// Decodes one `OnboardingNav`.
+pub fn decode_onboarding_nav(cursor: &mut Cursor<'_>) -> Result<OnboardingNav, ErrorKind> {
+    let f_can_back = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_next = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_next_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_next_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_back_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_back_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_skip_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_skip_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_move_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_move_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_next_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_next_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingNav {
+        can_back: f_can_back,
+        can_next: f_can_next,
+        next_label: f_next_label,
+        next_key: f_next_key,
+        back_label: f_back_label,
+        back_key: f_back_key,
+        skip_label: f_skip_label,
+        skip_key: f_skip_key,
+        footer_move_key: f_footer_move_key,
+        footer_move_label: f_footer_move_label,
+        footer_next_key: f_footer_next_key,
+        footer_next_label: f_footer_next_label,
+    })
+}
+
 /// Decodes one `PopoverBlock`.
 pub fn decode_popover_block(cursor: &mut Cursor<'_>) -> Result<PopoverBlock, ErrorKind> {
     let f_kind = match read_popover_block_kind(cursor) {
@@ -6957,95 +7171,15 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_header_subtitle = match cursor.read_string16() {
+    let f_header = match decode_onboarding_header(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_config_path_display = match cursor.read_string16() {
+    let f_keys = match decode_onboarding_keys_section(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_editing_model = match read_onboarding_editing_model(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_editing_model_options = match read_array_u8_onboarding_editing_model_option(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_preview_title = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_preview_badge = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_preview_rows = match read_array_u8_onboarding_preview_row(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_palette_title = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_palette_crumb = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_palette_items = match read_array_u8_onboarding_palette_item(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_theme = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_theme_options = match read_array_u8_onboarding_theme_option(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_font_family = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_font_options = match read_array_u16_onboarding_font_option(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_custom_font_selected = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_custom_font_text = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_custom_font_focused = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_custom_font_status = match read_onboarding_custom_font_status(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_custom_font_status_text = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_font_size = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_font_ligatures = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_font_zoom_hint = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_ligature_sample = match cursor.read_string16() {
+    let f_appearance = match decode_onboarding_appearance_section(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -7053,63 +7187,7 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_sample_lines = match read_array_u16_onboarding_config_preview_line(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_save_error = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_can_back = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_can_next = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_next_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_next_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_back_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_back_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_skip_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_skip_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_footer_move_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_footer_move_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_footer_next_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_footer_next_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_status_label = match cursor.read_string16() {
+    let f_nav = match decode_onboarding_nav(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -7117,45 +7195,11 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         visible: f_visible,
         step_index: f_step_index,
         steps: f_steps,
-        header_subtitle: f_header_subtitle,
-        config_path_display: f_config_path_display,
-        editing_model: f_editing_model,
-        editing_model_options: f_editing_model_options,
-        preview_title: f_preview_title,
-        preview_badge: f_preview_badge,
-        preview_rows: f_preview_rows,
-        palette_title: f_palette_title,
-        palette_crumb: f_palette_crumb,
-        palette_items: f_palette_items,
-        theme: f_theme,
-        theme_options: f_theme_options,
-        font_family: f_font_family,
-        font_options: f_font_options,
-        custom_font_selected: f_custom_font_selected,
-        custom_font_text: f_custom_font_text,
-        custom_font_focused: f_custom_font_focused,
-        custom_font_status: f_custom_font_status,
-        custom_font_status_text: f_custom_font_status_text,
-        font_size: f_font_size,
-        font_ligatures: f_font_ligatures,
-        font_zoom_hint: f_font_zoom_hint,
-        ligature_sample: f_ligature_sample,
+        header: f_header,
+        keys: f_keys,
+        appearance: f_appearance,
         config_preview_lines: f_config_preview_lines,
-        sample_lines: f_sample_lines,
-        save_error: f_save_error,
-        can_back: f_can_back,
-        can_next: f_can_next,
-        next_label: f_next_label,
-        next_key: f_next_key,
-        back_label: f_back_label,
-        back_key: f_back_key,
-        skip_label: f_skip_label,
-        skip_key: f_skip_key,
-        footer_move_key: f_footer_move_key,
-        footer_move_label: f_footer_move_label,
-        footer_next_key: f_footer_next_key,
-        footer_next_label: f_footer_next_label,
-        status_label: f_status_label,
+        nav: f_nav,
     })
 }
 

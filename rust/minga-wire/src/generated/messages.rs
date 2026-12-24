@@ -635,6 +635,64 @@ pub struct OnboardingConfigPreviewLine {
     pub tokens: Vec<OnboardingToken>,
 }
 
+/// The `onboarding_header` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingHeader {
+    pub header_subtitle: Vec<u8>,
+    pub config_path_display: Vec<u8>,
+    pub save_error: Vec<u8>,
+    pub status_label: Vec<u8>,
+}
+
+/// The `onboarding_keys_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingKeysSection {
+    pub editing_model: OnboardingEditingModel,
+    pub options: Vec<OnboardingEditingModelOption>,
+    pub preview_title: Vec<u8>,
+    pub preview_badge: Vec<u8>,
+    pub preview_rows: Vec<OnboardingPreviewRow>,
+    pub palette_title: Vec<u8>,
+    pub palette_crumb: Vec<u8>,
+    pub palette_items: Vec<OnboardingPaletteItem>,
+}
+
+/// The `onboarding_appearance_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingAppearanceSection {
+    pub theme: Vec<u8>,
+    pub theme_options: Vec<OnboardingThemeOption>,
+    pub font_family: Vec<u8>,
+    pub font_options: Vec<OnboardingFontOption>,
+    pub custom_font_selected: u8,
+    pub custom_font_text: Vec<u8>,
+    pub custom_font_focused: u8,
+    pub custom_font_status: OnboardingCustomFontStatus,
+    pub custom_font_status_text: Vec<u8>,
+    pub font_size: u8,
+    pub font_ligatures: u8,
+    pub font_zoom_hint: Vec<u8>,
+    pub ligature_sample: Vec<u8>,
+    pub sample_lines: Vec<OnboardingConfigPreviewLine>,
+}
+
+/// The `onboarding_nav` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingNav {
+    pub can_back: u8,
+    pub can_next: u8,
+    pub next_label: Vec<u8>,
+    pub next_key: Vec<u8>,
+    pub back_label: Vec<u8>,
+    pub back_key: Vec<u8>,
+    pub skip_label: Vec<u8>,
+    pub skip_key: Vec<u8>,
+    pub footer_move_key: Vec<u8>,
+    pub footer_move_label: Vec<u8>,
+    pub footer_next_key: Vec<u8>,
+    pub footer_next_label: Vec<u8>,
+}
+
 /// The `popover_block` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverBlock {
@@ -1606,45 +1664,11 @@ pub struct GuiOnboarding {
     pub visible: u8,
     pub step_index: u8,
     pub steps: Vec<OnboardingStep>,
-    pub header_subtitle: Vec<u8>,
-    pub config_path_display: Vec<u8>,
-    pub editing_model: OnboardingEditingModel,
-    pub editing_model_options: Vec<OnboardingEditingModelOption>,
-    pub preview_title: Vec<u8>,
-    pub preview_badge: Vec<u8>,
-    pub preview_rows: Vec<OnboardingPreviewRow>,
-    pub palette_title: Vec<u8>,
-    pub palette_crumb: Vec<u8>,
-    pub palette_items: Vec<OnboardingPaletteItem>,
-    pub theme: Vec<u8>,
-    pub theme_options: Vec<OnboardingThemeOption>,
-    pub font_family: Vec<u8>,
-    pub font_options: Vec<OnboardingFontOption>,
-    pub custom_font_selected: u8,
-    pub custom_font_text: Vec<u8>,
-    pub custom_font_focused: u8,
-    pub custom_font_status: OnboardingCustomFontStatus,
-    pub custom_font_status_text: Vec<u8>,
-    pub font_size: u8,
-    pub font_ligatures: u8,
-    pub font_zoom_hint: Vec<u8>,
-    pub ligature_sample: Vec<u8>,
+    pub header: OnboardingHeader,
+    pub keys: OnboardingKeysSection,
+    pub appearance: OnboardingAppearanceSection,
     pub config_preview_lines: Vec<OnboardingConfigPreviewLine>,
-    pub sample_lines: Vec<OnboardingConfigPreviewLine>,
-    pub save_error: Vec<u8>,
-    pub can_back: u8,
-    pub can_next: u8,
-    pub next_label: Vec<u8>,
-    pub next_key: Vec<u8>,
-    pub back_label: Vec<u8>,
-    pub back_key: Vec<u8>,
-    pub skip_label: Vec<u8>,
-    pub skip_key: Vec<u8>,
-    pub footer_move_key: Vec<u8>,
-    pub footer_move_label: Vec<u8>,
-    pub footer_next_key: Vec<u8>,
-    pub footer_next_label: Vec<u8>,
-    pub status_label: Vec<u8>,
+    pub nav: OnboardingNav,
 }
 
 /// The `gui_task_review` command.

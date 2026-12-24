@@ -3398,6 +3398,69 @@ fields = [
   { name = "tokens", type = "counted_array", count_type = "u16", element = "onboarding_token" },
 ]
 
+# Header, config path, inline save error, and step status text for gui_onboarding (#6085).
+# Grouping gui_onboarding into cohesive sub-structs keeps every generated struct small (<= 14 fields) for Aeneas PartialEq elaboration with zero extra wire framing bytes.
+[[structures]]
+name = "onboarding_header"
+fields = [
+  { name = "header_subtitle", type = "string16" },
+  { name = "config_path_display", type = "string16" },
+  { name = "save_error", type = "string16" },
+  { name = "status_label", type = "string16" },
+]
+
+# Step 1 (Keys) options and live workflow preview content for gui_onboarding (#6085).
+[[structures]]
+name = "onboarding_keys_section"
+fields = [
+  { name = "editing_model", type = "enum", enum = "onboarding_editing_model" },
+  { name = "options", type = "counted_array", count_type = "u8", element = "onboarding_editing_model_option" },
+  { name = "preview_title", type = "string16" },
+  { name = "preview_badge", type = "string16" },
+  { name = "preview_rows", type = "counted_array", count_type = "u8", element = "onboarding_preview_row" },
+  { name = "palette_title", type = "string16" },
+  { name = "palette_crumb", type = "string16" },
+  { name = "palette_items", type = "counted_array", count_type = "u8", element = "onboarding_palette_item" },
+]
+
+# Step 2 (Appearance) theme, font, custom font status, macOS-only zoom hint, and sample preview content for gui_onboarding (#6085).
+[[structures]]
+name = "onboarding_appearance_section"
+fields = [
+  { name = "theme", type = "string16" },
+  { name = "theme_options", type = "counted_array", count_type = "u8", element = "onboarding_theme_option" },
+  { name = "font_family", type = "string16" },
+  { name = "font_options", type = "counted_array", count_type = "u16", element = "onboarding_font_option" },
+  { name = "custom_font_selected", type = "u8" },
+  { name = "custom_font_text", type = "string16" },
+  { name = "custom_font_focused", type = "u8" },
+  { name = "custom_font_status", type = "enum", enum = "onboarding_custom_font_status" },
+  { name = "custom_font_status_text", type = "string16" },
+  { name = "font_size", type = "u8" },
+  { name = "font_ligatures", type = "u8" },
+  { name = "font_zoom_hint", type = "string16" },
+  { name = "ligature_sample", type = "string16" },
+  { name = "sample_lines", type = "counted_array", count_type = "u16", element = "onboarding_config_preview_line" },
+]
+
+# Navigation buttons, skip action, and footer shortcut legend for gui_onboarding (#6085).
+[[structures]]
+name = "onboarding_nav"
+fields = [
+  { name = "can_back", type = "u8" },
+  { name = "can_next", type = "u8" },
+  { name = "next_label", type = "string16" },
+  { name = "next_key", type = "string8" },
+  { name = "back_label", type = "string16" },
+  { name = "back_key", type = "string8" },
+  { name = "skip_label", type = "string16" },
+  { name = "skip_key", type = "string8" },
+  { name = "footer_move_key", type = "string8" },
+  { name = "footer_move_label", type = "string16" },
+  { name = "footer_next_key", type = "string8" },
+  { name = "footer_next_label", type = "string16" },
+]
+
 # One content block inside a popover card body.
 # Block flags: bit 0 (0x01) selected, bit 1 (0x02) expandable, bit 2 (0x04) expanded, bit 3 (0x08) compact_hide.
 # level is heading level 1..6 for heading and zero-based depth for tree_row.
@@ -4848,45 +4911,11 @@ fields = [
   { name = "visible", type = "u8" },
   { name = "step_index", type = "u8" },
   { name = "steps", type = "counted_array", count_type = "u8", element = "onboarding_step" },
-  { name = "header_subtitle", type = "string16" },
-  { name = "config_path_display", type = "string16" },
-  { name = "editing_model", type = "enum", enum = "onboarding_editing_model" },
-  { name = "editing_model_options", type = "counted_array", count_type = "u8", element = "onboarding_editing_model_option" },
-  { name = "preview_title", type = "string16" },
-  { name = "preview_badge", type = "string16" },
-  { name = "preview_rows", type = "counted_array", count_type = "u8", element = "onboarding_preview_row" },
-  { name = "palette_title", type = "string16" },
-  { name = "palette_crumb", type = "string16" },
-  { name = "palette_items", type = "counted_array", count_type = "u8", element = "onboarding_palette_item" },
-  { name = "theme", type = "string16" },
-  { name = "theme_options", type = "counted_array", count_type = "u8", element = "onboarding_theme_option" },
-  { name = "font_family", type = "string16" },
-  { name = "font_options", type = "counted_array", count_type = "u16", element = "onboarding_font_option" },
-  { name = "custom_font_selected", type = "u8" },
-  { name = "custom_font_text", type = "string16" },
-  { name = "custom_font_focused", type = "u8" },
-  { name = "custom_font_status", type = "enum", enum = "onboarding_custom_font_status" },
-  { name = "custom_font_status_text", type = "string16" },
-  { name = "font_size", type = "u8" },
-  { name = "font_ligatures", type = "u8" },
-  { name = "font_zoom_hint", type = "string16" },
-  { name = "ligature_sample", type = "string16" },
+  { name = "header", type = "struct", element = "onboarding_header" },
+  { name = "keys", type = "struct", element = "onboarding_keys_section" },
+  { name = "appearance", type = "struct", element = "onboarding_appearance_section" },
   { name = "config_preview_lines", type = "counted_array", count_type = "u16", element = "onboarding_config_preview_line" },
-  { name = "sample_lines", type = "counted_array", count_type = "u16", element = "onboarding_config_preview_line" },
-  { name = "save_error", type = "string16" },
-  { name = "can_back", type = "u8" },
-  { name = "can_next", type = "u8" },
-  { name = "next_label", type = "string16" },
-  { name = "next_key", type = "string8" },
-  { name = "back_label", type = "string16" },
-  { name = "back_key", type = "string8" },
-  { name = "skip_label", type = "string16" },
-  { name = "skip_key", type = "string8" },
-  { name = "footer_move_key", type = "string8" },
-  { name = "footer_move_label", type = "string16" },
-  { name = "footer_next_key", type = "string8" },
-  { name = "footer_next_label", type = "string16" },
-  { name = "status_label", type = "string16" },
+  { name = "nav", type = "struct", element = "onboarding_nav" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.
