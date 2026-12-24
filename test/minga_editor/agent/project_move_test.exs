@@ -1,8 +1,13 @@
 defmodule MingaEditor.Agent.ProjectMoveTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Buffer
+  alias Minga.Buffer.EditSource
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Events
   alias Minga.Project
+  alias Minga.Session.ReviewIndex
+  alias Minga.Test.Call
   alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
@@ -11,12 +16,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.ProjectMove
+  alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
+  alias MingaEditor.State.Session, as: EditorSessionState
   alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
@@ -948,11 +955,488 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       state = %{state | workspace: SessionState.activate_buffer(state.workspace, buffers)}
 
       assert ProjectMove.unreviewed_edits?(state, session_id)
-      refused = ProjectMove.open(state)
+      refused = state |> ProjectMove.open() |> await_event()
 
       assert refused.shell_runtime.state.notice.message ==
-               "Keep or reject pending changes in current project before moving this chat."
+               "Keep or reject pending changes in proj before moving this chat."
     end
+
+    test "allows idle chat in Plan Mode to open SPC m p and move to a project", %{tmp_dir: dir} do
+      session_id = "session-plan-idle-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.enter_plan(session)
+      assert Session.status(session) == :plan
+      refute Session.active?(session)
+
+      state =
+        attach_session(make_state(dir), session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :plan))
+
+      prompted = state |> ProjectMove.open() |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} =
+               prompted.shell_runtime.state.modal
+
+      target = Path.join(dir, "plan-idle-dest")
+
+      moved =
+        prompted
+        |> ProjectMove.submit_target(target)
+        |> await_event()
+        |> await_event()
+
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert Session.status(session) == :plan
+      assert moved.shell_runtime.state.notice.message =~ "Created project"
+    end
+
+    test "refuses move during an active turn in Plan Mode with the stop-turn message", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-plan-active-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider: Minga.Test.SessionSlowMockProvider,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.subscribe(session)
+      assert :ok = Session.enter_plan(session)
+      assert_receive {:agent_event, ^session, {:stop_target_changed, nil}}
+      assert :ok = Session.send_prompt(session, "Plan the feature")
+      assert_receive {:agent_event, ^session, {:stop_target_changed, {^session_id, _req_id}}}
+      assert_receive {:agent_event, ^session, {:text_delta, _}}
+      assert Session.status(session) == :plan
+      assert Session.active?(session)
+
+      # Even when Conversation.status is :plan and Tasks has not observed stop_target yet,
+      # the worker checks Session.active?(session) and refuses with the exact stop-turn message.
+      state =
+        attach_session(make_state(dir), session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :plan))
+
+      refused_open = state |> ProjectMove.open() |> await_event()
+
+      assert refused_open.shell_runtime.state.notice.message ==
+               "Stop the current turn before moving this chat."
+
+      target = Path.join(dir, "plan-active-dest")
+      refused_submit = state |> ProjectMove.submit_target(target) |> await_event()
+
+      assert refused_submit.shell_runtime.state.notice.message ==
+               "Stop the current turn before moving this chat."
+
+      assert Session.working_folder(session) == scratch
+
+      # When Tasks tracks stop_target, open/1 refuses synchronously too.
+      tracked =
+        state
+        |> TaskWorkflow.follow(session, session_id: session_id)
+        |> TaskWorkflow.observe(session, {:stop_target_changed, {session_id, "req-1"}})
+
+      refused_sync = ProjectMove.open(tracked)
+
+      assert refused_sync.shell_runtime.state.notice.message ==
+               "Stop the current turn before moving this chat."
+
+      Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
+      assert_receive {:agent_event, ^session, {:stop_target_changed, nil}}
+      refute Session.active?(session)
+
+      # Once the Plan Mode turn finishes, SPC m p succeeds.
+      untracked = TaskWorkflow.observe(tracked, session, {:stop_target_changed, nil})
+      prompted = untracked |> ProjectMove.open() |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} =
+               prompted.shell_runtime.state.modal
+
+      prompted
+      |> ProjectMove.submit_target(target)
+      |> await_event()
+      |> await_event()
+
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      assert Session.working_folder(session) == {:project, canon_target}
+    end
+
+    test "blocks both command and tool workflows when closed files in the source project have saved pending edits for this session",
+         %{tmp_dir: dir} do
+      session_id = "session-closed-dirty-#{System.unique_integer([:positive])}"
+      other_session_id = "session-other-#{System.unique_integer([:positive])}"
+      clean_session_id = "session-clean-#{System.unique_integer([:positive])}"
+
+      source_proj = Path.join(dir, "source-proj")
+      unrelated_proj = Path.join(dir, "unrelated-proj")
+      target_proj = Path.join(dir, "dest-proj")
+      swap_dir = Path.join(dir, "swap")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      File.mkdir_p!(Path.join(unrelated_proj, ".git"))
+      File.mkdir_p!(Path.join(target_proj, ".git"))
+
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+      {:ok, canon_unrelated} = Minga.Project.Root.canonical_path(unrelated_proj)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+      events = :"project_move_review_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Events, name: events})
+
+      closed_path = Path.join(canon_source, "closed.ex")
+      other_task_path = Path.join(canon_source, "other.ex")
+      save_closed_minga_edit(closed_path, session_id, swap_dir, events)
+      save_closed_minga_edit(other_task_path, other_session_id, swap_dir, events)
+
+      {:ok, index} =
+        ReviewIndex.ensure_started(canon_source,
+          events_registry: events,
+          swap_opts: [swap_dir: swap_dir]
+        )
+
+      _ = Call.state(index)
+
+      on_exit(fn ->
+        DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
+      end)
+
+      assert Enum.sort(ReviewIndex.files(canon_source)) ==
+               Enum.sort([closed_path, other_task_path])
+
+      assert Buffer.pid_for_file(closed_path) == :not_found
+      assert Buffer.pid_for_file(other_task_path) == :not_found
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      state = make_state(dir)
+
+      # Point the file tree at an unrelated project to prove the refusal names the source project.
+      file_tree =
+        MingaEditor.State.FileTree.set_project_root(state.workspace.file_tree, canon_unrelated)
+
+      state =
+        %{
+          state
+          | session: EditorSessionState.new(swap_dir: swap_dir),
+            extension_surfaces: %{state.extension_surfaces | events_registry: events},
+            workspace: SessionState.set_file_tree(state.workspace, file_tree)
+        }
+        |> attach_session(session_id, session)
+
+      expected = "Keep or reject pending changes in source-proj before moving this chat."
+      :ok = Events.subscribe(:buffer_closed, events)
+
+      # 1. SPC m p command open check blocks and names source-proj.
+      refused_open = state |> ProjectMove.open() |> await_event()
+      assert refused_open.shell_runtime.state.notice.message == expected
+      assert Session.working_folder(session) == {:project, canon_source}
+      assert_receive {:minga_event, :buffer_closed, %Events.BufferClosedEvent{path: ^closed_path}}
+
+      assert_receive {:minga_event, :buffer_closed,
+                      %Events.BufferClosedEvent{path: ^other_task_path}}
+
+      assert Buffer.pid_for_file(closed_path) == :not_found
+
+      # 2. Target submission blocks and names source-proj.
+      refused_submit = state |> ProjectMove.submit_target(canon_target) |> await_event()
+      assert refused_submit.shell_runtime.state.notice.message == expected
+      assert Session.working_folder(session) == {:project, canon_source}
+      assert_receive {:minga_event, :buffer_closed, %Events.BufferClosedEvent{path: ^closed_path}}
+
+      assert_receive {:minga_event, :buffer_closed,
+                      %Events.BufferClosedEvent{path: ^other_task_path}}
+
+      # 3. Idle tool request path blocks and names source-proj.
+      refused_tool_idle =
+        state
+        |> ProjectMove.handle_tool_request(session_id, canon_target, false)
+        |> await_event()
+
+      assert refused_tool_idle.shell_runtime.state.notice.message == expected
+      assert Session.working_folder(session) == {:project, canon_source}
+      assert_receive {:minga_event, :buffer_closed, %Events.BufferClosedEvent{path: ^closed_path}}
+
+      assert_receive {:minga_event, :buffer_closed,
+                      %Events.BufferClosedEvent{path: ^other_task_path}}
+
+      # 4. Queued tool request drained on idle blocks and names source-proj.
+      refused_tool_queued =
+        state
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
+        |> ProjectMove.handle_tool_request(session_id, canon_target, false)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+        |> await_event()
+
+      assert refused_tool_queued.shell_runtime.state.notice.message == expected
+      assert Session.working_folder(session) == {:project, canon_source}
+      assert_receive {:minga_event, :buffer_closed, %Events.BufferClosedEvent{path: ^closed_path}}
+
+      assert_receive {:minga_event, :buffer_closed,
+                      %Events.BufferClosedEvent{path: ^other_task_path}}
+
+      assert Buffer.pid_for_file(closed_path) == :not_found
+      assert Buffer.pid_for_file(other_task_path) == :not_found
+
+      # 5. Another session in the same source project with no pending edits of its own can move.
+      clean_session =
+        start_session(
+          session_id: clean_session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      clean_state = attach_session(state, clean_session_id, clean_session)
+      clean_prompted = clean_state |> ProjectMove.open() |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} =
+               clean_prompted.shell_runtime.state.modal
+
+      clean_prompted
+      |> ProjectMove.submit_target(canon_target)
+      |> await_event()
+      |> await_event()
+
+      assert Session.working_folder(clean_session) == {:project, canon_target}
+    end
+
+    test "blocks idle move_to_project tool request when session has pending edits in an open buffer",
+         %{tmp_dir: dir} do
+      session_id = "session-tool-open-dirty-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "tool-source-proj")
+      target_proj = Path.join(dir, "tool-dest-proj")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      File.mkdir_p!(Path.join(target_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      file = Path.join(canon_source, "open.ex")
+      File.write!(file, "hello\n")
+      buf = start_supervised!({BufferProcess, file_path: file})
+
+      :ok =
+        BufferProcess.apply_edit(
+          buf,
+          0,
+          0,
+          0,
+          0,
+          "edited ",
+          EditSource.minga(session_id, "call-1")
+        )
+
+      state = attach_session(make_state(dir), session_id, session)
+      buffers = %Buffers{active: buf, list: [buf], active_index: 0}
+      state = %{state | workspace: SessionState.activate_buffer(state.workspace, buffers)}
+
+      refused =
+        state
+        |> ProjectMove.handle_tool_request(session_id, canon_target, false)
+        |> await_event()
+
+      assert refused.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in tool-source-proj before moving this chat."
+
+      assert Session.working_folder(session) == {:project, canon_source}
+    end
+
+    test "refuses a prepared scratch-confirm move when an edit becomes pending before confirmation commits",
+         %{tmp_dir: dir} do
+      session_id = "session-race-scratch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      proto = Path.join(scratch_dir, "proto.ex")
+      File.write!(proto, "defmodule Proto do end\n")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      state = attach_session(make_state(dir), session_id, session)
+      target = Path.join(dir, "race-scratch-dest")
+
+      prompted = state |> ProjectMove.submit_target(target) |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+               prompted.shell_runtime.state.modal
+
+      # An edit becomes pending after prepare_move returned {:prompt_scratch_confirm, ...}.
+      buf = start_supervised!({BufferProcess, file_path: proto})
+
+      :ok =
+        BufferProcess.apply_edit(
+          buf,
+          0,
+          0,
+          0,
+          0,
+          "# pending\n",
+          EditSource.minga(session_id, "late-call")
+        )
+
+      buffers = %Buffers{active: buf, list: [buf], active_index: 0}
+
+      dirty_state = %{
+        prompted
+        | workspace: SessionState.activate_buffer(prompted.workspace, buffers)
+      }
+
+      refused = MoveToProjectConfirm.on_submit("y", dirty_state, context)
+
+      assert refused.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in scratch folder before moving this chat."
+
+      assert Session.working_folder(session) == scratch
+      assert File.exists?(proto)
+      refute File.exists?(target)
+    end
+
+    test "refuses a prepared ready move when an edit becomes pending in an open or closed file before commit",
+         %{tmp_dir: dir} do
+      session_id = "session-race-ready-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "race-source")
+      target_proj = Path.join(dir, "race-target")
+      swap_dir = Path.join(dir, "race-swap")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      File.mkdir_p!(Path.join(target_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+      events = :"project_move_race_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Events, name: events})
+
+      {:ok, index} =
+        ReviewIndex.ensure_started(canon_source,
+          events_registry: events,
+          swap_opts: [swap_dir: swap_dir]
+        )
+
+      _ = Call.state(index)
+
+      on_exit(fn ->
+        DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
+      end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      base = make_state(dir)
+
+      state =
+        %{
+          base
+          | session: EditorSessionState.new(swap_dir: swap_dir),
+            extension_surfaces: %{base.extension_surfaces | events_registry: events}
+        }
+        |> attach_session(session_id, session)
+
+      # Case 1: prepared {:ready, ...} event arrives after a closed-file edit lands in ReviewIndex.
+      closed_path = Path.join(canon_source, "late_closed.ex")
+      save_closed_minga_edit(closed_path, session_id, swap_dir, events)
+      _ = Call.state(index)
+      assert closed_path in ReviewIndex.files(canon_source)
+
+      refused_before_execute =
+        state
+        |> ProjectMove.receive_event(
+          {:prepared, session_id, session, canon_target, :prompt,
+           {:ready, {:project, canon_source}, {:existing, canon_target}}}
+        )
+        |> await_event()
+
+      assert refused_before_execute.shell_runtime.state.notice.message ==
+               "Keep or reject pending changes in race-source before moving this chat."
+
+      assert Session.working_folder(session) == {:project, canon_source}
+
+      # Case 2: edit becomes pending after start_execute was dispatched, right before execute_move_io commits.
+      open_path = Path.join(canon_source, "late_open.ex")
+      File.write!(open_path, "original\n")
+      buf = start_supervised!({BufferProcess, file_path: open_path}, id: :late_open_buf)
+
+      :ok =
+        BufferProcess.apply_edit(
+          buf,
+          0,
+          0,
+          0,
+          0,
+          "pending ",
+          EditSource.minga(session_id, "late-commit-call")
+        )
+
+      review_context = %{
+        displayed_pending?: false,
+        buffers: [buf],
+        events_registry: events,
+        acquire_opts: [swap_dir: swap_dir]
+      }
+
+      uncreated_target = Path.join(dir, "never-created-dest")
+
+      assert {:error, {:unreviewed_edits, "race-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, uncreated_target},
+                 false,
+                 session_id: session_id,
+                 review_context: review_context
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(uncreated_target)
+    end
+  end
+
+  defp save_closed_minga_edit(path, session_id, swap_dir, events) do
+    File.write!(path, "before\n")
+
+    buffer =
+      start_supervised!(
+        {BufferProcess, file_path: path, swap_dir: swap_dir, events_registry: events},
+        id: make_ref(),
+        restart: :temporary
+      )
+
+    :ok =
+      BufferProcess.apply_edit(
+        buffer,
+        0,
+        0,
+        0,
+        0,
+        "edited ",
+        EditSource.minga(session_id, "step-1")
+      )
+
+    :ok = Buffer.save(buffer)
+    :ok = GenServer.stop(buffer)
   end
 
   describe "move_to_project builtin tool approval gating" do

@@ -8,13 +8,17 @@ defmodule MingaEditor.Agent.ProjectMove do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.TaskReject
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias Minga.Session.ReviewIndex
   alias MingaAgent.Session
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
+  alias MingaEditor.Agent.Tasks
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
+  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -71,9 +75,18 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, String.t(), boolean()}
           | {:error, move_error()}
 
+  @typedoc "Editor review snapshot passed to off-editor eligibility and commit checks."
+  @type review_context :: %{
+          displayed_pending?: boolean(),
+          buffers: [pid()],
+          events_registry: Minga.Events.registry(),
+          acquire_opts: keyword()
+        }
+
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
   @type event ::
-          {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
+          {:open_checked, String.t(), {:ok, WorkingFolder.t()} | {:error, move_error()}}
+          | {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
           | {:moved, String.t(), String.t(), origin(), execute_result()}
           | {:project_created, create_result()}
 
@@ -93,16 +106,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       nil ->
         NoticeWorkflow.publish(state, "Open a local agent chat to move it to a project.")
 
-      {session_id, _session} ->
-        cond do
-          conversation_busy?(state, session_id) ->
-            NoticeWorkflow.publish(state, @busy_message)
-
-          unreviewed_edits?(state, session_id) ->
-            NoticeWorkflow.publish(state, unreviewed_message(active_project_label(state)))
-
-          true ->
-            PromptUI.open(state, MovePrompt, default: "")
+      {session_id, session} ->
+        if conversation_busy?(state, session_id) do
+          NoticeWorkflow.publish(state, @busy_message)
+        else
+          start_open_check(state, session_id, session)
         end
     end
   end
@@ -115,15 +123,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         NoticeWorkflow.publish(state, format_error(:no_session))
 
       {session_id, session} ->
-        cond do
-          conversation_busy?(state, session_id) ->
-            NoticeWorkflow.publish(state, @busy_message)
-
-          unreviewed_edits?(state, session_id) ->
-            NoticeWorkflow.publish(state, unreviewed_message(active_project_label(state)))
-
-          true ->
-            start_prepare(state, session_id, session, input, :prompt)
+        if conversation_busy?(state, session_id) do
+          NoticeWorkflow.publish(state, @busy_message)
+        else
+          start_prepare(state, session_id, session, input, :prompt)
         end
     end
   end
@@ -207,35 +210,68 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @doc "Applies the outcome of a supervised task back on the `MingaEditor` process."
   @spec receive_event(EditorState.t(), event()) :: EditorState.t()
+  def receive_event(state, {:open_checked, session_id, result}) do
+    case {active_local_session(state), result} do
+      {{^session_id, _session}, {:ok, source}} ->
+        open_prompt_if_still_eligible(state, session_id, source)
+
+      {{^session_id, _session}, {:error, reason}} ->
+        state
+        |> NoticeWorkflow.publish(format_error(reason))
+        |> MingaEditor.schedule_render(16)
+
+      _stale ->
+        state
+    end
+  end
+
   def receive_event(state, {:prepared, session_id, session, input, origin, result}) do
     case result do
       {:ready, source, target} ->
-        if conversation_busy?(state, session_id) do
-          handle_busy_move(state, session_id, elem(target, 1), origin)
-        else
-          start_execute(state, session_id, session, source, target, false, origin)
+        cond do
+          conversation_busy?(state, session_id) ->
+            handle_busy_move(state, session_id, elem(target, 1), origin)
+
+          unreviewed_edits?(state, session_id) ->
+            state
+            |> NoticeWorkflow.publish(unreviewed_message(project_label(source)))
+            |> MingaEditor.schedule_render(16)
+
+          true ->
+            start_execute(state, session_id, session, source, target, false, origin)
         end
 
       {:prompt_scratch_confirm, pending} ->
-        if conversation_busy?(state, session_id) do
-          handle_busy_move(state, session_id, elem(pending.target, 1), origin)
-        else
-          target_path = elem(pending.target, 1)
+        cond do
+          conversation_busy?(state, session_id) ->
+            handle_busy_move(state, session_id, elem(pending.target, 1), origin)
 
-          PromptUI.open(state, MoveToProjectConfirm,
-            context: %{
-              pending: pending,
-              target_path: target_path,
-              create?: elem(pending.target, 0) == :create
-            }
-          )
+          unreviewed_edits?(state, session_id) ->
+            state
+            |> NoticeWorkflow.publish(unreviewed_message(project_label(pending.source)))
+            |> MingaEditor.schedule_render(16)
+
+          true ->
+            target_path = elem(pending.target, 1)
+
+            state
+            |> PromptUI.open(MoveToProjectConfirm,
+              context: %{
+                pending: pending,
+                target_path: target_path,
+                create?: elem(pending.target, 0) == :create
+              }
+            )
+            |> MingaEditor.schedule_render(16)
         end
 
       {:error, :session_busy} ->
         handle_busy_move(state, session_id, input, origin)
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, format_error(reason))
+        state
+        |> NoticeWorkflow.publish(format_error(reason))
+        |> MingaEditor.schedule_render(16)
     end
   end
 
@@ -251,7 +287,9 @@ defmodule MingaEditor.Agent.ProjectMove do
         handle_busy_move(state, session_id, target_path, origin)
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, format_error(reason))
+        state
+        |> NoticeWorkflow.publish(format_error(reason))
+        |> MingaEditor.schedule_render(16)
     end
   end
 
@@ -321,10 +359,30 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @doc "Worker-safe preparation: reads the session's folder, validates the target, and checks scratch entries and collisions."
-  @spec prepare_move(String.t(), pid(), String.t(), origin()) :: prepare_result()
-  def prepare_move(session_id, session, input, origin) do
-    with {:ok, source} <- fetch_movable_folder(session),
+  @doc "Worker-safe eligibility check before opening the `SPC m p` prompt."
+  @spec check_open_eligibility(String.t(), pid(), review_context()) ::
+          {:ok, WorkingFolder.t()} | {:error, move_error()}
+  def check_open_eligibility(session_id, session, review_context) do
+    with :ok <- ensure_session_idle(session),
+         {:ok, source} <- fetch_movable_folder(session),
+         :ok <- ensure_no_unreviewed_edits(session_id, source, review_context) do
+      {:ok, source}
+    end
+  end
+
+  @doc "Worker-safe preparation: checks turn activity, reads the session's folder, checks task-scoped review state, validates the target, and checks scratch entries and collisions."
+  @spec prepare_move(String.t(), pid(), String.t(), origin(), review_context()) ::
+          prepare_result()
+  def prepare_move(
+        session_id,
+        session,
+        input,
+        origin,
+        review_context \\ default_review_context()
+      ) do
+    with :ok <- ensure_session_idle(session),
+         {:ok, source} <- fetch_movable_folder(session),
+         :ok <- ensure_no_unreviewed_edits(session_id, source, review_context),
          {:ok, target} <- WorkingFolder.validate_move_target(input) do
       classify_prepared_move(session_id, session, source, target, origin)
     end
@@ -333,15 +391,22 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Worker-safe move execution.
 
-  Always calls `Session.change_working_folder/2` BEFORE moving or deleting scratch files so a session refusal or failure leaves scratch files completely intact.
+  Re-checks turn activity and task-scoped review state before creating directories or calling `Session.change_working_folder/2`, and always calls `Session.change_working_folder/2` BEFORE moving or deleting scratch files so a refusal or failure leaves scratch files completely intact.
   """
-  @spec execute_move_io(pid(), WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
-          execute_result()
-  def execute_move_io(session, source, target, move_files?) do
-    with :ok <- preflight_scratch_collision(source, target, move_files?),
+  @spec execute_move_io(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          boolean(),
+          keyword()
+        ) :: execute_result()
+  def execute_move_io(session, source, target, move_files?, opts \\ []) do
+    with :ok <- ensure_move_eligible_for_commit(session, source, opts),
+         :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?} <- ensure_project_dir(target),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
+         :ok <- ensure_move_eligible_for_commit(session, source, opts),
          :ok <- call_change_working_folder(session, new_folder),
          :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
       {:ok, canonical, created?, move_files?}
@@ -439,12 +504,26 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   # ── Private helpers ────────────────────────────────────────────────────────
 
+  @spec start_open_check(EditorState.t(), String.t(), pid()) :: EditorState.t()
+  defp start_open_check(state, session_id, session) do
+    editor = self()
+    review_context = capture_review_context(state, session_id)
+
+    work = fn ->
+      result = check_open_eligibility(session_id, session, review_context)
+      send(editor, {:project_move_event, {:open_checked, session_id, result}})
+    end
+
+    start_task(state, work, "Could not start move-to-project check.")
+  end
+
   @spec start_prepare(EditorState.t(), String.t(), pid(), String.t(), origin()) :: EditorState.t()
   defp start_prepare(state, session_id, session, input, origin) do
     editor = self()
+    review_context = capture_review_context(state, session_id)
 
     work = fn ->
-      result = prepare_move(session_id, session, input, origin)
+      result = prepare_move(session_id, session, input, origin, review_context)
       send(editor, {:project_move_event, {:prepared, session_id, session, input, origin, result}})
     end
 
@@ -463,9 +542,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp start_execute(state, session_id, session, source, target, move_files?, origin) do
     editor = self()
     target_path = elem(target, 1)
+    review_context = capture_review_context(state, session_id)
 
     work = fn ->
-      result = execute_move_io(session, source, target, move_files?)
+      result =
+        execute_move_io(session, source, target, move_files?,
+          session_id: session_id,
+          review_context: review_context
+        )
+
       send(editor, {:project_move_event, {:moved, session_id, target_path, origin, result}})
     end
 
@@ -526,6 +611,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp classify_prepared_move(_session_id, _session, source, target, _origin),
     do: {:ready, source, target}
 
+  @spec ensure_session_idle(pid()) :: :ok | {:error, :session_busy | :no_session}
+  defp ensure_session_idle(session) do
+    if Session.active?(session), do: {:error, :session_busy}, else: :ok
+  catch
+    :exit, _reason -> {:error, :no_session}
+  end
+
   @spec fetch_movable_folder(pid()) :: {:ok, WorkingFolder.t()} | {:error, move_error()}
   defp fetch_movable_folder(session) do
     folder = Session.working_folder(session)
@@ -537,6 +629,103 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   catch
     :exit, _reason -> {:error, :no_session}
+  end
+
+  @spec ensure_move_eligible_for_commit(pid(), WorkingFolder.t(), keyword()) ::
+          :ok | {:error, move_error()}
+  defp ensure_move_eligible_for_commit(session, source, opts) do
+    with :ok <- ensure_session_idle(session),
+         :ok <- ensure_source_matches(session, source) do
+      case {Keyword.get(opts, :session_id), Keyword.get(opts, :review_context)} do
+        {session_id, %{} = review_context} when is_binary(session_id) ->
+          ensure_no_unreviewed_edits(session_id, source, review_context)
+
+        _no_review_context ->
+          :ok
+      end
+    end
+  end
+
+  @spec ensure_source_matches(pid(), WorkingFolder.t()) :: :ok | {:error, move_error()}
+  defp ensure_source_matches(session, source) do
+    case fetch_movable_folder(session) do
+      {:ok, ^source} -> :ok
+      {:ok, _changed} -> {:error, :invalid_folder}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec capture_review_context(EditorState.t(), String.t()) :: review_context()
+  defp capture_review_context(state, session_id) do
+    %{
+      displayed_pending?: TaskReviewWorkflow.pending_for_task?(state.workspace, session_id),
+      buffers: BufferRegistry.buffer_inventory(state),
+      events_registry: state.extension_surfaces.events_registry,
+      acquire_opts: MingaEditor.State.Session.swap_opts(state.session)
+    }
+  end
+
+  @spec default_review_context() :: review_context()
+  defp default_review_context do
+    %{
+      displayed_pending?: false,
+      buffers: [],
+      events_registry: Minga.Events.default_registry(),
+      acquire_opts: []
+    }
+  end
+
+  @spec ensure_no_unreviewed_edits(String.t(), WorkingFolder.t(), review_context()) ::
+          :ok | {:error, {:unreviewed_edits, String.t()}}
+  defp ensure_no_unreviewed_edits(session_id, source, review_context) do
+    if review_context.displayed_pending? or
+         task_has_pending_inventory?(session_id, source, review_context) do
+      {:error, {:unreviewed_edits, project_label(source)}}
+    else
+      :ok
+    end
+  end
+
+  @spec task_has_pending_inventory?(String.t(), WorkingFolder.t(), review_context()) :: boolean()
+  defp task_has_pending_inventory?(session_id, source, review_context) do
+    targets = review_context.buffers ++ source_index_files(source)
+
+    if targets == [] do
+      false
+    else
+      opts = [
+        events_registry: review_context.events_registry,
+        acquire_opts: review_context.acquire_opts
+      ]
+
+      scope = TaskReject.scope({:minga, session_id}, targets, opts)
+
+      scope.changes > 0 or
+        Enum.any?(scope.entries, &match?({:unavailable, {path, _}} when is_binary(path), &1))
+    end
+  end
+
+  @spec source_index_files(WorkingFolder.t()) :: [String.t()]
+  defp source_index_files({kind, root}) when kind in [:project, :folder],
+    do: ReviewIndex.project_files(root)
+
+  defp source_index_files({:scratch, dir}), do: ReviewIndex.files(dir)
+  defp source_index_files(_other), do: []
+
+  @spec open_prompt_if_still_eligible(EditorState.t(), String.t(), WorkingFolder.t()) ::
+          EditorState.t()
+  defp open_prompt_if_still_eligible(state, session_id, source) do
+    cond do
+      conversation_busy?(state, session_id) ->
+        NoticeWorkflow.publish(state, @busy_message)
+
+      unreviewed_edits?(state, session_id) ->
+        NoticeWorkflow.publish(state, unreviewed_message(project_label(source)))
+
+      true ->
+        PromptUI.open(state, MovePrompt, default: "")
+    end
+    |> MingaEditor.schedule_render(16)
   end
 
   @spec maybe_check_existing_collisions(String.t(), WorkingFolder.move_target()) ::
@@ -628,15 +817,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         state
 
       {canonical_path, state} ->
-        cond do
-          node(session_pid) != node() ->
-            state
-
-          unreviewed_edits?(state, session_id) ->
-            NoticeWorkflow.publish(state, unreviewed_message(active_project_label(state)))
-
-          true ->
-            start_prepare(state, session_id, session_pid, canonical_path, :tool)
+        if node(session_pid) != node() do
+          state
+        else
+          start_prepare(state, session_id, session_pid, canonical_path, :tool)
         end
     end
   end
@@ -683,18 +867,24 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec conversation_busy?(EditorState.t(), String.t()) :: boolean()
   defp conversation_busy?(state, session_id) do
     case Conversations.fetch(state, session_id) do
-      {:ok, %Conversation{status: status}} -> status not in [:idle, :stopped, :error]
-      :error -> false
+      {:ok, %Conversation{session: session, status: status}} ->
+        task_running?(state, session, session_id) or
+          status not in [:idle, :stopped, :error, :plan]
+
+      :error ->
+        false
     end
   end
 
-  @spec active_project_label(EditorState.t()) :: String.t()
-  defp active_project_label(state) do
-    case state.workspace.file_tree.project_root do
-      root when is_binary(root) -> Path.basename(root)
-      _ -> "current project"
+  @spec task_running?(EditorState.t(), pid() | nil, String.t()) :: boolean()
+  defp task_running?(state, session, session_id) when is_pid(session) do
+    case Tasks.fetch(state.agent_connection.tasks, session, session_id) do
+      {:ok, %Tasks.Entry{stop_target: {_, _}}} -> true
+      _other -> false
     end
   end
+
+  defp task_running?(_state, _session, _session_id), do: false
 
   @spec project_label(WorkingFolder.t() | nil) :: String.t()
   defp project_label({:scratch, _dir}), do: "scratch folder"
@@ -703,9 +893,14 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec buffers_have_pending_task?(EditorState.t(), String.t()) :: boolean()
   defp buffers_have_pending_task?(state, session_id) do
-    Enum.any?(state.workspace.buffers.list, fn buffer ->
-      session_id in Buffer.pending_task_ids(buffer)
-    end)
+    state
+    |> BufferRegistry.buffer_inventory()
+    |> Enum.any?(&buffer_has_pending_task?(&1, session_id))
+  end
+
+  @spec buffer_has_pending_task?(pid(), String.t()) :: boolean()
+  defp buffer_has_pending_task?(buffer, session_id) do
+    session_id in Buffer.pending_task_ids(buffer)
   catch
     :exit, _reason -> false
   end
