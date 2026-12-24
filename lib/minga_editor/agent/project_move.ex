@@ -40,6 +40,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :no_session
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
+          | {:uncertain_move, String.t(), term()}
+          | {:rollback_failed, term(), [term()]}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
           | {:file_move_failed, String.t(), term()}
@@ -333,16 +335,23 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Worker-safe move execution.
 
-  Transfers any confirmed scratch files into the destination before `Session.change_working_folder/2` so the destination prefix reflects the final directory contents, and rolls back transferred files if the session refuses or fails to persist.
+  Transfers any confirmed scratch files into the destination before `Session.change_working_folder/2` so the destination prefix reflects the final directory contents, and rolls back transferred files only on a definite session refusal or confirmed failure to move.
   """
-  @spec execute_move_io(pid(), WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
+  @spec execute_move_io(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          boolean(),
+          keyword()
+        ) ::
           execute_result()
-  def execute_move_io(session, source, target, move_files?) do
+  def execute_move_io(session, source, target, move_files?, opts \\ []) do
     with :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?} <- ensure_project_dir(target),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
-         :ok <- move_scratch_with_session(source, canonical, move_files?, session, new_folder) do
+         :ok <-
+           move_scratch_with_session(source, canonical, move_files?, session, new_folder, opts) do
       {:ok, canonical, created?, move_files?}
     end
   end
@@ -395,24 +404,25 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   Removes `scratch_dir` once empty.
   """
-  @spec move_scratch_files(String.t(), String.t()) :: :ok | {:error, move_error()}
-  def move_scratch_files(scratch_dir, target_dir) do
-    with {:ok, _moved} <- move_scratch_entries(scratch_dir, target_dir) do
+  @spec move_scratch_files(String.t(), String.t(), keyword()) :: :ok | {:error, move_error()}
+  def move_scratch_files(scratch_dir, target_dir, opts \\ []) do
+    with {:ok, _moved} <- move_scratch_entries(scratch_dir, target_dir, opts) do
       _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
       :ok
     end
   end
 
-  @spec move_scratch_entries(String.t(), String.t()) ::
+  @spec move_scratch_entries(String.t(), String.t(), keyword()) ::
           {:ok, [String.t()]} | {:error, move_error()}
-  defp move_scratch_entries(scratch_dir, target_dir) do
+  defp move_scratch_entries(scratch_dir, target_dir, opts) do
     with {:ok, entries} <- File.ls(scratch_dir),
          :ok <- check_scratch_collisions(scratch_dir, target_dir),
-         {:ok, moved} <- move_entries_tracked(entries, scratch_dir, target_dir) do
+         {:ok, moved} <- move_entries_tracked(entries, scratch_dir, target_dir, opts) do
       {:ok, moved}
     else
       {:error, {:collision, _} = collision} -> {:error, collision}
       {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
+      {:error, {:rollback_failed, _, _} = failure} -> {:error, failure}
       {:error, reason} -> {:error, {:file_move_failed, scratch_dir, reason}}
     end
   end
@@ -432,6 +442,14 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:collision, path}),
     do: "Cannot move scratch files: #{Project.collapse_home(path)} already exists."
+
+  def format_error({:uncertain_move, canonical, _reason}),
+    do:
+      "Moved chat files to #{Project.collapse_home(canonical)}, but could not confirm whether the session finished updating. Check the conversation before retrying."
+
+  def format_error({:rollback_failed, _reason, _failures}),
+    do:
+      "Move failed and some scratch files could not be moved back without overwriting existing files."
 
   def format_error({:mkdir_failed, path, reason}),
     do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
@@ -565,33 +583,138 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           boolean(),
           pid(),
-          WorkingFolder.t()
+          WorkingFolder.t(),
+          keyword()
         ) :: :ok | {:error, move_error()}
-  defp move_scratch_with_session({:scratch, dir} = source, canonical, true, session, new_folder) do
-    with {:ok, moved_names} <- move_scratch_entries(dir, canonical) do
-      case call_change_working_folder(session, new_folder) do
+  defp move_scratch_with_session(
+         {:scratch, dir} = source,
+         canonical,
+         true,
+         session,
+         new_folder,
+         opts
+       ) do
+    with {:ok, moved_names} <- move_scratch_entries(dir, canonical, opts) do
+      case call_change_working_folder(session, new_folder, opts) do
         :ok ->
           _ = WorkingFolder.cleanup_if_empty(source)
           :ok
 
-        {:error, reason} ->
-          rollback_moved_entries(moved_names, canonical, dir)
-          {:error, reason}
+        {:refused, reason} ->
+          rollback_after_refusal(moved_names, canonical, dir, reason, opts)
+
+        {:uncertain_exit, reason} ->
+          reconcile_uncertain_move(
+            session,
+            source,
+            canonical,
+            new_folder,
+            moved_names,
+            reason,
+            opts
+          )
       end
     end
   end
 
-  defp move_scratch_with_session(source, canonical, move_files?, session, new_folder) do
-    with :ok <- call_change_working_folder(session, new_folder) do
-      finalize_scratch_after_move(source, canonical, move_files?)
+  defp move_scratch_with_session(source, canonical, move_files?, session, new_folder, opts) do
+    case call_change_working_folder(session, new_folder, opts) do
+      :ok ->
+        finalize_scratch_after_move(source, canonical, move_files?)
+
+      {:refused, reason} ->
+        {:error, reason}
+
+      {:uncertain_exit, reason} ->
+        reconcile_uncertain_move(session, source, canonical, new_folder, [], reason, opts)
     end
   end
 
-  @spec rollback_moved_entries([String.t()], String.t(), String.t()) :: :ok
-  defp rollback_moved_entries(moved_names, from_dir, to_dir) do
-    Enum.each(moved_names, fn name ->
-      _ = move_one(Path.join(from_dir, name), Path.join(to_dir, name))
-    end)
+  @spec rollback_after_refusal([String.t()], String.t(), String.t(), term(), keyword()) ::
+          {:error, move_error()}
+  defp rollback_after_refusal(moved_names, canonical, dir, reason, opts) do
+    case rollback_moved_entries(moved_names, canonical, dir, opts) do
+      :ok -> {:error, reason}
+      {:error, failures} -> {:error, {:rollback_failed, reason, failures}}
+    end
+  end
+
+  @spec reconcile_uncertain_move(
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          WorkingFolder.t(),
+          [String.t()],
+          term(),
+          keyword()
+        ) :: {:error, move_error()}
+  defp reconcile_uncertain_move(
+         session,
+         source,
+         canonical,
+         new_folder,
+         moved_names,
+         exit_reason,
+         opts
+       ) do
+    query_timeout = Keyword.get(opts, :working_folder_query_timeout, 5_000)
+
+    case query_session_working_folder(session, query_timeout) do
+      {:ok, ^source} when moved_names != [] ->
+        rollback_after_refusal(moved_names, canonical, elem(source, 1), exit_reason, opts)
+
+      {:ok, ^source} ->
+        {:error, exit_reason}
+
+      {:ok, ^new_folder} ->
+        _ = WorkingFolder.cleanup_if_empty(source)
+        {:error, {:uncertain_move, canonical, exit_reason}}
+
+      _other_or_exit ->
+        {:error, {:uncertain_move, canonical, exit_reason}}
+    end
+  end
+
+  @spec query_session_working_folder(pid(), pos_integer()) ::
+          {:ok, WorkingFolder.t() | nil} | {:error, term()}
+  defp query_session_working_folder(session, timeout) do
+    {:ok, GenServer.call(session, :working_folder, timeout)}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  @spec rollback_moved_entries([String.t()], String.t(), String.t(), keyword()) ::
+          :ok | {:error, [term()]}
+  defp rollback_moved_entries(moved_names, from_dir, to_dir, opts) do
+    failures =
+      Enum.reduce(moved_names, [], fn name, acc ->
+        case rollback_one_entry(Path.join(from_dir, name), Path.join(to_dir, name), opts) do
+          :ok -> acc
+          {:error, failure} -> [failure | acc]
+        end
+      end)
+
+    case failures do
+      [] -> :ok
+      _ -> {:error, Enum.reverse(failures)}
+    end
+  end
+
+  @spec rollback_one_entry(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  defp rollback_one_entry(src, dst, opts) do
+    case File.lstat(dst) do
+      {:error, :enoent} ->
+        case move_one(src, dst, opts) do
+          :ok -> :ok
+          {:error, reason} -> {:error, {:file_move_failed, src, reason}}
+        end
+
+      {:ok, _stat} ->
+        {:error, {:collision, dst}}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, dst, reason}}
+    end
   end
 
   @spec finalize_scratch_after_move(WorkingFolder.t(), String.t(), boolean()) ::
@@ -608,11 +731,21 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec call_change_working_folder(pid(), WorkingFolder.t()) :: :ok | {:error, term()}
-  defp call_change_working_folder(session, new_folder) do
-    Session.change_working_folder(session, new_folder)
+  @spec call_change_working_folder(pid(), WorkingFolder.t(), keyword()) ::
+          :ok | {:refused, term()} | {:uncertain_exit, term()}
+  defp call_change_working_folder(session, new_folder, opts) do
+    result =
+      case Keyword.get(opts, :call_timeout) do
+        nil -> Session.change_working_folder(session, new_folder)
+        timeout -> Session.change_working_folder(session, new_folder, timeout)
+      end
+
+    case result do
+      :ok -> :ok
+      {:error, reason} -> {:refused, reason}
+    end
   catch
-    :exit, reason -> {:error, reason}
+    :exit, reason -> {:uncertain_exit, reason}
   end
 
   @spec register_and_activate_project(EditorState.t(), String.t()) :: EditorState.t()
@@ -772,38 +905,64 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec move_entries_tracked([String.t()], String.t(), String.t()) ::
+  @spec move_entries_tracked([String.t()], String.t(), String.t(), keyword()) ::
           {:ok, [String.t()]} | {:error, move_error()}
-  defp move_entries_tracked(entries, scratch_dir, target_dir) do
+  defp move_entries_tracked(entries, scratch_dir, target_dir, opts) do
     Enum.reduce_while(Enum.sort(entries), {:ok, []}, fn name, {:ok, moved} ->
       src = Path.join(scratch_dir, name)
       dst = Path.join(target_dir, name)
 
-      case move_one(src, dst) do
+      case move_one(src, dst, opts) do
         :ok ->
           {:cont, {:ok, [name | moved]}}
 
         {:error, reason} ->
-          rollback_moved_entries(moved, target_dir, scratch_dir)
-          {:halt, {:error, {:file_move_failed, src, reason}}}
+          rollback_after_refusal(
+            moved,
+            target_dir,
+            scratch_dir,
+            {:file_move_failed, src, reason},
+            opts
+          )
+          |> halt_with_error()
       end
     end)
   end
 
-  @spec move_one(String.t(), String.t()) :: :ok | {:error, term()}
-  defp move_one(src, dst) do
-    case File.rename(src, dst) do
+  @spec halt_with_error({:error, move_error()}) :: {:halt, {:error, move_error()}}
+  defp halt_with_error({:error, _reason} = error), do: {:halt, error}
+
+  @spec move_one(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  defp move_one(src, dst, opts) do
+    rename_fn = Keyword.get(opts, :rename_fn, &File.rename/2)
+
+    case rename_fn.(src, dst) do
       :ok ->
         :ok
 
       {:error, :exdev} ->
-        with {:ok, _copied} <- File.cp_r(src, dst),
-             {:ok, _removed} <- File.rm_rf(src) do
-          :ok
-        end
+        copy_and_remove(src, dst, opts)
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @spec copy_and_remove(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  defp copy_and_remove(src, dst, opts) do
+    cp_fn = Keyword.get(opts, :cp_fn, &File.cp_r/2)
+    rm_fn = Keyword.get(opts, :rm_fn, &File.rm_rf/1)
+
+    case cp_fn.(src, dst) do
+      {:ok, _copied} ->
+        case rm_fn.(src) do
+          {:ok, _removed} -> :ok
+          {:error, reason, path} -> {:error, {:rm_failed, path, reason}}
+        end
+
+      {:error, reason, path} ->
+        _ = File.rm_rf(dst)
+        {:error, {:copy_failed, path, reason}}
     end
   end
 

@@ -1463,6 +1463,88 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
   end
 
+  test "caller timeout after Session commits keeps moved scratch files in destination instead of splitting them",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "timeout-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "timeout-move-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Slow Apple instructions.\n")
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      if Enum.any?(texts, &(&1 =~ "Slow Apple instructions.")) do
+        receive do
+        after
+          150 -> :ok
+        end
+      end
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      {:ok, %{counts: counts, context: 4_096}}
+    end
+
+    resolver_opts =
+      ModelSelectionFixture.resolver_opts()
+      |> Keyword.delete(:credential_snapshot)
+      |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+
+    session =
+      start_session(context,
+        model: "apple:system",
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [
+          working_folder: scratch,
+          project_root: scratch_dir,
+          apple_counter: counter,
+          model_resolver_opts: resolver_opts
+        ]
+      )
+
+    invalid_timeout = Keyword.fetch!([timeout: :infinity], :timeout)
+
+    assert_raise FunctionClauseError, fn ->
+      Session.change_working_folder(session, {:project, canon_dest}, invalid_timeout)
+    end
+
+    assert :ok = Session.send_prompt(session, "first on apple")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    assert {:error, {:uncertain_move, ^canon_dest, {:timeout, _}}} =
+             ProjectMove.execute_move_io(
+               session,
+               scratch,
+               {:existing, canon_dest},
+               true,
+               call_timeout: 30,
+               working_folder_query_timeout: 5_000
+             )
+
+    # Session finished committing; moved files stayed in canon_dest and follow-up works.
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    refute File.exists?(scratch_dir)
+
+    assert :ok = Session.send_prompt(session, "follow up after timeout")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Slow Apple instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
   defp replace_advice_result do
     owner = self()
 

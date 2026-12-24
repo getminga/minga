@@ -1354,6 +1354,8 @@ defmodule MingaAgent.Session do
   @spec working_folder(GenServer.server()) :: MingaAgent.WorkingFolder.t() | nil
   def working_folder(session), do: GenServer.call(session, :working_folder)
 
+  @working_folder_call_timeout_ms 45_000
+
   @doc """
   Moves an idle, writable conversation to a new working folder in place.
 
@@ -1361,8 +1363,11 @@ defmodule MingaAgent.Session do
   """
   @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t()) ::
           :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
-  def change_working_folder(session, folder) do
-    GenServer.call(session, {:change_working_folder, folder}, 30_000)
+  @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t(), pos_integer()) ::
+          :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
+  def change_working_folder(session, folder, timeout \\ @working_folder_call_timeout_ms)
+      when is_integer(timeout) and timeout > 0 do
+    GenServer.call(session, {:change_working_folder, folder}, timeout)
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."

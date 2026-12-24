@@ -812,6 +812,73 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       stop_and_wait(session)
       assert File.read!(proto_file) == "keep me"
     end
+
+    test "normalizes 3-tuple :exdev copy errors, cleans partial destination copy, and rolls back moved files",
+         %{tmp_dir: dir} do
+      session_id = "session-exdev-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      file_a = Path.join(scratch_dir, "a.txt")
+      file_b = Path.join(scratch_dir, "b.txt")
+      File.write!(file_a, "alpha")
+      File.write!(file_b, "beta")
+
+      target = Path.join(dir, "exdev-target")
+      File.mkdir_p!(target)
+
+      assert {:error, {:file_move_failed, ^file_b, {:copy_failed, ^file_b, :eio}}} =
+               ProjectMove.move_scratch_files(scratch_dir, target,
+                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 cp_fn: fn src, dst ->
+                   if Path.basename(src) == "b.txt" do
+                     File.write!(dst, "partial")
+                     {:error, :eio, src}
+                   else
+                     File.cp_r(src, dst)
+                   end
+                 end
+               )
+
+      assert File.read!(file_a) == "alpha"
+      assert File.read!(file_b) == "beta"
+      refute File.exists?(Path.join(target, "a.txt"))
+      refute File.exists?(Path.join(target, "b.txt"))
+    end
+
+    test "refuses to overwrite new scratch entries during rollback and surfaces rollback_failed",
+         %{tmp_dir: dir} do
+      session_id = "session-rollback-collision-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      file_a = Path.join(scratch_dir, "a.txt")
+      file_b = Path.join(scratch_dir, "b.txt")
+      File.write!(file_a, "original-a")
+      File.write!(file_b, "original-b")
+
+      target = Path.join(dir, "rollback-collision-target")
+      File.mkdir_p!(target)
+
+      assert {:error,
+              {:rollback_failed, {:file_move_failed, ^file_b, {:copy_failed, ^file_b, :eio}},
+               [{:collision, ^file_a}]}} =
+               ProjectMove.move_scratch_files(scratch_dir, target,
+                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 cp_fn: fn src, dst ->
+                   if Path.basename(src) == "b.txt" do
+                     File.write!(file_a, "new-in-scratch")
+                     {:error, :eio, src}
+                   else
+                     File.cp_r(src, dst)
+                   end
+                 end
+               )
+
+      assert File.read!(file_a) == "new-in-scratch"
+      assert File.read!(Path.join(target, "a.txt")) == "original-a"
+      assert File.read!(file_b) == "original-b"
+    end
   end
 
   describe "per-session pending tool-requested moves" do
