@@ -114,25 +114,23 @@ defmodule Minga.Keymap.ShortcutDisplay do
   defp format_cua_from_trie(cua_trie, cua_overrides, command, platform) do
     cua_trie
     |> Bindings.commands()
-    |> Enum.filter(fn {keys, bound_command} ->
-      bound_command == command and reachable_cua_sequence?(keys, cua_trie, command, platform)
-    end)
-    |> Enum.min_by(fn {keys, _cmd} -> cua_sequence_rank(keys, cua_overrides, command) end, fn ->
-      nil
-    end)
-    |> case do
-      {keys, _cmd} -> Enum.map_join(keys, " ", &PromptKeys.format_chord/1)
-      nil -> ""
-    end
-  end
+    |> Enum.flat_map(fn
+      # Input.Scoped.resolve_editor_key/3 only dispatches single-key bindings in {:editor, :cua};
+      # multi-key sequences return {:prefix, _} without storing a pending prefix.
+      {[key], ^command} ->
+        if reachable_cua_key?(key, platform) and
+             not displaced_uppercase_twin?(key, cua_trie, command),
+           do: [key],
+           else: []
 
-  @spec reachable_cua_sequence?([Bindings.key()], Bindings.node_t(), command(), platform()) ::
-          boolean()
-  defp reachable_cua_sequence?(keys, cua_trie, command, platform) do
-    Enum.all?(keys, fn key ->
-      reachable_cua_key?(key, platform) and
-        not displaced_uppercase_twin?(key, cua_trie, command)
+      _other ->
+        []
     end)
+    |> Enum.min_by(&cua_key_rank(&1, cua_overrides, command), fn -> nil end)
+    |> case do
+      nil -> ""
+      key -> PromptKeys.format_chord(key)
+    end
   end
 
   @spec reachable_cua_key?(Bindings.key(), platform()) :: boolean()
@@ -160,32 +158,26 @@ defmodule Minga.Keymap.ShortcutDisplay do
 
   defp displaced_uppercase_twin?(_key, _cua_trie, _command), do: false
 
-  @spec cua_sequence_rank([Bindings.key()], Bindings.node_t() | nil, command()) ::
-          {pos_integer(), 0 | 1, 0 | 1 | 2, [Bindings.key()]}
-  defp cua_sequence_rank(keys, cua_overrides, command) do
-    override_rank = if override_matches?(cua_overrides, keys, command), do: 0, else: 1
-    key_rank = cua_key_rank(keys)
-    {length(keys), override_rank, key_rank, keys}
+  @spec cua_key_rank(Bindings.key(), Bindings.node_t() | nil, command()) ::
+          {0 | 1, 0 | 1 | 2, Bindings.key()}
+  defp cua_key_rank(key, cua_overrides, command) do
+    override_rank = if override_matches?(cua_overrides, key, command), do: 0, else: 1
+    {override_rank, modifier_rank(key), key}
   end
 
-  @spec override_matches?(Bindings.node_t() | nil, [Bindings.key()], command()) :: boolean()
-  defp override_matches?(%Bindings.Node{} = cua_overrides, keys, command) do
-    case Bindings.lookup_sequence(cua_overrides, keys) do
-      {:command, ^command, _desc} -> true
-      _other -> false
-    end
+  @spec override_matches?(Bindings.node_t() | nil, Bindings.key(), command()) :: boolean()
+  defp override_matches?(%Bindings.Node{} = cua_overrides, key, command) do
+    Bindings.lookup(cua_overrides, key) == {:command, command}
   end
 
-  defp override_matches?(nil, _keys, _command), do: false
+  defp override_matches?(nil, _key, _command), do: false
 
-  @spec cua_key_rank([Bindings.key()]) :: 0 | 1 | 2
-  defp cua_key_rank([{_cp, mods}]) do
+  @spec modifier_rank(Bindings.key()) :: 0 | 1 | 2
+  defp modifier_rank({_cp, mods}) do
     cond do
       band(mods, @super) != 0 -> 0
       band(mods, @ctrl) != 0 -> 1
       true -> 2
     end
   end
-
-  defp cua_key_rank(_keys), do: 2
 end

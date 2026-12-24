@@ -8,7 +8,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   alias Minga.Config.OnboardingWriter
   alias Minga.Keymap.Active
   alias Minga.Keymap.Bindings
-  alias Minga.Keymap.Scope
+  alias Minga.Keymap.Scope.Editor, as: EditorScope
   alias Minga.Keymap.ShortcutDisplay
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias Minga.RenderModel.UI.Onboarding, as: OnboardingModel
@@ -49,10 +49,11 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
     keymap_server = EmptyStateBuilder.keymap_server(ctx)
     trie = EmptyStateBuilder.leader_trie(keymap_server)
     plat = EmptyStateBuilder.platform(ctx)
+    {cua_trie, cua_overrides} = editor_cua_bindings(keymap_server)
 
     build_model(onboarding, trie, plat,
-      cua_trie: editor_cua_trie(keymap_server),
-      cua_overrides: editor_cua_overrides(keymap_server)
+      cua_trie: cua_trie,
+      cua_overrides: cua_overrides
     )
   end
 
@@ -71,7 +72,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
     total_steps = length(onboarding.steps)
 
     cua_opts = [
-      cua_trie: Keyword.get_lazy(opts, :cua_trie, fn -> Scope.Editor.keymap(:cua, []) end),
+      cua_trie: Keyword.get_lazy(opts, :cua_trie, fn -> EditorScope.keymap(:cua, []) end),
       cua_overrides: Keyword.get(opts, :cua_overrides)
     ]
 
@@ -350,21 +351,18 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   defp cua_palette_title(""), do: "Command palette"
   defp cua_palette_title(chord), do: "Command palette (#{chord})"
 
-  @spec editor_cua_trie(GenServer.server()) :: Bindings.node_t()
-  defp editor_cua_trie(keymap_server) do
-    Scope.keymap_node(:editor, :cua, keymap_server: keymap_server)
-  rescue
-    ArgumentError -> Scope.Editor.keymap(:cua, [])
-  catch
-    :exit, _ -> Scope.Editor.keymap(:cua, [])
-  end
+  @spec editor_cua_bindings(GenServer.server()) :: {Bindings.node_t(), Bindings.node_t()}
+  defp editor_cua_bindings(keymap_server) do
+    overrides =
+      try do
+        Active.scope_trie(keymap_server, :editor, :cua)
+      rescue
+        ArgumentError -> Bindings.new()
+      catch
+        :exit, _ -> Bindings.new()
+      end
 
-  @spec editor_cua_overrides(GenServer.server()) :: Bindings.node_t()
-  defp editor_cua_overrides(keymap_server) do
-    Active.scope_trie(keymap_server, :editor, :cua)
-  rescue
-    ArgumentError -> Bindings.new()
-  catch
-    :exit, _ -> Bindings.new()
+    base = Bindings.overlay(EditorScope.keymap(:cua, []), EditorScope.shared_keymap())
+    {Bindings.overlay(overrides, base), overrides}
   end
 end

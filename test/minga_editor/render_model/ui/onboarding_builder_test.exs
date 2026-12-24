@@ -276,6 +276,23 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
 
       assert {"Keep or reject Minga's edit at cursor", "⌃⌫"} in preview_keys(gtk4_only_reject)
     end
+
+    test "ignores multi-key bindings in {:editor, :cua} when the single-key default is displaced" do
+      keymap = start_keymap()
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-x p", :project_new, "New project")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-r p", :task_review, "Review edits")
+
+      gtk4 =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", ""} in preview_keys(gtk4)
+      assert {"New project", ""} in palette_keys(gtk4)
+      assert {"Review edits", ""} in palette_keys(gtk4)
+      assert {"new project", ""} in option_hints(gtk4, :cua)
+    end
   end
 
   describe "built-in Vim and CUA previews across platforms" do

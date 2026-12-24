@@ -139,6 +139,25 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
 
       assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, updated_opts) == "⌃⇧K"
     end
+
+    test "ignores unreachable multi-key bindings in {:editor, :cua} when the default is displaced" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+
+      :ok =
+        Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-x p", :project_new, "New project")
+
+      :ok =
+        Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-r p", :task_review, "Review edits")
+
+      opts = [
+        cua_trie: Scope.keymap_node(:editor, :cua, keymap_server: keymap),
+        cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      ]
+
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, opts) == ""
+      assert ShortcutDisplay.format(nil, :task_review, :cua, :gtk4, opts) == ""
+    end
   end
 
   @spec parse_ctrl_hint!(String.t()) :: Bindings.key()
