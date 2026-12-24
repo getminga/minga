@@ -969,17 +969,29 @@ defmodule MingaEditor.Commands.FileTree do
   @spec open(state(), String.t() | nil) :: state()
   defp open(state, reveal_path \\ nil) do
     state = close_git_status_if_open(state)
-    root = file_tree_state(state).project_root || Minga.Project.root() || File.cwd!()
+    file_tree = file_tree_state(state)
+    workspace_root = FileTreeState.workspace_root(file_tree)
+    root = file_tree.project_root || workspace_root || project_server_root(state) || File.cwd!()
     buffer = active_editing_buffer(state)
     path = reveal_path || (buffer && Buffer.file_path(buffer))
     tree = FileTree.new(root)
     tree = if path, do: FileTree.prepare_reveal(tree, path), else: tree
 
     state
-    |> FileTreeFreshness.open(tree, selection_path: path)
+    |> FileTreeFreshness.open(tree,
+      selection_path: path,
+      browsing_only?: is_nil(workspace_root)
+    )
     |> focus_tree()
     |> SidebarWorkflow.select("file_tree")
     |> Layout.invalidate()
+  end
+
+  @spec project_server_root(state()) :: String.t() | nil
+  defp project_server_root(state) do
+    Minga.Project.root(state.interaction.project_server)
+  catch
+    :exit, _ -> nil
   end
 
   @spec apply_drop_sources(state(), [String.t()], String.t(), FileTree.t()) :: state()

@@ -153,7 +153,7 @@ defmodule MingaEditor.State.Tab.Context do
         active_index: workspace.buffers.active_index
       },
       windows,
-      workspace.file_tree.project_root
+      SessionState.project_root(workspace)
     )
   end
 

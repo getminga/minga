@@ -7,6 +7,7 @@ defmodule MingaEditor.Commands.ProjectTest do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Test.Call
+  alias MingaEditor.Commands.FileTree, as: FileTreeCommands
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
@@ -301,6 +302,85 @@ defmodule MingaEditor.Commands.ProjectTest do
              conversation_origin: "conv-dead-project",
              project_error: "Project service is unavailable"
            } = file_picker.context
+  end
+
+  test "project_find_file opens DirectorySource in a projectless chat after opening and refocusing past the Files sidebar",
+       %{tmp_dir: tmp_dir} do
+    previous_cwd = File.cwd!()
+    Project.close()
+    _ = Call.state(Project)
+    browse_dir = Path.join(tmp_dir, "sidebar-browse")
+    File.mkdir_p!(browse_dir)
+    File.write!(Path.join(browse_dir, "sidebar_entry.txt"), "hello")
+    File.cd!(browse_dir)
+    {:ok, canonical_cwd} = Root.canonical_path(browse_dir)
+    on_exit(fn -> File.cd!(previous_cwd) end)
+
+    state =
+      TestHelpers.base_state(content: "buffer")
+      |> focus_conversation("conv-sidebar-unrooted")
+      |> FileTreeCommands.toggle()
+
+    assert state.workspace.file_tree.project_root == Path.expand(browse_dir)
+    assert state.workspace.file_tree.browsing_only? == true
+    assert SessionState.project_root(state.workspace) == nil
+
+    refocused = FileTreeCommands.leave_focus(state)
+    opened = ProjectCommands.execute(refocused, :project_find_file)
+
+    {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
+    assert picker.source == DirectorySource
+
+    assert %FilesystemContext{
+             query: %{
+               resolution: {:browse, ^canonical_cwd, ""},
+               session: %{conversation_origin: "conv-sidebar-unrooted"}
+             }
+           } = picker.context
+
+    assert {:ok, items, %{}} = DirectorySource.async_fetch(Context.from_editor_state(opened))
+    assert Enum.any?(items, &(&1.search_text == "sidebar_entry.txt"))
+
+    closed_sidebar = FileTreeCommands.toggle(refocused)
+    assert SessionState.project_root(closed_sidebar.workspace) == nil
+    reopened = ProjectCommands.execute(closed_sidebar, :project_find_file)
+    {:picker, %{picker_ui: reopened_picker}} = reopened.shell_runtime.state.modal
+    assert reopened_picker.source == DirectorySource
+  end
+
+  test "project_find_file keeps stale-activation rejection when a rooted chat opens the Files sidebar and loses its project",
+       %{tmp_dir: tmp_dir} do
+    project_root = Path.join(tmp_dir, "rooted-with-sidebar")
+    File.mkdir_p!(project_root)
+    Project.switch(project_root)
+    _ = Call.state(Project)
+
+    on_exit(fn ->
+      Project.close()
+      _ = Call.state(Project)
+    end)
+
+    rooted_with_sidebar =
+      TestHelpers.base_state(content: "buffer")
+      |> set_file_tree_root(project_root)
+      |> focus_conversation("conv-sidebar-rooted")
+      |> FileTreeCommands.toggle()
+      |> FileTreeCommands.leave_focus()
+
+    assert rooted_with_sidebar.workspace.file_tree.browsing_only? == false
+    assert SessionState.project_root(rooted_with_sidebar.workspace) == Path.expand(project_root)
+
+    Project.close()
+    _ = Call.state(Project)
+
+    opened = ProjectCommands.execute(rooted_with_sidebar, :project_find_file)
+    {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
+    assert picker.source == FileSource
+
+    assert %{
+             conversation_origin: "conv-sidebar-rooted",
+             project_error: "Directory workspace is no longer active"
+           } = picker.context
   end
 
   @spec focus_conversation(EditorState.t(), String.t()) :: EditorState.t()

@@ -70,6 +70,7 @@ defmodule MingaEditor.State.FileTree do
           interaction: interaction(),
           project_root: String.t() | nil,
           original_root: String.t() | nil,
+          browsing_only?: boolean(),
           tree_width: pos_integer(),
           refresh: Refresh.t(),
           clipboard_mark: clipboard_mark() | nil,
@@ -85,6 +86,7 @@ defmodule MingaEditor.State.FileTree do
             interaction: :browse,
             project_root: nil,
             original_root: nil,
+            browsing_only?: false,
             tree_width: 30,
             refresh: %Refresh{},
             clipboard_mark: nil,
@@ -204,8 +206,15 @@ defmodule MingaEditor.State.FileTree do
     end
   end
 
-  @spec open(t(), FileTree.t(), pid() | nil) :: t()
-  def open(%__MODULE__{} = ft, tree, buffer) do
+  @doc "Returns the activated directory workspace root, or nil when the file tree has no root or only holds a sidebar browsing directory."
+  @spec workspace_root(t()) :: String.t() | nil
+  def workspace_root(%__MODULE__{browsing_only?: true}), do: nil
+  def workspace_root(%__MODULE__{original_root: root}) when is_binary(root), do: root
+  def workspace_root(%__MODULE__{project_root: root}) when is_binary(root), do: root
+  def workspace_root(%__MODULE__{}), do: nil
+
+  @spec open(t(), FileTree.t(), pid() | nil, keyword()) :: t()
+  def open(%__MODULE__{} = ft, tree, buffer, opts \\ []) when is_list(opts) do
     watchers = Watchers.retarget(ft.watchers, current_tree_roots(ft), tree)
     presentation_generation = generation_for_root(ft, tree.root)
 
@@ -217,6 +226,7 @@ defmodule MingaEditor.State.FileTree do
         interaction: :browse,
         project_root: tree.root,
         original_root: ft.original_root || tree.root,
+        browsing_only?: Keyword.get(opts, :browsing_only?, ft.browsing_only?),
         empty_selected: 0,
         tree_width: tree.width,
         refresh: refresh_for_tree(ft, tree.root),
@@ -312,7 +322,7 @@ defmodule MingaEditor.State.FileTree do
   @doc "Updates the project root associated with the file tree."
   @spec set_project_root(t(), String.t() | nil) :: t()
   def set_project_root(%__MODULE__{} = ft, nil),
-    do: %{ft | project_root: nil, original_root: nil}
+    do: %{ft | project_root: nil, original_root: nil, browsing_only?: false}
 
   def set_project_root(%__MODULE__{} = ft, root) when is_binary(root) do
     expanded = Path.expand(root)
@@ -321,6 +331,7 @@ defmodule MingaEditor.State.FileTree do
       ft
       | project_root: expanded,
         original_root: expanded,
+        browsing_only?: false,
         presentation_generation: generation_for_root(ft, expanded)
     }
   end
@@ -331,6 +342,7 @@ defmodule MingaEditor.State.FileTree do
       when kind in [:project, :reroot] do
     expanded_root = Path.expand(tree.root)
     original_root = if kind == :project, do: expanded_root, else: ft.original_root
+    browsing_only? = if kind == :project, do: false, else: ft.browsing_only?
     roots = current_tree_roots(ft)
     watchers = Watchers.retarget(ft.watchers, roots, tree)
     presentation_generation = generation_for_root(ft, expanded_root)
@@ -340,6 +352,7 @@ defmodule MingaEditor.State.FileTree do
       | content: loading_content(tree),
         project_root: expanded_root,
         original_root: original_root,
+        browsing_only?: browsing_only?,
         empty_selected: 0,
         tree_width: tree.width,
         interaction: :browse,

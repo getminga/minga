@@ -288,7 +288,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
 
       assert FileSource.conversation_context(base, "conv-1") == :no_workspace
 
-      {:ok, _snapshot_b} = Project.activate(server, root_b)
+      {:ok, %{activation_id: id_b}} = Project.activate(server, root_b)
 
       assert FileSource.conversation_context(rooted, "conv-1") == %{
                conversation_origin: "conv-1",
@@ -307,6 +307,33 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
       assert FileSource.conversation_context(unavailable, "conv-1") == %{
                conversation_origin: "conv-1",
                project_error: "Project service is unavailable"
+             }
+
+      browsing_tree =
+        FileTree.open(
+          %FileTree{},
+          Minga.Project.FileTree.new(dir_a),
+          nil,
+          browsing_only?: true
+        )
+
+      browsing_state = set_file_tree(base, browsing_tree)
+      assert FileSource.conversation_context(browsing_state, "conv-1") == :no_workspace
+
+      rerooted_browsing =
+        FileTree.begin_root_scan(browsing_tree, Minga.Project.FileTree.new(dir_b), :reroot)
+
+      assert FileSource.conversation_context(set_file_tree(base, rerooted_browsing), "conv-1") ==
+               :no_workspace
+
+      activated_from_browsing = FileTree.set_project_root(rerooted_browsing, dir_b)
+
+      assert FileSource.conversation_context(
+               set_file_tree(base, activated_from_browsing),
+               "conv-1"
+             ) == %{
+               conversation_origin: "conv-1",
+               directory_activation: {root_b, id_b}
              }
     end
   end
