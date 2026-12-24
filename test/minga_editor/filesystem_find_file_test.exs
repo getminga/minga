@@ -1401,14 +1401,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       loading = keys(conversation, " pf")
       assert picker_state(loading).source == DirectorySource
 
-      assert_receive {:effect_result, ^scheduler,
-                      %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
-                        outcome}
-
-      assert :ok = EffectScheduler.claim(scheduler, outcome)
-      {ready, applied} = FetchEffect.apply(loading, outcome)
-      assert :ok = EffectScheduler.finalize(scheduler, applied)
-      assert picker_state(ready).load_status == :ready
+      ready = complete_directory_fetch(loading, scheduler)
 
       note_item =
         Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "note.txt"))
@@ -1433,6 +1426,83 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Conversations.focused_id(returned) == b
       assert returned.workspace.agent_ui.panel.prompt_buffer == draft
       assert Buffer.content(draft) == "Keep my chat draft"
+    end
+
+    test "closing or toggling away from the originating conversation while DirectorySource is open rejects file confirmation",
+         %{tmp_dir: dir} do
+      original_workspace = Project.snapshot()
+      previous_cwd = File.cwd!()
+      Project.close()
+      _ = Call.state(Project)
+
+      subdir = Path.join(dir, "nested")
+      File.mkdir_p!(subdir)
+      existing_path = project_file!(dir, "existing.txt", "keep existing pane")
+      target_path = project_file!(subdir, "target.txt", "should not open")
+      File.cd!(dir)
+
+      on_exit(fn ->
+        File.cd!(previous_cwd)
+        restore_project(original_workspace)
+      end)
+
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      base0 = TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+
+      assert {:ok, base, existing_buffer, _status} =
+               BufferRegistry.open_or_activate_path(base0, existing_path)
+
+      on_exit(fn -> stop_added_buffers(base, base0) end)
+
+      {conversation, b, _draft} = add_conversation(base, "Chat before toggle")
+
+      loading = keys(conversation, " pf")
+      assert picker_state(loading).source == DirectorySource
+      assert picker_state(loading).context.query.session.conversation_origin == b
+
+      ready = complete_directory_fetch(loading, scheduler)
+
+      # Navigate into the nested folder and confirm origin survives directory navigation.
+      dir_item = Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "nested"))
+      assert dir_item != nil
+
+      navigating =
+        ready
+        |> picker_state()
+        |> select_item(dir_item)
+        |> then(&replace_picker_state(ready, &1))
+        |> keys("\r")
+
+      assert picker_state(navigating).source == DirectorySource
+      assert picker_state(navigating).context.query.session.conversation_origin == b
+      nested_ready = complete_directory_fetch(navigating, scheduler)
+
+      # Toggle Agent closes the chat while its picker stays open, focusing the existing file pane.
+      toggled = AgentCommands.toggle_agent_split(nested_ready)
+      assert Conversations.focused_id(toggled) == nil
+      assert %Window{content: {:buffer, ^existing_buffer}} = active_window(toggled)
+      assert picker_state(toggled).source == DirectorySource
+
+      target_item =
+        Enum.find(picker_state(toggled).picker.filtered, &(&1.search_text == "target.txt"))
+
+      assert target_item != nil
+
+      rejected =
+        toggled
+        |> picker_state()
+        |> select_item(target_item)
+        |> then(&replace_picker_state(toggled, &1))
+        |> keys("\r")
+
+      assert NoticeWorkflow.message(rejected) == "Conversation is no longer available"
+      assert rejected.workspace.buffers.active == existing_buffer
+      assert Buffer.file_path(rejected.workspace.buffers.active) == existing_path
+      refute Enum.any?(rejected.workspace.buffers.list, &(Buffer.file_path(&1) == target_path))
+      assert %Window{content: {:buffer, ^existing_buffer}} = active_window(rejected)
     end
 
     test "a conversation whose session stopped keeps its receipt and never returns to another one",
@@ -2526,6 +2596,17 @@ defmodule MingaEditor.FilesystemFindFileTest do
     {ready, applied} = FetchEffect.apply(state, outcome)
     assert :ok = EffectScheduler.finalize(scheduler, applied)
     {ready, applied}
+  end
+
+  defp complete_directory_fetch(state, scheduler) do
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} = outcome}
+
+    assert :ok = EffectScheduler.claim(scheduler, outcome)
+    {ready, applied} = FetchEffect.apply(state, outcome)
+    assert :ok = EffectScheduler.finalize(scheduler, applied)
+    assert picker_state(ready).load_status == :ready
+    ready
   end
 
   defp change_target(:close, target, _dir), do: assert(:ok = GenServer.stop(target))

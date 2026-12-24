@@ -156,27 +156,27 @@ defmodule MingaEditor.UI.Picker.FileSource do
   """
   @spec conversation_context(MingaEditor.State.t(), String.t()) :: map() | :no_workspace
   def conversation_context(state, origin) do
-    context = %{conversation_origin: origin}
-
-    case {active_workspace(state.interaction.project_server),
-          SessionState.project_root(state.workspace)} do
-      {{:error, message}, _root} ->
-        Map.put(context, :project_error, message)
-
-      {_workspace, nil} ->
+    case SessionState.project_root(state.workspace) do
+      nil ->
         :no_workspace
 
-      {{:ok, %WorkspaceSnapshot{root: root, activation_id: id}}, root_path} ->
-        case Root.canonical_path(root_path) do
-          {:ok, path} when path == root.path ->
-            Map.put(context, :directory_activation, {root, id})
+      root_path ->
+        rooted_conversation_context(state.interaction.project_server, root_path, origin)
+    end
+  end
 
-          _stale_or_missing ->
-            Map.put(context, :project_error, @inactive_workspace)
-        end
+  @spec rooted_conversation_context(GenServer.server(), String.t(), String.t()) :: map()
+  defp rooted_conversation_context(project_server, root_path, origin) do
+    context = %{conversation_origin: origin}
 
-      {{:ok, nil}, _root_path} ->
-        Map.put(context, :project_error, @inactive_workspace)
+    with {:ok, %WorkspaceSnapshot{root: root, activation_id: id}} <-
+           active_workspace(project_server),
+         {:ok, path} <- Root.canonical_path(root_path),
+         ^path <- root.path do
+      Map.put(context, :directory_activation, {root, id})
+    else
+      {:error, message} when is_binary(message) -> Map.put(context, :project_error, message)
+      _inactive -> Map.put(context, :project_error, @inactive_workspace)
     end
   end
 

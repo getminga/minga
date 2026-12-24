@@ -250,22 +250,57 @@ defmodule MingaEditor.Commands.ProjectTest do
              FileSource.async_fetch(Context.from_editor_state(switched_picker_state))
   end
 
-  test "project_find_file preserves unavailable Project service error in a focused conversation" do
+  test "project_find_file opens DirectorySource in a projectless chat when Project is unavailable and reports service error in a rooted chat",
+       %{tmp_dir: tmp_dir} do
+    previous_cwd = File.cwd!()
+    File.write!(Path.join(tmp_dir, "independent.txt"), "hello")
+    File.cd!(tmp_dir)
+    {:ok, canonical_cwd} = Root.canonical_path(tmp_dir)
+    on_exit(fn -> File.cd!(previous_cwd) end)
+
     dead_project = spawn(fn -> :ok end)
     ref = Process.monitor(dead_project)
     assert_receive {:DOWN, ^ref, :process, ^dead_project, _reason}
 
-    state = TestHelpers.base_state(content: "buffer") |> focus_conversation("conv-dead-project")
-    state = %{state | interaction: %{state.interaction | project_server: dead_project}}
+    projectless =
+      TestHelpers.base_state(content: "buffer")
+      |> focus_conversation("conv-projectless")
 
-    opened = ProjectCommands.execute(state, :project_find_file)
-    {:picker, %{picker_ui: picker}} = opened.shell_runtime.state.modal
-    assert picker.source == FileSource
+    projectless = %{
+      projectless
+      | interaction: %{projectless.interaction | project_server: dead_project}
+    }
+
+    opened_projectless = ProjectCommands.execute(projectless, :project_find_file)
+    {:picker, %{picker_ui: dir_picker}} = opened_projectless.shell_runtime.state.modal
+    assert dir_picker.source == DirectorySource
+
+    assert %FilesystemContext{
+             query: %{
+               resolution: {:browse, ^canonical_cwd, ""},
+               session: %{conversation_origin: "conv-projectless"}
+             }
+           } = dir_picker.context
+
+    assert {:ok, items, %{}} =
+             DirectorySource.async_fetch(Context.from_editor_state(opened_projectless))
+
+    assert Enum.any?(items, &(&1.search_text == "independent.txt"))
+
+    rooted =
+      TestHelpers.base_state(content: "buffer")
+      |> set_file_tree_root(tmp_dir)
+      |> focus_conversation("conv-dead-project")
+
+    rooted = %{rooted | interaction: %{rooted.interaction | project_server: dead_project}}
+    opened_rooted = ProjectCommands.execute(rooted, :project_find_file)
+    {:picker, %{picker_ui: file_picker}} = opened_rooted.shell_runtime.state.modal
+    assert file_picker.source == FileSource
 
     assert %{
              conversation_origin: "conv-dead-project",
              project_error: "Project service is unavailable"
-           } = picker.context
+           } = file_picker.context
   end
 
   @spec focus_conversation(EditorState.t(), String.t()) :: EditorState.t()

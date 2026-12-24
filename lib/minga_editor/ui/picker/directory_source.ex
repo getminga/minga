@@ -12,6 +12,7 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   alias Minga.Language.Devicon
   alias Minga.Log
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.Conversations
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FilesystemCandidate
   alias MingaEditor.UI.Picker.FilesystemContext
@@ -204,22 +205,47 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
     end
   end
 
+  @conversation_unavailable "Conversation is no longer available"
+
+  @doc "Returns whether the conversation that opened this filesystem finder still holds focus."
+  @spec origin_current?(FilesystemContext.t() | term(), MingaEditor.State.t()) :: boolean()
+  def origin_current?(
+        %FilesystemContext{query: %FilesystemQuery{session: %{conversation_origin: origin}}},
+        state
+      )
+      when is_binary(origin),
+      do: Conversations.focused_id(state) == origin
+
+  def origin_current?(_context, _state), do: true
+
   @doc "Opens a current file candidate through the normal buffer authority."
   @spec open(Item.t(), MingaEditor.State.t()) ::
           {:ok, MingaEditor.State.t()} | {:error, MingaEditor.State.t(), String.t()}
   def open(%Item{id: %FilesystemCandidate{kind: :file} = candidate}, state) do
-    case FilesystemCandidate.resolve_file(candidate) do
-      {:ok, canonical_path} ->
-        open_canonical_file(state, candidate.path, canonical_path)
+    if origin_current?(picker_context(state), state) do
+      case FilesystemCandidate.resolve_file(candidate) do
+        {:ok, canonical_path} ->
+          open_canonical_file(state, candidate.path, canonical_path)
 
-      {:error, reason} ->
-        message = "Could not open #{candidate.path}: #{format_reason(reason)}"
-        {:error, publish_open_error(state, message), message}
+        {:error, reason} ->
+          message = "Could not open #{candidate.path}: #{format_reason(reason)}"
+          {:error, publish_open_error(state, message), message}
+      end
+    else
+      {:error, publish_open_error(state, @conversation_unavailable), @conversation_unavailable}
     end
   end
 
   def open(%Item{}, state),
     do: {:error, state, "Selected entry is not a file"}
+
+  @spec picker_context(MingaEditor.State.t()) :: term()
+  defp picker_context(%{
+         shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{context: ctx}}}}}
+       }),
+       do: ctx
+
+  defp picker_context(_state), do: nil
 
   @spec open_canonical_file(MingaEditor.State.t(), String.t(), String.t()) ::
           {:ok, MingaEditor.State.t()} | {:error, MingaEditor.State.t(), String.t()}

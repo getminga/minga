@@ -298,6 +298,10 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
       dead = spawn(fn -> :ok end)
       ref = Process.monitor(dead)
       assert_receive {:DOWN, ^ref, :process, ^dead, _reason}
+
+      unrooted_unavailable = %{base | interaction: %{base.interaction | project_server: dead}}
+      assert FileSource.conversation_context(unrooted_unavailable, "conv-1") == :no_workspace
+
       unavailable = %{rooted | interaction: %{rooted.interaction | project_server: dead}}
 
       assert FileSource.conversation_context(unavailable, "conv-1") == %{

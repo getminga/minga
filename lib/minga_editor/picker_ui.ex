@@ -1839,9 +1839,23 @@ defmodule MingaEditor.PickerUI do
       source: source,
       callback_source: callback_source,
       context: context
-    } =
-      picker_state(state)
+    } = picker_state(state)
 
+    if source == DirectorySource and not DirectorySource.origin_current?(context, state) do
+      reject_stale_origin(state)
+    else
+      do_complete_selected_item(state, picker, source, callback_source, context)
+    end
+  end
+
+  @spec do_complete_selected_item(
+          EditorState.t(),
+          Picker.t(),
+          module(),
+          PickerState.callback_source(),
+          term()
+        ) :: EditorState.t()
+  defp do_complete_selected_item(state, picker, source, callback_source, context) do
     case Picker.selected_item(picker) do
       nil ->
         state
@@ -1880,9 +1894,29 @@ defmodule MingaEditor.PickerUI do
           module(),
           PickerState.callback_source()
         ) :: EditorState.t() | {EditorState.t(), {:execute_command, atom()}}
+  defp select_single_item(state, item, DirectorySource, callback_source) do
+    context = picker_state(state).context
+
+    if DirectorySource.origin_current?(context, state) do
+      do_select_single_item(state, item, DirectorySource, callback_source, context)
+    else
+      reject_stale_origin(state)
+    end
+  end
+
   defp select_single_item(state, item, source, callback_source) do
     context = selection_context(state, source)
+    do_select_single_item(state, item, source, callback_source, context)
+  end
 
+  @spec do_select_single_item(
+          EditorState.t(),
+          Picker.item(),
+          module(),
+          PickerState.callback_source(),
+          term()
+        ) :: EditorState.t() | {EditorState.t(), {:execute_command, atom()}}
+  defp do_select_single_item(state, item, source, callback_source, context) do
     case Source.selection_disposition(source, item, context, callback_source) do
       :accept ->
         if Picker.Source.keep_open_on_select?(source, callback_source) do
@@ -1900,6 +1934,13 @@ defmodule MingaEditor.PickerUI do
         |> MingaEditor.Input.Ordered.picker_failed()
         |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(message)
     end
+  end
+
+  @spec reject_stale_origin(state()) :: state()
+  defp reject_stale_origin(state) do
+    state
+    |> MingaEditor.Input.Ordered.picker_failed()
+    |> NoticeWorkflow.publish("Conversation is no longer available")
   end
 
   @spec selection_context(state(), module()) :: term()
