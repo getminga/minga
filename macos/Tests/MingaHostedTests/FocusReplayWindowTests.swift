@@ -925,6 +925,212 @@ struct FocusReplayWindowTests {
         #expect(scroll.contentView.bounds.origin.x >= maxX - 1)
     }
 
+    @Test("Onboarding Appearance keeps Return routed to Finish after j/k theme cycling")
+    func onboardingAppearanceMoveThenReturnFinishes() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_move_return_finish")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                editor.keyDown(with: event)
+            }
+        }
+
+        func countReturnKeyPresses() -> Int {
+            actions.snapshot().filter {
+                if case .keyPress(let codepoint, let modifiers, _, _) = $0 {
+                    return codepoint == 13 && modifiers == 0
+                }
+                return false
+            }.count
+        }
+
+        func countThemeActions() -> Int {
+            actions.snapshot().filter {
+                if case .onboardingSetTheme = $0 { return true }
+                return false
+            }.count
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        // Wait for OnboardingView to mount and register its modal key handler (signaled by initial font report).
+        try await waitUntil("onboarding mounted; actions=\(actions.snapshot())") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Case 1: global `j` from no focused control cycles theme, then Return passes through to BEAM (Finish).
+        sendKey(keyCode: 38, chars: "j")
+        try await waitUntil("global j cycled theme; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetTheme(themeID: "catppuccin_latte"))
+        }
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_latte",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+        try await Task.sleep(for: .milliseconds(20))
+        let themesAfterGlobalMove = countThemeActions()
+
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return after global j forwarded to BEAM; actions=\(actions.snapshot())") {
+            countReturnKeyPresses() == 1
+        }
+        #expect(countThemeActions() == themesAfterGlobalMove)
+
+        // Case 2: Tab onto a theme card, press `j` to cycle to astrodark, echo it, then Return still finishes.
+        sendKey(keyCode: 48, chars: "\t") // theme 0
+        sendKey(keyCode: 38, chars: "j") // cycles catppuccin_latte -> astrodark
+        try await waitUntil("focused j cycled theme to astrodark; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetTheme(themeID: "astrodark"))
+        }
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "astrodark",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+        try await Task.sleep(for: .milliseconds(20))
+        let themesAfterFocusedMove = countThemeActions()
+
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return after focused j forwarded to BEAM; actions=\(actions.snapshot())") {
+            countReturnKeyPresses() == 2
+        }
+        #expect(countThemeActions() == themesAfterFocusedMove)
+    }
+
+    @Test("Onboarding Keys preview omits unbound Vim chords while keeping bound commands visible")
+    func onboardingKeysPreviewOmitsUnboundVimChords() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_keys_unbound")
+        defer { application.close() }
+        AXUIElementSetAttributeValue(
+            AXUIElementCreateApplication(getpid()),
+            "AXManualAccessibility" as CFString,
+            kCFBooleanTrue
+        )
+        let context = try FocusReplayWindowContext()
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 0,
+            newProjectVimKey: "",
+            reviewVimKey: "SPC a r"
+        ))
+
+        func allAXStrings(in root: NSView) -> Set<String> {
+            var strings: Set<String> = []
+            var seen: Set<ObjectIdentifier> = []
+            let valueSelector = #selector(NSAccessibilityProtocol.accessibilityValue)
+            func walk(_ element: AnyObject, depth: Int) {
+                guard depth < 32 else { return }
+                let id = ObjectIdentifier(element)
+                guard seen.insert(id).inserted else { return }
+                if let label = element.accessibilityLabel?() ?? nil, !label.isEmpty {
+                    strings.insert(label)
+                }
+                if let title = element.accessibilityTitle?() ?? nil, !title.isEmpty {
+                    strings.insert(title)
+                }
+                if let obj = element as? NSObject, obj.responds(to: valueSelector),
+                   let value = obj.perform(valueSelector)?.takeUnretainedValue() as? String,
+                   !value.isEmpty {
+                    strings.insert(value)
+                }
+                if let children = element.accessibilityChildren?() ?? nil {
+                    for child in children { walk(child as AnyObject, depth: depth + 1) }
+                }
+                if let view = element as? NSView {
+                    for subview in view.subviews where !subview.isHidden && subview.alphaValue > 0.01 {
+                        walk(subview, depth: depth + 1)
+                    }
+                }
+            }
+            walk(root, depth: 0)
+            return strings
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("Keys preview renders bound commands and omits unbound chords; strings=\(allAXStrings(in: host))") {
+            let strings = allAXStrings(in: host)
+            return strings.contains("Create a new project with git init")
+                && strings.contains("New project")
+                && strings.contains("SPC a r")
+                && strings.contains("a r")
+                && !strings.contains("SPC p n")
+                && !strings.contains("p n")
+        }
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }

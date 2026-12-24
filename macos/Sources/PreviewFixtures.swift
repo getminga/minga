@@ -502,7 +502,9 @@ public enum PreviewFixtures {
         fontSize: UInt8 = 14,
         fontLigatures: Bool = true,
         fontZoomHint: String = "⌘+ and ⌘- zoom live anytime",
-        saveError: String = ""
+        saveError: String = "",
+        newProjectVimKey: String = "SPC p n",
+        reviewVimKey: String = "SPC a r"
     ) -> OnboardingSnapshot {
         let isCUA = editingModel == 1
         let isAppearance = stepIndex == 1
@@ -572,8 +574,8 @@ public enum PreviewFixtures {
                 : [
                     OnboardingPreviewRow(description: "Pause to open which-key with live counts", key: "SPC"),
                     OnboardingPreviewRow(description: "Focus Home composer or enter Insert in a file", key: "i"),
-                    OnboardingPreviewRow(description: "Create a new project with git init", key: "SPC p n"),
-                    OnboardingPreviewRow(description: "Open Minga review beside your code", key: "SPC a r"),
+                    OnboardingPreviewRow(description: "Create a new project with git init", key: newProjectVimKey),
+                    OnboardingPreviewRow(description: "Open Minga review beside your code", key: reviewVimKey),
                 ],
             paletteTitle: isCUA ? "Command palette (⇧⌘P)" : "Docked which-key (SPC)",
             paletteCrumb: isCUA ? "Agent actions ›" : "a agent ›",
@@ -587,8 +589,16 @@ public enum PreviewFixtures {
                 : [
                     OnboardingPaletteItem(label: "Agent ›", key: "a", muted: true),
                     OnboardingPaletteItem(label: "Project ›", key: "p", muted: true),
-                    OnboardingPaletteItem(label: "New project", key: "p n", muted: false),
-                    OnboardingPaletteItem(label: "Review", key: "a r", muted: false),
+                    OnboardingPaletteItem(
+                        label: "New project",
+                        key: newProjectVimKey.hasPrefix("SPC ") ? String(newProjectVimKey.dropFirst(4)) : newProjectVimKey,
+                        muted: false
+                    ),
+                    OnboardingPaletteItem(
+                        label: "Review",
+                        key: reviewVimKey.hasPrefix("SPC ") ? String(reviewVimKey.dropFirst(4)) : reviewVimKey,
+                        muted: false
+                    ),
                 ]
         )
 

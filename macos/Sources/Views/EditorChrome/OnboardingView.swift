@@ -370,8 +370,21 @@ final class OnboardingKeyboardController {
         }
 
         // Space or Return activates the currently focused control.
+        // Return on an already-selected radio card passes through to the BEAM so the
+        // advertised Finish / Next shortcut still works after moving between options.
         if mods.isEmpty, (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76),
            let focusedControl {
+            let isReturn = event.keyCode == 36 || event.keyCode == 76
+            if isReturn {
+                switch focusedControl {
+                case .theme(let id) where state.appearance?.theme == id:
+                    return false
+                case .editingModel(let id) where state.keys?.editingModel == id:
+                    return false
+                default:
+                    break
+                }
+            }
             return activate(focusedControl, state: state)
         }
 
@@ -461,7 +474,9 @@ final class OnboardingKeyboardController {
         let current = options.firstIndex(where: \.selected) ?? 0
         let next = (current + delta + options.count) % options.count
         let id = options[next].id
-        focusedControl = .theme(id)
+        if case .theme = focusedControl {
+            focusedControl = .theme(id)
+        }
         sendAction?(.setTheme(id))
     }
 
@@ -977,7 +992,9 @@ private struct OnboardingKeysStepView: View {
                             .font(Typography.font(.body))
                             .foregroundStyle(theme.roleColor(.text))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        OnboardingShortcutLabel(chord: row.key, color: theme.roleColor(.focus))
+                        if !row.key.isEmpty {
+                            OnboardingShortcutLabel(chord: row.key, color: theme.roleColor(.focus))
+                        }
                     }
                     .padding(.horizontal, OnboardingMetrics.previewRowPaddingH)
                     .padding(.vertical, OnboardingMetrics.previewRowPaddingV)
@@ -1035,7 +1052,9 @@ private struct OnboardingKeysStepView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer(minLength: 0)
-                        OnboardingShortcutLabel(chord: item.key, color: theme.roleColor(.focus))
+                        if !item.key.isEmpty {
+                            OnboardingShortcutLabel(chord: item.key, color: theme.roleColor(.focus))
+                        }
                     }
                     .padding(.horizontal, OnboardingMetrics.paletteItemPaddingH)
                     .padding(.vertical, OnboardingMetrics.paletteItemPaddingV)

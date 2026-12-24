@@ -154,13 +154,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
     review_cua = ShortcutDisplay.format(trie, :task_review, :cua, platform)
     tree_cua = ShortcutDisplay.format(trie, :toggle_file_tree, :cua, platform)
 
-    new_project_vim =
-      ShortcutDisplay.format(trie, :project_new, :vim, platform)
-      |> fallback_when_empty("SPC p n")
-
-    review_vim =
-      ShortcutDisplay.format(trie, :task_review, :vim, platform)
-      |> fallback_when_empty("SPC a r")
+    new_project_vim = ShortcutDisplay.format(trie, :project_new, :vim, platform)
+    review_vim = ShortcutDisplay.format(trie, :task_review, :vim, platform)
 
     cua_desc =
       if platform == :macos do
@@ -321,8 +316,4 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   @spec strip_leader(String.t()) :: String.t()
   defp strip_leader("SPC " <> rest), do: rest
   defp strip_leader(other), do: other
-
-  @spec fallback_when_empty(String.t(), String.t()) :: String.t()
-  defp fallback_when_empty("", fallback), do: fallback
-  defp fallback_when_empty(value, _fallback), do: value
 end

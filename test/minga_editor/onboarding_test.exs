@@ -4,6 +4,7 @@ defmodule MingaEditor.OnboardingTest do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Config.Writer
+  alias Minga.Keymap.Bindings
   alias Minga.Protocol.Opcodes
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
@@ -424,6 +425,52 @@ defmodule MingaEditor.OnboardingTest do
 
       for operator <- [">=", "|>", "!=", "->"] do
         assert String.contains?(joined, operator), "expected #{operator} in #{inspect(joined)}"
+      end
+    end
+
+    test "Vim preview omits unbound commands instead of inventing default chords and reflects custom bindings" do
+      ctx = start_editor("")
+      st = open_setup(state(ctx))
+      st = OnboardingCommands.set_editing_model(st, :vim)
+      onb = current_onboarding(st)
+
+      # Only :task_review is bound (to a custom sequence); :project_new is deliberately unbound.
+      trie =
+        Bindings.new()
+        |> Bindings.bind([{?r, 0}, {?v, 0}], :task_review, "Review")
+
+      model = OnboardingBuilder.build_model(onb, trie, :macos)
+
+      assert Enum.find(
+               model.keys.preview_rows,
+               &(&1.description == "Create a new project with git init")
+             ).key == ""
+
+      assert Enum.find(model.keys.palette_items, &(&1.label == "New project")).key == ""
+
+      assert Enum.find(
+               model.keys.preview_rows,
+               &(&1.description == "Open Minga review beside your code")
+             ).key == "SPC r v"
+
+      assert Enum.find(model.keys.palette_items, &(&1.label == "Review")).key == "r v"
+
+      for missing <- [nil, Bindings.new()] do
+        empty_model = OnboardingBuilder.build_model(onb, missing, :macos)
+
+        assert Enum.find(
+                 empty_model.keys.preview_rows,
+                 &(&1.description == "Create a new project with git init")
+               ).key == ""
+
+        assert Enum.find(empty_model.keys.palette_items, &(&1.label == "New project")).key == ""
+
+        assert Enum.find(
+                 empty_model.keys.preview_rows,
+                 &(&1.description == "Open Minga review beside your code")
+               ).key == ""
+
+        assert Enum.find(empty_model.keys.palette_items, &(&1.label == "Review")).key == ""
       end
     end
   end
