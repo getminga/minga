@@ -370,15 +370,35 @@ struct OnboardingViewTests {
         }
         #expect(actions.isEmpty)
 
-        // 4. Cycling font onto Custom font… must not emit customFontFocus(true).
+        // 4. Cycling font onto Custom font… uses the shared selectCustomFont() autofocus path.
         controller.focusedControl = .fontPicker
         let lastFontIndex = (state.appearance?.fontOptions.count ?? 0) - 1
         if let lastFont = state.appearance?.fontOptions.last, lastFontIndex >= 0 {
+            let beforeRequestID = controller.customFontFocusRequestID
             state.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1, fontFamily: lastFont.name))
             controller.sync(state: state, sendAction: { actions.append($0) })
             #expect(controller.handleKeyDown(downEvent))
             #expect(actions.contains(.setFontFamily("")))
-            #expect(!actions.contains(.customFontFocus(true)))
+            #expect(actions.contains(.customFontFocus(true)))
+            #expect(controller.focusedControl == .customFontField)
+            #expect(controller.customFontFocusRequestID == beforeRequestID + 1)
         }
+
+        // 5. OnboardingCodeSampleCard renders with working StateMark under normal and reduced motion.
+        let sampleState = OnboardingState()
+        sampleState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1))
+        let appearance = try #require(sampleState.appearance)
+        let normalHost = NSHostingView(rootView: OnboardingCodeSampleCard(appearance: appearance).environment(\.themeColors, ThemeColors()))
+        normalHost.frame = NSRect(x: 0, y: 0, width: 480, height: 320)
+        normalHost.layoutSubtreeIfNeeded()
+        #expect(normalHost.bounds.width == 480)
+        let reducedHost = NSHostingView(
+            rootView: OnboardingCodeSampleCard(appearance: appearance)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.motionPaused, true)
+        )
+        reducedHost.frame = NSRect(x: 0, y: 0, width: 480, height: 320)
+        reducedHost.layoutSubtreeIfNeeded()
+        #expect(reducedHost.bounds.width == 480)
     }
 }

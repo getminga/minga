@@ -415,6 +415,17 @@ defmodule MingaEditor.OnboardingTest do
       assert Enum.any?(gtk4_cua_keys, &String.contains?(&1, "⌃"))
       assert Enum.all?(gtk4_cua_keys, &(not String.contains?(&1, "⌘")))
     end
+
+    test "Appearance sample_lines include >=, |>, !=, and -> ligature operators" do
+      joined =
+        Onboarding.sample_lines()
+        |> Enum.flat_map(& &1.tokens)
+        |> Enum.map_join("", & &1.text)
+
+      for operator <- [">=", "|>", "!=", "->"] do
+        assert String.contains?(joined, operator), "expected #{operator} in #{inspect(joined)}"
+      end
+    end
   end
 
   describe "gui_action decoding for 0x94..0xA2" do

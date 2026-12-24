@@ -421,7 +421,12 @@ defmodule MingaEditor.State.Onboarding do
         tokens: [
           %Token{text: "def ", tone: :syntax_keyword},
           %Token{text: "classify", tone: :syntax_function},
-          %Token{text: "(status, headers)", tone: :syntax_variable}
+          %Token{text: "(status, headers) ", tone: :syntax_variable},
+          %Token{text: "when ", tone: :syntax_keyword},
+          %Token{text: "status ", tone: :syntax_variable},
+          %Token{text: ">= ", tone: :syntax_operator},
+          %Token{text: "429 ", tone: :syntax_number},
+          %Token{text: "do", tone: :syntax_keyword}
         ]
       },
       %ConfigPreviewLine{

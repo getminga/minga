@@ -513,6 +513,16 @@ struct FocusReplayWindowTests {
             try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
         }
 
+        func axElementLabel(_ element: Any?) -> String? {
+            guard let object = element as AnyObject? else { return nil }
+            return (object.accessibilityLabel?() ?? nil) ?? (object.accessibilityTitle?() ?? nil)
+        }
+
+        // Before onboarding opens, direct focused-element query points at the active editor pane.
+        try await waitUntil("editor AX focus before onboarding; focused=\(String(describing: axElementLabel(editor.accessibilityFocusedUIElement)))") {
+            axElementLabel(editor.accessibilityFocusedUIElement) == "Editor pane 1"
+        }
+
         // Open onboarding on Appearance with custom font selected so all controls are mounted.
         gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
             stepIndex: 1,
@@ -524,6 +534,11 @@ struct FocusReplayWindowTests {
             customFontStatusText: "Found on this machine"
         ))
         try await waitUntil("initial font report") { fontReportCount() == 1 }
+
+        // Direct focused-element query moves into Setup while onboarding is open.
+        try await waitUntil("wizard AX focus while open; focused=\(String(describing: axElementLabel(editor.accessibilityFocusedUIElement)))") {
+            axElementLabel(editor.accessibilityFocusedUIElement) == "Servus. setup"
+        }
 
         // A state update while visible must not resend available fonts.
         gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
@@ -592,14 +607,118 @@ struct FocusReplayWindowTests {
         }
 
         // Dismissing and reopening :setup in the SAME ContentView must report fonts again (count == 2)
-        // and restore accessibility to the covered editor pane.
+        // and restore accessibility focus to the covered editor pane.
         gui.onboardingState.hide()
-        try await waitUntil("onboarding hidden and editor accessible; labels=\(axLabels(in: host))") {
-            !gui.onboardingState.visible && axLabels(in: host).contains("Editor pane 1")
+        try await waitUntil("onboarding hidden and editor accessible; labels=\(axLabels(in: host)); focused=\(String(describing: axElementLabel(editor.accessibilityFocusedUIElement)))") {
+            !gui.onboardingState.visible
+                && axLabels(in: host).contains("Editor pane 1")
+                && axElementLabel(editor.accessibilityFocusedUIElement) == "Editor pane 1"
         }
 
         gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
         try await waitUntil("reopen font report") { fontReportCount() == 2 }
+    }
+
+    @Test("Onboarding scrolls newly focused controls into view on forward and backward traversal in a short narrow window")
+    func onboardingScrollsFocusedControlIntoView() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_narrow_scroll")
+        defer { application.close() }
+        let context = try FocusReplayWindowContext()
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 480, height: 360))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 480, height: 360))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: true,
+            customFontText: "Menlo",
+            customFontFocused: false,
+            customFontStatus: 1,
+            customFontStatusText: "Found on this machine"
+        ))
+
+        func findBodyScrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               doc.bounds.height > scroll.contentView.bounds.height + 100 {
+                return scroll
+            }
+            for subview in view.subviews {
+                if let found = findBodyScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String, shift: Bool = false) {
+            let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var bodyScroll: NSScrollView?
+        try await waitUntil("body scroll view mounted") {
+            bodyScroll = findBodyScrollView(in: host)
+            return bodyScroll != nil
+        }
+        let scroll = try #require(bodyScroll)
+        let startY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+
+        // Forward Tab traversal through: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease -> customFontField -> copyConfigPreview
+        for _ in 0..<10 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await waitUntil("body scrolled down to Copy; startY=\(startY), current=\(scroll.contentView.bounds.origin.y + scroll.contentInsets.top)") {
+            scroll.contentView.bounds.origin.y + scroll.contentInsets.top > startY + 50
+        }
+        let downY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+
+        // Backward Shift+Tab back up to theme 0 scrolls back up.
+        for _ in 0..<9 {
+            sendKey(keyCode: 48, chars: "\t", shift: true)
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await waitUntil("body scrolled back up to theme 0; downY=\(downY), current=\(scroll.contentView.bounds.origin.y + scroll.contentInsets.top)") {
+            scroll.contentView.bounds.origin.y + scroll.contentInsets.top < downY - 50
+        }
     }
 
     enum NarrowSwitcherCase: CaseIterable, Sendable {

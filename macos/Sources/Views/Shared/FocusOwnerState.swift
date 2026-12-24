@@ -27,7 +27,7 @@ public protocol EditorFocusControlling: AnyObject, Sendable {
     func nativeLocalTextFieldDidAttach(_ responder: NSResponder)
     func unregisterLocalTextField(_ responder: NSResponder)
     func nativeTextEditingDidEnd()
-    func registerModalKeyHandler(_ id: UUID, handler: @escaping @MainActor (NSEvent) -> Bool)
+    func registerModalKeyHandler(_ id: UUID, accessibilityTarget: AnyObject?, handler: @escaping @MainActor (NSEvent) -> Bool)
     func unregisterModalKeyHandler(_ id: UUID)
     func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool
 }

@@ -141,9 +141,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Registers a modal chrome key handler (such as onboarding traversal) keyed by identity
     /// so an old view dismantling cannot clear its replacement.
-    package func registerModalKeyHandler(_ id: UUID, handler: @escaping @MainActor (NSEvent) -> Bool) {
+    package func registerModalKeyHandler(_ id: UUID, accessibilityTarget: AnyObject?, handler: @escaping @MainActor (NSEvent) -> Bool) {
         modalKeyHandlerID = id
         modalKeyHandler = handler
+        (editorView as? EditorNSView)?.enterModalAccessibility(target: accessibilityTarget)
     }
 
     /// Removes the modal chrome key handler only if it still belongs to `id`.
@@ -151,6 +152,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         guard modalKeyHandlerID == id else { return }
         modalKeyHandlerID = nil
         modalKeyHandler = nil
+        (editorView as? EditorNSView)?.exitModalAccessibility()
     }
 
     /// Gives an active modal chrome overlay first crack at non-system, non-field-editor key downs.

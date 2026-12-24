@@ -596,7 +596,12 @@ public enum PreviewFixtures {
             OnboardingConfigPreviewLine(lineNumber: 41, isActiveStep: true, twistKind: 0, tokens: [
                 OnboardingToken(text: "def ", tone: 16),
                 OnboardingToken(text: "classify", tone: 17),
-                OnboardingToken(text: "(status, headers)", tone: 24),
+                OnboardingToken(text: "(status, headers) ", tone: 24),
+                OnboardingToken(text: "when ", tone: 16),
+                OnboardingToken(text: "status ", tone: 24),
+                OnboardingToken(text: ">= ", tone: 22),
+                OnboardingToken(text: "429 ", tone: 20),
+                OnboardingToken(text: "do", tone: 16),
             ]),
             OnboardingConfigPreviewLine(lineNumber: 42, isActiveStep: true, twistKind: 2, tokens: [
                 OnboardingToken(text: "  headers |> retry_after_ms()", tone: 22),

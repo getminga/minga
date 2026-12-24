@@ -41,6 +41,7 @@ public struct OnboardingView: View {
     @State private var hoveredChoiceID: UInt8?
     @State private var hoveredThemeID: String?
     @State private var keyboard = OnboardingKeyboardController()
+    @State private var accessibilityAnchorBox = OnboardingAccessibilityAnchorBox()
 
     public init(state: OnboardingState, sendAction: ViewActionHandler<Action>?) {
         self.state = state
@@ -104,37 +105,44 @@ public struct OnboardingView: View {
                             sendAction: sendAction
                         )
 
-                        ScrollView(.vertical) {
-                            Group {
-                                if activeStepID == "appearance" {
-                                    OnboardingAppearanceStepView(
-                                        appearance: appearance,
-                                        configPreviewLines: state.configPreviewLines,
-                                        contentWidth: contentWidth,
-                                        isNarrow: isNarrow,
-                                        hoveredThemeID: $hoveredThemeID,
-                                        keyboard: keyboard,
-                                        sendAction: sendAction
-                                    )
-                                } else {
-                                    OnboardingKeysStepView(
-                                        keys: keys,
-                                        contentWidth: contentWidth,
-                                        isNarrow: isNarrow,
-                                        hoveredChoiceID: $hoveredChoiceID,
-                                        keyboard: keyboard,
-                                        sendAction: sendAction
-                                    )
+                        ScrollViewReader { scrollProxy in
+                            ScrollView(.vertical) {
+                                Group {
+                                    if activeStepID == "appearance" {
+                                        OnboardingAppearanceStepView(
+                                            appearance: appearance,
+                                            configPreviewLines: state.configPreviewLines,
+                                            contentWidth: contentWidth,
+                                            isNarrow: isNarrow,
+                                            hoveredThemeID: $hoveredThemeID,
+                                            keyboard: keyboard,
+                                            sendAction: sendAction
+                                        )
+                                    } else {
+                                        OnboardingKeysStepView(
+                                            keys: keys,
+                                            contentWidth: contentWidth,
+                                            isNarrow: isNarrow,
+                                            hoveredChoiceID: $hoveredChoiceID,
+                                            keyboard: keyboard,
+                                            sendAction: sendAction
+                                        )
+                                    }
+                                }
+                                .frame(width: contentWidth, alignment: .leading)
+                                .padding(.horizontal, OnboardingMetrics.shellPaddingH)
+                                .padding(.top, OnboardingMetrics.bodyPaddingTop)
+                                .padding(.bottom, OnboardingMetrics.bodyPaddingBottom)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                            }
+                            .scrollIndicators(.never)
+                            .onChange(of: keyboard.focusedControl) { _, target in
+                                if let target, target.isBodyControl {
+                                    scrollProxy.scrollTo(target, anchor: .center)
                                 }
                             }
-                            .frame(width: contentWidth, alignment: .leading)
-                            .padding(.horizontal, OnboardingMetrics.shellPaddingH)
-                            .padding(.top, OnboardingMetrics.bodyPaddingTop)
-                            .padding(.bottom, OnboardingMetrics.bodyPaddingBottom)
-                            .frame(maxWidth: .infinity, alignment: .center)
+                            .anatomyPart("onboarding.body")
                         }
-                        .scrollIndicators(.never)
-                        .anatomyPart("onboarding.body")
 
                         OnboardingFooterZone(
                             state: state,
@@ -146,6 +154,17 @@ public struct OnboardingView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(theme.roleColor(.surface))
+                    .background {
+                        OnboardingAccessibilityAnchor(
+                            box: accessibilityAnchorBox,
+                            label: "\(Voice.welcome) setup"
+                        ) { view in
+                            if state.visible {
+                                keyboard.register(on: focusPolicy, accessibilityTarget: view)
+                            }
+                        }
+                        .allowsHitTesting(false)
+                    }
                     .anatomyPart("onboarding.shell")
                 }
                 .onDisappear {
@@ -171,7 +190,7 @@ public struct OnboardingView: View {
 
     private func handleVisibilityChange(_ isVisible: Bool) {
         if isVisible {
-            keyboard.register(on: focusPolicy)
+            keyboard.register(on: focusPolicy, accessibilityTarget: accessibilityAnchorBox.view)
             reportAvailableFontsIfNeeded()
         } else {
             didReportFonts = false
@@ -213,6 +232,17 @@ final class OnboardingKeyboardController {
         case next
         case step(String)
         case skip
+
+        var isBodyControl: Bool {
+            switch self {
+            case .editingModel, .theme, .ligatures, .fontPicker,
+                 .fontSizeDecrease, .fontSizeField, .fontSizeIncrease,
+                 .customFontField, .copyConfigPreview:
+                return true
+            case .back, .next, .step, .skip:
+                return false
+            }
+        }
     }
 
     var focusedControl: Control?
@@ -229,8 +259,8 @@ final class OnboardingKeyboardController {
         self.sendAction = sendAction
     }
 
-    func register(on policy: (any EditorFocusControlling)?) {
-        policy?.registerModalKeyHandler(handlerID) { [weak self] event in
+    func register(on policy: (any EditorFocusControlling)?, accessibilityTarget: AnyObject? = nil) {
+        policy?.registerModalKeyHandler(handlerID, accessibilityTarget: accessibilityTarget) { [weak self] event in
             self?.handleKeyDown(event) ?? false
         }
     }
@@ -423,6 +453,13 @@ final class OnboardingKeyboardController {
         sendAction?(.setTheme(id))
     }
 
+    func selectCustomFont() {
+        sendAction?(.setFontFamily(""))
+        sendAction?(.customFontFocus(true))
+        focusedControl = .customFontField
+        customFontFocusRequestID &+= 1
+    }
+
     private func cycleFont(appearance: OnboardingAppearanceSection, delta: Int) {
         var entries: [String] = appearance.fontOptions.map(\.name)
         entries.append("") // Custom font…
@@ -435,7 +472,61 @@ final class OnboardingKeyboardController {
         }
         let next = (current + delta + entries.count) % entries.count
         let family = entries[next]
-        sendAction?(.setFontFamily(family))
+        if family.isEmpty {
+            selectCustomFont()
+        } else {
+            sendAction?(.setFontFamily(family))
+        }
+    }
+}
+
+@MainActor
+final class OnboardingAccessibilityAnchorBox {
+    weak var view: NSView?
+}
+
+private final class OnboardingAccessibilityAnchorView: NSView {
+    var onAttach: ((NSView) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        onAttach?(self)
+    }
+}
+
+private struct OnboardingAccessibilityAnchor: NSViewRepresentable {
+    let box: OnboardingAccessibilityAnchorBox
+    let label: String
+    let onAttach: @MainActor (NSView) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = OnboardingAccessibilityAnchorView()
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.group)
+        view.setAccessibilityLabel(label)
+        view.setAccessibilityIdentifier("onboarding.shell")
+        view.onAttach = { [weak box] attached in
+            box?.view = attached
+            onAttach(attached)
+        }
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.setAccessibilityLabel(label)
+        box.view = view
+        if let anchor = view as? OnboardingAccessibilityAnchorView {
+            anchor.onAttach = { [weak box] attached in
+                box?.view = attached
+                onAttach(attached)
+            }
+        }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {
+        // Box holds only a weak reference to `view`.
     }
 }
 
@@ -831,6 +922,7 @@ private struct OnboardingKeysStepView: View {
             }
         }
         .pointingHandCursor(isEnabled: true)
+        .id(OnboardingKeyboardController.Control.editingModel(option.id))
         .onboardingFocusRing(active: keyboard.focusedControl == .editingModel(option.id), cornerRadius: OnboardingMetrics.cardRadius, color: theme.roleColor(.focus))
         .accessibilityAddTraits(option.selected ? .isSelected : [])
         .anatomyPart("onboarding.choiceCard", text: option.title, font: .title)
@@ -1076,6 +1168,7 @@ private struct OnboardingAppearanceStepView: View {
             }
         }
         .pointingHandCursor(isEnabled: true)
+        .id(OnboardingKeyboardController.Control.theme(option.id))
         .onboardingFocusRing(active: keyboard.focusedControl == .theme(option.id), cornerRadius: OnboardingMetrics.cardRadius, color: theme.roleColor(.focus))
         .accessibilityAddTraits(option.selected ? .isSelected : [])
         .anatomyPart("onboarding.themeCard", text: option.label, font: .emphasis)
@@ -1203,6 +1296,7 @@ struct OnboardingFontCard: View {
         }
         .buttonStyle(.plain)
         .pointingHandCursor(isEnabled: true)
+        .id(OnboardingKeyboardController.Control.ligatures)
         .onboardingFocusRing(active: keyboard.focusedControl == .ligatures, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
         .accessibilityLabel("Ligatures")
         .accessibilityValue(appearance.fontLigatures ? "On" : "Off")
@@ -1251,6 +1345,7 @@ struct OnboardingFontCard: View {
                 .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity)
+        .id(OnboardingKeyboardController.Control.fontPicker)
         .onboardingFocusRing(active: keyboard.focusedControl == .fontPicker, cornerRadius: Radius.md, color: theme.roleColor(.focus))
         .pointingHandCursor(isEnabled: true)
         .accessibilityLabel("Editor font")
@@ -1273,11 +1368,8 @@ struct OnboardingFontCard: View {
             title: "Custom font…",
             selected: appearance.customFontSelected,
             isDivider: false
-        ) { [sendAction, keyboard] in
-            sendAction?(.setFontFamily(""))
-            sendAction?(.customFontFocus(true))
-            keyboard.focusedControl = .customFontField
-            keyboard.customFontFocusRequestID &+= 1
+        ) { [keyboard] in
+            keyboard.selectCustomFont()
         })
         return items
     }
@@ -1320,6 +1412,7 @@ struct OnboardingFontCard: View {
             .buttonStyle(.plain)
             .disabled(!canDecrease)
             .pointingHandCursor(isEnabled: canDecrease)
+            .id(OnboardingKeyboardController.Control.fontSizeDecrease)
             .onboardingFocusRing(active: keyboard.focusedControl == .fontSizeDecrease, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
             .accessibilityLabel("Decrease font size")
 
@@ -1372,6 +1465,7 @@ struct OnboardingFontCard: View {
             }
             .frame(width: OnboardingMetrics.stepperFieldWidth, height: OnboardingMetrics.segmentedHeight)
             .background(theme.roleColor(.surface))
+            .id(OnboardingKeyboardController.Control.fontSizeField)
             .onboardingFocusRing(active: keyboard.focusedControl == .fontSizeField, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
 
             Rectangle()
@@ -1393,6 +1487,7 @@ struct OnboardingFontCard: View {
             .buttonStyle(.plain)
             .disabled(!canIncrease)
             .pointingHandCursor(isEnabled: canIncrease)
+            .id(OnboardingKeyboardController.Control.fontSizeIncrease)
             .onboardingFocusRing(active: keyboard.focusedControl == .fontSizeIncrease, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
             .accessibilityLabel("Increase font size")
         }
@@ -1473,6 +1568,7 @@ struct OnboardingFontCard: View {
                         lineWidth: Spacing.pixel
                     )
             )
+            .id(OnboardingKeyboardController.Control.customFontField)
             .onboardingFocusRing(active: keyboard.focusedControl == .customFontField, cornerRadius: Radius.md, color: theme.roleColor(.focus))
 
             if !appearance.customFontStatusText.isEmpty {
@@ -1910,16 +2006,20 @@ struct OnboardingCodeSampleCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                Text("Minga's edit 1 of 2")
-                    .font(Typography.font(.small, weight: .medium))
-                    .foregroundStyle(theme.roleColor(.minga))
-                    .padding(.horizontal, OnboardingMetrics.badgePaddingH)
-                    .frame(height: OnboardingMetrics.badgeHeight)
-                    .background(
-                        theme.roleColor(.minga).opacity(OnboardingMetrics.badgeFillOpacity),
-                        in: Capsule()
-                    )
-                    .fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: Spacing.sm) {
+                    StateMark(state: .working, color: theme.roleColor(.minga))
+                        .frame(width: OnboardingMetrics.workingMarkSize, height: OnboardingMetrics.workingMarkSize)
+                    Text("Minga's edit 1 of 2")
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.minga))
+                }
+                .padding(.horizontal, OnboardingMetrics.badgePaddingH)
+                .frame(height: OnboardingMetrics.badgeHeight)
+                .background(
+                    theme.roleColor(.minga).opacity(OnboardingMetrics.badgeFillOpacity),
+                    in: Capsule()
+                )
+                .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
             .frame(height: OnboardingMetrics.headerHeight)
@@ -2117,6 +2217,7 @@ private struct OnboardingConfigPreviewCard: View {
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor(isEnabled: true)
+                .id(OnboardingKeyboardController.Control.copyConfigPreview)
                 .onboardingFocusRing(active: keyboard.focusedControl == .copyConfigPreview, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                 .accessibilityLabel("Copy config.exs")
             }
