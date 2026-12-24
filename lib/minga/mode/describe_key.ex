@@ -13,9 +13,11 @@ defmodule Minga.Mode.DescribeKey do
 
   @type t :: %__MODULE__{
           leader_node: Bindings.node_t() | nil,
+          root_trie: Bindings.node_t() | nil,
           keys: [String.t()]
         }
 
   defstruct leader_node: nil,
+            root_trie: nil,
             keys: []
 end

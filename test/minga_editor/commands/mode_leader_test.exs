@@ -128,5 +128,65 @@ defmodule MingaEditor.Commands.ModeLeaderTest do
       assert next.shell_runtime.state.notice.message ==
                "Open a saved local agent to change its archive status."
     end
+
+    test "AgentSessionSource opens an empty state offering New agent when no sessions exist" do
+      state = build_state(:editor, :elixir)
+
+      opened =
+        AgentSessionSource.open(state, %{
+          session_store_dir:
+            Path.join(
+              System.tmp_dir!(),
+              "minga-empty-sessions-#{System.unique_integer([:positive])}"
+            )
+        })
+
+      assert {:picker, %{picker_ui: picker_ui}} = opened.shell_runtime.state.modal
+      assert picker_ui.source == AgentSessionSource
+      assert picker_ui.picker.empty.title == "No agent sessions yet."
+      assert picker_ui.picker.empty.typing? == false
+
+      assert [%{id: {:next_step, {:command, :agent_new_session}}, label: "New agent"} = row] =
+               picker_ui.picker.filtered
+
+      selected = AgentSessionSource.on_select(row, opened)
+      assert selected.pending_command == :agent_new_session
+    end
+  end
+
+  describe "SPC h k describe_key with resolved SPC m trie" do
+    defp describe_keys(state, keys) do
+      state = Commands.execute(state, :describe_key)
+
+      Enum.reduce_while(keys, state, fn key, acc ->
+        ms = acc.workspace.editing.mode_state
+
+        case Minga.Mode.Normal.handle_key(key, ms) do
+          {:continue, new_ms} ->
+            {:cont, MingaEditor.Editing.update_mode_state(acc, fn _ -> new_ms end)}
+
+          {:execute, cmd, _new_ms} ->
+            {:halt, cmd}
+        end
+      end)
+    end
+
+    test "reports Agent SPC m bindings in :agent scope" do
+      state = build_state(:agent, :elixir)
+
+      assert {:describe_key_result, "SPC m m", :agent_pick_model, "Pick model"} =
+               describe_keys(state, [{?\s, 0}, {?m, 0}, {?m, 0}])
+
+      assert {:describe_key_result, "SPC m a", :agent_session_archive,
+              "Archive or unarchive agent"} =
+               describe_keys(state, [{?\s, 0}, {?m, 0}, {?a, 0}])
+    end
+
+    test "reports filetype SPC m bindings in :editor scope" do
+      state = build_state(:editor, :elixir)
+
+      assert {:describe_key_result, "SPC m a", :alternate_file, "Alternate file"} =
+               describe_keys(state, [{?\s, 0}, {?m, 0}, {?a, 0}])
+    end
   end
 end

@@ -91,9 +91,9 @@ public struct AgentChatControls: View {
 
         var help: String {
             switch self {
-            case .checklist: "Inspect Agent checklist (SPC a S k)"
-            case .queuedInputs: "Inspect queued Agent inputs (SPC a q q)"
-            case .retainedHistory: "Read retained messages (SPC a S H)"
+            case .checklist: "Inspect Agent checklist (SPC m k)"
+            case .queuedInputs: "Inspect queued Agent inputs (SPC m q)"
+            case .retainedHistory: "Read retained messages (SPC m h)"
             case .help: "Keyboard shortcuts (?)"
             case .close: "Close conversation (q)"
             }
@@ -169,7 +169,7 @@ public struct AgentChatControls: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Agent model")
         .accessibilityValue(modelAccessibilityValue)
-        .accessibilityHint("Lists the models by provider, each with its thinking levels (SPC a S m, SPC a S t)")
+        .accessibilityHint("Lists the models by provider, each with its thinking levels (SPC m m, SPC m t)")
         .accessibilityAddTraits(.isButton)
         .onHover { hovering in
             isModelHovered = hovering
@@ -204,7 +204,7 @@ public struct AgentChatControls: View {
         lines.append("Model: \(state.displayModel.isEmpty ? "Agent" : state.displayModel)")
         if !state.thinkingOptions.isEmpty || !state.thinkingLevel.isEmpty { lines.append("Thinking: \(state.thinkingLabel)") }
         if let usage = state.contextUsage { lines.append("Context: \(usage.detail.isEmpty ? usage.label : usage.detail)") }
-        lines.append("SPC a S m model · SPC a S t thinking")
+        lines.append("SPC m m model · SPC m t thinking")
         return lines.joined(separator: "\n")
     }
 
@@ -303,8 +303,8 @@ struct AgentModelHoverCard: View {
                 .padding(.top, Spacing.sm)
 
             HStack(spacing: Spacing.lg) {
-                keyHint("SPC a S m", action: "model")
-                keyHint("SPC a S t", action: "thinking")
+                keyHint("SPC m m", action: "model")
+                keyHint("SPC m t", action: "thinking")
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Spacing.md)

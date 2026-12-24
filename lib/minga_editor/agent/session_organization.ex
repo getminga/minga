@@ -76,10 +76,10 @@ defmodule MingaEditor.Agent.SessionOrganization do
 
   @spec apply_change(ConnectionTarget.t(), change()) :: {change(), result()}
   defp apply_change(target, :toggle_archive) do
-    # minga:allow-blocking — runs inside Task.Supervisor worker spawned by start/3
-    meta = Map.put_new(Session.metadata(target.session), :archived?, false)
-    change = {:archive, not meta.archived?}
-    {change, Session.set_archived(target, not meta.archived?)}
+    case Session.toggle_archived(target) do
+      {:ok, archived?} -> {{:archive, archived?}, :ok}
+      {:error, _reason} = error -> {{:archive, true}, error}
+    end
   catch
     :exit, {:timeout, _call} -> {{:archive, true}, {:error, :unconfirmed}}
     :exit, _reason -> {{:archive, true}, {:error, :stale_target}}

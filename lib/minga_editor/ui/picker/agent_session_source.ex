@@ -12,6 +12,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   alias Minga.Log.LocalTime
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.UI.Picker.Context
+  alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.Item
 
   alias MingaAgent.Session
@@ -66,7 +67,29 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   end
 
   @impl true
+  @spec empty(Empty.request()) :: Empty.t()
+  def empty(%{total: 0}) do
+    %Empty{
+      title: "No agent sessions yet.",
+      why: "Start a new agent to begin a conversation.",
+      rows: [Empty.command_row(:agent_new_session, "New agent")],
+      typing?: false
+    }
+  end
+
+  def empty(%{query: query}) do
+    %Empty{
+      title: "No agent session matches #{Empty.quoted(query)}.",
+      why: "Try another name or start a new agent.",
+      rows: [Empty.command_row(:agent_new_session, "New agent")]
+    }
+  end
+
+  @impl true
   @spec on_select(Item.t(), term()) :: term()
+  def on_select(%Item{id: {:next_step, {:command, _command}}} = item, state),
+    do: Empty.run_command(item, state)
+
   def on_select(%Item{id: {:archive_navigation, context}}, state) do
     open(state, context)
   end

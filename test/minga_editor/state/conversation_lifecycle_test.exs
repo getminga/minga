@@ -871,4 +871,34 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
   defp stop_session(_pid), do: :ok
 
   defp prompt_text(%UIState{} = ui), do: MingaEditor.Agent.PromptBuffer.input_text(ui.panel)
+
+  @tag :tmp_dir
+  test "overlapping archive toggles serialize atomically and report each committed status", %{
+    tmp_dir: dir
+  } do
+    {state, session, id, _owner, _buffer} = saved_composer(dir)
+    assert :ok = Session.send_prompt(session, "save me")
+    :sys.get_state(session, :infinity)
+    %{connection: %{target: target}} = Session.editor_snapshot(session)
+    origin = %{target: target}
+
+    # Start two overlapping toggles before processing either result.
+    state = MingaEditor.Agent.SessionOrganization.start(state, origin, :toggle_archive)
+    _state = MingaEditor.Agent.SessionOrganization.start(state, origin, :toggle_archive)
+
+    assert_receive {:agent_session_organization_result, ^origin, change1, :ok}
+    assert_receive {:agent_session_organization_result, ^origin, change2, :ok}
+
+    assert Enum.sort([change1, change2]) == [{:archive, false}, {:archive, true}]
+
+    # The serialized session state matches the final unarchived state.
+    assert Session.metadata(session).archived? == false
+
+    assert Enum.any?(MingaAgent.SessionStore.list_recoverable(dir), fn
+             {:conversation, %{id: ^id, archived?: false}} -> true
+             _ -> false
+           end)
+
+    stop_session(session)
+  end
 end

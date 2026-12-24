@@ -115,16 +115,23 @@ defmodule Minga.Mode.Normal do
   # SPC while in describe-key (not already walking leader trie) → start walking leader trie
   def handle_key(
         {@space, 0},
-        %ModeState{describe_key: %DescribeKey{leader_node: nil}} = state
+        %ModeState{describe_key: %DescribeKey{leader_node: nil, root_trie: root_trie}} = state
       ) do
+    leader = root_trie || state.leader_trie
+
     {:continue,
-     %{state | describe_key: %DescribeKey{leader_node: state.leader_trie, keys: ["SPC"]}}}
+     %{
+       state
+       | describe_key: %DescribeKey{leader_node: leader, root_trie: root_trie, keys: ["SPC"]}
+     }}
   end
 
   # Key while walking leader trie in describe-key mode
   def handle_key(
         key,
-        %ModeState{describe_key: %DescribeKey{leader_node: node, keys: dk_keys}} = state
+        %ModeState{
+          describe_key: %DescribeKey{leader_node: node, root_trie: root_trie, keys: dk_keys}
+        } = state
       )
       when is_map(node) do
     formatted = Bindings.format_key(key)
@@ -141,7 +148,14 @@ defmodule Minga.Mode.Normal do
 
       {:prefix, sub_node} ->
         {:continue,
-         %{state | describe_key: %DescribeKey{leader_node: sub_node, keys: keys_so_far}}}
+         %{
+           state
+           | describe_key: %DescribeKey{
+               leader_node: sub_node,
+               root_trie: root_trie,
+               keys: keys_so_far
+             }
+         }}
 
       :not_found ->
         key_str = keys_so_far |> Enum.reverse() |> Enum.join(" ")

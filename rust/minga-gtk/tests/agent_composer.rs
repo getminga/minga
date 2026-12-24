@@ -638,8 +638,8 @@ fn child() {
     assert!(hover_text.contains("claude-sonnet-4"));
     assert!(hover_text.contains("Medium"));
     assert!(hover_text.contains("34.2k / 200.0k"));
-    assert!(hover_text.contains("SPC a S m"));
-    assert!(hover_text.contains("SPC a S t"));
+    assert!(hover_text.contains("SPC m m"));
+    assert!(hover_text.contains("SPC m t"));
 
     // Click attachments, pill, primary (steering queue because a question is open), and stop
     let attach_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {

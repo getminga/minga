@@ -704,7 +704,7 @@ public enum WhichKeyLayout {
         }
         let rows = max(maxRows, 1)
 
-        // Single unnamed section (e.g. `SPC f`, `SPC q`, `SPC a q`, `SPC b`): distribute evenly across columns.
+        // Single unnamed section (e.g. `SPC f`, `SPC q`, `SPC m`, `SPC b`): distribute evenly across columns.
         if sections.count == 1, let only = sections.first, only.title.isEmpty, columnCount > 1, only.entries.count > 1 {
             let cols = min(columnCount, only.entries.count)
             let neededRows = (only.entries.count + cols - 1) / cols
