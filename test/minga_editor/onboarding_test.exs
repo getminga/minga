@@ -184,7 +184,8 @@ defmodule MingaEditor.OnboardingTest do
       ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       assert Options.get(opts, :font_family) == "Menlo"
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      base = sync_state(ctx)
+      st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st =
         OnboardingCommands.open(st,
@@ -222,7 +223,8 @@ defmodule MingaEditor.OnboardingTest do
     test "first-run with pre-populated available_fonts and zero-font fallback both match preview and saved setting" do
       ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      base = sync_state(ctx)
+      st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st_with_fonts =
         OnboardingCommands.open(st,
@@ -362,7 +364,8 @@ defmodule MingaEditor.OnboardingTest do
 
       ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      base = sync_state(ctx)
+      st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st =
         OnboardingCommands.open(st,
@@ -419,7 +422,8 @@ defmodule MingaEditor.OnboardingTest do
 
       ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      base = sync_state(ctx)
+      st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st =
         OnboardingCommands.open(st,
