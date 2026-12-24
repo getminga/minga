@@ -5,6 +5,7 @@ defmodule MingaEditor.UI.Picker.DirectorySourceTest do
 
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.DirectorySource
+  alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FilesystemCandidate
   alias MingaEditor.UI.Picker.FilesystemContext
   alias MingaEditor.UI.Picker.FilesystemQuery
@@ -139,20 +140,89 @@ defmodule MingaEditor.UI.Picker.DirectorySourceTest do
     end
   end
 
-  test "reports missing directories and unsupported named-user paths as errors", %{
+  test "returns an empty missing-directory result and rejects unsupported named-user paths", %{
     tmp_dir: tmp_dir
   } do
     session = FindFileSession.new(tmp_dir, tmp_dir, nil)
     missing = FilesystemQuery.parse(session, Path.join(tmp_dir, "missing") <> "/")
     unsupported = FilesystemQuery.parse(session, "~someone/file")
 
-    assert {:error, missing_message} = DirectorySource.async_fetch(source_context(missing))
-    assert missing_message =~ "does not exist"
+    assert {:ok, [], %{missing_directory: true}} =
+             DirectorySource.async_fetch(source_context(missing))
 
     assert {:error, unsupported_message} =
              DirectorySource.async_fetch(source_context(unsupported))
 
     assert unsupported_message =~ "not supported"
+  end
+
+  describe "empty/1" do
+    test "offers to create an unknown file in an existing or missing directory", %{
+      tmp_dir: tmp_dir
+    } do
+      session = FindFileSession.new(tmp_dir, tmp_dir, nil)
+      query = FilesystemQuery.parse(session, Path.join(tmp_dir, "new_file.txt"))
+      context = FilesystemContext.new(query)
+
+      existing = DirectorySource.empty(%{query: query.text, total: 2, context: context})
+
+      assert %Empty{title: "Nothing matches “~/new_file.txt”.", why: "No entry matches in ~."} =
+               existing
+
+      assert [
+               %Picker.Item{
+                 id: {:next_step, {:create_file, target}},
+                 label: "Create ~/new_file.txt"
+               }
+             ] =
+               existing.rows
+
+      assert target == Path.join(tmp_dir, "new_file.txt")
+      assert DirectorySource.selection_disposition(hd(existing.rows), context) == :accept
+
+      missing_parent = DirectorySource.empty(%{query: query.text, total: 0, context: context})
+      assert missing_parent.why == "Folder ~ does not exist yet."
+    end
+
+    test "offers to create a missing folder when the query ends with a slash", %{
+      tmp_dir: tmp_dir
+    } do
+      session = FindFileSession.new(tmp_dir, tmp_dir, nil)
+      dir = Path.join(tmp_dir, "new_folder")
+      query = FilesystemQuery.parse(session, dir <> "/")
+      context = FilesystemContext.new(query)
+
+      empty = DirectorySource.empty(%{query: query.text, total: 0, context: context})
+      assert %Empty{why: "Folder ~/new_folder/ does not exist yet."} = empty
+
+      assert [
+               %Picker.Item{
+                 id: {:next_step, {:create_dir, ^dir}},
+                 label: "Create folder ~/new_folder/"
+               }
+             ] =
+               empty.rows
+
+      assert DirectorySource.empty(%{query: query.text, total: 1, context: context}) == nil
+    end
+
+    test "offers nothing for root or unsupported named-user paths", %{tmp_dir: tmp_dir} do
+      session = FindFileSession.new(tmp_dir, tmp_dir, nil)
+      root_query = FilesystemQuery.parse(session, "/")
+      unsupported_query = FilesystemQuery.parse(session, "~someone/file")
+
+      assert DirectorySource.empty(%{
+               query: "/",
+               total: 0,
+               context: FilesystemContext.new(root_query)
+             }) == nil
+
+      assert DirectorySource.empty(%{
+               query: "~someone/file",
+               total: 0,
+               context: FilesystemContext.new(unsupported_query)
+             }) == nil
+    end
   end
 
   test "reports an unreadable directory without turning it into an empty result", %{

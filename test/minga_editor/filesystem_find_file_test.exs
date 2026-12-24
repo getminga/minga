@@ -148,6 +148,118 @@ defmodule MingaEditor.FilesystemFindFileTest do
     refute PickerState.current_fetch?(after_edit, before.fetch_revision, query.identity)
   end
 
+  test "unknown file in a loaded directory offers to create it and opens the created buffer", %{
+    tmp_dir: tmp_dir
+  } do
+    File.write!(Path.join(tmp_dir, "alpha.txt"), "alpha")
+    query = directory_query(tmp_dir)
+    ready = ready_directory_state(query)
+    before = picker_state(ready)
+    target = Path.join(tmp_dir, "new_file.txt")
+
+    filtered =
+      PickerUI.replace_query(ready, before.query_generation, 1, target)
+
+    after_edit = picker_state(filtered)
+    assert after_edit.load_status == :ready
+    assert after_edit.fetch_revision == nil
+
+    assert [%Item{id: {:next_step, {:create_file, ^target}}, label: label}] =
+             after_edit.picker.filtered
+
+    assert label == "Create ~/new_file.txt"
+    assert after_edit.picker.empty.why == "No entry matches in ~."
+
+    created = PickerUI.handle_key(filtered, 13, 0)
+    on_exit(fn -> stop_added_buffers(created, ready) end)
+
+    assert created.shell_runtime.state.modal == :none
+    assert File.regular?(target)
+    assert Minga.Buffer.file_path(created.workspace.buffers.active) == target
+  end
+
+  test "unknown path in a missing directory offers to create parent folders and the file", %{
+    tmp_dir: tmp_dir
+  } do
+    target = Path.join([tmp_dir, "missing", "nested", "notes.md"])
+    query = FilesystemQuery.parse(session(tmp_dir), target)
+    ready = ready_directory_state(query)
+    after_fetch = picker_state(ready)
+
+    assert after_fetch.load_status == :ready
+
+    assert [%Item{id: {:next_step, {:create_file, ^target}}, label: label}] =
+             after_fetch.picker.filtered
+
+    assert label == "Create ~/missing/nested/notes.md"
+    assert after_fetch.picker.empty.why == "Folder ~/missing/nested does not exist yet."
+
+    created = PickerUI.handle_key(ready, 13, 0)
+    on_exit(fn -> stop_added_buffers(created, ready) end)
+
+    assert created.shell_runtime.state.modal == :none
+    assert File.regular?(target)
+    assert Minga.Buffer.file_path(created.workspace.buffers.active) == target
+  end
+
+  test "missing directory ending with a slash offers to create the folder", %{
+    tmp_dir: tmp_dir
+  } do
+    dir = Path.join([tmp_dir, "new_parent", "child"])
+    query = FilesystemQuery.parse(session(tmp_dir), dir <> "/")
+    ready = ready_directory_state(query)
+    after_fetch = picker_state(ready)
+
+    assert [%Item{id: {:next_step, {:create_dir, ^dir}}, label: label}] =
+             after_fetch.picker.filtered
+
+    assert label == "Create folder ~/new_parent/child/"
+
+    created = PickerUI.handle_key(ready, 13, 0)
+    assert created.shell_runtime.state.modal == :none
+    assert File.dir?(dir)
+    assert NoticeWorkflow.message(created) == "Created folder #{dir}"
+  end
+
+  test "typing an existing dotfile or hidden folder name refetches instead of offering Create",
+       %{
+         tmp_dir: tmp_dir
+       } do
+    hidden_file = Path.join(tmp_dir, ".hidden")
+    hidden_dir = Path.join(tmp_dir, ".hiddendir")
+    File.write!(hidden_file, "secret")
+    File.mkdir!(hidden_dir)
+
+    tasks = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    :ok = EffectScheduler.attach(scheduler, self())
+    base = TestHelpers.base_state(content: "initial", effect_scheduler: scheduler)
+    {loading, request} = loading_directory_state(base, directory_query(tmp_dir))
+    {:ok, result} = FetchEffect.run(request.effect)
+    {ready, _outcome} = FetchEffect.apply(loading, Outcome.completed(request, result))
+    before = picker_state(ready)
+
+    file_loading = PickerUI.replace_query(ready, before.query_generation, 1, hidden_file)
+    assert picker_state(file_loading).load_status == :loading
+    file_ready = picker_state(complete_current_fetch(file_loading))
+
+    assert [%Item{id: %FilesystemCandidate{path: ^hidden_file, kind: :file}}] =
+             file_ready.picker.filtered
+
+    assert file_ready.picker.empty == nil
+
+    dir_loading =
+      PickerUI.replace_query(ready, before.query_generation, 2, hidden_dir)
+
+    assert picker_state(dir_loading).load_status == :loading
+    dir_ready = picker_state(complete_current_fetch(dir_loading))
+
+    assert [%Item{id: %FilesystemCandidate{path: ^hidden_dir, kind: :directory}}] =
+             dir_ready.picker.filtered
+
+    assert dir_ready.picker.empty == nil
+  end
+
   test "folder confirmation stays in one picker and preserves its original restore point", %{
     tmp_dir: tmp_dir
   } do

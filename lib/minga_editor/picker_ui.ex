@@ -860,6 +860,7 @@ defmodule MingaEditor.PickerUI do
       |> PickerState.put_context(next_context)
       |> PickerState.accept_query_edit(rebound, edit_seq)
       |> PickerState.invalidate_fetch()
+      |> offer_fallback_when_empty()
     end)
   end
 
@@ -867,8 +868,10 @@ defmodule MingaEditor.PickerUI do
   defp listing_reusable?(
          %PickerState{load_status: :ready, context: %FilesystemContext{query: current}},
          next_query
-       ),
-       do: FilesystemQuery.same_directory?(current, next_query)
+       ) do
+    not String.starts_with?(FilesystemQuery.filter_text(next_query), ".") and
+      FilesystemQuery.same_directory?(current, next_query)
+  end
 
   defp listing_reusable?(%PickerState{}, _next_query), do: false
 
@@ -1969,6 +1972,16 @@ defmodule MingaEditor.PickerUI do
           module(),
           PickerState.callback_source()
         ) :: EditorState.t() | {EditorState.t(), {:execute_command, atom()}}
+  defp run_select_and_close(
+         state,
+         %Item{id: {:next_step, _step}} = item,
+         DirectorySource,
+         callback_source
+       ) do
+    new_state = state |> restore_picker_origin() |> close()
+    Source.on_select(DirectorySource, item, new_state, callback_source)
+  end
+
   defp run_select_and_close(state, item, DirectorySource, _callback_source) do
     case DirectorySource.open(item, state) do
       {:ok, new_state} ->
