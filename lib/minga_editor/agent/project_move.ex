@@ -24,6 +24,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
+  alias MingaEditor.State.ModalOverlay.Prompt, as: PromptPayload
+  alias MingaEditor.State.Prompt, as: PromptState
   alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
@@ -144,23 +146,29 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc "Completes a move asynchronously after the user answers the single `y/n` confirmation for non-empty scratch files."
   @spec confirm_scratch_move(EditorState.t(), pending_target(), boolean()) :: EditorState.t()
   def confirm_scratch_move(state, pending, move_files?) when is_boolean(move_files?) do
-    cond do
-      conversation_busy?(state, pending.session_id) ->
-        handle_busy_move(state, pending.session_id, elem(pending.target, 1), pending.origin)
+    case resolve_local_session(state, pending.session_id) do
+      live_session when is_pid(live_session) ->
+        cond do
+          conversation_busy?(state, pending.session_id) ->
+            handle_busy_move(state, pending.session_id, elem(pending.target, 1), pending.origin)
 
-      unreviewed_edits?(state, pending.session_id) ->
-        NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
+          unreviewed_edits?(state, pending.session_id) ->
+            NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
 
-      true ->
-        start_execute(
-          state,
-          pending.session_id,
-          pending.session,
-          pending.source,
-          pending.target,
-          move_files?,
-          pending.origin
-        )
+          true ->
+            start_execute(
+              state,
+              pending.session_id,
+              live_session,
+              pending.source,
+              pending.target,
+              move_files?,
+              pending.origin
+            )
+        end
+
+      nil ->
+        NoticeWorkflow.publish(state, cannot_show_message(pending, :session_ended))
     end
   end
 
@@ -169,6 +177,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   def handle_tool_request(state, session_id, canonical_path, _create?)
       when is_binary(session_id) and is_binary(canonical_path) do
     {_stale_confirm, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
+    {_dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
 
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
@@ -250,42 +259,46 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def retire_confirm_prompt(state), do: state
 
-  @doc "Clears any pending move or retained confirmation when `session_id`'s session stops."
+  @doc "Clears any pending move, retained confirmation, or open confirmation modal when `session_id`'s session stops."
   @spec session_stopped(EditorState.t(), String.t()) :: EditorState.t()
   def session_stopped(state, session_id) when is_binary(session_id) do
-    case EditorState.clear_pending_project_move(state, session_id) do
-      {{nil, nil}, state} ->
-        state
+    {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
 
-      {{_path, pending_confirm}, state} when is_map(pending_confirm) ->
+    {{pending_move, retained_confirm}, state} =
+      EditorState.clear_pending_project_move(state, session_id)
+
+    case {open_confirm || retained_confirm, pending_move} do
+      {pending_confirm, _} when is_map(pending_confirm) ->
         NoticeWorkflow.publish(state, cannot_show_message(pending_confirm, :session_ended))
 
-      {{canonical_path, nil}, state} ->
+      {nil, canonical_path} when is_binary(canonical_path) ->
         display = Project.collapse_home(canonical_path)
 
         NoticeWorkflow.publish(
           state,
           "Could not move chat to #{display}: the chat session ended."
         )
+
+      {nil, nil} ->
+        state
     end
   end
 
-  @doc "Updates the live session pid on a retained scratch confirmation after a restart."
+  @doc "Updates the live session pid on any retained or open scratch confirmation after a restart."
   @spec session_restarted(EditorState.t(), String.t(), pid(), pid()) :: EditorState.t()
   def session_restarted(state, session_id, old_pid, new_pid)
-      when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid),
-      do: EditorState.reconcile_project_move_session(state, session_id, old_pid, new_pid)
+      when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
+    state
+    |> EditorState.reconcile_project_move_session(session_id, old_pid, new_pid)
+    |> reconcile_open_confirm_session(session_id, old_pid, new_pid)
+  end
 
   @doc "Applies the outcome of a supervised task back on the `MingaEditor` process."
   @spec receive_event(EditorState.t(), event()) :: EditorState.t()
-  def receive_event(state, {:prepared, session_id, session, input, origin, result}) do
+  def receive_event(state, {:prepared, session_id, _session, input, origin, result}) do
     case result do
       {:ready, source, target} ->
-        if conversation_busy?(state, session_id) do
-          handle_busy_move(state, session_id, elem(target, 1), origin)
-        else
-          start_execute(state, session_id, session, source, target, false, origin)
-        end
+        execute_prepared_move(state, session_id, source, target, origin)
 
       {:prompt_scratch_confirm, pending} ->
         if conversation_busy?(state, session_id) do
@@ -311,7 +324,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, canonical, created?, move_files?} ->
         state
         |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
-        |> register_and_activate_project(canonical)
+        |> register_and_maybe_activate_project(session_id, canonical)
         |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
         |> MingaEditor.schedule_render(16)
 
@@ -509,6 +522,28 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   # ── Private helpers ────────────────────────────────────────────────────────
 
+  @spec execute_prepared_move(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          origin()
+        ) :: EditorState.t()
+  defp execute_prepared_move(state, session_id, source, target, origin) do
+    cond do
+      conversation_busy?(state, session_id) ->
+        handle_busy_move(state, session_id, elem(target, 1), origin)
+
+      live_session = resolve_local_session(state, session_id) ->
+        start_execute(state, session_id, live_session, source, target, false, origin)
+
+      true ->
+        state
+        |> NoticeWorkflow.publish(format_error(:no_session))
+        |> MingaEditor.schedule_render(16)
+    end
+  end
+
   @spec start_prepare(EditorState.t(), String.t(), pid(), String.t(), origin()) :: EditorState.t()
   defp start_prepare(state, session_id, session, input, origin) do
     editor = self()
@@ -653,24 +688,103 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     try do
       Project.add(server, canonical)
-
-      case Root.directory(canonical) do
-        {:ok, root} ->
-          case Project.activate(server, root) do
-            {:ok, %WorkspaceSnapshot{root: installed_root}} ->
-              FileTreeFreshness.update_project_root(state, installed_root.path)
-
-            {:error, _reason} ->
-              FileTreeFreshness.update_project_root(state, canonical)
-          end
-
-        {:error, _reason} ->
-          state
-      end
+      activate_project(state, server, canonical)
     catch
       :exit, _reason -> state
     end
   end
+
+  @spec register_and_maybe_activate_project(EditorState.t(), String.t(), String.t()) ::
+          EditorState.t()
+  defp register_and_maybe_activate_project(state, session_id, canonical) do
+    server = state.interaction.project_server
+
+    try do
+      Project.add(server, canonical)
+
+      if active_conversation?(state, session_id),
+        do: activate_project(state, server, canonical),
+        else: state
+    catch
+      :exit, _reason -> state
+    end
+  end
+
+  @spec activate_project(EditorState.t(), GenServer.server(), String.t()) :: EditorState.t()
+  defp activate_project(state, server, canonical) do
+    case Root.directory(canonical) do
+      {:ok, root} ->
+        case Project.activate(server, root) do
+          {:ok, %WorkspaceSnapshot{root: installed_root}} ->
+            FileTreeFreshness.update_project_root(state, installed_root.path)
+
+          {:error, _reason} ->
+            FileTreeFreshness.update_project_root(state, canonical)
+        end
+
+      {:error, _reason} ->
+        state
+    end
+  end
+
+  @spec dismiss_open_confirm_for_session(EditorState.t(), String.t()) ::
+          {pending_target() | nil, EditorState.t()}
+  defp dismiss_open_confirm_for_session(
+         %{
+           shell_runtime: %{
+             state: %{
+               modal:
+                 {:prompt,
+                  %{
+                    prompt_ui: %{
+                      handler: MoveToProjectConfirm,
+                      context: %{pending: %{session_id: session_id} = pending}
+                    }
+                  }}
+             }
+           }
+         } = state,
+         session_id
+       ) do
+    {pending, ModalWorkflow.dismiss(state)}
+  end
+
+  defp dismiss_open_confirm_for_session(state, _session_id), do: {nil, state}
+
+  @spec reconcile_open_confirm_session(EditorState.t(), String.t(), pid(), pid()) ::
+          EditorState.t()
+  defp reconcile_open_confirm_session(
+         %{
+           shell_runtime: %{
+             state: %{
+               modal:
+                 {:prompt,
+                  %PromptPayload{
+                    prompt_ui:
+                      %PromptState{
+                        handler: MoveToProjectConfirm,
+                        context:
+                          %{pending: %{session_id: session_id, session: old_pid} = pending} =
+                            context
+                      } = prompt_ui
+                  } = payload}
+             }
+           }
+         } = state,
+         session_id,
+         old_pid,
+         new_pid
+       ) do
+    updated_context = %{context | pending: %{pending | session: new_pid}}
+    updated_prompt = PromptState.replace_context(prompt_ui, updated_context)
+
+    ModalWorkflow.transition(
+      state,
+      {:prompt, PromptPayload.put_prompt_ui(payload, updated_prompt)}
+    )
+  end
+
+  defp reconcile_open_confirm_session(state, _session_id, _old_pid, _new_pid), do: state
 
   @spec success_message(String.t(), boolean(), boolean()) :: String.t()
   defp success_message(canonical, created?, moved_files?) do

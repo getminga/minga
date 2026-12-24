@@ -931,7 +931,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
       assert Session.working_folder(session_a) == {:project, canon_a}
       assert Session.working_folder(session_b) == scratch_b
-      assert Session.working_folder(session_b) == scratch_b
       assert ProjectMove.pending_tool_moves(after_a) == %{id_b => target_b}
 
       # Stale-busy race on a tool request re-queues for that exact session_id.
@@ -969,7 +968,19 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         scratch_b: scratch_b
       } = setup_two_scratch_conversations(dir)
 
-      target_a = Path.join(dir, "switched-after-request")
+      outside =
+        Path.join(System.tmp_dir!(), "minga-ac1-proj-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      target_a = Path.join(outside, "switched-after-request")
+      repo_b = Path.join(dir, "repo-b")
+      File.mkdir_p!(Path.join(repo_b, ".git"))
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(repo_b)
+      {:ok, root_b} = Minga.Project.Root.directory(canon_b)
+      Project.add(state.interaction.project_server, canon_b)
+      {:ok, _snap} = Project.activate(state.interaction.project_server, root_b)
+
+      state = MingaEditor.FileTree.Freshness.update_project_root(state, canon_b)
 
       # Move request arrives while A is active, then user switches to B before A settles.
       after_switch =
@@ -997,6 +1008,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %Conversation{project_root: ^canon_a}} =
                Conversations.fetch(after_a_settled, id_a)
 
+      assert canon_a in Project.known_projects(after_a_settled.interaction.project_server)
+      assert Project.root(after_a_settled.interaction.project_server) == canon_b
+      assert after_a_settled.workspace.file_tree.project_root == canon_b
       assert ProjectMove.pending_tool_moves(after_a_settled) == %{}
 
       # Switch to B before {:move_to_project_requested, ...} arrives, then settle via :status_changed alone.
@@ -1296,6 +1310,211 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert told.render.message_store.rows
              |> :gb_trees.values()
              |> Enum.any?(&(&1.text =~ "no prompt modal"))
+    end
+
+    test "AC2: cancelling an application quit dialog shows a retained scratch confirmation",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        session_a: session_a
+      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+
+      target_a = Path.join(dir, "scratch-app-quit-cancel")
+
+      {:started, app_session} = EditorSessionState.begin_application_quit(state.session, 42)
+      {:ok, app_session} = EditorSessionState.await_application_quit_decision(app_session, 42)
+
+      app_session =
+        EditorSessionState.request_quit(
+          app_session,
+          QuitPrompt.at_stake({:application, 42}, 1, [])
+        )
+
+      blocked =
+        %{state | session: app_session}
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_a, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(blocked), id_a)
+      assert blocked.shell_runtime.state.notice.message =~ "resolve the quit prompt"
+
+      resumed = BufferManagement.handle_application_quit_decision(blocked, 42, :cancel)
+
+      assert resumed.session.pending_quit == nil
+      assert ProjectMove.pending_scratch_confirmations(resumed) == %{}
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
+               resumed.shell_runtime.state.modal
+    end
+
+    test "dismisses or retires an open MoveToProjectConfirm on stop, superseded move request, and chat switch",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        id_b: id_b,
+        session_a: session_a
+      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+
+      target_1 = Path.join(dir, "scratch-open-stop")
+      target_2 = Path.join(dir, "scratch-superseded")
+
+      prompted =
+        state
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_1, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+               prompted.shell_runtime.state.modal
+
+      # Stopping the session while MoveToProjectConfirm is open dismisses it and notifies the user.
+      stopped =
+        dispatch_editor_event(
+          prompted,
+          {:minga_event, :agent_session_stopped,
+           %SessionManager.SessionStoppedEvent{session_id: id_a, pid: session_a, reason: :normal}}
+        )
+
+      assert stopped.shell_runtime.state.modal == :none
+      assert ProjectMove.pending_scratch_confirmations(stopped) == %{}
+      assert stopped.shell_runtime.state.notice.message =~ "session ended"
+
+      # Re-confirming with a stale pending struct after stop refuses safely without crashing.
+      stale_confirm = ProjectMove.confirm_scratch_move(stopped, context.pending, true)
+      assert stale_confirm.shell_runtime.state.notice.message =~ "session ended"
+      refute_received {:project_move_event, _}
+
+      # Switching away while MoveToProjectConfirm is open retires it back into retained state.
+      switched_away = ConversationWorkflow.open(prompted, id_b)
+      assert switched_away.shell_runtime.state.modal == :none
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(switched_away), id_a)
+
+      returned = ConversationWorkflow.open(switched_away, id_a)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
+               returned.shell_runtime.state.modal
+
+      # A new move request for the same session dismisses the open stale target_1 confirmation.
+      superseded =
+        returned
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :thinking}})
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_2, true}}
+        )
+
+      assert superseded.shell_runtime.state.modal == :none
+      assert ProjectMove.pending_scratch_confirmations(superseded) == %{}
+      assert ProjectMove.pending_tool_moves(superseded) == %{id_a => target_2}
+
+      # Switching away and back does not revive target_1, and settling moves to target_2.
+      moved_to_target_2 =
+        superseded
+        |> ConversationWorkflow.open(id_b)
+        |> ConversationWorkflow.open(id_a)
+        |> then(fn current ->
+          assert current.shell_runtime.state.modal == :none
+          current
+        end)
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context_2}}} =
+               moved_to_target_2.shell_runtime.state.modal
+
+      assert elem(context_2.pending.target, 1) == target_2
+
+      done =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(moved_to_target_2), context_2)
+        |> await_editor_move_event()
+
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(target_2)
+      assert Session.working_folder(session_a) == {:project, canon_2}
+      assert done.shell_runtime.state.notice.message =~ "moved chat and scratch files"
+    end
+
+    test "reconciles open and retained scratch confirmations across session restarts and ignores stale old_pid events",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        id_b: id_b,
+        session_a: old_session_a,
+        scratch_a: scratch_a,
+        dir_a: dir_a
+      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+
+      new_session_a =
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: scratch_a, project_root: dir_a]
+        )
+
+      target_open = Path.join(dir, "scratch-restart-open")
+
+      open_prompt_state =
+        state
+        |> dispatch_editor_event(
+          {:agent_event, old_session_a, {:move_to_project_requested, id_a, target_open, true}}
+        )
+        |> dispatch_editor_event({:agent_event, old_session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      restarted_open =
+        open_prompt_state
+        |> Conversations.update(
+          id_a,
+          &Conversation.refresh_session_pid(&1, old_session_a, new_session_a)
+        )
+        |> ProjectMove.session_restarted(id_a, old_session_a, new_session_a)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: open_ctx}}} =
+               restarted_open.shell_runtime.state.modal
+
+      assert open_ctx.pending.session == new_session_a
+
+      # Events from the replaced old_session_a pid are ignored after the conversation switches to new_session_a.
+      stale_after_restart =
+        restarted_open
+        |> dispatch_editor_event(
+          {:agent_event, old_session_a,
+           {:move_to_project_requested, id_a, Path.join(dir, "stale-old-pid"), true}}
+        )
+        |> dispatch_editor_event({:agent_event, old_session_a, {:status_changed, :idle}})
+
+      assert ProjectMove.pending_tool_moves(stale_after_restart) == %{}
+      refute_received {:project_move_event, _}
+
+      # Retained confirmation in the background also updates to new_session_a and executes on return.
+      retained_and_restarted =
+        stale_after_restart
+        |> ConversationWorkflow.open(id_b)
+        |> then(fn bg_state ->
+          assert Map.has_key?(ProjectMove.pending_scratch_confirmations(bg_state), id_a)
+          ProjectMove.session_restarted(bg_state, id_a, new_session_a, new_session_a)
+        end)
+        |> ConversationWorkflow.open(id_a)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: final_ctx}}} =
+               retained_and_restarted.shell_runtime.state.modal
+
+      done =
+        MoveToProjectConfirm.on_submit(
+          "y",
+          ModalWorkflow.close(retained_and_restarted),
+          final_ctx
+        )
+        |> await_editor_move_event()
+
+      {:ok, canon_open} = Minga.Project.Root.canonical_path(target_open)
+      assert Session.working_folder(new_session_a) == {:project, canon_open}
+      assert done.shell_runtime.state.notice.message =~ "moved chat and scratch files"
     end
   end
 

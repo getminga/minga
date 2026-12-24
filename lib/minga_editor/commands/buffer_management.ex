@@ -215,7 +215,9 @@ defmodule MingaEditor.Commands.BufferManagement do
          request_id,
          :cancel
        ) do
-    prepare_application_quit_response(state, request_id, :cancel, :cancelled, 0, "", "")
+    state
+    |> prepare_application_quit_response(request_id, :cancel, :cancelled, 0, "", "")
+    |> MingaEditor.Agent.ProjectMove.resume_pending_confirm(notify_if_blocked?: false)
   end
 
   defp decide_application_quit(

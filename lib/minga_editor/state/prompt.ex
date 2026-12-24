@@ -196,6 +196,10 @@ defmodule MingaEditor.State.Prompt do
   def replace_text(%__MODULE__{} = prompt, text),
     do: %{prompt | text: text, cursor: String.length(text)}
 
+  @doc "Replaces the prompt's context value while preserving its opening identity."
+  @spec replace_context(t(), term()) :: t()
+  def replace_context(%__MODULE__{} = prompt, context), do: %{prompt | context: context}
+
   @doc "Returns display text and its grapheme cursor without exposing sensitive input."
   @spec render_data(t()) :: {String.t(), String.t(), non_neg_integer()}
   def render_data(%__MODULE__{sensitive: true, label: label, text: text, cursor: cursor}) do
