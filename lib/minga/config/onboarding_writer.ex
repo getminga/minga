@@ -196,13 +196,19 @@ defmodule Minga.Config.OnboardingWriter do
   defp replace_comment_bounded_block(existing, comments, block) do
     with %{line: begin_line} <-
            Enum.find(comments, fn
-             %{column: 1, text: text} -> Regex.match?(@begin_marker_regex, text)
-             _other -> false
+             %{column: 1, text: text} ->
+               Regex.match?(@begin_marker_regex, trim_trailing_horizontal(text))
+
+             _other ->
+               false
            end),
          %{line: end_line} <-
            Enum.find(comments, fn
-             %{line: line, column: 1, text: @end_marker} -> line > begin_line
-             _other -> false
+             %{line: line, column: 1, text: text} ->
+               line > begin_line and trim_trailing_horizontal(text) == @end_marker
+
+             _other ->
+               false
            end) do
       newlines = :binary.matches(existing, "\n")
       start_offset = line_start_offset(newlines, begin_line)
@@ -214,6 +220,9 @@ defmodule Minga.Config.OnboardingWriter do
       _not_found -> :not_found
     end
   end
+
+  @spec trim_trailing_horizontal(String.t()) :: String.t()
+  defp trim_trailing_horizontal(text), do: String.replace(text, ~r/[ \t]+$/, "")
 
   @spec replace_regex_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
   defp replace_regex_bounded_block(existing, block) do

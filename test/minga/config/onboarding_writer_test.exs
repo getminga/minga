@@ -153,6 +153,26 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
+
+    test "replaces markers that have trailing spaces or tabs" do
+      existing =
+        "# BEGIN minga onboarding (managed by :setup)  \t\n" <>
+          "set :theme, :catppuccin_frappe\n" <>
+          "# END minga onboarding\t  \n"
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, merged)
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do
