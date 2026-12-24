@@ -170,7 +170,8 @@ version = "2.0.0"
 # protocol_version 126 (#6045, #6054, #6056, #6057) extends gui_structured_list (0xBB) for Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars (instance_id, sidebar/strip placements, status, height_percent, marked/anchor/scroll state, subtitle/footer_caption, controls, banner, first_retained_id, append mode replace_rows = 2, hierarchy/icon/samples/actions on rows) and adds surface_action_payload (0x8A).
 # protocol_version 127 (#6093) specifies Home Hub v3 on gui_empty_state (0xA5, version tag 3, keeping len16 framing and v2 transition compatibility), adds window-level gui_new_project_modal (0xBD, len32), and adds Home composer and New project modal gui_action sub-opcodes (0x8B..0x93).
 # protocol_version 128 (#6085) adds gui_onboarding (0xBE, len32) with flat Aeneas-translatable structures (including ConfigPreviewLine, ordered step list, draft options, custom_font_status, save_error, macOS-only font_zoom_hint, and live workflow preview rows) and outbound onboarding gui_action sub-opcodes (0x94..0xA2).
-protocol_version = 128
+# protocol_version 129 (#6045) reserves singleton surface IDs 192..255 on surface_action (0x89) and surface_action_payload (0x8A) (192 empty_state, 193 new_project_modal, 194 onboarding, each using singleton offer = 1), narrows popover_card_surface to 128..191, and switches frontends from 0x8B..0xA2 to 0x89/0x8A while legacy decoders remain until retirement.
+protocol_version = 129
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1915,9 +1916,10 @@ value = 0x88
 
 # Generic semantic intent from a shared UI surface (#6045, #6046, #6058).
 # Payload: surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64).
-# surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, and 128..255 belong to popover_card_surface.
+# surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, 128..191 belong to popover_card_surface, and 192..255 belong to dedicated singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding, each sent with singleton offer = 1).
 # For structured lists, offer(u64) uniquely identifies the displayed list instance among all concurrently displayed instances sharing surface_id (because surface_action omits instance_id); well-known action_id values "close", "lsp_restart", "lsp_info", and "tool_manage" require row_id == 0, "visit" requires row_id > 0, and "resize" requires row_id in 10..60 (clamped integer height percentage for resizable surfaces such as Output).
 # For popover cards, offer(u64) uniquely identifies the displayed card instance among all concurrently displayed cards sharing surface_id (because surface_action omits card_id); well-known action_id values "open", "actions", "focus", "copy", and "close" require row_id == 0, "link" requires row_id > 0, and extension panels may send custom non-empty action_id values with optional row_id.
+# For singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding), senders pass offer = 1; Home Hub unit actions ("composer_submit", "composer_insert_newline", "pick_model", "review") require row_id == 0 and "composer_focus" requires row_id in 0..1; New project modal actions ("submit", "cancel") require row_id == 0; onboarding unit actions ("next", "back", "finish", "skip", "cancel", "copy_config_preview") require row_id == 0, boolean/model actions ("set_editing_model", "custom_font_focus", "set_font_ligatures") require row_id in 0..1, and "set_font_size" requires row_id in 0..255.
 # Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler unless the target surface handles them (such as extension panels).
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions.
 [[gui_actions]]
@@ -1926,9 +1928,10 @@ value = 0x89
 
 # Payload-bearing semantic intent from a shared UI surface (#6045, #6054, #6056, #6057).
 # Payload: surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) + aux_id(u64) + payload(string16).
+# surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, 128..191 belong to popover_card_surface, and 192..255 belong to dedicated singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding, each sent with singleton offer = 1).
 # Because surface_action_payload omits instance_id (and card_id), (surface_id, offer) uniquely identifies the target instance across all concurrently displayed instances sharing surface_id.
 # Payloads with offer == 0 or an empty action_id are malformed.
-# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), and custom extension sidebars.
+# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), custom extension sidebars, Home Hub (composer_change), New project modal (change), and onboarding (select_step with 1..255 byte payload, set_theme, set_font_family, custom_font_change, set_available_fonts; all require row_id == 0 and aux_id == 0).
 [[gui_actions]]
 name = "surface_action_payload"
 value = 0x8A
@@ -3115,7 +3118,7 @@ fields = [
   { name = "actions", type = "counted_array", count_type = "u8", element = "structured_list_control" },
 ]
 
-# Identifies which shared popover card surface a gui_popover_card command or surface_action targets. Values are disjoint from structured_list_surface (0..127).
+# Identifies which shared popover card surface a gui_popover_card command or surface_action targets. Values occupy 128..191, disjoint from structured_list_surface (0..127) and dedicated singleton surfaces (192..255).
 [[enums]]
 name = "popover_card_surface"
 repr = "u8"

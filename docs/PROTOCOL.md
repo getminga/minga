@@ -1169,6 +1169,8 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
 
+Version 129 (#6045) reserves singleton surface IDs `192..255` on `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`) for Home Hub (`192`, `empty_state`), New project modal (`193`, `new_project_modal`), and `Servus.` onboarding (`194`, `onboarding`), each sent with singleton `offer = 1`, narrows `popover_card_surface` to `128..191`, and switches frontend senders from `0x8B..0xA2` to `0x89`/`0x8A`. Legacy `0x8B..0xA2` decoders stay temporarily until retirement while incompatible `v128` vs `v129` peers are rejected by the `ready` handshake.
+
 Version 127 (#6093) specifies Home Hub v3 on `gui_empty_state` (`0xA5`, payload version `3`, keeping `len16` framing and deprecated version `2` transition compatibility), adds the window-level `gui_new_project_modal` (`0xBD`, `len32`) opcode, and adds outbound Home composer, review, model-pick, and New project modal `gui_action` kinds (`0x8B`–`0x93`).
 
 Version 128 (#6085) adds `gui_onboarding` (`0xBE`, `len32`) with flat Aeneas-translatable structures (including `ConfigPreviewLine`, extensible ordered step list, editing model and theme/font drafts, `custom_font_status`, `save_error`, macOS-only `font_zoom_hint`, and live workflow preview rows) and adds outbound onboarding `gui_action` kinds (`0x94`–`0xA2`).
