@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import SwiftUI
 import Testing
@@ -399,6 +400,208 @@ struct FocusReplayWindowTests {
         #expect(selectedID() == 80)
     }
 
+    @Test("Onboarding Appearance supports Tab traversal, native font-field handoff, reopen font reporting, and accessibility scoping")
+    func onboardingAppearanceKeyboardReopenAndAccessibility() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_appearance_a11y_keyboard")
+        defer { application.close() }
+        // SwiftUI builds AccessibilityNode trees only once the process asks for accessibility.
+        _ = AXUIElementSetAttributeValue(
+            AXUIElementCreateApplication(getpid()),
+            "AXManualAccessibility" as CFString,
+            kCFBooleanTrue
+        )
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        try await context.waitUntilAttached()
+
+        let editor = context.editor
+        let host = context.host
+        let window = context.window
+        let gui = context.gui
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        func fontReportCount() -> Int {
+            actions.snapshot().filter {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }.count
+        }
+
+        func sendKey(keyCode: UInt16, chars: String, shift: Bool = false) {
+            let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func allAXNodes(in root: NSView) -> [AnyObject] {
+            var visited: [AnyObject] = []
+            var seen: Set<ObjectIdentifier> = []
+            func walk(_ element: AnyObject, depth: Int) {
+                guard depth < 64 else { return }
+                let id = ObjectIdentifier(element)
+                guard seen.insert(id).inserted else { return }
+                visited.append(element)
+                let children = (element.accessibilityChildren?() ?? nil) ?? []
+                for child in children {
+                    walk(child as AnyObject, depth: depth + 1)
+                }
+                if let view = element as? NSView, !view.isHidden, !view.isAccessibilityHidden() {
+                    for subview in view.subviews where !subview.isHidden && !subview.isAccessibilityHidden() {
+                        walk(subview, depth: depth + 1)
+                    }
+                }
+            }
+            walk(root, depth: 0)
+            return visited
+        }
+
+        func axLabels(in root: NSView) -> [String] {
+            var labels: [String] = []
+            for node in allAXNodes(in: root) {
+                if let label = (node.accessibilityLabel?() ?? nil), !label.isEmpty {
+                    labels.append(label)
+                }
+                if let title = (node.accessibilityTitle?() ?? nil), !title.isEmpty {
+                    labels.append(title)
+                }
+            }
+            return labels
+        }
+
+        func axValue(labeled target: String, in root: NSView) -> String? {
+            let valueSelector = #selector(NSAccessibilityProtocol.accessibilityValue)
+            for node in allAXNodes(in: root) {
+                let label = (node.accessibilityLabel?() ?? nil) ?? ""
+                let title = (node.accessibilityTitle?() ?? nil) ?? ""
+                guard label == target || title == target else { continue }
+                if let obj = node as? NSObject, obj.responds(to: valueSelector),
+                   let value = obj.perform(valueSelector)?.takeUnretainedValue() as? String {
+                    return value
+                }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        // Open onboarding on Appearance with custom font selected so all controls are mounted.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: true,
+            customFontText: "Menlo",
+            customFontFocused: false,
+            customFontStatus: 1,
+            customFontStatusText: "Found on this machine"
+        ))
+        try await waitUntil("initial font report") { fontReportCount() == 1 }
+
+        // A state update while visible must not resend available fonts.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_latte",
+            customFontSelected: true,
+            customFontText: "Menlo",
+            customFontFocused: false,
+            customFontStatus: 1,
+            customFontStatusText: "Found on this machine"
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(fontReportCount() == 1)
+
+        // Accessibility: font controls are named (with value on font dropdown), and the covered editor pane is unreachable.
+        try await waitUntil("ax labels: \(axLabels(in: host))") {
+            let labels = axLabels(in: host)
+            return labels.contains("Editor font")
+                && labels.contains("Font size")
+                && labels.contains("Custom font family")
+                && labels.contains("Ligatures")
+                && labels.contains("Copy config.exs")
+                && !labels.contains("Editor pane 1")
+        }
+        #expect(axValue(labeled: "Editor font", in: host) == "Custom font…")
+
+        // Tab from the production window's initial editor focus traverses through Appearance controls.
+        // Order: theme(0..2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease -> customFontField -> copy -> back -> next -> steps -> skip
+        sendKey(keyCode: 48, chars: "\t") // theme 0 (catppuccin_frappe)
+        sendKey(keyCode: 49, chars: " ") // activates theme 0
+        try await waitUntil("theme 0 activation; actions=\(actions.snapshot())") { actions.snapshot().contains(.onboardingSetTheme(themeID: "catppuccin_frappe")) }
+
+        sendKey(keyCode: 48, chars: "\t") // theme 1
+        sendKey(keyCode: 48, chars: "\t") // theme 2
+        sendKey(keyCode: 48, chars: "\t") // ligatures
+        sendKey(keyCode: 49, chars: " ") // toggles ligatures
+        try await waitUntil("ligatures toggle; actions=\(actions.snapshot())") { actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false)) }
+
+        sendKey(keyCode: 48, chars: "\t") // fontPicker
+        sendKey(keyCode: 125, chars: "") // Down arrow cycles font
+        try await waitUntil("font cycle; actions=\(actions.snapshot())") {
+            actions.snapshot().contains {
+                if case .onboardingSetFontFamily = $0 { return true }
+                return false
+            }
+        }
+
+        sendKey(keyCode: 48, chars: "\t") // fontSizeDecrease
+        sendKey(keyCode: 48, chars: "\t") // fontSizeField
+        try await waitUntil("fontSizeField focus") {
+            let field = nativeFields(in: host).first { $0.accessibilityIdentifier() == "onboarding.fontSize" }
+            guard let field else { return false }
+            return window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Tab leaves fontSizeField -> fontSizeIncrease -> customFontField.
+        sendKey(keyCode: 48, chars: "\t") // leaves fontSizeField -> fontSizeIncrease
+        try await waitUntil("tab out of fontSizeField") {
+            let field = nativeFields(in: host).first { $0.accessibilityIdentifier() == "onboarding.fontSize" }
+            guard let field else { return true }
+            return window.firstResponder !== field && window.firstResponder !== field.currentEditor()
+        }
+        sendKey(keyCode: 48, chars: "\t") // customFontField
+        try await waitUntil("customFontField focus; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingCustomFontFocus(focused: true))
+        }
+
+        // Dismissing and reopening :setup in the SAME ContentView must report fonts again (count == 2)
+        // and restore accessibility to the covered editor pane.
+        gui.onboardingState.hide()
+        try await waitUntil("onboarding hidden and editor accessible; labels=\(axLabels(in: host))") {
+            !gui.onboardingState.visible && axLabels(in: host).contains("Editor pane 1")
+        }
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
+        try await waitUntil("reopen font report") { fontReportCount() == 2 }
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }
@@ -740,7 +943,7 @@ private final class FocusReplayWindowContext {
     let window: NSWindow
     var firstFrameRendered = false
 
-    init(chrome: WindowChrome = .preview) throws {
+    init(chrome: WindowChrome = .preview, onOutboundAction: (@Sendable (OutboundAction) -> Void)? = nil) throws {
         _ = NSApplication.shared
         let gui = GUIState()
         let bridge = FocusReplayBridge()
@@ -760,7 +963,10 @@ private final class FocusReplayWindowContext {
         }
         let renderer = try #require(CoreTextMetalRenderer(factories: factories))
         renderer.setupRenderers(fontManager: font)
-        let encoder = ClosureOutboundActionEncoder { _ in .accepted }
+        let encoder = ClosureOutboundActionEncoder { action in
+            onOutboundAction?(action)
+            return .accepted
+        }
         let editor = EditorNSView(encoder: encoder, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: font)
         editor.editorInput = gui.editorInput
         bridge.editor = editor
@@ -829,4 +1035,21 @@ private struct FocusReplayEditorSurface: NSViewRepresentable {
     let editor: EditorNSView
     func makeNSView(context: Context) -> EditorNSView { editor }
     func updateNSView(_ nsView: EditorNSView, context: Context) { nsView.swiftUIUpdateDidOccur() }
+}
+
+private final class RecordedOutboundActions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var actions: [OutboundAction] = []
+
+    func append(_ action: OutboundAction) {
+        lock.lock()
+        actions.append(action)
+        lock.unlock()
+    }
+
+    func snapshot() -> [OutboundAction] {
+        lock.lock()
+        defer { lock.unlock() }
+        return actions
+    }
 }

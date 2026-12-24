@@ -66,6 +66,9 @@ extension EditorNSView {
     }
 
     package override func accessibilityChildren() -> [Any]? {
+        if dispatcher.guiState.onboardingState.visible {
+            return []
+        }
         var children: [Any] = accessibilityPaneElements().map { $0 as Any }
         children.append(contentsOf: mingaCursorButtons.values.map { $0 as Any })
         return children
@@ -80,6 +83,9 @@ extension EditorNSView {
     }
 
     package override func isAccessibilityElement() -> Bool {
+        if dispatcher.guiState.onboardingState.visible {
+            return false
+        }
         return true
     }
 

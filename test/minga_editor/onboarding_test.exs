@@ -368,6 +368,30 @@ defmodule MingaEditor.OnboardingTest do
         assert current_onboarding(next).custom_font_text == "SF Mono"
       end
     end
+
+    test "j/k and arrow keys cycle bundled themes on Appearance when no text input is focused" do
+      ctx = start_editor("")
+
+      st =
+        open_setup(state(ctx))
+        |> OnboardingCommands.select_step(:appearance)
+        |> OnboardingCommands.set_theme(:catppuccin_frappe)
+
+      {:handled, st} = OnboardingInput.handle_key(st, ?j, 0)
+      assert current_onboarding(st).theme == :catppuccin_latte
+
+      {:handled, st} = OnboardingInput.handle_key(st, 0xF701, 0)
+      assert current_onboarding(st).theme == :astrodark
+
+      {:handled, st} = OnboardingInput.handle_key(st, ?j, 0)
+      assert current_onboarding(st).theme == :catppuccin_frappe
+
+      {:handled, st} = OnboardingInput.handle_key(st, ?k, 0)
+      assert current_onboarding(st).theme == :astrodark
+
+      {:handled, st} = OnboardingInput.handle_key(st, 0xF700, 0)
+      assert current_onboarding(st).theme == :catppuccin_latte
+    end
   end
 
   describe "platform-gated copy and shortcuts" do

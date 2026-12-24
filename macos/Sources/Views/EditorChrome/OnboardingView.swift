@@ -36,9 +36,11 @@ public struct OnboardingView: View {
     public let sendAction: ViewActionHandler<Action>?
 
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var focusPolicy
     @State private var didReportFonts = false
     @State private var hoveredChoiceID: UInt8?
     @State private var hoveredThemeID: String?
+    @State private var keyboard = OnboardingKeyboardController()
 
     public init(state: OnboardingState, sendAction: ViewActionHandler<Action>?) {
         self.state = state
@@ -71,81 +73,110 @@ public struct OnboardingView: View {
     }
 
     public var body: some View {
-        if state.visible,
-           let header = state.header,
-           let keys = state.keys,
-           let appearance = state.appearance,
-           let nav = state.nav {
-            GeometryReader { proxy in
-                let paneWidth = proxy.size.width
-                let isNarrow = paneWidth < OnboardingMetrics.collapseWidth
-                let availableInner = max(0, paneWidth - OnboardingMetrics.shellPaddingH * 2)
-                let contentWidth = min(availableInner, OnboardingMetrics.maxWidth)
+        let _ = keyboard.sync(state: state, sendAction: sendAction)
+        ZStack {
+            // Keeps visibility observers mounted across `state.visible` transitions
+            // when `ContentView` retains the same `OnboardingView` instance.
+            Color.clear
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
-                VStack(spacing: 0) {
-                    OnboardingHeaderZone(
-                        state: state,
-                        header: header,
-                        nav: nav,
-                        contentWidth: contentWidth,
-                        isNarrow: isNarrow,
-                        sendAction: sendAction
-                    )
+            if state.visible,
+               let header = state.header,
+               let keys = state.keys,
+               let appearance = state.appearance,
+               let nav = state.nav {
+                GeometryReader { proxy in
+                    let paneWidth = proxy.size.width
+                    let isNarrow = paneWidth < OnboardingMetrics.collapseWidth
+                    let availableInner = max(0, paneWidth - OnboardingMetrics.shellPaddingH * 2)
+                    let contentWidth = min(availableInner, OnboardingMetrics.maxWidth)
 
-                    ScrollView(.vertical) {
-                        Group {
-                            if activeStepID == "appearance" {
-                                OnboardingAppearanceStepView(
-                                    appearance: appearance,
-                                    configPreviewLines: state.configPreviewLines,
-                                    contentWidth: contentWidth,
-                                    isNarrow: isNarrow,
-                                    hoveredThemeID: $hoveredThemeID,
-                                    sendAction: sendAction
-                                )
-                            } else {
-                                OnboardingKeysStepView(
-                                    keys: keys,
-                                    contentWidth: contentWidth,
-                                    isNarrow: isNarrow,
-                                    hoveredChoiceID: $hoveredChoiceID,
-                                    sendAction: sendAction
-                                )
+                    VStack(spacing: 0) {
+                        OnboardingHeaderZone(
+                            state: state,
+                            header: header,
+                            nav: nav,
+                            contentWidth: contentWidth,
+                            isNarrow: isNarrow,
+                            keyboard: keyboard,
+                            sendAction: sendAction
+                        )
+
+                        ScrollView(.vertical) {
+                            Group {
+                                if activeStepID == "appearance" {
+                                    OnboardingAppearanceStepView(
+                                        appearance: appearance,
+                                        configPreviewLines: state.configPreviewLines,
+                                        contentWidth: contentWidth,
+                                        isNarrow: isNarrow,
+                                        hoveredThemeID: $hoveredThemeID,
+                                        keyboard: keyboard,
+                                        sendAction: sendAction
+                                    )
+                                } else {
+                                    OnboardingKeysStepView(
+                                        keys: keys,
+                                        contentWidth: contentWidth,
+                                        isNarrow: isNarrow,
+                                        hoveredChoiceID: $hoveredChoiceID,
+                                        keyboard: keyboard,
+                                        sendAction: sendAction
+                                    )
+                                }
                             }
+                            .frame(width: contentWidth, alignment: .leading)
+                            .padding(.horizontal, OnboardingMetrics.shellPaddingH)
+                            .padding(.top, OnboardingMetrics.bodyPaddingTop)
+                            .padding(.bottom, OnboardingMetrics.bodyPaddingBottom)
+                            .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .frame(width: contentWidth, alignment: .leading)
-                        .padding(.horizontal, OnboardingMetrics.shellPaddingH)
-                        .padding(.top, OnboardingMetrics.bodyPaddingTop)
-                        .padding(.bottom, OnboardingMetrics.bodyPaddingBottom)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    .scrollIndicators(.never)
-                    .anatomyPart("onboarding.body")
+                        .scrollIndicators(.never)
+                        .anatomyPart("onboarding.body")
 
-                    OnboardingFooterZone(
-                        state: state,
-                        nav: nav,
-                        contentWidth: contentWidth,
-                        sendAction: sendAction
-                    )
+                        OnboardingFooterZone(
+                            state: state,
+                            nav: nav,
+                            contentWidth: contentWidth,
+                            keyboard: keyboard,
+                            sendAction: sendAction
+                        )
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.roleColor(.surface))
+                    .anatomyPart("onboarding.shell")
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.roleColor(.surface))
-                .anatomyPart("onboarding.shell")
-            }
-            .onAppear {
-                reportAvailableFontsIfNeeded()
-            }
-            .onChange(of: state.visible) { wasVisible, isVisible in
-                if !wasVisible && isVisible {
-                    didReportFonts = false
-                    reportAvailableFontsIfNeeded()
-                } else if !isVisible {
-                    didReportFonts = false
+                .onDisappear {
+                    handleVisibilityChange(false)
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("\(Voice.welcome) setup")
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("\(Voice.welcome) setup")
+        }
+        .onAppear {
+            handleVisibilityChange(state.visible)
+        }
+        .onChange(of: state.visible) { _, isVisible in
+            handleVisibilityChange(isVisible)
+        }
+        .onChange(of: activeStepID) { _, _ in
+            keyboard.focusedControl = nil
+        }
+        .onDisappear {
+            keyboard.unregister(from: focusPolicy)
+        }
+    }
+
+    private func handleVisibilityChange(_ isVisible: Bool) {
+        if isVisible {
+            keyboard.register(on: focusPolicy)
+            reportAvailableFontsIfNeeded()
+        } else {
+            didReportFonts = false
+            keyboard.focusedControl = nil
+            keyboard.unregister(from: focusPolicy)
         }
     }
 
@@ -163,6 +194,262 @@ public struct OnboardingView: View {
     }
 }
 
+// MARK: - Modal Keyboard Traversal Controller
+
+@MainActor
+@Observable
+final class OnboardingKeyboardController {
+    enum Control: Equatable, Hashable {
+        case editingModel(UInt8)
+        case theme(String)
+        case ligatures
+        case fontPicker
+        case fontSizeDecrease
+        case fontSizeField
+        case fontSizeIncrease
+        case customFontField
+        case copyConfigPreview
+        case back
+        case next
+        case step(String)
+        case skip
+    }
+
+    var focusedControl: Control?
+    var fontSizeFocusRequestID: Int = 0
+    var customFontFocusRequestID: Int = 0
+
+    @ObservationIgnored private let handlerID = UUID()
+    @ObservationIgnored private var state: OnboardingState?
+    @ObservationIgnored private var sendAction: ViewActionHandler<OnboardingView.Action>?
+    @ObservationIgnored var openFontMenu: (() -> Void)?
+
+    func sync(state: OnboardingState, sendAction: ViewActionHandler<OnboardingView.Action>?) {
+        self.state = state
+        self.sendAction = sendAction
+    }
+
+    func register(on policy: (any EditorFocusControlling)?) {
+        policy?.registerModalKeyHandler(handlerID) { [weak self] event in
+            self?.handleKeyDown(event) ?? false
+        }
+    }
+
+    func unregister(from policy: (any EditorFocusControlling)?) {
+        policy?.unregisterModalKeyHandler(handlerID)
+    }
+
+    func orderedControls() -> [Control] {
+        guard let state, state.visible,
+              let keys = state.keys,
+              let appearance = state.appearance,
+              let nav = state.nav else { return [] }
+        var controls: [Control] = []
+        let activeID: String
+        let stepIndex = Int(state.stepIndex)
+        if state.steps.indices.contains(stepIndex) {
+            activeID = state.steps[stepIndex].id
+        } else {
+            activeID = "keys"
+        }
+
+        if activeID == "appearance" {
+            for option in appearance.themeOptions {
+                controls.append(.theme(option.id))
+            }
+            controls.append(.ligatures)
+            controls.append(.fontPicker)
+            if Int(appearance.fontSize) > OnboardingView.minFontSize {
+                controls.append(.fontSizeDecrease)
+            }
+            controls.append(.fontSizeField)
+            if Int(appearance.fontSize) < OnboardingView.maxFontSize {
+                controls.append(.fontSizeIncrease)
+            }
+            if appearance.customFontSelected {
+                controls.append(.customFontField)
+            }
+            if !state.configPreviewLines.isEmpty {
+                controls.append(.copyConfigPreview)
+            }
+        } else {
+            for option in keys.options {
+                controls.append(.editingModel(option.id))
+            }
+        }
+
+        if nav.canBack && !nav.backLabel.isEmpty {
+            controls.append(.back)
+        }
+        if nav.canNext {
+            controls.append(.next)
+        }
+        for step in state.steps {
+            controls.append(.step(step.id))
+        }
+        if !nav.skipLabel.isEmpty {
+            controls.append(.skip)
+        }
+        return controls
+    }
+
+    func advanceFocus(backward: Bool) {
+        let controls = orderedControls()
+        guard !controls.isEmpty else {
+            focusedControl = nil
+            return
+        }
+        let nextIndex: Int
+        if let current = focusedControl, let idx = controls.firstIndex(of: current) {
+            nextIndex = (idx + (backward ? -1 : 1) + controls.count) % controls.count
+        } else {
+            nextIndex = backward ? controls.count - 1 : 0
+        }
+        let target = controls[nextIndex]
+        focusedControl = target
+        if target == .fontSizeField {
+            fontSizeFocusRequestID &+= 1
+        } else if target == .customFontField {
+            customFontFocusRequestID &+= 1
+            sendAction?(.customFontFocus(true))
+        }
+    }
+
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard let state, state.visible else { return false }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let forbiddenMods: NSEvent.ModifierFlags = [.command, .control, .option]
+
+        // Tab / Shift+Tab traverses all interactive controls on the active step.
+        if event.keyCode == 48, mods.intersection(forbiddenMods).isEmpty {
+            let backward = mods.contains(.shift)
+            advanceFocus(backward: backward)
+            return true
+        }
+
+        // Space or Return activates the currently focused control.
+        if mods.isEmpty, (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76),
+           let focusedControl {
+            return activate(focusedControl, state: state)
+        }
+
+        // Up/Down or j/k on Appearance cycles themes, font picker options, or font size.
+        let isDown = event.keyCode == 125 || (mods.isEmpty && event.charactersIgnoringModifiers == "j")
+        let isUp = event.keyCode == 126 || (mods.isEmpty && event.charactersIgnoringModifiers == "k")
+        if mods.intersection(forbiddenMods).isEmpty, isDown || isUp,
+           activeStepID(for: state) == "appearance",
+           let appearance = state.appearance {
+            let delta = isDown ? 1 : -1
+            switch focusedControl {
+            case .fontPicker:
+                cycleFont(appearance: appearance, delta: delta)
+                return true
+            case .fontSizeDecrease, .fontSizeIncrease:
+                let step = isUp ? 1 : -1
+                let next = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(appearance.fontSize) + step))
+                sendAction?(.setFontSize(UInt8(next)))
+                return true
+            case .theme, nil:
+                cycleTheme(appearance: appearance, delta: delta)
+                return true
+            default:
+                // Consume so j/k/arrows never leak to the BEAM and silently change the theme
+                // while focus sits on a non-cycling control (Ligatures, Copy, Back, Next, Step, Skip).
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private func activeStepID(for state: OnboardingState) -> String {
+        let index = Int(state.stepIndex)
+        guard state.steps.indices.contains(index) else { return "keys" }
+        return state.steps[index].id
+    }
+
+    private func activate(_ control: Control, state: OnboardingState) -> Bool {
+        guard let appearance = state.appearance, let nav = state.nav else { return false }
+        switch control {
+        case .editingModel(let id):
+            sendAction?(.setEditingModel(id))
+            return true
+        case .theme(let id):
+            sendAction?(.setTheme(id))
+            return true
+        case .ligatures:
+            sendAction?(.setFontLigatures(!appearance.fontLigatures))
+            return true
+        case .fontPicker:
+            openFontMenu?()
+            return true
+        case .fontSizeDecrease:
+            let next = max(OnboardingView.minFontSize, Int(appearance.fontSize) - 1)
+            sendAction?(.setFontSize(UInt8(next)))
+            return true
+        case .fontSizeIncrease:
+            let next = min(OnboardingView.maxFontSize, Int(appearance.fontSize) + 1)
+            sendAction?(.setFontSize(UInt8(next)))
+            return true
+        case .fontSizeField, .customFontField:
+            return false
+        case .copyConfigPreview:
+            sendAction?(.copyConfigPreview)
+            return true
+        case .back:
+            sendAction?(.back)
+            return true
+        case .next:
+            let index = Int(state.stepIndex)
+            let isFinal = !state.steps.isEmpty && index >= state.steps.count - 1
+            sendAction?(isFinal ? .finish : .next)
+            return true
+        case .step(let id):
+            sendAction?(.selectStep(id))
+            return true
+        case .skip:
+            sendAction?(nav.skipLabel == "Cancel" ? .cancel : .skip)
+            return true
+        }
+    }
+
+    private func cycleTheme(appearance: OnboardingAppearanceSection, delta: Int) {
+        let options = appearance.themeOptions
+        guard !options.isEmpty else { return }
+        let current = options.firstIndex(where: \.selected) ?? 0
+        let next = (current + delta + options.count) % options.count
+        let id = options[next].id
+        focusedControl = .theme(id)
+        sendAction?(.setTheme(id))
+    }
+
+    private func cycleFont(appearance: OnboardingAppearanceSection, delta: Int) {
+        var entries: [String] = appearance.fontOptions.map(\.name)
+        entries.append("") // Custom font…
+        guard !entries.isEmpty else { return }
+        let current: Int
+        if appearance.customFontSelected {
+            current = entries.count - 1
+        } else {
+            current = appearance.fontOptions.firstIndex(where: \.selected) ?? 0
+        }
+        let next = (current + delta + entries.count) % entries.count
+        let family = entries[next]
+        sendAction?(.setFontFamily(family))
+    }
+}
+
+private extension View {
+    func onboardingFocusRing(active: Bool, cornerRadius: CGFloat, color: Color) -> some View {
+        overlay(
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(color, lineWidth: OnboardingMetrics.focusRingWidth)
+                .opacity(active ? 1 : 0)
+                .allowsHitTesting(false)
+        )
+    }
+}
+
 // MARK: - Header & Stepper Zone
 
 private struct OnboardingHeaderZone: View {
@@ -171,6 +458,7 @@ private struct OnboardingHeaderZone: View {
     let nav: OnboardingNav
     let contentWidth: CGFloat
     let isNarrow: Bool
+    let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -185,6 +473,7 @@ private struct OnboardingHeaderZone: View {
                 OnboardingStepperView(
                     steps: state.steps,
                     activeIndex: Int(state.stepIndex),
+                    keyboard: keyboard,
                     sendAction: sendAction
                 )
             }
@@ -269,6 +558,7 @@ private struct OnboardingHeaderZone: View {
         .buttonStyle(.plain)
         .pointingHandCursor(isEnabled: true)
         .fixedSize(horizontal: true, vertical: false)
+        .onboardingFocusRing(active: keyboard.focusedControl == .skip, cornerRadius: Radius.md, color: theme.roleColor(.focus))
         .anatomyPart("onboarding.skip", text: nav.skipLabel, font: .body)
     }
 
@@ -305,6 +595,7 @@ private struct OnboardingHeaderZone: View {
 private struct OnboardingStepperView: View {
     let steps: [OnboardingStep]
     let activeIndex: Int
+    let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -367,6 +658,7 @@ private struct OnboardingStepperView: View {
         }
         .buttonStyle(.plain)
         .pointingHandCursor(isEnabled: true)
+        .onboardingFocusRing(active: keyboard.focusedControl == .step(step.id), cornerRadius: OnboardingMetrics.cardRadius, color: theme.roleColor(.focus))
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .anatomyPart("onboarding.step", text: step.label, font: .body)
     }
@@ -404,6 +696,7 @@ private struct OnboardingKeysStepView: View {
     let contentWidth: CGFloat
     let isNarrow: Bool
     @Binding var hoveredChoiceID: UInt8?
+    let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -538,6 +831,7 @@ private struct OnboardingKeysStepView: View {
             }
         }
         .pointingHandCursor(isEnabled: true)
+        .onboardingFocusRing(active: keyboard.focusedControl == .editingModel(option.id), cornerRadius: OnboardingMetrics.cardRadius, color: theme.roleColor(.focus))
         .accessibilityAddTraits(option.selected ? .isSelected : [])
         .anatomyPart("onboarding.choiceCard", text: option.title, font: .title)
     }
@@ -666,6 +960,7 @@ private struct OnboardingAppearanceStepView: View {
     let contentWidth: CGFloat
     let isNarrow: Bool
     @Binding var hoveredThemeID: String?
+    let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -709,7 +1004,7 @@ private struct OnboardingAppearanceStepView: View {
                 }
             }
 
-            OnboardingFontCard(appearance: appearance, sendAction: sendAction)
+            OnboardingFontCard(appearance: appearance, keyboard: keyboard, sendAction: sendAction)
         }
         .anatomyPart("onboarding.appearanceForm")
     }
@@ -781,6 +1076,7 @@ private struct OnboardingAppearanceStepView: View {
             }
         }
         .pointingHandCursor(isEnabled: true)
+        .onboardingFocusRing(active: keyboard.focusedControl == .theme(option.id), cornerRadius: OnboardingMetrics.cardRadius, color: theme.roleColor(.focus))
         .accessibilityAddTraits(option.selected ? .isSelected : [])
         .anatomyPart("onboarding.themeCard", text: option.label, font: .emphasis)
     }
@@ -795,7 +1091,7 @@ private struct OnboardingAppearanceStepView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if !configPreviewLines.isEmpty {
-                OnboardingConfigPreviewCard(lines: configPreviewLines, sendAction: sendAction)
+                OnboardingConfigPreviewCard(lines: configPreviewLines, keyboard: keyboard, sendAction: sendAction)
             }
         }
         .anatomyPart("onboarding.appearancePreview")
@@ -804,6 +1100,7 @@ private struct OnboardingAppearanceStepView: View {
 
 struct OnboardingFontCard: View {
     let appearance: OnboardingAppearanceSection
+    let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -811,6 +1108,7 @@ struct OnboardingFontCard: View {
     @State private var fontSizeDraft: String = ""
     @State private var isCustomFontEditing: Bool = false
     @State private var isFontSizeEditing: Bool = false
+    @State private var menuAnchor = OnboardingFontMenuBox()
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
@@ -830,6 +1128,12 @@ struct OnboardingFontCard: View {
         .onAppear {
             customFontDraft = appearance.customFontText
             fontSizeDraft = "\(appearance.fontSize)"
+            keyboard.openFontMenu = { [menuAnchor] in
+                menuAnchor.popUp()
+            }
+        }
+        .onDisappear {
+            keyboard.openFontMenu = nil
         }
         .onChange(of: appearance.customFontText) { _, newValue in
             if !isCustomFontEditing && customFontDraft != newValue {
@@ -899,6 +1203,9 @@ struct OnboardingFontCard: View {
         }
         .buttonStyle(.plain)
         .pointingHandCursor(isEnabled: true)
+        .onboardingFocusRing(active: keyboard.focusedControl == .ligatures, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
+        .accessibilityLabel("Ligatures")
+        .accessibilityValue(appearance.fontLigatures ? "On" : "Off")
         .accessibilityAddTraits(appearance.fontLigatures ? .isSelected : [])
     }
 
@@ -910,62 +1217,69 @@ struct OnboardingFontCard: View {
     }
 
     private var fontDropdown: some View {
-        HStack(spacing: Spacing.md) {
-            Text(selectedFontDropdownLabel)
-                .font(Typography.font(.body))
-                .foregroundStyle(theme.roleColor(.text))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(Typography.font(.micro, weight: .semibold))
-                .foregroundStyle(theme.roleColor(.textMuted))
-        }
-        .padding(.horizontal, Spacing.md + Spacing.hairline)
-        .frame(maxWidth: .infinity)
-        .frame(height: OnboardingMetrics.segmentedHeight)
-        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
-        .overlay(
-            RoundedRectangle(cornerRadius: Radius.md)
-                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
-        )
-        .overlay {
-            Menu {
-                ForEach(appearance.fontOptions, id: \.name) { option in
-                    Button {
-                        sendAction?(.setFontFamily(option.name))
-                    } label: {
-                        if option.selected {
-                            Label(fontOptionLabel(option), systemImage: "checkmark")
-                        } else {
-                            Text(fontOptionLabel(option))
-                        }
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    sendAction?(.setFontFamily(""))
-                    sendAction?(.customFontFocus(true))
-                } label: {
-                    if appearance.customFontSelected {
-                        Label("Custom font…", systemImage: "checkmark")
-                    } else {
-                        Text("Custom font…")
-                    }
-                }
-            } label: {
-                Color.clear
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        let menuItems = buildFontMenuItems()
+        return Button {
+            keyboard.focusedControl = .fontPicker
+            menuAnchor.popUp()
+        } label: {
+            HStack(spacing: Spacing.md) {
+                Text(selectedFontDropdownLabel)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.roleColor(.text))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(Typography.font(.micro, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .accessibilityHidden(true)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .padding(.horizontal, Spacing.md + Spacing.hairline)
+            .frame(maxWidth: .infinity)
+            .frame(height: OnboardingMetrics.segmentedHeight)
+            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .background {
+            OnboardingFontMenuAnchor(box: menuAnchor, items: menuItems)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity)
-        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        .onboardingFocusRing(active: keyboard.focusedControl == .fontPicker, cornerRadius: Radius.md, color: theme.roleColor(.focus))
         .pointingHandCursor(isEnabled: true)
+        .accessibilityLabel("Editor font")
+        .accessibilityValue(selectedFontDropdownLabel)
+        .accessibilityIdentifier("onboarding.fontPicker")
+    }
+
+    private func buildFontMenuItems() -> [OnboardingFontMenuItem] {
+        var items = appearance.fontOptions.map { option in
+            OnboardingFontMenuItem(
+                title: fontOptionLabel(option),
+                selected: option.selected,
+                isDivider: false
+            ) { [sendAction] in
+                sendAction?(.setFontFamily(option.name))
+            }
+        }
+        items.append(OnboardingFontMenuItem(title: "", selected: false, isDivider: true, action: {}))
+        items.append(OnboardingFontMenuItem(
+            title: "Custom font…",
+            selected: appearance.customFontSelected,
+            isDivider: false
+        ) { [sendAction, keyboard] in
+            sendAction?(.setFontFamily(""))
+            sendAction?(.customFontFocus(true))
+            keyboard.focusedControl = .customFontField
+            keyboard.customFontFocusRequestID &+= 1
+        })
+        return items
     }
 
     static func dropdownLabel(for appearance: OnboardingAppearanceSection) -> String {
@@ -1006,6 +1320,8 @@ struct OnboardingFontCard: View {
             .buttonStyle(.plain)
             .disabled(!canDecrease)
             .pointingHandCursor(isEnabled: canDecrease)
+            .onboardingFocusRing(active: keyboard.focusedControl == .fontSizeDecrease, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
+            .accessibilityLabel("Decrease font size")
 
             Rectangle()
                 .fill(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity))
@@ -1019,19 +1335,32 @@ struct OnboardingFontCard: View {
                     textColor: NSColor(theme.roleColor(.text)),
                     placeholderColor: NSColor(theme.roleColor(.textMuted)),
                     alignment: .right,
-                    wantsFocus: false,
+                    wantsFocus: keyboard.focusedControl == .fontSizeField,
+                    focusRequestID: keyboard.fontSizeFocusRequestID,
+                    accessibilityLabel: "Font size",
+                    accessibilityIdentifier: "onboarding.fontSize",
                     onFocusChange: { editing in
                         isFontSizeEditing = editing
-                        if !editing {
+                        if editing {
+                            keyboard.focusedControl = .fontSizeField
+                        } else {
                             commitFontSizeDraft(forceSend: false)
                         }
                     },
                     onSubmit: {
                         commitFontSizeDraft(forceSend: true)
+                        isFontSizeEditing = false
+                        keyboard.focusedControl = nil
                     },
                     onCancel: {
                         fontSizeDraft = "\(appearance.fontSize)"
                         isFontSizeEditing = false
+                        keyboard.focusedControl = nil
+                    },
+                    onTab: { backward in
+                        commitFontSizeDraft(forceSend: true)
+                        isFontSizeEditing = false
+                        keyboard.advanceFocus(backward: backward)
                     }
                 )
                 .frame(width: Spacing.section, height: Typography.Step.heading.rawValue)
@@ -1039,9 +1368,11 @@ struct OnboardingFontCard: View {
                 Text(verbatim: "pt")
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.roleColor(.textMuted))
+                    .accessibilityHidden(true)
             }
             .frame(width: OnboardingMetrics.stepperFieldWidth, height: OnboardingMetrics.segmentedHeight)
             .background(theme.roleColor(.surface))
+            .onboardingFocusRing(active: keyboard.focusedControl == .fontSizeField, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
 
             Rectangle()
                 .fill(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity))
@@ -1062,6 +1393,8 @@ struct OnboardingFontCard: View {
             .buttonStyle(.plain)
             .disabled(!canIncrease)
             .pointingHandCursor(isEnabled: canIncrease)
+            .onboardingFocusRing(active: keyboard.focusedControl == .fontSizeIncrease, cornerRadius: Radius.sm, color: theme.roleColor(.focus))
+            .accessibilityLabel("Increase font size")
         }
         .background(theme.roleColor(.surfaceBar))
         .clipShape(RoundedRectangle(cornerRadius: Radius.md))
@@ -1095,24 +1428,36 @@ struct OnboardingFontCard: View {
                 textColor: NSColor(theme.roleColor(.text)),
                 placeholderColor: NSColor(theme.roleColor(.textMuted)),
                 alignment: .left,
-                wantsFocus: appearance.customFontFocused,
+                wantsFocus: appearance.customFontFocused || keyboard.focusedControl == .customFontField,
+                focusRequestID: keyboard.customFontFocusRequestID,
+                accessibilityLabel: "Custom font family",
+                accessibilityIdentifier: "onboarding.customFont",
                 onFocusChange: { editing in
                     isCustomFontEditing = editing
+                    if editing {
+                        keyboard.focusedControl = .customFontField
+                    }
                     sendAction?(.customFontFocus(editing))
                 },
                 onTextChange: { newValue in
-                    if newValue != appearance.customFontText {
-                        sendAction?(.customFontChange(newValue))
-                    }
+                    sendAction?(.customFontChange(newValue))
                 },
                 onSubmit: {
                     sendAction?(.customFontChange(customFontDraft))
                     isCustomFontEditing = false
+                    keyboard.focusedControl = nil
                     sendAction?(.customFontFocus(false))
                 },
                 onCancel: {
                     isCustomFontEditing = false
+                    keyboard.focusedControl = nil
                     sendAction?(.customFontFocus(false))
+                },
+                onTab: { backward in
+                    sendAction?(.customFontChange(customFontDraft))
+                    isCustomFontEditing = false
+                    sendAction?(.customFontFocus(false))
+                    keyboard.advanceFocus(backward: backward)
                 }
             )
             .frame(height: Typography.Step.heading.rawValue)
@@ -1122,12 +1467,13 @@ struct OnboardingFontCard: View {
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.md)
                     .stroke(
-                        appearance.customFontFocused || isCustomFontEditing
+                        appearance.customFontFocused || isCustomFontEditing || keyboard.focusedControl == .customFontField
                             ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedBorderOpacity)
                             : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
                         lineWidth: Spacing.pixel
                     )
             )
+            .onboardingFocusRing(active: keyboard.focusedControl == .customFontField, cornerRadius: Radius.md, color: theme.roleColor(.focus))
 
             if !appearance.customFontStatusText.isEmpty {
                 Text(appearance.customFontStatusText)
@@ -1143,6 +1489,74 @@ struct OnboardingFontCard: View {
     }
 }
 
+struct OnboardingFontMenuItem {
+    let title: String
+    let selected: Bool
+    let isDivider: Bool
+    let action: @MainActor () -> Void
+}
+
+@MainActor
+final class OnboardingFontMenuBox {
+    weak var anchorView: NSView?
+    var items: [OnboardingFontMenuItem] = []
+    private var targets: [MenuItemTarget] = []
+
+    func popUp() {
+        guard let view = anchorView, view.window != nil else { return }
+        let menu = NSMenu()
+        targets = []
+        for entry in items {
+            if entry.isDivider {
+                menu.addItem(.separator())
+                continue
+            }
+            let target = MenuItemTarget(action: entry.action)
+            targets.append(target)
+            let item = NSMenuItem(title: entry.title, action: #selector(MenuItemTarget.invoke), keyEquivalent: "")
+            item.target = target
+            item.state = entry.selected ? .on : .off
+            menu.addItem(item)
+        }
+        // Non-flipped AppKit view: y=0 is the bottom edge, so -Spacing.hairline places the menu below the button.
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -Spacing.hairline), in: view)
+    }
+
+    @MainActor
+    private final class MenuItemTarget: NSObject {
+        let handler: @MainActor () -> Void
+
+        init(action: @escaping @MainActor () -> Void) {
+            self.handler = action
+        }
+
+        @objc func invoke() {
+            handler()
+        }
+    }
+}
+
+private struct OnboardingFontMenuAnchor: NSViewRepresentable {
+    let box: OnboardingFontMenuBox
+    let items: [OnboardingFontMenuItem]
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        box.anchorView = view
+        box.items = items
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        box.anchorView = view
+        box.items = items
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {
+        // Box holds only a weak reference to `view`.
+    }
+}
+
 /// Native single-line AppKit text input registered with `EditorFocusPolicy`,
 /// keeping AppKit responder ownership centralized with no SwiftUI focus writers.
 struct OnboardingTextField: NSViewRepresentable {
@@ -1154,10 +1568,14 @@ struct OnboardingTextField: NSViewRepresentable {
     let placeholderColor: NSColor
     let alignment: NSTextAlignment
     let wantsFocus: Bool
+    var focusRequestID: Int = 0
+    var accessibilityLabel: String = ""
+    var accessibilityIdentifier: String = ""
     var onFocusChange: ((Bool) -> Void)?
     var onTextChange: ((String) -> Void)?
     var onSubmit: (() -> Void)?
     var onCancel: (() -> Void)?
+    var onTab: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -1165,7 +1583,8 @@ struct OnboardingTextField: NSViewRepresentable {
             onFocusChange: onFocusChange,
             onTextChange: onTextChange,
             onSubmit: onSubmit,
-            onCancel: onCancel
+            onCancel: onCancel,
+            onTab: onTab
         )
     }
 
@@ -1181,6 +1600,11 @@ struct OnboardingTextField: NSViewRepresentable {
         field.cell?.wraps = false
         field.delegate = context.coordinator
         field.focusCoordinator = context.coordinator
+        context.coordinator.applyAccessibility(
+            to: field,
+            label: accessibilityLabel,
+            identifier: accessibilityIdentifier
+        )
         context.coordinator.applyStyleIfNeeded(
             to: field,
             placeholder: placeholder,
@@ -1190,7 +1614,8 @@ struct OnboardingTextField: NSViewRepresentable {
             alignment: alignment
         )
         field.stringValue = text
-        context.coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus)
+        context.coordinator.seedLastSentText(text)
+        context.coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus, focusRequestID: focusRequestID)
         return field
     }
 
@@ -1201,6 +1626,12 @@ struct OnboardingTextField: NSViewRepresentable {
         coordinator.onTextChange = onTextChange
         coordinator.onSubmit = onSubmit
         coordinator.onCancel = onCancel
+        coordinator.onTab = onTab
+        coordinator.applyAccessibility(
+            to: field,
+            label: accessibilityLabel,
+            identifier: accessibilityIdentifier
+        )
         coordinator.applyStyleIfNeeded(
             to: field,
             placeholder: placeholder,
@@ -1210,7 +1641,7 @@ struct OnboardingTextField: NSViewRepresentable {
             alignment: alignment
         )
         coordinator.reconcileTextIfIdle(field: field, nextText: text)
-        coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus)
+        coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus, focusRequestID: focusRequestID)
     }
 
     static func dismantleNSView(_ field: OnboardingNSTextField, coordinator: Coordinator) {
@@ -1229,9 +1660,12 @@ struct OnboardingTextField: NSViewRepresentable {
         var onTextChange: ((String) -> Void)?
         var onSubmit: (() -> Void)?
         var onCancel: (() -> Void)?
+        var onTab: ((Bool) -> Void)?
         weak var focusPolicy: (any EditorFocusControlling)?
         private(set) var isEditing = false
+        private(set) var lastSentText: String?
         private var lastWantsFocus = false
+        private var lastFocusRequestID = 0
         private var retired = false
         private var suppressEndEditingCallbacks = false
         private var appliedPlaceholder: String?
@@ -1239,19 +1673,27 @@ struct OnboardingTextField: NSViewRepresentable {
         private var appliedTextColor: NSColor?
         private var appliedPlaceholderColor: NSColor?
         private var appliedAlignment: NSTextAlignment?
+        private var appliedAccessibilityLabel: String?
+        private var appliedAccessibilityIdentifier: String?
 
         init(
             text: Binding<String>,
             onFocusChange: ((Bool) -> Void)?,
             onTextChange: ((String) -> Void)?,
             onSubmit: (() -> Void)?,
-            onCancel: (() -> Void)?
+            onCancel: (() -> Void)?,
+            onTab: ((Bool) -> Void)? = nil
         ) {
             self.text = text
             self.onFocusChange = onFocusChange
             self.onTextChange = onTextChange
             self.onSubmit = onSubmit
             self.onCancel = onCancel
+            self.onTab = onTab
+        }
+
+        func seedLastSentText(_ value: String) {
+            lastSentText = value
         }
 
         func retire() {
@@ -1259,13 +1701,26 @@ struct OnboardingTextField: NSViewRepresentable {
             isEditing = false
         }
 
-        func reconcileFocusPolicy(_ policy: (any EditorFocusControlling)?, field: NSTextField, wantsFocus: Bool) {
-            guard focusPolicy !== policy || lastWantsFocus != wantsFocus else { return }
+        func applyAccessibility(to field: NSTextField, label: String, identifier: String) {
+            if appliedAccessibilityLabel != label {
+                field.setAccessibilityLabel(label.isEmpty ? nil : label)
+                appliedAccessibilityLabel = label
+            }
+            if appliedAccessibilityIdentifier != identifier {
+                field.setAccessibilityIdentifier(identifier)
+                appliedAccessibilityIdentifier = identifier
+            }
+        }
+
+        func reconcileFocusPolicy(_ policy: (any EditorFocusControlling)?, field: NSTextField, wantsFocus: Bool, focusRequestID: Int = 0) {
+            let explicitRefocus = wantsFocus && focusRequestID != lastFocusRequestID
+            guard focusPolicy !== policy || lastWantsFocus != wantsFocus || explicitRefocus else { return }
             if focusPolicy !== policy {
                 focusPolicy?.unregisterLocalTextField(field)
                 focusPolicy = policy
             }
             lastWantsFocus = wantsFocus
+            lastFocusRequestID = focusRequestID
             policy?.registerLocalTextField(field, wantsFocus: wantsFocus)
         }
 
@@ -1309,8 +1764,11 @@ struct OnboardingTextField: NSViewRepresentable {
 
         func reconcileTextIfIdle(field: NSTextField, nextText: String) {
             let editor = field.currentEditor() as? NSTextView
-            guard !isEditing, editor?.hasMarkedText() != true, field.stringValue != nextText else { return }
-            field.stringValue = nextText
+            guard !isEditing, editor?.hasMarkedText() != true else { return }
+            if field.stringValue != nextText {
+                field.stringValue = nextText
+            }
+            lastSentText = nextText
         }
 
         func controlTextDidBeginEditing(_ notification: Notification) {
@@ -1340,7 +1798,12 @@ struct OnboardingTextField: NSViewRepresentable {
             if text.wrappedValue != value {
                 text.wrappedValue = value
             }
-            onTextChange?(value)
+            // Deduplicate against the last value sent to the BEAM rather than the last committed echo,
+            // so a rapid edit + reversal before the first echo delivers both edits in order.
+            if lastSentText != value {
+                lastSentText = value
+                onTextChange?(value)
+            }
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -1366,6 +1829,27 @@ struct OnboardingTextField: NSViewRepresentable {
                 focusPolicy?.nativeTextEditingDidEnd()
                 suppressEndEditingCallbacks = false
                 return true
+            case #selector(NSResponder.insertTab(_:)),
+                 #selector(NSResponder.insertTabIgnoringFieldEditor(_:)):
+                guard let onTab else { return false }
+                isEditing = false
+                suppressEndEditingCallbacks = true
+                focusPolicy?.unregisterLocalTextField(control)
+                onTab(false)
+                control.window?.endEditing(for: control)
+                focusPolicy?.nativeTextEditingDidEnd()
+                suppressEndEditingCallbacks = false
+                return true
+            case #selector(NSResponder.insertBacktab(_:)):
+                guard let onTab else { return false }
+                isEditing = false
+                suppressEndEditingCallbacks = true
+                focusPolicy?.unregisterLocalTextField(control)
+                onTab(true)
+                control.window?.endEditing(for: control)
+                focusPolicy?.nativeTextEditingDidEnd()
+                suppressEndEditingCallbacks = false
+                return true
             default:
                 return false
             }
@@ -1385,10 +1869,17 @@ final class OnboardingNSTextField: NSTextField {
 
 // MARK: - Step 2: Code Sample & Config Preview
 
-private struct OnboardingCodeSampleCard: View {
+struct OnboardingCodeSampleCard: View {
     let appearance: OnboardingAppearanceSection
 
     @Environment(\.themeColors) private var theme
+
+    static func sampleMetrics(fontSize: Int) -> (glyphSize: CGFloat, lineHeight: CGFloat, usesBoundedScroller: Bool) {
+        let glyphSize = CGFloat(min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, fontSize)))
+        let lineHeight = max(OnboardingMetrics.codeLineHeight, ceil(glyphSize * 1.35))
+        let usesBoundedScroller = glyphSize > Typography.Step.heading.rawValue
+        return (glyphSize, lineHeight, usesBoundedScroller)
+    }
 
     private var effectiveFontFamily: String {
         if appearance.customFontSelected {
@@ -1402,8 +1893,8 @@ private struct OnboardingCodeSampleCard: View {
         return trimmed.isEmpty ? "Menlo" : trimmed
     }
 
-    private var previewFontSize: CGFloat {
-        CGFloat(min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(appearance.fontSize))))
+    private var metrics: (glyphSize: CGFloat, lineHeight: CGFloat, usesBoundedScroller: Bool) {
+        Self.sampleMetrics(fontSize: Int(appearance.fontSize))
     }
 
     var body: some View {
@@ -1440,13 +1931,16 @@ private struct OnboardingCodeSampleCard: View {
             }
             .anatomyPart("onboarding.sampleHeader", text: "retry.ex", font: .body)
 
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(appearance.sampleLines.enumerated()), id: \.offset) { _, line in
-                    codeLineRow(line)
+            if metrics.usesBoundedScroller {
+                ScrollView([.horizontal, .vertical]) {
+                    codeLinesStack
                 }
+                .frame(maxHeight: OnboardingMetrics.codeSampleMaxHeight)
+                .background(theme.roleColor(.surface))
+            } else {
+                codeLinesStack
+                    .background(theme.roleColor(.surface))
             }
-            .padding(.vertical, Spacing.sm)
-            .background(theme.roleColor(.surface))
 
             Rectangle()
                 .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
@@ -1475,9 +1969,18 @@ private struct OnboardingCodeSampleCard: View {
         .anatomyPart("onboarding.sampleCard")
     }
 
+    private var codeLinesStack: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(appearance.sampleLines.enumerated()), id: \.offset) { _, line in
+                codeLineRow(line)
+            }
+        }
+        .padding(.vertical, Spacing.sm)
+    }
+
     private func codeLineRow(_ line: OnboardingConfigPreviewLine) -> some View {
         let isTwisted = line.twistKind != 0
-        let lineHeight = max(OnboardingMetrics.codeLineHeight, previewFontSize + Spacing.md)
+        let sample = metrics
 
         return HStack(spacing: Spacing.sm) {
             Text(verbatim: "\(line.lineNumber)")
@@ -1491,19 +1994,20 @@ private struct OnboardingCodeSampleCard: View {
                 shade: theme.roleColor(.mingaShade),
                 cutout: theme.roleColor(.surface)
             )
-            .frame(width: OnboardingMetrics.twistGutterWidth, height: lineHeight)
+            .frame(width: OnboardingMetrics.twistGutterWidth, height: sample.lineHeight)
 
             OnboardingLigatureText(
                 tokens: line.tokens,
                 fontFamily: effectiveFontFamily,
-                fontSize: min(previewFontSize, Typography.Step.heading.rawValue),
+                fontSize: sample.glyphSize,
                 ligatures: appearance.fontLigatures,
                 theme: theme
             )
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: sample.usesBoundedScroller, vertical: false)
+            .frame(maxWidth: sample.usesBoundedScroller ? nil : .infinity, alignment: .leading)
         }
         .padding(.horizontal, Spacing.md)
-        .frame(height: lineHeight)
+        .frame(height: sample.lineHeight)
         .background(isTwisted ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity) : Color.clear)
     }
 
@@ -1585,6 +2089,7 @@ private struct OnboardingCodeSampleCard: View {
 
 private struct OnboardingConfigPreviewCard: View {
     let lines: [OnboardingConfigPreviewLine]
+    let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -1612,6 +2117,8 @@ private struct OnboardingConfigPreviewCard: View {
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor(isEnabled: true)
+                .onboardingFocusRing(active: keyboard.focusedControl == .copyConfigPreview, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+                .accessibilityLabel("Copy config.exs")
             }
             .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
             .frame(height: OnboardingMetrics.headerHeight)
@@ -1674,6 +2181,7 @@ private struct OnboardingFooterZone: View {
     let state: OnboardingState
     let nav: OnboardingNav
     let contentWidth: CGFloat
+    let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
@@ -1720,6 +2228,7 @@ private struct OnboardingFooterZone: View {
                     }
                     .buttonStyle(.plain)
                     .pointingHandCursor(isEnabled: true)
+                    .onboardingFocusRing(active: keyboard.focusedControl == .back, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                     .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
                 }
 
@@ -1749,6 +2258,7 @@ private struct OnboardingFooterZone: View {
                 .buttonStyle(.plain)
                 .disabled(!nav.canNext)
                 .pointingHandCursor(isEnabled: nav.canNext)
+                .onboardingFocusRing(active: keyboard.focusedControl == .next, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                 .anatomyPart("onboarding.next", text: nav.nextLabel, font: .body)
             }
         }

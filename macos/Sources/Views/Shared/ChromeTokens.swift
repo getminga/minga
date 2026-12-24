@@ -546,6 +546,10 @@ public enum OnboardingMetrics {
     public static let stepperButtonWidth: CGFloat = 28
     public static let stepperFieldWidth: CGFloat = 54
     public static let codeLineHeight: CGFloat = 22
+    /// 220pt: bounded height for the scrollable code sample once font size exceeds 16pt.
+    public static let codeSampleMaxHeight: CGFloat = 220
+    /// 2pt: keyboard focus ring stroke width on onboarding controls.
+    public static let focusRingWidth: CGFloat = 2
     public static let codeGutterLineNumberWidth: CGFloat = 28
     public static let twistGutterWidth: CGFloat = 10
     public static let wordmarkSize: CGFloat = 40

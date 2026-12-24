@@ -170,6 +170,17 @@ private struct StatusBarHost<Content: View>: View {
     }
 }
 
+private struct OnboardingModalAccessibilityScope<Content: View>: View {
+    let onboardingState: OnboardingState
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .accessibilityHidden(onboardingState.visible)
+            .allowsHitTesting(!onboardingState.visible)
+    }
+}
+
 private struct WindowOverlayHost<Content: View>: View {
     let input: WindowOverlayHostInput
     let metrics: GUIFramePresentationMetrics
@@ -649,22 +660,28 @@ public struct ContentView<EditorSurface: View>: View {
         let colorScheme: ColorScheme = chrome.backgroundIsDark ? .dark : .light
 
         return ZStack {
-            shellFrameContent(
-                metrics: metrics,
-                shellInput: shellInput,
-                editorInput: editorInput,
-                editorOverlayInput: editorOverlayInput,
-                focusedFile: focusedFile
-            )
+            OnboardingModalAccessibilityScope(onboardingState: windowOverlayInput.onboardingState) {
+                shellFrameContent(
+                    metrics: metrics,
+                    shellInput: shellInput,
+                    editorInput: editorInput,
+                    editorOverlayInput: editorOverlayInput,
+                    focusedFile: focusedFile
+                )
+            }
             WindowOverlayHost(input: windowOverlayInput, metrics: metrics) { input in
                 ZStack {
-                    frontendExtensionRuntimeLayer(input)
+                    OnboardingModalAccessibilityScope(onboardingState: input.onboardingState) {
+                        frontendExtensionRuntimeLayer(input)
+                    }
                     windowOverlays(input)
                 }
             }
         }
         .overlayPreferenceValue(ActMenuEditorBoundsKey.self) { editorBounds in
-            actMenuOverlay(editorBounds: editorBounds, windowOverlayInput: windowOverlayInput, metrics: metrics)
+            OnboardingModalAccessibilityScope(onboardingState: windowOverlayInput.onboardingState) {
+                actMenuOverlay(editorBounds: editorBounds, windowOverlayInput: windowOverlayInput, metrics: metrics)
+            }
         }
         .navigationTitle(navTitle)
         .ignoresSafeArea(.container, edges: .top)
@@ -1359,53 +1376,56 @@ public struct ContentView<EditorSurface: View>: View {
 
     @ViewBuilder
     private func windowOverlays(_ input: WindowOverlayHostInput) -> some View {
+        OnboardingModalAccessibilityScope(onboardingState: input.onboardingState) {
+            ZStack {
+                PickerOverlay(
+                    state: input.pickerState,
+                    sendAction: translatedAction(FrontendActionComposition.outbound),
+                    sendKey: sendPickerKey
+                )
+                .padding(.top, chrome.titleBarHeight)
+                .background {
+                    frameProbeView(
+                        .windowOverlay,
+                        value: input.pickerState.items.map(\.label).joined(separator: ","),
+                        stateObject: input.pickerState
+                    )
+                }
 
-        PickerOverlay(
-            state: input.pickerState,
-            sendAction: translatedAction(FrontendActionComposition.outbound),
-            sendKey: sendPickerKey
-        )
-        .padding(.top, chrome.titleBarHeight)
-        .background {
-            frameProbeView(
-                .windowOverlay,
-                value: input.pickerState.items.map(\.label).joined(separator: ","),
-                stateObject: input.pickerState
-            )
-        }
+                // Which-key docks edge-to-edge flush above the modeline with a 16 pt internal content inset matching StatusBarView.sideInset,
+                // never over the modeline. It paints above the picker: the mode pill opens a picker's own keys over it.
+                WhichKeyOverlay(state: input.whichKeyState, sendAction: translatedAction(FrontendActionComposition.outbound))
+                    .padding(.top, Spacing.md)
+                    .padding(.bottom, StatusBarView.height)
 
-        // Which-key docks edge-to-edge flush above the modeline with a 16 pt internal content inset matching StatusBarView.sideInset,
-        // never over the modeline. It paints above the picker: the mode pill opens a picker's own keys over it.
-        WhichKeyOverlay(state: input.whichKeyState, sendAction: translatedAction(FrontendActionComposition.outbound))
-            .padding(.top, Spacing.md)
-            .padding(.bottom, StatusBarView.height)
-
-        let floatCard = input.floatPopupCardState.card
-        if floatCard.isVisible {
-            if floatCard.flags.contains(.dismissOnOutsideClick) {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        sendAction?(.surfaceAction(surface: .popoverCard(.floatPopup), offer: floatCard.offer, actionID: "close", rowID: 0))
+                let floatCard = input.floatPopupCardState.card
+                if floatCard.isVisible {
+                    if floatCard.flags.contains(.dismissOnOutsideClick) {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                sendAction?(.surfaceAction(surface: .popoverCard(.floatPopup), offer: floatCard.offer, actionID: "close", rowID: 0))
+                            }
                     }
+                    let geo = editorGeometry()
+                    PopoverCardView(
+                        card: floatCard,
+                        scrollState: input.floatPopupCardState,
+                        maxWidth: max(240, 82 * geo.cellWidth),
+                        maxHeight: floatCard.extentKind == .lines && floatCard.extentValue > 0 ? CGFloat(floatCard.extentValue) * geo.cellHeight : nil,
+                        sendAction: translatedAction(FrontendActionComposition.outbound)
+                    )
+                }
+
+                extensionFloatPanels(input)
+
+                NotificationCenterView(
+                    state: input.notificationCenterState,
+                    sendAction: translatedAction(FrontendActionComposition.outbound),
+                    bottomInset: notificationCenterBottomInset(input)
+                )
             }
-            let geo = editorGeometry()
-            PopoverCardView(
-                card: floatCard,
-                scrollState: input.floatPopupCardState,
-                maxWidth: max(240, 82 * geo.cellWidth),
-                maxHeight: floatCard.extentKind == .lines && floatCard.extentValue > 0 ? CGFloat(floatCard.extentValue) * geo.cellHeight : nil,
-                sendAction: translatedAction(FrontendActionComposition.outbound)
-            )
         }
-
-        extensionFloatPanels(input)
-
-        NotificationCenterView(
-            state: input.notificationCenterState,
-            sendAction: translatedAction(FrontendActionComposition.outbound),
-            bottomInset: notificationCenterBottomInset(input)
-        )
 
         OnboardingView(
             state: input.onboardingState,

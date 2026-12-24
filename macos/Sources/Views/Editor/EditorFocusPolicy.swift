@@ -34,6 +34,8 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private weak var inlineEdit: NSResponder?
     private weak var localTextField: NSResponder?
     private var localTextFieldWantsFocus = false
+    private var modalKeyHandlerID: UUID?
+    private var modalKeyHandler: (@MainActor (NSEvent) -> Bool)?
     private var applyingOwner = false
 
     package private(set) var agentOverlayVisible = false
@@ -93,13 +95,14 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// Registers a surface-local native text field (such as onboarding's custom font input)
     /// without replacing any committed `Wire.FocusOwner.Responder` registration.
     package func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool) {
-        if localTextField !== responder {
-            localTextField = responder
-        }
-        localTextFieldWantsFocus = wantsFocus
-        applyDecodedOwner()
         if wantsFocus {
+            localTextField = responder
+            localTextFieldWantsFocus = true
+            applyDecodedOwner()
             scheduleDeferredReclaim()
+        } else if localTextField === responder {
+            localTextFieldWantsFocus = false
+            applyDecodedOwner()
         }
     }
 
@@ -134,6 +137,30 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// Retries after the native field editor has finished its end-editing notification.
     package func nativeTextEditingDidEnd() {
         scheduleDeferredReclaim()
+    }
+
+    /// Registers a modal chrome key handler (such as onboarding traversal) keyed by identity
+    /// so an old view dismantling cannot clear its replacement.
+    package func registerModalKeyHandler(_ id: UUID, handler: @escaping @MainActor (NSEvent) -> Bool) {
+        modalKeyHandlerID = id
+        modalKeyHandler = handler
+    }
+
+    /// Removes the modal chrome key handler only if it still belongs to `id`.
+    package func unregisterModalKeyHandler(_ id: UUID) {
+        guard modalKeyHandlerID == id else { return }
+        modalKeyHandlerID = nil
+        modalKeyHandler = nil
+    }
+
+    /// Gives an active modal chrome overlay first crack at non-system, non-field-editor key downs.
+    package func handleModalKeyDown(_ event: NSEvent) -> Bool {
+        guard nativeModalDepth == 0,
+              event.type == .keyDown,
+              !shouldYieldShortcut(event),
+              !nativeTextEditingIsActive(),
+              let handler = modalKeyHandler else { return false }
+        return handler(event)
     }
 
     /// Selection is native, but hover navigation and dismissal still go to the editor's committed route.
@@ -585,7 +612,14 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         ]) { [weak self, weak editorView] event in
             guard let self else { return event }
             switch event.type {
-            case .keyDown, .keyUp, .flagsChanged:
+            case .keyDown:
+                if let window = self.attachedWindow,
+                   event.windowNumber == window.windowNumber,
+                   self.handleModalKeyDown(event) {
+                    return nil
+                }
+                return self.routeAgentOverlayEvent(event)
+            case .keyUp, .flagsChanged:
                 return self.routeAgentOverlayEvent(event)
             default:
                 // Native chrome shares this window but does not call the editor's mouse handlers.

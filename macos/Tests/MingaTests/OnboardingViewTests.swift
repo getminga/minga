@@ -238,4 +238,147 @@ struct OnboardingViewTests {
         let empty = try #require(emptyState.appearance)
         #expect(OnboardingFontCard.dropdownLabel(for: empty) == "monospace")
     }
+
+    @Test("OnboardingTextField emits rapid edit and reversal before BEAM echo, then blurs cleanly")
+    func rapidCustomFontEditAndReversalBeforeEcho() throws {
+        var draft = "Menlo"
+        var emitted: [String] = []
+        var focusEvents: [Bool] = []
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let field = OnboardingNSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        field.isEditable = true
+        field.stringValue = "Menlo"
+        let coordinator = OnboardingTextField.Coordinator(
+            text: binding,
+            onFocusChange: { focusEvents.append($0) },
+            onTextChange: { emitted.append($0) },
+            onSubmit: nil,
+            onCancel: nil
+        )
+        coordinator.seedLastSentText("Menlo")
+        field.delegate = coordinator
+        coordinator.applyAccessibility(to: field, label: "Custom font family", identifier: "onboarding.customFont")
+        #expect(field.accessibilityLabel() == "Custom font family")
+        #expect(field.accessibilityIdentifier() == "onboarding.customFont")
+
+        // User begins editing, types "x", then deletes "x" back to "Menlo" before BEAM echoes anything.
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        field.stringValue = "Menlox"
+        coordinator.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        // Note: simulate stale echo still at "Menlo" while user is editing.
+        coordinator.reconcileTextIfIdle(field: field, nextText: "Menlo")
+        field.stringValue = "Menlo"
+        coordinator.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        // Repeating the identical value without a real edit does not spam a duplicate.
+        coordinator.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        coordinator.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: field))
+
+        #expect(emitted == ["Menlox", "Menlo"])
+        #expect(focusEvents == [true, false])
+        #expect(!coordinator.isEditing)
+    }
+
+    @Test("OnboardingCodeSampleCard scales glyphs and line height above 16pt inside a bounded scroller")
+    func codeSampleScalesAboveSixteenPoints() {
+        let small = OnboardingCodeSampleCard.sampleMetrics(fontSize: 13)
+        #expect(small.glyphSize == 13)
+        #expect(small.lineHeight == OnboardingMetrics.codeLineHeight)
+        #expect(!small.usesBoundedScroller)
+
+        let sixteen = OnboardingCodeSampleCard.sampleMetrics(fontSize: 16)
+        #expect(sixteen.glyphSize == 16)
+        #expect(sixteen.lineHeight == OnboardingMetrics.codeLineHeight)
+        #expect(!sixteen.usesBoundedScroller)
+
+        let twentyFour = OnboardingCodeSampleCard.sampleMetrics(fontSize: 24)
+        #expect(twentyFour.glyphSize == 24)
+        #expect(twentyFour.lineHeight > OnboardingMetrics.codeLineHeight)
+        #expect(twentyFour.usesBoundedScroller)
+
+        let fortyEight = OnboardingCodeSampleCard.sampleMetrics(fontSize: 48)
+        #expect(fortyEight.glyphSize == 48)
+        #expect(fortyEight.lineHeight > twentyFour.lineHeight)
+        #expect(fortyEight.usesBoundedScroller)
+
+        let seventyTwo = OnboardingCodeSampleCard.sampleMetrics(fontSize: 72)
+        #expect(seventyTwo.glyphSize == 72)
+        #expect(seventyTwo.lineHeight > seventyTwo.glyphSize)
+        #expect(seventyTwo.usesBoundedScroller)
+
+        // Renders cleanly across all sizes without layout failure.
+        for size in [13, 24, 48, 72] {
+            let state = OnboardingState()
+            state.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1, fontSize: UInt8(size)))
+            let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 800))
+            #expect(view.bounds.width == 1160)
+        }
+    }
+
+    @Test("EditorFocusPolicy keeps active local field lease, supports explicit refocus, and consumes j/k on non-cycling Appearance controls")
+    func localLeaseRefocusAndArrowConsumption() throws {
+        // 1. Passing wantsFocus: false for an unrelated field must not clobber the active local field lease.
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let contentView = try #require(window.contentView)
+        let editorView = NSView(frame: contentView.bounds)
+        let customField = OnboardingNSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 20))
+        let sizeField = OnboardingNSTextField(frame: NSRect(x: 10, y: 40, width: 80, height: 20))
+        contentView.addSubview(editorView)
+        contentView.addSubview(customField)
+        contentView.addSubview(sizeField)
+        let policy = EditorFocusPolicy(editorView: editorView, focusOwnerState: FocusOwnerState())
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: Wire.FocusOwner.Responder.editorView.rawValue, surface: 0, windowID: 0, generation: 0))
+
+        policy.registerLocalTextField(customField, wantsFocus: true)
+        policy.registerLocalTextField(sizeField, wantsFocus: false)
+        #expect(window.firstResponder === customField || window.firstResponder === customField.currentEditor())
+
+        // 2. focusRequestID allows explicit refocus before BEAM echoes false, without re-focusing on plain re-renders.
+        var draft = "Menlo"
+        let coordinator = OnboardingTextField.Coordinator(
+            text: Binding(get: { draft }, set: { draft = $0 }),
+            onFocusChange: nil, onTextChange: nil, onSubmit: nil, onCancel: nil
+        )
+        coordinator.reconcileFocusPolicy(policy, field: customField, wantsFocus: true, focusRequestID: 1)
+        try #require(window.makeFirstResponder(editorView))
+        // Same focusRequestID: does not steal focus back.
+        coordinator.reconcileFocusPolicy(policy, field: customField, wantsFocus: true, focusRequestID: 1)
+        #expect(window.firstResponder === editorView)
+        // Incremented focusRequestID: immediately refocuses even while wantsFocus stayed true.
+        coordinator.reconcileFocusPolicy(policy, field: customField, wantsFocus: true, focusRequestID: 2)
+        #expect(window.firstResponder === customField || window.firstResponder === customField.currentEditor())
+        policy.detach()
+
+        // 3. j/k/Up/Down on non-cycling Appearance controls are consumed without emitting setTheme.
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1, theme: "catppuccin_frappe"))
+        var actions: [OnboardingView.Action] = []
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { actions.append($0) })
+        let downEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38
+        ))
+        for control: OnboardingKeyboardController.Control in [.ligatures, .copyConfigPreview, .back, .next, .step("appearance"), .skip] {
+            controller.focusedControl = control
+            #expect(controller.handleKeyDown(downEvent))
+        }
+        #expect(actions.isEmpty)
+
+        // 4. Cycling font onto Custom font… must not emit customFontFocus(true).
+        controller.focusedControl = .fontPicker
+        let lastFontIndex = (state.appearance?.fontOptions.count ?? 0) - 1
+        if let lastFont = state.appearance?.fontOptions.last, lastFontIndex >= 0 {
+            state.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1, fontFamily: lastFont.name))
+            controller.sync(state: state, sendAction: { actions.append($0) })
+            #expect(controller.handleKeyDown(downEvent))
+            #expect(actions.contains(.setFontFamily("")))
+            #expect(!actions.contains(.customFontFocus(true)))
+        }
+    }
 }

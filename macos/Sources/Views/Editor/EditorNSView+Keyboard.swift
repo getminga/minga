@@ -45,6 +45,9 @@ extension EditorNSView {
         // A key acts on the layout the BEAM committed, so a fold in motion shows its final state first, as in the terminal.
         endFoldTransition()
         resetCursorBlink()
+        if focusPolicy.handleModalKeyDown(event) {
+            return
+        }
         let mods = KeyPressIdentity.modifierBits(from: event.modifierFlags)
         let presentedOrigin = tasksPresentationOrigin(receivedAt: event.timestamp)
         if event.isARepeat && heldReviewKeys.contains(event.keyCode) { return }

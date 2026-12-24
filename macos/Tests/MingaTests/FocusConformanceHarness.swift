@@ -153,7 +153,7 @@ struct FocusLifecycleConformanceTests {
         // Queries, attachment lifetime, key routing, and committed-frame input have separate contracts.
         // `deferredReclaimSettled` only observes completion of work that a lifecycle entry point already scheduled.
         // Surface-local text fields (such as onboarding's custom font input) have no wire responder kind and are covered by OnboardingViewTests.
-        let excluded: Set<String> = ["nativeTextEditingIsActive", "presentationFocusReady", "requestAccessibilityFocus", "requestPresentationFocus", "routeAgentOverlayEvent", "attach", "detach", "focusOwnerDidChange", "routeHoverSelectionKey", "shouldYieldShortcut", "shouldYieldSystemCommandShortcut", "deferredReclaimSettled", "registerLocalTextField", "nativeLocalTextFieldDidAttach", "unregisterLocalTextField"]
+        let excluded: Set<String> = ["nativeTextEditingIsActive", "presentationFocusReady", "requestAccessibilityFocus", "requestPresentationFocus", "routeAgentOverlayEvent", "attach", "detach", "focusOwnerDidChange", "routeHoverSelectionKey", "shouldYieldShortcut", "shouldYieldSystemCommandShortcut", "deferredReclaimSettled", "registerLocalTextField", "nativeLocalTextFieldDidAttach", "unregisterLocalTextField", "registerModalKeyHandler", "unregisterModalKeyHandler", "handleModalKeyDown"]
         let mapped = Set(FocusConformanceHarness.eventMethods.values)
         #expect(methods.subtracting(excluded) == mapped, "unmapped lifecycle methods: \(methods.subtracting(excluded).subtracting(mapped)); obsolete mappings: \(mapped.subtracting(methods))")
         var recorded: Set<String> = []
