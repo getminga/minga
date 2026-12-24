@@ -336,12 +336,22 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert <<2, _::binary>> = p1 = decode_envelope(cmd1)
     assert byte_size(p1) > 0
 
-    # Non-matching debug row (level 0) with unchanged metadata emits nothing.
+    # Non-matching debug row (level 0) emits nothing, yet advances the cached cursor.
     tree2 = :gb_trees.insert(2, raw_row.(2, 0, "debug 2"), tree)
 
+    {nil, caches} =
+      StructuredListEncoder.encode(
+        [out_model.(tree2, {9, 1, 14, 255, ""}, 2, 1, 14, 1)],
+        caches
+      )
+
+    assert {:output, {9, 1, 14, 255, ""}, _meta, 2, 1} =
+             caches.last_structured_lists[{:output, 0}]
+
+    # A repeat frame at last_id 2 hits the O(1) :noop branch without scanning rows.
     assert {nil, ^caches} =
              StructuredListEncoder.encode(
-               [out_model.(tree2, {9, 1, 14, 255, ""}, 2, 1, 14, 1)],
+               [out_model.(:not_scanned, {9, 1, 14, 255, ""}, 2, 1, 14, 1)],
                caches
              )
 

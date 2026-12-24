@@ -38,6 +38,10 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
       :noop ->
         {nil, caches}
 
+      {:noop, next_cursor} ->
+        next_cache = Map.put(caches.last_structured_lists, key, next_cursor)
+        {nil, %{caches | last_structured_lists: next_cache}}
+
       {replace_mode, rows, next_cursor} ->
         next_cache = Map.put(caches.last_structured_lists, key, next_cursor)
 
@@ -46,7 +50,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
   end
 
   @spec plan(StructuredList.t(), tuple() | nil) ::
-          :noop | {0 | 1 | 2, [Row.t()], tuple()}
+          :noop | {:noop, tuple()} | {0 | 1 | 2, [Row.t()], tuple()}
   defp plan(%StructuredList{offer: 0}, {:hidden}), do: :noop
   defp plan(%StructuredList{offer: 0}, _prior), do: {1, [], {:hidden}}
 
@@ -68,7 +72,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
 
         cond do
           new_rows == [] and prev_meta == meta and not pruned? ->
-            :noop
+            {:noop, next_cursor}
 
           new_rows == [] and not pruned? ->
             {0, [], next_cursor}
