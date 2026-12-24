@@ -174,7 +174,8 @@ extension EditorNSView {
         }
 
         let minibuffer = dispatcher.guiState.minibufferState
-        if focusOwner?.ownsPrompt == true, minibuffer.visible, minibuffer.mode == .reviewConfirm,
+        if focusOwner?.ownsPrompt == true, !dispatcher.guiState.newProjectModalState.visible,
+           minibuffer.visible, minibuffer.mode == .reviewConfirm,
            !imeComposition.hasMarkedText, mods & ~0x01 == 0,
            let answer = event.characters?.lowercased(), answer == "y" || answer == "n" {
             if !event.isARepeat, let generation = minibuffer.presentedConfirmation(in: window, receivedAt: event.timestamp) {
@@ -187,7 +188,8 @@ extension EditorNSView {
         }
 
         if !imeComposition.hasMarkedText, mods == 0, (event.keyCode == 36 || event.keyCode == 76),
-           focusOwner?.ownsPrompt == true, minibuffer.isNewTask || minibuffer.presentedReview != nil {
+           focusOwner?.ownsPrompt == true, !dispatcher.guiState.newProjectModalState.visible,
+           minibuffer.isNewTask || minibuffer.presentedReview != nil {
             if !event.isARepeat, let generation = minibuffer.presentedReview {
                 encoder.send(.semanticItemActivate(
                     surface: .commandCompletion, intent: 1, generation: generation,
@@ -420,6 +422,7 @@ extension EditorNSView {
         }
         let localEditorKeys = focusOwner?.ownsAgentQueue != true && focusOwner?.ownsActMenu != true
             && focusOwner?.ownsOutputDrawer != true && focusOwner?.ownsTasksDrawer != true
+            && focusOwner?.ownsPrompt != true
         if focusOwner?.ownsPicker == true,
            let preview = dispatcher.guiState.pickerState.previewActivation(codepoint: codepoint, modifiers: modifiers) {
             recoveryManager?.onKeySent()
@@ -457,6 +460,7 @@ extension EditorNSView {
 
     func tasksPresentationOrigin(receivedAt: TimeInterval? = nil) -> TasksKeyOrigin? {
         let owner = focusPolicy.focusOwnerState.decodedOwner
+        if owner?.ownsPrompt == true { return nil }
         let menu = dispatcher.guiState.actMenuState
         let committedMenu = owner?.ownsActMenu == true && menu.menu?.boundKeys == true ? menu.menu?.offerID : nil
         let paintedMenu = menu.keyboardPresentation.paintedKeyOffer(in: window, receivedAt: receivedAt)

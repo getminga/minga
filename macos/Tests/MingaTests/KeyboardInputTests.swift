@@ -67,10 +67,10 @@ struct KeyboardInputTests {
     }
 
     @MainActor
-    private func makeRequiredView(spy: SpyEncoder, guiState: GUIState? = nil) -> EditorNSView? {
+    private func makeRequiredView(spy: SpyEncoder, guiState: GUIState? = nil, dispatcher: CommandDispatcher? = nil) -> EditorNSView? {
         let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
         let guiState = guiState ?? GUIState()
-        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let disp = dispatcher ?? CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
             (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
@@ -1680,10 +1680,112 @@ struct KeyboardInputTests {
         view.keyDown(with: letterA)
         view.keyDown(with: slash)
 
-        #expect(spy.keyPressCalls.map(\.codepoint) == [0x61, 0x2F])
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
+        view.insertText("日本", replacementRange: notFound)
+
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x61, 0x2F, 0x65E5, 0x672C])
         #expect(!spy.actions.contains { action in
             if case .subagentPeek = action { return true }
             return false
+        })
+    }
+
+    @Test("Prompt owner bypasses painted Act menu/Tasks offers, file-tree preview, and composer offer")
+    @MainActor func promptOwnerBypassesPaintedOffersAndLocalEditorPreviews() throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let disp = harness.makeDispatcher(guiState: gui)
+        let entries = [
+            keyboardFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
+            keyboardFileTreeEntry(pathHash: 2, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
+        ]
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: disp, coreOnly: CoreFrameHarness.fileTree(
+            treeFlags: FileTreeNavigationTestConstants.visibleFlag |
+                FileTreeNavigationTestConstants.focusedFlag |
+                FileTreeNavigationTestConstants.localNavigationFlag,
+            treeState: FileTreeNavigationTestConstants.readyState,
+            selectedId: "/project/a",
+            rootPath: "/project",
+            entries: entries
+        ))
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui, dispatcher: disp))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        window.contentView = view
+        let probe = NSView(frame: NSRect(x: 8, y: 8, width: 12, height: 12))
+        view.addSubview(probe)
+
+        // Retain painted bound Act Menu and Tasks Drawer offers from before the prompt opened.
+        gui.actMenuState.update(.init(
+            offerID: 82, role: .minga, anchorRow: .max, anchorColumn: .max,
+            selectedID: 0, title: "Menu", query: "", lead: [], rows: [], boundKeys: true
+        ))
+        gui.actMenuState.keyboardPresentation.keyboardPresentationDidDraw(
+            82, in: window, probe: probe, epoch: gui.actMenuState.keyboardPresentation.keyboardPresentationEpoch
+        )
+        gui.tasksDrawerState.update(.init(
+            visible: true, focused: true, name: "*minga-tasks*", title: "Minga Tasks",
+            note: "", counts: [], hints: [], rows: [], keyOffer: 81
+        ))
+        gui.tasksDrawerState.keyboardPresentation.keyboardPresentationDidDraw(
+            81, in: window, probe: probe, epoch: gui.tasksDrawerState.keyboardPresentation.keyboardPresentationEpoch
+        )
+
+        // Populate a non-zero draftAttachmentOffer behind New Project.
+        gui.agentChatState.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "", prompt: "parent",
+            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 6, promptMode: .insert,
+            promptVisibleRows: 1, promptCompletion: nil, draftAttachmentOffer: 42,
+            promptPresentation: 201, promptFocused: true
+        )
+
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        view.inputMethodEventHandlerForTesting = { [weak view] event in
+            view?.insertText(event.characters ?? "", replacementRange: NSRange(location: NSNotFound, length: 0))
+            return true
+        }
+
+        let keyJ = try #require(keyEvent(keyCode: 38, characters: "j", charactersIgnoringModifiers: "j"))
+        let keyF = try #require(keyEvent(keyCode: 3, characters: "f", charactersIgnoringModifiers: "f"))
+        let keyReturn = try #require(keyEvent(keyCode: 36, characters: "\r", charactersIgnoringModifiers: "\r"))
+        view.keyDown(with: keyJ)
+        view.keyDown(with: keyF)
+        view.keyDown(with: keyReturn)
+
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
+        view.insertText("日本", replacementRange: notFound)
+
+        #expect(gui.fileTreeState.selectedIndex == 0)
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x6A, 0x66, 13, 0x65E5, 0x672C])
+        #expect(!spy.actions.contains { action in
+            switch action {
+            case .tasksDrawerKey, .actMenuKey, .actMenuFilterText:
+                return true
+            case .keyPress(_, _, _, let composerOffer):
+                return composerOffer != 0
+            default:
+                return false
+            }
         })
     }
 

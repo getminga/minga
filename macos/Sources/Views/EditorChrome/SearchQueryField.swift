@@ -89,6 +89,7 @@ struct SearchQueryField: NSViewRepresentable {
 
         func flushPendingCommittedQuery(searchState: SearchState) {
             guard focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt != true,
+                  sendAction != nil,
                   let pending = pendingCommittedQuery
             else { return }
             pendingCommittedQuery = nil
@@ -258,7 +259,6 @@ struct SearchReplaceField: NSViewRepresentable {
         var onDismiss: () -> Void
         weak var focusPolicy: (any EditorFocusControlling)?
         private var applyingAuthoritativeText = false
-        private var pendingCommittedQuery: (sessionID: UInt32, query: String)?
 
         init(text: Binding<String>, style: InlineEditFieldStyle, onSubmit: @escaping () -> Void, onDismiss: @escaping () -> Void) {
             self.text = text
