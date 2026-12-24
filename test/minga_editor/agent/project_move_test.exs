@@ -1114,6 +1114,329 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(ro_dir)
     end
 
+    test "preserves replacement file when hard-link destination is swapped before fingerprinting",
+         %{tmp_dir: dir} do
+      session_id = "session-swap-during-link-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "a_first.txt"), "first")
+      File.write!(Path.join(scratch_dir, "b_swapped.txt"), "original")
+      File.write!(Path.join(scratch_dir, "c_third.txt"), "third")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target_dir = Path.join(dir, "swap-target")
+      File.mkdir_p!(target_dir)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      swap_after_link = fn src, dst ->
+        with :ok <- File.ln(src, dst) do
+          if Path.basename(dst) == "b_swapped.txt" do
+            tmp = dst <> ".replacement"
+            File.write!(tmp, "external-replacement")
+            File.rename!(tmp, dst)
+          end
+
+          :ok
+        end
+      end
+
+      expected_dst = Path.join(canon_target, "b_swapped.txt")
+
+      assert {:error, {:file_move_failed, _, {:destination_identity_mismatch, ^expected_dst}}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 link_fn: swap_after_link
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(expected_dst) == "external-replacement"
+      refute File.exists?(Path.join(canon_target, "a_first.txt"))
+      refute File.exists?(Path.join(canon_target, "c_third.txt"))
+      assert File.read!(Path.join(scratch_dir, "a_first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "b_swapped.txt")) == "original"
+      assert File.read!(Path.join(scratch_dir, "c_third.txt")) == "third"
+    end
+
+    test "preserves source and reports incomplete transfer when staged destination disappears or changes before commit",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "incomplete-store")
+      File.mkdir_p!(store_dir)
+      target_dir = Path.join(dir, "incomplete-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      # Case 1: staged destination file deleted right before session commit.
+      id_deleted = "session-dst-deleted-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_deleted} = folder_deleted = WorkingFolder.scratch(id_deleted)
+      on_exit(fn -> File.rm_rf(scratch_deleted) end)
+
+      src_keep = Path.join(scratch_deleted, "a_keep.txt")
+      src_done = Path.join(scratch_deleted, "b_done.txt")
+      File.write!(src_keep, "must-survive")
+      File.write!(src_done, "moved-fine")
+
+      delete_before_rename = fn
+        :before_session_snapshot_rename ->
+          File.rm!(Path.join(canon_target, "a_keep.txt"))
+          :ok
+
+        _other ->
+          :ok
+      end
+
+      session_deleted =
+        start_session(
+          session_id: id_deleted,
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: delete_before_rename,
+          provider_opts: [working_folder: folder_deleted, project_root: scratch_deleted]
+        )
+
+      assert {:error, {:incomplete_transfer, ^canon_target, [^src_keep]} = err} =
+               ProjectMove.execute_move_io(
+                 session_deleted,
+                 folder_deleted,
+                 {:existing, canon_target},
+                 true
+               )
+
+      assert Session.working_folder(session_deleted) == {:project, canon_target}
+      assert File.read!(src_keep) == "must-survive"
+      refute File.exists?(src_done)
+      assert File.read!(Path.join(canon_target, "b_done.txt")) == "moved-fine"
+      assert File.dir?(scratch_deleted)
+
+      # Editor activates the committed project while publishing the incomplete-transfer warning.
+      state =
+        make_state(dir)
+        |> attach_session(id_deleted, session_deleted)
+        |> ProjectMove.receive_event({:moved, id_deleted, canon_target, :prompt, {:error, err}})
+
+      assert state.workspace.file_tree.project_root == canon_target
+      assert state.shell_runtime.state.notice.message == ProjectMove.format_error(err)
+      assert state.shell_runtime.state.notice.message =~ "kept 1 scratch entry"
+
+      # Case 2: staged destination file atomically replaced before session commit.
+      target_replaced = Path.join(dir, "incomplete-replaced")
+      File.mkdir_p!(Path.join(target_replaced, ".git"))
+      {:ok, canon_replaced} = Minga.Project.Root.canonical_path(target_replaced)
+
+      id_replaced = "session-dst-replaced-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_replaced} = folder_replaced = WorkingFolder.scratch(id_replaced)
+      on_exit(fn -> File.rm_rf(scratch_replaced) end)
+
+      src_replaced = Path.join(scratch_replaced, "a_replace.txt")
+      File.write!(src_replaced, "original-scratch")
+
+      replace_before_rename = fn
+        :before_session_snapshot_rename ->
+          dst = Path.join(canon_replaced, "a_replace.txt")
+          tmp = dst <> ".tmp"
+          File.write!(tmp, "external-edit")
+          File.rename!(tmp, dst)
+          :ok
+
+        _other ->
+          :ok
+      end
+
+      session_replaced =
+        start_session(
+          session_id: id_replaced,
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: replace_before_rename,
+          provider_opts: [working_folder: folder_replaced, project_root: scratch_replaced]
+        )
+
+      assert {:error, {:incomplete_transfer, ^canon_replaced, [^src_replaced]}} =
+               ProjectMove.execute_move_io(
+                 session_replaced,
+                 folder_replaced,
+                 {:existing, canon_replaced},
+                 true
+               )
+
+      assert Session.working_folder(session_replaced) == {:project, canon_replaced}
+      assert File.read!(src_replaced) == "original-scratch"
+      assert File.read!(Path.join(canon_replaced, "a_replace.txt")) == "external-edit"
+    end
+
+    test "rollback preserves .git when repository config changes or new files appear after git init",
+         %{tmp_dir: dir} do
+      # Case 1: .git/config modified during staging.
+      id_cfg = "session-git-cfg-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_cfg} = folder_cfg = WorkingFolder.scratch(id_cfg)
+      on_exit(fn -> File.rm_rf(scratch_cfg) end)
+      File.write!(Path.join(scratch_cfg, "a_first.txt"), "first")
+      File.write!(Path.join(scratch_cfg, "b_fail.txt"), "fail")
+
+      session_cfg =
+        start_session(
+          session_id: id_cfg,
+          provider_opts: [working_folder: folder_cfg, project_root: scratch_cfg]
+        )
+
+      target_cfg = Path.join(dir, "git-modified-cfg/app")
+
+      modify_git_config_and_fail = fn src, dst ->
+        if Path.basename(dst) == "b_fail.txt" do
+          git_config = Path.join([Path.dirname(dst), ".git", "config"])
+          File.write!(git_config, File.read!(git_config) <> "\n# concurrent change\n")
+          {:error, :enospc}
+        else
+          File.ln(src, dst)
+        end
+      end
+
+      assert {:error, {:file_move_failed, _, :enospc}} =
+               ProjectMove.execute_move_io(
+                 session_cfg,
+                 folder_cfg,
+                 {:create, target_cfg},
+                 true,
+                 link_fn: modify_git_config_and_fail
+               )
+
+      assert File.read!(Path.join(target_cfg, ".git/config")) =~ "# concurrent change"
+      refute File.exists?(Path.join(target_cfg, "a_first.txt"))
+      assert File.read!(Path.join(scratch_cfg, "a_first.txt")) == "first"
+
+      # Case 2: new file added inside .git during staging preserves entire .git tree.
+      id_add = "session-git-add-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_add} = folder_add = WorkingFolder.scratch(id_add)
+      on_exit(fn -> File.rm_rf(scratch_add) end)
+      File.write!(Path.join(scratch_add, "a_first.txt"), "first")
+      File.write!(Path.join(scratch_add, "b_fail.txt"), "fail")
+
+      session_add =
+        start_session(
+          session_id: id_add,
+          provider_opts: [working_folder: folder_add, project_root: scratch_add]
+        )
+
+      target_add = Path.join(dir, "git-added-file/app")
+
+      add_git_file_and_fail = fn src, dst ->
+        if Path.basename(dst) == "b_fail.txt" do
+          File.write!(Path.join([Path.dirname(dst), ".git", "keep-file"]), "keep-me\n")
+          {:error, :enospc}
+        else
+          File.ln(src, dst)
+        end
+      end
+
+      assert {:error, {:file_move_failed, _, :enospc}} =
+               ProjectMove.execute_move_io(
+                 session_add,
+                 folder_add,
+                 {:create, target_add},
+                 true,
+                 link_fn: add_git_file_and_fail
+               )
+
+      assert File.exists?(Path.join(target_add, ".git/HEAD"))
+      assert File.exists?(Path.join(target_add, ".git/config"))
+      assert File.read!(Path.join(target_add, ".git/keep-file")) == "keep-me\n"
+      refute File.exists?(Path.join(target_add, "a_first.txt"))
+    end
+
+    test "preserves private permissions during directory and cross-volume file staging",
+         %{tmp_dir: dir} do
+      session_id = "session-private-perms-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      secret_dir = Path.join(scratch_dir, "secret_dir")
+      File.mkdir_p!(secret_dir)
+      secret_child = Path.join(secret_dir, "token.txt")
+      File.write!(secret_child, "top-secret-token")
+      File.chmod!(secret_child, 0o600)
+      File.chmod!(secret_dir, 0o700)
+
+      secret_large = Path.join(scratch_dir, "secret.bin")
+      File.write!(secret_large, :binary.copy(<<0xAA>>, 2_000_000))
+      File.chmod!(secret_large, 0o600)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target_dir = Path.join(dir, "private-target")
+      File.mkdir_p!(target_dir)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      dst_secret_dir = Path.join(canon_target, "secret_dir")
+      dst_secret_large = Path.join(canon_target, "secret.bin")
+      test_pid = self()
+
+      observe_dir_mode = fn _src, dst ->
+        if Path.basename(dst) == "token.txt" do
+          {:ok, stat} = File.lstat(dst_secret_dir)
+          send(test_pid, {:staged_dir_mode, Bitwise.band(stat.mode, 0o777)})
+        end
+
+        {:error, :exdev}
+      end
+
+      watcher =
+        Task.async(fn ->
+          poll_mode = fn poll_mode, seen_any ->
+            seen_any =
+              case File.lstat(dst_secret_large) do
+                {:ok, stat} ->
+                  mode = Bitwise.band(stat.mode, 0o777)
+                  assert Bitwise.band(mode, 0o077) == 0
+                  true
+
+                {:error, :enoent} ->
+                  seen_any
+              end
+
+            receive do
+              :stop_poll -> seen_any
+            after
+              0 -> poll_mode.(poll_mode, seen_any)
+            end
+          end
+
+          poll_mode.(poll_mode, false)
+        end)
+
+      assert {:ok, ^canon_target, false, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 link_fn: observe_dir_mode
+               )
+
+      send(watcher.pid, :stop_poll)
+      _ = Task.await(watcher)
+
+      assert_receive {:staged_dir_mode, 0o700}
+
+      {:ok, final_dir_stat} = File.lstat(dst_secret_dir)
+      {:ok, final_child_stat} = File.lstat(Path.join(dst_secret_dir, "token.txt"))
+      {:ok, final_large_stat} = File.lstat(dst_secret_large)
+      assert Bitwise.band(final_dir_stat.mode, 0o777) == 0o700
+      assert Bitwise.band(final_child_stat.mode, 0o777) == 0o600
+      assert Bitwise.band(final_large_stat.mode, 0o777) == 0o600
+    end
+
     test "stops an unused scratch session and deletes its empty scratch directory" do
       session_id = "session-cleanup-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
