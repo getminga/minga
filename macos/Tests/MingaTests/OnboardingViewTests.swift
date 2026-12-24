@@ -175,14 +175,21 @@ struct OnboardingViewTests {
         #expect(handledReturn)
         #expect(submitted == 1)
         #expect(!coordinator.isEditing)
+        // A SwiftUI re-render before the BEAM clears customFontFocused (still true) must not re-focus.
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true)
+        #expect(window.firstResponder !== field && window.firstResponder !== field.currentEditor())
 
-        // Re-focus and test Escape cancels and blurs.
+        // Simulate BEAM clearing then re-requesting focus, then test Escape cancels and blurs.
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: false)
         coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true)
         coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
         let handledEscape = coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         #expect(handledEscape)
         #expect(cancelled == 1)
         #expect(!coordinator.isEditing)
+        // A SwiftUI re-render before the BEAM clears customFontFocused (still true) must not re-focus.
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true)
+        #expect(window.firstResponder !== field && window.firstResponder !== field.currentEditor())
 
         // Unregistering an old instance does not disturb a replacement field.
         let replacement = OnboardingNSTextField(frame: NSRect(x: 10, y: 40, width: 200, height: 20))

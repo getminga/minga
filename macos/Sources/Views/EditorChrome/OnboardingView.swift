@@ -1350,7 +1350,6 @@ struct OnboardingTextField: NSViewRepresentable {
                 guard let onSubmit else { return false }
                 isEditing = false
                 suppressEndEditingCallbacks = true
-                lastWantsFocus = false
                 focusPolicy?.unregisterLocalTextField(control)
                 onSubmit()
                 control.window?.endEditing(for: control)
@@ -1361,7 +1360,6 @@ struct OnboardingTextField: NSViewRepresentable {
                 guard let onCancel else { return false }
                 isEditing = false
                 suppressEndEditingCallbacks = true
-                lastWantsFocus = false
                 focusPolicy?.unregisterLocalTextField(control)
                 onCancel()
                 control.window?.endEditing(for: control)
