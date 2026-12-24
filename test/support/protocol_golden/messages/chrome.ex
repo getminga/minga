@@ -894,7 +894,419 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
         )
       end
 
-    [hidden | shown]
+    [hidden | shown] ++ empty_state_v3_fixtures()
+  end
+
+  defp empty_state_v3_item(overrides) do
+    defaults = %{
+      kind: 1,
+      id: "",
+      label: "",
+      detail: "",
+      meta: "",
+      jump_key: "",
+      chord: "",
+      icon: "",
+      icon_color: 0,
+      icon_kind: 0,
+      state: 0,
+      group: 0,
+      flags: 0,
+      needs_you_count: 0,
+      working_count: 0,
+      branch: "",
+      changed_count: 0,
+      open_files_count: 0,
+      git_status: "",
+      line_hint: "",
+      dir_path: "",
+      filename: "",
+      error_count: 0,
+      recency_label: "",
+      target_label: "",
+      snippet: ""
+    }
+
+    i = Map.merge(defaults, overrides)
+
+    record(
+      kind: u8(i.kind),
+      id: str8(i.id),
+      label: str16(i.label),
+      detail: str16(i.detail),
+      meta: str16(i.meta),
+      jump_key: str8(i.jump_key),
+      chord: str8(i.chord),
+      icon: str8(i.icon),
+      icon_color: u32(i.icon_color),
+      icon_kind: u8(i.icon_kind),
+      state: u8(i.state),
+      group: u8(i.group),
+      flags: u8(i.flags),
+      needs_you_count: u16(i.needs_you_count),
+      working_count: u16(i.working_count),
+      branch: str8(i.branch),
+      changed_count: u32(i.changed_count),
+      open_files_count: u16(i.open_files_count),
+      git_status: str8(i.git_status),
+      line_hint: str8(i.line_hint),
+      dir_path: str16(i.dir_path),
+      filename: str16(i.filename),
+      error_count: u16(i.error_count),
+      recency_label: str8(i.recency_label),
+      target_label: str8(i.target_label),
+      snippet: str16(i.snippet)
+    )
+  end
+
+  defp empty_state_v3_section(id, title, empty, active_count, items) do
+    record(
+      section_id: u8(id),
+      title: str8(title),
+      empty: str16(empty),
+      active_count: u16(active_count),
+      items: list(8, Enum.map(items, &empty_state_v3_item/1))
+    )
+  end
+
+  defp empty_state_v3_body(overrides) do
+    defaults = %{
+      place: 0,
+      title: "Minga",
+      path: "",
+      project_icon: "",
+      git_branch: "",
+      git_changed_count: 0,
+      last_commit_age: "",
+      folder_note: "",
+      needs_you_count: 0,
+      working_count: 0,
+      review_label: "",
+      review_shortcut: "",
+      status: "",
+      note: "",
+      focused_id: "",
+      composer_focused: 0,
+      composer_text: "",
+      composer_target_label: "Scratch",
+      composer_is_scratch: 1,
+      composer_placeholder: "Ask Minga anything, explore an idea, or start a Scratch task…",
+      composer_focus_hint: "i",
+      model_label: "Sonnet 5",
+      thinking_label: "Low",
+      provider_status: 1,
+      installing_label: "",
+      sections: []
+    }
+
+    m = Map.merge(defaults, overrides)
+
+    record(
+      version: u8(3),
+      place: u8(m.place),
+      title: str16(m.title),
+      path: str16(m.path),
+      project_icon: str8(m.project_icon),
+      git_branch: str16(m.git_branch),
+      git_changed_count: u32(m.git_changed_count),
+      last_commit_age: str8(m.last_commit_age),
+      folder_note: str16(m.folder_note),
+      needs_you_count: u16(m.needs_you_count),
+      working_count: u16(m.working_count),
+      review_label: str16(m.review_label),
+      review_shortcut: str8(m.review_shortcut),
+      status: str16(m.status),
+      note: str16(m.note),
+      focused_id: str8(m.focused_id),
+      composer_focused: u8(m.composer_focused),
+      composer_text: str16(m.composer_text),
+      composer_target_label: str8(m.composer_target_label),
+      composer_is_scratch: u8(m.composer_is_scratch),
+      composer_placeholder: str16(m.composer_placeholder),
+      composer_focus_hint: str8(m.composer_focus_hint),
+      model_label: str16(m.model_label),
+      thinking_label: str8(m.thinking_label),
+      provider_status: u8(m.provider_status),
+      installing_label: str16(m.installing_label),
+      sections: list(8, m.sections)
+    )
+  end
+
+  defp empty_state_v3_fixtures do
+    outside_actions = [
+      %{kind: 2, id: "action:project_new", label: "New project", chord: "SPC p n", icon_kind: 6},
+      %{
+        kind: 2,
+        id: "action:project_switch",
+        label: "Switch project",
+        chord: "SPC p p",
+        icon_kind: 10
+      },
+      %{kind: 2, id: "action:find_file", label: "Find a file", chord: "SPC f f", icon_kind: 8}
+    ]
+
+    outside_projects = [
+      %{
+        kind: 4,
+        id: "project:~/code/minga",
+        label: "minga",
+        detail: "~/code/minga",
+        jump_key: "1",
+        icon_kind: 3,
+        needs_you_count: 1,
+        working_count: 1,
+        branch: "main",
+        changed_count: 11,
+        open_files_count: 3,
+        recency_label: "today"
+      },
+      %{
+        kind: 4,
+        id: "project:~/Documents/notes",
+        label: "notes",
+        detail: "~/Documents/notes",
+        jump_key: "2",
+        icon_kind: 3,
+        flags: 0x01,
+        recency_label: "last week"
+      }
+    ]
+
+    outside_chats = [
+      %{
+        kind: 6,
+        id: "chat:1",
+        label: "Add tests for the usage-limit classifier",
+        jump_key: "3",
+        icon_kind: 4,
+        state: 1,
+        group: 1,
+        recency_label: "2m",
+        target_label: "minga",
+        snippet: "Approval pending: create test/minga_agent/usage_limit_test.exs (+86)"
+      },
+      %{
+        kind: 6,
+        id: "chat:2",
+        label: "Draft a CLI for parsing CSV billing exports",
+        icon_kind: 4,
+        state: 2,
+        group: 1,
+        flags: 0x08,
+        recency_label: "now",
+        target_label: "Scratch",
+        snippet: "Running mix test on scratch/billing_parser_test.exs · step 2 of 4"
+      },
+      %{
+        kind: 6,
+        id: "chat:3",
+        label: "Compare SQLite WAL checkpoint tradeoffs",
+        icon_kind: 4,
+        state: 3,
+        group: 2,
+        flags: 0x08,
+        recency_label: "2h",
+        target_label: "Scratch",
+        snippet: "Summarized passive vs. truncate modes for SessionStore durability"
+      }
+    ]
+
+    project_actions = [
+      %{
+        kind: 2,
+        id: "action:project_find_file",
+        label: "Find a file",
+        chord: "SPC SPC",
+        icon_kind: 8
+      },
+      %{
+        kind: 2,
+        id: "action:toggle_file_tree",
+        label: "File tree",
+        chord: "SPC o p",
+        icon_kind: 9
+      },
+      %{kind: 2, id: "action:git_status", label: "Git status", chord: "SPC g g", icon_kind: 7},
+      %{
+        kind: 2,
+        id: "action:project_switch",
+        label: "Switch project",
+        chord: "SPC p p",
+        icon_kind: 10
+      }
+    ]
+
+    project_files = [
+      %{
+        kind: 1,
+        id: "file:lib/minga_editor/render_model/ui/empty_state_builder.ex",
+        label: "empty_state_builder.ex",
+        detail: "lib/minga_editor/render_model/ui",
+        jump_key: "1",
+        icon: "",
+        icon_color: 0x9B59B6,
+        icon_kind: 1,
+        flags: 0x06,
+        git_status: "M",
+        line_hint: "Ln 142",
+        dir_path: "lib/minga_editor/render_model/ui",
+        filename: "empty_state_builder.ex",
+        recency_label: "20m"
+      },
+      %{
+        kind: 1,
+        id: "file:lib/minga_editor/state/launchpad.ex",
+        label: "launchpad.ex",
+        detail: "lib/minga_editor/state",
+        jump_key: "2",
+        icon_kind: 1,
+        line_hint: "Ln 219",
+        dir_path: "lib/minga_editor/state",
+        filename: "launchpad.ex",
+        error_count: 1,
+        recency_label: "2h"
+      }
+    ]
+
+    folder_actions = [
+      %{
+        kind: 2,
+        id: "action:toggle_file_tree",
+        label: "File tree",
+        chord: "SPC o p",
+        icon_kind: 9
+      },
+      %{
+        kind: 2,
+        id: "action:project_find_file",
+        label: "Find a file",
+        chord: "SPC SPC",
+        icon_kind: 8
+      },
+      %{
+        kind: 2,
+        id: "action:project_add",
+        label: "Add as project",
+        chord: "SPC p a",
+        icon_kind: 6
+      }
+    ]
+
+    for {label, body} <- [
+          {"v3_outside_home",
+           empty_state_v3_body(%{
+             place: 0,
+             title: "Minga",
+             needs_you_count: 1,
+             working_count: 1,
+             focused_id: "project:~/code/minga",
+             sections: [
+               empty_state_v3_section(6, "Next", "", 0, outside_actions),
+               empty_state_v3_section(4, "Recent projects", "", 0, outside_projects),
+               empty_state_v3_section(7, "Recent chats", "", 2, outside_chats)
+             ]
+           })},
+          {"v3_project_home",
+           empty_state_v3_body(%{
+             place: 1,
+             title: "minga",
+             path: "~/code/minga",
+             project_icon: "minga",
+             git_branch: "main",
+             git_changed_count: 11,
+             last_commit_age: "2 h ago",
+             needs_you_count: 1,
+             working_count: 0,
+             review_label: "Review 2 files",
+             review_shortcut: "SPC a r",
+             focused_id: "file:lib/minga_editor/render_model/ui/empty_state_builder.ex",
+             composer_focused: 0,
+             composer_target_label: "minga",
+             composer_is_scratch: 0,
+             composer_placeholder: "Ask Minga about minga, plan a refactor, or fix a bug…",
+             sections: [
+               empty_state_v3_section(6, "Next", "", 0, project_actions),
+               empty_state_v3_section(1, "Recent files", "", 0, project_files),
+               empty_state_v3_section(7, "Recent chats", "", 1, [hd(outside_chats)])
+             ]
+           })},
+          {"v3_plain_folder",
+           empty_state_v3_body(%{
+             place: 2,
+             title: "scratch-notes",
+             path: "~/Documents/scratch-notes",
+             folder_note: "Not a project folder · no .git or mix.exs marker found",
+             composer_target_label: "scratch-notes",
+             composer_is_scratch: 0,
+             composer_placeholder:
+               "Ask Minga about scratch-notes, plan a refactor, or fix a bug…",
+             sections: [
+               empty_state_v3_section(6, "Next", "", 0, folder_actions),
+               empty_state_v3_section(1, "Recent files", "Nothing opened here yet.", 0, []),
+               empty_state_v3_section(
+                 7,
+                 "Recent chats",
+                 "No conversations in this folder yet.",
+                 0,
+                 []
+               )
+             ]
+           })},
+          {"v3_empty_fresh",
+           empty_state_v3_body(%{
+             place: 0,
+             title: "Minga",
+             provider_status: 2,
+             installing_label: "Installing 2 extensions…",
+             model_label: "",
+             thinking_label: "",
+             sections: [
+               empty_state_v3_section(6, "Next", "", 0, outside_actions),
+               empty_state_v3_section(
+                 4,
+                 "Recent projects",
+                 "No projects opened yet. Create or switch to a project above.",
+                 0,
+                 []
+               ),
+               empty_state_v3_section(
+                 7,
+                 "Recent chats",
+                 "No conversations yet. Type a prompt to start in Scratch.",
+                 0,
+                 []
+               )
+             ]
+           })},
+          {"v3_no_provider",
+           empty_state_v3_body(%{
+             place: 0,
+             title: "Minga",
+             composer_placeholder: "Ask Minga anything (connects a provider when you send)…",
+             provider_status: 0,
+             model_label: "",
+             thinking_label: "",
+             sections: [
+               empty_state_v3_section(6, "Next", "", 0, outside_actions),
+               empty_state_v3_section(
+                 4,
+                 "Recent projects",
+                 "No projects opened yet. Create or switch to a project above.",
+                 0,
+                 []
+               ),
+               empty_state_v3_section(
+                 7,
+                 "Recent chats",
+                 "No conversations yet. Type a prompt to start in Scratch.",
+                 0,
+                 []
+               )
+             ]
+           })}
+        ] do
+      Messages.documented_inbound("gui_empty_state", label, body)
+    end
   end
 
   defp empty_state_body(%EmptyState{} = m) do

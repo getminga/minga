@@ -84,6 +84,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xBA | gui_install_output_drawer | One extension's installer output in a bottom drawer: its stage, its footer hints and its lines, appended by id while the install runs. |
 | 0xBB | gui_structured_list | Shared resident structured list surface for drawers, sidebars and strips (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars), with controls, banner, header hints, optional empty state, keep/replace/append retention and hierarchical rows. |
 | 0xBC | gui_popover_card | Shared popover card surface for hover, signature help, float popups and extension panels, with placement, sizing hints, actions and rich inline/block content. |
+| 0xBD | gui_new_project_modal | Window-level New project modal (`ModalOverlay`) rendered over any surface, with live path preview, existing-git notice, submitting state, inline error guardrail, and creation steps. |
 
 ### 0xA3 — gui_extension_runtime
 
@@ -777,6 +778,18 @@ The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, with fiel
 
 **Emitted actions.** Controls emit the `surface_action` GUI action (`0x89`). This opcode is inert during the spec step: Swift skips `0xBC` by its `len32` framing and the Rust wire crate decodes it with the generated decoder. There is no Go TUI placement because the Go TUI was removed in #5639.
 
+### 0xBD `gui_new_project_modal`
+
+`gui_new_project_modal` (`len32`) is the window-level New project dialog carried on `MingaEditor.State.ModalOverlay` (#6092, #6093). It renders over any active surface rather than only inside `*home*`. The BEAM owns path resolution, existing-git detection, `Trust.broad?/1` guardrails, submitting state, button labels, shortcut hints, and creation steps.
+
+The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, with fields generated from `docs/protocol_schema.toml`: `visible(u8) + is_existing_git(u8) + submitting(u8) + can_submit(u8) + title(string16) + path_text(string16) + resolved_path(string16) + error(string16) + status_text(string16) + create_hint(string16) + submit_label(string16) + submit_key(string8) + cancel_label(string16) + cancel_key(string8) + steps(u8 count of new_project_step { label(string16) })`.
+
+**Visibility and booleans.** `visible == 0` hides the modal; for hidden commands the BEAM emits zero and empty values for all remaining fields, and decoders and frontends treat `visible == 0` as hidden regardless of trailing fields. Non-zero values in `visible`, `is_existing_git`, `submitting`, and `can_submit` are treated as true.
+
+**State mapping (`start.new_project`).** For a valid new path, `resolved_path` is the normalized display path (for example `"~/code/pulse-cli"`), `status_text` is the preview line (for example `"Creates ~/code/pulse-cli"`), `steps` holds the step pills (for example `"1. mkdir -p"`, `"2. git init"`, `"3. Register and open Home"`), `submit_label` is `"Create project"`, `submit_key` is `"↩"`, and `can_submit` is `1`. When an existing git repository is detected, `is_existing_git` is `1`, `status_text` explains the existing repo, `create_hint` notes that `git init` will be skipped, `submit_label` is `"Open project"`, and `steps` is empty. While creating, `submitting` is `1`, `can_submit` is `0`, `submit_label` is `"Creating…"`, and `submit_key` is empty. When validation fails (empty path, `~`, `/`, or broad path), `error` carries the inline guardrail message and `can_submit` is `0`.
+
+**Emitted actions.** Editing the input emits `new_project_modal_change` (`0x91`), confirming emits `new_project_modal_submit` (`0x92`), and cancelling or pressing Escape emits `new_project_modal_cancel` (`0x93`). This opcode is inert during the spec step: Swift skips `0xBD` by its `len32` framing and the Rust wire crate decodes it with the generated decoder. There is no Go TUI placement because the Go TUI was removed in #5639.
+
 ### 0xAC: gui_tasks_drawer
 
 `*minga-tasks*` lists every task Minga is working on, so one place can show and answer all of them. The BEAM decides every word, the order (needs-you first), the selection, each row's actions and the drawer's views; frontends lay it out by the "Drawer" and "List row" anatomy in `docs/design/anatomy.md` and draw the state marks from the design tokens.
@@ -1218,7 +1231,84 @@ The frontend applies a delta only when it has retained content for the same `win
 
 ### 0xA5 — gui_empty_state
 
-The project home, `*home*` (#4056): the resting view a window shows when there is nothing to restore or when you press `SPC p h`. The header says where you are; sections list recent files (or recent projects outside a project), Minga's tasks with their states, and the next actions with chords resolved from the user's live keymap. Both frontends lay it out as a left-aligned resting view in place of window content while it is visible. Activation is echoed back with the `empty_state_activate` gui_action (0x07 sub-opcode 0x5B, payload string8 item id) so semantics stay BEAM-side.
+The project home, `*home*` (#4056, #6093): the resting view a window shows when there is nothing to restore or when you press `SPC p h`. It keeps `len16` framing so existing frontends continue to frame and skip or decode version `2` payloads during the transition from version `2` to version `3`.
+
+Activation of any project, file, chat, or action row is echoed back with `empty_state_activate` (`0x5B`, payload `string8` item id). In version `3`, composer focus, edits, submission, newline insertion, model selection, and header review invocation use `empty_state_composer_focus` (`0x8B`), `empty_state_composer_change` (`0x8C`), `empty_state_composer_submit` (`0x8D`), `empty_state_composer_insert_newline` (`0x8E`), `empty_state_pick_model` (`0x8F`), and `empty_state_review` (`0x90`).
+
+#### Version 3 (Home Hub, current spec)
+
+```
+opcode(1 = 0xA5) + payload_len(2, big-endian) + payload
+
+Payload:
+  version(u8): 0 = hidden (payload ends here), 3 = visible Home Hub v3
+  place(u8): 0 = outside, 1 = project, 2 = folder
+  title: string16                   (project or folder name, or "Minga" outside a project)
+  path: string16                    (home-relative root; empty outside a project)
+  project_icon: string8             (icon glyph/name for the hero well; empty = default)
+  git_branch: string16              (branch name; empty when not a git repo)
+  git_changed_count: u32            (changed file count; 0 when clean or non-git)
+  last_commit_age: string8          (relative age such as "2 h ago"; empty when unavailable)
+  folder_note: string16             (plain-folder note such as "Not a project folder · no .git or mix.exs marker found"; empty otherwise)
+  needs_you_count: u16              (total active needs-you count for Home summary)
+  working_count: u16                (total active working count for Home summary)
+  review_label: string16            ("Review 1 file", "Review N files", or "" when 0)
+  review_shortcut: string8          (live-keymap shortcut for :task_review, or "")
+  status: string16                  (optional summary status line; may be empty in v3)
+  note: string16                    (optional muted second line)
+  focused_id: string8               (authoritative focused row id; empty = none or composer focused)
+
+  composer_focused(u8): 0 = list navigation focus, 1 = composer focused (nonzero = true)
+  composer_text: string16           (current draft prompt text)
+  composer_target_label: string8    ("Scratch" or project/folder name)
+  composer_is_scratch(u8): 0 = project/folder target, 1 = Scratch target (nonzero = true)
+  composer_placeholder: string16    (prompt placeholder copy)
+  composer_focus_hint: string8      (for example "i" in Vim while unfocused; empty in CUA or when focused)
+
+  model_label: string16             (active model label, e.g. "Sonnet 5"; empty when provider_status = 0)
+  thinking_label: string8           (thinking level label, e.g. "Low"; empty when none)
+  provider_status(u8): 0 = none, 1 = connected, 2 = installing
+  installing_label: string16        ("Installing N extensions…" or "Installing…"; empty when not installing)
+
+  section_count(u8), per section:
+    section_id(u8): 1 = recent_files, 4 = recent_projects, 5 = tasks (legacy), 6 = next_actions, 7 = recent_chats
+    title: string8                  ("Recent files", "Recent projects", "Recent chats", etc.)
+    empty: string16                 (calm empty-card copy when items is empty)
+    active_count: u16               (active item count, e.g. 2 for "Recent chats · 2 active"; 0 otherwise)
+    item_count(u8), per item:
+      kind(u8): 1 = recent_file, 2 = action, 4 = project, 5 = task, 6 = recent_chat
+      id: string8
+      label: string16               (row title, filename, project name, or chat prompt)
+      detail: string16              (muted secondary text)
+      meta: string16                (muted trailing text)
+      jump_key: string8             ("1".."9" or "")
+      chord: string8                (live-keymap resolved shortcut, e.g. "SPC SPC", "⌘P", "⌃P", or "")
+      icon: string8                 (glyph/icon string; may be empty)
+      icon_color: u32               (0xRRGGBB, 0 = theme default)
+      icon_kind(u8): 0 = none, 1 = file, 2 = folder, 3 = project, 4 = chat, 5 = action, 6 = add, 7 = git, 8 = search, 9 = tree, 10 = switch, 11 = sessions, 12 = review
+      state(u8): 0 = none, 1 = needs_you, 2 = working, 3 = done
+      group(u8): 0 = none, 1 = active, 2 = earlier
+      flags(u8): bit 0 (0x01) = unsaved_recovery, bit 1 (0x02) = pinned, bit 2 (0x04) = minga_edit, bit 3 (0x08) = is_scratch
+      needs_you_count: u16          (project row badge count; 0 otherwise)
+      working_count: u16            (project row badge count; 0 otherwise)
+      branch: string8               (project row git branch; empty otherwise)
+      changed_count: u32            (project row changed count; 0 otherwise)
+      open_files_count: u16         (project row open files count; 0 otherwise)
+      git_status: string8           (file row git status code, e.g. "M", "A", "?", ""; empty otherwise)
+      line_hint: string8            (file row line hint, e.g. "Ln 142"; empty otherwise)
+      dir_path: string16            (file row directory path separate from filename)
+      filename: string16            (file row basename)
+      error_count: u16              (file row diagnostic error count; 0 otherwise)
+      recency_label: string8        (relative age label, e.g. "now", "2m", "today", "yesterday", "3d ago")
+      target_label: string8         (chat row target label, e.g. "Scratch" or "minga")
+      snippet: string16             (chat row live status or summary snippet)
+```
+
+Section ids `0`, `2`, and `3` and item kinds `0` and `3` belong to the retired version `1` launchpad and remain reserved. Unknown flag bits are ignored. Every displayed shortcut in `review_shortcut` and `chord` is resolved exclusively by the BEAM from the active live keymap (`Minga.Keymap.ShortcutDisplay`), staying blank where unbound in CUA mode. The model selector carries no shortcut on `*home*`. `focused_id` and `composer_focused` are authoritative; frontends reconcile local focus echo to them.
+
+#### Version 2 (deprecated, transition compatibility)
+
+Retained while live BEAM encoders migrate from version `2` to version `3` (#6093).
 
 ```
 opcode(1) + payload_len(2) + payload
@@ -1627,6 +1717,15 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x88 | chat_visible_anchor | epoch(u32) + entry_id(u32) + block_index(u32) | Report the navigable transcript item (prompt card, activity rail, assistant reply prose, or individual fenced code block) intersecting the vertical center of the transcript viewport, falling back to the nearest navigable item if the center lands on a gap or divider. `epoch` is the `0x86 gui_agent_transcript` presentation epoch displayed by the frontend. `entry_id == 0` clears the anchor without moving scroll; nonzero stores `{entry_id, block_index}`, unpins auto-follow, and syncs the BEAM scroll offset when that entry has a start line. `block_index` is encoded as a two's-complement 32-bit signed integer inside `u32` (`0xFFFFFFFF` = `-1` whole entry or rail, `0..0x7FFFFFFF` = 0-based fenced code block). Frontends send it whenever scrolling leaves the bottom and once scrolling settles while unpinned, including after executing `page_down` (`1`) or `page_up` (`2`), and must cancel any pending debounced anchor report when switching conversations (epoch change) or returning to bottom. The BEAM rejects any anchor whose `epoch` does not match the active `TranscriptProjection.presentation_epoch/1`. |
 | 0x89 | surface_action | surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) | Semantic intent from a shared UI surface (`gui_structured_list`, `0xBB`, or `gui_popover_card`, `0xBC`). `surface_id` is disjoint across shared archetypes: `0..127` belong to `structured_list_surface` (`0` diagnostics, `1` quickfix, `2` output, `3` install_output, `4` observatory, `5` edit_timeline, `6` git_status, `7` extension_sidebar), and `128..255` belong to `popover_card_surface` (`128` hover, `129` signature_help, `130` float_popup, `131` extension_panel). For structured lists, `offer(u64)` uniquely identifies the displayed list instance among all concurrently displayed instances sharing `surface_id` (because `surface_action` omits `instance_id`); well-known `action_id` values are `"close"`, `"lsp_restart"`, `"lsp_info"` and `"tool_manage"` (each requires `row_id == 0`), `"visit"` (requires `row_id > 0`), and `"resize"` (requires `row_id` in `10..60`, carrying the clamped integer height percentage for resizable surfaces such as Output). For popover cards, `offer(u64)` uniquely identifies the displayed card instance among all concurrently displayed cards sharing `surface_id` (because `surface_action` omits `card_id`); well-known `action_id` values `"open"`, `"actions"`, `"focus"`, `"copy"` and `"close"` require `row_id == 0`, `"link"` requires `row_id > 0`, and extension panels may send custom non-empty `action_id` values with optional `row_id`. Payloads with `offer == 0`, an empty `action_id`, or a mismatched `row_id` on a known action are malformed. Unknown non-empty `action_id` values (including invalid UTF-8) decode and are dropped by the BEAM handler unless handled by the target surface (such as extension panels). The BEAM validates `surface_id` and `offer` against the currently displayed surface and drops stale or unknown actions. |
 | 0x8A | surface_action_payload | surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) + aux_id(u64) + payload(string16) | Payload-bearing semantic intent from a shared UI surface (`gui_structured_list`, `0xBB`, or `gui_popover_card`, `0xBC`). Carries `aux_id(u64)` and `payload(string16)` in addition to the `surface_action` (`0x89`) identity fields. Because `surface_action_payload` also omits `instance_id` (and `card_id`), `(surface_id, offer)` uniquely identifies the target instance across all concurrently displayed instances sharing `surface_id`. Payloads with `offer == 0` or an empty `action_id` are malformed. Used by Output (`set_query` with query in `payload`, `scroll_away` with `row_id` = first visible row and `aux_id` = scroll sequence, `observe_viewport` with `row_id` = first visible row and `aux_id` = resume generation), Git Status (`commit` and `amend` with commit message in `payload`), and custom extension sidebars. |
+| 0x8B | empty_state_composer_focus | focused(u8) | Focus or blur the `*home*` prompt composer (#6093). `0` selects list navigation focus; non-zero focuses the composer. |
+| 0x8C | empty_state_composer_change | text(string16) | Update the BEAM-owned `*home*` prompt composer draft text (#6093). |
+| 0x8D | empty_state_composer_submit | (none) | Submit the BEAM-owned `*home*` prompt composer draft (#6093). Empty or whitespace-only text is a no-op; submitting with no provider preserves the draft and opens provider setup. |
+| 0x8E | empty_state_composer_insert_newline | (none) | Insert a literal newline (`\n`) into the `*home*` prompt composer draft (#6093), used by `⌥↩` and `⇧↩`. |
+| 0x8F | empty_state_pick_model | (none) | Invoke `:agent_pick_model` from the `*home*` model selector, or open provider setup when no provider is connected (#6093). |
+| 0x90 | empty_state_review | (none) | Invoke `:task_review` from the `*home*` header Review button (#6093). |
+| 0x91 | new_project_modal_change | path_text(string16) | Update the path input of the window-level New project modal (#6093). |
+| 0x92 | new_project_modal_submit | (none) | Submit the window-level New project modal using its BEAM-owned `path_text` (#6093). |
+| 0x93 | new_project_modal_cancel | (none) | Cancel and close the window-level New project modal (#6093). |
 
 Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
 

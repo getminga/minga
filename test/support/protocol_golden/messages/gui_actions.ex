@@ -802,7 +802,75 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       )
     ]
 
-    tasks ++ outputs ++ install_output() ++ surface_actions() ++ surface_action_payloads()
+    tasks ++
+      outputs ++
+      install_output() ++
+      surface_actions() ++
+      surface_action_payloads() ++
+      home_and_new_project_actions()
+  end
+
+  # From docs/GUI_PROTOCOL.md (0x8B..0x93), which land before the BEAM decodes them (#6093).
+  defp home_and_new_project_actions do
+    doc = fn action, case_name, body, term ->
+      Messages.documented_gui_action(
+        action,
+        case_name,
+        body,
+        &Protocol.decode_event/1,
+        {:ok, {:gui_action, term}}
+      )
+    end
+
+    [
+      doc.(
+        "empty_state_composer_focus",
+        "blur",
+        record(focused: u8(0)),
+        {:empty_state_composer_focus, false}
+      ),
+      doc.(
+        "empty_state_composer_focus",
+        "focus",
+        record(focused: u8(1)),
+        {:empty_state_composer_focus, true}
+      ),
+      doc.(
+        "empty_state_composer_change",
+        "typical",
+        record(text: str16("Plan refactor λ")),
+        {:empty_state_composer_change, "Plan refactor λ"}
+      ),
+      doc.(
+        "empty_state_composer_change",
+        "empty",
+        record(text: str16("")),
+        {:empty_state_composer_change, ""}
+      ),
+      doc.("empty_state_composer_submit", "empty", empty(), :empty_state_composer_submit),
+      doc.(
+        "empty_state_composer_insert_newline",
+        "empty",
+        empty(),
+        :empty_state_composer_insert_newline
+      ),
+      doc.("empty_state_pick_model", "empty", empty(), :empty_state_pick_model),
+      doc.("empty_state_review", "empty", empty(), :empty_state_review),
+      doc.(
+        "new_project_modal_change",
+        "typical",
+        record(path_text: str16("~/code/pulse-cli")),
+        {:new_project_modal_change, "~/code/pulse-cli"}
+      ),
+      doc.(
+        "new_project_modal_change",
+        "empty",
+        record(path_text: str16("")),
+        {:new_project_modal_change, ""}
+      ),
+      doc.("new_project_modal_submit", "empty", empty(), :new_project_modal_submit),
+      doc.("new_project_modal_cancel", "empty", empty(), :new_project_modal_cancel)
+    ]
   end
 
   # From docs/GUI_PROTOCOL.md (0x89), which lands before the BEAM decodes the kind (#6045, #6046).

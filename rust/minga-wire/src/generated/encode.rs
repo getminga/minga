@@ -794,6 +794,22 @@ fn write_array_u8_key_hint(out: &mut Vec<u8>, items: &[KeyHint]) -> Result<(), T
     Ok(())
 }
 
+fn write_array_u8_new_project_step(out: &mut Vec<u8>, items: &[NewProjectStep]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_new_project_step(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_notification_card_action(out: &mut Vec<u8>, items: &[NotificationCardAction]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -2127,6 +2143,15 @@ pub fn encode_popover_span(value: &PopoverSpan, out: &mut Vec<u8>) -> Result<(),
 /// Encodes one `PopoverCell`.
 pub fn encode_popover_cell(value: &PopoverCell, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_string16(out, &value.text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `NewProjectStep`.
+pub fn encode_new_project_step(value: &NewProjectStep, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.label) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -3678,6 +3703,59 @@ pub fn encode_gui_popover_card(value: &GuiPopoverCard, out: &mut Vec<u8>) -> Res
         Err(e) => return Err(e),
     }
     match write_array_u32_popover_block(out, &value.blocks) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiNewProjectModal`.
+pub fn encode_gui_new_project_modal(value: &GuiNewProjectModal, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.visible);
+    out.push(value.is_existing_git);
+    out.push(value.submitting);
+    out.push(value.can_submit);
+    match write_string16(out, &value.title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.path_text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.resolved_path) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.error) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.status_text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.create_hint) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.submit_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.submit_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.cancel_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.cancel_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_new_project_step(out, &value.steps) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

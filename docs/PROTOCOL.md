@@ -86,6 +86,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xBA` | gui_install_output_drawer | variable | Commit one extension's install output drawer: its stage, hints and lines appended by id; see [GUI protocol](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) |
 | `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars) with controls, banner, hints, optional empty state, retention/append deltas and hierarchical rows; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
 | `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
+| `0xBD` | gui_new_project_modal | variable | Commit the window-level New project modal (`ModalOverlay`) with path preview, existing-git notice, submitting state, inline error guardrail, and creation steps; see [GUI protocol](GUI_PROTOCOL.md#0xbd-gui_new_project_modal) |
 
 ### BEAM → Frontend (Config Commands)
 
@@ -1166,6 +1167,8 @@ Total size: 4 + msg_len bytes.
 ## Protocol Version Negotiation
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
+
+Version 127 (#6093) specifies Home Hub v3 on `gui_empty_state` (`0xA5`, payload version `3`, keeping `len16` framing and deprecated version `2` transition compatibility), adds the window-level `gui_new_project_modal` (`0xBD`, `len32`) opcode, and adds outbound Home composer, review, model-pick, and New project modal `gui_action` kinds (`0x8B`–`0x93`).
 
 Version 126 (#6045, #6054, #6056, #6057) extends `gui_structured_list` (`0xBB`) to unify Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars on one resident list schema (adding `instance_id`, `sidebar`/`strip` placements, `status`/`status_label`, `height_percent`, `marked_id`/`anchor_id`/`resume_generation`/`scroll_sequence`, `subtitle`/`footer_caption`, `controls`, `banner`, `first_retained_id`, append mode `replace_rows = 2`, and row `parent_id`/`depth`/`icon`/`samples`/`actions`) and adds `surface_action_payload` (`0x8A`) for actions carrying an auxiliary id and UTF-8 payload.
 

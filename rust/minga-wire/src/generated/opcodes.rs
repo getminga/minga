@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 126;
+pub const PROTOCOL_VERSION: u16 = 127;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -287,6 +287,8 @@ pub const GUI_INSTALL_OUTPUT_DRAWER: u8 = 0xBA;
 pub const GUI_STRUCTURED_LIST: u8 = 0xBB;
 /// `gui_popover_card`, beam_to_frontend.
 pub const GUI_POPOVER_CARD: u8 = 0xBC;
+/// `gui_new_project_modal`, beam_to_frontend.
+pub const GUI_NEW_PROJECT_MODAL: u8 = 0xBD;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -470,9 +472,27 @@ pub const GUI_ACTION_CHAT_VISIBLE_ANCHOR: u8 = 0x88;
 pub const GUI_ACTION_SURFACE_ACTION: u8 = 0x89;
 /// The `surface_action_payload` GUI action.
 pub const GUI_ACTION_SURFACE_ACTION_PAYLOAD: u8 = 0x8A;
+/// The `empty_state_composer_focus` GUI action.
+pub const GUI_ACTION_EMPTY_STATE_COMPOSER_FOCUS: u8 = 0x8B;
+/// The `empty_state_composer_change` GUI action.
+pub const GUI_ACTION_EMPTY_STATE_COMPOSER_CHANGE: u8 = 0x8C;
+/// The `empty_state_composer_submit` GUI action.
+pub const GUI_ACTION_EMPTY_STATE_COMPOSER_SUBMIT: u8 = 0x8D;
+/// The `empty_state_composer_insert_newline` GUI action.
+pub const GUI_ACTION_EMPTY_STATE_COMPOSER_INSERT_NEWLINE: u8 = 0x8E;
+/// The `empty_state_pick_model` GUI action.
+pub const GUI_ACTION_EMPTY_STATE_PICK_MODEL: u8 = 0x8F;
+/// The `empty_state_review` GUI action.
+pub const GUI_ACTION_EMPTY_STATE_REVIEW: u8 = 0x90;
+/// The `new_project_modal_change` GUI action.
+pub const GUI_ACTION_NEW_PROJECT_MODAL_CHANGE: u8 = 0x91;
+/// The `new_project_modal_submit` GUI action.
+pub const GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT: u8 = 0x92;
+/// The `new_project_modal_cancel` GUI action.
+pub const GUI_ACTION_NEW_PROJECT_MODAL_CANCEL: u8 = 0x93;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 77] = [
+pub const BEAM_TO_FRONTEND: [u8; 78] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -550,6 +570,7 @@ pub const BEAM_TO_FRONTEND: [u8; 77] = [
     GUI_INSTALL_OUTPUT_DRAWER,
     GUI_STRUCTURED_LIST,
     GUI_POPOVER_CARD,
+    GUI_NEW_PROJECT_MODAL,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
@@ -690,6 +711,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_INSTALL_OUTPUT_DRAWER => Some("gui_install_output_drawer"),
         GUI_STRUCTURED_LIST => Some("gui_structured_list"),
         GUI_POPOVER_CARD => Some("gui_popover_card"),
+        GUI_NEW_PROJECT_MODAL => Some("gui_new_project_modal"),
         _ => None,
     }
 }
@@ -774,6 +796,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_INSTALL_OUTPUT_DRAWER => Some(Framing::Len32),
         GUI_STRUCTURED_LIST => Some(Framing::Len32),
         GUI_POPOVER_CARD => Some(Framing::Len32),
+        GUI_NEW_PROJECT_MODAL => Some(Framing::Len32),
         _ => None,
     }
 }

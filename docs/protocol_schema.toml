@@ -168,7 +168,8 @@ version = "2.0.0"
 # protocol_version 124 (#6045, #6058) adds gui_popover_card (0xBC, len32) and disjoint popover surface IDs (128..255) on surface_action (0x89).
 # protocol_version 125 (#6045, #6046) retires gui_diagnostics_drawer (0xB3), gui_quickfix_drawer (0xB5), diagnostics_drawer_action (0x7B), quickfix_drawer_action (0x7D), diagnostics_drawer_row, and quickfix_drawer_row in favor of gui_structured_list (0xBB) and surface_action (0x89).
 # protocol_version 126 (#6045, #6054, #6056, #6057) extends gui_structured_list (0xBB) for Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars (instance_id, sidebar/strip placements, status, height_percent, marked/anchor/scroll state, subtitle/footer_caption, controls, banner, first_retained_id, append mode replace_rows = 2, hierarchy/icon/samples/actions on rows) and adds surface_action_payload (0x8A).
-protocol_version = 126
+# protocol_version 127 (#6093) specifies Home Hub v3 on gui_empty_state (0xA5, version tag 3, keeping len16 framing and v2 transition compatibility), adds window-level gui_new_project_modal (0xBD, len32), and adds Home composer and New project modal gui_action sub-opcodes (0x8B..0x93).
+protocol_version = 127
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1188,11 +1189,13 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "sectioned"
 
-# gui_empty_state (#2689) carries the zero-buffers launchpad: data-driven
-# sections (session resume / recents / actions / footer) with live-resolved
-# keybinding chords. Frontends lay the surface out natively (SwiftUI column,
-# TUI centered block); activation semantics stay BEAM-side via the
-# empty_state_activate gui_action. Hidden state is a single visible=0 byte.
+# gui_empty_state (#2689, #4056, #6093) carries the *home* hub: data-driven
+# header, composer state, provider/model summary, and sections (recent files,
+# recent projects, recent chats, tasks, and next actions) with live-resolved
+# keybinding chords. Keeps len16 framing. Payload version 0 is hidden, 2 is the
+# deprecated project-home transition format, and 3 is Home Hub v3. Frontends lay
+# the surface out natively; activation, composer, review, and model-pick
+# semantics stay BEAM-side via empty_state_* gui_actions.
 [[opcodes]]
 category = "gui_semantic"
 name = "gui_empty_state"
@@ -1390,6 +1393,17 @@ value = 0xBC
 direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; gui_popover_card is a native GUI surface" }
+framing = "len32"
+
+# Window-level New project modal (#6092, #6093), carried on ModalOverlay over any surface.
+# Not produced or drawn yet; Swift skips 0xBD through its len32 framing and Rust decodes it with the generated decoder.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_new_project_modal"
+value = 0xBD
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_new_project_modal is a native GUI surface" }
 framing = "len32"
 
 # Sub-opcodes inside gui_action (0x07).
@@ -1906,6 +1920,52 @@ value = 0x89
 [[gui_actions]]
 name = "surface_action_payload"
 value = 0x8A
+
+# Focus or blur the *home* prompt composer (#6093). Payload: focused(u8), 0 = list navigation focus, nonzero = composer focus.
+[[gui_actions]]
+name = "empty_state_composer_focus"
+value = 0x8B
+
+# Replace the *home* prompt composer draft text (#6093). Payload: text(string16).
+[[gui_actions]]
+name = "empty_state_composer_change"
+value = 0x8C
+
+# Submit the BEAM-owned *home* prompt composer draft (#6093). Payload: empty.
+# Empty or whitespace-only text is a no-op; no provider preserves the draft and opens setup.
+[[gui_actions]]
+name = "empty_state_composer_submit"
+value = 0x8D
+
+# Insert a literal newline into the *home* prompt composer draft (#6093). Payload: empty.
+[[gui_actions]]
+name = "empty_state_composer_insert_newline"
+value = 0x8E
+
+# Open the model picker (:agent_pick_model) or provider setup when no provider is connected (#6093). Payload: empty.
+[[gui_actions]]
+name = "empty_state_pick_model"
+value = 0x8F
+
+# Run :task_review from the *home* header Review button (#6093). Payload: empty.
+[[gui_actions]]
+name = "empty_state_review"
+value = 0x90
+
+# Update the New project modal path input (#6093). Payload: path_text(string16).
+[[gui_actions]]
+name = "new_project_modal_change"
+value = 0x91
+
+# Submit the New project modal using its BEAM-owned path_text (#6093). Payload: empty.
+[[gui_actions]]
+name = "new_project_modal_submit"
+value = 0x92
+
+# Cancel and close the New project modal (#6093). Payload: empty.
+[[gui_actions]]
+name = "new_project_modal_cancel"
+value = 0x93
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
@@ -3092,6 +3152,13 @@ fields = [
 name = "popover_cell"
 fields = [
   { name = "text", type = "string16" },
+]
+
+# One creation step pill shown in the New project modal (for example "1. mkdir -p"). Wrapping string16 in a struct keeps the wire layout identical (u8 count followed by u16-prefixed bytes) while letting WireRoundTripBase prove array round-trips automatically.
+[[structures]]
+name = "new_project_step"
+fields = [
+  { name = "label", type = "string16" },
 ]
 
 # One content block inside a popover card body.
@@ -4508,6 +4575,29 @@ fields = [
   { name = "badge", type = "string16" },
   { name = "actions", type = "counted_array", count_type = "u8", element = "popover_action" },
   { name = "blocks", type = "counted_array", count_type = "u32", element = "popover_block" },
+]
+
+# Window-level New project modal (#6092, #6093), carried on ModalOverlay over any surface.
+# visible == 0 hides the modal; for hidden commands, the BEAM emits zero and empty values for the remaining fields and frontends treat visible == 0 as hidden regardless of trailing fields.
+# Non-zero visible, is_existing_git, submitting, and can_submit values are treated as true.
+[[command_fields]]
+opcode = "gui_new_project_modal"
+fields = [
+  { name = "visible", type = "u8" },
+  { name = "is_existing_git", type = "u8" },
+  { name = "submitting", type = "u8" },
+  { name = "can_submit", type = "u8" },
+  { name = "title", type = "string16" },
+  { name = "path_text", type = "string16" },
+  { name = "resolved_path", type = "string16" },
+  { name = "error", type = "string16" },
+  { name = "status_text", type = "string16" },
+  { name = "create_hint", type = "string16" },
+  { name = "submit_label", type = "string16" },
+  { name = "submit_key", type = "string8" },
+  { name = "cancel_label", type = "string16" },
+  { name = "cancel_key", type = "string8" },
+  { name = "steps", type = "counted_array", count_type = "u8", element = "new_project_step" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.

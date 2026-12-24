@@ -1181,6 +1181,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_new_project_step(map()) :: iodata()
+  def encode_new_project_step(model), do: encode_new_project_step(model, :new_project_step, [])
+
+  @spec encode_new_project_step(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_new_project_step(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
   @spec encode_popover_block(map()) :: iodata()
   def encode_popover_block(model), do: encode_popover_block(model, :popover_block, [])
 
@@ -2811,6 +2821,30 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:badge | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :badge)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:actions | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_action(value, command, [index | [:actions | path]]) end)] end).(Map.fetch!(model, :actions)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:blocks | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_popover_block(value, command, [index | [:blocks | path]]) end)] end).(Map.fetch!(model, :blocks)),
+    ]
+  end
+
+  @spec encode_gui_new_project_modal(map()) :: iodata()
+  def encode_gui_new_project_modal(model), do: encode_gui_new_project_modal(model, :gui_new_project_modal, [])
+
+  @spec encode_gui_new_project_modal(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_new_project_modal(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
+      (fn value -> validate_uint!(command, [:is_existing_git | path], value, 255); <<value::8>> end).(Map.fetch!(model, :is_existing_git)),
+      (fn value -> validate_uint!(command, [:submitting | path], value, 255); <<value::8>> end).(Map.fetch!(model, :submitting)),
+      (fn value -> validate_uint!(command, [:can_submit | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_submit)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :title)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:path_text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :path_text)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:resolved_path | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :resolved_path)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:error | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :error)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:status_text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :status_text)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:create_hint | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :create_hint)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:submit_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :submit_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:submit_key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :submit_key)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cancel_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :cancel_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cancel_key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :cancel_key)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:steps | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_new_project_step(value, command, [index | [:steps | path]]) end)] end).(Map.fetch!(model, :steps)),
     ]
   end
 
