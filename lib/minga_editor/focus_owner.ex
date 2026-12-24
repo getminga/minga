@@ -161,6 +161,9 @@ defmodule MingaEditor.FocusOwner do
   defp overlay_owner(:prompt, {:prompt, %{prompt_ui: %{generation: generation}}}, _state),
     do: {:editor_view, :prompt, generation}
 
+  defp overlay_owner(:new_project, {:new_project, _payload}, _state),
+    do: {:editor_view, :prompt, 0}
+
   # Command completion is handled by the editing model's command-mode handler
   # and retains prompt-level priority over inline overlays.
   defp overlay_owner(

@@ -1627,11 +1627,32 @@ typedef struct MingaEditTimelineFile {
 
 /** The visible project home. */
 typedef struct MingaEmptyState {
+    uint8_t version;
+    uint8_t place;
     MingaBytes title;
     MingaBytes path;
+    MingaBytes project_icon;
+    MingaBytes git_branch;
+    uint32_t git_changed_count;
+    MingaBytes last_commit_age;
+    MingaBytes folder_note;
+    uint16_t needs_you_count;
+    uint16_t working_count;
+    MingaBytes review_label;
+    MingaBytes review_shortcut;
     MingaBytes status;
     MingaBytes note;
     MingaBytes focused_id;
+    uint8_t composer_focused;
+    MingaBytes composer_text;
+    MingaBytes composer_target_label;
+    uint8_t composer_is_scratch;
+    MingaBytes composer_placeholder;
+    MingaBytes composer_focus_hint;
+    MingaBytes model_label;
+    MingaBytes thinking_label;
+    uint8_t provider_status;
+    MingaBytes installing_label;
     size_t section_count;
 } MingaEmptyState;
 
@@ -1640,6 +1661,7 @@ typedef struct MingaEmptyStateSection {
     uint8_t section_id;
     MingaBytes title;
     MingaBytes empty;
+    uint16_t active_count;
     size_t item_count;
 } MingaEmptyStateSection;
 
@@ -1654,8 +1676,44 @@ typedef struct MingaEmptyStateItem {
     MingaBytes chord;
     MingaBytes icon;
     uint32_t icon_color;
+    uint8_t icon_kind;
     MingaBytes state;
+    uint8_t state_code;
+    uint8_t group;
+    uint8_t flags;
+    uint16_t needs_you_count;
+    uint16_t working_count;
+    MingaBytes branch;
+    uint32_t changed_count;
+    uint16_t open_files_count;
+    MingaBytes git_status;
+    MingaBytes line_hint;
+    MingaBytes dir_path;
+    MingaBytes filename;
+    uint16_t error_count;
+    MingaBytes recency_label;
+    MingaBytes target_label;
+    MingaBytes snippet;
 } MingaEmptyStateItem;
+
+/** The window-level New project modal (`gui_new_project_modal`, 0xBD). */
+typedef struct MingaNewProjectModal {
+    uint8_t visible;
+    uint8_t is_existing_git;
+    uint8_t submitting;
+    uint8_t can_submit;
+    MingaBytes title;
+    MingaBytes path_text;
+    MingaBytes resolved_path;
+    MingaBytes error;
+    MingaBytes status_text;
+    MingaBytes create_hint;
+    MingaBytes submit_label;
+    MingaBytes submit_key;
+    MingaBytes cancel_label;
+    MingaBytes cancel_key;
+    size_t step_count;
+} MingaNewProjectModal;
 
 /** The last config state's child counts. */
 typedef struct MingaConfigState {
@@ -1730,6 +1788,10 @@ bool minga_chrome_snapshot_empty_state(const MingaChromeSnapshot *snapshot, Ming
 bool minga_chrome_snapshot_empty_state_section(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyStateSection *out);
 bool minga_chrome_snapshot_empty_state_item(const MingaChromeSnapshot *snapshot, size_t index, size_t item, MingaEmptyStateItem *out);
 bool minga_chrome_snapshot_same_empty_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the visible New project modal; false while hidden or not sent since the last keyframe. */
+bool minga_chrome_snapshot_new_project_modal(const MingaChromeSnapshot *snapshot, MingaNewProjectModal *out);
+bool minga_chrome_snapshot_new_project_modal_step(const MingaChromeSnapshot *snapshot, size_t index, MingaBytes *out);
+bool minga_chrome_snapshot_same_new_project_modal(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
 bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);
 bool minga_chrome_snapshot_config_theme_preview(const MingaChromeSnapshot *snapshot, size_t index, MingaThemePreview *out);

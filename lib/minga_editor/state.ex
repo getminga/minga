@@ -900,7 +900,8 @@ defmodule MingaEditor.State do
     [
       project_root: SessionState.project_root(state.workspace),
       project_server: state.interaction.project_server,
-      events_registry: state.extension_surfaces.events_registry
+      events_registry: state.extension_surfaces.events_registry,
+      editing_model: state.interaction.editing_model
     ]
   end
 

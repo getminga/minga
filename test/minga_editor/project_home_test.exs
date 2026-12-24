@@ -89,6 +89,70 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(editor).workspace.buffers.list == []
   end
 
+  test "Vim i focuses the Home composer instead of creating an Untitled buffer, and CUA launches focused",
+       ctx do
+    editor = open_home(ctx)
+    refute editor_state(editor).workspace.launchpad.composer_focused?
+
+    send_keys_sync(editor, "i")
+    assert showing_home?(editor)
+    assert editor_state(editor).workspace.buffers.list == []
+    assert editor_state(editor).workspace.launchpad.composer_focused?
+
+    send_keys_sync(editor, "Hello 123 jk")
+    assert editor_state(editor).workspace.launchpad.composer_text == "Hello 123 jk"
+
+    send_keys_sync(editor, "<Esc>")
+    refute editor_state(editor).workspace.launchpad.composer_focused?
+
+    cua_editor = open_home(ctx, editing_model: :cua)
+    assert editor_state(cua_editor).workspace.launchpad.composer_focused?
+  end
+
+  test "composer submit ignores empty text, preserves draft on :none provider, and starts chat when connected",
+       ctx do
+    no_prov =
+      open_home(ctx, agent_provider_module: nil, home: [place: :outside, provider_status: :none])
+
+    send_keys_sync(no_prov, "i   <CR>")
+    assert showing_home?(no_prov)
+
+    send(no_prov.editor, {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep me"}}})
+    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
+    assert showing_home?(no_prov)
+
+    connected = open_home(ctx)
+
+    send(
+      connected.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft prompt"}}}
+    )
+
+    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_insert_newline}})
+    assert editor_state(connected).workspace.launchpad.composer_text == "Draft prompt\n"
+
+    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    refute showing_home?(connected)
+    assert is_binary(Conversations.focused_id(editor_state(connected)))
+  end
+
+  test "SPC p n opens the window-level New project modal and Esc cancels it", ctx do
+    editor = open_home(ctx)
+    send_keys_sync(editor, "<Space>pn")
+
+    assert {:new_project, payload} = editor_state(editor).shell_runtime.state.modal
+    assert payload.path_text == ""
+
+    send(editor.editor, {:minga_input, {:gui_action, {:new_project_modal_change, "~"}}})
+    assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
+    assert broad.error != ""
+    refute broad.can_submit?
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_cancel}})
+    assert editor_state(editor).shell_runtime.state.modal == :none
+  end
+
   test "1 opens the first recent file in place of the home", ctx do
     editor = open_home(ctx)
 
@@ -689,7 +753,10 @@ defmodule MingaEditor.ProjectHomeTest do
       |> MingaEditor.Frontend.Emit.Context.from_editor_state()
       |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
 
-    Enum.flat_map(model.sections, &if(&1.id == :tasks, do: &1.items, else: []))
+    Enum.flat_map(model.sections, fn
+      %{id: :recent_chats, items: items} -> Enum.filter(items, &(&1.kind == :recent_chat))
+      _other -> []
+    end)
   end
 
   for which <- [:highlighted, :other] do

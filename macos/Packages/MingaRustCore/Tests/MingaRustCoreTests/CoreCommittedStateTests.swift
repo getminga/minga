@@ -3483,10 +3483,6 @@ extension CoreCommittedStateTests {
         let goldens = try Self.loadShellGoldens()
         #expect(Set(goldens.map(\.message)) == Self.shellMessages, "every shell message has golden fixtures")
         for golden in goldens {
-            // Home Hub v3 fixtures are frozen for #6093 PR B; the live decoder still speaks v2 (and hidden v0).
-            if golden.message == "gui_empty_state", Self.number(golden.expected["Version"]) == 3 {
-                continue
-            }
             var rust = MingaCoreSession()
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
             let snapshot = rust.chromeSnapshot()

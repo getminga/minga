@@ -543,6 +543,21 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "empty_state_activate" => GuiAction::EmptyStateActivate {
             item_id: bytes(v, "ItemID"),
         },
+        "empty_state_composer_focus" => GuiAction::EmptyStateComposerFocus {
+            focused: flag(v, "Focused"),
+        },
+        "empty_state_composer_change" => GuiAction::EmptyStateComposerChange {
+            text: bytes(v, "Text"),
+        },
+        "empty_state_composer_submit" => GuiAction::EmptyStateComposerSubmit,
+        "empty_state_composer_insert_newline" => GuiAction::EmptyStateComposerInsertNewline,
+        "empty_state_pick_model" => GuiAction::EmptyStatePickModel,
+        "empty_state_review" => GuiAction::EmptyStateReview,
+        "new_project_modal_change" => GuiAction::NewProjectModalChange {
+            path_text: bytes(v, "PathText"),
+        },
+        "new_project_modal_submit" => GuiAction::NewProjectModalSubmit,
+        "new_project_modal_cancel" => GuiAction::NewProjectModalCancel,
         "chat_scrolled_away_from_bottom" => GuiAction::ChatScrolledAwayFromBottom,
         "chat_returned_to_bottom" => GuiAction::ChatReturnedToBottom,
         "chat_visible_anchor" => GuiAction::ChatVisibleAnchor {

@@ -15,11 +15,6 @@ mod spec;
 /// Fixtures whose decoder is not written yet, or does not yet read the whole command, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
 pub(crate) const NOT_DECODED_YET: &[&str] = &[
     // BEGIN NOT_DECODED_YET
-    "gui_empty_state.v3_empty_fresh",
-    "gui_empty_state.v3_no_provider",
-    "gui_empty_state.v3_outside_home",
-    "gui_empty_state.v3_plain_folder",
-    "gui_empty_state.v3_project_home",
     // END NOT_DECODED_YET
 ];
 
@@ -29,14 +24,6 @@ pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[];
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
-    "gui_action.empty_state_composer_change.empty",
-    "gui_action.empty_state_composer_change.typical",
-    "gui_action.empty_state_composer_focus.blur",
-    "gui_action.empty_state_composer_focus.focus",
-    "gui_action.empty_state_composer_insert_newline.empty",
-    "gui_action.empty_state_composer_submit.empty",
-    "gui_action.empty_state_pick_model.empty",
-    "gui_action.empty_state_review.empty",
     "gui_action.extension_panel_action.index_context",
     "gui_action.extension_panel_action.no_context",
     "gui_action.extension_panel_action.node_context",
@@ -52,10 +39,6 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.install_output_drawer_action.retry",
     "gui_action.install_output_drawer_action.select",
     "gui_action.install_output_drawer_action.select_limits",
-    "gui_action.new_project_modal_cancel.empty",
-    "gui_action.new_project_modal_change.empty",
-    "gui_action.new_project_modal_change.typical",
-    "gui_action.new_project_modal_submit.empty",
     // END NOT_ENCODED_YET
 ];
 

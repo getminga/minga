@@ -1,26 +1,38 @@
 defmodule MingaEditor.Input.EmptyState do
   @moduledoc """
-  Input handler for the project home, `*home*` (#4056).
+  Input handler for the project home, `*home*` (#4056, #6093).
 
-  The home is a resting view, not a buffer you type into. While it fills the active window in Normal mode this handler claims focus movement (`j`/`k`/arrows/`gg`/`G`), `↩`, and the number keys `1` to `9`, which open a recent file or a recent project. `q` does nothing: there is nothing to close. `i`/`a`/`o`/`O` start an `Untitled` buffer in Insert mode. Every other printable key is claimed and ignored, so a key never edits a buffer the window is not showing. The leader, `:` and modified keys pass through, so `SPC` commands, the command line and window keys keep working.
+  In Vim mode, `*home*` launches in list navigation: `j`/`k`/arrows/`gg`/`G` move focus, `↩` activates the focused row, `1`..`9` jump to numbered rows, and `i` focuses the prompt composer. `SPC` and `:` pass through so leader sequences (`SPC b N`, `SPC p n`, `SPC p h`, ...) and Ex commands keep working. `a`, `o`, `O`, `q`, and other unmodified printable keys are claimed and ignored.
 
-  Activation semantics live in `MingaEditor.Commands.Launchpad` so the GUI click path behaves identically.
+  In CUA mode, `*home*` launches with the prompt composer focused. `Tab` toggles focus between composer and list, `Esc` blurs the composer to list focus. While the composer is focused, all printable keys (including `1`..`9`, `j`, `k`, `i`, `q`, `SPC`, `:`) edit `composer_text`, `⌥↩` and `⇧↩` insert `\\n`, `Backspace` deletes the last grapheme, and `↩` submits. Modified chords (`⌘N`, `⌃N`, `⌘P`, `⌃P`, `⇧⌘N`, `⌃⇧N`, etc.) pass through so desktop bindings keep working.
+
+  Activation and submission semantics live in `MingaEditor.Commands.Launchpad` so keyboard and GUI paths behave identically.
   """
 
   @behaviour MingaEditor.Input.Handler
 
+  import Bitwise
+
   alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
+  alias MingaEditor.Frontend.Protocol
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Launchpad
+
+  @shift Protocol.mod_shift()
+  @ctrl Protocol.mod_ctrl()
+  @alt Protocol.mod_alt()
+  @super Protocol.mod_super()
+  @chord_mods @ctrl ||| @alt ||| @super
 
   @arrow_up 0xF700
   @arrow_down 0xF701
   @enter 13
+  @escape 27
+  @tab 9
+  @backspace 127
+  @bs 8
 
-  # Keys that start an Untitled buffer in Insert mode.
-  @insert_entry_keys [?i, ?a, ?o, ?O]
-
-  # Keys that keep their meaning on the home: the leader and the command line.
+  # Keys that keep their meaning on the home in list mode: the leader and the command line.
   @passthrough_keys [?\s, ?:]
 
   @impl true
@@ -31,17 +43,35 @@ defmodule MingaEditor.Input.EmptyState do
     do: {:passthrough, state}
 
   def handle_key(%{workspace: %{launchpad: %Launchpad{} = home}} = state, cp, mods) do
-    # Only on the home in plain Normal mode.
-    # The command line, leader sequences and other modes belong to later handlers.
     if showing_home?(state) and Minga.Editing.mode(state) == :normal and
          not Minga.Editing.in_leader?(state) do
-      route_key(state, home, cp, mods)
+      if home.composer_focused? do
+        route_composer_key(state, home, cp, mods)
+      else
+        route_list_key(state, home, cp, mods)
+      end
     else
       {:passthrough, state}
     end
   end
 
   def handle_key(state, _cp, _mods), do: {:passthrough, state}
+
+  @impl true
+  @spec handle_paste(EditorState.t(), String.t()) :: MingaEditor.Input.Handler.result()
+  def handle_paste(
+        %{workspace: %{launchpad: %Launchpad{composer_focused?: true} = home}} = state,
+        text
+      )
+      when is_binary(text) do
+    if showing_home?(state) do
+      {:handled, put_home(state, Launchpad.append_composer_text(home, text))}
+    else
+      {:passthrough, state}
+    end
+  end
+
+  def handle_paste(state, _text), do: {:passthrough, state}
 
   @doc "True when the active window shows the home."
   @spec showing_home?(EditorState.t()) :: boolean()
@@ -52,40 +82,68 @@ defmodule MingaEditor.Input.EmptyState do
     )
   end
 
-  @spec route_key(EditorState.t(), Launchpad.t(), non_neg_integer(), non_neg_integer()) ::
+  @spec route_composer_key(EditorState.t(), Launchpad.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  defp route_key(state, home, cp, 0) when cp in [?j, @arrow_down],
+  defp route_composer_key(state, _home, @escape, _mods),
+    do: {:handled, LaunchpadCommands.blur_composer(state)}
+
+  defp route_composer_key(state, _home, @tab, 0),
+    do: {:handled, LaunchpadCommands.toggle_composer_focus(state)}
+
+  defp route_composer_key(state, _home, @enter, 0),
+    do: {:handled, LaunchpadCommands.submit_composer(state)}
+
+  defp route_composer_key(state, _home, @enter, mods)
+       when band(mods, @alt ||| @shift) != 0 and band(mods, @ctrl ||| @super) == 0,
+       do: {:handled, LaunchpadCommands.insert_composer_newline(state)}
+
+  defp route_composer_key(state, home, cp, 0) when cp in [@backspace, @bs],
+    do: {:handled, put_home(state, Launchpad.delete_composer_grapheme(home))}
+
+  defp route_composer_key(state, home, cp, mods)
+       when cp >= 32 and band(mods, @chord_mods) == 0 do
+    {:handled, put_home(state, Launchpad.append_composer_text(home, <<cp::utf8>>))}
+  end
+
+  defp route_composer_key(state, _home, _cp, _mods), do: {:passthrough, state}
+
+  @spec route_list_key(EditorState.t(), Launchpad.t(), non_neg_integer(), non_neg_integer()) ::
+          MingaEditor.Input.Handler.result()
+  defp route_list_key(state, home, @tab, 0),
+    do: {:handled, LaunchpadCommands.toggle_composer_focus(disarm(state, home))}
+
+  defp route_list_key(state, home, cp, 0) when cp in [?j, @arrow_down],
     do: {:handled, move(state, home, :next)}
 
-  defp route_key(state, home, cp, 0) when cp in [?k, @arrow_up],
+  defp route_list_key(state, home, cp, 0) when cp in [?k, @arrow_up],
     do: {:handled, move(state, home, :prev)}
 
-  defp route_key(state, home, ?G, 0), do: {:handled, move(state, home, :last)}
+  defp route_list_key(state, home, ?G, 0), do: {:handled, move(state, home, :last)}
 
-  defp route_key(state, home, ?g, 0) do
+  defp route_list_key(state, home, ?g, 0) do
     {:handled, put_home(state, Launchpad.press_g(home, task_ids(state, home)))}
   end
 
-  defp route_key(state, %Launchpad{focused_id: focused} = home, @enter, 0)
+  defp route_list_key(state, %Launchpad{focused_id: focused} = home, @enter, 0)
        when is_binary(focused) do
     {:handled, LaunchpadCommands.activate(disarm(state, home), focused)}
   end
 
   # `1` to `9` open the numbered row, when there is one.
-  defp route_key(state, home, cp, 0) when cp in ?1..?9,
+  defp route_list_key(state, home, cp, 0) when cp in ?1..?9,
     do: {:handled, LaunchpadCommands.activate_number(disarm(state, home), cp - ?0)}
 
-  defp route_key(state, home, cp, 0) when cp in @insert_entry_keys do
-    {:handled, LaunchpadCommands.materialize_and_insert(disarm(state, home))}
-  end
+  # In Vim mode `i` focuses the Home prompt composer instead of creating an Untitled buffer.
+  defp route_list_key(state, home, ?i, 0),
+    do: {:handled, LaunchpadCommands.focus_composer(disarm(state, home))}
 
-  defp route_key(state, home, cp, 0) when cp in @passthrough_keys,
+  defp route_list_key(state, home, cp, 0) when cp in @passthrough_keys,
     do: {:passthrough, disarm(state, home)}
 
-  # Any other printable key, `q` included, does nothing on a resting view.
-  defp route_key(state, home, cp, 0) when cp in 33..126, do: {:handled, disarm(state, home)}
+  # Any other printable key (`q`, `a`, `o`, `O`, ...) does nothing on a resting view.
+  defp route_list_key(state, home, cp, 0) when cp in 33..126, do: {:handled, disarm(state, home)}
 
-  defp route_key(state, home, _cp, _mods), do: {:passthrough, disarm(state, home)}
+  defp route_list_key(state, home, _cp, _mods), do: {:passthrough, disarm(state, home)}
 
   @spec move(EditorState.t(), Launchpad.t(), :next | :prev | :first | :last) :: EditorState.t()
   defp move(state, home, direction) do

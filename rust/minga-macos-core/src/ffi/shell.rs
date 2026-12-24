@@ -4,7 +4,7 @@
 
 use minga_frontend_core::Chrome;
 use minga_frontend_core::chrome::NOTIFICATIONS_VERSION;
-use minga_wire::generated::messages::NotificationCard;
+use minga_wire::generated::messages::{GuiNewProjectModal, NotificationCard};
 use minga_wire::hand::gui_config_state::{ConfigOption, OptionValue};
 use minga_wire::hand::gui_edit_timeline::TimelineVisibility;
 use minga_wire::hand::gui_empty_state::{EmptyStateHome, EmptyStateSection, GuiEmptyState};
@@ -78,15 +78,36 @@ pub struct MingaEditTimelineFile {
     pub review_status: u8,
 }
 
-/// The visible project home: its header and how many sections it has, read by index.
+/// The visible project home: its header, composer state, provider summary, and how many sections it has, read by index.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaEmptyState {
+    pub version: u8,
+    pub place: u8,
     pub title: MingaBytes,
     pub path: MingaBytes,
+    pub project_icon: MingaBytes,
+    pub git_branch: MingaBytes,
+    pub git_changed_count: u32,
+    pub last_commit_age: MingaBytes,
+    pub folder_note: MingaBytes,
+    pub needs_you_count: u16,
+    pub working_count: u16,
+    pub review_label: MingaBytes,
+    pub review_shortcut: MingaBytes,
     pub status: MingaBytes,
     pub note: MingaBytes,
     pub focused_id: MingaBytes,
+    pub composer_focused: u8,
+    pub composer_text: MingaBytes,
+    pub composer_target_label: MingaBytes,
+    pub composer_is_scratch: u8,
+    pub composer_placeholder: MingaBytes,
+    pub composer_focus_hint: MingaBytes,
+    pub model_label: MingaBytes,
+    pub thinking_label: MingaBytes,
+    pub provider_status: u8,
+    pub installing_label: MingaBytes,
     pub section_count: usize,
 }
 
@@ -97,6 +118,7 @@ pub struct MingaEmptyStateSection {
     pub section_id: u8,
     pub title: MingaBytes,
     pub empty: MingaBytes,
+    pub active_count: u16,
     pub item_count: usize,
 }
 
@@ -113,7 +135,45 @@ pub struct MingaEmptyStateItem {
     pub chord: MingaBytes,
     pub icon: MingaBytes,
     pub icon_color: u32,
+    pub icon_kind: u8,
     pub state: MingaBytes,
+    pub state_code: u8,
+    pub group: u8,
+    pub flags: u8,
+    pub needs_you_count: u16,
+    pub working_count: u16,
+    pub branch: MingaBytes,
+    pub changed_count: u32,
+    pub open_files_count: u16,
+    pub git_status: MingaBytes,
+    pub line_hint: MingaBytes,
+    pub dir_path: MingaBytes,
+    pub filename: MingaBytes,
+    pub error_count: u16,
+    pub recency_label: MingaBytes,
+    pub target_label: MingaBytes,
+    pub snippet: MingaBytes,
+}
+
+/// The window-level New project modal (`gui_new_project_modal`, 0xBD).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaNewProjectModal {
+    pub visible: u8,
+    pub is_existing_git: u8,
+    pub submitting: u8,
+    pub can_submit: u8,
+    pub title: MingaBytes,
+    pub path_text: MingaBytes,
+    pub resolved_path: MingaBytes,
+    pub error: MingaBytes,
+    pub status_text: MingaBytes,
+    pub create_hint: MingaBytes,
+    pub submit_label: MingaBytes,
+    pub submit_key: MingaBytes,
+    pub cancel_label: MingaBytes,
+    pub cancel_key: MingaBytes,
+    pub step_count: usize,
 }
 
 /// The last config state: how many options, theme previews and keybindings it holds, each read by index.
@@ -201,6 +261,10 @@ fn home(chrome: &Chrome) -> Option<&EmptyStateHome> {
         GuiEmptyState::Visible(home) => Some(home),
         GuiEmptyState::Hidden => None,
     }
+}
+
+fn new_project_modal(chrome: &Chrome) -> Option<&GuiNewProjectModal> {
+    chrome.new_project_modal()
 }
 
 fn section(chrome: &Chrome, index: usize) -> Option<&EmptyStateSection> {
@@ -443,11 +507,32 @@ pub unsafe extern "C" fn minga_chrome_snapshot_empty_state(
         read_into(snapshot, out, |c| {
             let h = home(c)?;
             Some(MingaEmptyState {
+                version: h.version,
+                place: h.place,
                 title: bytes(&h.title),
                 path: bytes(&h.path),
+                project_icon: bytes(&h.project_icon),
+                git_branch: bytes(&h.git_branch),
+                git_changed_count: h.git_changed_count,
+                last_commit_age: bytes(&h.last_commit_age),
+                folder_note: bytes(&h.folder_note),
+                needs_you_count: h.needs_you_count,
+                working_count: h.working_count,
+                review_label: bytes(&h.review_label),
+                review_shortcut: bytes(&h.review_shortcut),
                 status: bytes(&h.status),
                 note: bytes(&h.note),
                 focused_id: bytes(&h.focused_id),
+                composer_focused: h.composer_focused,
+                composer_text: bytes(&h.composer_text),
+                composer_target_label: bytes(&h.composer_target_label),
+                composer_is_scratch: h.composer_is_scratch,
+                composer_placeholder: bytes(&h.composer_placeholder),
+                composer_focus_hint: bytes(&h.composer_focus_hint),
+                model_label: bytes(&h.model_label),
+                thinking_label: bytes(&h.thinking_label),
+                provider_status: h.provider_status,
+                installing_label: bytes(&h.installing_label),
                 section_count: h.sections.len(),
             })
         })
@@ -472,6 +557,7 @@ pub unsafe extern "C" fn minga_chrome_snapshot_empty_state_section(
                 section_id: s.section_id.to_wire(),
                 title: bytes(&s.title),
                 empty: bytes(&s.empty),
+                active_count: s.active_count,
                 item_count: s.items.len(),
             })
         })
@@ -503,7 +589,24 @@ pub unsafe extern "C" fn minga_chrome_snapshot_empty_state_item(
                 chord: bytes(&i.chord),
                 icon: bytes(&i.icon),
                 icon_color: i.icon_color,
+                icon_kind: i.icon_kind,
                 state: bytes(&i.state),
+                state_code: i.state_code,
+                group: i.group,
+                flags: i.flags,
+                needs_you_count: i.needs_you_count,
+                working_count: i.working_count,
+                branch: bytes(&i.branch),
+                changed_count: i.changed_count,
+                open_files_count: i.open_files_count,
+                git_status: bytes(&i.git_status),
+                line_hint: bytes(&i.line_hint),
+                dir_path: bytes(&i.dir_path),
+                filename: bytes(&i.filename),
+                error_count: i.error_count,
+                recency_label: bytes(&i.recency_label),
+                target_label: bytes(&i.target_label),
+                snippet: bytes(&i.snippet),
             })
         })
     }
@@ -520,6 +623,80 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_empty_state(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe { same(snapshot, previous, Chrome::same_empty_state_command) }
+}
+
+// --- New project modal (0xBD) ---
+
+/// Writes the last New project modal (`gui_new_project_modal`, 0xBD). Returns false when no frame since the last keyframe sent one or `visible == 0`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_new_project_modal(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaNewProjectModal,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let m = new_project_modal(c)?;
+            if m.visible == 0 {
+                return None;
+            }
+            Some(MingaNewProjectModal {
+                visible: m.visible,
+                is_existing_git: m.is_existing_git,
+                submitting: m.submitting,
+                can_submit: m.can_submit,
+                title: bytes(&m.title),
+                path_text: bytes(&m.path_text),
+                resolved_path: bytes(&m.resolved_path),
+                error: bytes(&m.error),
+                status_text: bytes(&m.status_text),
+                create_hint: bytes(&m.create_hint),
+                submit_label: bytes(&m.submit_label),
+                submit_key: bytes(&m.submit_key),
+                cancel_label: bytes(&m.cancel_label),
+                cancel_key: bytes(&m.cancel_key),
+                step_count: m.steps.len(),
+            })
+        })
+    }
+}
+
+/// Writes step label `index` of the visible New project modal. Returns false when there is no such step.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_new_project_modal_step(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaBytes,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let m = new_project_modal(c)?;
+            if m.visible == 0 {
+                return None;
+            }
+            Some(bytes(&m.steps.get(index)?.label))
+        })
+    }
+}
+
+/// Whether both hold the very New project modal one frame sent, hidden or not. NULL `previous` is the empty chrome.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_new_project_modal(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe { same(snapshot, previous, Chrome::same_new_project_modal_command) }
 }
 
 // --- Config state ---

@@ -36,7 +36,11 @@ defmodule Minga.Test.Storyboard.Render do
     "code.references.no_server",
     "start.open_dir.restored"
   ]
-  @platform_dependent_scenarios ["edit.whichkey.leader"]
+  @platform_dependent_scenarios [
+    "edit.whichkey.leader",
+    "start.empty.cua",
+    "start.open_dir.home.cua"
+  ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path
   @macos_geometry @macos_geometry_path |> File.read!() |> JSON.decode!()

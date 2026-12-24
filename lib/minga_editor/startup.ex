@@ -167,6 +167,11 @@ defmodule MingaEditor.Startup do
 
     register_sidebar_contributions(file_tree, sidebar_registry)
 
+    editing_model =
+      Keyword.get_lazy(opts, :editing_model, fn ->
+        Minga.Config.get(:editing_model)
+      end)
+
     workspace =
       %MingaEditor.Session.State{
         buffers: %Buffers{
@@ -183,14 +188,13 @@ defmodule MingaEditor.Startup do
         },
         keymap_scope: :editor,
         agent_ui: UIState.new(),
-        launchpad: startup_launchpad(active_buf, [{:project_root, project_root} | opts])
+        launchpad:
+          startup_launchpad(
+            active_buf,
+            [{:project_root, project_root}, {:editing_model, editing_model} | opts]
+          )
       }
       |> MingaEditor.Session.State.set_file_tree(file_tree)
-
-    editing_model =
-      Keyword.get_lazy(opts, :editing_model, fn ->
-        Minga.Config.get(:editing_model)
-      end)
 
     # Warn if CUA is active on TUI backend
     if editing_model == :cua and backend == :tui do
@@ -363,7 +367,7 @@ defmodule MingaEditor.Startup do
   defp startup_launchpad(nil, opts) do
     # `:home` overrides the home's reads, so tests and the storyboard factory start from a known home.
     MingaEditor.State.Launchpad.new(
-      Keyword.take(opts, [:project_root, :project_server, :events_registry]) ++
+      Keyword.take(opts, [:project_root, :project_server, :events_registry, :editing_model]) ++
         Keyword.get(opts, :home, [])
     )
   end
