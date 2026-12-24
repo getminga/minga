@@ -330,12 +330,10 @@ poll_atspi hidden "$gtk_pid" "New project"
 poll_atspi hidden "$gtk_pid" "Project path"
 poll_atspi focused "$gtk_pid" "Prompt"
 
-# Blur Home composer to list navigation and quit via :qa.
+# Blur Home composer to list navigation and quit via Ctrl+Q.
 xdotool key Escape
 poll_atspi unfocused "$gtk_pid" "Prompt"
-xdotool key --clearmodifiers colon
-xdotool type qa
-xdotool key Return
+xdotool key --clearmodifiers ctrl+q
 wait "$editor"
 SMOKE
 
