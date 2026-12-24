@@ -74,7 +74,7 @@ fn dismissal_waits_for_the_committed_frame() {
             };
             if !matches!(
                 action,
-                GuiAction::SurfaceActionPayload { ref action_id, .. }
+                GuiAction::SurfaceActionPayload { action_id, .. }
                     if action_id == b"observe_viewport"
             ) {
                 actions.borrow_mut().push(action.clone());
