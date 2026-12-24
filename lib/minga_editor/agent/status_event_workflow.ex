@@ -18,10 +18,16 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
 
   @doc "Synchronizes a foreground agent status and its dependent UI state."
   @spec status_changed(EditorState.t(), AgentState.display_status()) :: EditorState.t()
-  def status_changed(%EditorState{} = state, status) do
+  def status_changed(%EditorState{} = state, status),
+    do: status_changed(state, Conversations.session(state), status)
+
+  @doc "Synchronizes a foreground agent status for the originating `session_pid` and runs any pending tool-requested project move when it becomes idle."
+  @spec status_changed(EditorState.t(), pid() | nil, AgentState.display_status()) ::
+          EditorState.t()
+  def status_changed(%EditorState{} = state, session_pid, status) do
     state
     |> transition_status(status)
-    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(status)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
     |> MingaEditor.schedule_render(16)
     |> log_status(status)
   end
@@ -98,7 +104,7 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   @spec replay_status_changed(EditorState.t(), pid(), AgentState.display_status()) ::
           EditorState.t()
   def replay_status_changed(%EditorState{} = state, session, status) when is_pid(session) do
-    state = status_changed(state, status)
+    state = status_changed(state, session, status)
     display_status_changed(state, session, project_display_status(state, status))
   end
 

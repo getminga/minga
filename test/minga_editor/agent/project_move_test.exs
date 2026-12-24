@@ -60,6 +60,22 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     |> Conversations.open_in_split(session_id)
   end
 
+  defp settle_events(state) do
+    receive do
+      {:project_move_event, event} ->
+        state
+        |> ProjectMove.receive_event(event)
+        |> settle_events()
+    after
+      100 -> state
+    end
+  end
+
+  defp await_event(state) do
+    assert_receive {:project_move_event, event}
+    ProjectMove.receive_event(state, event)
+  end
+
   describe "create_project/2 and :project_new" do
     test "creates a new directory, initializes git, registers it, and activates it", %{
       tmp_dir: dir
@@ -80,7 +96,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert updated.workspace.file_tree.project_root == canonical
     end
 
-    test ":project_new opens ProjectNew prompt and creates the project on submit", %{
+    test ":project_new opens ProjectNew prompt and creates the project asynchronously", %{
       tmp_dir: dir
     } do
       state = make_state(dir)
@@ -88,7 +104,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:prompt, %{prompt_ui: %{handler: ProjectNew}}} = opened.shell_runtime.state.modal
 
       new_path = Path.join(dir, "prompt-app")
-      done = ProjectNew.on_submit(new_path, opened)
+      done = opened |> then(&ProjectNew.on_submit(new_path, &1)) |> await_event()
       assert File.dir?(Path.join(new_path, ".git"))
       assert done.shell_runtime.state.notice.message =~ "Created project:"
     end
@@ -127,7 +143,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       state = attach_session(make_state(dir), session_id, session)
       target = Path.join(dir, "brand-new-project")
 
-      updated = ProjectMove.submit_target(state, target)
+      updated =
+        state
+        |> ProjectMove.submit_target(target)
+        |> await_event()
+        |> await_event()
+
       {:ok, canonical_target} = Minga.Project.Root.canonical_path(target)
 
       assert Session.working_folder(session) == {:project, canonical_target}
@@ -194,12 +215,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       state = attach_session(make_state(dir), session_id, session)
       target = Path.join(dir, "dest-yes")
 
-      prompted = ProjectMove.submit_target(state, target)
+      prompted = state |> ProjectMove.submit_target(target) |> await_event()
 
       assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
                prompted.shell_runtime.state.modal
 
-      moved = MoveToProjectConfirm.on_submit("y", prompted, context)
+      moved = MoveToProjectConfirm.on_submit("y", prompted, context) |> await_event()
       assert File.exists?(Path.join(target, "proto.ex"))
       refute File.exists?(scratch_dir)
       assert moved.shell_runtime.state.notice.message =~ "moved chat and scratch files"
@@ -219,17 +240,18 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       state_no = attach_session(make_state(dir), session_id_no, session_no)
       target_no = Path.join(dir, "dest-no")
 
-      prompted_no = ProjectMove.submit_target(state_no, target_no)
+      prompted_no = state_no |> ProjectMove.submit_target(target_no) |> await_event()
 
       assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context_no}}} =
                prompted_no.shell_runtime.state.modal
 
-      _done_no = MoveToProjectConfirm.on_submit("n", prompted_no, context_no)
+      _done_no = MoveToProjectConfirm.on_submit("n", prompted_no, context_no) |> await_event()
       refute File.exists?(Path.join(target_no, "keep.txt"))
       assert File.exists?(Path.join(scratch_no, "keep.txt"))
     end
 
-    test "refuses scratch file move on filename collision without overwriting", %{tmp_dir: dir} do
+    test "refuses scratch file move on filename collision and dangling symlink without overwriting",
+         %{tmp_dir: dir} do
       session_id = "session-collision-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
       on_exit(fn -> File.rm_rf(scratch_dir) end)
@@ -246,6 +268,18 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(colliding) == "from target"
       assert File.read!(Path.join(scratch_dir, "README.md")) == "from scratch"
 
+      # Dangling symlink in target counts as a collision and is never overwritten.
+      symlink_target = Path.join(dir, "dangling-target")
+      File.mkdir_p!(symlink_target)
+      dangling = Path.join(symlink_target, "README.md")
+      File.ln_s!(Path.join(dir, "does-not-exist"), dangling)
+
+      assert {:error, {:collision, ^dangling}} =
+               ProjectMove.check_scratch_collisions(scratch_dir, symlink_target)
+
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(dangling)
+      assert File.read!(Path.join(scratch_dir, "README.md")) == "from scratch"
+
       session =
         start_session(
           session_id: session_id,
@@ -253,8 +287,46 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
 
       state = attach_session(make_state(dir), session_id, session)
-      result = ProjectMove.submit_target(state, target)
+      result = state |> ProjectMove.submit_target(target) |> await_event()
       assert result.shell_runtime.state.notice.message =~ "README.md already exists"
+    end
+
+    test "leaves scratch files intact and does not announce success when Session refuses or fails to persist",
+         %{tmp_dir: dir} do
+      session_id = "session-rollback-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      proto = Path.join(scratch_dir, "keep-me.ex")
+      File.write!(proto, "defmodule KeepMe do end")
+
+      # Point session_store_dir at a plain file so persist_session_transition/1 fails deterministically.
+      blocked_store = Path.join(dir, "blocked-store")
+      File.write!(blocked_store, "not a directory")
+
+      session =
+        start_session(
+          session_id: session_id,
+          persist?: true,
+          session_store_dir: blocked_store,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      target_dir = Path.join(dir, "rollback-dest")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      assert {:error, _reason} =
+               ProjectMove.execute_move_io(session, scratch, {:existing, canon_target}, true)
+
+      assert Session.working_folder(session) == scratch
+      assert File.exists?(proto)
+      refute File.exists?(Path.join(canon_target, "keep-me.ex"))
+      refute Enum.any?(Session.messages(session), fn
+               {:system, text, _} -> text =~ "Working folder changed to"
+               _ -> false
+             end)
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
     end
 
     test "stops an unused scratch session and deletes its empty scratch directory" do
@@ -313,6 +385,69 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     end
   end
 
+  describe "per-session pending tool-requested moves" do
+    test "queues independent tool requests for two sessions and executes only the session that goes idle",
+         %{tmp_dir: dir} do
+      id_a = "session-tool-a-#{System.unique_integer([:positive])}"
+      id_b = "session-tool-b-#{System.unique_integer([:positive])}"
+      {:scratch, dir_a} = scratch_a = WorkingFolder.scratch(id_a)
+      {:scratch, dir_b} = scratch_b = WorkingFolder.scratch(id_b)
+      on_exit(fn -> File.rm_rf(dir_a); File.rm_rf(dir_b) end)
+
+      session_a =
+        start_session(session_id: id_a, provider_opts: [working_folder: scratch_a, project_root: dir_a])
+
+      session_b =
+        start_session(session_id: id_b, provider_opts: [working_folder: scratch_b, project_root: dir_b])
+
+      target_a = Path.join(dir, "proj-tool-a")
+      target_b = Path.join(dir, "proj-tool-b")
+
+      state =
+        make_state(dir)
+        |> attach_session(id_a, session_a)
+        |> attach_session(id_b, session_b)
+        |> Conversations.update(id_a, &Conversation.set_status(&1, :thinking))
+        |> Conversations.update(id_b, &Conversation.set_status(&1, :thinking))
+        |> ProjectMove.handle_tool_request(id_a, target_a, true)
+        |> ProjectMove.handle_tool_request(id_b, target_b, true)
+
+      assert ProjectMove.pending_tool_moves(state) == %{id_a => target_a, id_b => target_b}
+
+      # Session A finishes while Session B stays focused and busy.
+      after_a =
+        state
+        |> Conversations.update(id_a, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session_a, :idle)
+        |> settle_events()
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+      assert Session.working_folder(session_a) == {:project, canon_a}
+      assert Session.working_folder(session_b) == scratch_b
+      assert ProjectMove.pending_tool_moves(after_a) == %{id_b => target_b}
+
+      # Stale-busy race on a tool request re-queues for that exact session_id.
+      requeued =
+        ProjectMove.receive_event(
+          after_a,
+          {:prepared, id_b, session_b, target_b, :tool, {:error, :session_busy}}
+        )
+
+      assert ProjectMove.pending_tool_moves(requeued) == %{id_b => target_b}
+
+      # Session B ends in :error and still drains its own pending move cleanly.
+      after_b =
+        requeued
+        |> Conversations.update(id_b, &Conversation.set_status(&1, :error))
+        |> ProjectMove.run_pending_if_idle(session_b, :error)
+        |> settle_events()
+
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
+      assert Session.working_folder(session_b) == {:project, canon_b}
+      assert ProjectMove.pending_tool_moves(after_b) == %{}
+    end
+  end
+
   describe "move guards" do
     test "refuses move during an active turn with the exact message", %{tmp_dir: dir} do
       session_id = "session-busy-#{System.unique_integer([:positive])}"
@@ -353,6 +488,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       file = Path.join(canon_proj, "a.ex")
       File.write!(file, "hello\n")
       buf = start_supervised!({BufferProcess, file_path: file})
+
       :ok =
         BufferProcess.apply_edit(
           buf,
@@ -372,7 +508,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refused = ProjectMove.open(state)
 
       assert refused.shell_runtime.state.notice.message ==
-               "Keep or reject pending changes in proj before moving this chat."
+               "Keep or reject pending changes in current project before moving this chat."
     end
   end
 

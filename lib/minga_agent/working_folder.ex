@@ -156,6 +156,7 @@ defmodule MingaAgent.WorkingFolder do
   def scratch(session_id) when is_binary(session_id) do
     dir = scratch_dir(session_id)
     File.mkdir_p!(dir)
+    :ok = ensure_real_directory(dir, "the scratch folder for a session")
     :ok = File.chmod(dir, 0o700)
     :ok = verify_private_dir(dir, "the scratch folder for a session")
 
@@ -371,9 +372,9 @@ defmodule MingaAgent.WorkingFolder do
   defp restored_scratch(root) do
     case canonical_directory(root) do
       {:ok, canonical} ->
-        if Trust.broad?(canonical),
-          do: {:unavailable, {:refused, root}},
-          else: {:scratch, canonical}
+        if not Trust.broad?(canonical) and inside_scratch_base?(canonical),
+          do: {:scratch, canonical},
+          else: {:unavailable, {:refused, root}}
 
       :error ->
         {:unavailable, {:gone, :scratch, root}}
@@ -611,6 +612,18 @@ defmodule MingaAgent.WorkingFolder do
     do: "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
 
   def notice({:unavailable, _reason} = unavailable), do: refusal(unavailable)
+
+  # Reject symlinks and non-directories before chmod so chmod never follows a link to another target.
+  @spec ensure_real_directory(String.t(), String.t()) :: :ok
+  defp ensure_real_directory(dir, label) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory}} ->
+        :ok
+
+      other ->
+        raise "#{label} is not a real directory: #{inspect(other)}"
+    end
+  end
 
   # The placeholder or scratch folder must be a real directory of this user with no access for anyone else.
   # A link or a shared directory there could put another person's files in front of the session.

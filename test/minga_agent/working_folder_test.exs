@@ -755,6 +755,33 @@ defmodule MingaAgent.WorkingFolderTest do
       assert WorkingFolder.stored(gone) == stored
     end
 
+    test "scratch/1 rejects a symlink before calling chmod", %{tmp_dir: dir} do
+      target = Path.join(dir, "victim")
+      File.mkdir_p!(target)
+      File.chmod!(target, 0o755)
+      on_exit(fn -> File.chmod(target, 0o755) end)
+
+      session_id = "session-symlink-#{System.unique_integer([:positive])}"
+      link = WorkingFolder.scratch_dir(session_id)
+      File.mkdir_p!(Path.dirname(link))
+      File.ln_s!(target, link)
+      on_exit(fn -> File.rm(link) end)
+
+      assert_raise RuntimeError, ~r/not a real directory/, fn ->
+        WorkingFolder.scratch(session_id)
+      end
+
+      assert Bitwise.band(File.stat!(target).mode, 0o777) == 0o755
+    end
+
+    test "restored/1 refuses a scratch record pointing outside scratch_base_dir", %{tmp_dir: dir} do
+      outside = Path.join(dir, "not-scratch")
+      File.mkdir_p!(outside)
+
+      tampered = %{"kind" => "scratch", "root" => outside}
+      assert {:unavailable, {:refused, ^outside}} = WorkingFolder.restored(tampered)
+    end
+
     test "pin_launch and validate_launch accept an unchanged scratch directory" do
       session_id = "session-pin-#{System.unique_integer([:positive])}"
       {:scratch, dir} = scratch = WorkingFolder.scratch(session_id)

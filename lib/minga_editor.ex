@@ -2311,6 +2311,10 @@ defmodule MingaEditor do
      MingaEditor.Agent.SessionOrganization.receive_result(state, origin, change, result)}
   end
 
+  def handle_info({:project_move_event, event}, state) do
+    {:noreply, MingaEditor.Agent.ProjectMove.receive_event(state, event)}
+  end
+
   def handle_info(message, state) do
     case local_request_response(state, message) do
       {:handled, updated} -> {:noreply, updated}

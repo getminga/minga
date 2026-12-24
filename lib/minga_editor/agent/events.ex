@@ -18,8 +18,8 @@ defmodule MingaEditor.Agent.Events do
 
   @doc "Applies one foreground session event with its originating Session identity."
   @spec dispatch(EditorState.t(), pid(), term()) :: EditorState.t()
-  def dispatch(%EditorState{} = state, _session_pid, {:status_changed, status}),
-    do: StatusEventWorkflow.status_changed(state, status)
+  def dispatch(%EditorState{} = state, session_pid, {:status_changed, status}),
+    do: StatusEventWorkflow.status_changed(state, session_pid, status)
 
   def dispatch(%EditorState{} = state, session_pid, {:display_status_changed, status}),
     do: StatusEventWorkflow.display_status_changed(state, session_pid, status)

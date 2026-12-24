@@ -1376,6 +1376,18 @@ defmodule MingaAgent.SessionStoreTest do
       end
     end
 
+    test "restoring a real scratch record inside scratch_base_dir stays writable", %{tmp_dir: dir} do
+      session_id = "session-store-scratch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      data = Map.put(sample_data(session_id), :working_folder, scratch)
+      assert :ok = SessionStore.save(data, dir)
+      assert {:ok, %{stored_working_folder: stored}} = SessionStore.load(session_id, dir)
+      assert MingaAgent.WorkingFolder.restored(stored) == scratch
+      refute MingaAgent.WorkingFolder.read_only?(MingaAgent.WorkingFolder.restored(stored))
+    end
+
     test "loaded data that is saved again keeps the folder its record had", %{tmp_dir: dir} do
       data = Map.put(sample_data("loaded-then-saved"), :working_folder, {:folder, "/work/notes"})
       assert :ok = SessionStore.save(data, dir)

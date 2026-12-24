@@ -18249,6 +18249,7 @@ defmodule MingaAgent.Session do
   @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t()) ::
           {:reply, :ok | {:error, term()}, state()}
   defp perform_working_folder_change(state, new_folder) do
+    previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
     updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
 
@@ -18262,8 +18263,6 @@ defmodule MingaAgent.Session do
         updated_opts
       )
 
-    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
-
     updated = %{
       stopped
       | provider: replaced,
@@ -18275,23 +18274,70 @@ defmodule MingaAgent.Session do
         workdir: new_root
     }
 
-    {restarted, start_result} = maybe_start_provider_result(updated)
+    case maybe_start_provider_result(updated) do
+      {restarted, :ok} ->
+        commit_working_folder_change(state, restarted, previous_provider_running?, new_folder, new_root)
 
-    final =
-      restarted
-      |> append_system_message(notice, :info)
-      |> notify_messages_changed()
-      |> broadcast({:working_folder_changed, updated.session_id, new_folder})
+      {failed, {:error, reason}} ->
+        restored = rollback_working_folder_change(failed, state, previous_provider_running?)
+        {:reply, {:error, reason}, restored}
+    end
+  end
 
-    case persist_session_transition(final) do
+  @spec commit_working_folder_change(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          String.t()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
+    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+    candidate = append_system_message(restarted, notice, :info)
+
+    case persist_session_transition(candidate) do
       {:ok, persisted} ->
-        case start_result do
-          :ok -> {:reply, :ok, persisted}
-          {:error, reason} -> {:reply, {:error, reason}, persisted}
-        end
+        final =
+          persisted
+          |> notify_messages_changed()
+          |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+
+        {:reply, :ok, final}
 
       {:error, reason} ->
-        {:reply, {:error, reason}, final}
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, reason}, restored}
+    end
+  end
+
+  @spec rollback_working_folder_change(state(), state(), boolean()) :: state()
+  defp rollback_working_folder_change(failed, previous, restart_previous?) do
+    stopped = stop_provider_lifecycle(failed)
+
+    reverted_provider =
+      ProviderLifecycle.replace(
+        stopped.provider,
+        previous.provider.model_name,
+        previous.provider.provider_name,
+        previous.provider.opts
+      )
+
+    reverted = %{
+      previous
+      | provider: reverted_provider,
+        place: previous.place,
+        working_folder: previous.working_folder,
+        recorded_folder: previous.recorded_folder,
+        stored_working_folder: previous.stored_working_folder,
+        tool_worktree: previous.tool_worktree,
+        workdir: previous.workdir
+    }
+
+    if restart_previous? do
+      {restarted, _result} = maybe_start_provider_result(reverted)
+      restarted
+    else
+      reverted
     end
   end
 
