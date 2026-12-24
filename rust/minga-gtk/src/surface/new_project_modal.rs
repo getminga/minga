@@ -371,20 +371,30 @@ fn copy_entry_selection(entry: &gtk::Entry) {
     }
 }
 
-fn paste_into_entry(entry: &gtk::Entry) {
-    let entry = entry.clone();
-    entry
+fn paste_into_entry(weak: Weak<ModalInner>) {
+    let Some(inner) = weak.upgrade() else {
+        return;
+    };
+    inner
+        .entry
         .clipboard()
         .read_text_async(None::<&gio::Cancellable>, move |res| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if !inner.root.is_visible() || inner.submitting.get() || !entry_has_focus(&inner.entry)
+            {
+                return;
+            }
             if let Ok(Some(text)) = res {
                 let clean: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
                 if !clean.is_empty() {
-                    if let Some((start, end)) = entry.selection_bounds() {
-                        entry.delete_text(start.min(end), start.max(end));
+                    if let Some((start, end)) = inner.entry.selection_bounds() {
+                        inner.entry.delete_text(start.min(end), start.max(end));
                     }
-                    let mut pos = entry.position();
-                    entry.insert_text(&clean, &mut pos);
-                    entry.set_position(pos);
+                    let mut pos = inner.entry.position();
+                    inner.entry.insert_text(&clean, &mut pos);
+                    inner.entry.set_position(pos);
                 }
             }
         });
@@ -483,7 +493,7 @@ impl ModalInner {
     }
 
     fn route_key_press(
-        &self,
+        self: &Rc<Self>,
         keyval: gdk::Key,
         state: gdk::ModifierType,
     ) -> Option<glib::Propagation> {
@@ -516,7 +526,7 @@ impl ModalInner {
             }
             if is_ctrl_shift && matches!(keyval, gdk::Key::v | gdk::Key::V) {
                 if !self.submitting.get() {
-                    paste_into_entry(&self.entry);
+                    paste_into_entry(Rc::downgrade(self));
                 }
                 return Some(glib::Propagation::Stop);
             }
@@ -555,6 +565,9 @@ impl ModalInner {
             self.applying_text.set(false);
         }
         let is_submitting = state == ModalVisualState::Submitting;
+        if is_submitting {
+            self.composing.set(false);
+        }
         self.submitting.set(is_submitting);
         self.can_submit.set(modal.can_submit != 0 && !is_submitting);
         self.entry.set_sensitive(!is_submitting);

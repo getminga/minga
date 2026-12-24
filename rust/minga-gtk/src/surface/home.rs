@@ -861,9 +861,9 @@ impl HomeInner {
         }
     }
 
-    fn render_home(self: &Rc<Self>, home: &EmptyStateHome) {
+    fn render_home(self: &Rc<Self>, home: &EmptyStateHome, allow_composer_focus: bool) {
         self.render_header(home);
-        self.render_composer(home);
+        self.render_composer(home, allow_composer_focus);
         self.render_actions(home);
         self.render_primary_card(home);
         self.render_chats_card(home);
@@ -1061,7 +1061,7 @@ impl HomeInner {
         }
     }
 
-    fn render_composer(&self, home: &EmptyStateHome) {
+    fn render_composer(&self, home: &EmptyStateHome, allow_composer_focus: bool) {
         let focused = home.composer_focused != 0;
         self.composer_focused.set(focused);
         if focused {
@@ -1097,7 +1097,7 @@ impl HomeInner {
 
         self.applying_focus.set(true);
         if focused {
-            if !self.composer_view.has_focus() {
+            if allow_composer_focus && !self.composer_view.has_focus() {
                 self.composer_view.grab_focus();
             }
         } else if self.composer_view.has_focus()
@@ -1920,7 +1920,13 @@ impl Surface for HomeSurface {
         }
         let changed = self.inner.last_home.borrow().as_ref() != Some(home);
         if changed {
-            self.inner.render_home(home);
+            let overlay_owns_focus = model.chrome.picker_query_owns_focus()
+                || model
+                    .chrome
+                    .new_project_modal()
+                    .is_some_and(|m| m.visible != 0)
+                || model.chrome.onboarding().is_some_and(|o| o.visible != 0);
+            self.inner.render_home(home, !overlay_owns_focus);
             *self.inner.last_home.borrow_mut() = Some(home.clone());
         }
     }

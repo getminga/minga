@@ -149,7 +149,7 @@ pub fn route(key: gdk::Key, unshifted: Option<gdk::Key>, state: gdk::ModifierTyp
 
 /// Returns `Some((codepoint, modifiers))` when a key routed while the `*home*` prompt composer owns GTK focus is a registered editor command chord that must bypass the `gtk::TextView` and reach the BEAM.
 ///
-/// Desktop workspace chords (`Ctrl+P`, `Ctrl+Shift+P`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+B`, `Ctrl+Shift+R`), global bindings (`Ctrl+S`, `Ctrl+Q`), and their `Super` equivalents return `Some`. Text entry, clipboard/undo/selection shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), and input-method composition keys (`Ctrl+Shift+U`, `Ctrl+Shift+E`, `Ctrl+Space`, dead keys) return `None` so the `gtk::TextView` handles them natively.
+/// Desktop workspace chords (`Ctrl+P`, `Ctrl+Shift+P`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+B`, `Ctrl+Shift+R`), global bindings (`Ctrl+S`, `Ctrl+Q`), and the bound `Super` bindings (`Super+S`, `Super+.`) return `Some`. Text entry, clipboard/undo/selection shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), and input-method composition keys (`Ctrl+Shift+U`, `Ctrl+Shift+E`, `Ctrl+Space`, dead keys) return `None` so the `gtk::TextView` handles them natively.
 pub fn home_composer_editor_chord(route: KeyRoute) -> Option<(char, u8)> {
     let KeyRoute::Key {
         codepoint,
@@ -161,9 +161,7 @@ pub fn home_composer_editor_chord(route: KeyRoute) -> Option<(char, u8)> {
     let matches_ctrl = (modifiers == mods::CTRL
         && matches!(codepoint, 'p' | 'n' | 'b' | 's' | 'q'))
         || (modifiers == (mods::CTRL | mods::SHIFT) && matches!(codepoint, 'p' | 'n' | 'r'));
-    let matches_super = (modifiers == mods::SUPER
-        && matches!(codepoint, 's' | 'p' | 'n' | 'b' | '.'))
-        || (modifiers == (mods::SUPER | mods::SHIFT) && matches!(codepoint, 'p' | 'n' | 'r'));
+    let matches_super = modifiers == mods::SUPER && matches!(codepoint, 's' | '.');
     (matches_ctrl || matches_super).then_some((codepoint, modifiers))
 }
 
@@ -441,6 +439,13 @@ mod tests {
             (K::s, Some(K::s), M::CONTROL_MASK, Some(('s', mods::CTRL))),
             (K::q, Some(K::q), M::CONTROL_MASK, Some(('q', mods::CTRL))),
             (K::s, Some(K::s), M::SUPER_MASK, Some(('s', mods::SUPER))),
+            (
+                K::period,
+                Some(K::period),
+                M::SUPER_MASK,
+                Some(('.', mods::SUPER)),
+            ),
+            (K::p, Some(K::p), M::SUPER_MASK, None),
             // Text editing, clipboard, undo, and IM shortcuts stay in the GtkTextView.
             (K::c, Some(K::c), M::CONTROL_MASK, None),
             (K::v, Some(K::v), M::CONTROL_MASK, None),

@@ -172,7 +172,7 @@ fn cua_home() -> EmptyStateHome {
         thinking_label: b"Medium".to_vec(),
         provider_status: 1,
         sections: vec![EmptyStateSection {
-            section_id: SectionId::Next,
+            section_id: SectionId::NextActions,
             title: b"Start".to_vec(),
             empty: Vec::new(),
             active_count: 0,
