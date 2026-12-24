@@ -88,7 +88,7 @@ surfaces = ["home", "modeline"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "Batch6_start_empty.dc.html", tui = "Batch6_start_empty.dc.html" }
+boards = { macos = "Chrome_Home.dc.html", tui = "Batch6_start_empty.dc.html" }
 cold_start = true
 home = true
 exits = [
@@ -98,12 +98,89 @@ exits = [
   { key = "SPC p p", click = "Open project", to = "start.project_switcher" },
   { key = "SPC p a", click = "Add project", to = "start.project_switcher" },
   { key = "SPC p r", click = "Recent file", to = "start.recent_files" },
+  { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
+  { key = "SPC ' (planned)", click = "All sessions (planned)", to = "minga.session_resume" },
   { key = "SPC f f (planned)", click = "Switch file (planned)", to = "files.switcher" },
   { key = "SPC ,", click = "Switch file", to = "files.switcher" },
   { key = "SPC h T", click = "Tutorial", to = "settings.tutorial" },
   { key = "SPC q q (with unsaved files or Minga working)", click = "window close button, ⌘Q or Minga › Quit (TUI: mode pill › Quit)", to = "start.quit.confirm" },
 ]
 notes = "The cold-start scenario for reachability. *home* outside a project lists recent projects, numbered; 1 to 9 open one (restored session when it has one, otherwise its project home). A resting view: q does nothing."
+
+[[scenario]]
+id = "start.empty.cua"
+journey = "start"
+title = "Outside Home with CUA keymap: composer focused on launch"
+surfaces = ["home", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Home.dc.html" }
+home = true
+reached_by = "launching outside any project with :editing_model set to :cua"
+exits = [
+  { key = "Tab / esc", click = "project row", to = "start.open_dir.restored" },
+  { key = "⇧⌘N (planned)", click = "New project (planned)", to = "start.new_project" },
+  { key = "⌘P", click = "Find a file", to = "files.project_find" },
+]
+notes = "CUA launches Outside Home with the composer focused and shows Tab / esc list inline. Linux replaces ⌘ with ⌃."
+
+[[scenario]]
+id = "start.empty.composer"
+journey = "start"
+title = "Outside Home (Vim) with composer focused"
+surfaces = ["home", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Home.dc.html" }
+home = true
+reached_by = "pressing i or clicking the composer on Outside Home"
+exits = [
+  { key = "esc", click = "click outside composer", to = "start.empty", back = true },
+  { key = "↩", click = "Send button", to = "minga.conversation" },
+]
+notes = "Focused Vim composer in INSERT mode with draft text, active Send button, and inline legend (↩ send to Scratch, ⌥↩ newline, esc list)."
+
+[[scenario]]
+id = "start.empty.fresh"
+journey = "start"
+title = "Outside Home with zero projects and zero chats"
+surfaces = ["home", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Home.dc.html" }
+home = true
+reached_by = "launching outside any project with no saved projects or chats"
+exits = [
+  { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
+  { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
+  { key = "SPC f f", click = "Find a file", to = "files.project_find" },
+]
+notes = "Same two-column hub layout with calm empty-card copy, hidden 0 active pill, and no extra banners or Reopen setup button. Shows generic Installing N extensions… composer status when extensions install in the background."
+
+[[scenario]]
+id = "start.empty.no_provider"
+journey = "start"
+title = "Outside Home with no AI provider connected"
+surfaces = ["home", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Home.dc.html" }
+home = true
+reached_by = "skipping AI setup during onboarding or opening Home with zero configured providers"
+exits = [
+  { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
+  { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
+  { key = "SPC f f", click = "Find a file", to = "files.project_find" },
+]
+notes = "Shows the promoted secondary Connect provider › control inside the composer bar; submitting a prompt preserves the draft and prompts provider setup."
 
 [[scenario]]
 id = "start.open_dir.home"
@@ -113,7 +190,7 @@ surfaces = ["home", "modeline"]
 states = ["working"]
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "Batch6_start_open_dir_home.dc.html", tui = "Batch6_start_open_dir_home.dc.html" }
+boards = { macos = "Chrome_Home.dc.html", tui = "Batch6_start_open_dir_home.dc.html" }
 home = true
 reached_by = "minga . (or minga with no arguments) inside a project with no saved session"
 exits = [
@@ -121,12 +198,34 @@ exits = [
   { key = "↩", click = "file row", to = "edit.plain" },
   { key = "↩ on a task row", click = "task row", to = "minga.conversation" },
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
+  { key = "SPC a r", click = "Review 2 files", to = "minga.review.buffer" },
   { key = "SPC a t", click = "New background agent", to = "minga.task.new.empty" },
   { key = "SPC a n", click = "mode pill › Agent › New agent", to = "minga.conversation.whole_window" },
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
+  { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
+  { key = "SPC ' (planned)", click = "All sessions (planned)", to = "minga.session_resume" },
 ]
 notes = "*home*: a local project with recorded file visits, a changed file on main, and an associated working agent; project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga agents with state glyphs, next actions as an action list. The modeline names Home without filetype or source coordinates. A resting view: q does nothing. SPC p h returns here from anywhere."
+
+[[scenario]]
+id = "start.open_dir.home.cua"
+journey = "start"
+title = "Project Home with CUA keymap (macOS and Linux)"
+surfaces = ["home", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Home.dc.html" }
+home = true
+reached_by = "opening a project with :editing_model set to :cua"
+exits = [
+  { key = "⌘P", click = "Find a file", to = "files.project_find" },
+  { key = "⌘B", click = "File tree", to = "files.tree" },
+  { key = "⇧⌘R", click = "Review 2 files", to = "minga.review.buffer" },
+]
+notes = "Project Home in CUA mode. macOS displays 2 pt spaced ⌘ chords; Linux displays ⌃ chords with zero ⌘ glyphs."
 
 [[scenario]]
 id = "start.open_dir.restored"
@@ -173,33 +272,137 @@ surfaces = ["home", "modeline"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "Batch6_start_open_dir_not_project.dc.html", tui = "Batch6_start_open_dir_not_project.dc.html" }
+boards = { macos = "Chrome_Home.dc.html", tui = "Batch6_start_open_dir_not_project.dc.html" }
 home = true
 reached_by = "minga . in a directory with no project markers"
 exits = [
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
   { key = "SPC p a", click = "Add as project", to = "start.project_switcher" },
+  { key = "SPC p n (planned)", click = "New project (planned)", to = "start.new_project" },
+  { key = "SPC ' (planned)", click = "All sessions (planned)", to = "minga.session_resume" },
   { key = "SPC a t", click = "New background agent", to = "minga.task.new.empty" },
 ]
 notes = "Opens with the directory itself as the root; the home buffer carries a one-line note and the file tree action."
 
 [[scenario]]
+id = "start.new_project"
+journey = "start"
+title = "New project modal dialog (window-level overlay)"
+surfaces = ["modal_overlay", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Home_Dialog.dc.html" }
+transient = true
+exits = [
+  { key = "↩", click = "Create project button", to = "start.open_dir.home" },
+  { key = "esc", click = "Cancel button or click outside", to = "start.empty", back = true },
+]
+notes = "Window-level modal dialog (MingaEditor.State.ModalOverlay, not inside *home* only). Shows valid path preview (mkdir -p, git init, register and open Home), existing git repo notice, submitting state, and inline failure guardrail against ~, /, or empty paths."
+
+[[scenario]]
+id = "start.onboarding.keys"
+journey = "start"
+title = "Servus. onboarding step 1: Keys"
+surfaces = ["onboarding", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Core.dc.html" }
+reached_by = "first launch or :setup"
+transient = true
+exits = [
+  { key = "↩", click = "Next: Appearance", to = "start.onboarding.appearance" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Step 1 of the 2-step Slice 1 onboarding shell (#6085): choose Vim and Doom leader or CUA (standard desktop). Linux CUA shows ⌃ chords with zero ⌘ glyphs."
+
+[[scenario]]
+id = "start.onboarding.appearance"
+journey = "start"
+title = "Servus. onboarding step 2: Appearance"
+surfaces = ["onboarding", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Core.dc.html" }
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.keys" },
+  { key = "↩", click = "Finish", to = "start.empty" },
+  { key = "↩ (planned)", click = "Next: AI and models (planned)", to = "start.onboarding.ai" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Step 2 of the 2-step Slice 1 onboarding shell (#6085): theme, monospace font selector, size stepper, ligatures toggle, Custom font… fallback, and macOS-only ⌘+ and ⌘- zoom hint (omitted on Linux)."
+
+[[scenario]]
+id = "start.onboarding.ai"
+journey = "start"
+title = "Servus. onboarding step 3: AI and models"
+surfaces = ["onboarding", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
+  { key = "↩", click = "Next: Integrations", to = "start.onboarding.integrations" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Step 3 of the full 5-step Servus. shell (#6084): undetected CLIs, unavailable Apple Intelligence, OAuth waiting/failed, saved API keys, and company LLM gateway verifying/failed."
+
+[[scenario]]
+id = "start.onboarding.integrations"
+journey = "start"
+title = "Servus. onboarding step 4: Integrations"
+surfaces = ["onboarding", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.ai" },
+  { key = "↩", click = "Next: Extras", to = "start.onboarding.extras" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Step 4 of the full 5-step Servus. shell (#6084): Local MCP server segmented control, 0 detected harnesses state, and remote SSH host validation."
+
+[[scenario]]
+id = "start.onboarding.extras"
+journey = "start"
+title = "Servus. onboarding step 5: Extras and ON FINISH"
+surfaces = ["onboarding", "modeline"]
+states = []
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.integrations" },
+  { key = "↩", click = "Open Home", to = "start.empty" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Step 5 of the full 5-step Servus. shell (#6084): CLI symlink, OS Sandbox and approval defaults, Hex/Git extension install, and ON FINISH running, failure (Retry failed), and success (Open Home ↩)."
+
+[[scenario]]
 id = "start.first_run"
 journey = "start"
-title = "First run: onboarding (deferred)"
+title = "First run: onboarding (retired)"
 surfaces = ["welcome"]
 states = []
 frontends = ["macos", "tui"]
-status = "deferred"
-boards = { macos = "Batch2_start_first_run.dc.html", tui = "Batch2_start_first_run.dc.html" }
-reached_by = "the first launch"
-transient = true
-exits = [
-  { key = "↩", click = "Continue", to = "start.empty" },
-  { key = "esc", click = "Skip", to = "start.empty" },
-]
-notes = "Deferred: onboarding needs a rethink (a walkthrough or an interactive tutorial that teaches SPC and Minga by doing; SPC h T exists to build on). Batch2_start_first_run is a placeholder, not the design. Voice: Servus."
+status = "removed"
+exits = []
+notes = "Retired in #6092 and replaced by start.onboarding.keys, start.onboarding.appearance, start.onboarding.ai, start.onboarding.integrations, and start.onboarding.extras."
 
 [[scenario]]
 id = "start.project_switcher"

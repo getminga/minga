@@ -91,6 +91,45 @@ class LocalReviewTest(unittest.TestCase):
                 self.assertEqual(1, review.main(["inputs", "--storyboard", str(storyboard), "--scenario", "edit.other",
                                                  "--out", str(Path(tmp) / "other")]))
 
+    def test_inputs_captures_board_at_inferred_dimensions_not_fixed_1460x920(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storyboard = Path(tmp) / "storyboard"
+            boards = Path(tmp) / "design" / "boards"
+            boards.mkdir(parents=True)
+            tall_board = boards / "Tall_Board.dc.html"
+            tall_board.write_text(
+                '<body style="box-sizing:border-box;width:2400px;height:3600px;margin:0"></body>'
+            )
+            frames = storyboard / "renders" / "start.empty"
+            frames.mkdir(parents=True)
+            for name, data in (("tui-a-80x24.txt", b"grid"), ("tui-a-80x24.parts.json", b"{}"),
+                               ("macos-a-1440.json", b"{}"), ("macos-a-1440.png", b"native")):
+                (frames / name).write_bytes(data)
+            (storyboard / "manifest.json").write_text(json.dumps({
+                "scenarios": [{
+                    "id": "start.empty",
+                    "title": "Home",
+                    "status": "built",
+                    "boards": {"macos": "Tall_Board.dc.html"},
+                }],
+                "targets": [{"frontend": "tui", "size": "80x24"}, {"frontend": "macos", "size": "1440"}],
+                "themes": ["a"],
+            }))
+            (storyboard / "selection.json").write_text(json.dumps({"patterns": ["start.*"], "scenarios": ["start.empty"]}))
+            (storyboard / "validation.json").write_text(json.dumps({"native_tooltip": False}))
+            out = Path(tmp) / "review"
+            captured = []
+
+            def fake_screenshot(src, dst, w, h):
+                captured.append((src.name, w, h))
+                dst.write_bytes(b"png")
+
+            with patch.object(review.renders, "BOARDS", boards), \
+                    patch.object(review, "tui_png", side_effect=lambda frame, png: png.write_bytes(b"terminal")), \
+                    patch.object(review, "screenshot", side_effect=fake_screenshot):
+                self.assertEqual(0, review.main(["inputs", "--storyboard", str(storyboard), "--out", str(out)]))
+            self.assertEqual([("Tall_Board.dc.html", 2400, 3600)], captured)
+
 
 class ReviewRecordTest(unittest.TestCase):
     def test_the_comment_records_the_count_both_reviewers_and_the_critic(self):
