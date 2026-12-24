@@ -409,6 +409,48 @@ defmodule MingaEditor.OnboardingTest do
                "Font not found on this machine; previewing fallback"
     end
 
+    test "reopening :setup with non-ASCII font casing selects the canonical installed option" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_available_fonts(["Büro Mono", "Fira Code"])
+        |> OnboardingCommands.set_font_family("")
+        |> OnboardingCommands.set_custom_font_change("büro mono")
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      assert Options.get(opts, :font_family) == "büro mono"
+
+      reopened =
+        OnboardingCommands.open(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_available_fonts(["Büro Mono", "Fira Code"])
+
+      reopened_onb = current_onboarding(reopened)
+      refute reopened_onb.custom_font_selected?
+      model = OnboardingBuilder.build_model(reopened_onb, nil, :gtk4)
+
+      assert Enum.map(model.appearance.font_options, &{&1.name, &1.selected?}) == [
+               {"Büro Mono", true},
+               {"Fira Code", false}
+             ]
+    end
+
     test ":setup cancel restores pre-wizard options and leaves disk untouched" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")

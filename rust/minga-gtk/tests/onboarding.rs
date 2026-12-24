@@ -793,4 +793,40 @@ fn child() {
             }),
         "Custom font… at index 1 must remain selectable from zero-font fallback"
     );
+
+    // 9. Reopened setup with non-ASCII Unicode casing keeps the BEAM-selected canonical option in both dropdown and preview.
+    let mut non_ascii_reopen =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    non_ascii_reopen.font_family = "büro mono".as_bytes().to_vec();
+    non_ascii_reopen.font_options = vec![
+        OnboardingFontOption {
+            name: "Büro Mono".as_bytes().to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        9,
+        &frappe.roles,
+        build_payload(1, b"", non_ascii_reopen.clone()),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 0);
+    assert_eq!(selected_dropdown_label(&dropdown), "Büro Mono");
+    assert!(!custom_entry.is_visible());
+    assert_eq!(
+        minga_gtk::surface::onboarding::effective_preview_font_family(&non_ascii_reopen),
+        "Büro Mono"
+    );
 }

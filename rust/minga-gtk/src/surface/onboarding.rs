@@ -187,26 +187,34 @@ pub fn effective_preview_font_family(appearance: &OnboardingAppearanceSection) -
         let trimmed = custom.trim();
         if appearance.custom_font_status == OnboardingCustomFontStatus::Found && !trimmed.is_empty()
         {
-            trimmed.to_owned()
-        } else {
-            "monospace".to_owned()
+            return trimmed.to_owned();
         }
-    } else {
-        let family = decode_utf8(&appearance.font_family);
-        let trimmed = family.trim();
-        if trimmed.is_empty() {
-            "monospace".to_owned()
-        } else if !appearance.font_options.is_empty()
-            && !appearance
-                .font_options
-                .iter()
-                .any(|opt| decode_utf8(&opt.name).trim().eq_ignore_ascii_case(trimmed))
-        {
-            "monospace".to_owned()
-        } else {
-            trimmed.to_owned()
+        return "monospace".to_owned();
+    }
+
+    if let Some(selected_opt) = appearance.font_options.iter().find(|opt| opt.selected != 0) {
+        let selected_name = decode_utf8(&selected_opt.name);
+        let selected_trimmed = selected_name.trim();
+        if !selected_trimmed.is_empty() {
+            return selected_trimmed.to_owned();
         }
     }
+
+    let family = decode_utf8(&appearance.font_family);
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        return "monospace".to_owned();
+    }
+    if appearance.font_options.is_empty() {
+        return trimmed.to_owned();
+    }
+    let lower = trimmed.to_lowercase();
+    appearance
+        .font_options
+        .iter()
+        .find(|opt| decode_utf8(&opt.name).trim().to_lowercase() == lower)
+        .map(|opt| decode_utf8(&opt.name).trim().to_owned())
+        .unwrap_or_else(|| "monospace".to_owned())
 }
 
 /// Builds the Pango font-family fallback list pairing the active coding font with bundled `Symbols Nerd Font Mono`.
@@ -250,10 +258,11 @@ pub fn font_dropdown_items(appearance: &OnboardingAppearanceSection) -> (Vec<Str
             if trimmed.is_empty() {
                 None
             } else {
+                let lower = trimmed.to_lowercase();
                 appearance
                     .font_options
                     .iter()
-                    .position(|opt| decode_utf8(&opt.name).trim().eq_ignore_ascii_case(trimmed))
+                    .position(|opt| decode_utf8(&opt.name).trim().to_lowercase() == lower)
             }
         })
         .map(|idx| idx as u32)
@@ -2950,7 +2959,54 @@ mod tests {
         assert!(!matched_custom);
         assert_eq!(
             effective_preview_font_family(&matching_by_name),
-            "fira code"
+            "Fira Code"
+        );
+
+        let non_ascii_reopened = OnboardingAppearanceSection {
+            font_family: "büro mono".as_bytes().to_vec(),
+            font_options: vec![
+                OnboardingFontOption {
+                    name: "Büro Mono".as_bytes().to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 1,
+                },
+                OnboardingFontOption {
+                    name: b"Fira Code".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+            ],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (_, non_ascii_idx, non_ascii_custom) = font_dropdown_items(&non_ascii_reopened);
+        assert_eq!(non_ascii_idx, 0);
+        assert!(!non_ascii_custom);
+        assert_eq!(
+            effective_preview_font_family(&non_ascii_reopened),
+            "Büro Mono"
+        );
+
+        let non_ascii_by_name = OnboardingAppearanceSection {
+            font_family: "BÜRO MONO".as_bytes().to_vec(),
+            font_options: vec![OnboardingFontOption {
+                name: "Büro Mono".as_bytes().to_vec(),
+                bundled: 0,
+                installed: 1,
+                selected: 0,
+            }],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (_, non_ascii_name_idx, non_ascii_name_custom) =
+            font_dropdown_items(&non_ascii_by_name);
+        assert_eq!(non_ascii_name_idx, 0);
+        assert!(!non_ascii_name_custom);
+        assert_eq!(
+            effective_preview_font_family(&non_ascii_by_name),
+            "Büro Mono"
         );
     }
 
