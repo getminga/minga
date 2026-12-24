@@ -50,7 +50,9 @@ defmodule MingaEditor.State.AgentConnection do
           monotonic_clock: monotonic_clock() | nil,
           task_receipts: TaskReceipts.t(),
           mcp_sessions: MCPSessions.t(),
-          tasks: Tasks.t()
+          tasks: Tasks.t(),
+          pending_project_moves: %{optional(String.t()) => String.t()},
+          pending_project_move_confirms: %{optional(String.t()) => map()}
         }
 
   defstruct agent_ingest: nil,
@@ -70,7 +72,9 @@ defmodule MingaEditor.State.AgentConnection do
             monotonic_clock: nil,
             task_receipts: %TaskReceipts{},
             mcp_sessions: %MCPSessions{},
-            tasks: %Tasks{}
+            tasks: %Tasks{},
+            pending_project_moves: %{},
+            pending_project_move_confirms: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -238,4 +242,70 @@ defmodule MingaEditor.State.AgentConnection do
   @spec withdraw_task_alert(t(), pid()) :: t()
   def withdraw_task_alert(%__MODULE__{} = connection, session),
     do: %{connection | tasks: Tasks.withdraw_alert(connection.tasks, session)}
+
+  @doc "Queues a tool-requested project move for `session_id`."
+  @spec put_pending_project_move(t(), String.t(), String.t()) :: t()
+  def put_pending_project_move(%__MODULE__{} = connection, session_id, canonical_path)
+      when is_binary(session_id) and is_binary(canonical_path) do
+    %{
+      connection
+      | pending_project_moves:
+          Map.put(connection.pending_project_moves, session_id, canonical_path)
+    }
+  end
+
+  @doc "Pops and returns any queued tool-requested project move for `session_id`."
+  @spec pop_pending_project_move(t(), String.t()) :: {String.t() | nil, t()}
+  def pop_pending_project_move(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {path, remaining} = Map.pop(connection.pending_project_moves, session_id)
+    {path, %{connection | pending_project_moves: remaining}}
+  end
+
+  @doc "Retains a scratch-file confirmation waiting to be presented for `session_id`."
+  @spec put_pending_project_move_confirm(t(), String.t(), map()) :: t()
+  def put_pending_project_move_confirm(%__MODULE__{} = connection, session_id, pending)
+      when is_binary(session_id) and is_map(pending) do
+    %{
+      connection
+      | pending_project_move_confirms:
+          Map.put(connection.pending_project_move_confirms, session_id, pending)
+    }
+  end
+
+  @doc "Pops and returns any retained scratch-file confirmation for `session_id`."
+  @spec pop_pending_project_move_confirm(t(), String.t()) :: {map() | nil, t()}
+  def pop_pending_project_move_confirm(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {pending, remaining} = Map.pop(connection.pending_project_move_confirms, session_id)
+    {pending, %{connection | pending_project_move_confirms: remaining}}
+  end
+
+  @doc "Clears any pending project move and retained scratch confirmation for `session_id`."
+  @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
+  def clear_pending_project_move(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {move, remaining_moves} = Map.pop(connection.pending_project_moves, session_id)
+    {confirm, remaining_confirms} = Map.pop(connection.pending_project_move_confirms, session_id)
+
+    {{move, confirm},
+     %{
+       connection
+       | pending_project_moves: remaining_moves,
+         pending_project_move_confirms: remaining_confirms
+     }}
+  end
+
+  @doc "Refreshes the session pid on a retained scratch confirmation after a session restart."
+  @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) :: t()
+  def reconcile_project_move_session(%__MODULE__{} = connection, session_id, old_pid, new_pid)
+      when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
+    case Map.fetch(connection.pending_project_move_confirms, session_id) do
+      {:ok, %{session: ^old_pid} = pending} ->
+        put_pending_project_move_confirm(connection, session_id, %{pending | session: new_pid})
+
+      _other ->
+        connection
+    end
+  end
 end

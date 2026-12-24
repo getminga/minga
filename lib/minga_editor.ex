@@ -2910,8 +2910,15 @@ defmodule MingaEditor do
 
   defp route_agent_event(state, _session_pid, _event, :unreachable), do: {:noreply, state}
 
-  defp route_agent_event(state, _session_pid, event, {:conversation, id}) do
-    state = MingaEditor.Handlers.EventDispatcher.background_conversation_event(state, id, event)
+  defp route_agent_event(state, session_pid, event, {:conversation, id}) do
+    state =
+      MingaEditor.Handlers.EventDispatcher.background_conversation_event(
+        state,
+        id,
+        session_pid,
+        event
+      )
+
     {:noreply, schedule_render(state, 16)}
   end
 

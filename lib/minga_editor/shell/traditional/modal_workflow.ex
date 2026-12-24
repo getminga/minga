@@ -243,8 +243,11 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
           }
         } = state,
         buffer
-      ),
-      do: update_shell_state(state, &ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
+      ) do
+    state
+    |> update_shell_state(&ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
+    |> MingaEditor.Agent.ProjectMove.resume_pending_confirm(notify_if_blocked?: false)
+  end
 
   def resolve_conflict(%EditorState{} = state, _buffer), do: state
 

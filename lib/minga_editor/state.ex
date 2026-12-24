@@ -380,6 +380,69 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
+  @doc "Queues a tool-requested project move for `session_id`."
+  @spec put_pending_project_move(t(), String.t(), String.t()) :: t()
+  def put_pending_project_move(%__MODULE__{} = state, session_id, canonical_path) do
+    connection =
+      AgentConnection.put_pending_project_move(state.agent_connection, session_id, canonical_path)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Pops any queued tool-requested project move for `session_id`."
+  @spec pop_pending_project_move(t(), String.t()) :: {String.t() | nil, t()}
+  def pop_pending_project_move(%__MODULE__{} = state, session_id) do
+    {path, connection} =
+      AgentConnection.pop_pending_project_move(state.agent_connection, session_id)
+
+    {path, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retains a scratch-file confirmation waiting to be presented for `session_id`."
+  @spec put_pending_project_move_confirm(t(), String.t(), map()) :: t()
+  def put_pending_project_move_confirm(%__MODULE__{} = state, session_id, pending) do
+    connection =
+      AgentConnection.put_pending_project_move_confirm(
+        state.agent_connection,
+        session_id,
+        pending
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Pops any retained scratch-file confirmation for `session_id`."
+  @spec pop_pending_project_move_confirm(t(), String.t()) :: {map() | nil, t()}
+  def pop_pending_project_move_confirm(%__MODULE__{} = state, session_id) do
+    {pending, connection} =
+      AgentConnection.pop_pending_project_move_confirm(state.agent_connection, session_id)
+
+    {pending, %{state | agent_connection: connection}}
+  end
+
+  @doc "Clears any pending project move and retained scratch confirmation for `session_id`."
+  @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
+  def clear_pending_project_move(%__MODULE__{} = state, session_id) do
+    {cleared, connection} =
+      AgentConnection.clear_pending_project_move(state.agent_connection, session_id)
+
+    {cleared, %{state | agent_connection: connection}}
+  end
+
+  @doc "Refreshes the session pid on a retained scratch confirmation after a session restart."
+  @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) :: t()
+  def reconcile_project_move_session(%__MODULE__{} = state, session_id, old_pid, new_pid) do
+    connection =
+      AgentConnection.reconcile_project_move_session(
+        state.agent_connection,
+        session_id,
+        old_pid,
+        new_pid
+      )
+
+    %{state | agent_connection: connection}
+  end
+
   @doc "Records a contributed model route's reported status from its change event."
   @spec record_inference_route_status(t(), MingaAgent.InferenceRoute.StatusChangedEvent.t()) ::
           t()

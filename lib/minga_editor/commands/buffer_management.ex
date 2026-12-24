@@ -2073,8 +2073,11 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp answer_quit(state, {:application, request_id}, choice),
     do: decide_application_quit(state, request_id, choice)
 
-  defp answer_quit(state, :editor, :cancel), do: state
-  defp answer_quit(state, {:force_quit, _abandoned}, :cancel), do: state
+  defp answer_quit(state, :editor, :cancel),
+    do: MingaEditor.Agent.ProjectMove.resume_pending_confirm(state, notify_if_blocked?: false)
+
+  defp answer_quit(state, {:force_quit, _abandoned}, :cancel),
+    do: MingaEditor.Agent.ProjectMove.resume_pending_confirm(state, notify_if_blocked?: false)
 
   defp answer_quit(state, {:force_quit, _abandoned} = origin, :save),
     do: save_quit_buffers(state, origin, [])

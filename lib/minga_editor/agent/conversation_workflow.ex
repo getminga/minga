@@ -1,7 +1,14 @@
 defmodule MingaEditor.Agent.ConversationWorkflow do
   @moduledoc "Opens and closes a named conversation without replacing the editor's source tree."
 
-  alias MingaEditor.Agent.{Arrival, ConversationRestore, PromptBuffer, SubagentPeekWorkflow}
+  alias MingaEditor.Agent.{
+    Arrival,
+    ConversationRestore,
+    ProjectMove,
+    PromptBuffer,
+    SubagentPeekWorkflow
+  }
+
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Layout
   alias MingaEditor.LayoutPreset
@@ -87,14 +94,18 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
           |> Workflow.install_agent_spinner_stop()
           |> Workflow.install_agent_cache_reset()
           |> Conversations.remember(id)
+          |> ProjectMove.retire_confirm_prompt()
           |> Workflow.install_agent_ui(PromptBuffer.ensure(ui))
 
-        cond do
-          arrival == :remote_snapshot -> state
-          remote != nil -> ConversationRestore.refresh(state, remote)
-          is_pid(session) -> Arrival.start(state, id, session)
-          true -> state
-        end
+        state =
+          cond do
+            arrival == :remote_snapshot -> state
+            remote != nil -> ConversationRestore.refresh(state, remote)
+            is_pid(session) -> Arrival.start(state, id, session)
+            true -> state
+          end
+
+        ProjectMove.resume_pending_confirm(state, notify_if_blocked?: true)
 
       :error ->
         state

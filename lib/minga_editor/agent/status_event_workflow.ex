@@ -27,6 +27,7 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   def status_changed(%EditorState{} = state, session_pid, status) do
     state
     |> transition_status(status)
+    |> sync_settled_conversation_status(session_pid, status)
     |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
     |> MingaEditor.schedule_render(16)
     |> log_status(status)
@@ -42,6 +43,7 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
 
     state
     |> apply_spinner_status(status)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session, status)
     |> MingaEditor.schedule_render(16)
   end
 
@@ -127,6 +129,20 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
     )
     |> MingaEditor.schedule_render(16)
   end
+
+  @spec sync_settled_conversation_status(
+          EditorState.t(),
+          pid() | nil,
+          AgentState.display_status()
+        ) ::
+          EditorState.t()
+  defp sync_settled_conversation_status(state, session_pid, status)
+       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
+    id = Conversations.id_for_session(state, session_pid)
+    Conversations.update(state, id, &Conversation.set_status(&1, status))
+  end
+
+  defp sync_settled_conversation_status(state, _session_pid, _status), do: state
 
   @spec transition_status(EditorState.t(), AgentState.display_status()) :: EditorState.t()
   defp transition_status(state, status) do

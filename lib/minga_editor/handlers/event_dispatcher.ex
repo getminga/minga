@@ -473,16 +473,18 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
   end
 
-  @doc "Projects connection, display status and attributed file activity for a conversation not currently presented."
-  @spec background_conversation_event(EditorState.t(), String.t(), term()) :: EditorState.t()
+  @doc "Projects connection, status, move requests and attributed file activity for a background conversation."
+  @spec background_conversation_event(EditorState.t(), String.t(), pid(), term()) ::
+          EditorState.t()
   def background_conversation_event(
         state,
         id,
+        session_pid,
         {:connection_changed,
-         %ConnectionSnapshot{target: %{session_id: id, session: pid}} = connection}
+         %ConnectionSnapshot{target: %{session_id: id, session: session_pid}} = connection}
       ) do
     Conversations.update(state, id, fn
-      %Conversation{session: ^pid, ui: ui} = entry ->
+      %Conversation{session: ^session_pid, ui: ui} = entry ->
         Conversation.set_ui(entry, UIState.project_connection(ui, connection))
 
       replaced ->
@@ -490,28 +492,65 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, id, {:display_status_changed, status}),
-    do: Conversations.update(state, id, &Conversation.set_status(&1, status))
-
-  def background_conversation_event(state, id, {:status_changed, status}) do
-    Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
-      activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
-      Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
+  def background_conversation_event(state, id, session_pid, {:display_status_changed, status}) do
+    state
+    |> Conversations.update(id, fn
+      %Conversation{session: ^session_pid} = entry -> Conversation.set_status(entry, status)
+      other -> other
     end)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
+  end
+
+  def background_conversation_event(state, id, session_pid, {:status_changed, status}) do
+    state
+    |> Conversations.update(id, fn
+      %Conversation{session: ^session_pid, ui: ui} = entry ->
+        activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
+        updated = Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
+
+        if status in [:idle, :stopped, :error],
+          do: Conversation.set_status(updated, status),
+          else: updated
+
+      other ->
+        other
+    end)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
   end
 
   def background_conversation_event(
         state,
         id,
+        session_pid,
+        {:move_to_project_requested, id, canonical_path, create?}
+      )
+      when is_binary(canonical_path) and is_boolean(create?) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session_pid}} ->
+        MingaEditor.Agent.ProjectMove.handle_tool_request(state, id, canonical_path, create?)
+
+      _other ->
+        state
+    end
+  end
+
+  def background_conversation_event(
+        state,
+        id,
+        session_pid,
         {:file_changed, conversation, path, _before, _after, _tool_call, _tool_name}
       )
       when is_reference(conversation) do
     Conversations.update(state, id, fn
       %Conversation{
-        session: pid,
+        session: ^session_pid,
         ui:
-          %{connection: %{target: %{session: pid, session_id: ^id}, conversation: ^conversation}} =
-              ui
+          %{
+            connection: %{
+              target: %{session: ^session_pid, session_id: ^id},
+              conversation: ^conversation
+            }
+          } = ui
       } = entry ->
         Conversation.set_ui(
           entry,
@@ -523,7 +562,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, _id, _event), do: state
+  def background_conversation_event(state, _id, _session_pid, _event), do: state
 
   @spec end_conversation(EditorState.t(), String.t(), pid(), term()) :: EditorState.t()
   defp end_conversation(state, id, pid, reason) do
@@ -572,6 +611,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
     ui = UIState.restore_chat(ui, lifecycle)
     state = Conversations.ended(state, id, status)
+    state = MingaEditor.Agent.ProjectMove.session_stopped(state, id)
 
     if state.last_conversation == id do
       state
@@ -638,6 +678,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       state =
         state
         |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, new))
+        |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, new)
         |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
         |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, new)
 
