@@ -7,8 +7,14 @@
 //! - **⌃⇧C and ⌃⇧V** copy and paste before the keymap sees them, as in every Linux terminal.
 //! - **Text** goes through the input method, so dead keys and compose sequences work; what it commits is routed by [`commit`].
 
-use gtk::gdk;
+use gtk::prelude::*;
+use gtk::{gdk, glib};
 use gtk4 as gtk;
+
+use crate::overlay::{Notice, ResyncOverlay, route_overlay_key_press};
+use crate::surface::new_project_modal::NewProjectModal;
+use crate::surface::onboarding::OnboardingSurface;
+use crate::surface::panels::Panel;
 
 pub use minga_frontend_core::keys::{CommitOwner, mods};
 
@@ -145,6 +151,120 @@ pub fn route(key: gdk::Key, unshifted: Option<gdk::Key>, state: gdk::ModifierTyp
         },
         _ => KeyRoute::Ignore,
     }
+}
+
+/// References to the window's overlays, modals, and `*home*` panel for Capture-phase key routing.
+pub struct WindowCaptureContext<'a> {
+    pub halted: bool,
+    pub picker_owns_query_input: bool,
+    pub notice: &'a Notice,
+    pub resync: &'a ResyncOverlay,
+    pub onboarding: &'a OnboardingSurface,
+    pub new_project_modal: &'a NewProjectModal,
+    pub home_panel: Option<&'a Panel>,
+}
+
+/// Event details passed into [`route_window_capture_key`].
+pub struct WindowKeyPress<'a> {
+    pub controller: &'a gtk::EventControllerKey,
+    pub keyval: gdk::Key,
+    pub keycode: u32,
+    pub state: gdk::ModifierType,
+    pub require_event_for_translate: bool,
+}
+
+/// Translates `keycode` to its unshifted keyval using `controller`'s keyboard group.
+pub fn unshifted_key(
+    controller: &gtk::EventControllerKey,
+    keycode: u32,
+    require_event: bool,
+) -> Option<gdk::Key> {
+    let widget = controller.widget();
+    let widget = if require_event {
+        widget.filter(|_| controller.current_event().is_some())
+    } else {
+        widget
+    };
+    widget
+        .and_then(|w| {
+            w.display().translate_key(
+                keycode,
+                gdk::ModifierType::empty(),
+                controller.group() as i32,
+            )
+        })
+        .map(|(key, ..)| key)
+}
+
+/// Production Capture-phase window key routing before editor IME and keymap dispatch.
+///
+/// Returns `Some(propagation)` when an overlay, onboarding, modal dialog, or the focused `*home*` prompt composer claims or propagates the key, or `None` when the key should fall through to editor IME and keymap handling.
+pub fn route_window_capture_key(
+    ctx: &WindowCaptureContext<'_>,
+    press: WindowKeyPress<'_>,
+    restore_focus: impl FnOnce(),
+    send_key: impl FnOnce(char, u8),
+) -> Option<glib::Propagation> {
+    if let Some(propagation) = route_overlay_key_press(
+        ctx.halted,
+        ctx.picker_owns_query_input,
+        ctx.notice,
+        ctx.resync,
+        restore_focus,
+        press.keyval,
+        press.state,
+    ) {
+        return Some(propagation);
+    }
+    if ctx.onboarding.owns_input() {
+        if ctx.onboarding.focus_inside() {
+            return Some(glib::Propagation::Proceed);
+        }
+        if let Some(propagation) = ctx.onboarding.route_key_press(press.keyval, press.state) {
+            return Some(propagation);
+        }
+    }
+    if let Some(propagation) = ctx
+        .new_project_modal
+        .route_key_press(press.keyval, press.state)
+    {
+        return Some(propagation);
+    }
+    if ctx
+        .home_panel
+        .is_some_and(|panel| panel.home_composer_owns_input())
+    {
+        if ctx
+            .home_panel
+            .is_some_and(|panel| panel.home_composer_composing())
+        {
+            return Some(glib::Propagation::Proceed);
+        }
+        let unshifted = unshifted_key(
+            press.controller,
+            press.keycode,
+            press.require_event_for_translate,
+        );
+        if let Some((codepoint, modifiers)) =
+            home_composer_editor_chord(route(press.keyval, unshifted, press.state))
+        {
+            send_key(codepoint, modifiers);
+            return Some(glib::Propagation::Stop);
+        }
+        return Some(glib::Propagation::Proceed);
+    }
+    None
+}
+
+/// Returns true when window-level `Ime::key_released` should observe a key release rather than a native GTK widget surface or modal owning the key.
+pub fn should_forward_key_release_to_ime(ctx: &WindowCaptureContext<'_>) -> bool {
+    !ctx.picker_owns_query_input
+        && !ctx.onboarding.owns_input()
+        && !ctx.new_project_modal.owns_input()
+        && !ctx
+            .home_panel
+            .is_some_and(|panel| panel.home_composer_owns_input())
+        && !ctx.resync.retry_has_focus()
 }
 
 /// Returns `Some((codepoint, modifiers))` when a key routed while the `*home*` prompt composer owns GTK focus is a registered editor command chord that must bypass the `gtk::TextView` and reach the BEAM.

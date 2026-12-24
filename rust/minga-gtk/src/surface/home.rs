@@ -385,6 +385,7 @@ struct HomeInner {
     pane_width: Cell<i32>,
     layout_mode: Cell<HomeLayoutMode>,
     composer_focused: Cell<bool>,
+    composing: Cell<bool>,
     applying_text: Cell<bool>,
     applying_focus: Cell<bool>,
     last_home: RefCell<Option<EmptyStateHome>>,
@@ -667,6 +668,7 @@ impl HomeSurface {
             pane_width: Cell::new(0),
             layout_mode: Cell::new(HomeLayoutMode::TwoColumn),
             composer_focused: Cell::new(false),
+            composing: Cell::new(false),
             applying_text: Cell::new(false),
             applying_focus: Cell::new(false),
             last_home: RefCell::new(None),
@@ -686,6 +688,11 @@ impl HomeSurface {
     /// Returns true while `*home*` is visible and the BEAM expects its composer to hold focus.
     pub fn composer_wants_focus(&self) -> bool {
         self.inner.root.is_visible() && self.inner.composer_focused.get()
+    }
+
+    /// Returns true while the `*home*` composer `gtk::TextView` has active input-method preedit.
+    pub fn composer_composing(&self) -> bool {
+        self.inner.composing.get()
     }
 
     /// Restores GTK focus to the `*home*` composer when `*home*` is open and BEAM focus is on the composer.
@@ -742,7 +749,16 @@ impl HomeInner {
             }
         });
 
-        // Composer focus enter -> EmptyStateComposerFocus(true)
+        // Preedit tracking on composer_view so Return/Escape/Tab commit or cancel IM composition first
+        let weak = Rc::downgrade(self);
+        self.composer_view
+            .connect_preedit_changed(move |_, preedit| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.composing.set(!preedit.is_empty());
+                }
+            });
+
+        // Composer focus enter -> EmptyStateComposerFocus(true); leave -> clear stale preedit flag
         let focus_ctrl = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
         focus_ctrl.connect_enter(move |_| {
@@ -755,6 +771,12 @@ impl HomeInner {
                     .action(GuiAction::EmptyStateComposerFocus { focused: true });
             }
         });
+        let weak = Rc::downgrade(self);
+        focus_ctrl.connect_leave(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.composing.set(false);
+            }
+        });
         self.composer_view.add_controller(focus_ctrl);
 
         // Composer Capture-phase key handling (Return, Alt+Return, Shift+Return, Escape, Tab)
@@ -765,6 +787,9 @@ impl HomeInner {
             let Some(inner) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if inner.composing.get() {
+                return glib::Propagation::Proceed;
+            }
             let is_return = matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter);
             let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
             if keyval == gdk::Key::Escape || is_tab {
@@ -1100,10 +1125,13 @@ impl HomeInner {
             if allow_composer_focus && !self.composer_view.has_focus() {
                 self.composer_view.grab_focus();
             }
-        } else if self.composer_view.has_focus()
-            && let Some(root) = self.composer_view.root()
-        {
-            root.set_focus(None::<&gtk::Widget>);
+        } else {
+            self.composing.set(false);
+            if self.composer_view.has_focus()
+                && let Some(root) = self.composer_view.root()
+            {
+                root.set_focus(None::<&gtk::Widget>);
+            }
         }
         self.applying_focus.set(false);
 
@@ -1904,6 +1932,7 @@ impl Surface for HomeSurface {
             if self.inner.root.is_visible() {
                 self.inner.root.set_visible(false);
             }
+            self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
             self.inner.last_home.borrow_mut().take();
             return;
@@ -1912,6 +1941,7 @@ impl Surface for HomeSurface {
             if self.inner.root.is_visible() {
                 self.inner.root.set_visible(false);
             }
+            self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
             return;
         }

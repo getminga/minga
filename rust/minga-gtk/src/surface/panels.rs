@@ -60,6 +60,14 @@ impl Panel {
         }
     }
 
+    /// Returns true while the `*home*` composer `gtk::TextView` has active input-method preedit.
+    pub fn home_composer_composing(&self) -> bool {
+        match &self.inner {
+            PanelInner::Home(home) => home.composer_composing(),
+            _ => false,
+        }
+    }
+
     /// Restores GTK focus to the `*home*` composer when applicable.
     pub fn grab_home_composer_focus(&self) -> bool {
         match &self.inner {

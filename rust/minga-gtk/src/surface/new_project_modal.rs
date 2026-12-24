@@ -443,6 +443,14 @@ impl ModalInner {
                     inner.composing.set(!preedit.is_empty());
                 }
             });
+            let focus_ctrl = gtk::EventControllerFocus::new();
+            let weak = Rc::downgrade(self);
+            focus_ctrl.connect_leave(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.composing.set(false);
+                }
+            });
+            text_widget.add_controller(focus_ctrl);
         }
 
         // Path edits -> NewProjectModalChange
