@@ -1549,10 +1549,18 @@ struct KeyboardInputTests {
             sessionID: 1,
             acknowledgedEditSeq: 0
         )
+        var sentQueries: [String] = []
         let host = NSHostingView(
-            rootView: SearchToolbar(searchState: searchState, sendAction: { _ in })
-                .environment(\.themeColors, ThemeColors())
-                .environment(\.editorFocusPolicy, view.focusPolicy)
+            rootView: SearchToolbar(
+                searchState: searchState,
+                sendAction: { action in
+                    if case .query(_, _, let query, _) = action {
+                        sentQueries.append(query)
+                    }
+                }
+            )
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.editorFocusPolicy, view.focusPolicy)
         )
         host.frame = NSRect(x: 16, y: 16, width: 640, height: 72)
         container.addSubview(host)
@@ -1606,6 +1614,77 @@ struct KeyboardInputTests {
         #expect(window.firstResponder === view)
         #expect(view.focusPolicy.focusOwnerState.promptControlsSuspended)
         #expect(!field.isEnabled)
+        #expect(sentQueries.isEmpty)
+        #expect(field.stringValue == "に")
+
+        // A stale authoritative query while New Project is open must not discard the committed IME text.
+        searchState.update(
+            active: true,
+            matchCount: 0,
+            currentIndex: 0,
+            flags: SearchFlags.replaceMode,
+            query: "",
+            sessionID: 1,
+            acknowledgedEditSeq: 0
+        )
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        #expect(field.stringValue == "に")
+
+        // Dismissing New Project flushes and preserves the committed query.
+        gui.newProjectModalState.hide()
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        await view.focusPolicy.deferredReclaimSettled()
+
+        #expect(field.stringValue == "に")
+        #expect(searchState.query == "に")
+        #expect(sentQueries == ["に"])
+    }
+
+    @Test("New Project receives ordinary typing ahead of a retained editing subagent pane")
+    @MainActor func newProjectRoutesTypingAheadOfEditingSubagentPeek() throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        let rect = Wire.SubagentPeek.Rect(row: 0, col: 0, width: 40, height: 24)
+        let sibling = Wire.SubagentPeek.Sibling(token: "exact-child", title: "Child", state: 1)
+        let pane = Wire.SubagentPeek.Pane(
+            windowID: 8, parentRect: rect, peekRect: rect, token: sibling.token,
+            parent: "Parent", title: sibling.title, state: 1, elapsed: "1s",
+            index: 1, siblings: [sibling], brief: "Inspect", result: "", prompt: "draft",
+            cursorRow: 0, cursorColumn: 5, flags: 3, notice: ""
+        )
+        gui.subagentPeekState.publish(metadata: .init(parentWindowID: 7, steps: [], pane: pane))
+        gui.agentChatState.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "", prompt: "parent",
+            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 6, promptMode: .insert,
+            promptVisibleRows: 1, promptCompletion: nil, promptPresentation: 201, promptFocused: true
+        )
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        view.inputMethodEventHandlerForTesting = { [weak view] event in
+            view?.insertText(event.characters ?? "", replacementRange: NSRange(location: NSNotFound, length: 0))
+            return true
+        }
+
+        let letterA = try #require(keyEvent(keyCode: 0, characters: "a", charactersIgnoringModifiers: "a"))
+        let slash = try #require(keyEvent(keyCode: 44, characters: "/", charactersIgnoringModifiers: "/"))
+        view.keyDown(with: letterA)
+        view.keyDown(with: slash)
+
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x61, 0x2F])
+        #expect(!spy.actions.contains { action in
+            if case .subagentPeek = action { return true }
+            return false
+        })
     }
 
     @Test("Opening New Project from File Tree InlineEditField hands off without submitting a partial rename and preserves draft")

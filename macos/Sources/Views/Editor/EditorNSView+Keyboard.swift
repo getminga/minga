@@ -219,7 +219,7 @@ extension EditorNSView {
             return
         }
 
-        if !ownsActMenu, focusOwner?.ownsOutputDrawer != true {
+        if !ownsActMenu, focusOwner?.ownsPrompt != true, focusOwner?.ownsOutputDrawer != true {
             dispatcher.previewAgentHelpNavigation(event, in: window)
             let peek = dispatcher.guiState.subagentPeekState
             if let pane = peek.metadata.pane, focusOwner?.ownsAgentConversation == true,
@@ -435,7 +435,7 @@ extension EditorNSView {
         }
         recoveryManager?.onKeySent()
         let seq = dispatcher.latency.stamp()
-        let peekOwnsKeyboard = dispatcher.guiState.subagentPeekState.metadata.pane?.focused == true
+        let peekOwnsKeyboard = focusOwner?.ownsPrompt != true && dispatcher.guiState.subagentPeekState.metadata.pane?.focused == true
         let composerOffer = localEditorKeys && !peekOwnsKeyboard && (codepoint == 13 || codepoint == 102)
             ? dispatcher.guiState.agentChatState.draftAttachmentOffer : 0
 #if MINGA_VISIBLE_RESPONSE

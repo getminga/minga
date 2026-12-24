@@ -48,9 +48,9 @@ struct SearchQueryField: NSViewRepresentable {
         field.isEnabled = context.environment.isEnabled
         field.isEditable = context.environment.isEnabled && sendAction != nil
         context.coordinator.apply(style: style, to: field)
-        context.coordinator.reconcile(field: field, query: searchState.query)
-
         context.coordinator.reconcileFocusPolicy(focusPolicy, field: field)
+        context.coordinator.flushPendingCommittedQuery(searchState: searchState)
+        context.coordinator.reconcile(field: field, query: searchState.query)
         if !wasEnabled && field.isEnabled {
             focusPolicy?.nativeTextEditingDidEnd()
         }
@@ -72,6 +72,7 @@ struct SearchQueryField: NSViewRepresentable {
         var style: InlineEditFieldStyle
         weak var focusPolicy: (any EditorFocusControlling)?
         private var applyingAuthoritativeText = false
+        private var pendingCommittedQuery: (sessionID: UInt32, query: String)?
 
         init(searchState: SearchState, sendAction: ViewActionHandler<Action>?, style: InlineEditFieldStyle) {
             self.searchState = searchState
@@ -86,16 +87,33 @@ struct SearchQueryField: NSViewRepresentable {
             policy?.register(field, as: .searchQuery)
         }
 
+        func flushPendingCommittedQuery(searchState: SearchState) {
+            guard focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt != true,
+                  let pending = pendingCommittedQuery
+            else { return }
+            pendingCommittedQuery = nil
+            guard pending.sessionID == searchState.sessionID,
+                  let edit = searchState.recordQueryEdit(pending.query)
+            else { return }
+            sendAction?(.query(sessionID: edit.sessionID, editSequence: edit.sequence, query: edit.query, flags: edit.flags))
+        }
+
         func reconcile(field: NSTextField, query: String) {
+            let effectiveQuery: String
+            if let pending = pendingCommittedQuery, pending.sessionID == searchState.sessionID {
+                effectiveQuery = pending.query
+            } else {
+                effectiveQuery = query
+            }
             let editor = field.currentEditor() as? NSTextView
-            guard editor?.hasMarkedText() != true, field.stringValue != query else { return }
+            guard editor?.hasMarkedText() != true, field.stringValue != effectiveQuery else { return }
 
             applyingAuthoritativeText = true
             let selection = editor?.selectedRange()
-            field.stringValue = query
+            field.stringValue = effectiveQuery
             if let editor, let selection {
-                editor.string = query
-                editor.setSelectedRange(SearchState.clampSelection(selection, to: query))
+                editor.string = effectiveQuery
+                editor.setSelectedRange(SearchState.clampSelection(selection, to: effectiveQuery))
             }
             applyingAuthoritativeText = false
         }
@@ -126,6 +144,9 @@ struct SearchQueryField: NSViewRepresentable {
             if !applyingAuthoritativeText, !editor.hasMarkedText(),
                focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true
             {
+                if field.isEditable {
+                    pendingCommittedQuery = (sessionID: searchState.sessionID, query: field.stringValue)
+                }
                 focusPolicy?.nativeTextEditingDidEnd()
                 return
             }
@@ -237,6 +258,7 @@ struct SearchReplaceField: NSViewRepresentable {
         var onDismiss: () -> Void
         weak var focusPolicy: (any EditorFocusControlling)?
         private var applyingAuthoritativeText = false
+        private var pendingCommittedQuery: (sessionID: UInt32, query: String)?
 
         init(text: Binding<String>, style: InlineEditFieldStyle, onSubmit: @escaping () -> Void, onDismiss: @escaping () -> Void) {
             self.text = text
