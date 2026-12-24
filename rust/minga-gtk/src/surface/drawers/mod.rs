@@ -496,7 +496,13 @@ impl RowWidgets {
         );
     }
 
-    fn bind(&self, entry: &ListRow, state: RowViewState, actions: &Rc<Actions>) {
+    fn bind(
+        &self,
+        entry: &ListRow,
+        state: RowViewState,
+        actions: &Rc<Actions>,
+        slot: &Rc<RefCell<Option<ListRow>>>,
+    ) {
         let row = &entry.row;
         *self.bound.borrow_mut() = Some(entry.clone());
 
@@ -587,13 +593,14 @@ impl RowWidgets {
                     .css_classes(["minga-structured-list-row-action"])
                     .build();
                 btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
-                let offer = entry.offer;
-                let row_id = row.id;
-                let action_id = control.action_id.clone();
+                let s = Rc::clone(slot);
                 let a = Rc::clone(actions);
-                btn.connect_clicked(move |_| {
-                    a.send_for_offer(offer, action_id.clone(), row_id);
-                });
+                let action_id = control.action_id.clone();
+                connect_button(
+                    &btn,
+                    move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
+                    move |offer, row_id| a.send_for_offer(offer, action_id.clone(), row_id),
+                );
                 self.actions_box.append(&btn);
             }
             *self.last_row_actions.borrow_mut() = row.actions.clone();
@@ -980,7 +987,7 @@ impl StructuredListDrawer {
             let row_id = entry.row.id;
             if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
                 *slot.borrow_mut() = Some(entry.clone());
-                row_widgets.bind(&entry, bind_state.get(), &bind_actions);
+                row_widgets.bind(&entry, bind_state.get(), &bind_actions, slot);
                 bind_realized.borrow_mut().insert(row_id, key);
                 let widget: &gtk::Widget = row_widgets.outer.upcast_ref();
                 bind_realized_widgets
