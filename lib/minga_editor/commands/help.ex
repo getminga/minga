@@ -160,7 +160,7 @@ defmodule MingaEditor.Commands.Help do
   @doc "Formats all keybindings active in the current editor state."
   @spec bindings_content(state()) :: String.t()
   def bindings_content(state) do
-    sections = leader_sections(state) ++ filetype_sections(state) ++ normal_sections(state)
+    sections = leader_sections(state) ++ mode_leader_sections(state) ++ normal_sections(state)
 
     ["# Keybindings", "", "Mode: #{current_mode(state)}", "", Enum.join(sections, "\n")]
     |> Enum.join("\n")
@@ -235,13 +235,22 @@ defmodule MingaEditor.Commands.Help do
     |> ordered_sections(labels)
   end
 
-  @spec filetype_sections(state()) :: [String.t()]
-  defp filetype_sections(state) do
-    filetype = current_filetype(state)
+  @spec mode_leader_sections(state()) :: [String.t()]
+  defp mode_leader_sections(state) do
+    case Commands.mode_leader_for(state) do
+      {trie, nil} ->
+        filetype = current_filetype(state)
 
-    case filetype_rows(state, filetype) do
-      [] -> []
-      rows -> [format_section("Filetype #{inspect(filetype)}", rows)]
+        case filetype_rows(trie, filetype) do
+          [] -> []
+          rows -> [format_section("Filetype #{inspect(filetype)}", rows)]
+        end
+
+      {trie, label} ->
+        case scope_mode_leader_rows(trie, state.workspace.keymap_scope) do
+          [] -> []
+          rows -> [format_section("#{label} (SPC m)", rows)]
+        end
     end
   end
 
@@ -283,11 +292,10 @@ defmodule MingaEditor.Commands.Help do
       end
   end
 
-  @spec filetype_rows(state(), atom() | nil) :: [binding_row()]
-  defp filetype_rows(_state, nil), do: []
+  @spec filetype_rows(Bindings.node_t(), atom() | nil) :: [binding_row()]
+  defp filetype_rows(_trie, nil), do: []
 
-  defp filetype_rows(state, filetype) do
-    trie = Keymap.filetype_trie(state.interaction.keymap_server, filetype)
+  defp filetype_rows(trie, filetype) do
     default_map = default_filetype_map(filetype)
     leader = Defaults.leader_key()
 
@@ -298,8 +306,24 @@ defmodule MingaEditor.Commands.Help do
       binding_row(key, command, description, source)
     end)
     |> Enum.sort_by(& &1.key)
-  catch
-    :exit, _ -> []
+  end
+
+  @spec scope_mode_leader_rows(Bindings.node_t(), atom()) :: [binding_row()]
+  defp scope_mode_leader_rows(trie, scope) do
+    default_map =
+      scope
+      |> Minga.Keymap.Scope.mode_leader_trie()
+      |> trie_map()
+
+    leader = Defaults.leader_key()
+
+    trie
+    |> trie_rows(fn keys, command, description ->
+      source = entry_source(Map.get(default_map, keys), command, description)
+      key = Bindings.format_sequence([leader, {?m, 0} | keys])
+      binding_row(key, command, description, source)
+    end)
+    |> Enum.sort_by(& &1.key)
   end
 
   @spec normal_rows(state()) :: [{String.t(), binding_row()}]
@@ -376,6 +400,13 @@ defmodule MingaEditor.Commands.Help do
     Defaults.filetype_bindings()
     |> Enum.filter(fn {ft, _keys, _command, _description} -> ft == filetype end)
     |> Map.new(fn {_ft, keys, command, description} -> {keys, {command, description}} end)
+  end
+
+  @spec trie_map(Bindings.node_t()) :: %{[Bindings.key()] => {atom() | tuple(), String.t()}}
+  defp trie_map(trie) do
+    trie
+    |> trie_rows(fn keys, command, description -> {keys, {command, description}} end)
+    |> Map.new()
   end
 
   @spec leader_group([Bindings.key()], [group_prefix()]) :: String.t()

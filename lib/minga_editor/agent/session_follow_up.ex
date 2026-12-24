@@ -667,7 +667,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   @spec prompt_error(term()) :: String.t()
   defp prompt_error(reason) when is_binary(reason), do: reason
-  defp prompt_error(:credentials_not_configured), do: "no model is set up (SPC a S m picks one)"
+  defp prompt_error(:credentials_not_configured), do: "no model is set up (SPC m m picks one)"
   defp prompt_error(:credentials_pending), do: "sign-in has not finished"
   defp prompt_error(:provider_not_ready), do: "the model was still starting"
   defp prompt_error(:project_mismatch), do: "the working folder did not match the launch checkout"

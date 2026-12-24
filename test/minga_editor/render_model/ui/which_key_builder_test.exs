@@ -57,7 +57,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
     # The git extension owns SPC g, so the default trie may not bind it; declared keys that are unbound are skipped.
     assert core == Enum.filter(~w(a s c g f p), &MapSet.member?(bound, &1))
     assert workspace == Enum.filter(~w(b w o t m), &MapSet.member?(bound, &1))
-    assert often == ["SPC", ",", "/", ":", ";", "!"]
+    assert often == ["SPC", ",", "'", "/", ":", ";", "!"]
     assert pinned_app == Enum.filter(~w(1 2 3 4 h q), &MapSet.member?(bound, &1))
     # Every bound root key is listed exactly once.
     assert Enum.sort(core ++ workspace ++ often ++ pinned_app) ==
@@ -81,7 +81,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
   test "SPC a reads Agents, Agent, Changes, More, with a breadcrumb back to SPC" do
     model = WhichKeyBuilder.build(shown([{?a, 0}]))
 
-    assert [{"Agents", _}, {"Agent", _}, {"Changes", _}, {"More", ["x", "S" | _]}] =
+    assert [{"Agents", ["a" | _]}, {"Agent", _}, {"Changes", _}, {"More", ["x", "W", "A" | _]}] =
              sections(model)
 
     assert model.path == "SPC a"
@@ -91,11 +91,55 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
              %{key: "a", label: "Agent", path: "SPC a"}
            ]
 
-    assert %{label: "Queue ›", kind: :group, icon: "queue"} =
-             Enum.find(model.entries, &(&1.key == "q"))
+    assert %{label: "Context ›", kind: :group, icon: "copy"} =
+             Enum.find(model.entries, &(&1.key == "x"))
 
     assert %{label: "Stop", kind: :command, codepoint: ?s, modifiers: 0, icon: "stop"} =
              Enum.find(model.entries, &(&1.key == "s"))
+  end
+
+  test "SPC m displays the Agent scope label and mode-local bindings when active" do
+    alias Minga.Keymap.Scope
+
+    agent_trie = Scope.mode_leader_trie(:agent)
+    root = Bindings.with_filetype_group(Defaults.leader_trie(), agent_trie, "Agent")
+
+    root_model =
+      WhichKeyBuilder.build(
+        WhichKeyState.reveal(WhichKeyState.begin(%WhichKeyState{}, root, ["SPC"]), 1)
+      )
+
+    assert %{label: "Agent ›", kind: :group} = Enum.find(root_model.entries, &(&1.key == "m"))
+
+    state =
+      %WhichKeyState{}
+      |> WhichKeyState.begin(root, ["SPC"])
+      |> WhichKeyState.progress(agent_trie, ["SPC", "m"], "Agent")
+      |> WhichKeyState.reveal(2)
+
+    model = WhichKeyBuilder.build(state)
+
+    assert model.path == "SPC m"
+
+    assert model.breadcrumb == [
+             %{key: "SPC", label: "", path: "SPC"},
+             %{key: "m", label: "Agent", path: "SPC m"}
+           ]
+
+    for {key, command} <- [
+          {"m", :agent_pick_model},
+          {"t", :agent_pick_thinking},
+          {"r", :agent_session_rename},
+          {"a", :agent_session_archive},
+          {"k", :agent_checklist},
+          {"q", :agent_queued_inputs},
+          {"h", :agent_retained_history},
+          {"l", :agent_start_session_picker},
+          {"x", :agent_stop_session}
+        ] do
+      assert %{kind: :command} = Enum.find(model.entries, &(&1.key == key)),
+             "expected SPC m #{key} (#{command}) in Agent which-key"
+    end
   end
 
   test "a group opened through a stand-in node keeps its label, and parents follow the prefix" do

@@ -75,6 +75,10 @@ defmodule Minga.Keymap.Scope.Builder do
       def modal?, do: @_scope_modal
 
       @impl true
+      @spec localleader_keymap(Minga.Keymap.Scope.context()) :: Minga.Keymap.Bindings.node_t()
+      def localleader_keymap(_context), do: Minga.Keymap.Bindings.new()
+
+      @impl true
       @spec on_enter(term()) :: term()
       def on_enter(state), do: state
 
@@ -82,7 +86,7 @@ defmodule Minga.Keymap.Scope.Builder do
       @spec on_exit(term()) :: term()
       def on_exit(state), do: state
 
-      defoverridable on_enter: 1, on_exit: 1
+      defoverridable on_enter: 1, on_exit: 1, localleader_keymap: 1
     end
   end
 

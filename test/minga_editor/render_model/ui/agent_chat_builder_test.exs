@@ -1011,7 +1011,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
     assert text =~ "Pick a model"
     assert text =~ "/model"
-    assert text =~ "SPC a S m"
+    assert text =~ "SPC m m"
     refute text =~ "Session started"
   end
 

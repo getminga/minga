@@ -304,6 +304,24 @@ defmodule Minga.Keymap.Scope.Agent do
   def shared_keymap, do: Bindings.new()
 
   @impl true
+  @spec localleader_keymap(Minga.Keymap.Scope.context()) :: Bindings.node_t()
+  def localleader_keymap(_context), do: localleader_trie()
+
+  @spec localleader_trie() :: Bindings.node_t()
+  defp localleader_trie do
+    Bindings.new()
+    |> Bindings.bind(~k(m), :agent_pick_model, "Pick model")
+    |> Bindings.bind(~k(t), :agent_pick_thinking, "Pick thinking level")
+    |> Bindings.bind(~k(r), :agent_session_rename, "Rename agent")
+    |> Bindings.bind(~k(a), :agent_session_archive, "Archive or unarchive agent")
+    |> Bindings.bind(~k(k), :agent_checklist, "Inspect checklist")
+    |> Bindings.bind(~k(q), :agent_queued_inputs, "Open queue")
+    |> Bindings.bind(~k(h), :agent_retained_history, "Read retained messages")
+    |> Bindings.bind(~k(l), :agent_start_session_picker, "Pick where it runs")
+    |> Bindings.bind(~k(x), :agent_stop_session, "Stop agent")
+  end
+
+  @impl true
   @spec help_groups(atom()) :: [Minga.Keymap.Scope.help_group()]
   def help_groups(_focus), do: chat_help()
 
@@ -481,7 +499,7 @@ defmodule Minga.Keymap.Scope.Agent do
   # send key's command (the macOS alias of Normal-mode Enter) and Cmd+. stops
   # Minga (the macOS platform alias of SPC a s). Ctrl+Enter and Alt+Enter are
   # Insert only: the key grammar allows modifiers where you type
-  # (`docs/design/keys.md` rule 4); Normal queues with SPC a q f.
+  # (`docs/design/keys.md` rule 4).
   @spec bind_composer_actions(Bindings.node_t(), boolean()) :: Bindings.node_t()
   defp bind_composer_actions(trie, enter_sends?) do
     trie
@@ -502,7 +520,7 @@ defmodule Minga.Keymap.Scope.Agent do
        [
          {"i / a / Enter", "Focus the composer"},
          {"Enter / Cmd+Enter", "Send a draft when idle"},
-         {"Enter / Cmd+Enter / SPC a q f (Normal)", "Queue Next while Minga works"},
+         {"Enter / Cmd+Enter", "Queue Next while Minga works"},
          {"Ctrl+Enter / Ctrl+X Ctrl+S (Insert)", "Steer the running turn with the draft"},
          {"Alt+Enter (Insert)", "New line; Esc enters Normal mode"},
          {"set :chat_enter_sends, false", "Enter adds a new line in Insert and Alt+Enter queues"},
@@ -548,14 +566,17 @@ defmodule Minga.Keymap.Scope.Agent do
        [
          {"Ctrl-c", "Normal mode (also stops Minga while it works)"},
          {"s", "Switch agent"},
+         {"SPC a a / SPC '", "Switch live or saved agent"},
          {"SPC a n", "New agent"},
-         {"SPC a q q", "Inspect queued inputs"},
-         {"SPC a q f", "Queue follow-up from input"},
-         {"SPC a S l", "Pick local or remote agent"},
-         {"SPC a S s", "Stop agent"},
-         {"SPC a S m", "Pick agent model"},
-         {"SPC a S t", "Pick thinking level"},
-         {"SPC a S k / /tasks", "Inspect checklist"},
+         {"SPC m m", "Pick agent model"},
+         {"SPC m t", "Pick thinking level"},
+         {"SPC m r", "Rename agent"},
+         {"SPC m a", "Archive or unarchive agent"},
+         {"SPC m k / /tasks", "Inspect checklist"},
+         {"SPC m q", "Inspect queued inputs"},
+         {"SPC m h", "Read retained messages"},
+         {"SPC m l", "Pick local or remote agent"},
+         {"SPC m x", "Stop agent"},
          {"SPC f o", "Open remote file"}
        ]},
       {"Review", [{"Tab", "Open the agent's review"}]},

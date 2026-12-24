@@ -8,7 +8,7 @@ defmodule MingaEditor.Agent.SessionOrganization do
   alias MingaEditor.State
 
   @type origin :: %{target: ConnectionTarget.t()}
-  @type change :: {:rename, String.t()} | {:archive, boolean()}
+  @type change :: {:rename, String.t()} | {:archive, boolean()} | :toggle_archive
   @type result :: :ok | {:ok, String.t()} | {:error, term()}
 
   @doc "Captures the exact displayed local conversation."
@@ -33,16 +33,26 @@ defmodule MingaEditor.Agent.SessionOrganization do
 
   def origin(_state), do: nil
 
+  @doc "Toggles archive status on the exact displayed local saved Agent session."
+  @spec toggle_archive(State.t()) :: State.t()
+  def toggle_archive(state) do
+    case origin(state) do
+      nil ->
+        NoticeWorkflow.publish(state, "Open a saved local agent to change its archive status.")
+
+      displayed ->
+        start(state, displayed, :toggle_archive)
+    end
+  end
+
   @doc "Schedules one metadata update without blocking the editor or retargeting after a switch."
   @spec start(State.t(), origin(), change()) :: State.t()
   def start(state, %{target: target} = displayed, change) do
     editor = self()
 
     work = fn ->
-      send(
-        editor,
-        {:agent_session_organization_result, displayed, change, apply_change(target, change)}
-      )
+      {resolved_change, result} = apply_change(target, change)
+      send(editor, {:agent_session_organization_result, displayed, resolved_change, result})
     end
 
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
@@ -64,15 +74,28 @@ defmodule MingaEditor.Agent.SessionOrganization do
     end
   end
 
-  @spec apply_change(ConnectionTarget.t(), change()) :: result()
-  defp apply_change(target, change) do
-    case change do
-      {:rename, title} -> Session.rename_conversation(target, title)
-      {:archive, archived?} -> Session.set_archived(target, archived?)
-    end
+  @spec apply_change(ConnectionTarget.t(), change()) :: {change(), result()}
+  defp apply_change(target, :toggle_archive) do
+    # minga:allow-blocking — runs inside Task.Supervisor worker spawned by start/3
+    meta = Map.put_new(Session.metadata(target.session), :archived?, false)
+    change = {:archive, not meta.archived?}
+    {change, Session.set_archived(target, not meta.archived?)}
   catch
-    :exit, {:timeout, _call} -> {:error, :unconfirmed}
-    :exit, _reason -> {:error, :stale_target}
+    :exit, {:timeout, _call} -> {{:archive, true}, {:error, :unconfirmed}}
+    :exit, _reason -> {{:archive, true}, {:error, :stale_target}}
+  end
+
+  defp apply_change(target, change) do
+    result =
+      case change do
+        {:rename, title} -> Session.rename_conversation(target, title)
+        {:archive, archived?} -> Session.set_archived(target, archived?)
+      end
+
+    {change, result}
+  catch
+    :exit, {:timeout, _call} -> {change, {:error, :unconfirmed}}
+    :exit, _reason -> {change, {:error, :stale_target}}
   end
 
   @spec message(change(), result()) :: String.t()

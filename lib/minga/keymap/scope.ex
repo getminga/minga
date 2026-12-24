@@ -148,7 +148,14 @@ defmodule Minga.Keymap.Scope do
   """
   @callback modal?() :: boolean()
 
-  @optional_callbacks [included_groups: 0, modal?: 0]
+  @doc """
+  Returns the mode-local (`SPC m`) keybinding trie for this scope.
+
+  When non-empty, `SPC m` resolves against this trie before falling back to filetype bindings, and which-key labels the group with `c:display_name/0`. Optional; returns an empty trie by default.
+  """
+  @callback localleader_keymap(context()) :: Bindings.node_t()
+
+  @optional_callbacks [included_groups: 0, modal?: 0, localleader_keymap: 1]
 
   @doc "Called when this scope becomes active. Initialize scope-specific state."
   @callback on_enter(state :: term()) :: term()
@@ -212,6 +219,37 @@ defmodule Minga.Keymap.Scope do
   @spec modal_module?(module()) :: boolean()
   defp modal_module?(module) do
     Code.ensure_loaded?(module) and function_exported?(module, :modal?, 0) and module.modal?()
+  end
+
+  @doc """
+  Returns the mode-local (`SPC m`) keybinding trie for `scope_name` under `context`.
+
+  Returns an empty trie when the scope is unknown or defines no localleader bindings.
+  """
+  @spec mode_leader_trie(scope_name(), context()) :: Bindings.node_t()
+  def mode_leader_trie(scope_name, context \\ []) when is_atom(scope_name) do
+    case module_for(scope_name) do
+      nil ->
+        Bindings.new()
+
+      mod ->
+        if Code.ensure_loaded?(mod) and function_exported?(mod, :localleader_keymap, 1) do
+          mod.localleader_keymap(context)
+        else
+          Bindings.new()
+        end
+    end
+  end
+
+  @doc """
+  Returns the display label for a scope's mode-local (`SPC m`) group, or `nil` when the scope is unknown.
+  """
+  @spec mode_leader_label(scope_name()) :: String.t() | nil
+  def mode_leader_label(scope_name) when is_atom(scope_name) do
+    case module_for(scope_name) do
+      nil -> nil
+      mod -> mod.display_name()
+    end
   end
 
   # ── Help ────────────────────────────────────────────────────────────────────

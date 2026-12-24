@@ -247,7 +247,7 @@ defmodule Minga.Storyboard.MingaStateTest do
 
   test "the blocked tool shortcut selects a step and Escape closes the folder question" do
     session = Registry.drive("minga.conversation.folder_recovery")
-    picker = Session.press(session, "SPC a S f")
+    picker = Session.press(session, "SPC : agent_folder_recovery RET")
     assert :picker in Session.model(picker).surfaces
 
     question = Session.press(picker, "↩")

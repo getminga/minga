@@ -295,9 +295,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
     {reach, click_reach} =
       if removed? do
-        {"esc esc SPC a q q j d d", [open, {:queue_row, List.last(rows)}, {:queue_hint, :remove}]}
+        {"esc esc SPC m q j d d", [open, {:queue_row, List.last(rows)}, {:queue_hint, :remove}]}
       else
-        {"esc esc SPC a q q", [open]}
+        {"esc esc SPC m q", [open]}
       end
 
     [
@@ -685,11 +685,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             |> assert_keys_shown(["v", "r", "i", "W", "A"])
             |> assert_leaf("i", "Inspect subagent")
           end),
-          Check.new("Queue ›, Context › and Agent › are groups", fn model ->
+          Check.new("Context › is the only group under SPC a", fn model ->
             model
-            |> assert_group("q", "Queue")
             |> assert_group("x", "Context")
-            |> assert_group("S", "Agent")
+            |> assert_keys_shown(["a"])
           end),
           Check.new(
             "Agents shows a live needs-you count",
@@ -900,7 +899,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             "it says no one's at the table yet and offers New background agent first",
             &assert_empty_state(&1,
               title: "No one's at the table yet.",
-              actions: [{"c", "New background agent"}, {"SPC a S h", "Resume an earlier agent"}]
+              actions: [{"c", "New background agent"}, {"SPC a a", "Resume an earlier agent"}]
             )
           )
         ]
@@ -1274,7 +1273,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: fn
           %Model{focus: %{surface: :agent}, conversation: %{blocks: blocks}} ->
             {:folder_recovery, "File listing stopped. This conversation has no working folder.",
-             "New agent in folder…", "SPC a S f"} in blocks
+             "New agent in folder…", ""} in blocks
 
           %Model{} ->
             false
@@ -1283,7 +1282,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("a collapsed tool lists the cause and next action together", fn model ->
             assert {:folder_recovery,
                     "File listing stopped. This conversation has no working folder.",
-                    "New agent in folder…", "SPC a S f"} in model.conversation.blocks
+                    "New agent in folder…", ""} in model.conversation.blocks
 
             assert_mode(model, :normal)
           end)

@@ -13,7 +13,7 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilderTest do
 
     assert paths == Enum.uniq(paths)
     assert Enum.find_index(paths, &(&1 == "a")) < Enum.find_index(paths, &(&1 == "a a"))
-    assert Enum.find_index(paths, &(&1 == "a q")) < Enum.find_index(paths, &(&1 == "a q q"))
+    assert Enum.find_index(paths, &(&1 == "a x")) < Enum.find_index(paths, &(&1 == "a x b"))
 
     # The top level follows the which-key sections: Core, Workspace, Often, then Pinned & App.
     top = for %{path: path} <- items, not String.contains?(path, " "), do: path
@@ -48,5 +48,22 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilderTest do
     assert %{command: "minibuffer"} = fallback["m x"]
     refute Map.has_key?(active, "m x")
     assert %{command: "alternate_file"} = active["m a"]
+  end
+
+  test "an active scope label replaces the Filetype group label and bindings" do
+    alias Minga.Keymap.Scope
+
+    agent_trie = Scope.mode_leader_trie(:agent)
+
+    agent_menu =
+      Map.new(
+        LeaderMenuBuilder.build(Defaults.leader_trie(), agent_trie, "Agent"),
+        &{&1.path, &1}
+      )
+
+    assert %{label: "Agent", kind: :group} = agent_menu["m"]
+    assert %{command: "agent_pick_model"} = agent_menu["m m"]
+    assert %{command: "agent_session_archive"} = agent_menu["m a"]
+    assert %{command: "agent_stop_session"} = agent_menu["m x"]
   end
 end

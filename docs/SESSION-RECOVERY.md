@@ -82,7 +82,7 @@ After the runtime starts, opt in to read-only memory discovery with `MingaAgent.
 
 ## Resume unfinished tasks
 
-Open **Tasks** in the Agent workspace, press `SPC a S k` in Normal mode, or run `/tasks` in the composer. Choose a row to inspect its status, blocker or result note, and any retained result. Enter copies the selected task details, including the reference token when one is available. An empty checklist reports that there are no tasks in this conversation. An active task remains active after cancellation or restart; that status does not mean the agent is currently working on it.
+Open **Tasks** in the Agent workspace, press `SPC m k` in Normal mode, or run `/tasks` in the composer. Choose a row to inspect its status, blocker or result note, and any retained result. Enter copies the selected task details, including the reference token when one is available. An empty checklist reports that there are no tasks in this conversation. An active task remains active after cancellation or restart; that status does not mean the agent is currently working on it.
 
 The model uses `todo_read` with no arguments to get the first page and its revision. If the result includes `next_offset`, pass it as `offset` with the same `expected_revision`. A null `next_offset` ends the list. If a revision changes while reading, start again at the first page.
 
@@ -121,13 +121,13 @@ An unsent snapshot stays with its original conversation after restart. Sending a
 
 ## Keep follow-up input across a restart
 
-In a local Agent conversation that saves drafts, type the next instruction while a turn is running. Press `Alt+Enter` while typing, or use `SPC a q f` in Normal mode, to queue it for the next turn. Sending instead (`Enter` in Normal mode, or `Cmd+Enter`) steers the running turn. Stopping the turn (`SPC a s`, or `Cmd+.` on macOS) keeps the queue: it is sent after your next message. Minga clears the submitted draft only after the queue accepts it, including the snapshots shown in the composer. Typing after submission does not change what was queued.
+In a local Agent conversation that saves drafts, type the next instruction while a turn is running. Press `Alt+Enter` while typing, or press `Enter` while Minga works with default settings, to queue it for the next turn. Sending instead (`Enter` in Normal mode, or `Cmd+Enter`) steers the running turn. Stopping the turn (`SPC a s`, or `Cmd+.` on macOS) keeps the queue: it is sent after your next message. Minga clears the submitted draft only after the queue accepts it, including the snapshots shown in the composer. Typing after submission does not change what was queued.
 
 If the Session process restarts before the composer receives the result, the replacement checks the original submission. It confirms the saved queue entry or reports that the queue did not accept the draft. This check does not submit the prompt again. Newer edits stay in the composer in either case.
 
-To recall pending input before the Agent consumes it, run the `agent_dequeue` command ("Dequeue messages back to editor") from the command palette. To edit or withdraw one queued entry instead, open the queue with `SPC a q q`. Minga puts the recalled text ahead of your current draft and keeps its captured snapshots. Image mentions return as editable `@path` text. If you send them again, Minga resolves them again.
+To recall pending input before the Agent consumes it, run the `agent_dequeue` command ("Dequeue messages back to editor") from the command palette. To edit or withdraw one queued entry instead, open the queue with `SPC m q`. Minga puts the recalled text ahead of your current draft and keeps its captured snapshots. Image mentions return as editable `@path` text. If you send them again, Minga resolves them again.
 
-If the draft changes while recall is finishing, Minga keeps your visible edits and saves the recalled copy separately in the original conversation. Copy the visible text somewhere safe, clear the composer, then select the same conversation in Sessions (`SPC a S h`) to reload the recalled draft.
+If the draft changes while recall is finishing, Minga keeps your visible edits and saves the recalled copy separately in the original conversation. Copy the visible text somewhere safe, clear the composer, then select the same conversation in Sessions (`SPC a a` or `SPC '`) to reload the recalled draft.
 
 Reopening a saved conversation does not automatically start a queued turn. A prompt that already crossed into the saved continuation does not appear in the pending queue again. A session configured not to save its state has no restart guarantee for queued input.
 
@@ -181,7 +181,7 @@ An application restart does not make an admitted effect safe to replay. If the s
 
 ### Name a saved session
 
-Open the local saved conversation, then press `SPC a S R` or choose **Rename Agent session** from the command palette. Give it a short name that helps you find it in **Sessions**, such as `Release checklist`. Renaming does not send or discard your current draft.
+Open the local saved conversation, then press `SPC m r` or choose **Rename Agent session** from the command palette. Give it a short name that helps you find it in **Sessions**, such as `Release checklist`. Renaming does not send or discard your current draft.
 
 ### Archive a saved session
 

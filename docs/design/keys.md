@@ -75,23 +75,22 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 
 ## Leader `SPC a` (Agent)
 
-Up to sixteen everyday keys at the top; the rest live in three groups.
+Global agent keys stay flat under `SPC a` with `SPC a x` for buffer context. Switching between live, saved, and archived agents takes two keys (`SPC a a` or `SPC '`). Conversation-local actions live under `SPC m` when the Agent scope is active.
 
 ```
 SPC a  Agent
-  l  Agents             t  New background agent   i  Inspect subagent
-  n  New agent          v  Agent split            r  Review agent changes
-  w  Watch              s  Stop                   y  Keep change
-  d  Reject change      u  Reject all…            ?  Ask about this
-  e  Rewrite selection  W  Why this line          A  Code autobiography
-  h  Hosts              q  Queue ›                x  Context ›
-  S  Agent ›
+  a  Switch agent       l  Agents                 t  New background agent
+  i  Inspect subagent   s  Stop                   n  New agent
+  v  Agent split        ?  Ask about this         e  Rewrite selection
+  r  Review changes     y  Keep change            d  Reject change
+  u  Reject all…        x  Context ›              W  Why this line
+  A  Code autobiography
 ```
 
 | Keys | Action | Status |
 |---|---|---|
+| `SPC a a` / `SPC '` | Switch between live, saved, and archived agents | shipped (#5994) |
 | `SPC a l` | Agents drawer | shipped; was `SPC a a` (Tasks) |
-| `SPC a a` | (retired; the agents drawer is `SPC a l`) | shipped, retired; was Tasks drawer |
 | `SPC a n` | New agent: start a new, empty agent with the composer focused | shipped (#5293); was "New conversation" |
 | `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened | shipped (#5335) |
 | `SPC a t` | New background agent (the minibuffer prompt, also from a Visual selection) | shipped (#5293); was `SPC a n` ("New task") |
@@ -107,7 +106,7 @@ SPC a  Agent
 | `SPC a e` | Rewrite selection inline | kept (146) |
 | `SPC a W` | Why is this line like this? | shipped; was `SPC g w` (203) |
 | `SPC a A` | Code autobiography | shipped; was `SPC g a` (204) |
-| `SPC a h` | Remote hosts drawer (`*minga-hosts*`), with live host count in which-key | new (#5334); `SPC a h` was freed when Resume moved to `SPC a S h` |
+| `SPC a h` | Remote hosts drawer (`*minga-hosts*`), with live host count in which-key | new (#5334); freed when Resume moved to `SPC a a` / `SPC '` |
 | `SPC a p` / `SPC a P` | (retired; approved edits are live, [ADR-0012](../adr/0012-live-edits.md)) | retired (#4720) |
 | `SPC a Q` | (answer a question; answered from the agents drawer row) | shipped, retired (164) |
 | `SPC a o` | (moved to `SPC f o`) | shipped, retired (161) |
@@ -122,13 +121,6 @@ With several agents working and none of them shown last, Stop stops nothing and 
 
 The modeline answers a stop of the agent it speaks for: it reads "Minga stopped". When Stop ends another agent (rule 3, with a different agent or none shown last), nothing in view changes, so the echo area names what was stopped by its goal: "Stopped: Write the report".
 
-**`SPC a q` Queue ›**
-
-| Keys | Action | Status |
-|---|---|---|
-| `SPC a q q` | Focus `*minga-queue*` inside the agent view | shipped (#4055); was `SPC a J` (154) and `SPC a q` dequeue (163) |
-| `SPC a q f` | Queue the composer input as a follow-up (`↩` in the composer does the same while Minga works) | shipped; was `SPC a f` (165) |
-
 **`SPC a x` Context ›**
 
 | Keys | Action | Status |
@@ -138,19 +130,21 @@ The modeline answers a stop of the agent it speaks for: it reads "Minga stopped"
 | `SPC a x d` | Attach this file's diagnostics | shipped; was `SPC a D` (157) |
 | `SPC a x l` | List draft attachments | shipped; was `SPC a j` (153) |
 
-**`SPC a S` Agent ›**
+**`SPC m` Agent › (active in the `:agent` scope)**
+
+`SPC m` resolves the active scope's localleader bindings before falling back to filetype bindings. Inside an active Agent chat, which-key labels `SPC m` as **Agent** with these conversation-local commands:
 
 | Keys | Action | Status |
 |---|---|---|
-| `SPC a S f` | New agent in folder… | shipped |
-| `SPC a S h` | Resume an agent | shipped; was `SPC a h` (149) |
-| `SPC a S R` | Rename agent | shipped; was `SPC a R` (150) |
-| `SPC a S m` | Pick the model | shipped; was `SPC a m` (147) |
-| `SPC a S t` | Pick the thinking level | shipped; was `SPC a T` (162) |
-| `SPC a S l` | Pick where the agent runs | shipped; was `SPC a N` (144) |
-| `SPC a S H` | Read retained messages | shipped; was `SPC a H` (151) |
-| `SPC a S k` | Inspect the checklist | shipped; was `SPC a k` (152) |
-| `SPC a S s` | Stop the agent | shipped; was `SPC a S` (142) |
+| `SPC m m` | Pick the model | shipped (#5994) |
+| `SPC m t` | Pick the thinking level | shipped (#5994) |
+| `SPC m r` | Rename agent | shipped (#5994) |
+| `SPC m a` | Archive or unarchive the current saved session | shipped (#5994) |
+| `SPC m k` | Inspect the checklist | shipped (#5994) |
+| `SPC m q` | Focus `*minga-queue*` inside the agent view | shipped (#5994) |
+| `SPC m h` | Read retained messages | shipped (#5994) |
+| `SPC m l` | Pick where the agent runs | shipped (#5994) |
+| `SPC m x` | Stop the agent | shipped (#5994) |
 
 ## In a file
 
@@ -352,7 +346,7 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 
 | Keys | Action | Status |
 |---|---|---|
-| `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works (`SPC a q f` from Normal too) | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
+| `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
 | `↩` on an empty composer while a message waits | Interrupt the current turn and send the first queued message immediately. The hint reads "↩ send queued now" | shipped (#5433) |
 | `⌃↩` in Insert, and with desktop shortcuts | Send now: Minga reads the draft after its current step. Hinted only where the frontend can send it | shipped (#5242); hinted "steer" until #5433; desktop shortcuts new (#5433) |
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
@@ -390,7 +384,7 @@ In the typed answer, typing edits and the readline keys work as in every prompt;
 
 ## Queue (`*minga-queue*`)
 
-`SPC a q q` focuses the queue inside the conversation. Each row is one complete message, not editable text.
+`SPC m q` focuses the queue inside the conversation. Each row is one complete message, not editable text.
 
 | Keys | Action |
 |---|---|

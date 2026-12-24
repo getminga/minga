@@ -63,8 +63,8 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     send_gui_action(ctx, {:which_key_press, "SPC", ?f, 0})
     assert shown_path(ctx) == "SPC a"
 
-    send_gui_action(ctx, {:which_key_press, "SPC a", ?q, 0})
-    assert shown_path(ctx) == "SPC a q"
+    send_gui_action(ctx, {:which_key_press, "SPC a", ?x, 0})
+    assert shown_path(ctx) == "SPC a x"
 
     send_gui_action(ctx, {:which_key_back, "SPC"})
     assert shown_path(ctx) == "SPC"

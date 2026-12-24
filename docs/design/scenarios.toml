@@ -720,8 +720,8 @@ exits = [
   { key = "SPC a r (with an agent and its source file)", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "SPC a ?", click = "mode pill › Agent › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
   { key = "SPC a e", click = "mode pill › Agent › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
-  { key = "SPC a S m", click = "mode pill › Agent › Agent › Pick model (macOS: also the menu bar)", to = "minga.model_picker" },
-  { key = "SPC a S h", click = "mode pill › Agent › Agent › Resume an agent (macOS: also the menu bar)", to = "minga.session_resume" },
+  { key = "SPC m m", click = "mode pill › Agent › Pick model (macOS: also the menu bar)", to = "minga.model_picker" },
+  { key = "SPC '", click = "mode pill › Agent › Switch agent (macOS: also the menu bar)", to = "minga.session_resume" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
   { key = "SPC o T", click = "mode pill › Open › A terminal in the current window (macOS: also the menu bar)", to = "terminal.window" },
   { key = "SPC w v", click = "mode pill › Windows › Two splits side by side (macOS: also the menu bar)", to = "windows.split" },
@@ -735,10 +735,10 @@ exits = [
   { key = "⌘,", click = "Minga › Settings…", to = "settings.panel" },
   { key = "SPC q q (with unsaved files or Minga working)", click = "window close button, ⌘Q or Minga › Quit (TUI: mode pill › Quit)", to = "start.quit.confirm" },
   { key = "]e (with diagnostics in this file)", click = "click an underlined diagnostic", to = "code.diagnostics.in_file" },
-  { key = "SPC a S t", click = "mode pill › Agent › Agent › Thinking level (macOS: also the menu bar)", to = "minga.thinking_picker" },
-  { key = "SPC a S k", click = "mode pill › Agent › Agent › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
+  { key = "SPC m t", click = "mode pill › Agent › Thinking level (macOS: also the menu bar)", to = "minga.thinking_picker" },
+  { key = "SPC m k", click = "mode pill › Agent › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
   { key = "SPC a x l", click = "mode pill › Agent › Context › Draft attachments (macOS: also the menu bar)", to = "minga.attachments" },
-  { key = "SPC a S H", click = "mode pill › Agent › Agent › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
+  { key = "SPC m h", click = "mode pill › Agent › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
   { key = "SPC a l then ↩ on a pending question row", click = "modeline needs-you segment › the question row in the agents drawer", to = "minga.question", note = "answered from the needs-you row in the agents drawer; SPC a Q is retired" },
   { key = ":checkhealth", click = "mode pill › Commands › checkhealth", to = "terminal.capabilities" },
 ]
@@ -1807,7 +1807,7 @@ boards = { macos = "V41Talk.dc.html" }
 exits = [
   { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation" },
   { key = "↩ after asking to list files (no working folder)", click = "Send (no working folder)", to = "minga.conversation.folder_recovery" },
-  { key = "esc esc SPC a q q", click = "Queue", to = "minga.queue" },
+  { key = "esc esc SPC m q", click = "Queue", to = "minga.queue" },
   { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc esc SPC a r", click = "2 files changed · review", to = "minga.review.buffer" },
   { key = "Tab then ↩ on a Started line", click = "Started line", to = "minga.subagent.peek" },
@@ -2576,7 +2576,7 @@ status = "designed"
 boards = { macos = "Batch1_minga_conversation_stopped.dc.html", tui = "Batch1_minga_conversation_stopped.dc.html" }
 exits = [
   { key = "↩ (composer)", click = "Continue", to = "minga.conversation" },
-  { key = "esc SPC a q q", click = "Queue", to = "minga.queue" },
+  { key = "esc SPC m q", click = "Queue", to = "minga.queue" },
   { key = "esc SPC a r", click = "Review", to = "minga.review.buffer" },
   { key = "esc SPC a v", click = "close split", to = "edit.plain" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
@@ -2593,8 +2593,8 @@ frontends = ["macos", "tui"]
 status = "existing-only"
 reached_by = "a model or thinking change made while Minga works"
 exits = [
-  { key = "esc esc SPC a S m", click = "model pill at the composer's foot", to = "minga.model_picker" },
-  { key = "esc esc SPC a S t", click = "", to = "minga.thinking_picker", note = "The model pill chooses the level with the model (#5433), so there is no separate thinking control to click." },
+  { key = "esc esc SPC m m", click = "model pill at the composer's foot", to = "minga.model_picker" },
+  { key = "esc esc SPC m t", click = "", to = "minga.thinking_picker", note = "The model pill chooses the level with the model (#5433), so there is no separate thinking control to click." },
   { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
@@ -2613,7 +2613,7 @@ boards = { macos = "V41Talk.dc.html" }
 exits = [
   { key = "esc esc", click = "close split", to = "edit.plain" },
 ]
-notes = "The collapsed row names the missing folder and offers New agent in folder… without a warning banner. The keyboard path is SPC a S f in Normal mode."
+notes = "The collapsed row names the missing folder and offers New agent in folder… without a warning banner. The command is also available from the command palette as agent_folder_recovery."
 
 [[scenario]]
 id = "minga.queue.empty"
