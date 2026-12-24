@@ -9,7 +9,7 @@
 /// context. Windowed tests exercise that route and its layer invalidation.
 
 import MingaCore
-@testable import MingaUI
+@_spi(FocusPolicy) @testable import MingaUI
 import Testing
 import Foundation
 import AppKit
@@ -1513,6 +1513,281 @@ struct KeyboardInputTests {
         #expect(!dismissed)
         #expect(spy.keyPressCalls.map(\.codepoint).suffix(2) == [0x61, 27])
         #expect(field.stringValue == "replacement")
+    }
+
+    @Test("Opening New Project from a composing Search field preserves marked text until IME commit then suspends and hands off")
+    @MainActor func composingSearchFieldPreservesMarkedTextUntilCommit() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        let searchState = SearchState()
+        searchState.update(
+            active: true,
+            matchCount: 0,
+            currentIndex: 0,
+            flags: SearchFlags.replaceMode,
+            query: "",
+            sessionID: 1,
+            acknowledgedEditSeq: 0
+        )
+        let host = NSHostingView(
+            rootView: SearchToolbar(searchState: searchState, sendAction: { _ in })
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 640, height: 72)
+        container.addSubview(host)
+
+        func findSearchField(in root: NSView) -> SearchNSTextField? {
+            if let field = root as? SearchNSTextField { return field }
+            return root.subviews.lazy.compactMap { findSearchField(in: $0) }.first
+        }
+
+        var searchField: SearchNSTextField?
+        for _ in 0..<100 where searchField == nil {
+            host.layoutSubtreeIfNeeded()
+            searchField = findSearchField(in: host)
+            if searchField == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let field = try #require(searchField)
+
+        let searchOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.searchQuery.rawValue, surface: 11, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        #expect(window.makeFirstResponder(field))
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        fieldEditor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(fieldEditor.hasMarkedText())
+
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+
+        #expect(window.firstResponder === fieldEditor)
+        #expect(!view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(field.isEnabled)
+        #expect(field.isEditable)
+        #expect(fieldEditor.hasMarkedText())
+
+        // Committing the IME text completes composition, transfers focus, and suspends the toolbar.
+        fieldEditor.unmarkText()
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+        await view.focusPolicy.deferredReclaimSettled()
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+
+        #expect(window.firstResponder === view)
+        #expect(view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(!field.isEnabled)
+    }
+
+    @Test("Opening New Project from File Tree InlineEditField hands off without submitting a partial rename and preserves draft")
+    @MainActor func inlineEditFieldHandsOffWithoutSubmittingPartialRename() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        var commits: [String] = []
+        var cancels = 0
+        let style = InlineEditFieldStyle(textColor: .white, selectionBackgroundColor: .blue, selectionForegroundColor: .white, insertionPointColor: .blue)
+        let host = NSHostingView(
+            rootView: InlineEditField(
+                initialText: "old.ex",
+                selectStem: true,
+                style: style,
+                onCommit: { commits.append($0) },
+                onCancel: { cancels += 1 }
+            )
+            .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 220, height: 24)
+        container.addSubview(host)
+
+        func findTextField(in root: NSView) -> NSTextField? {
+            if let field = root as? NSTextField { return field }
+            return root.subviews.lazy.compactMap { findTextField(in: $0) }.first
+        }
+
+        var found: NSTextField?
+        for _ in 0..<100 where found == nil {
+            host.layoutSubtreeIfNeeded()
+            found = findTextField(in: host)
+            if found == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let field = try #require(found)
+
+        let inlineOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.inlineEdit.rawValue, surface: 8, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(inlineOwner)
+        await view.focusPolicy.deferredReclaimSettled()
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        #expect(fieldEditor.delegate === field)
+        fieldEditor.string = "partial.ex"
+
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+
+        #expect(window.firstResponder === view)
+        #expect(commits.isEmpty)
+        #expect(cancels == 0)
+        #expect(field.stringValue == "partial.ex")
+        #expect(view.focusPolicy.focusOwnerState.promptControlsSuspended)
+
+        let letterA = try #require(keyEvent(keyCode: 0, characters: "a", charactersIgnoringModifiers: "a", windowNumber: window.windowNumber))
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(letterA)
+        window.sendEvent(escape)
+        #expect(spy.keyPressCalls.map(\.codepoint).suffix(2) == [0x61, 27])
+        #expect(commits.isEmpty)
+        #expect(field.stringValue == "partial.ex")
+
+        // Closing the prompt restores focus and keeps the field active so the user can still finish or cancel.
+        gui.newProjectModalState.hide()
+        view.focusPolicy.focusOwnerDidChange(inlineOwner)
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        await view.focusPolicy.deferredReclaimSettled()
+        #expect(window.firstResponder === field || (window.firstResponder as? NSTextView)?.delegate === field)
+        window.endEditing(for: field)
+        #expect(commits == ["partial.ex"])
+    }
+
+    @Test("Opening New Project from Git Status commit editor hands off focus while preserving draft and IME composition")
+    @MainActor func gitCommitEditorHandsOffAndPreservesDraftAndComposition() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        var draft = "wip: keep me"
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let host = NSHostingView(
+            rootView: GitCommitTextEditor(text: binding, textColor: .white, insertionPointColor: .blue)
+                .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 260, height: 72)
+        container.addSubview(host)
+
+        func findCommitView(in root: NSView) -> GitCommitTextView? {
+            if let textView = root as? GitCommitTextView { return textView }
+            return root.subviews.lazy.compactMap { findCommitView(in: $0) }.first
+        }
+
+        var found: GitCommitTextView?
+        for _ in 0..<100 where found == nil {
+            host.layoutSubtreeIfNeeded()
+            found = findCommitView(in: host)
+            if found == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let textView = try #require(found)
+
+        let editorOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.editorView.rawValue, surface: 0, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(editorOwner)
+        #expect(window.makeFirstResponder(textView))
+        #expect(GitStatusView.isCommitEditorResponder(window.firstResponder))
+
+        // Active IME composition defers handoff and suspension until commit.
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        textView.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        #expect(window.firstResponder === textView)
+        #expect(!view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(textView.hasMarkedText())
+
+        // Once composition finishes, focus transfers to EditorNSView and the draft remains intact.
+        textView.unmarkText()
+        NotificationCenter.default.post(name: NSText.didChangeNotification, object: textView)
+        await view.focusPolicy.deferredReclaimSettled()
+
+        #expect(window.firstResponder === view)
+        #expect(view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(draft == "wip: keep meに")
+        #expect(textView.string == "wip: keep meに")
+
+        let letterA = try #require(keyEvent(keyCode: 0, characters: "a", charactersIgnoringModifiers: "a", windowNumber: window.windowNumber))
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(letterA)
+        window.sendEvent(escape)
+        #expect(spy.keyPressCalls.map(\.codepoint).suffix(2) == [0x61, 27])
+        #expect(draft == "wip: keep meに")
     }
 }
 

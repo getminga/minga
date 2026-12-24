@@ -42,6 +42,7 @@ struct SearchQueryField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: SearchNSTextField, context: Context) {
+        let wasEnabled = field.isEnabled
         context.coordinator.sendAction = sendAction
         context.coordinator.style = style
         field.isEnabled = context.environment.isEnabled
@@ -50,6 +51,9 @@ struct SearchQueryField: NSViewRepresentable {
         context.coordinator.reconcile(field: field, query: searchState.query)
 
         context.coordinator.reconcileFocusPolicy(focusPolicy, field: field)
+        if !wasEnabled && field.isEnabled {
+            focusPolicy?.nativeTextEditingDidEnd()
+        }
     }
 
     static func dismantleNSView(_ field: SearchNSTextField, coordinator: Coordinator) {
@@ -119,6 +123,12 @@ struct SearchQueryField: NSViewRepresentable {
         }
 
         func handleTextChange(field: NSTextField, editor: NSTextView) {
+            if !applyingAuthoritativeText, !editor.hasMarkedText(),
+               focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true
+            {
+                focusPolicy?.nativeTextEditingDidEnd()
+                return
+            }
             guard !applyingAuthoritativeText,
                   field.isEditable,
                   let sendAction,
@@ -267,10 +277,14 @@ struct SearchReplaceField: NSViewRepresentable {
         func controlTextDidChange(_ notification: Notification) {
             guard !applyingAuthoritativeText,
                   let field = notification.object as? NSTextField,
+                  field.isEditable,
                   let editor = field.currentEditor() as? NSTextView,
                   !editor.hasMarkedText()
             else { return }
             text.wrappedValue = field.stringValue
+            if focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true {
+                focusPolicy?.nativeTextEditingDidEnd()
+            }
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

@@ -53,7 +53,7 @@ public struct SearchToolbar: View {
     @State private var replaceText: String = ""
 
     private var isSuspended: Bool {
-        suspended || focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true
+        suspended || focusPolicy?.focusOwnerState.promptControlsSuspended == true
     }
 
     /// Formatted match count string, e.g. "3 of 12" or "No results".

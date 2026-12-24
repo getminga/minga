@@ -8,11 +8,19 @@ import SwiftUI
 @Observable
 public final class FocusOwnerState {
     public private(set) var decodedOwner: Wire.FocusOwner?
+    /// True when a BEAM prompt owns input and no active IME composition is deferring the handoff.
+    public private(set) var promptControlsSuspended = false
 
     public init() {}
 
     @_spi(FocusPolicy) public func publish(owner: Wire.FocusOwner?) {
         decodedOwner = owner
+    }
+
+    @_spi(FocusPolicy) public func publishPromptSuspended(_ suspended: Bool) {
+        if promptControlsSuspended != suspended {
+            promptControlsSuspended = suspended
+        }
     }
 }
 
