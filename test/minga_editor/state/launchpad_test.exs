@@ -431,5 +431,64 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert Launchpad.any_provider_ready?(state)
       assert Launchpad.unavailable_reason(state) =~ "Apple Intelligence is unavailable"
     end
+
+    test "authoritative empty :shared snapshot keeps Home :none even if a contributed route reports :ready with models: []" do
+      defmodule EmptyModelsRoute do
+        @behaviour MingaAgent.InferenceRoute
+
+        @impl true
+        def models(_config), do: []
+
+        @impl true
+        def discover(_config, _cred), do: {{:ready, "acct"}, []}
+
+        @impl true
+        def stream(_req), do: {:error, :unused}
+
+        @impl true
+        def classify_error(_err), do: {:provider_error, "unused"}
+      end
+
+      registry = :"empty_models_routes_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry})
+
+      {:ok, reporter} =
+        MingaAgent.InferenceRouteRegistry.register(registry,
+          source: {:extension, :empty_models},
+          id: "empty_models",
+          module: EmptyModelsRoute,
+          display_name: "Empty Models Route"
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+
+      state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> then(fn st ->
+          %{
+            st
+            | interaction: %{st.interaction | options_server: options},
+              agent_connection: %{
+                st.agent_connection
+                | agent_provider_module: MingaAgent.Providers.Native,
+                  agent_provider_opts: [
+                    shared_discovery_fn: fn -> {:ok, [], nil, nil} end,
+                    model_resolver_opts: [
+                      inference_routes: registry,
+                      models: [],
+                      providers: []
+                    ]
+                  ]
+              }
+          }
+        end)
+        |> MingaEditor.State.enter_empty_state()
+
+      assert {:none, "", ""} = Launchpad.home_summary(state, state.workspace.launchpad)
+      refute Launchpad.any_provider_ready?(state)
+    end
   end
 end

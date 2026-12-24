@@ -511,7 +511,7 @@ defmodule MingaEditor.State.Launchpad do
        ) do
     case Map.get(cached_route_statuses(provider_opts), route_id) do
       %InferenceRouteStatus{availability: {:unavailable, _reason, remedy}} ->
-        remedy
+        bound_remedy(remedy)
 
       %InferenceRouteStatus{availability: {:ready, _other_account}} ->
         "#{label} is signed in to a different account. Choose a model again."
@@ -562,8 +562,7 @@ defmodule MingaEditor.State.Launchpad do
   defp extension_unavailable_reason(provider_id, label) do
     case safe_registry_lookup(provider_id) do
       {:ok, %{status: %{availability: {:unavailable, _reason, remedy}}}} ->
-        bounded = Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes(remedy, 200)
-        "#{label} cannot send: #{bounded}"
+        "#{label} cannot send: #{bound_remedy(remedy)}"
 
       {:error, :disabled} ->
         "#{label} is disabled."
@@ -575,6 +574,9 @@ defmodule MingaEditor.State.Launchpad do
         "#{label} is unavailable."
     end
   end
+
+  @spec bound_remedy(String.t()) :: String.t()
+  defp bound_remedy(remedy), do: Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes(remedy, 200)
 
   @spec default_unavailable_reason(map(), Minga.Config.Options.server(), keyword()) ::
           String.t()
@@ -621,8 +623,11 @@ defmodule MingaEditor.State.Launchpad do
     cond do
       is_binary(prefix) and Map.has_key?(cached_route_statuses(provider_opts), prefix) ->
         case Map.fetch!(cached_route_statuses(provider_opts), prefix) do
-          %InferenceRouteStatus{availability: {:unavailable, _reason, remedy}} -> remedy
-          _other -> "No Agent provider is configured yet."
+          %InferenceRouteStatus{availability: {:unavailable, _reason, remedy}} ->
+            bound_remedy(remedy)
+
+          _other ->
+            "No Agent provider is configured yet."
         end
 
       is_binary(prefix) and prefix in Credentials.known_providers() ->
@@ -635,21 +640,12 @@ defmodule MingaEditor.State.Launchpad do
 
   @spec oauth_only_for_default?(keyword()) :: boolean()
   defp oauth_only_for_default?(provider_opts) do
-    if isolated_provider_opts?(provider_opts) do
-      snapshot_oauth_only?(provider_opts)
-    else
-      shared_oauth_only?(provider_opts)
-    end
-  end
-
-  @spec shared_oauth_only?(keyword()) :: boolean()
-  defp shared_oauth_only?(provider_opts) do
-    case ModelDiscovery.cached_shared() do
+    case shared_discovery(provider_opts) do
       {:ok, candidates, _notice, _token} ->
         Enum.any?(candidates, &(&1.selection.route.request_provider == :openai_codex)) and
           not Enum.any?(candidates, &default_selectable_candidate?(&1, %{}))
 
-      :unavailable ->
+      _isolated_or_unavailable ->
         snapshot_oauth_only?(provider_opts)
     end
   end
@@ -798,6 +794,19 @@ defmodule MingaEditor.State.Launchpad do
       Keyword.has_key?(provider_opts, :model_resolver_opts)
   end
 
+  @spec shared_discovery(keyword()) :: ModelDiscovery.snapshot() | :unavailable | :isolated
+  defp shared_discovery(provider_opts) do
+    case Keyword.fetch(provider_opts, :shared_discovery_fn) do
+      {:ok, fun} when is_function(fun, 0) ->
+        fun.()
+
+      :error ->
+        if isolated_provider_opts?(provider_opts),
+          do: :isolated,
+          else: ModelDiscovery.cached_shared()
+    end
+  end
+
   @spec native_ready?(map(), t() | nil, keyword()) :: boolean()
   defp native_ready?(state, home, provider_opts) do
     if Keyword.has_key?(provider_opts, :credentials_configured_fn) do
@@ -877,20 +886,17 @@ defmodule MingaEditor.State.Launchpad do
           not Keyword.has_key?(provider_opts, :credential_opts) ->
         true
 
-      not isolated_provider_opts?(provider_opts) ->
-        case ModelDiscovery.cached_shared() do
+      true ->
+        case shared_discovery(provider_opts) do
           {:ok, candidates, _notice, _token} ->
             Enum.any?(
               candidates,
               &(ModelSelection.id(&1.selection) == ModelSelection.id(selection))
             )
 
-          :unavailable ->
+          _isolated_or_unavailable ->
             oauth_matches_snapshot?(oauth, read_credential_snapshot(provider_opts))
         end
-
-      true ->
-        oauth_matches_snapshot?(oauth, read_credential_snapshot(provider_opts))
     end
   end
 
@@ -907,26 +913,20 @@ defmodule MingaEditor.State.Launchpad do
           not Keyword.has_key?(provider_opts, :credential_opts) ->
         true
 
-      not isolated_provider_opts?(provider_opts) ->
-        case ModelDiscovery.cached_shared() do
+      true ->
+        case shared_discovery(provider_opts) do
           {:ok, candidates, _notice, _token} ->
             Enum.any?(
               candidates,
               &(ModelSelection.id(&1.selection) == ModelSelection.id(selection))
             )
 
-          :unavailable ->
+          _isolated_or_unavailable ->
             CredentialSnapshot.provider_source(
               read_credential_snapshot(provider_opts),
               cred_provider
             ) == cred_source
         end
-
-      true ->
-        CredentialSnapshot.provider_source(
-          read_credential_snapshot(provider_opts),
-          cred_provider
-        ) == cred_source
     end
   end
 
@@ -955,20 +955,11 @@ defmodule MingaEditor.State.Launchpad do
 
   @spec configured_reference_ready?(String.t(), keyword()) :: boolean()
   defp configured_reference_ready?(configured, provider_opts) do
-    if isolated_provider_opts?(provider_opts) do
-      isolated_reference_ready?(configured, provider_opts)
-    else
-      shared_reference_ready?(configured, provider_opts)
-    end
-  end
-
-  @spec shared_reference_ready?(String.t(), keyword()) :: boolean()
-  defp shared_reference_ready?(configured, provider_opts) do
-    case ModelDiscovery.cached_shared() do
+    case shared_discovery(provider_opts) do
       {:ok, candidates, _notice, _token} ->
         candidate_reference_ready?(candidates, configured, provider_opts)
 
-      :unavailable ->
+      _isolated_or_unavailable ->
         isolated_reference_ready?(configured, provider_opts)
     end
   end
@@ -1031,38 +1022,22 @@ defmodule MingaEditor.State.Launchpad do
       true ->
         route_snapshot = cached_route_statuses_snapshot(provider_opts)
 
-        shared_default_ready?(provider_opts, route_snapshot) or
-          ready_inference_route?(route_snapshot) or
-          default_api_key_ready?(provider_opts)
-    end
-  end
+        case shared_discovery(provider_opts) do
+          {:ok, candidates, _notice, _token} ->
+            Enum.any?(candidates, &default_selectable_candidate?(&1, route_snapshot))
 
-  @spec shared_default_ready?(keyword(), route_status_snapshot()) :: boolean()
-  defp shared_default_ready?(provider_opts, route_snapshot) do
-    if isolated_provider_opts?(provider_opts) do
-      false
-    else
-      case ModelDiscovery.cached_shared() do
-        {:ok, candidates, _notice, _token} ->
-          Enum.any?(candidates, &default_selectable_candidate?(&1, route_snapshot))
-
-        :unavailable ->
-          false
-      end
+          _isolated_or_unavailable ->
+            ready_inference_route?(route_snapshot) or default_api_key_ready?(provider_opts)
+        end
     end
   end
 
   @spec default_api_key_ready?(keyword()) :: boolean()
   defp default_api_key_ready?(provider_opts) do
-    if not isolated_provider_opts?(provider_opts) and
-         match?({:ok, _candidates, _notice, _token}, ModelDiscovery.cached_shared()) do
-      false
-    else
-      snapshot = read_credential_snapshot(provider_opts)
+    snapshot = read_credential_snapshot(provider_opts)
 
-      map_size(snapshot.provider_sources) > 0 and
-        catalog_has_models_for_snapshot?(provider_opts, snapshot)
-    end
+    map_size(snapshot.provider_sources) > 0 and
+      catalog_has_models_for_snapshot?(provider_opts, snapshot)
   end
 
   @spec catalog_has_models_for_snapshot?(keyword(), CredentialSnapshot.t()) :: boolean()
@@ -1121,35 +1096,15 @@ defmodule MingaEditor.State.Launchpad do
       true ->
         route_snapshot = cached_route_statuses_snapshot(provider_opts)
 
-        shared_any_ready?(provider_opts, route_snapshot) or
-          ready_inference_route?(route_snapshot) or
-          apple_ready?(provider_opts) or
-          fallback_any_credentials?(provider_opts)
-    end
-  end
+        case shared_discovery(provider_opts) do
+          {:ok, candidates, _notice, _token} ->
+            Enum.any?(candidates, &candidate_ready?(&1, route_snapshot))
 
-  @spec shared_any_ready?(keyword(), route_status_snapshot()) :: boolean()
-  defp shared_any_ready?(provider_opts, route_snapshot) do
-    if isolated_provider_opts?(provider_opts) do
-      false
-    else
-      case ModelDiscovery.cached_shared() do
-        {:ok, candidates, _notice, _token} ->
-          Enum.any?(candidates, &candidate_ready?(&1, route_snapshot))
-
-        :unavailable ->
-          false
-      end
-    end
-  end
-
-  @spec fallback_any_credentials?(keyword()) :: boolean()
-  defp fallback_any_credentials?(provider_opts) do
-    if not isolated_provider_opts?(provider_opts) and
-         match?({:ok, _candidates, _notice, _token}, ModelDiscovery.cached_shared()) do
-      false
-    else
-      Credentials.any_configured?(read_credential_snapshot(provider_opts))
+          _isolated_or_unavailable ->
+            ready_inference_route?(route_snapshot) or
+              apple_ready?(provider_opts) or
+              Credentials.any_configured?(read_credential_snapshot(provider_opts))
+        end
     end
   end
 
@@ -1163,12 +1118,12 @@ defmodule MingaEditor.State.Launchpad do
           not Keyword.has_key?(provider_opts, :credential_opts) ->
         true
 
-      not isolated_provider_opts?(provider_opts) ->
-        case ModelDiscovery.cached_shared() do
+      true ->
+        case shared_discovery(provider_opts) do
           {:ok, candidates, _notice, _token} ->
             Enum.any?(candidates, &(&1.selection.route.model_provider == provider))
 
-          :unavailable ->
+          _isolated_or_unavailable ->
             not is_nil(
               CredentialSnapshot.provider_source(
                 read_credential_snapshot(provider_opts),
@@ -1176,31 +1131,21 @@ defmodule MingaEditor.State.Launchpad do
               )
             )
         end
-
-      true ->
-        not is_nil(
-          CredentialSnapshot.provider_source(read_credential_snapshot(provider_opts), provider)
-        )
     end
   end
 
   @spec oauth_ready?(keyword()) :: boolean()
   defp oauth_ready?(provider_opts) do
-    cond do
-      Keyword.has_key?(provider_opts, :credentials_configured_fn) ->
-        configured_fn_ready?(provider_opts)
+    if Keyword.has_key?(provider_opts, :credentials_configured_fn) do
+      configured_fn_ready?(provider_opts)
+    else
+      case shared_discovery(provider_opts) do
+        {:ok, candidates, _notice, _token} ->
+          Enum.any?(candidates, &(&1.selection.route.request_provider == :openai_codex))
 
-      not isolated_provider_opts?(provider_opts) ->
-        case ModelDiscovery.cached_shared() do
-          {:ok, candidates, _notice, _token} ->
-            Enum.any?(candidates, &(&1.selection.route.request_provider == :openai_codex))
-
-          :unavailable ->
-            not is_nil(read_credential_snapshot(provider_opts).oauth_ref)
-        end
-
-      true ->
-        not is_nil(read_credential_snapshot(provider_opts).oauth_ref)
+        _isolated_or_unavailable ->
+          not is_nil(read_credential_snapshot(provider_opts).oauth_ref)
+      end
     end
   end
 
@@ -1216,14 +1161,13 @@ defmodule MingaEditor.State.Launchpad do
         false
 
       :error ->
-        not isolated_provider_opts?(provider_opts) and
-          case ModelDiscovery.cached_shared() do
-            {:ok, candidates, _notice, _token} ->
-              Enum.any?(candidates, &(&1.selection.route.request_provider == :apple))
+        case shared_discovery(provider_opts) do
+          {:ok, candidates, _notice, _token} ->
+            Enum.any?(candidates, &(&1.selection.route.request_provider == :apple))
 
-            :unavailable ->
-              false
-          end
+          _isolated_or_unavailable ->
+            false
+        end
     end
   end
 
@@ -1392,21 +1336,7 @@ defmodule MingaEditor.State.Launchpad do
     configured = safe_configured_model(options_server)
     remembered = remembered_levels(options_server)
 
-    if isolated_provider_opts?(provider_opts) do
-      summary_from_configured_string(configured, options_server)
-    else
-      shared_native_model_summary(configured, remembered, options_server, provider_opts)
-    end
-  end
-
-  @spec shared_native_model_summary(
-          String.t() | nil,
-          ModelChoices.remembered(),
-          Minga.Config.Options.server(),
-          keyword()
-        ) :: {String.t(), String.t()}
-  defp shared_native_model_summary(configured, remembered, options_server, provider_opts) do
-    case ModelDiscovery.cached_shared() do
+    case shared_discovery(provider_opts) do
       {:ok, candidates, _notice, _token} ->
         summary_from_candidates(
           candidates,
@@ -1416,7 +1346,7 @@ defmodule MingaEditor.State.Launchpad do
           cached_route_statuses_snapshot(provider_opts)
         )
 
-      :unavailable ->
+      _isolated_or_unavailable ->
         summary_from_configured_string(configured, options_server)
     end
   end

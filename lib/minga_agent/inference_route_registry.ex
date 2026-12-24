@@ -519,14 +519,15 @@ defmodule MingaAgent.InferenceRouteRegistry do
   end
 
   def handle_call({:unregister_source, source}, _from, state) do
-    removed =
-      for {id, %Entry{spec: %Spec{source: ^source} = spec}} <- state.routes do
-        invalidate_discovery_guard(state, id)
+    {removed, specs} =
+      Enum.reduce(state.routes, {[], []}, fn
+        {id, %Entry{spec: %Spec{source: ^source} = spec}}, {ids, specs} ->
+          invalidate_discovery_guard(state, id)
+          {[id | ids], [spec | specs]}
 
-        {:ok, status} = Status.new({:unavailable, :unregistered, unregistered_message(id)})
-        publish_status(state.events, spec, status)
-        id
-      end
+        _other, acc ->
+          acc
+      end)
 
     next_state = %{
       state
@@ -538,6 +539,11 @@ defmodule MingaAgent.InferenceRouteRegistry do
     if removed != [] do
       sync_route_statuses(next_state)
       discovery_changed(next_state, :registration)
+
+      for spec <- Enum.reverse(specs) do
+        {:ok, status} = Status.new({:unavailable, :unregistered, unregistered_message(spec.id)})
+        publish_status(state.events, spec, status)
+      end
     end
 
     {:reply, :ok, next_state}
@@ -647,9 +653,9 @@ defmodule MingaAgent.InferenceRouteRegistry do
   defp put_status(state, %Entry{status: status} = entry, status), do: put_route(state, entry)
 
   defp put_status(state, %Entry{spec: spec} = entry, status) do
+    next_state = put_route(state, Entry.with_status(entry, status))
     publish_status(state.events, spec, status)
-
-    put_route(state, Entry.with_status(entry, status))
+    next_state
   end
 
   @spec publish_status(Minga.Events.registry() | nil, Spec.t(), Status.t()) :: :ok

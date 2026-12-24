@@ -610,5 +610,46 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
       :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
       assert {:ok, %{}} = InferenceRouteRegistry.cached_statuses_snapshot(registry)
     end
+
+    test "updates ETS :route_statuses before publishing :inference_route_status_changed" do
+      events = :"sync_before_publish_events_#{System.unique_integer([:positive])}"
+      registry = :"sync_before_publish_routes_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: events})
+      start_supervised!({InferenceRouteRegistry, name: registry, events: events})
+
+      test_pid = self()
+
+      subscriber =
+        start_supervised!(
+          {Task,
+           fn ->
+             Minga.Events.subscribe(:inference_route_status_changed, events)
+             send(test_pid, :subscribed)
+
+             for _step <- 1..2 do
+               receive do
+                 {:minga_event, :inference_route_status_changed, event} ->
+                   snapshot = InferenceRouteRegistry.cached_statuses_snapshot(registry)
+                   send(test_pid, {:observed_on_event, event.status.availability, snapshot})
+               end
+             end
+           end},
+          id: :ets_event_subscriber
+        )
+
+      assert_receive :subscribed
+      sub_ref = Process.monitor(subscriber)
+
+      {:ok, reporter} = InferenceRouteRegistry.register(registry, spec({:extension, :one}))
+      :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+
+      assert_receive {:observed_on_event, {:ready, "acct"},
+                      {:ok, %{"fixture" => %Status{availability: {:ready, "acct"}}}}}
+
+      :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
+
+      assert_receive {:observed_on_event, {:unavailable, :unregistered, _msg}, {:ok, %{}}}
+      assert_receive {:DOWN, ^sub_ref, :process, ^subscriber, :normal}
+    end
   end
 end
