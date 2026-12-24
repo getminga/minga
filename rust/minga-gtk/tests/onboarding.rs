@@ -657,17 +657,22 @@ fn child() {
     assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
     assert!(WidgetExt::is_visible(&custom_entry));
 
-    // Selecting the first real font from Custom font… must emit OnboardingSetFontFamily.
+    // Selecting the first real font from Custom font… must emit surface_action_payload "set_font_family".
     sent_actions.borrow_mut().clear();
     dropdown.set_selected(0);
     flush_events();
     assert!(
         sent_actions
             .borrow()
-            .contains(&GuiAction::OnboardingSetFontFamily {
-                font_family: b"DejaVu Sans Mono".to_vec()
+            .contains(&GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_font_family".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"DejaVu Sans Mono".to_vec(),
             }),
-        "selecting first available font must emit OnboardingSetFontFamily"
+        "selecting first available font must emit set_font_family"
     );
 
     // 6. Reconciled first-run Linux snapshot selects the available font and marks no unbundled font as Bundled.
@@ -791,8 +796,13 @@ fn child() {
     assert!(
         sent_actions
             .borrow()
-            .contains(&GuiAction::OnboardingSetFontFamily {
-                font_family: Vec::new()
+            .contains(&GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_font_family".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: Vec::new(),
             }),
         "Custom font… at index 1 must remain selectable from zero-font fallback"
     );
