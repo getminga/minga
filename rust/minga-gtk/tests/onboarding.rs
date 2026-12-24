@@ -20,6 +20,7 @@ use minga_gtk::surface::onboarding::OnboardingSurface;
 use minga_model::Model;
 use minga_model::connection::{Delivery, Frame as Transaction};
 use minga_model::design_tokens::ColorRole;
+use minga_reference::build::theme_slots;
 use minga_reference::frame::{Frame as ReferenceFrame, FrameEnd as ReferenceEnd};
 use minga_wire::Command;
 use minga_wire::generated::enums::{
@@ -101,18 +102,22 @@ fn delivery_from_reference(rf: &ReferenceFrame) -> Delivery {
 }
 
 fn theme_cmd(roles: &RoleColors) -> Command {
-    let slots = ColorRole::ALL
-        .iter()
-        .map(|role| {
-            let rgb = roles.get(*role);
-            ThemeSlot {
+    let mut slots = theme_slots(1);
+    for role in ColorRole::ALL {
+        let rgb = roles.get(role);
+        if let Some(existing) = slots.iter_mut().find(|s| s.slot_id == role.slot()) {
+            existing.r = rgb.0;
+            existing.g = rgb.1;
+            existing.b = rgb.2;
+        } else {
+            slots.push(ThemeSlot {
                 slot_id: role.slot(),
                 r: rgb.0,
                 g: rgb.1,
                 b: rgb.2,
-            }
-        })
-        .collect();
+            });
+        }
+    }
     Command::GuiTheme(GuiTheme { slots })
 }
 
@@ -132,7 +137,10 @@ fn stage_chrome(
     let (status, staged) = model.handle_checked(&delivery_from_reference(&rf), |next, frame| {
         chrome.stage(next, frame)
     });
-    assert!(matches!(status, Some(Outbound::FrameApplied(_))));
+    assert!(
+        matches!(status, Some(Outbound::FrameApplied(_))),
+        "unexpected frame status: {status:?}"
+    );
     staged.expect("staged frame").chrome
 }
 
