@@ -326,6 +326,350 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
              end)
 
       refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+
+      # Resolving the persistence failure allows the chat to retry cleanly.
+      File.rm!(blocked_store)
+      File.mkdir_p!(blocked_store)
+
+      assert {:ok, ^canon_target, false, true} =
+               ProjectMove.execute_move_io(session, scratch, {:existing, canon_target}, true)
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.read!(Path.join(canon_target, "keep-me.ex")) == "defmodule KeepMe do end"
+      refute File.exists?(scratch_dir)
+    end
+
+    test "directory-creation .git collision keeps chat in scratch, cleans up created dir, and retries after resolving",
+         %{tmp_dir: dir} do
+      session_id = "session-git-collision-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      assert :ok = Minga.Git.System.init_repo(scratch_dir)
+      proto = Path.join(scratch_dir, "proto.ex")
+      File.write!(proto, "defmodule Proto do end")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      state = attach_session(make_state(dir), session_id, session)
+      target = Path.join(dir, "new-parent/brand-new-git-proj")
+
+      prompted = state |> ProjectMove.submit_target(target) |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+               prompted.shell_runtime.state.modal
+
+      failed = MoveToProjectConfirm.on_submit("y", prompted, context) |> await_event()
+
+      {:ok, canon_dir} = Minga.Project.Root.canonical_path(dir)
+      expected_collision = Path.join([canon_dir, "new-parent", "brand-new-git-proj", ".git"])
+
+      assert failed.shell_runtime.state.notice.message =~
+               "#{Project.collapse_home(expected_collision)} already exists."
+
+      assert Session.working_folder(session) == scratch
+      assert File.dir?(Path.join(scratch_dir, ".git"))
+      assert File.read!(proto) == "defmodule Proto do end"
+      refute File.exists?(Path.join(dir, "new-parent"))
+
+      refute Project.root(state.interaction.project_server) ==
+               Path.join(canon_dir, "new-parent/brand-new-git-proj")
+
+      refute Enum.any?(Session.messages(session), fn
+               {:system, text, _} -> text =~ "Working folder changed to"
+               _ -> false
+             end)
+
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+
+      # Removing .git from scratch resolves the collision and lets the retry succeed.
+      File.rm_rf!(Path.join(scratch_dir, ".git"))
+
+      retried_prompt = failed |> ProjectMove.submit_target(target) |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: retry_ctx}}} =
+               retried_prompt.shell_runtime.state.modal
+
+      moved = MoveToProjectConfirm.on_submit("y", retried_prompt, retry_ctx) |> await_event()
+      canon_target = Path.join([canon_dir, "new-parent", "brand-new-git-proj"])
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.dir?(Path.join(canon_target, ".git"))
+      assert File.read!(Path.join(canon_target, "proto.ex")) == "defmodule Proto do end"
+      refute File.exists?(scratch_dir)
+      assert moved.shell_runtime.state.notice.message =~ "moved chat and scratch files"
+
+      # Answering "n" when scratch has .git moves the chat to the new project and keeps scratch intact.
+      session_n_id = "session-git-no-move-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_n} = scratch_n_folder = WorkingFolder.scratch(session_n_id)
+      on_exit(fn -> File.rm_rf(scratch_n) end)
+      assert :ok = Minga.Git.System.init_repo(scratch_n)
+      File.write!(Path.join(scratch_n, "keep.ex"), "keep")
+
+      session_n =
+        start_session(
+          session_id: session_n_id,
+          provider_opts: [working_folder: scratch_n_folder, project_root: scratch_n]
+        )
+
+      state_n = attach_session(make_state(dir), session_n_id, session_n)
+      target_n = Path.join(dir, "new-proj-no-move")
+      prompted_n = state_n |> ProjectMove.submit_target(target_n) |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_n}}} =
+               prompted_n.shell_runtime.state.modal
+
+      moved_n = MoveToProjectConfirm.on_submit("n", prompted_n, ctx_n) |> await_event()
+      {:ok, canon_target_n} = Minga.Project.Root.canonical_path(target_n)
+      assert Session.working_folder(session_n) == {:project, canon_target_n}
+      assert File.dir?(Path.join(scratch_n, ".git"))
+      assert File.read!(Path.join(scratch_n, "keep.ex")) == "keep"
+      refute File.exists?(Path.join(canon_target_n, "keep.ex"))
+      assert moved_n.shell_runtime.state.notice.message =~ "Created project"
+    end
+
+    test "rolls back staged files and created directories on mid-transfer errors and concurrent collisions without overwriting destination",
+         %{tmp_dir: dir} do
+      session_id = "session-midtransfer-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "a_first.txt"), "first")
+      File.mkdir_p!(Path.join(scratch_dir, "nested"))
+      File.write!(Path.join(scratch_dir, "nested/b_second.txt"), "second")
+      File.write!(Path.join(scratch_dir, "c_third.txt"), "third")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+
+      # Existing target with a preexisting file and a concurrent collision on c_third.txt after transfer begins.
+      existing_target = Path.join(dir, "mid-existing")
+      File.mkdir_p!(existing_target)
+      {:ok, canon_existing} = Minga.Project.Root.canonical_path(existing_target)
+      preexisting = Path.join(canon_existing, "keep.txt")
+      File.write!(preexisting, "untouched")
+
+      racing_link_fn = fn src, dst ->
+        if Path.basename(dst) == "c_third.txt" do
+          File.write!(dst, "appeared-concurrently")
+        end
+
+        File.ln(src, dst)
+      end
+
+      assert {:error, {:collision, colliding_c}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_existing},
+                 true,
+                 link_fn: racing_link_fn
+               )
+
+      assert colliding_c == Path.join(canon_existing, "c_third.txt")
+      assert Session.working_folder(session) == scratch
+      assert File.read!(preexisting) == "untouched"
+      assert File.read!(colliding_c) == "appeared-concurrently"
+      refute File.exists?(Path.join(canon_existing, "a_first.txt"))
+      refute File.exists?(Path.join(canon_existing, "nested"))
+      assert File.read!(Path.join(scratch_dir, "a_first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "nested/b_second.txt")) == "second"
+      assert File.read!(Path.join(scratch_dir, "c_third.txt")) == "third"
+
+      # Transfer error mid-way targeting a newly created directory removes the new directory and staged entries.
+      new_target = Path.join(dir, "new-mid/proj")
+
+      failing_link_fn = fn src, dst ->
+        if Path.basename(dst) == "c_third.txt" do
+          {:error, :enospc}
+        else
+          File.ln(src, dst)
+        end
+      end
+
+      assert {:error, {:file_move_failed, _, :enospc}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_target},
+                 true,
+                 link_fn: failing_link_fn
+               )
+
+      assert Session.working_folder(session) == scratch
+      refute File.exists?(Path.join(dir, "new-mid"))
+      assert File.read!(Path.join(scratch_dir, "a_first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "nested/b_second.txt")) == "second"
+      assert File.read!(Path.join(scratch_dir, "c_third.txt")) == "third"
+
+      # Retrying after removing the concurrent collision succeeds.
+      File.rm!(colliding_c)
+
+      assert {:ok, ^canon_existing, false, true} =
+               ProjectMove.execute_move_io(session, scratch, {:existing, canon_existing}, true)
+
+      assert Session.working_folder(session) == {:folder, canon_existing}
+      assert File.read!(preexisting) == "untouched"
+      assert File.read!(Path.join(canon_existing, "a_first.txt")) == "first"
+      assert File.read!(Path.join(canon_existing, "nested/b_second.txt")) == "second"
+      assert File.read!(Path.join(canon_existing, "c_third.txt")) == "third"
+      refute File.exists?(scratch_dir)
+    end
+
+    test "cross-volume (:exdev) transfers preserve files, modes, symlinks, refuse collisions, and roll back cleanly",
+         %{tmp_dir: dir} do
+      exdev_link = fn _src, _dst -> {:error, :exdev} end
+
+      session_id = "session-exdev-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+
+      on_exit(fn ->
+        if File.exists?(Path.join(scratch_dir, "ro_dir")),
+          do: File.chmod(Path.join(scratch_dir, "ro_dir"), 0o700)
+
+        File.rm_rf(scratch_dir)
+      end)
+
+      script = Path.join(scratch_dir, "run.sh")
+      File.write!(script, "#!/bin/sh\necho hi\n")
+      File.chmod!(script, 0o755)
+
+      ro_dir = Path.join(scratch_dir, "ro_dir")
+      File.mkdir_p!(ro_dir)
+      nested_file = Path.join(ro_dir, "data.bin")
+      large_payload = :binary.copy(<<1, 2, 3, 4>>, 20_000)
+      File.write!(nested_file, large_payload)
+      File.chmod!(nested_file, 0o444)
+      File.chmod!(ro_dir, 0o555)
+
+      dangling_in_scratch = Path.join(scratch_dir, "dangling_link")
+      File.ln_s!("/nonexistent/target", dangling_in_scratch)
+
+      # 1. Cross-volume dangling symlink collision never overwrites destination symlink and rolls back prior entries.
+      dest_collision = Path.join(dir, "exdev-collision")
+      File.mkdir_p!(dest_collision)
+      dangling_in_dest = Path.join(dest_collision, "run.sh")
+      File.ln_s!(Path.join(dir, "missing-dest"), dangling_in_dest)
+
+      blocked_store = Path.join(dir, "exdev-blocked-store")
+      File.write!(blocked_store, "not a directory")
+
+      session =
+        start_session(
+          session_id: session_id,
+          persist?: true,
+          session_store_dir: blocked_store,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+
+      assert {:error, {:collision, ^dangling_in_dest}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, dest_collision},
+                 true,
+                 link_fn: exdev_link
+               )
+
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(dangling_in_dest)
+      assert Session.working_folder(session) == scratch
+      assert File.exists?(script)
+
+      # 2. Cross-volume mid-transfer error when run.sh appears concurrently after preflight rolls back dangling_link and ro_dir.
+      dest_race = Path.join(dir, "exdev-race")
+      File.mkdir_p!(dest_race)
+      {:ok, canon_race} = Minga.Project.Root.canonical_path(dest_race)
+      preexisting_race = Path.join(canon_race, "existing.txt")
+      File.write!(preexisting_race, "stay")
+
+      exdev_race_link = fn _src, dst ->
+        if Path.basename(dst) == "run.sh" do
+          File.ln_s!("/still/missing", dst)
+        end
+
+        {:error, :exdev}
+      end
+
+      assert {:error, {:collision, race_dst}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_race},
+                 true,
+                 link_fn: exdev_race_link
+               )
+
+      assert race_dst == Path.join(canon_race, "run.sh")
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(race_dst)
+      assert File.read!(preexisting_race) == "stay"
+      refute File.exists?(Path.join(canon_race, "dangling_link"))
+      refute File.exists?(Path.join(canon_race, "ro_dir"))
+      assert Session.working_folder(session) == scratch
+
+      # 3. Cross-volume Session persistence failure rolls back staged files AND newly created directory.
+      new_exdev_target = Path.join(dir, "exdev-new-parent/app")
+
+      assert {:error, _persist_err} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_exdev_target},
+                 true,
+                 link_fn: exdev_link
+               )
+
+      assert Session.working_folder(session) == scratch
+      refute File.exists?(Path.join(dir, "exdev-new-parent"))
+      assert File.exists?(script)
+      assert File.read!(nested_file) == large_payload
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(dangling_in_scratch)
+
+      # 4. Fixing persistence lets the cross-volume transfer succeed and preserves permissions, bytes, and symlinks.
+      File.rm!(blocked_store)
+      File.mkdir_p!(blocked_store)
+
+      assert {:ok, canon_new_app, true, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_exdev_target},
+                 true,
+                 link_fn: exdev_link
+               )
+
+      on_exit(fn ->
+        if File.exists?(Path.join(canon_new_app, "ro_dir")),
+          do: File.chmod(Path.join(canon_new_app, "ro_dir"), 0o700)
+      end)
+
+      assert Session.working_folder(session) == {:project, canon_new_app}
+      refute File.exists?(scratch_dir)
+
+      copied_script = Path.join(canon_new_app, "run.sh")
+      assert File.read!(copied_script) == "#!/bin/sh\necho hi\n"
+      {:ok, script_stat} = File.lstat(copied_script)
+      assert Bitwise.band(script_stat.mode, 0o777) == 0o755
+
+      copied_nested = Path.join(canon_new_app, "ro_dir/data.bin")
+      assert File.read!(copied_nested) == large_payload
+      {:ok, nested_stat} = File.lstat(copied_nested)
+      assert Bitwise.band(nested_stat.mode, 0o777) == 0o444
+
+      copied_symlink = Path.join(canon_new_app, "dangling_link")
+      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(copied_symlink)
+      assert File.read_link!(copied_symlink) == "/nonexistent/target"
     end
 
     test "stops an unused scratch session and deletes its empty scratch directory" do
