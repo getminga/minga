@@ -223,6 +223,55 @@ defmodule Minga.Config.OnboardingWriterTest do
       refute replaced =~ "set :theme, :old"
       assert {:ok, _ast} = Code.string_to_quoted(replaced)
     end
+
+    test "replaces unparseable LF and CRLF blocks without spanning openers or matching # END minga onboarding_custom" do
+      for eol <- ["\n", "\r\n"] do
+        unparseable =
+          Enum.join(
+            [
+              "broken = (",
+              "# BEGIN minga onboarding (managed by :setup)  \t",
+              "# unclosed first opener",
+              "user_setting = :keep_me",
+              "# BEGIN minga onboarding (managed by :setup)\t",
+              "set :theme, :old_theme",
+              "# END minga onboarding_custom",
+              "# END minga onboarding  ",
+              "after_code = :also_keep_me"
+            ],
+            eol
+          ) <> eol
+
+        merged =
+          OnboardingWriter.merge_existing(unparseable, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert merged =~ "user_setting = :keep_me"
+        assert merged =~ "after_code = :also_keep_me"
+        refute merged =~ "set :theme, :old_theme"
+        refute merged =~ "# END minga onboarding_custom"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      end
+
+      for prefix <- ["", "broken = (\n"] do
+        only_custom_closer =
+          prefix <>
+            "# BEGIN minga onboarding (managed by :setup)\nset :theme, :old\n# END minga onboarding_custom\n"
+
+        appended =
+          OnboardingWriter.merge_existing(only_custom_closer, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert appended =~ "# END minga onboarding_custom"
+        assert appended =~ "set :theme, :old"
+        assert [_, _] = Regex.scan(~r/# BEGIN minga onboarding/, appended)
+      end
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do

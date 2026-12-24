@@ -197,19 +197,29 @@ defmodule Minga.Config.OnboardingWriter do
     if String.valid?(existing) do
       case Code.string_to_quoted_with_comments(existing, []) do
         {:ok, _ast, comments} ->
-          replace_comment_bounded_block(existing, comments, block)
+          replace_delimited_lines(existing, comments, block)
 
         {:error, _reason} ->
-          replace_regex_bounded_block(existing, block)
+          replace_delimited_lines(existing, fallback_line_comments(existing), block)
       end
     else
       :not_found
     end
   end
 
-  @spec replace_comment_bounded_block(String.t(), [map()], String.t()) ::
+  @spec fallback_line_comments(String.t()) :: [map()]
+  defp fallback_line_comments(existing) do
+    existing
+    |> String.split("\n")
+    |> Enum.with_index(1)
+    |> Enum.map(fn {line, line_number} ->
+      %{line: line_number, column: 1, text: String.trim_trailing(line, "\r")}
+    end)
+  end
+
+  @spec replace_delimited_lines(String.t(), [map()], String.t()) ::
           {:ok, String.t()} | :not_found
-  defp replace_comment_bounded_block(existing, comments, block) do
+  defp replace_delimited_lines(existing, comments, block) do
     case find_comment_block(comments) do
       {:ok, begin_line, end_line, end_text} ->
         annotation = String.replace_prefix(end_text, @end_marker, "")
@@ -262,18 +272,6 @@ defmodule Minga.Config.OnboardingWriter do
 
   @spec trim_trailing_horizontal(String.t()) :: String.t()
   defp trim_trailing_horizontal(text), do: String.replace(text, ~r/[ \t]+$/, "")
-
-  @spec replace_regex_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
-  defp replace_regex_bounded_block(existing, block) do
-    regex =
-      ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?\r?\n(?:(?!^# BEGIN minga onboarding(?: \([^\n]*\))?$).*?\r?\n)*?^# END minga onboarding/ms
-
-    if Regex.match?(regex, existing) do
-      {:ok, Regex.replace(regex, existing, fn _ -> block end, global: false)}
-    else
-      :not_found
-    end
-  end
 
   @spec line_start_offset([{non_neg_integer(), pos_integer()}], pos_integer()) ::
           non_neg_integer()
