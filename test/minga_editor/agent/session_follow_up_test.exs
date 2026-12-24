@@ -247,6 +247,47 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       assert blocked.shell_runtime.state.notice.message =~ "Do not send again"
     end
+
+    test "a home prompt does not block the Editor, submits once when ready, and retains the draft on exit",
+         %{state: state} do
+      opened =
+        AgentSession.start_conversation(state,
+          session_start_hook_enabled?: false,
+          follow_up: {:home_prompt, "Explain home prompt"}
+        )
+
+      provider = assert_provider_held()
+      {elapsed, bound} = :timer.tc(fn -> AgentSessionStart.settle(opened) end)
+      assert elapsed < @editor_budget_us
+      session = Conversations.session(bound)
+      assert is_pid(session)
+      assert PromptBuffer.prompt_text(bound.workspace.agent_ui) == ""
+
+      HeldStartProvider.release(provider)
+      settled = settle_through_editor(bound)
+      assert {:user, "Explain home prompt"} in Session.messages(session)
+      assert PromptBuffer.prompt_text(settled.workspace.agent_ui) == ""
+
+      # A session that exits before answering restores the draft and reports the failure.
+      failed_open =
+        AgentSession.start_conversation(state,
+          session_start_hook_enabled?: false,
+          follow_up: {:home_prompt, "Keep exited draft"}
+        )
+
+      _provider2 = assert_provider_held()
+      failed_bound = AgentSessionStart.settle(failed_open)
+      failed_session = Conversations.session(failed_bound)
+
+      Process.exit(failed_session, :kill)
+      assert_receive {:DOWN, _ref, :process, ^failed_session, :killed} = down
+      {:noreply, reported} = MingaEditor.handle_info(down, failed_bound)
+
+      assert reported.shell_runtime.state.notice.message =~
+               "stopped before the prompt was sent"
+
+      assert PromptBuffer.prompt_text(reported.workspace.agent_ui) == "Keep exited draft"
+    end
   end
 
   describe "an Inline Ask seed into a started session" do

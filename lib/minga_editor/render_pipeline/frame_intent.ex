@@ -171,7 +171,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       keymap_server: state.interaction.keymap_server,
       tasks: home_tasks(state),
       installing_count: installing_count,
-      provider_status: home_provider_status(state, installing_count),
+      provider_status: home_provider_status(state),
       model_label: home_model_label(state),
       thinking_label: home_thinking_label(state),
       review_count: home_review_count(state)
@@ -331,55 +331,19 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
   end
 
-  @spec home_provider_status(EditorState.t(), non_neg_integer()) ::
-          :none | :connected | :installing
-  defp home_provider_status(%EditorState{} = state, installing_count) do
-    MingaEditor.State.Launchpad.provider_status(
-      installing_count,
-      state.agent_connection.agent_provider_module,
-      map_size(state.conversations)
-    )
+  @spec home_provider_status(EditorState.t()) :: :none | :connected | :installing
+  defp home_provider_status(%EditorState{} = state) do
+    MingaEditor.State.Launchpad.provider_status(state)
   end
 
   @spec home_model_label(EditorState.t()) :: String.t()
   defp home_model_label(%EditorState{} = state) do
-    case active_model_panel(state) do
-      %{model_name: name} when is_binary(name) and name != "" ->
-        MingaEditor.Agent.ModelChoices.short_name(name)
-
-      _other ->
-        ""
-    end
+    state |> MingaEditor.State.Launchpad.model_summary() |> elem(0)
   end
 
   @spec home_thinking_label(EditorState.t()) :: String.t()
   defp home_thinking_label(%EditorState{} = state) do
-    case active_model_panel(state) do
-      %{thinking_level: level} when is_binary(level) and level != "" ->
-        MingaEditor.Agent.ModelChoices.level_label(level)
-
-      _other ->
-        ""
-    end
-  end
-
-  @spec active_model_ui(EditorState.t()) :: MingaEditor.Agent.UIState.t() | nil
-  defp active_model_ui(%EditorState{last_conversation: id, conversations: convs})
-       when is_binary(id) do
-    case Map.get(convs, id) do
-      %{ui: ui} -> ui
-      _other -> nil
-    end
-  end
-
-  defp active_model_ui(%EditorState{}), do: nil
-
-  @spec active_model_panel(EditorState.t()) :: MingaEditor.Agent.UIState.Panel.t() | nil
-  defp active_model_panel(%EditorState{} = state) do
-    case active_model_ui(state) do
-      %{panel: panel} -> panel
-      _other -> nil
-    end
+    state |> MingaEditor.State.Launchpad.model_summary() |> elem(1)
   end
 
   @spec home_review_count(EditorState.t()) :: non_neg_integer()

@@ -160,7 +160,7 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc """
   Submits the BEAM-owned `*home*` prompt composer draft.
 
-  Empty or whitespace-only text is a no-op. When no provider is connected (`:none`), preserves `composer_text` and opens provider setup/auth. Otherwise starts a new conversation with `AgentSession.start_conversation/2` seeded with the draft text and enters the live chat.
+  Empty or whitespace-only text is a no-op. When no provider is connected (`:none`), preserves `composer_text` and opens provider setup/auth. Otherwise clears Home's draft, starts a new conversation with the chosen Home model, and submits the prompt once the started session binds.
   """
   @spec submit_composer(state()) :: state()
   def submit_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
@@ -175,25 +175,51 @@ defmodule MingaEditor.Commands.Launchpad do
 
       true ->
         draft = home.composer_text
+        start_opts = [{:follow_up, {:home_prompt, draft}} | selected_model_opts(state)]
 
         state
         |> put_home(Launchpad.clear_composer(home))
-        |> AgentSession.start_conversation(draft: draft)
+        |> AgentSession.start_conversation(start_opts)
     end
   end
 
   def submit_composer(state), do: state
 
-  @doc "Handles the Home model selector click (`:agent_pick_model`, or provider setup when `:none`)."
+  @doc "Records the explicit model or provider choice selected on `*home*`."
+  @spec select_model(state(), Launchpad.model_choice() | nil) :: state()
+  def select_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state, choice) do
+    put_home(state, Launchpad.select_model(home, choice))
+  end
+
+  def select_model(state, _choice), do: state
+
+  @doc "Returns `AgentSession.start_conversation/2` options for the model chosen on `*home*`."
+  @spec selected_model_opts(state()) :: keyword()
+  def selected_model_opts(%{workspace: %{launchpad: %Launchpad{model_choice: choice}}}) do
+    case choice do
+      %MingaAgent.ModelSelection{} = selection ->
+        [model: selection]
+
+      {:provider, provider_id, _label} ->
+        [provider_id: provider_id, model_name: provider_id]
+
+      {:provider_model, provider_id, model_id, _label} ->
+        [provider_id: provider_id, model_name: model_id]
+
+      nil ->
+        []
+    end
+  end
+
+  def selected_model_opts(_state), do: []
+
+  @doc "Handles the Home model selector click (`AgentModelSource`, or provider setup when `:none`)."
   @spec pick_model(state()) :: state()
   def pick_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
     if provider_status(state, home) == :none do
       open_provider_setup(state, home.composer_text)
     else
-      case MingaEditor.Agent.ConnectionAction.origin(state) do
-        {:ok, _id, _snapshot} -> Commands.execute(state, :agent_pick_model)
-        {:error, :connection_unavailable} -> open_provider_setup(state, home.composer_text)
-      end
+      MingaEditor.UI.Picker.AgentModelSource.open_home(state)
     end
   end
 
@@ -277,22 +303,7 @@ defmodule MingaEditor.Commands.Launchpad do
   # ── Private helpers ──────────────────────────────────────────────────
 
   @spec provider_status(state(), Launchpad.t()) :: :none | :connected | :installing
-  defp provider_status(state, %Launchpad{overrides: overrides}) do
-    case Map.get(overrides, :provider_status) do
-      status when status in [:none, :connected, :installing] ->
-        status
-
-      _other ->
-        installing_count =
-          state.feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
-
-        Launchpad.provider_status(
-          installing_count,
-          state.agent_connection.agent_provider_module,
-          map_size(state.conversations)
-        )
-    end
-  end
+  defp provider_status(state, %Launchpad{} = home), do: Launchpad.provider_status(state, home)
 
   @spec open_provider_setup(state(), String.t()) :: state()
   defp open_provider_setup(state, draft) do

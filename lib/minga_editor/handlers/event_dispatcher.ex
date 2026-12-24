@@ -170,9 +170,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> EditorState.record_inference_route_status(event)
       |> AgentModelSource.route_status_changed()
 
-    if next.agent_connection.route_usage == state.agent_connection.route_usage,
-      do: next,
-      else: MingaEditor.schedule_render(next, 16)
+    if next.agent_connection.route_usage == state.agent_connection.route_usage and
+         is_nil(next.workspace.launchpad),
+       do: next,
+       else: MingaEditor.schedule_render(next, 16)
   end
 
   def dispatch(
@@ -186,7 +187,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> AgentModelSource.route_status_changed()
       |> MingaEditor.Commands.AgentSubStates.provider_choices_changed()
 
-    if next == state, do: state, else: MingaEditor.schedule_render(next, 16)
+    if next == state and is_nil(next.workspace.launchpad),
+      do: state,
+      else: MingaEditor.schedule_render(next, 16)
   end
 
   def dispatch(state, :agent_model_discovery_changed, %{session: session}, _msg)
@@ -197,6 +200,14 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> MingaEditor.Commands.AgentSubStates.model_discovery_changed(session)
 
     if next == state, do: state, else: MingaEditor.schedule_render(next, 16)
+  end
+
+  def dispatch(state, :agent_shared_model_discovery_changed, _payload, _msg) do
+    next = AgentModelSource.shared_discovery_changed(state)
+
+    if next == state and is_nil(next.workspace.launchpad),
+      do: state,
+      else: MingaEditor.schedule_render(next, 16)
   end
 
   def dispatch(state, :command_done, _payload, _msg), do: state
@@ -266,7 +277,13 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> MingaEditor.refresh_gui_config_state()
       |> Renderer.render_or_async()
     else
-      state
+      if option_source_matches?(source, state.interaction.options_server) and
+           name in [:agent_model, :agent_thinking_level, :agent_provider] and
+           not is_nil(state.workspace.launchpad) do
+        MingaEditor.schedule_render(state, 16)
+      else
+        state
+      end
     end
   end
 

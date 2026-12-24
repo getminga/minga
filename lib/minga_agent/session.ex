@@ -15836,7 +15836,13 @@ defmodule MingaAgent.Session do
         }
 
       _ ->
-        ProviderResolver.resolve()
+        case Keyword.get(opts, :provider_id) do
+          provider_id when is_binary(provider_id) and provider_id != "" ->
+            ProviderResolver.resolve(provider_id)
+
+          _other ->
+            ProviderResolver.resolve()
+        end
     end
   end
 

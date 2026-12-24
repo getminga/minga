@@ -22,6 +22,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   @typedoc "Work a session start can carry until the session binds. `{:prompt, goal}` starts a task from the tasks drawer."
   @type work ::
           {:seed, [{:user | :assistant, String.t()}]}
+          | {:home_prompt, String.t()}
           | {:prompt, String.t(), reference()}
           | {:attached_task, String.t(), reference(),
              [MingaAgent.DraftAttachment.text_snapshot()]}
@@ -100,6 +101,11 @@ defmodule MingaEditor.Agent.SessionFollowUp do
           work,
           Session.request_seed_messages(session, messages)
         )
+
+  def run(state, workspace_id, session, {:home_prompt, prompt} = work)
+      when is_pid(session) and node(session) == node() do
+    track(state, workspace_id, session, work, Session.request_send_prompt(session, prompt))
+  end
 
   def run(state, workspace_id, session, {:prompt, goal, id} = work)
       when is_pid(session) and node(session) == node() do
@@ -578,6 +584,12 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   defp exited(state, %{work: :first_task} = follow_up),
     do: first_task_uncertain(state, follow_up)
 
+  defp exited(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up) do
+    state
+    |> MingaEditor.Commands.AgentSession.restore_home_draft(follow_up.conversation, draft)
+    |> NoticeWorkflow.publish(exited_message(follow_up.work))
+  end
+
   defp exited(state, %__MODULE__{work: work}),
     do: NoticeWorkflow.publish(state, exited_message(work))
 
@@ -590,6 +602,53 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   defp answered(state, %__MODULE__{work: {:import, _source_id}}, {:error, _} = error),
     do: AgentSessionSource.imported(state, error)
+
+  defp answered(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up, :ok) do
+    MingaEditor.Commands.AgentSession.clear_matching_home_draft(
+      state,
+      follow_up.conversation,
+      draft
+    )
+  end
+
+  defp answered(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up, {:queued, _kind}) do
+    MingaEditor.Commands.AgentSession.clear_matching_home_draft(
+      state,
+      follow_up.conversation,
+      draft
+    )
+  end
+
+  defp answered(
+         state,
+         %__MODULE__{work: {:home_prompt, draft}} = follow_up,
+         {:sent, {_record, _request, _next} = target}
+       ) do
+    state
+    |> MingaEditor.Agent.StatusEventWorkflow.queue_target_changed(follow_up.session, target)
+    |> MingaEditor.Commands.AgentSession.clear_matching_home_draft(follow_up.conversation, draft)
+  end
+
+  defp answered(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up, {:sent, _target}) do
+    MingaEditor.Commands.AgentSession.clear_matching_home_draft(
+      state,
+      follow_up.conversation,
+      draft
+    )
+  end
+
+  defp answered(
+         state,
+         %__MODULE__{work: {:home_prompt, draft}} = follow_up,
+         {:error, reason}
+       ) do
+    message = "Could not send prompt: #{prompt_error(reason)}"
+
+    state
+    |> MingaEditor.Commands.AgentSession.restore_home_draft(follow_up.conversation, draft)
+    |> report_in_session(follow_up.session, message)
+    |> NoticeWorkflow.publish(message)
+  end
 
   defp answered(state, %__MODULE__{work: {:prompt, _goal, _id}}, :ok), do: state
 
@@ -754,6 +813,8 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   defp overdue_message({:seed, _messages}),
     do: "Inline Ask history has not been added to the agent session after 15 seconds."
 
+  defp overdue_message({:home_prompt, _}), do: "The session has not yet answered the prompt."
+
   defp overdue_message({:prompt, _, _}), do: "The session has not yet answered the new task."
 
   defp overdue_message({:attached_task, _, _, _}),
@@ -766,6 +827,9 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     do: "The session has not yet answered the new task."
 
   @spec remote_message(work() | import_request()) :: String.t()
+  defp remote_message({:home_prompt, _}),
+    do: "A prompt can be sent only in a local Agent session."
+
   defp remote_message({:prompt, _goal, _id}),
     do: "A task starts only in a local Agent session."
 
@@ -782,6 +846,9 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   defp exited_message({:seed, _messages}),
     do: "The agent session stopped before Inline Ask history was added."
+
+  defp exited_message({:home_prompt, _}),
+    do: "The agent session stopped before the prompt was sent."
 
   defp exited_message({:prompt, _goal, _id}),
     do: "The agent session stopped before the new task started."
@@ -806,10 +873,16 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     do: "the captured context could not be saved to disk"
 
   defp prompt_error({:hook_veto, message}), do: message
+  defp prompt_error(:draining), do: "the session is closing"
+  defp prompt_error(:effect_reconciliation_required), do: "tool changes need reconciliation"
+  defp prompt_error(:prompt_queue_full), do: "the prompt queue is full"
+
+  defp prompt_error({:provider_route_restore_failed, detail}),
+    do: MingaEditor.Agent.ErrorWords.describe(detail)
 
   defp prompt_error(reason) do
-    Minga.Log.warning(:agent, "[Agent] new task prompt refused: #{inspect(reason)}")
-    "the session refused the prompt"
+    Minga.Log.warning(:agent, "[Agent] prompt refused: #{inspect(reason)}")
+    MingaEditor.Agent.ErrorWords.describe(reason)
   end
 
   @spec cancel_timer(phase()) :: :ok

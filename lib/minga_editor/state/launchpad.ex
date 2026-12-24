@@ -9,9 +9,23 @@ defmodule MingaEditor.State.Launchpad do
   This module owns focus movement and composer draft transitions; activation and submission semantics live in `MingaEditor.Commands.Launchpad` so both frontends behave identically.
   """
 
+  alias Minga.Config.Options
   alias Minga.Project.Detector
   alias Minga.RenderModel.UI.EmptyState
+  alias MingaAgent.Config, as: AgentConfig
+  alias MingaAgent.Credentials
+  alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ModelCandidate
+  alias MingaAgent.ModelDiscovery
+  alias MingaAgent.ModelResolver
+  alias MingaAgent.ModelSelection
+  alias MingaAgent.ProviderRegistry
+  alias MingaAgent.Providers.Native
+  alias MingaAgent.Session.ConnectionSnapshot
+  alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.State.Conversation
+  alias MingaEditor.State.Feedback
 
   @max_rows EmptyState.max_primary_rows()
   @max_composer_bytes EmptyState.max_composer_bytes()
@@ -51,6 +65,13 @@ defmodule MingaEditor.State.Launchpad do
           optional(:project_meta) => %{optional(String.t()) => map()}
         }
 
+  @typedoc "Explicit model or extension provider chosen on Home before starting a conversation."
+  @type model_choice ::
+          ModelSelection.t()
+          | {:provider, provider_id :: String.t(), label :: String.t()}
+          | {:provider_model, provider_id :: String.t(), model_id :: String.t(),
+             label :: String.t()}
+
   @type t :: %__MODULE__{
           place: place(),
           root: String.t() | nil,
@@ -65,6 +86,7 @@ defmodule MingaEditor.State.Launchpad do
           focused_id: String.t() | nil,
           composer_focused?: boolean(),
           composer_text: String.t(),
+          model_choice: model_choice() | nil,
           pending_g?: boolean(),
           waiting: MapSet.t(String.t()),
           overrides: home_overrides()
@@ -83,6 +105,7 @@ defmodule MingaEditor.State.Launchpad do
             focused_id: nil,
             composer_focused?: false,
             composer_text: "",
+            model_choice: nil,
             pending_g?: false,
             waiting: MapSet.new(),
             overrides: %{}
@@ -324,6 +347,10 @@ defmodule MingaEditor.State.Launchpad do
   @spec clear_composer(t()) :: t()
   def clear_composer(%__MODULE__{} = home), do: %{home | composer_text: ""}
 
+  @doc "Records the explicit model or provider choice selected on Home for the next chat."
+  @spec select_model(t(), model_choice() | nil) :: t()
+  def select_model(%__MODULE__{} = home, choice), do: %{home | model_choice: choice}
+
   @doc "The item id for a next action."
   @spec action_id({atom(), String.t()} | atom()) :: String.t()
   def action_id({command, _label}), do: action_id(command)
@@ -349,19 +376,327 @@ defmodule MingaEditor.State.Launchpad do
 
   @type ordered_chat :: {:override, chat_override()} | {:task, task()}
 
-  @doc "Derives the Home composer's default provider status from installing count, provider module, and open conversations."
-  @spec provider_status(non_neg_integer(), module() | nil, non_neg_integer()) ::
-          :none | :connected | :installing
-  def provider_status(installing_count, _provider_module, _conversation_count)
-      when installing_count > 0,
-      do: :installing
+  @doc """
+  Resolves the Home composer's provider readiness (`:none | :connected | :installing`) from
+  explicit overrides, active extension installs, injected providers, open conversations, and
+  actual configured provider/credential readiness.
 
-  def provider_status(_installing_count, nil, conversation_count) when conversation_count > 0,
-    do: :connected
+  Shared by `FrameIntent` (for the Home composer UI) and `MingaEditor.Commands.Launchpad` so
+  displayed connection state and Home actions never disagree.
+  """
+  @spec provider_status(map()) :: :none | :connected | :installing
+  def provider_status(state), do: provider_status(state, state.workspace.launchpad)
 
-  def provider_status(_installing_count, nil, _conversation_count), do: :none
+  @spec provider_status(map(), t() | nil) :: :none | :connected | :installing
+  def provider_status(_state, %__MODULE__{overrides: %{provider_status: status}})
+      when status in [:none, :connected, :installing],
+      do: status
 
-  def provider_status(_installing_count, _provider_module, _conversation_count), do: :connected
+  def provider_status(state, home) do
+    installing_count = state.feedback |> Feedback.installing_extensions() |> length()
+
+    if installing_count > 0 do
+      :installing
+    else
+      configured_provider_status(state, home)
+    end
+  end
+
+  @doc "Returns `{model_label, thinking_label}` for the Home composer."
+  @spec model_summary(map()) :: {String.t(), String.t()}
+  def model_summary(state) do
+    case home_model_choice(state) do
+      %ModelSelection{} = selection ->
+        {
+          ModelChoices.short_name(selection.route.display_name),
+          format_thinking_level(selection.policy.reasoning.effort)
+        }
+
+      {:provider, _provider_id, label} ->
+        {ModelChoices.short_name(label), ""}
+
+      {:provider_model, _provider_id, _model_id, label} ->
+        {ModelChoices.short_name(label), ""}
+
+      nil ->
+        fallback_model_summary(state)
+    end
+  end
+
+  @spec configured_provider_status(map(), t() | nil) :: :none | :connected
+  defp configured_provider_status(state, home) do
+    provider_module = state.agent_connection.agent_provider_module
+    provider_opts = state.agent_connection.agent_provider_opts
+
+    cond do
+      explicit_choice_ready?(home) ->
+        :connected
+
+      not is_nil(provider_module) and provider_module != Native ->
+        :connected
+
+      provider_module == Native ->
+        if native_ready?(state, provider_opts), do: :connected, else: :none
+
+      true ->
+        resolved_default_provider_status(state, provider_opts)
+    end
+  end
+
+  @spec explicit_choice_ready?(t() | nil) :: boolean()
+  defp explicit_choice_ready?(%__MODULE__{model_choice: nil}), do: false
+  defp explicit_choice_ready?(%__MODULE__{}), do: true
+  defp explicit_choice_ready?(_home), do: false
+
+  @spec resolved_default_provider_status(map(), keyword()) :: :none | :connected
+  defp resolved_default_provider_status(state, provider_opts) do
+    test_provider = Application.get_env(:minga, :test_provider_module)
+
+    if not is_nil(test_provider) and test_provider != Native do
+      :connected
+    else
+      configured_provider_option_status(state, provider_opts)
+    end
+  end
+
+  @spec configured_provider_option_status(map(), keyword()) :: :none | :connected
+  defp configured_provider_option_status(state, provider_opts) do
+    case configured_agent_provider(state.interaction.options_server) do
+      provider when provider in [:auto, :native, "native"] ->
+        if native_ready?(state, provider_opts), do: :connected, else: :none
+
+      provider_id when is_binary(provider_id) ->
+        if extension_provider_ready?(provider_id, state, provider_opts),
+          do: :connected,
+          else: :none
+
+      _other ->
+        if native_ready?(state, provider_opts), do: :connected, else: :none
+    end
+  end
+
+  @spec configured_agent_provider(Minga.Config.Options.server()) :: atom() | String.t()
+  defp configured_agent_provider(options_server) do
+    Options.get(options_server, :agent_provider) || :auto
+  rescue
+    ArgumentError -> :auto
+  catch
+    :exit, _reason -> :auto
+  end
+
+  @spec native_ready?(map(), keyword()) :: boolean()
+  defp native_ready?(state, provider_opts) do
+    Keyword.has_key?(provider_opts, :llm_client) or
+      configured_credentials?(provider_opts) or
+      shared_discovery_usable?() or
+      ready_inference_route?(provider_opts) or
+      ready_conversation?(state.conversations)
+  end
+
+  @spec configured_credentials?(keyword()) :: boolean()
+  defp configured_credentials?(provider_opts) do
+    case Keyword.get(provider_opts, :credentials_configured_fn) do
+      fun when is_function(fun, 0) -> fun.() == true
+      _other -> Credentials.any_configured?(Keyword.get(provider_opts, :credential_opts, []))
+    end
+  end
+
+  @spec shared_discovery_usable?() :: boolean()
+  defp shared_discovery_usable? do
+    case ModelDiscovery.cached_shared() do
+      {:ok, candidates, _notice, _token} -> Enum.any?(candidates, &usable_candidate?/1)
+      :unavailable -> false
+    end
+  end
+
+  @spec usable_candidate?(ModelCandidate.t()) :: boolean()
+  defp usable_candidate?(%{
+         selection: %ModelSelection{route: %{request_provider: :contributed}},
+         inference_route: %{status: status}
+       }),
+       do: InferenceRouteStatus.ready?(status)
+
+  defp usable_candidate?(%ModelCandidate{}), do: true
+
+  @spec ready_inference_route?(keyword()) :: boolean()
+  defp ready_inference_route?(provider_opts) do
+    registry =
+      provider_opts
+      |> Keyword.get(:model_resolver_opts, [])
+      |> Keyword.get(:inference_routes, InferenceRouteRegistry)
+
+    if GenServer.whereis(registry) do
+      registry
+      |> InferenceRouteRegistry.list()
+      |> Enum.any?(&InferenceRouteStatus.ready?(&1.status))
+    else
+      false
+    end
+  catch
+    :exit, _reason -> false
+  end
+
+  @spec ready_conversation?(map()) :: boolean()
+  defp ready_conversation?(conversations) do
+    Enum.any?(conversations, fn {_id, conv} ->
+      ConnectionSnapshot.status(conv.ui.connection) == :ready
+    end)
+  end
+
+  @spec extension_provider_ready?(String.t(), map(), keyword()) :: boolean()
+  defp extension_provider_ready?(provider_id, state, provider_opts) do
+    if GenServer.whereis(ProviderRegistry) do
+      case ProviderRegistry.lookup(provider_id) do
+        {:ok, %{spec: %{module: Native}}} -> native_ready?(state, provider_opts)
+        {:ok, %{status: %{availability: {:unavailable, _reason, _remedy}}}} -> false
+        {:ok, _entry} -> true
+        {:error, _reason} -> false
+      end
+    else
+      false
+    end
+  catch
+    :exit, _reason -> false
+  end
+
+  @spec home_model_choice(map()) :: model_choice() | nil
+  defp home_model_choice(%{workspace: %{launchpad: %__MODULE__{model_choice: choice}}}),
+    do: choice
+
+  defp home_model_choice(_state), do: nil
+
+  @spec fallback_model_summary(map()) :: {String.t(), String.t()}
+  defp fallback_model_summary(state) do
+    case active_model_panel(state) do
+      %{model_name: name, thinking_level: level}
+      when is_binary(name) and name not in ["", "unknown"] ->
+        {ModelChoices.short_name(name), format_thinking_level(level)}
+
+      _other ->
+        configured_model_summary(state)
+    end
+  end
+
+  @spec active_model_panel(map()) :: MingaEditor.Agent.UIState.Panel.t() | nil
+  defp active_model_panel(%{last_conversation: id, conversations: convs}) when is_binary(id) do
+    case Map.get(convs, id) do
+      %{ui: %{panel: panel}} -> panel
+      _other -> nil
+    end
+  end
+
+  defp active_model_panel(_state), do: nil
+
+  @spec configured_model_summary(map()) :: {String.t(), String.t()}
+  defp configured_model_summary(%{workspace: %{launchpad: %__MODULE__{} = home}} = state) do
+    if provider_status(state, home) == :connected and
+         state.agent_connection.agent_provider_module in [nil, Native] do
+      options_server = state.interaction.options_server
+      configured = safe_configured_model(options_server)
+      remembered = remembered_levels(options_server)
+
+      case ModelDiscovery.cached_shared() do
+        {:ok, candidates, _notice, _token} ->
+          summary_from_candidates(candidates, configured, remembered, options_server)
+
+        :unavailable ->
+          summary_from_configured_string(configured, options_server)
+      end
+    else
+      {"", ""}
+    end
+  end
+
+  defp configured_model_summary(_state), do: {"", ""}
+
+  @spec summary_from_candidates(
+          [ModelCandidate.t()],
+          String.t() | nil,
+          ModelChoices.remembered(),
+          Minga.Config.Options.server()
+        ) :: {String.t(), String.t()}
+  defp summary_from_candidates(candidates, configured, remembered, options_server) do
+    candidate =
+      if configured do
+        Enum.find(candidates, &matching_configured_candidate?(&1, configured))
+      else
+        Enum.find(candidates, &ModelCandidate.selectable_by_default?/1)
+      end
+
+    case candidate do
+      %ModelCandidate{} = matched ->
+        choice = ModelChoices.choice(matched, remembered)
+        {ModelChoices.short_name(choice.name), format_thinking_level(choice.level)}
+
+      nil ->
+        summary_from_configured_string(configured, options_server)
+    end
+  end
+
+  @spec summary_from_configured_string(String.t() | nil, Minga.Config.Options.server()) ::
+          {String.t(), String.t()}
+  defp summary_from_configured_string(configured, options_server)
+       when is_binary(configured) and configured != "" do
+    if String.starts_with?(configured, "ms2_") do
+      {"", ""}
+    else
+      level = safe_configured_thinking_level(options_server)
+
+      {configured |> AgentConfig.strip_provider_prefix() |> ModelChoices.short_name(),
+       format_thinking_level(level)}
+    end
+  end
+
+  defp summary_from_configured_string(_configured, _options_server), do: {"", ""}
+
+  @spec matching_configured_candidate?(ModelCandidate.t(), String.t()) :: boolean()
+  defp matching_configured_candidate?(%ModelCandidate{selection: selection}, configured) do
+    id = ModelSelection.id(selection)
+
+    if String.starts_with?(configured, "ms2_") do
+      base_id = configured |> String.split(":", parts: 2) |> hd()
+      id == base_id or ModelResolver.default_reference(selection) == configured
+    else
+      {model_id, provider} = AgentConfig.split_model_spec(configured)
+
+      selection.route.model_id == model_id and
+        (is_nil(provider) or selection.route.model_provider == provider)
+    end
+  end
+
+  @spec remembered_levels(Minga.Config.Options.server()) :: ModelChoices.remembered()
+  defp remembered_levels(options_server) do
+    {overrides, default} = AgentConfig.remembered_thinking_levels(options_server)
+    %{overrides: overrides, default: default, in_use: nil}
+  rescue
+    ArgumentError -> %{overrides: %{}, default: nil, in_use: nil}
+  catch
+    :exit, _reason -> %{overrides: %{}, default: nil, in_use: nil}
+  end
+
+  @spec safe_configured_model(Minga.Config.Options.server()) :: String.t() | nil
+  defp safe_configured_model(options_server) do
+    AgentConfig.configured_model(options_server)
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec safe_configured_thinking_level(Minga.Config.Options.server()) :: String.t() | nil
+  defp safe_configured_thinking_level(options_server) do
+    AgentConfig.configured_thinking_level(options_server)
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec format_thinking_level(String.t() | nil) :: String.t()
+  defp format_thinking_level(level) when is_binary(level) and level != "",
+    do: ModelChoices.level_label(level)
+
+  defp format_thinking_level(_other), do: ""
 
   @doc "Maps a live state atom to its `recent_chats` subgroup (`:active` for needs-you/working, `:earlier` otherwise)."
   @spec chat_group(atom() | nil) :: :active | :earlier

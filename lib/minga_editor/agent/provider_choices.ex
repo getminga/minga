@@ -41,8 +41,10 @@ defmodule MingaEditor.Agent.ProviderChoices do
 
   @argument_prefix "agent:"
 
-  @doc "Lists the provider choices a Session can switch to, in registry order."
-  @spec list(pid() | nil) :: [Choice.t()]
+  @doc "Lists the provider choices a Session or Home can switch to, in registry order."
+  @spec list(pid() | :local | nil) :: [Choice.t()]
+  def list(:local), do: Enum.flat_map(registered(), &entry_choices/1)
+
   def list(session) when is_pid(session) and node(session) == node() do
     Enum.flat_map(registered(), &entry_choices/1)
   end

@@ -85,10 +85,15 @@ defmodule MingaEditor.Commands.AgentSession do
     ui =
       case Keyword.get(opts, :model_name) do
         model_name when is_binary(model_name) and model_name != "" ->
+          provider_name =
+            Keyword.get_lazy(opts, :provider_id, fn ->
+              MingaAgent.Config.extract_provider_prefix(model_name)
+            end)
+
           panel =
             ui.panel
             |> Panel.set_model_name(model_name)
-            |> Panel.set_provider_name(MingaAgent.Config.extract_provider_prefix(model_name))
+            |> Panel.set_provider_name(provider_name)
 
           UIState.replace_panel(ui, panel)
 
@@ -282,9 +287,52 @@ defmodule MingaEditor.Commands.AgentSession do
   def workspace_start_failed(state, id, %StartFailure{} = failure) when is_binary(id) do
     state
     |> fail_drawer_task(failure)
+    |> restore_failed_home_draft(id, failure)
     |> update_workspace_ui(id, &UIState.fail_start(&1, failure))
     |> TaskWorkflow.retire_refused_start(id)
   end
+
+  @doc "Restores an unsent Home draft into conversation `id`'s composer if start or send failed."
+  @spec restore_home_draft(state(), String.t(), String.t()) :: state()
+  def restore_home_draft(state, id, draft)
+      when is_binary(id) and is_binary(draft) and draft != "" do
+    update_workspace_ui(state, id, fn ui ->
+      ui = PromptBuffer.ensure(ui)
+      current = PromptBuffer.prompt_text(ui)
+      text = if String.trim(current) == "", do: draft, else: draft <> "\n\n" <> current
+
+      ui
+      |> PromptBuffer.set_prompt_text(text)
+      |> UIState.record_prompt_edit()
+    end)
+  end
+
+  def restore_home_draft(state, _id, _draft), do: state
+
+  @doc "Clears a previously restored Home draft if the composer still matches `draft` verbatim."
+  @spec clear_matching_home_draft(state(), String.t(), String.t()) :: state()
+  def clear_matching_home_draft(state, id, draft)
+      when is_binary(id) and is_binary(draft) and draft != "" do
+    update_workspace_ui(state, id, fn ui ->
+      if is_pid(ui.panel.prompt_buffer) and PromptBuffer.prompt_text(ui) == draft do
+        PromptBuffer.clear_input_and_scroll(ui)
+      else
+        ui
+      end
+    end)
+  end
+
+  def clear_matching_home_draft(state, _id, _draft), do: state
+
+  @spec restore_failed_home_draft(state(), String.t(), StartFailure.t()) :: state()
+  defp restore_failed_home_draft(
+         state,
+         id,
+         %StartFailure{remedy: {:retry, %StartRequest{follow_up: {:home_prompt, draft}}}}
+       ),
+       do: restore_home_draft(state, id, draft)
+
+  defp restore_failed_home_draft(state, _id, _failure), do: state
 
   # The panel takes its model from configuration only (#3641). With no
   # configured model it reads "Resolving model…" until the session's
@@ -363,8 +411,23 @@ defmodule MingaEditor.Commands.AgentSession do
   end
 
   defp resolve_start_panel(panel, options_server, _follow_up) do
-    Panel.ensure_configured_model(panel, options_server)
+    if registered_extension_provider?(panel.provider_name) do
+      panel
+    else
+      Panel.ensure_configured_model(panel, options_server)
+    end
   end
+
+  @spec registered_extension_provider?(String.t()) :: boolean()
+  defp registered_extension_provider?(provider_name)
+       when is_binary(provider_name) and provider_name not in ["", "native"] do
+    GenServer.whereis(MingaAgent.ProviderRegistry) != nil and
+      match?({:ok, _}, MingaAgent.ProviderRegistry.lookup(provider_name))
+  catch
+    :exit, _reason -> false
+  end
+
+  defp registered_extension_provider?(_provider_name), do: false
 
   @spec put_conversation_title(keyword(), SessionStart.follow_up()) :: keyword()
   defp put_conversation_title(opts, {:prompt, goal, _task}),
@@ -458,8 +521,22 @@ defmodule MingaEditor.Commands.AgentSession do
       recover_interrupted_work?: recover?,
       provider_opts: provider_opts(state, panel, project_view, working_folder)
     ]
+    |> maybe_put_provider_id(panel, state.agent_connection.agent_provider_module)
     |> maybe_put_provider_module(state.agent_connection.agent_provider_module)
   end
+
+  @spec maybe_put_provider_id(keyword(), Panel.t(), module() | nil) :: keyword()
+  defp maybe_put_provider_id(opts, panel, module)
+       when module in [nil, MingaAgent.Providers.Native] do
+    if not String.starts_with?(panel.model_name, "ms2_") and
+         registered_extension_provider?(panel.provider_name) do
+      Keyword.put(opts, :provider_id, panel.provider_name)
+    else
+      opts
+    end
+  end
+
+  defp maybe_put_provider_id(opts, _panel, _module), do: opts
 
   @doc "Connects the local GUI to an existing remote agent session."
   @spec connect_remote_session(

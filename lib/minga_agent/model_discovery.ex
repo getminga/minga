@@ -76,13 +76,17 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   @doc "Reads an already prepared snapshot without sending a process message."
-  @spec cached(pid()) :: snapshot() | :unavailable
+  @spec cached(pid() | :shared) :: snapshot() | :unavailable
   def cached(session) do
     case read_snapshot(session) do
       {snapshot, _revision} -> snapshot
       :unavailable -> :unavailable
     end
   end
+
+  @doc "Reads the shared Home model discovery snapshot without sending a process message."
+  @spec cached_shared() :: snapshot() | :unavailable
+  def cached_shared, do: cached(:shared)
 
   @doc "Reads a resident snapshot with its transportable authoritative revision."
   @spec remote_cached(pid()) ::
@@ -94,11 +98,12 @@ defmodule MingaAgent.ModelDiscovery do
     end
   end
 
-  @spec read_snapshot(pid()) :: {snapshot(), pos_integer()} | :unavailable
-  defp read_snapshot(session) when is_pid(session) and node(session) == node() do
-    case :ets.lookup(@table, session) do
+  @spec read_snapshot(pid() | :shared) :: {snapshot(), pos_integer()} | :unavailable
+  defp read_snapshot(target)
+       when target == :shared or (is_pid(target) and node(target) == node()) do
+    case :ets.lookup(@table, target) do
       [
-        {^session, generation, versions, routes, route_version, candidates, notice, validity,
+        {^target, generation, versions, routes, route_version, candidates, notice, validity,
          route_guards, publication}
       ] ->
         {_, oauth_version, api_version} = versions
@@ -164,7 +169,17 @@ defmodule MingaAgent.ModelDiscovery do
   defp stale_route?(_candidate, _guards), do: false
 
   @doc "Checks the publication token without copying resident model rows."
-  @spec current?(pid(), token()) :: boolean()
+  @spec current?(pid() | :shared, token()) :: boolean()
+  def current?(:shared, {validity, versions, route_version}) do
+    Process.whereis(__MODULE__) != nil and :atomics.get(validity, 1) == 1 and
+      :ets.lookup_element(@table, :shared, 8, nil) == validity and
+      credential_versions(:ets.lookup_element(@table, :shared, 2)) == versions and
+      revision_current?(:ets.lookup_element(@table, :shared, 4), route_version) and
+      :atomics.get(validity, 1) == 1
+  rescue
+    ArgumentError -> false
+  end
+
   def current?(session, {validity, versions, route_version})
       when is_pid(session) and node(session) == node() do
     Process.alive?(session) and :atomics.get(validity, 1) == 1 and
@@ -188,6 +203,14 @@ defmodule MingaAgent.ModelDiscovery do
 
   @spec apple_unavailable(pid()) :: :ok
   def apple_unavailable(session), do: GenServer.cast(__MODULE__, {:apple_unavailable, session})
+
+  @doc "Waits in a calling worker for the shared Home discovery context to settle."
+  @spec await_shared() :: snapshot() | :unavailable
+  def await_shared do
+    if ensure_started() == :ok,
+      do: GenServer.call(__MODULE__, :await_shared, 30_000),
+      else: :unavailable
+  end
 
   @doc "Waits in a calling worker for the current discovery to settle."
   @spec await(pid(), ModelSelection.t() | nil, keyword()) :: snapshot() | :unavailable
@@ -359,6 +382,20 @@ defmodule MingaAgent.ModelDiscovery do
   defp refresh_registry_context(state, key, :result), do: rebuild(state, key)
 
   @impl true
+  def handle_call(:await_shared, from, state) do
+    state = state |> ensure_context(:shared, []) |> refresh(:shared, false)
+
+    if settled?(state, :shared) do
+      {:reply, cached(:shared), state}
+    else
+      {:noreply,
+       %{
+         state
+         | waiters: Map.update(state.waiters, :shared, [{:shared, from}], &[{:shared, from} | &1])
+       }}
+    end
+  end
+
   def handle_call({:await, session, selection, opts}, from, state) do
     {state, key} = register_session(state, session, selection, opts)
     state = refresh(state, key, false)
@@ -1110,7 +1147,16 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   @spec publish_context(state(), term()) :: state()
-  defp publish_context(state, key) do
+  defp publish_context(state, :shared) do
+    context = Map.fetch!(state.contexts, :shared)
+    write_snapshot(:shared, context, context.candidates, session_notice(context, nil))
+    publish_registered_sessions(state, :shared)
+  end
+
+  defp publish_context(state, key), do: publish_registered_sessions(state, key)
+
+  @spec publish_registered_sessions(state(), term()) :: state()
+  defp publish_registered_sessions(state, key) do
     Enum.reduce(state.sessions, state, fn
       {session, {^key, _, _}}, acc -> publish_session(acc, session)
       _, acc -> acc
@@ -1153,38 +1199,49 @@ defmodule MingaAgent.ModelDiscovery do
     end
   end
 
-  @spec write_snapshot(pid(), context(), [ModelCandidate.t()], String.t() | nil) :: :ok
-  defp write_snapshot(session, context, candidates, notice) do
+  @spec write_snapshot(pid() | :shared, context(), [ModelCandidate.t()], String.t() | nil) :: :ok
+  defp write_snapshot(target, context, candidates, notice) do
     versions = {context.version, context.oauth_version, context.api_version}
 
-    case :ets.lookup(@table, session) do
-      [{^session, _, ^versions, _, route_version, ^candidates, ^notice, validity, _, publication}]
+    case :ets.lookup(@table, target) do
+      [{^target, _, ^versions, _, route_version, ^candidates, ^notice, validity, _, publication}]
       when route_version == context.route_version ->
         :ets.insert(
           @table,
-          {session, context.generation, versions, context.route_revision, context.route_version,
+          {target, context.generation, versions, context.route_revision, context.route_version,
            candidates, notice, validity, context.route_guards, publication}
         )
 
       old ->
-        for {^session, _, _, _, _, _, _, validity, _, _} <- old, do: :atomics.put(validity, 1, 0)
+        for {^target, _, _, _, _, _, _, validity, _, _} <- old, do: :atomics.put(validity, 1, 0)
         validity = :atomics.new(1, [])
         :atomics.put(validity, 1, 1)
         publication = System.unique_integer([:positive, :monotonic])
 
         :ets.insert(
           @table,
-          {session, context.generation, versions, context.route_revision, context.route_version,
+          {target, context.generation, versions, context.route_revision, context.route_version,
            candidates, notice, validity, context.route_guards, publication}
         )
 
         unless old == [] and candidates == [] and is_nil(notice) do
-          events = Keyword.get(context.opts, :events_registry, Minga.Events.default_registry())
-          Minga.Events.broadcast(:agent_model_discovery_changed, %{session: session}, events)
-          send(session, {:model_discovery_updated, publication})
+          broadcast_snapshot_change(target, context, publication)
         end
     end
 
+    :ok
+  end
+
+  @spec broadcast_snapshot_change(pid() | :shared, context(), pos_integer()) :: :ok
+  defp broadcast_snapshot_change(:shared, context, _publication) do
+    events = Keyword.get(context.opts, :events_registry, Minga.Events.default_registry())
+    Minga.Events.broadcast(:agent_shared_model_discovery_changed, %{}, events)
+  end
+
+  defp broadcast_snapshot_change(session, context, publication) do
+    events = Keyword.get(context.opts, :events_registry, Minga.Events.default_registry())
+    Minga.Events.broadcast(:agent_model_discovery_changed, %{session: session}, events)
+    send(session, {:model_discovery_updated, publication})
     :ok
   end
 
