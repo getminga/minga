@@ -133,6 +133,17 @@ defmodule MingaEditor.Input.GitStatus do
   defp execute(state, :git_generate_commit_message),
     do: Commands.execute(state, :git_generate_commit_message)
 
+  defp execute(state, command)
+       when command in [
+              :project_find_file,
+              :command_palette,
+              :new_buffer,
+              :project_new,
+              :toggle_file_tree,
+              :task_review
+            ],
+       do: Commands.execute(state, command)
+
   defp execute(state, operation), do: file_action(state, operation)
 
   @spec file_action(EditorState.t(), atom()) :: EditorState.t()
