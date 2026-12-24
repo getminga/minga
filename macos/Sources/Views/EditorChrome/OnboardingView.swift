@@ -23,6 +23,7 @@ public struct OnboardingView: View {
         case customFontFocus(Bool)
         case customFontChange(String)
         case setFontSize(UInt8)
+        case adjustFontSize(UInt8)
         case setFontLigatures(Bool)
         case copyConfigPreview
         case setAvailableFonts(String)
@@ -531,6 +532,7 @@ final class OnboardingKeyboardController {
     }
 
     func stepFontSize(appearance: OnboardingAppearanceSection, delta: Int) {
+        guard delta != 0 else { return }
         let currentAppearance = state?.appearance ?? appearance
         pendingMoves.reconcile(appearance: currentAppearance)
         let base = pendingMoves.fontSizes.last ?? Int(currentAppearance.fontSize)
@@ -539,7 +541,7 @@ final class OnboardingKeyboardController {
             pendingMoves.fontSizes.append(next)
             syncPendingFontSize()
         }
-        sendAction?(.setFontSize(UInt8(next)))
+        sendAction?(.adjustFontSize(delta > 0 ? 0x01 : 0x00))
     }
 
     private func cycleTheme(appearance: OnboardingAppearanceSection, delta: Int) {

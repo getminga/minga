@@ -1497,7 +1497,14 @@ struct FocusReplayWindowTests {
             }
         }
 
-        func fontSizeActions() -> [UInt8] {
+        func fontSizeAdjustActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .fontSizeAdjust(let direction) = $0 { return direction }
+                return nil
+            }
+        }
+
+        func absoluteFontSizeActions() -> [UInt8] {
             actions.snapshot().compactMap {
                 if case .onboardingSetFontSize(let size) = $0 { return size }
                 return nil
@@ -1551,12 +1558,12 @@ struct FocusReplayWindowTests {
             fontActions() == ["Menlo", "Fira Code"]
         }
 
-        // 4. Rapid font size Up then Up on fontSizeDecrease with NO intermediate echo: 14 then 15.
+        // 4. Rapid font size Up then Up on fontSizeDecrease with NO intermediate echo: two relative increases.
         sendKey(keyCode: 48, chars: "\t") // fontSizeDecrease
         sendKey(keyCode: 126, chars: "\u{F700}")
         sendKey(keyCode: 126, chars: "\u{F700}")
-        try await waitUntil("rapid font size Up/Up; sizes=\(fontSizeActions())") {
-            fontSizeActions() == [14, 15]
+        try await waitUntil("rapid font size Up/Up; adjusts=\(fontSizeAdjustActions())") {
+            fontSizeAdjustActions() == [0x01, 0x01] && absoluteFontSizeActions().isEmpty
         }
 
         // 5. Tab to Skip: Return forwards to BEAM (Finish) instead of cancelling/skipping.
@@ -1585,8 +1592,9 @@ struct FocusReplayWindowTests {
         try await waitUntil("Return on Skip forwarded; returns=\(returnCount())") {
             returnCount() == 3
         }
-        // Tabbing through untouched fontSizeField must NOT undo the pending 14 -> 15 adjustments.
-        #expect(fontSizeActions() == [14, 15])
+        // Tabbing through untouched fontSizeField must NOT emit an absolute size override.
+        #expect(fontSizeAdjustActions() == [0x01, 0x01])
+        #expect(absoluteFontSizeActions().isEmpty)
         #expect(!actions.snapshot().contains(.onboardingSkip))
         #expect(!actions.snapshot().contains(.onboardingCancel))
 
@@ -1650,7 +1658,14 @@ struct FocusReplayWindowTests {
             }
         }
 
-        func fontSizeActions() -> [UInt8] {
+        func fontSizeAdjustActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .fontSizeAdjust(let direction) = $0 { return direction }
+                return nil
+            }
+        }
+
+        func absoluteFontSizeActions() -> [UInt8] {
             actions.snapshot().compactMap {
                 if case .onboardingSetFontSize(let size) = $0 { return size }
                 return nil
@@ -1693,7 +1708,7 @@ struct FocusReplayWindowTests {
             themeActions() == ["catppuccin_latte", "catppuccin_frappe", "catppuccin_latte"]
         }
 
-        // 2. Consecutive Space activations on `+` stepper button without echo increment 13 -> 14 -> 15 and update field text.
+        // 2. Consecutive Space activations on `+` stepper button without echo emit relative increases and update field text.
         // theme 1 (Latte) -> theme 2(1) -> ligatures(2) -> fontPicker(3) -> fontSizeDecrease(4) -> fontSizeField(5) -> fontSizeIncrease(6)
         for _ in 0..<6 {
             sendKey(keyCode: 48, chars: "\t")
@@ -1702,11 +1717,146 @@ struct FocusReplayWindowTests {
         }
         sendKey(keyCode: 49, chars: " ")
         sendKey(keyCode: 49, chars: " ")
-        try await waitUntil("consecutive + stepper increments without echo; sizes=\(fontSizeActions())") {
-            guard fontSizeActions() == [14, 15],
+        try await waitUntil("consecutive + stepper increments without echo; adjusts=\(fontSizeAdjustActions())") {
+            guard fontSizeAdjustActions() == [0x01, 0x01],
+                  absoluteFontSizeActions().isEmpty,
                   let field = findField(in: host, identifier: "onboarding.fontSize") else { return false }
             return field.stringValue == "15"
         }
+    }
+
+    @Test("Mixing ⌘+ menu zoom and Setup + stepper without echo applies both relative increments to 15 pt")
+    func onboardingMixedMenuZoomAndStepperSavesBothIncrements() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_mixed_zoom_stepper")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let initialSize: UInt8 = 13
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: initialSize
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Focus `+` stepper: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease
+        for tabIndex in 0..<8 {
+            if tabIndex == 7 {
+                try await waitUntil("fontSizeField became first responder") {
+                    window.firstResponder is NSTextView
+                }
+            }
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        // Wire menu ⌘+ to emit .fontSizeAdjust(direction: 0x01) with NO snapshot echo before clicking `+` and Return.
+        final class MenuZoomTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomIn(_ sender: Any?) { onAdjust(0x01) }
+        }
+        let target = MenuZoomTarget { direction in
+            actions.append(.fontSizeAdjust(direction: direction))
+        }
+        let menu = NSMenu(title: "View")
+        let incItem = NSMenuItem(title: "Increase Font Size", action: #selector(MenuZoomTarget.zoomIn(_:)), keyEquivalent: "+")
+        incItem.keyEquivalentModifierMask = .command
+        incItem.target = target
+        menu.addItem(incItem)
+
+        let cmdPlus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "+", charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24
+        ))
+
+        // ⌘+ then Space on `+` then Return (Finish) with zero intermediate BEAM snapshot.
+        #expect(menu.performKeyEquivalent(with: cmdPlus))
+        sendKey(keyCode: 49, chars: " ")
+        sendKey(keyCode: 36, chars: "\r")
+
+        try await waitUntil("two relative increments and Return sent; actions=\(actions.snapshot())") {
+            let snap = actions.snapshot()
+            let adjusts = snap.compactMap { action -> UInt8? in
+                if case .fontSizeAdjust(let dir) = action { return dir }
+                return nil
+            }
+            let returns = snap.filter {
+                if case .keyPress(let cp, let mods, _, _) = $0 { return cp == 13 && mods == 0 }
+                return false
+            }.count
+            return adjusts == [0x01, 0x01] && returns == 1
+        }
+
+        // Replay the exact outbound stream through BEAM semantics and verify Finish saves 15 pt.
+        var replayedSize = Int(initialSize)
+        for action in actions.snapshot() {
+            switch action {
+            case .fontSizeAdjust(let dir):
+                if dir == 0x01 {
+                    replayedSize = min(OnboardingView.maxFontSize, replayedSize + 1)
+                } else if dir == 0x00 {
+                    replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
+                }
+            case .onboardingSetFontSize(let absolute):
+                replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
+            default:
+                break
+            }
+        }
+        #expect(replayedSize == 15)
     }
 
     @Test("Onboarding ⌘+ and ⌘- view menu zoom updates the stepper and code sample")

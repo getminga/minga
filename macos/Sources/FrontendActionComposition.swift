@@ -152,6 +152,7 @@ nonisolated public enum FrontendActionComposition {
         case .customFontFocus(let focused): .onboardingCustomFontFocus(focused: focused)
         case .customFontChange(let text): .onboardingCustomFontChange(text: text)
         case .setFontSize(let size): .onboardingSetFontSize(fontSize: size)
+        case .adjustFontSize(let direction): .fontSizeAdjust(direction: direction)
         case .setFontLigatures(let enabled): .onboardingSetFontLigatures(enabled: enabled)
         case .copyConfigPreview: .onboardingCopyConfigPreview
         case .setAvailableFonts(let families): .onboardingSetAvailableFonts(families: families)

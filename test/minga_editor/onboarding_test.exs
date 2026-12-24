@@ -171,6 +171,16 @@ defmodule MingaEditor.OnboardingTest do
       assert OnboardingBuilder.build_model(current_onboarding(st), nil, :macos).appearance.font_size ==
                current_onboarding(st).rollback_snapshot.font_size
 
+      # Two consecutive relative increments from 13 pt (mixing menu zoom and stepper) save 15 pt on Finish.
+      writer = start_supervised!({Writer, name: nil})
+      st = OnboardingCommands.set_font_size(st, 13)
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 15
+      config_path = current_onboarding(st).config_path
+      _st = OnboardingCommands.finish(st, writer_server: writer)
+      assert File.read!(config_path) =~ "set :font_size, 15"
+
       st = OnboardingCommands.set_custom_font_change(st, "sf mono")
       assert current_onboarding(st).custom_font_status == :found
       assert Onboarding.effective_font_family(current_onboarding(st)) == "sf mono"

@@ -96,6 +96,8 @@ struct OnboardingViewTests {
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontFocus(true)) == .onboardingCustomFontFocus(focused: true))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontChange("Input Mono")) == .onboardingCustomFontChange(text: "Input Mono"))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontSize(14)) == .onboardingSetFontSize(fontSize: 14))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0x01)) == .fontSizeAdjust(direction: 0x01))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0x00)) == .fontSizeAdjust(direction: 0x00))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontLigatures(false)) == .onboardingSetFontLigatures(enabled: false))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.copyConfigPreview) == .onboardingCopyConfigPreview)
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAvailableFonts("Menlo\nMonaco")) == .onboardingSetAvailableFonts(families: "Menlo\nMonaco"))
