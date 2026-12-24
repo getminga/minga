@@ -1708,7 +1708,7 @@ struct FocusReplayWindowTests {
             themeActions() == ["catppuccin_latte", "catppuccin_frappe", "catppuccin_latte"]
         }
 
-        // 2. Consecutive Space activations on `+` stepper button without echo emit relative increases and update field text.
+        // 2. Consecutive Space activations on `+` stepper button without echo emit relative increases; field shows committed BEAM size until echo arrives.
         // theme 1 (Latte) -> theme 2(1) -> ligatures(2) -> fontPicker(3) -> fontSizeDecrease(4) -> fontSizeField(5) -> fontSizeIncrease(6)
         for _ in 0..<6 {
             sendKey(keyCode: 48, chars: "\t")
@@ -1721,7 +1721,148 @@ struct FocusReplayWindowTests {
             guard fontSizeAdjustActions() == [0x01, 0x01],
                   absoluteFontSizeActions().isEmpty,
                   let field = findField(in: host, identifier: "onboarding.fontSize") else { return false }
-            return field.stringValue == "15"
+            return field.stringValue == "13"
+        }
+
+        // Applying the BEAM echo updates the displayed stepper field to 15.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_latte",
+            fontSize: 15
+        ))
+        try await waitUntil("committed BEAM echo updated field to 15") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "15"
+        }
+    }
+
+    @Test("Opposite font adjustments coalesced at 71 pt keep stepper displaying 71 and + enabled")
+    func onboardingOppositeFontAdjustmentsCoalescedAtBoundaryKeepStepperSynced() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_boundary_coalesce")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 71
+        ))
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func adjustActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .fontSizeAdjust(let dir) = $0 { return dir }
+                return nil
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted at 71 pt") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "71"
+        }
+
+        // Focus `+` stepper: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease
+        for tabIndex in 0..<8 {
+            if tabIndex == 7 {
+                try await waitUntil("fontSizeField became first responder") {
+                    window.firstResponder is NSTextView
+                }
+            }
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        final class MenuZoomOutTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomOut(_ sender: Any?) { onAdjust(0x00) }
+        }
+        let target = MenuZoomOutTarget { direction in
+            actions.append(.fontSizeAdjust(direction: direction))
+        }
+        let menu = NSMenu(title: "View")
+        let decItem = NSMenuItem(title: "Decrease Font Size", action: #selector(MenuZoomOutTarget.zoomOut(_:)), keyEquivalent: "-")
+        decItem.keyEquivalentModifierMask = .command
+        decItem.target = target
+        menu.addItem(decItem)
+
+        let cmdMinus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "-", charactersIgnoringModifiers: "-", isARepeat: false, keyCode: 27
+        ))
+
+        // Press Space on `+` (71 -> 72), then ⌘- (72 -> 71) with NO intermediate 72 pt frame.
+        sendKey(keyCode: 49, chars: " ")
+        #expect(menu.performKeyEquivalent(with: cmdMinus))
+
+        // Present only the final coalesced 71 pt snapshot.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 71
+        ))
+        try await waitUntil("stepper stayed at 71 with [0x01, 0x00]; adjusts=\(adjustActions())") {
+            adjustActions() == [0x01, 0x00]
+                && findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "71"
+        }
+
+        // `+` remains enabled and in keyboard focus, so pressing Space emits another relative increase.
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("subsequent + Space emitted third adjust; adjusts=\(adjustActions())") {
+            adjustActions() == [0x01, 0x00, 0x01]
         }
     }
 
