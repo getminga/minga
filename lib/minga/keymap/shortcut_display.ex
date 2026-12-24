@@ -24,6 +24,9 @@ defmodule Minga.Keymap.ShortcutDisplay do
   defguardp is_named_cua_key(cp)
             when cp in @named_cua_codepoints or cp in 57_350..57_353 or cp in 57_360..57_376
 
+  # MingaEditor.Input.Interrupt consumes {?g, @ctrl} and {7, 0} in overlay_handlers before scoped dispatch.
+  defguardp is_interrupt_key(key) when key == {?g, @ctrl} or key == {7, 0}
+
   # Cmd+key chords intercepted by macOS menus (EditorFocusPolicy.shouldYieldSystemCommandShortcut)
   # or by EditorNSView+Keyboard.swift (Cmd+V paste, Cmd+G Find Pasteboard) before key dispatch.
   # Uppercase N/P/R/S/Z reflect [.command, .shift] menu shortcuts after Shift stripping.
@@ -91,11 +94,34 @@ defmodule Minga.Keymap.ShortcutDisplay do
   defp format_vim(nil, _command), do: ""
 
   defp format_vim(%Bindings.Node{} = leader_trie, command) do
-    case Bindings.sequences_for_command(leader_trie, command) do
-      [keys | _longer] -> Bindings.format_sequence([Defaults.leader_key() | keys])
-      [] -> ""
+    leader_trie
+    |> Bindings.sequences_for_command(command)
+    |> Enum.find(&reachable_vim_sequence?(leader_trie, &1, command))
+    |> case do
+      nil -> ""
+      keys -> Bindings.format_sequence([Defaults.leader_key() | keys])
     end
   end
+
+  # Live dispatch fires the command on the first intermediate node that carries one (Bindings.lookup/2),
+  # shadowing deeper sequences underneath it, and Input.Interrupt consumes C-g before which-key/mode.
+  @spec reachable_vim_sequence?(Bindings.node_t(), [Bindings.key()], command()) :: boolean()
+  defp reachable_vim_sequence?(node, [key], command) do
+    not is_interrupt_key(key) and Bindings.lookup(node, key) == {:command, command}
+  end
+
+  defp reachable_vim_sequence?(node, [key | rest], command) do
+    if is_interrupt_key(key) do
+      false
+    else
+      case Bindings.lookup(node, key) do
+        {:prefix, child} -> reachable_vim_sequence?(child, rest, command)
+        _other -> false
+      end
+    end
+  end
+
+  defp reachable_vim_sequence?(_node, [], _command), do: false
 
   @spec format_cua(command(), platform(), [format_opt()]) :: String.t()
   defp format_cua(command, :macos, _opts) when is_map_key(@cua_desktop_shortcuts, command) do
@@ -151,6 +177,8 @@ defmodule Minga.Keymap.ShortcutDisplay do
   #   routes Option+printable through AppKit IME, lowercases shifted Control letters, strips Shift
   #   on Command+printable chords, and yields system/menu Command chords before dispatch.
   @spec reachable_cua_key?(Bindings.key(), platform()) :: boolean()
+  defp reachable_cua_key?(key, _platform) when is_interrupt_key(key), do: false
+
   defp reachable_cua_key?({cp, mods}, :macos) when is_named_cua_key(cp) do
     is_integer(mods)
   end

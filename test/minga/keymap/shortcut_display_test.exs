@@ -35,6 +35,21 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       assert ShortcutDisplay.format(remapped, :git_status, :vim, :gtk4) == "SPC g g"
       assert ShortcutDisplay.format(nil, :find_file, :vim, :macos) == ""
     end
+
+    test "skips Vim sequences shadowed by a command on an intermediate prefix key" do
+      shadowed =
+        Defaults.leader_trie()
+        |> Bindings.bind([{?p, 0}], :new_buffer, "New buffer")
+
+      assert ShortcutDisplay.format(shadowed, :project_new, :vim, :macos) == ""
+      assert ShortcutDisplay.format(shadowed, :project_new, :vim, :gtk4) == ""
+
+      with_fallback =
+        shadowed
+        |> Bindings.bind([{?n, 0}, {?p, 0}], :project_new, "New project")
+
+      assert ShortcutDisplay.format(with_fallback, :project_new, :vim, :macos) == "SPC n p"
+    end
   end
 
   describe "cua editing model" do
@@ -241,6 +256,36 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
                cua_trie: reachable_fallback_trie,
                cua_overrides: reachable_fallback_overrides
              ) == "⌘↩"
+    end
+
+    test "ignores global C-g interrupt chord in {:editor, :cua} on both platforms" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-g", :keep_minga_change, "Keep")
+
+      opts = [
+        cua_trie: Scope.keymap_node(:editor, :cua, keymap_server: keymap),
+        cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      ]
+
+      # C-g is consumed by Input.Interrupt before scoped dispatch, so reachable defaults remain
+      assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :macos, opts) == "⌘↩"
+      assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :gtk4, opts) == "⌃↩"
+
+      displaced_trie =
+        Scope.Editor.keymap(:cua, [])
+        |> Bindings.bind([{13, 0x08}], :newline, "Newline")
+        |> Bindings.bind([{13, 0x02}], :newline, "Newline")
+        |> Bindings.bind([{?g, 0x02}], :keep_minga_change, "Keep")
+
+      displaced_overrides =
+        Bindings.bind(Bindings.new(), [{?g, 0x02}], :keep_minga_change, "Keep")
+
+      for platform <- [:macos, :gtk4] do
+        assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, platform,
+                 cua_trie: displaced_trie,
+                 cua_overrides: displaced_overrides
+               ) == ""
+      end
     end
 
     test "ignores unreachable multi-key bindings in {:editor, :cua} when the default is displaced" do

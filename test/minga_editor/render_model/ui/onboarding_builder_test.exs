@@ -320,6 +320,28 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
       assert {"Keep or reject Minga's edit at cursor", "⌘↩ / ⌘⌫"} in preview_keys(macos)
       assert {"keep edit", "⌘↩"} in option_hints(macos, :cua)
     end
+
+    test "leaves Vim preview blank when SPC p shadows SPC p n and ignores C-g in {:editor, :cua}" do
+      keymap = start_keymap()
+      :ok = Active.bind(keymap, :normal, "SPC p", :new_buffer, "New buffer")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-g", :keep_minga_change, "Keep")
+
+      vim_model =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :vim), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", ""} in preview_keys(vim_model)
+      assert {"New project", ""} in palette_keys(vim_model)
+      assert {"keep edit", "⌃↩"} in option_hints(vim_model, :cua)
+
+      cua_macos =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :macos)
+        )
+
+      assert {"Keep or reject Minga's edit at cursor", "⌘↩ / ⌘⌫"} in preview_keys(cua_macos)
+    end
   end
 
   describe "built-in Vim and CUA previews across platforms" do
