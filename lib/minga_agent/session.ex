@@ -18276,7 +18276,13 @@ defmodule MingaAgent.Session do
 
     case maybe_start_provider_result(updated) do
       {restarted, :ok} ->
-        commit_working_folder_change(state, restarted, previous_provider_running?, new_folder, new_root)
+        commit_working_folder_change(
+          state,
+          restarted,
+          previous_provider_running?,
+          new_folder,
+          new_root
+        )
 
       {failed, {:error, reason}} ->
         restored = rollback_working_folder_change(failed, state, previous_provider_running?)

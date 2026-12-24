@@ -51,7 +51,9 @@ defmodule MingaEditor.UI.Prompt.MoveToProjectConfirm do
   defp pending_from(%{pending: pending}, _state) when is_map(pending), do: pending
 
   defp pending_from(_context, %{
-         shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{context: %{pending: pending}}}}}}
+         shell_runtime: %{
+           state: %{modal: {:prompt, %{prompt_ui: %{context: %{pending: pending}}}}}
+         }
        })
        when is_map(pending),
        do: pending

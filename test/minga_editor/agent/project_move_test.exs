@@ -60,17 +60,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     |> Conversations.open_in_split(session_id)
   end
 
-  defp settle_events(state) do
-    receive do
-      {:project_move_event, event} ->
-        state
-        |> ProjectMove.receive_event(event)
-        |> settle_events()
-    after
-      100 -> state
-    end
-  end
-
   defp await_event(state) do
     assert_receive {:project_move_event, event}
     ProjectMove.receive_event(state, event)
@@ -81,6 +70,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       tmp_dir: dir
     } do
       state = make_state(dir)
+
       # Outside ExUnit's tmp/<ModuleTest>/ path, which Project skips when persisting known_projects.
       outside =
         Path.join(System.tmp_dir!(), "minga-new-proj-#{System.unique_integer([:positive])}")
@@ -322,10 +312,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session) == scratch
       assert File.exists?(proto)
       refute File.exists?(Path.join(canon_target, "keep-me.ex"))
+
       refute Enum.any?(Session.messages(session), fn
                {:system, text, _} -> text =~ "Working folder changed to"
                _ -> false
              end)
+
       refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
     end
 
@@ -392,13 +384,23 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       id_b = "session-tool-b-#{System.unique_integer([:positive])}"
       {:scratch, dir_a} = scratch_a = WorkingFolder.scratch(id_a)
       {:scratch, dir_b} = scratch_b = WorkingFolder.scratch(id_b)
-      on_exit(fn -> File.rm_rf(dir_a); File.rm_rf(dir_b) end)
+
+      on_exit(fn ->
+        File.rm_rf(dir_a)
+        File.rm_rf(dir_b)
+      end)
 
       session_a =
-        start_session(session_id: id_a, provider_opts: [working_folder: scratch_a, project_root: dir_a])
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: scratch_a, project_root: dir_a]
+        )
 
       session_b =
-        start_session(session_id: id_b, provider_opts: [working_folder: scratch_b, project_root: dir_b])
+        start_session(
+          session_id: id_b,
+          provider_opts: [working_folder: scratch_b, project_root: dir_b]
+        )
 
       target_a = Path.join(dir, "proj-tool-a")
       target_b = Path.join(dir, "proj-tool-b")
@@ -419,7 +421,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         state
         |> Conversations.update(id_a, &Conversation.set_status(&1, :idle))
         |> ProjectMove.run_pending_if_idle(session_a, :idle)
-        |> settle_events()
+        |> await_event()
+        |> await_event()
 
       {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
       assert Session.working_folder(session_a) == {:project, canon_a}
@@ -440,7 +443,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         requeued
         |> Conversations.update(id_b, &Conversation.set_status(&1, :error))
         |> ProjectMove.run_pending_if_idle(session_b, :error)
-        |> settle_events()
+        |> await_event()
+        |> await_event()
 
       {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
       assert Session.working_folder(session_b) == {:project, canon_b}
@@ -470,7 +474,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                "Stop the current turn before moving this chat."
 
       assert ProjectMove.busy_message() == "Stop the current turn before moving this chat."
-      assert MoveTool.format_error(:session_busy) == "Stop the current turn before moving this chat."
+
+      assert MoveTool.format_error(:session_busy) ==
+               "Stop the current turn before moving this chat."
     end
 
     test "refuses move when the session has unreviewed edits in an open buffer", %{tmp_dir: dir} do

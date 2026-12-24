@@ -806,7 +806,9 @@ defmodule MingaAgent.WorkingFolderTest do
       {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
       canonical_missing = Path.join(canonical_dir, "nested/new-app")
 
-      assert WorkingFolder.validate_move_target(existing) == {:ok, {:existing, canonical_existing}}
+      assert WorkingFolder.validate_move_target(existing) ==
+               {:ok, {:existing, canonical_existing}}
+
       assert WorkingFolder.validate_move_target(missing) == {:ok, {:create, canonical_missing}}
       assert {:error, {:not_a_directory, _}} = WorkingFolder.validate_move_target(file)
       assert {:error, :invalid_path} = WorkingFolder.validate_move_target("")
