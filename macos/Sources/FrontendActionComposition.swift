@@ -138,6 +138,26 @@ nonisolated public enum FrontendActionComposition {
         }
     }
 
+    public static func outbound(_ action: OnboardingView.Action) -> OutboundAction {
+        switch action {
+        case .selectStep(let stepID): .onboardingSelectStep(stepID: stepID)
+        case .next: .onboardingNext
+        case .back: .onboardingBack
+        case .finish: .onboardingFinish
+        case .skip: .onboardingSkip
+        case .cancel: .onboardingCancel
+        case .setEditingModel(let model): .onboardingSetEditingModel(editingModel: model)
+        case .setTheme(let themeID): .onboardingSetTheme(themeID: themeID)
+        case .setFontFamily(let family): .onboardingSetFontFamily(fontFamily: family)
+        case .customFontFocus(let focused): .onboardingCustomFontFocus(focused: focused)
+        case .customFontChange(let text): .onboardingCustomFontChange(text: text)
+        case .setFontSize(let size): .onboardingSetFontSize(fontSize: size)
+        case .setFontLigatures(let enabled): .onboardingSetFontLigatures(enabled: enabled)
+        case .copyConfigPreview: .onboardingCopyConfigPreview
+        case .setAvailableFonts(let families): .onboardingSetAvailableFonts(families: families)
+        }
+    }
+
     public static func outbound(_ action: StatusBarView.Action) -> OutboundAction {
         switch action {
         case .executeCommand(let name): .executeCommand(name: name)

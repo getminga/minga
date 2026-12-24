@@ -647,6 +647,10 @@ defmodule Minga.Test.Storyboard.Render do
        when id in ["start.empty", "start.open_dir.home"],
        do: [macos_target(@home_wrap_macos_size), macos_target(@compact_macos_size)]
 
+  defp extra_targets(id)
+       when id in ["start.onboarding.keys", "start.onboarding.appearance"],
+       do: [macos_target(@compact_macos_size)]
+
   defp extra_targets(_id), do: []
 
   @spec standard_sizes() :: [target()]

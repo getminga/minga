@@ -98,6 +98,13 @@ class Scale:
         self.home_chats_min_height = _spacing_expr(self.points, home_block, "chatsMinHeight")
         self.home_action_height = _spacing_expr(self.points, home_block, "actionHeight")
         self.home_dialog_max_width = _spacing_expr(self.points, home_block, "dialogMaxWidth")
+        onboarding_block = re.search(r"enum OnboardingMetrics \{(.*?)\n\}", swift, re.S).group(1)
+        self.onboarding_max_width = _spacing_expr(self.points, onboarding_block, "maxWidth")
+        self.onboarding_collapse_width = _spacing_expr(self.points, onboarding_block, "collapseWidth")
+        self.onboarding_header_height = _spacing_expr(self.points, onboarding_block, "headerHeight")
+        self.onboarding_segmented_height = _spacing_expr(self.points, onboarding_block, "segmentedHeight")
+        self.onboarding_button_height = _spacing_expr(self.points, onboarding_block, "buttonHeight")
+        self.onboarding_secondary_button_height = _spacing_expr(self.points, onboarding_block, "secondaryButtonHeight")
 
     def step(self, metric):
         """The spacing step a part metric names in the Swift views (whichKeyColumnGap -> panel)."""
@@ -538,6 +545,59 @@ def home(audit, frame, parts, mac):
                     audit.flag(frame, part_name, "inside dialog", dialog["frame"], item["frame"])
 
 
+def onboarding(audit, frame, parts, mac):
+    """Servus. onboarding wizard metrics (docs/design/anatomy.md)."""
+    if not mac:
+        return
+    shells = [p for p in by_part(parts, "onboarding.shell") if not p.get("missing")]
+    if not shells:
+        return
+    scale = audit.scale
+    pane_width = int(str(frame["size"]).split("x")[0])
+    is_narrow = pane_width < scale.onboarding_collapse_width
+
+    for header in [p for p in by_part(parts, "onboarding.previewHeader") if not p.get("missing")]:
+        audit.check(frame, "onboarding.previewHeader", "header height", scale.onboarding_header_height, header["frame"][3], MAC_TOLERANCE)
+    for header in [p for p in by_part(parts, "onboarding.sampleHeader") if not p.get("missing")]:
+        audit.check(frame, "onboarding.sampleHeader", "header height", scale.onboarding_header_height, header["frame"][3], MAC_TOLERANCE)
+    for stepper in [p for p in by_part(parts, "onboarding.fontStepper") if not p.get("missing")]:
+        audit.check(frame, "onboarding.fontStepper", "segmented height", scale.onboarding_segmented_height, stepper["frame"][3], MAC_TOLERANCE)
+    for btn in [p for p in by_part(parts, "onboarding.next") if not p.get("missing")]:
+        audit.check(frame, "onboarding.next", "button height", scale.onboarding_button_height, btn["frame"][3], MAC_TOLERANCE)
+    for btn in [p for p in by_part(parts, "onboarding.back") if not p.get("missing")]:
+        audit.check(frame, "onboarding.back", "button height", scale.onboarding_secondary_button_height, btn["frame"][3], MAC_TOLERANCE)
+
+    bodies = [p for p in by_part(parts, "onboarding.body") if not p.get("missing")]
+    footers = [p for p in by_part(parts, "onboarding.footer") if not p.get("missing")]
+    for body in bodies:
+        _, by, _, bh = body["frame"]
+        for footer in footers:
+            _, fy, _, _ = footer["frame"]
+            if by + bh > fy + MAC_TOLERANCE:
+                audit.flag(frame, "onboarding.footer", "zero body overlap", f"body maxY <= {fy}", by + bh)
+
+    subtitles = [p for p in by_part(parts, "onboarding.subtitle") if not p.get("missing")]
+    if is_narrow and subtitles:
+        audit.flag(frame, "onboarding.subtitle", "hidden when narrow", f"hidden below {scale.onboarding_collapse_width}", "visible")
+
+    for form_name, preview_name in (
+        ("onboarding.keysForm", "onboarding.keysPreview"),
+        ("onboarding.appearanceForm", "onboarding.appearancePreview"),
+    ):
+        forms = [p for p in by_part(parts, form_name) if not p.get("missing")]
+        previews = [p for p in by_part(parts, preview_name) if not p.get("missing")]
+        for form in forms:
+            fx, fy, fw, fh = form["frame"]
+            for preview in previews:
+                px, py, _, _ = preview["frame"]
+                if is_narrow:
+                    if py + MAC_TOLERANCE < fy + fh:
+                        audit.flag(frame, preview_name, "stacked below form", f"preview minY >= {fy + fh}", py)
+                else:
+                    if px + MAC_TOLERANCE < fx + fw:
+                        audit.flag(frame, preview_name, "beside form", f"preview minX >= {fx + fw}", px)
+
+
 def same_component(audit):
     for (frontend, theme, size, part, rule), values in audit.metrics.items():
         if len(set(values.values())) > 1:
@@ -623,6 +683,7 @@ def run_audit(out, frontends, chosen=None):
             queue_header(audit, frame, parts, mac)
             pane_headers(audit, frame, parts, mac)
             home(audit, frame, parts, mac)
+            onboarding(audit, frame, parts, mac)
             act_menu(audit, frame, parts, export.get("samples", []), mac)
             fold_summary(audit, frame, parts, export.get("samples", []), mac)
     same_component(audit)

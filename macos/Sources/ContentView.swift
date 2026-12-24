@@ -1407,6 +1407,13 @@ public struct ContentView<EditorSurface: View>: View {
             bottomInset: notificationCenterBottomInset(input)
         )
 
+        OnboardingView(
+            state: input.onboardingState,
+            sendAction: translatedAction(FrontendActionComposition.outbound)
+        )
+        .padding(.top, chrome.titleBarHeight)
+        .padding(.bottom, StatusBarView.height)
+
         NewProjectModalView(
             state: input.newProjectModalState,
             sendAction: translatedAction(FrontendActionComposition.outbound)

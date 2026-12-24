@@ -213,6 +213,16 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return oversizedString(text, limit: Int(UInt16.max))
         case .newProjectModalChange(let pathText):
             return oversizedString(pathText, limit: Int(UInt16.max))
+        case .onboardingSelectStep(let stepID):
+            return oversizedString(stepID, limit: Int(UInt8.max))
+        case .onboardingSetTheme(let themeID):
+            return oversizedString(themeID, limit: Int(UInt16.max))
+        case .onboardingSetFontFamily(let fontFamily):
+            return oversizedString(fontFamily, limit: Int(UInt16.max))
+        case .onboardingCustomFontChange(let text):
+            return oversizedString(text, limit: Int(UInt16.max))
+        case .onboardingSetAvailableFonts(let families):
+            return oversizedString(families, limit: Int(UInt16.max))
         case .taskReviewAction(_, let generation, let offer, let intent):
             guard generation != 0 else { return .invalidPayload("Review generation is missing") }
             switch intent {
@@ -450,6 +460,9 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .actMenuAction, .actMenuKey, .reviewRibbonAct, .actMenuTarget(.picker), .actMenuTarget(.fold),
              .emptyStateComposerFocus, .emptyStateComposerSubmit, .emptyStateComposerInsertNewline,
              .emptyStatePickModel, .emptyStateReview, .newProjectModalSubmit, .newProjectModalCancel,
+             .onboardingNext, .onboardingBack, .onboardingFinish, .onboardingSkip, .onboardingCancel,
+             .onboardingSetEditingModel, .onboardingCustomFontFocus, .onboardingSetFontSize,
+             .onboardingSetFontLigatures, .onboardingCopyConfigPreview,
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,

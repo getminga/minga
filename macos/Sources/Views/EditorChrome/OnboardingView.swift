@@ -1,0 +1,1814 @@
+/// Three-zone `Servus.` first-run and `:setup` onboarding wizard matching `design/boards/Chrome_Onboarding_Core.dc.html` (#6096).
+///
+/// Renders only the steps provided by `OnboardingState` (2 steps in Slice 1, expanding to 5 in later slices).
+/// All layout metrics come from `OnboardingMetrics`, `Spacing`, `Radius`, and `Typography`; all colours come from
+/// shipping `ThemeColors` roles with zero colour literals and zero `@Environment(\.colorScheme)` branching.
+
+import AppKit
+import CoreText
+import MingaProtocol
+import SwiftUI
+
+public struct OnboardingView: View {
+    public enum Action: Equatable, Sendable {
+        case selectStep(String)
+        case next
+        case back
+        case finish
+        case skip
+        case cancel
+        case setEditingModel(UInt8)
+        case setTheme(String)
+        case setFontFamily(String)
+        case customFontFocus(Bool)
+        case customFontChange(String)
+        case setFontSize(UInt8)
+        case setFontLigatures(Bool)
+        case copyConfigPreview
+        case setAvailableFonts(String)
+    }
+
+    public static let minFontSize: Int = 6
+    public static let maxFontSize: Int = 72
+    public static let nerdFontFamily: String = "Symbols Nerd Font Mono"
+
+    public let state: OnboardingState
+    public let sendAction: ViewActionHandler<Action>?
+
+    @Environment(\.themeColors) private var theme
+    @State private var didReportFonts = false
+    @State private var hoveredChoiceID: UInt8?
+    @State private var hoveredThemeID: String?
+
+    public init(state: OnboardingState, sendAction: ViewActionHandler<Action>?) {
+        self.state = state
+        self.sendAction = sendAction
+    }
+
+    /// Discovers installed monospace font families on macOS using `NSFontManager`, sorted case-insensitively.
+    public static func discoverMonospaceFonts() -> [String] {
+        let manager = NSFontManager.shared
+        var seen = Set<String>()
+        var families: [String] = []
+        for family in manager.availableFontFamilies {
+            let trimmed = family.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            guard let members = manager.availableMembers(ofFontFamily: trimmed),
+                  let first = members.first,
+                  let psName = first.first as? String,
+                  let font = NSFont(name: psName, size: Typography.Step.body.rawValue) else {
+                continue
+            }
+            let isFixedPitch = manager.traits(of: font).contains(.fixedPitchFontMask)
+                || font.isFixedPitch
+            guard isFixedPitch else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                families.append(trimmed)
+            }
+        }
+        return families.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    public var body: some View {
+        if state.visible,
+           let header = state.header,
+           let keys = state.keys,
+           let appearance = state.appearance,
+           let nav = state.nav {
+            GeometryReader { proxy in
+                let paneWidth = proxy.size.width
+                let isNarrow = paneWidth < OnboardingMetrics.collapseWidth
+                let availableInner = max(0, paneWidth - OnboardingMetrics.shellPaddingH * 2)
+                let contentWidth = min(availableInner, OnboardingMetrics.maxWidth)
+
+                VStack(spacing: 0) {
+                    OnboardingHeaderZone(
+                        state: state,
+                        header: header,
+                        nav: nav,
+                        contentWidth: contentWidth,
+                        isNarrow: isNarrow,
+                        sendAction: sendAction
+                    )
+
+                    ScrollView(.vertical) {
+                        Group {
+                            if activeStepID == "appearance" {
+                                OnboardingAppearanceStepView(
+                                    appearance: appearance,
+                                    configPreviewLines: state.configPreviewLines,
+                                    contentWidth: contentWidth,
+                                    isNarrow: isNarrow,
+                                    hoveredThemeID: $hoveredThemeID,
+                                    sendAction: sendAction
+                                )
+                            } else {
+                                OnboardingKeysStepView(
+                                    keys: keys,
+                                    contentWidth: contentWidth,
+                                    isNarrow: isNarrow,
+                                    hoveredChoiceID: $hoveredChoiceID,
+                                    sendAction: sendAction
+                                )
+                            }
+                        }
+                        .frame(width: contentWidth, alignment: .leading)
+                        .padding(.horizontal, OnboardingMetrics.shellPaddingH)
+                        .padding(.top, OnboardingMetrics.bodyPaddingTop)
+                        .padding(.bottom, OnboardingMetrics.bodyPaddingBottom)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    .scrollIndicators(.never)
+                    .anatomyPart("onboarding.body")
+
+                    OnboardingFooterZone(
+                        state: state,
+                        nav: nav,
+                        contentWidth: contentWidth,
+                        sendAction: sendAction
+                    )
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.roleColor(.surface))
+                .anatomyPart("onboarding.shell")
+            }
+            .onAppear {
+                guard !didReportFonts else { return }
+                didReportFonts = true
+                let families = Self.discoverMonospaceFonts().joined(separator: "\n")
+                sendAction?(.setAvailableFonts(families))
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("\(Voice.welcome) setup")
+        }
+    }
+
+    private var activeStepID: String {
+        let index = Int(state.stepIndex)
+        guard state.steps.indices.contains(index) else { return "keys" }
+        return state.steps[index].id
+    }
+}
+
+// MARK: - Header & Stepper Zone
+
+private struct OnboardingHeaderZone: View {
+    let state: OnboardingState
+    let header: OnboardingHeader
+    let nav: OnboardingNav
+    let contentWidth: CGFloat
+    let isNarrow: Bool
+    let sendAction: ViewActionHandler<OnboardingView.Action>?
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.lg) {
+            titleRow
+            if !header.saveError.isEmpty {
+                saveErrorBanner
+            }
+            if !state.steps.isEmpty {
+                OnboardingStepperView(
+                    steps: state.steps,
+                    activeIndex: Int(state.stepIndex),
+                    sendAction: sendAction
+                )
+            }
+        }
+        .frame(width: contentWidth, alignment: .leading)
+        .padding(.horizontal, OnboardingMetrics.shellPaddingH)
+        .padding(.top, OnboardingMetrics.headerPaddingTop)
+        .padding(.bottom, OnboardingMetrics.headerPaddingBottom)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .background(theme.roleColor(.surface))
+    }
+
+    private var titleRow: some View {
+        HStack(alignment: .lastTextBaseline, spacing: Spacing.lg) {
+            HStack(alignment: .firstTextBaseline, spacing: OnboardingMetrics.wordmarkGap) {
+                Text(verbatim: "minga")
+                    .font(serifItalicFont(size: OnboardingMetrics.wordmarkSize))
+                    .foregroundStyle(theme.roleColor(.minga))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .anatomyPart("onboarding.wordmark", text: "minga")
+
+                Text(verbatim: Voice.welcome)
+                    .font(serifItalicFont(size: OnboardingMetrics.greetingSize))
+                    .foregroundStyle(theme.roleColor(.text))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                if !isNarrow && !header.headerSubtitle.isEmpty {
+                    subtitleText
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .anatomyPart("onboarding.subtitle", text: header.headerSubtitle, font: .body)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !nav.skipLabel.isEmpty {
+                skipButton
+            }
+        }
+    }
+
+    private var subtitleText: some View {
+        let path = header.configPathDisplay
+        if !path.isEmpty, let range = header.headerSubtitle.range(of: path) {
+            let prefix = String(header.headerSubtitle[..<range.lowerBound])
+            let suffix = String(header.headerSubtitle[range.upperBound...])
+            let pathText = Text(path)
+                .font(Typography.font(.body, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+            return Text("\(prefix)\(pathText)\(suffix)")
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.roleColor(.textMuted))
+        }
+        return Text(header.headerSubtitle)
+            .font(Typography.font(.body))
+            .foregroundStyle(theme.roleColor(.textMuted))
+    }
+
+    private var skipButton: some View {
+        Button {
+            if nav.skipLabel == "Cancel" {
+                sendAction?(.cancel)
+            } else {
+                sendAction?(.skip)
+            }
+        } label: {
+            HStack(spacing: Spacing.md) {
+                Text(nav.skipLabel)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                if !nav.skipKey.isEmpty {
+                    OnboardingShortcutLabel(chord: nav.skipKey, color: theme.roleColor(.textMuted))
+                }
+            }
+            .padding(.horizontal, OnboardingMetrics.secondaryButtonPaddingH)
+            .frame(height: OnboardingMetrics.secondaryButtonHeight)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor(isEnabled: true)
+        .fixedSize(horizontal: true, vertical: false)
+        .anatomyPart("onboarding.skip", text: nav.skipLabel, font: .body)
+    }
+
+    private var saveErrorBanner: some View {
+        HStack(spacing: Spacing.md) {
+            StateMark(state: .failed, color: theme.roleColor(.failure))
+                .frame(width: Typography.Step.title.rawValue, height: Typography.Step.title.rawValue)
+            Text(header.saveError)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.roleColor(.failure))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, OnboardingMetrics.stepPaddingH)
+        .padding(.vertical, OnboardingMetrics.stepPaddingV)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            theme.roleColor(.failure).opacity(OnboardingMetrics.errorFillOpacity),
+            in: RoundedRectangle(cornerRadius: Radius.lg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .stroke(theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("onboarding.saveError", text: header.saveError, font: .body)
+    }
+
+    private func serifItalicFont(size: CGFloat) -> Font {
+        WordmarkFont.isAvailable
+            ? Font.custom(WordmarkFont.postScriptName, fixedSize: size)
+            : Font.system(size: size, design: .serif).italic()
+    }
+}
+
+private struct OnboardingStepperView: View {
+    let steps: [OnboardingStep]
+    let activeIndex: Int
+    let sendAction: ViewActionHandler<OnboardingView.Action>?
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.md) {
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                stepCard(index: index, step: step)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .anatomyPart("onboarding.stepper")
+    }
+
+    private func stepCard(index: Int, step: OnboardingStep) -> some View {
+        let isCurrent = index == activeIndex
+        let isCompleted = step.completed && !isCurrent
+        let cardOpacity: Double = isCurrent
+            ? OnboardingMetrics.stepOpacityCurrent
+            : (isCompleted ? OnboardingMetrics.stepOpacityCompleted : OnboardingMetrics.stepOpacityFuture)
+        let borderColor: Color = isCurrent
+            ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedBorderOpacity)
+            : (isCompleted
+                ? theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity)
+                : theme.roleColor(.border).opacity(OnboardingMetrics.futureBorderOpacity))
+
+        return Button {
+            sendAction?(.selectStep(step.id))
+        } label: {
+            HStack(spacing: OnboardingMetrics.previewRowPaddingV + Spacing.hairline) {
+                stepBadge(index: index, isCurrent: isCurrent, isCompleted: isCompleted)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(step.label)
+                        .font(Typography.font(.body, weight: .semibold))
+                        .foregroundStyle(isCurrent || isCompleted ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if !step.subtitle.isEmpty {
+                        Text(step.subtitle)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, OnboardingMetrics.stepPaddingH)
+            .padding(.vertical, OnboardingMetrics.stepPaddingV)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
+                    .stroke(borderColor, lineWidth: Spacing.pixel)
+            )
+            .opacity(cardOpacity)
+            .contentShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor(isEnabled: true)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .anatomyPart("onboarding.step", text: step.label, font: .body)
+    }
+
+    private func stepBadge(index: Int, isCurrent: Bool, isCompleted: Bool) -> some View {
+        ZStack {
+            if isCompleted {
+                Circle()
+                    .fill(theme.roleColor(.done))
+                Image(systemName: "checkmark")
+                    .font(Typography.font(.caption, weight: .bold))
+                    .foregroundStyle(theme.roleColor(.surfaceBar))
+            } else if isCurrent {
+                Circle()
+                    .fill(theme.roleColor(.focus))
+                Text(verbatim: "\(index + 1)")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.surfaceBar))
+            } else {
+                Circle()
+                    .fill(theme.roleColor(.surfaceBar))
+                Text(verbatim: "\(index + 1)")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+            }
+        }
+        .frame(width: OnboardingMetrics.stepCircleSize, height: OnboardingMetrics.stepCircleSize)
+    }
+}
+
+// MARK: - Step 1: Keys
+
+private struct OnboardingKeysStepView: View {
+    let keys: OnboardingKeysSection
+    let contentWidth: CGFloat
+    let isNarrow: Bool
+    @Binding var hoveredChoiceID: UInt8?
+    let sendAction: ViewActionHandler<OnboardingView.Action>?
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        if isNarrow {
+            VStack(alignment: .leading, spacing: OnboardingMetrics.columnGap) {
+                formColumn
+                previewCard
+            }
+        } else {
+            let usable = max(0, contentWidth - OnboardingMetrics.columnGap)
+            let ratioSum = OnboardingMetrics.columnLeadingRatio + OnboardingMetrics.columnTrailingRatio
+            let leftWidth = floor(usable * (OnboardingMetrics.columnLeadingRatio / ratioSum))
+            let rightWidth = max(0, usable - leftWidth)
+
+            HStack(alignment: .top, spacing: OnboardingMetrics.columnGap) {
+                formColumn
+                    .frame(width: leftWidth, alignment: .topLeading)
+                previewCard
+                    .frame(width: rightWidth, alignment: .topLeading)
+            }
+        }
+    }
+
+    private var formColumn: some View {
+        VStack(alignment: .leading, spacing: OnboardingMetrics.sectionGap) {
+            VStack(alignment: .leading, spacing: Spacing.hairline) {
+                Text("How do you like to edit?")
+                    .font(Typography.font(.heading, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.text))
+                Text("Minga is keyboard-first either way. Every action also has a click, and every click teaches its key.")
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: OnboardingMetrics.optionListGap) {
+                ForEach(Array(keys.options.enumerated()), id: \.element.id) { _, option in
+                    choiceCard(option)
+                }
+            }
+        }
+        .anatomyPart("onboarding.keysForm")
+    }
+
+    private func choiceCard(_ option: OnboardingEditingModelOption) -> some View {
+        let isHovered = hoveredChoiceID == option.id
+        let opacity: Double = option.selected || isHovered ? 1.0 : OnboardingMetrics.choiceOpacityUnselected
+        let fill: Color = option.selected
+            ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedFillOpacity)
+            : theme.roleColor(.surface)
+        let borderColor: Color = option.selected
+            ? theme.roleColor(.focus).opacity(OnboardingMetrics.choiceSelectedBorderOpacity)
+            : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity)
+
+        return Button {
+            sendAction?(.setEditingModel(option.id))
+        } label: {
+            VStack(alignment: .leading, spacing: OnboardingMetrics.optionListGap) {
+                HStack(spacing: Spacing.md) {
+                    OnboardingRadioDot(selected: option.selected)
+                    Text(option.title)
+                        .font(Typography.font(.title, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 0)
+
+                    if !option.badge.isEmpty {
+                        Text(option.badge)
+                            .font(Typography.font(.small, weight: .medium))
+                            .foregroundStyle(option.selected ? theme.roleColor(.focus) : theme.roleColor(.textMuted))
+                            .padding(.horizontal, OnboardingMetrics.badgePaddingH)
+                            .frame(height: OnboardingMetrics.badgeHeight)
+                            .background(
+                                option.selected
+                                    ? theme.roleColor(.focus).opacity(OnboardingMetrics.badgeFillOpacity)
+                                    : theme.roleColor(.text).opacity(OnboardingMetrics.tagFillOpacity),
+                                in: Capsule()
+                            )
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+
+                Text(option.description)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !option.hints.isEmpty {
+                    HomeWrapFlowLayout(horizontalSpacing: OnboardingMetrics.hintGroupGap, verticalSpacing: Spacing.xs) {
+                        ForEach(Array(option.hints.enumerated()), id: \.offset) { _, hint in
+                            HStack(spacing: Spacing.sm) {
+                                OnboardingShortcutLabel(
+                                    chord: hint.key,
+                                    color: option.selected ? theme.roleColor(.focus) : theme.roleColor(.text)
+                                )
+                                Text(hint.label)
+                                    .font(Typography.font(.small))
+                                    .foregroundStyle(theme.roleColor(.textMuted))
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                }
+            }
+            .padding(OnboardingMetrics.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill, in: RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
+                    .stroke(borderColor, lineWidth: Spacing.pixel)
+            )
+            .shadow(
+                color: option.selected && !theme.isLightSurface
+                    ? theme.roleColor(.surfaceBar).opacity(OnboardingMetrics.shadowOpacity * 2)
+                    : Color.clear,
+                radius: OnboardingMetrics.shadowRadius,
+                x: 0,
+                y: OnboardingMetrics.shadowYOffset
+            )
+            .opacity(opacity)
+            .contentShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoveredChoiceID = option.id
+            } else if hoveredChoiceID == option.id {
+                hoveredChoiceID = nil
+            }
+        }
+        .pointingHandCursor(isEnabled: true)
+        .accessibilityAddTraits(option.selected ? .isSelected : [])
+        .anatomyPart("onboarding.choiceCard", text: option.title, font: .title)
+    }
+
+    private var previewCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Spacing.md) {
+                Text(keys.previewTitle)
+                    .font(Typography.font(.body, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.text))
+                Spacer(minLength: 0)
+                if !keys.previewBadge.isEmpty {
+                    Text(keys.previewBadge)
+                        .font(Typography.font(.caption, weight: .bold))
+                        .foregroundStyle(theme.roleColor(.focus))
+                        .padding(.horizontal, OnboardingMetrics.tagPaddingH)
+                        .padding(.vertical, OnboardingMetrics.tagPaddingV)
+                        .background(
+                            theme.roleColor(.focus).opacity(OnboardingMetrics.badgeFillOpacity),
+                            in: RoundedRectangle(cornerRadius: Radius.sm)
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
+            .frame(height: OnboardingMetrics.headerHeight)
+            .background(theme.roleColor(.surfaceBar))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
+                    .frame(height: Spacing.pixel)
+            }
+            .anatomyPart("onboarding.previewHeader", text: keys.previewTitle, font: .body)
+
+            VStack(alignment: .leading, spacing: OnboardingMetrics.previewRowGap) {
+                ForEach(Array(keys.previewRows.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: OnboardingMetrics.optionListGap) {
+                        Text(row.description)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.roleColor(.text))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        OnboardingShortcutLabel(chord: row.key, color: theme.roleColor(.focus))
+                    }
+                    .padding(.horizontal, OnboardingMetrics.previewRowPaddingH)
+                    .padding(.vertical, OnboardingMetrics.previewRowPaddingV)
+                    .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.lg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.lg)
+                            .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.rowBorderOpacity), lineWidth: Spacing.pixel)
+                    )
+                }
+
+                if !keys.paletteItems.isEmpty {
+                    palettePreviewBox
+                        .padding(.top, Spacing.xs)
+                }
+            }
+            .padding(OnboardingMetrics.previewBodyPadding)
+        }
+        .background(theme.roleColor(.surface))
+        .clipShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("onboarding.keysPreview")
+    }
+
+    private var palettePreviewBox: some View {
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            HStack(spacing: Spacing.md) {
+                Text(keys.paletteTitle.uppercased())
+                    .font(Typography.font(.small, weight: .bold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if !keys.paletteCrumb.isEmpty {
+                    Text(keys.paletteCrumb)
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.group))
+                        .lineLimit(1)
+                }
+            }
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: OnboardingMetrics.paletteGridGap),
+                    GridItem(.flexible(), spacing: OnboardingMetrics.paletteGridGap),
+                ],
+                spacing: OnboardingMetrics.paletteGridGap
+            ) {
+                ForEach(Array(keys.paletteItems.enumerated()), id: \.offset) { _, item in
+                    HStack(spacing: Spacing.md) {
+                        Text(item.label)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(item.muted ? theme.roleColor(.group) : theme.roleColor(.text))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                        OnboardingShortcutLabel(chord: item.key, color: theme.roleColor(.focus))
+                    }
+                    .padding(.horizontal, OnboardingMetrics.paletteItemPaddingH)
+                    .padding(.vertical, OnboardingMetrics.paletteItemPaddingV)
+                    .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.rowBorderOpacity), lineWidth: Spacing.pixel)
+                    )
+                }
+            }
+        }
+        .padding(Spacing.lg)
+        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.lg))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+        )
+    }
+}
+
+// MARK: - Step 2: Appearance
+
+private struct OnboardingAppearanceStepView: View {
+    let appearance: OnboardingAppearanceSection
+    let configPreviewLines: [OnboardingConfigPreviewLine]
+    let contentWidth: CGFloat
+    let isNarrow: Bool
+    @Binding var hoveredThemeID: String?
+    let sendAction: ViewActionHandler<OnboardingView.Action>?
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        if isNarrow {
+            VStack(alignment: .leading, spacing: OnboardingMetrics.columnGap) {
+                formColumn
+                previewColumn
+            }
+        } else {
+            let usable = max(0, contentWidth - OnboardingMetrics.columnGap)
+            let ratioSum = OnboardingMetrics.columnLeadingRatio + OnboardingMetrics.columnTrailingRatio
+            let leftWidth = floor(usable * (OnboardingMetrics.columnLeadingRatio / ratioSum))
+            let rightWidth = max(0, usable - leftWidth)
+
+            HStack(alignment: .top, spacing: OnboardingMetrics.columnGap) {
+                formColumn
+                    .frame(width: leftWidth, alignment: .topLeading)
+                previewColumn
+                    .frame(width: rightWidth, alignment: .topLeading)
+            }
+        }
+    }
+
+    private var formColumn: some View {
+        VStack(alignment: .leading, spacing: OnboardingMetrics.sectionGap) {
+            VStack(alignment: .leading, spacing: Spacing.hairline) {
+                Text("Choose your theme and editor font")
+                    .font(Typography.font(.heading, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.text))
+                Text("Every color maps to a semantic role, and font choices pull from monospace families installed on your machine.")
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: OnboardingMetrics.optionListGap) {
+                ForEach(appearance.themeOptions, id: \.id) { option in
+                    themeCard(option)
+                }
+            }
+
+            OnboardingFontCard(appearance: appearance, sendAction: sendAction)
+        }
+        .anatomyPart("onboarding.appearanceForm")
+    }
+
+    private func themeCard(_ option: OnboardingThemeOption) -> some View {
+        let isHovered = hoveredThemeID == option.id
+        let opacity: Double = option.selected || isHovered ? 1.0 : OnboardingMetrics.themeOpacityUnselected
+        let fill: Color = option.selected
+            ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedFillOpacity)
+            : theme.roleColor(.surface)
+        let borderColor: Color = option.selected
+            ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedBorderOpacity)
+            : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity)
+        let swatches = ThemeColors.onboardingSwatches(for: option.id)
+
+        return Button {
+            sendAction?(.setTheme(option.id))
+        } label: {
+            HStack(spacing: Spacing.lg) {
+                OnboardingRadioDot(selected: option.selected)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(option.label)
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(1)
+                    if !option.description.isEmpty {
+                        Text(option.description)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !swatches.isEmpty {
+                    HStack(spacing: Spacing.sm) {
+                        ForEach(Array(swatches.enumerated()), id: \.offset) { _, swatch in
+                            Circle()
+                                .fill(swatch)
+                                .overlay(
+                                    Circle()
+                                        .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.swatchBorderOpacity), lineWidth: Spacing.pixel)
+                                )
+                                .frame(width: OnboardingMetrics.swatchSize, height: OnboardingMetrics.swatchSize)
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(.horizontal, OnboardingMetrics.themeCardPaddingH)
+            .padding(.vertical, OnboardingMetrics.themeCardPaddingV)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill, in: RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
+                    .stroke(borderColor, lineWidth: Spacing.pixel)
+            )
+            .opacity(opacity)
+            .contentShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoveredThemeID = option.id
+            } else if hoveredThemeID == option.id {
+                hoveredThemeID = nil
+            }
+        }
+        .pointingHandCursor(isEnabled: true)
+        .accessibilityAddTraits(option.selected ? .isSelected : [])
+        .anatomyPart("onboarding.themeCard", text: option.label, font: .emphasis)
+    }
+
+    private var previewColumn: some View {
+        VStack(alignment: .leading, spacing: Spacing.lg) {
+            OnboardingCodeSampleCard(appearance: appearance)
+
+            Text("Minga bundles \(OnboardingView.nerdFontFamily) for file and git icons, so any coding font works without patching. Terminal users can install a Nerd Font at nerdfonts.com.")
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !configPreviewLines.isEmpty {
+                OnboardingConfigPreviewCard(lines: configPreviewLines, sendAction: sendAction)
+            }
+        }
+        .anatomyPart("onboarding.appearancePreview")
+    }
+}
+
+private struct OnboardingFontCard: View {
+    let appearance: OnboardingAppearanceSection
+    let sendAction: ViewActionHandler<OnboardingView.Action>?
+
+    @Environment(\.themeColors) private var theme
+    @State private var customFontDraft: String = ""
+    @State private var fontSizeDraft: String = ""
+    @State private var isCustomFontEditing: Bool = false
+    @State private var isFontSizeEditing: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.lg) {
+            headerRow
+            controlsRow
+            if appearance.customFontSelected {
+                customFontRow
+            }
+        }
+        .padding(OnboardingMetrics.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .onAppear {
+            customFontDraft = appearance.customFontText
+            fontSizeDraft = "\(appearance.fontSize)"
+        }
+        .onChange(of: appearance.customFontText) { _, newValue in
+            if !isCustomFontEditing && customFontDraft != newValue {
+                customFontDraft = newValue
+            }
+        }
+        .onChange(of: appearance.fontSize) { _, newSize in
+            if !isFontSizeEditing {
+                fontSizeDraft = "\(newSize)"
+            }
+        }
+        .anatomyPart("onboarding.fontCard")
+    }
+
+    private var headerRow: some View {
+        HStack(alignment: .top, spacing: Spacing.lg) {
+            VStack(alignment: .leading, spacing: Spacing.hairline) {
+                Text("Editor font")
+                    .font(Typography.font(.emphasis, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.text))
+
+                if appearance.fontZoomHint.isEmpty {
+                    Text("Detected monospace fonts")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                } else {
+                    Text("Detected monospace fonts · \(appearance.fontZoomHint)")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .anatomyPart("onboarding.fontZoomHint", text: appearance.fontZoomHint, font: .small)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            ligaturesCheckbox
+        }
+    }
+
+    private var ligaturesCheckbox: some View {
+        Button {
+            sendAction?(.setFontLigatures(!appearance.fontLigatures))
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(appearance.fontLigatures ? theme.roleColor(.focus) : theme.roleColor(.surfaceBar))
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .stroke(
+                            appearance.fontLigatures
+                                ? theme.roleColor(.focus)
+                                : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
+                            lineWidth: Spacing.pixel
+                        )
+                    if appearance.fontLigatures {
+                        Image(systemName: "checkmark")
+                            .font(Typography.font(.caption, weight: .bold))
+                            .foregroundStyle(theme.roleColor(.surfaceBar))
+                    }
+                }
+                .frame(width: OnboardingMetrics.checkboxSize, height: OnboardingMetrics.checkboxSize)
+
+                Text("Ligatures")
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.text))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor(isEnabled: true)
+        .accessibilityAddTraits(appearance.fontLigatures ? .isSelected : [])
+    }
+
+    private var controlsRow: some View {
+        HStack(spacing: Spacing.md) {
+            fontDropdown
+            fontSizeStepper
+        }
+    }
+
+    private var fontDropdown: some View {
+        HStack(spacing: Spacing.md) {
+            Text(selectedFontDropdownLabel)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.roleColor(.text))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(Typography.font(.micro, weight: .semibold))
+                .foregroundStyle(theme.roleColor(.textMuted))
+        }
+        .padding(.horizontal, Spacing.md + Spacing.hairline)
+        .frame(maxWidth: .infinity)
+        .frame(height: OnboardingMetrics.segmentedHeight)
+        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .overlay {
+            Menu {
+                ForEach(appearance.fontOptions, id: \.name) { option in
+                    Button {
+                        sendAction?(.setFontFamily(option.name))
+                    } label: {
+                        if option.selected {
+                            Label(fontOptionLabel(option), systemImage: "checkmark")
+                        } else {
+                            Text(fontOptionLabel(option))
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    sendAction?(.setFontFamily(""))
+                    sendAction?(.customFontFocus(true))
+                } label: {
+                    if appearance.customFontSelected {
+                        Label("Custom font…", systemImage: "checkmark")
+                    } else {
+                        Text("Custom font…")
+                    }
+                }
+            } label: {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        .pointingHandCursor(isEnabled: true)
+    }
+
+    private var selectedFontDropdownLabel: String {
+        if appearance.customFontSelected {
+            return "Custom font…"
+        }
+        if appearance.fontLigatures && !appearance.fontFamily.isEmpty {
+            return "\(appearance.fontFamily) (Ligatures)"
+        }
+        return appearance.fontFamily.isEmpty ? "monospace" : appearance.fontFamily
+    }
+
+    private func fontOptionLabel(_ option: OnboardingFontOption) -> String {
+        if option.bundled && option.installed {
+            return "\(option.name) (Bundled)"
+        }
+        return option.name
+    }
+
+    private var fontSizeStepper: some View {
+        let canDecrease = Int(appearance.fontSize) > OnboardingView.minFontSize
+        let canIncrease = Int(appearance.fontSize) < OnboardingView.maxFontSize
+
+        return HStack(spacing: 0) {
+            Button {
+                let next = max(OnboardingView.minFontSize, Int(appearance.fontSize) - 1)
+                fontSizeDraft = "\(next)"
+                isFontSizeEditing = false
+                sendAction?(.setFontSize(UInt8(next)))
+            } label: {
+                Text(verbatim: "−")
+                    .font(Typography.font(.emphasis, weight: .medium))
+                    .foregroundStyle(canDecrease ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+                    .frame(width: OnboardingMetrics.stepperButtonWidth, height: OnboardingMetrics.segmentedHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canDecrease)
+            .pointingHandCursor(isEnabled: canDecrease)
+
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity))
+                .frame(width: Spacing.pixel, height: OnboardingMetrics.segmentedHeight)
+
+            HStack(alignment: .center, spacing: Spacing.hairline) {
+                OnboardingTextField(
+                    text: $fontSizeDraft,
+                    placeholder: "",
+                    font: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .medium),
+                    textColor: NSColor(theme.roleColor(.text)),
+                    placeholderColor: NSColor(theme.roleColor(.textMuted)),
+                    alignment: .right,
+                    onFocusChange: { editing in
+                        isFontSizeEditing = editing
+                        if !editing {
+                            commitFontSizeDraft(forceSend: false)
+                        }
+                    },
+                    onSubmit: {
+                        commitFontSizeDraft(forceSend: true)
+                    }
+                )
+                .frame(width: Spacing.section, height: Typography.Step.heading.rawValue)
+
+                Text(verbatim: "pt")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+            }
+            .frame(width: OnboardingMetrics.stepperFieldWidth, height: OnboardingMetrics.segmentedHeight)
+            .background(theme.roleColor(.surface))
+
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity))
+                .frame(width: Spacing.pixel, height: OnboardingMetrics.segmentedHeight)
+
+            Button {
+                let next = min(OnboardingView.maxFontSize, Int(appearance.fontSize) + 1)
+                fontSizeDraft = "\(next)"
+                isFontSizeEditing = false
+                sendAction?(.setFontSize(UInt8(next)))
+            } label: {
+                Text(verbatim: "+")
+                    .font(Typography.font(.emphasis, weight: .medium))
+                    .foregroundStyle(canIncrease ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+                    .frame(width: OnboardingMetrics.stepperButtonWidth, height: OnboardingMetrics.segmentedHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canIncrease)
+            .pointingHandCursor(isEnabled: canIncrease)
+        }
+        .background(theme.roleColor(.surfaceBar))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.md))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .fixedSize(horizontal: true, vertical: false)
+        .anatomyPart("onboarding.fontStepper")
+    }
+
+    private func commitFontSizeDraft(forceSend: Bool) {
+        let trimmed = fontSizeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Int(trimmed) else {
+            fontSizeDraft = "\(appearance.fontSize)"
+            return
+        }
+        let clamped = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, parsed))
+        fontSizeDraft = "\(clamped)"
+        if forceSend || clamped != Int(appearance.fontSize) {
+            sendAction?(.setFontSize(UInt8(clamped)))
+        }
+    }
+
+    private var customFontRow: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            OnboardingTextField(
+                text: $customFontDraft,
+                placeholder: "Enter installed font family name…",
+                font: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular),
+                textColor: NSColor(theme.roleColor(.text)),
+                placeholderColor: NSColor(theme.roleColor(.textMuted)),
+                alignment: .left,
+                onFocusChange: { editing in
+                    isCustomFontEditing = editing
+                    sendAction?(.customFontFocus(editing))
+                },
+                onTextChange: { newValue in
+                    if newValue != appearance.customFontText {
+                        sendAction?(.customFontChange(newValue))
+                    }
+                }
+            )
+            .frame(height: Typography.Step.heading.rawValue)
+            .padding(.horizontal, Spacing.md + Spacing.hairline)
+            .frame(height: OnboardingMetrics.segmentedHeight)
+            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .stroke(
+                        appearance.customFontFocused || isCustomFontEditing
+                            ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedBorderOpacity)
+                            : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
+                        lineWidth: Spacing.pixel
+                    )
+            )
+
+            if !appearance.customFontStatusText.isEmpty {
+                Text(appearance.customFontStatusText)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(
+                        appearance.customFontStatus == 1
+                            ? theme.roleColor(.done)
+                            : theme.roleColor(.textMuted)
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// Native single-line AppKit text input that reports focus/blur and submit via delegate callbacks,
+/// keeping AppKit responder ownership free of SwiftUI focus writers.
+private struct OnboardingTextField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let font: NSFont
+    let textColor: NSColor
+    let placeholderColor: NSColor
+    let alignment: NSTextAlignment
+    var onFocusChange: ((Bool) -> Void)?
+    var onTextChange: ((String) -> Void)?
+    var onSubmit: (() -> Void)?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.isSelectable = true
+        field.isEditable = true
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = context.coordinator
+        apply(to: field)
+        field.stringValue = text
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        apply(to: field)
+        let editor = field.currentEditor() as? NSTextView
+        if editor?.hasMarkedText() != true && field.stringValue != text {
+            field.stringValue = text
+        }
+    }
+
+    private func apply(to field: NSTextField) {
+        field.font = font
+        field.textColor = textColor
+        field.alignment = alignment
+        if !placeholder.isEmpty {
+            field.placeholderAttributedString = NSAttributedString(
+                string: placeholder,
+                attributes: [
+                    .foregroundColor: placeholderColor,
+                    .font: font,
+                ]
+            )
+        } else {
+            field.placeholderString = nil
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: OnboardingTextField
+
+        init(parent: OnboardingTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            parent.onFocusChange?(true)
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            parent.onFocusChange?(false)
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            let editor = field.currentEditor() as? NSTextView
+            guard editor?.hasMarkedText() != true else { return }
+            let value = field.stringValue
+            if parent.text != value {
+                parent.text = value
+            }
+            parent.onTextChange?(value)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                parent.onSubmit?()
+                return true
+            }
+            return false
+        }
+    }
+}
+
+// MARK: - Step 2: Code Sample & Config Preview
+
+private struct OnboardingCodeSampleCard: View {
+    let appearance: OnboardingAppearanceSection
+
+    @Environment(\.themeColors) private var theme
+
+    private var effectiveFontFamily: String {
+        if appearance.customFontSelected {
+            let trimmed = appearance.customFontText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if appearance.customFontStatus == 1 && !trimmed.isEmpty {
+                return trimmed
+            }
+            return "Menlo"
+        }
+        let trimmed = appearance.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Menlo" : trimmed
+    }
+
+    private var previewFontSize: CGFloat {
+        CGFloat(min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(appearance.fontSize))))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Spacing.md) {
+                HStack(spacing: Spacing.sm) {
+                    Text(verbatim: "retry.ex")
+                        .font(Typography.font(.body, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                    Text(verbatim: "lib/minga_agent")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text("Minga's edit 1 of 2")
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.minga))
+                    .padding(.horizontal, OnboardingMetrics.badgePaddingH)
+                    .frame(height: OnboardingMetrics.badgeHeight)
+                    .background(
+                        theme.roleColor(.minga).opacity(OnboardingMetrics.badgeFillOpacity),
+                        in: Capsule()
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
+            .frame(height: OnboardingMetrics.headerHeight)
+            .background(theme.roleColor(.surfaceBar))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
+                    .frame(height: Spacing.pixel)
+            }
+            .anatomyPart("onboarding.sampleHeader", text: "retry.ex", font: .body)
+
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(appearance.sampleLines.enumerated()), id: \.offset) { _, line in
+                    codeLineRow(line)
+                }
+            }
+            .padding(.vertical, Spacing.sm)
+            .background(theme.roleColor(.surface))
+
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
+                .frame(height: Spacing.pixel)
+
+            specimenBar
+                .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
+                .padding(.vertical, Spacing.md)
+                .background(theme.roleColor(.surfaceBar))
+
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(OnboardingMetrics.rowBorderOpacity))
+                .frame(height: Spacing.pixel)
+
+            twistLegendBar
+                .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
+                .padding(.vertical, Spacing.md)
+                .background(theme.roleColor(.surfaceBar))
+        }
+        .background(theme.roleColor(.surface))
+        .clipShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("onboarding.sampleCard")
+    }
+
+    private func codeLineRow(_ line: OnboardingConfigPreviewLine) -> some View {
+        let isTwisted = line.twistKind != 0
+        let lineHeight = max(OnboardingMetrics.codeLineHeight, previewFontSize + Spacing.md)
+
+        return HStack(spacing: Spacing.sm) {
+            Text(verbatim: "\(line.lineNumber)")
+                .font(Typography.font(.small, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .frame(width: OnboardingMetrics.codeGutterLineNumberWidth, alignment: .trailing)
+
+            OnboardingTwistMark(
+                kind: line.twistKind,
+                primary: theme.roleColor(.minga),
+                shade: theme.roleColor(.mingaShade),
+                cutout: theme.roleColor(.surface)
+            )
+            .frame(width: OnboardingMetrics.twistGutterWidth, height: lineHeight)
+
+            OnboardingLigatureText(
+                tokens: line.tokens,
+                fontFamily: effectiveFontFamily,
+                fontSize: min(previewFontSize, Typography.Step.heading.rawValue),
+                ligatures: appearance.fontLigatures,
+                theme: theme
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, Spacing.md)
+        .frame(height: lineHeight)
+        .background(isTwisted ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity) : Color.clear)
+    }
+
+    private var specimenBar: some View {
+        HStack(spacing: Spacing.md) {
+            Text("Ligatures")
+                .font(Typography.font(.small, weight: .medium))
+                .foregroundStyle(theme.roleColor(.textMuted))
+
+            OnboardingLigatureText(
+                tokens: [OnboardingToken(text: appearance.ligatureSample, tone: 0)],
+                fontFamily: effectiveFontFamily,
+                fontSize: Typography.Step.small.rawValue,
+                ligatures: appearance.fontLigatures,
+                theme: theme
+            )
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: Spacing.sm) {
+                Text(verbatim: "\u{E62D}")
+                    .font(.custom(OnboardingView.nerdFontFamily, size: Typography.Step.body.rawValue))
+                    .foregroundStyle(theme.roleColor(.minga))
+                Text(verbatim: "\u{E755}")
+                    .font(.custom(OnboardingView.nerdFontFamily, size: Typography.Step.body.rawValue))
+                    .foregroundStyle(theme.roleColor(.needsYou))
+                Text("Icons")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                Circle()
+                    .fill(theme.roleColor(.done))
+                    .frame(width: Spacing.sm, height: Spacing.sm)
+                Text("Bundled")
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.text))
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var twistLegendBar: some View {
+        HStack(spacing: Spacing.md) {
+            let twistWord = Text("twist")
+                .font(Typography.font(.small, weight: .semibold))
+                .foregroundStyle(theme.roleColor(.minga))
+            Text("The \(twistWord) marks lines Minga wrote.")
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: Spacing.sm) {
+                illustrationButton(label: "Keep", key: "y")
+                illustrationButton(label: "Reject", key: "n")
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func illustrationButton(label: String, key: String) -> some View {
+        HStack(spacing: Spacing.xs) {
+            Text(label)
+                .font(Typography.font(.small, weight: .medium))
+                .foregroundStyle(theme.roleColor(.text))
+            Text(key)
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+        }
+        .padding(.horizontal, Spacing.md)
+        .frame(height: OnboardingMetrics.compactButtonHeight)
+        .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+        )
+    }
+}
+
+private struct OnboardingConfigPreviewCard: View {
+    let lines: [OnboardingConfigPreviewLine]
+    let sendAction: ViewActionHandler<OnboardingView.Action>?
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Spacing.md) {
+                Text(verbatim: "config.exs")
+                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                Spacer(minLength: 0)
+                Button {
+                    sendAction?(.copyConfigPreview)
+                } label: {
+                    Text("Copy")
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .padding(.horizontal, Spacing.md)
+                        .frame(height: OnboardingMetrics.compactButtonHeight)
+                        .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.md)
+                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                        )
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor(isEnabled: true)
+            }
+            .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
+            .frame(height: OnboardingMetrics.headerHeight)
+            .background(theme.roleColor(.surfaceBar))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
+                    .frame(height: Spacing.pixel)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    HStack(spacing: Spacing.sm) {
+                        Text(verbatim: "\(line.lineNumber)")
+                            .font(Typography.font(.caption, design: .monospaced))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .frame(width: OnboardingMetrics.codeGutterLineNumberWidth, alignment: .trailing)
+
+                        OnboardingTwistMark(
+                            kind: line.twistKind,
+                            primary: theme.roleColor(.minga),
+                            shade: theme.roleColor(.mingaShade),
+                            cutout: theme.roleColor(.surfaceBar)
+                        )
+                        .frame(width: OnboardingMetrics.twistGutterWidth, height: OnboardingMetrics.codeLineHeight)
+
+                        OnboardingLigatureText(
+                            tokens: line.tokens,
+                            fontFamily: "Menlo",
+                            fontSize: Typography.Step.small.rawValue,
+                            ligatures: false,
+                            theme: theme
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, Spacing.md)
+                    .frame(height: OnboardingMetrics.codeLineHeight)
+                    .background(
+                        line.isActiveStep
+                            ? theme.roleColor(.focus).opacity(OnboardingMetrics.activeLineFillOpacity)
+                            : Color.clear
+                    )
+                }
+            }
+            .padding(.vertical, Spacing.xs)
+            .background(theme.roleColor(.surfaceBar))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("onboarding.configPreview")
+    }
+}
+
+// MARK: - Footer Zone
+
+private struct OnboardingFooterZone: View {
+    let state: OnboardingState
+    let nav: OnboardingNav
+    let contentWidth: CGFloat
+    let sendAction: ViewActionHandler<OnboardingView.Action>?
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.lg) {
+            HStack(spacing: OnboardingMetrics.hintGroupGap) {
+                if !nav.footerMoveKey.isEmpty {
+                    HStack(spacing: Spacing.xs) {
+                        OnboardingShortcutLabel(chord: nav.footerMoveKey, color: theme.roleColor(.text))
+                        Text(nav.footerMoveLabel)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                    }
+                }
+                if !nav.footerNextKey.isEmpty {
+                    HStack(spacing: Spacing.xs) {
+                        OnboardingShortcutLabel(chord: nav.footerNextKey, color: theme.roleColor(.text))
+                        Text(nav.footerNextLabel)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: Spacing.md) {
+                if nav.canBack && !nav.backLabel.isEmpty {
+                    Button {
+                        sendAction?(.back)
+                    } label: {
+                        HStack(spacing: Spacing.md) {
+                            Text(nav.backLabel)
+                                .font(Typography.font(.body, weight: .medium))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                            if !nav.backKey.isEmpty {
+                                OnboardingShortcutLabel(chord: nav.backKey, color: theme.roleColor(.textMuted))
+                            }
+                        }
+                        .padding(.horizontal, OnboardingMetrics.secondaryButtonPaddingH)
+                        .frame(height: OnboardingMetrics.secondaryButtonHeight)
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor(isEnabled: true)
+                    .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
+                }
+
+                Button {
+                    if isFinalStep {
+                        sendAction?(.finish)
+                    } else {
+                        sendAction?(.next)
+                    }
+                } label: {
+                    HStack(spacing: Spacing.md) {
+                        Text(nav.nextLabel)
+                            .font(Typography.font(.body, weight: .semibold))
+                            .foregroundStyle(theme.roleColor(.surfaceBar))
+                        if !nav.nextKey.isEmpty {
+                            OnboardingShortcutLabel(
+                                chord: nav.nextKey,
+                                color: theme.roleColor(.surfaceBar).opacity(OnboardingMetrics.primaryShortcutOpacity)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, OnboardingMetrics.buttonPaddingH)
+                    .frame(height: OnboardingMetrics.buttonHeight)
+                    .background(theme.roleColor(.focus), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                }
+                .buttonStyle(.plain)
+                .disabled(!nav.canNext)
+                .pointingHandCursor(isEnabled: nav.canNext)
+                .anatomyPart("onboarding.next", text: nav.nextLabel, font: .body)
+            }
+        }
+        .frame(width: contentWidth)
+        .padding(.horizontal, OnboardingMetrics.shellPaddingH)
+        .padding(.vertical, OnboardingMetrics.footerPaddingV)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .background(theme.roleColor(.surface))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
+                .frame(height: Spacing.pixel)
+        }
+        .anatomyPart("onboarding.footer")
+    }
+
+    private var isFinalStep: Bool {
+        let index = Int(state.stepIndex)
+        return !state.steps.isEmpty && index >= state.steps.count - 1
+    }
+}
+
+// MARK: - Primitives
+
+private struct OnboardingRadioDot: View {
+    let selected: Bool
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(
+                    selected ? theme.roleColor(.focus) : theme.roleColor(.border),
+                    lineWidth: Spacing.pixel * 1.5
+                )
+            if selected {
+                Circle()
+                    .fill(theme.roleColor(.focus))
+                    .frame(width: OnboardingMetrics.radioDotSize, height: OnboardingMetrics.radioDotSize)
+            }
+        }
+        .frame(width: OnboardingMetrics.radioSize, height: OnboardingMetrics.radioSize)
+    }
+}
+
+/// Renders shortcuts obeying `docs/design/style_guide.md`: macOS modifier clusters use proportional
+/// system text with `2 pt` between glyphs (`⇧ ⌘ P`), and leader chords use semibold monospaced text.
+struct OnboardingShortcutLabel: View {
+    let chord: String
+    let color: Color
+
+    private static let modifierGlyphs: Set<Character> = ["⇧", "⌘", "⌥", "⌃", "↩", "⌫", "↑", "↓"]
+
+    var body: some View {
+        if usesModifierCluster {
+            HStack(spacing: OnboardingMetrics.modifierGap) {
+                ForEach(Array(chord.enumerated()), id: \.offset) { _, ch in
+                    Text(String(ch))
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(color)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Text(chord)
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .foregroundStyle(color)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var usesModifierCluster: Bool {
+        !chord.contains(" ") && chord.contains(where: { Self.modifierGlyphs.contains($0) })
+    }
+}
+
+/// Draws the real two-strand `minga` Twist from `docs/design/marks/twist-{head,body,last}.svg`.
+private struct OnboardingTwistMark: View {
+    let kind: UInt8
+    let primary: Color
+    let shade: Color
+    let cutout: Color
+
+    var body: some View {
+        Canvas { context, size in
+            guard kind != 0 else { return }
+            let sx = size.width / 10
+            let sy = size.height / 26
+            let strokeWidth = 2.6 * sx
+            let cutoutWidth = 5.0 * sx
+
+            switch kind {
+            case 1: // single
+                var shadePath = Path()
+                shadePath.move(to: CGPoint(x: 7 * sx, y: 5 * sy))
+                shadePath.addCurve(
+                    to: CGPoint(x: 3 * sx, y: 15 * sy),
+                    control1: CGPoint(x: 7 * sx, y: 10 * sy),
+                    control2: CGPoint(x: 3 * sx, y: 10 * sy)
+                )
+                shadePath.addLine(to: CGPoint(x: 3 * sx, y: 21 * sy))
+                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+                var mainPath = Path()
+                mainPath.move(to: CGPoint(x: 3 * sx, y: 5 * sy))
+                mainPath.addCurve(
+                    to: CGPoint(x: 7 * sx, y: 15 * sy),
+                    control1: CGPoint(x: 3 * sx, y: 10 * sy),
+                    control2: CGPoint(x: 7 * sx, y: 10 * sy)
+                )
+                mainPath.addLine(to: CGPoint(x: 7 * sx, y: 21 * sy))
+                context.stroke(mainPath, with: .color(cutout), style: StrokeStyle(lineWidth: cutoutWidth, lineCap: .round))
+                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+            case 2: // head
+                var shadePath = Path()
+                shadePath.move(to: CGPoint(x: 7 * sx, y: 5 * sy))
+                shadePath.addCurve(
+                    to: CGPoint(x: 3 * sx, y: 17 * sy),
+                    control1: CGPoint(x: 7 * sx, y: 11 * sy),
+                    control2: CGPoint(x: 3 * sx, y: 11 * sy)
+                )
+                shadePath.addLine(to: CGPoint(x: 3 * sx, y: size.height))
+                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+                var mainPath = Path()
+                mainPath.move(to: CGPoint(x: 3 * sx, y: 5 * sy))
+                mainPath.addCurve(
+                    to: CGPoint(x: 7 * sx, y: 17 * sy),
+                    control1: CGPoint(x: 3 * sx, y: 11 * sy),
+                    control2: CGPoint(x: 7 * sx, y: 11 * sy)
+                )
+                mainPath.addLine(to: CGPoint(x: 7 * sx, y: size.height))
+                context.stroke(mainPath, with: .color(cutout), style: StrokeStyle(lineWidth: cutoutWidth, lineCap: .round))
+                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+            case 3: // body
+                var shadePath = Path()
+                shadePath.move(to: CGPoint(x: 3 * sx, y: 0))
+                shadePath.addLine(to: CGPoint(x: 3 * sx, y: size.height))
+                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth))
+
+                var mainPath = Path()
+                mainPath.move(to: CGPoint(x: 7 * sx, y: 0))
+                mainPath.addLine(to: CGPoint(x: 7 * sx, y: size.height))
+                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth))
+
+            case 4: // last
+                var shadePath = Path()
+                shadePath.move(to: CGPoint(x: 3 * sx, y: 0))
+                shadePath.addLine(to: CGPoint(x: 3 * sx, y: 19 * sy))
+                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+                var mainPath = Path()
+                mainPath.move(to: CGPoint(x: 7 * sx, y: 0))
+                mainPath.addLine(to: CGPoint(x: 7 * sx, y: 19 * sy))
+                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+            default:
+                break
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Renders syntax-toned tokens using an explicit `CTFont` configured for OpenType ligatures (`liga` / `calt`).
+private struct OnboardingLigatureText: View {
+    let tokens: [OnboardingToken]
+    let fontFamily: String
+    let fontSize: CGFloat
+    let ligatures: Bool
+    let theme: ThemeColors
+
+    var body: some View {
+        let font = Self.resolvedFont(family: fontFamily, size: fontSize, ligatures: ligatures)
+        let combined = tokens.reduce(AttributedString()) { acc, token in
+            var run = AttributedString(token.text)
+            run.foregroundColor = Self.color(for: token.tone, theme: theme)
+            return acc + run
+        }
+        Text(combined)
+            .font(Font(font))
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    private static func resolvedFont(family: String, size: CGFloat, ligatures: Bool) -> CTFont {
+        let base = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size)
+            ?? NSFont(name: family, size: size)
+            ?? NSFont(name: "Menlo", size: size)
+            ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let features: [[CFString: Any]] = [
+            [
+                kCTFontFeatureTypeIdentifierKey: kLigaturesType,
+                kCTFontFeatureSelectorIdentifierKey: ligatures ? kCommonLigaturesOnSelector : kCommonLigaturesOffSelector,
+            ],
+            [
+                kCTFontFeatureTypeIdentifierKey: kContextualAlternatesType,
+                kCTFontFeatureSelectorIdentifierKey: ligatures ? kContextualAlternatesOnSelector : kContextualAlternatesOffSelector,
+            ],
+        ]
+        let attributes: [CFString: Any] = [
+            kCTFontFeatureSettingsAttribute: features,
+        ]
+        let descriptor = CTFontDescriptorCreateCopyWithAttributes(base.fontDescriptor as CTFontDescriptor, attributes as CFDictionary)
+        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
+    }
+
+    private static func color(for tone: UInt8, theme: ThemeColors) -> Color {
+        switch tone {
+        case 1: return theme.roleColor(.focus)
+        case 2: return theme.roleColor(.textMuted)
+        case 3: return theme.roleColor(.failure)
+        case 4: return theme.roleColor(.warning)
+        case 5: return theme.roleColor(.info)
+        case 6: return theme.roleColor(.info)
+        case 7: return theme.roleColor(.done)
+        case 8: return theme.roleColor(.minga)
+        case 16: return theme.roleColor(.minga) // syntax_keyword
+        case 17: return theme.roleColor(.focus) // syntax_function
+        case 18: return theme.roleColor(.warning) // syntax_type
+        case 19: return theme.roleColor(.done) // syntax_string
+        case 20: return theme.roleColor(.needsYou) // syntax_number
+        case 21: return theme.roleColor(.textMuted) // syntax_comment
+        case 22: return theme.roleColor(.info) // syntax_operator
+        case 23: return theme.roleColor(.needsYou) // syntax_constant
+        case 24: return theme.roleColor(.text) // syntax_variable
+        case 25: return theme.roleColor(.textMuted) // syntax_punctuation
+        case 26: return theme.roleColor(.group) // syntax_attribute
+        case 27: return theme.roleColor(.warning) // syntax_module
+        default: return theme.roleColor(.text)
+        }
+    }
+}
