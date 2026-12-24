@@ -16039,7 +16039,7 @@ defmodule MingaAgent.Session do
                  native_preview_operation(state, operation),
                  :wait,
                  state.prefix_preview_timeout,
-                 state.prefix_count_wait
+                 working_folder_prefix_count_wait(state)
                ),
              {:ok, status, candidate} <-
                stage_native_prefix_preview(state, operation, prefix, token) do
@@ -16052,6 +16052,16 @@ defmodule MingaAgent.Session do
   end
 
   defp prepare_working_folder_prefix(state), do: {:ok, state, :unchanged, nil}
+
+  @spec working_folder_prefix_count_wait(state()) :: timeout()
+  defp working_folder_prefix_count_wait(%{
+         model_selection: %ModelSelection{route: %{request_provider: :apple}},
+         prefix_count_wait: wait
+       })
+       when is_integer(wait),
+       do: max(wait, MingaAgent.Providers.Apple.prefix_count_timeout() + 2_000)
+
+  defp working_folder_prefix_count_wait(%{prefix_count_wait: wait}), do: wait
 
   @spec prepare_detached_working_folder_prefix(state()) ::
           {:ok, state(), :unchanged, nil} | {:error, term()}

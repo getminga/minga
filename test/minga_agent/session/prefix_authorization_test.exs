@@ -1327,6 +1327,142 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert stored_folder(context, record) == %{"kind" => "project", "root" => canon_proj}
   end
 
+  test "moving scratch AGENTS.md into a destination without instructions updates the prefix and continues",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+
+    dest = Path.join(context.dir, "dest-without-agents")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
+
+    session_id = "moved-agents-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Moved scratch instructions for 6116.\n")
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    # Turn 1 completes in scratch where project config / AGENTS.md is ignored.
+    assert :ok = Session.send_prompt(session, "draft in scratch")
+    assert_receive {:transport_request, 1, req1_messages, _options}
+    await_idle(session)
+
+    req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+    refute req1_system =~ "Moved scratch instructions for 6116."
+
+    config_file = Path.join(context.dir, "known-projects-agents")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server_agents, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(session_id, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(session_id)
+
+    submitted = ProjectMove.submit_target(editor_state, dest)
+    assert_receive {:project_move_event, prepared_event}
+    prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+             prompted.shell_runtime.state.modal
+
+    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+    assert_receive {:project_move_event, moved_event}
+    _done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    refute File.exists?(scratch_dir)
+
+    # Follow-up uses the moved AGENTS.md without :portable_context_transition_required.
+    assert :ok = Session.send_prompt(session, "follow up with moved AGENTS.md")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Moved scratch instructions for 6116."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
+  test "moving an Apple Intelligence chat waits for a destination prefix count longer than the 3s prompt wait",
+       context do
+    dest = Path.join(context.dir, "apple-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.write!(Path.join(dest, "AGENTS.md"), "Destination Apple instructions.\n")
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      if Enum.any?(texts, &(&1 =~ "Destination Apple instructions.")) do
+        receive do
+        after
+          3_150 -> :ok
+        end
+      end
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      {:ok, %{counts: counts, context: 4_096}}
+    end
+
+    resolver_opts =
+      ModelSelectionFixture.resolver_opts()
+      |> Keyword.delete(:credential_snapshot)
+      |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+
+    session =
+      start_session(context,
+        model: "apple:system",
+        tool_call?: false,
+        provider_opts: [
+          apple_counter: counter,
+          model_resolver_opts: resolver_opts
+        ]
+      )
+
+    assert Call.state(session).prefix_count_wait == 3_000
+    assert :ok = Session.send_prompt(session, "first on apple")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    assert :ok = Session.change_working_folder(session, {:project, canon_dest})
+    assert Session.working_folder(session) == {:project, canon_dest}
+
+    assert :ok = Session.send_prompt(session, "follow up on apple")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Destination Apple instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
   defp replace_advice_result do
     owner = self()
 

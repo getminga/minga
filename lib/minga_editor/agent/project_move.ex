@@ -333,7 +333,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Worker-safe move execution.
 
-  Always calls `Session.change_working_folder/2` BEFORE moving or deleting scratch files so a session refusal or failure leaves scratch files completely intact.
+  Transfers any confirmed scratch files into the destination before `Session.change_working_folder/2` so the destination prefix reflects the final directory contents, and rolls back transferred files if the session refuses or fails to persist.
   """
   @spec execute_move_io(pid(), WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
           execute_result()
@@ -342,8 +342,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, canonical, created?} <- ensure_project_dir(target),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
-         :ok <- call_change_working_folder(session, new_folder),
-         :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
+         :ok <- move_scratch_with_session(source, canonical, move_files?, session, new_folder) do
       {:ok, canonical, created?, move_files?}
     end
   end
@@ -398,11 +397,19 @@ defmodule MingaEditor.Agent.ProjectMove do
   """
   @spec move_scratch_files(String.t(), String.t()) :: :ok | {:error, move_error()}
   def move_scratch_files(scratch_dir, target_dir) do
-    with {:ok, entries} <- File.ls(scratch_dir),
-         :ok <- check_scratch_collisions(scratch_dir, target_dir),
-         :ok <- move_entries(entries, scratch_dir, target_dir) do
+    with {:ok, _moved} <- move_scratch_entries(scratch_dir, target_dir) do
       _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
       :ok
+    end
+  end
+
+  @spec move_scratch_entries(String.t(), String.t()) ::
+          {:ok, [String.t()]} | {:error, move_error()}
+  defp move_scratch_entries(scratch_dir, target_dir) do
+    with {:ok, entries} <- File.ls(scratch_dir),
+         :ok <- check_scratch_collisions(scratch_dir, target_dir),
+         {:ok, moved} <- move_entries_tracked(entries, scratch_dir, target_dir) do
+      {:ok, moved}
     else
       {:error, {:collision, _} = collision} -> {:error, collision}
       {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
@@ -553,11 +560,42 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp preflight_scratch_collision(_source, _target, _move_files?), do: :ok
 
+  @spec move_scratch_with_session(
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          pid(),
+          WorkingFolder.t()
+        ) :: :ok | {:error, move_error()}
+  defp move_scratch_with_session({:scratch, dir} = source, canonical, true, session, new_folder) do
+    with {:ok, moved_names} <- move_scratch_entries(dir, canonical) do
+      case call_change_working_folder(session, new_folder) do
+        :ok ->
+          _ = WorkingFolder.cleanup_if_empty(source)
+          :ok
+
+        {:error, reason} ->
+          rollback_moved_entries(moved_names, canonical, dir)
+          {:error, reason}
+      end
+    end
+  end
+
+  defp move_scratch_with_session(source, canonical, move_files?, session, new_folder) do
+    with :ok <- call_change_working_folder(session, new_folder) do
+      finalize_scratch_after_move(source, canonical, move_files?)
+    end
+  end
+
+  @spec rollback_moved_entries([String.t()], String.t(), String.t()) :: :ok
+  defp rollback_moved_entries(moved_names, from_dir, to_dir) do
+    Enum.each(moved_names, fn name ->
+      _ = move_one(Path.join(from_dir, name), Path.join(to_dir, name))
+    end)
+  end
+
   @spec finalize_scratch_after_move(WorkingFolder.t(), String.t(), boolean()) ::
           :ok | {:error, move_error()}
-  defp finalize_scratch_after_move({:scratch, dir}, canonical, true),
-    do: move_scratch_files(dir, canonical)
-
   defp finalize_scratch_after_move({:scratch, _dir} = scratch, _canonical, false) do
     _ = WorkingFolder.cleanup_if_empty(scratch)
     :ok
@@ -734,15 +772,20 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec move_entries([String.t()], String.t(), String.t()) :: :ok | {:error, move_error()}
-  defp move_entries(entries, scratch_dir, target_dir) do
-    Enum.reduce_while(Enum.sort(entries), :ok, fn name, :ok ->
+  @spec move_entries_tracked([String.t()], String.t(), String.t()) ::
+          {:ok, [String.t()]} | {:error, move_error()}
+  defp move_entries_tracked(entries, scratch_dir, target_dir) do
+    Enum.reduce_while(Enum.sort(entries), {:ok, []}, fn name, {:ok, moved} ->
       src = Path.join(scratch_dir, name)
       dst = Path.join(target_dir, name)
 
       case move_one(src, dst) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, {:file_move_failed, src, reason}}}
+        :ok ->
+          {:cont, {:ok, [name | moved]}}
+
+        {:error, reason} ->
+          rollback_moved_entries(moved, target_dir, scratch_dir)
+          {:halt, {:error, {:file_move_failed, src, reason}}}
       end
     end)
   end
