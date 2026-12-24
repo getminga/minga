@@ -807,7 +807,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       install_output() ++
       surface_actions() ++
       surface_action_payloads() ++
-      home_and_new_project_actions()
+      home_and_new_project_actions() ++
+      onboarding_actions()
   end
 
   # From docs/GUI_PROTOCOL.md (0x8B..0x93), which land before the BEAM decodes them (#6093).
@@ -870,6 +871,141 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       ),
       doc.("new_project_modal_submit", "empty", empty(), :new_project_modal_submit),
       doc.("new_project_modal_cancel", "empty", empty(), :new_project_modal_cancel)
+    ]
+  end
+
+  # From docs/GUI_PROTOCOL.md (0x94..0xA1), which land before the BEAM decodes them (#6085).
+  defp onboarding_actions do
+    doc = fn action, case_name, body, term ->
+      Messages.documented_gui_action(
+        action,
+        case_name,
+        body,
+        &Protocol.decode_event/1,
+        {:ok, {:gui_action, term}}
+      )
+    end
+
+    [
+      doc.(
+        "onboarding_select_step",
+        "keys",
+        record(step_id: str8("keys")),
+        {:onboarding_select_step, "keys"}
+      ),
+      doc.(
+        "onboarding_select_step",
+        "appearance",
+        record(step_id: str8("appearance")),
+        {:onboarding_select_step, "appearance"}
+      ),
+      doc.("onboarding_next", "empty", empty(), :onboarding_next),
+      doc.("onboarding_back", "empty", empty(), :onboarding_back),
+      doc.("onboarding_finish", "empty", empty(), :onboarding_finish),
+      doc.("onboarding_skip", "empty", empty(), :onboarding_skip),
+      doc.("onboarding_cancel", "empty", empty(), :onboarding_cancel),
+      doc.(
+        "onboarding_set_editing_model",
+        "vim",
+        record(editing_model: u8(0)),
+        {:onboarding_set_editing_model, :vim}
+      ),
+      doc.(
+        "onboarding_set_editing_model",
+        "cua",
+        record(editing_model: u8(1)),
+        {:onboarding_set_editing_model, :cua}
+      ),
+      doc.(
+        "onboarding_set_theme",
+        "typical",
+        record(theme_id: str16("catppuccin_latte")),
+        {:onboarding_set_theme, "catppuccin_latte"}
+      ),
+      doc.(
+        "onboarding_set_font_family",
+        "typical",
+        record(font_family: str16("JetBrains Mono")),
+        {:onboarding_set_font_family, "JetBrains Mono"}
+      ),
+      doc.(
+        "onboarding_set_font_family",
+        "custom",
+        record(font_family: str16("")),
+        {:onboarding_set_font_family, ""}
+      ),
+      doc.(
+        "onboarding_custom_font_focus",
+        "blur",
+        record(focused: u8(0)),
+        {:onboarding_custom_font_focus, false}
+      ),
+      doc.(
+        "onboarding_custom_font_focus",
+        "focus",
+        record(focused: u8(1)),
+        {:onboarding_custom_font_focus, true}
+      ),
+      doc.(
+        "onboarding_custom_font_change",
+        "typical",
+        record(text: str16("Input Mono")),
+        {:onboarding_custom_font_change, "Input Mono"}
+      ),
+      doc.(
+        "onboarding_custom_font_change",
+        "empty",
+        record(text: str16("")),
+        {:onboarding_custom_font_change, ""}
+      ),
+      doc.(
+        "onboarding_set_font_size",
+        "typical",
+        record(font_size: u8(14)),
+        {:onboarding_set_font_size, 14}
+      ),
+      doc.(
+        "onboarding_set_font_size",
+        "min",
+        record(font_size: u8(6)),
+        {:onboarding_set_font_size, 6}
+      ),
+      doc.(
+        "onboarding_set_font_size",
+        "max",
+        record(font_size: u8(72)),
+        {:onboarding_set_font_size, 72}
+      ),
+      doc.(
+        "onboarding_set_font_ligatures",
+        "off",
+        record(enabled: u8(0)),
+        {:onboarding_set_font_ligatures, false}
+      ),
+      doc.(
+        "onboarding_set_font_ligatures",
+        "on",
+        record(enabled: u8(1)),
+        {:onboarding_set_font_ligatures, true}
+      ),
+      doc.(
+        "onboarding_copy_config_preview",
+        "empty",
+        empty(),
+        :onboarding_copy_config_preview
+      ),
+      doc.(
+        "onboarding_set_available_fonts",
+        "typical",
+        record(families: str16("JetBrains Mono\nSF Mono\nDejaVu Sans Mono")),
+        {:onboarding_set_available_fonts, ["JetBrains Mono", "SF Mono", "DejaVu Sans Mono"]}
+      ),
+      doc.(
+        "onboarding_set_available_fonts",
+        "empty",
+        record(families: str16("")),
+        {:onboarding_set_available_fonts, []}
+      )
     ]
   end
 

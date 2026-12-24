@@ -169,7 +169,8 @@ version = "2.0.0"
 # protocol_version 125 (#6045, #6046) retires gui_diagnostics_drawer (0xB3), gui_quickfix_drawer (0xB5), diagnostics_drawer_action (0x7B), quickfix_drawer_action (0x7D), diagnostics_drawer_row, and quickfix_drawer_row in favor of gui_structured_list (0xBB) and surface_action (0x89).
 # protocol_version 126 (#6045, #6054, #6056, #6057) extends gui_structured_list (0xBB) for Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars (instance_id, sidebar/strip placements, status, height_percent, marked/anchor/scroll state, subtitle/footer_caption, controls, banner, first_retained_id, append mode replace_rows = 2, hierarchy/icon/samples/actions on rows) and adds surface_action_payload (0x8A).
 # protocol_version 127 (#6093) specifies Home Hub v3 on gui_empty_state (0xA5, version tag 3, keeping len16 framing and v2 transition compatibility), adds window-level gui_new_project_modal (0xBD, len32), and adds Home composer and New project modal gui_action sub-opcodes (0x8B..0x93).
-protocol_version = 127
+# protocol_version 128 (#6085) adds gui_onboarding (0xBE, len32) with flat Aeneas-translatable structures (including ConfigPreviewLine, ordered step list, draft options, custom_font_status, save_error, macOS-only font_zoom_hint, and live workflow preview rows) and outbound onboarding gui_action sub-opcodes (0x94..0xA2).
+protocol_version = 128
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1406,6 +1407,17 @@ consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; gui_new_project_modal is a native GUI surface" }
 framing = "len32"
 
+# Servus. onboarding wizard (#6085), Slice 1 shell with extensible ordered step list for Slices 2-4.
+# Not produced or drawn yet; Swift skips 0xBE through its len32 framing and Rust decodes it with the generated decoder.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_onboarding"
+value = 0xBE
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_onboarding is a native GUI surface" }
+framing = "len32"
+
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
 name = "toggle_panel"
@@ -1966,6 +1978,82 @@ value = 0x92
 [[gui_actions]]
 name = "new_project_modal_cancel"
 value = 0x93
+
+# Jump directly to a registered onboarding step while preserving drafts (#6085). Payload: step_id(string8).
+[[gui_actions]]
+name = "onboarding_select_step"
+value = 0x94
+
+# Advance to the next registered onboarding step (#6085). Payload: empty.
+[[gui_actions]]
+name = "onboarding_next"
+value = 0x95
+
+# Return to the previous registered onboarding step (#6085). Payload: empty.
+[[gui_actions]]
+name = "onboarding_back"
+value = 0x96
+
+# Persist config.exs, clear overlapping gui_settings.exs keys, and transition to *home* on success (#6085). Payload: empty.
+# On write or clear failure, keeps the wizard open on the current step with an inline save_error.
+[[gui_actions]]
+name = "onboarding_finish"
+value = 0x97
+
+# First-run Skip with defaults: write minimal default config.exs and enter *home* (#6085). Payload: empty.
+[[gui_actions]]
+name = "onboarding_skip"
+value = 0x98
+
+# Cancel :setup without touching disk and restore the pre-wizard rollback snapshot (#6085). Payload: empty.
+[[gui_actions]]
+name = "onboarding_cancel"
+value = 0x99
+
+# Live-preview editing model selection in onboarding (#6085). Payload: editing_model(u8, onboarding_editing_model: 0 = vim, 1 = cua).
+[[gui_actions]]
+name = "onboarding_set_editing_model"
+value = 0x9A
+
+# Live-preview theme selection in onboarding (#6085). Payload: theme_id(string16).
+[[gui_actions]]
+name = "onboarding_set_theme"
+value = 0x9B
+
+# Select a detected monospace family in onboarding, or "" to select Custom font… (#6085). Payload: font_family(string16).
+[[gui_actions]]
+name = "onboarding_set_font_family"
+value = 0x9C
+
+# Focus or blur the onboarding custom font text field (#6085). Payload: focused(u8), 0 = blur, nonzero = focus.
+[[gui_actions]]
+name = "onboarding_custom_font_focus"
+value = 0x9D
+
+# Replace the onboarding custom font draft text and recompute custom_font_status (#6085). Payload: text(string16).
+[[gui_actions]]
+name = "onboarding_custom_font_change"
+value = 0x9E
+
+# Set the onboarding draft font size (#6085). Payload: font_size(u8). The BEAM clamps to 6..72 pt.
+[[gui_actions]]
+name = "onboarding_set_font_size"
+value = 0x9F
+
+# Toggle onboarding draft font ligatures (#6085). Payload: enabled(u8), 0 = off, nonzero = on.
+[[gui_actions]]
+name = "onboarding_set_font_ligatures"
+value = 0xA0
+
+# Copy the BEAM-owned config.exs preview text to the system clipboard (#6085). Payload: empty.
+[[gui_actions]]
+name = "onboarding_copy_config_preview"
+value = 0xA1
+
+# Report the frontend-detected monospace font families for onboarding font selection and case-insensitive custom_font_status matching (#6085). Payload: families(string16), newline-delimited ("\n") UTF-8 family names; the BEAM splits on "\n", trims whitespace, and ignores empty entries.
+[[gui_actions]]
+name = "onboarding_set_available_fonts"
+value = 0xA2
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
@@ -3159,6 +3247,218 @@ fields = [
 name = "new_project_step"
 fields = [
   { name = "label", type = "string16" },
+]
+
+# Editing model option offered by the Servus. onboarding wizard (#6085).
+[[enums]]
+name = "onboarding_editing_model"
+repr = "u8"
+default = "vim"
+values = [
+  { name = "vim", value = 0 },
+  { name = "cua", value = 1 },
+]
+
+# Availability status of the custom font draft against frontend-reported monospace families (#6085).
+[[enums]]
+name = "onboarding_custom_font_status"
+repr = "u8"
+default = "empty"
+values = [
+  { name = "empty", value = 0 },
+  { name = "found", value = 1 },
+  { name = "not_found", value = 2 },
+]
+
+# Gutter twist shape rendered beside a ConfigPreviewLine or sample code line in onboarding (#6085).
+[[enums]]
+name = "onboarding_twist_kind"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "single", value = 1 },
+  { name = "head", value = 2 },
+  { name = "body", value = 3 },
+  { name = "last", value = 4 },
+]
+
+# Semantic and syntax color role for onboarding hints and ConfigPreviewLine tokens (#6085). Zero raw RGB hex values cross the wire.
+[[enums]]
+name = "onboarding_tone"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "accent", value = 1 },
+  { name = "muted", value = 2 },
+  { name = "error", value = 3 },
+  { name = "warning", value = 4 },
+  { name = "info", value = 5 },
+  { name = "hint", value = 6 },
+  { name = "done", value = 7 },
+  { name = "minga", value = 8 },
+  { name = "syntax_keyword", value = 16 },
+  { name = "syntax_function", value = 17 },
+  { name = "syntax_type", value = 18 },
+  { name = "syntax_string", value = 19 },
+  { name = "syntax_number", value = 20 },
+  { name = "syntax_comment", value = 21 },
+  { name = "syntax_operator", value = 22 },
+  { name = "syntax_constant", value = 23 },
+  { name = "syntax_variable", value = 24 },
+  { name = "syntax_punctuation", value = 25 },
+  { name = "syntax_attribute", value = 26 },
+  { name = "syntax_module", value = 27 },
+]
+
+# One registered step in the ordered Servus. onboarding stepper (#6085). Slice 1 registers "keys" and "appearance"; Slices 2-4 append "ai", "integrations", and "extras" without re-versioning.
+[[structures]]
+name = "onboarding_step"
+fields = [
+  { name = "id", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "subtitle", type = "string16" },
+  { name = "completed", type = "u8" },
+]
+
+# One shortcut pill inside an onboarding editing model card (#6085).
+[[structures]]
+name = "onboarding_key_hint"
+fields = [
+  { name = "key", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "tone", type = "enum", enum = "onboarding_tone" },
+]
+
+# One selectable editing model card on onboarding Step 1 (#6085).
+[[structures]]
+name = "onboarding_editing_model_option"
+fields = [
+  { name = "id", type = "enum", enum = "onboarding_editing_model" },
+  { name = "title", type = "string16" },
+  { name = "badge", type = "string16" },
+  { name = "description", type = "string16" },
+  { name = "selected", type = "u8" },
+  { name = "hints", type = "counted_array", count_type = "u8", element = "onboarding_key_hint" },
+]
+
+# One row in the Step 1 live workflow preview card (#6085).
+[[structures]]
+name = "onboarding_preview_row"
+fields = [
+  { name = "description", type = "string16" },
+  { name = "key", type = "string16" },
+]
+
+# One item in the Step 1 docked which-key or command palette preview grid (#6085).
+[[structures]]
+name = "onboarding_palette_item"
+fields = [
+  { name = "label", type = "string16" },
+  { name = "key", type = "string16" },
+  { name = "muted", type = "u8" },
+]
+
+# One bundled theme card on onboarding Step 2 (#6085). Carries semantic theme id only; frontends resolve swatch colors from the theme palette rather than wire RGB hex values.
+[[structures]]
+name = "onboarding_theme_option"
+fields = [
+  { name = "id", type = "string16" },
+  { name = "label", type = "string16" },
+  { name = "description", type = "string16" },
+  { name = "selected", type = "u8" },
+]
+
+# One monospace font entry reported for the Step 2 font selector (#6085).
+[[structures]]
+name = "onboarding_font_option"
+fields = [
+  { name = "name", type = "string16" },
+  { name = "bundled", type = "u8" },
+  { name = "installed", type = "u8" },
+  { name = "selected", type = "u8" },
+]
+
+# One syntax- or semantics-toned span inside an onboarding ConfigPreviewLine or sample code line (#6085).
+[[structures]]
+name = "onboarding_token"
+fields = [
+  { name = "text", type = "string16" },
+  { name = "tone", type = "enum", enum = "onboarding_tone" },
+]
+
+# One line in the onboarding config.exs live preview or Step 2 code sample (#6085).
+[[structures]]
+name = "onboarding_config_preview_line"
+fields = [
+  { name = "line_number", type = "u16" },
+  { name = "is_active_step", type = "u8" },
+  { name = "twist_kind", type = "enum", enum = "onboarding_twist_kind" },
+  { name = "tokens", type = "counted_array", count_type = "u16", element = "onboarding_token" },
+]
+
+# Header, config path, inline save error, and step status text for gui_onboarding (#6085).
+# Grouping gui_onboarding into cohesive sub-structs keeps every generated struct small (<= 14 fields) for Aeneas PartialEq elaboration with zero extra wire framing bytes.
+[[structures]]
+name = "onboarding_header"
+fields = [
+  { name = "header_subtitle", type = "string16" },
+  { name = "config_path_display", type = "string16" },
+  { name = "save_error", type = "string16" },
+  { name = "status_label", type = "string16" },
+]
+
+# Step 1 (Keys) options and live workflow preview content for gui_onboarding (#6085).
+[[structures]]
+name = "onboarding_keys_section"
+fields = [
+  { name = "editing_model", type = "enum", enum = "onboarding_editing_model" },
+  { name = "options", type = "counted_array", count_type = "u8", element = "onboarding_editing_model_option" },
+  { name = "preview_title", type = "string16" },
+  { name = "preview_badge", type = "string16" },
+  { name = "preview_rows", type = "counted_array", count_type = "u8", element = "onboarding_preview_row" },
+  { name = "palette_title", type = "string16" },
+  { name = "palette_crumb", type = "string16" },
+  { name = "palette_items", type = "counted_array", count_type = "u8", element = "onboarding_palette_item" },
+]
+
+# Step 2 (Appearance) theme, font, custom font status, macOS-only zoom hint, and sample preview content for gui_onboarding (#6085).
+[[structures]]
+name = "onboarding_appearance_section"
+fields = [
+  { name = "theme", type = "string16" },
+  { name = "theme_options", type = "counted_array", count_type = "u8", element = "onboarding_theme_option" },
+  { name = "font_family", type = "string16" },
+  { name = "font_options", type = "counted_array", count_type = "u16", element = "onboarding_font_option" },
+  { name = "custom_font_selected", type = "u8" },
+  { name = "custom_font_text", type = "string16" },
+  { name = "custom_font_focused", type = "u8" },
+  { name = "custom_font_status", type = "enum", enum = "onboarding_custom_font_status" },
+  { name = "custom_font_status_text", type = "string16" },
+  { name = "font_size", type = "u8" },
+  { name = "font_ligatures", type = "u8" },
+  { name = "font_zoom_hint", type = "string16" },
+  { name = "ligature_sample", type = "string16" },
+  { name = "sample_lines", type = "counted_array", count_type = "u16", element = "onboarding_config_preview_line" },
+]
+
+# Navigation buttons, skip action, and footer shortcut legend for gui_onboarding (#6085).
+[[structures]]
+name = "onboarding_nav"
+fields = [
+  { name = "can_back", type = "u8" },
+  { name = "can_next", type = "u8" },
+  { name = "next_label", type = "string16" },
+  { name = "next_key", type = "string8" },
+  { name = "back_label", type = "string16" },
+  { name = "back_key", type = "string8" },
+  { name = "skip_label", type = "string16" },
+  { name = "skip_key", type = "string8" },
+  { name = "footer_move_key", type = "string8" },
+  { name = "footer_move_label", type = "string16" },
+  { name = "footer_next_key", type = "string8" },
+  { name = "footer_next_label", type = "string16" },
 ]
 
 # One content block inside a popover card body.
@@ -4598,6 +4898,24 @@ fields = [
   { name = "cancel_label", type = "string16" },
   { name = "cancel_key", type = "string8" },
   { name = "steps", type = "counted_array", count_type = "u8", element = "new_project_step" },
+]
+
+# Servus. onboarding wizard (#6085), Slice 1 shell with extensible ordered steps and ConfigPreviewLine for Slices 2-4.
+# visible == 0 hides the wizard; for hidden commands the BEAM emits zero and empty values for all remaining fields and frontends treat visible == 0 as hidden regardless of trailing fields.
+# Non-zero u8 boolean fields (visible, custom_font_selected, custom_font_focused, font_ligatures, can_back, can_next) are treated as true.
+# font_zoom_hint is emitted only on :macos and is "" on :gtk4 / Linux and other non-macOS frontends.
+# font_size is clamped by the BEAM to 6..72 pt. Zero raw RGB hex values appear in this payload; theme_options identify themes by semantic id and tokens use onboarding_tone.
+[[command_fields]]
+opcode = "gui_onboarding"
+fields = [
+  { name = "visible", type = "u8" },
+  { name = "step_index", type = "u8" },
+  { name = "steps", type = "counted_array", count_type = "u8", element = "onboarding_step" },
+  { name = "header", type = "struct", element = "onboarding_header" },
+  { name = "keys", type = "struct", element = "onboarding_keys_section" },
+  { name = "appearance", type = "struct", element = "onboarding_appearance_section" },
+  { name = "config_preview_lines", type = "counted_array", count_type = "u16", element = "onboarding_config_preview_line" },
+  { name = "nav", type = "struct", element = "onboarding_nav" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.

@@ -85,6 +85,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xBB | gui_structured_list | Shared resident structured list surface for drawers, sidebars and strips (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars), with controls, banner, header hints, optional empty state, keep/replace/append retention and hierarchical rows. |
 | 0xBC | gui_popover_card | Shared popover card surface for hover, signature help, float popups and extension panels, with placement, sizing hints, actions and rich inline/block content. |
 | 0xBD | gui_new_project_modal | Window-level New project modal (`ModalOverlay`) rendered over any surface, with live path preview, existing-git notice, submitting state, inline error guardrail, and creation steps. |
+| 0xBE | gui_onboarding | `Servus.` first-run and `:setup` onboarding wizard with extensible ordered step list, live workflow preview, theme and font drafts, `ConfigPreviewLine`, macOS-only `font_zoom_hint`, and inline `save_error`. |
 
 ### 0xA3 — gui_extension_runtime
 
@@ -789,6 +790,20 @@ The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, with fiel
 **State mapping (`start.new_project`).** For a valid new path, `resolved_path` is the normalized display path (for example `"~/code/pulse-cli"`), `status_text` is the preview line (for example `"Creates ~/code/pulse-cli"`), `steps` holds the step pills (for example `"1. mkdir -p"`, `"2. git init"`, `"3. Register and open Home"`), `submit_label` is `"Create project"`, `submit_key` is `"↩"`, and `can_submit` is `1`. When an existing git repository is detected, `is_existing_git` is `1`, `status_text` explains the existing repo, `create_hint` notes that `git init` will be skipped, `submit_label` is `"Open project"`, and `steps` is empty. While creating, `submitting` is `1`, `can_submit` is `0`, `submit_label` is `"Creating…"`, and `submit_key` is empty. When validation fails (empty path, `~`, `/`, or broad path), `error` carries the inline guardrail message and `can_submit` is `0`.
 
 **Emitted actions.** Editing the input emits `new_project_modal_change` (`0x91`), confirming emits `new_project_modal_submit` (`0x92`), and cancelling or pressing Escape emits `new_project_modal_cancel` (`0x93`). This opcode is inert during the spec step: Swift skips `0xBD` by its `len32` framing and the Rust wire crate decodes it with the generated decoder. There is no Go TUI placement because the Go TUI was removed in #5639.
+
+### 0xBE `gui_onboarding`
+
+`gui_onboarding` (`len32`) is the semantic payload for the `Servus.` onboarding wizard (#6085, `start.onboarding.keys` and `start.onboarding.appearance` in Slice 1, extensible to `:ai`, `:integrations`, and `:extras` in Slices 2 through 4 without re-versioning the shell protocol). The BEAM owns the ordered step list, draft options, rollback snapshot, shortcut formatting via `Minga.Keymap.ShortcutDisplay`, `custom_font_status`, `ConfigPreviewLine` tokens, inline `save_error`, and platform-gated copy.
+
+The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, generated from `docs/protocol_schema.toml`. Top-level fields are `visible`, `step_index`, `steps`, `header` (`onboarding_header`), `keys` (`onboarding_keys_section`), `appearance` (`onboarding_appearance_section`), `config_preview_lines`, and `nav` (`onboarding_nav`). Grouping into sub-structs adds zero wire framing bytes and keeps every generated struct at 14 fields or fewer so Aeneas elaborates derived `PartialEq` impls cleanly. All nested arrays use flat named structs (`onboarding_step`, `onboarding_key_hint`, `onboarding_editing_model_option`, `onboarding_preview_row`, `onboarding_palette_item`, `onboarding_theme_option`, `onboarding_font_option`, `onboarding_token`, `onboarding_config_preview_line`).
+
+**Visibility and booleans.** `visible == 0` hides the wizard; for hidden commands the BEAM emits zero and empty values for all remaining fields, and decoders and frontends treat `visible == 0` as hidden regardless of trailing fields. Non-zero values in `visible`, `completed`, `selected`, `muted`, `bundled`, `installed`, `custom_font_selected`, `custom_font_focused`, `is_active_step`, `font_ligatures`, `can_back`, and `can_next` are treated as true.
+
+**Semantic roles only.** No raw RGB hex values cross the wire. `theme_options` carry semantic theme IDs (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`) so frontends render swatches from their theme palettes, and leaving all three unselected preserves a custom active `theme` on `:setup`. `onboarding_key_hint` and `onboarding_token` carry `onboarding_tone` values (`0` none, `1` accent, `2` muted, `3` error, `4` warning, `5` info, `6` hint, `7` done, `8` minga, `16..27` syntax roles).
+
+**Step 1 and Step 2 details.** Step 1 carries `editing_model` (`0` vim, `1` cua), `editing_model_options`, `preview_title`, `preview_badge`, `preview_rows`, `palette_title`, `palette_crumb`, and `palette_items` with live-trie shortcuts (Linux CUA uses `⌃` chords with zero `⌘` glyphs). Step 2 carries `theme`, `theme_options`, `font_family`, `font_options` (`u16` count to accommodate >255 installed monospace families), `custom_font_selected`, `custom_font_text`, `custom_font_focused` (driving text-input focus isolation), `custom_font_status` (`0` empty, `1` found, `2` not_found), `custom_font_status_text`, `font_size` (clamped by the BEAM to `6..72` pt), `font_ligatures`, `font_zoom_hint` (`"⌘+ and ⌘- zoom live anytime"` on `:macos`, `""` on `:gtk4` / non-macOS), `ligature_sample`, `config_preview_lines` (`config.exs` preview), and `sample_lines` (Step 2 code sample reusing `onboarding_config_preview_line` with `twist_kind`: `0` none, `1` single, `2` head, `3` body, `4` last).
+
+**Emitted actions.** Controls emit `onboarding_select_step` (`0x94`), `onboarding_next` (`0x95`), `onboarding_back` (`0x96`), `onboarding_finish` (`0x97`), `onboarding_skip` (`0x98`), `onboarding_cancel` (`0x99`), `onboarding_set_editing_model` (`0x9A`), `onboarding_set_theme` (`0x9B`), `onboarding_set_font_family` (`0x9C`), `onboarding_custom_font_focus` (`0x9D`), `onboarding_custom_font_change` (`0x9E`), `onboarding_set_font_size` (`0x9F`), `onboarding_set_font_ligatures` (`0xA0`), `onboarding_copy_config_preview` (`0xA1`), and `onboarding_set_available_fonts` (`0xA2`). Frontends report detected monospace families via `onboarding_set_available_fonts` so the BEAM populates `font_options` and computes `custom_font_status` (`empty`, `found`, `not_found`) case-insensitively. Inline font-size text entry stays local to the frontend control until `↩` or blur commits `onboarding_set_font_size` (`0x9F`). This opcode is inert during the spec step: Swift skips `0xBE` by its `len32` framing and the Rust wire crate decodes it with the generated decoder. There is no Go TUI placement because the Go TUI was removed in #5639.
 
 ### 0xAC: gui_tasks_drawer
 
@@ -1726,6 +1741,21 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x91 | new_project_modal_change | path_text(string16) | Update the path input of the window-level New project modal (#6093). |
 | 0x92 | new_project_modal_submit | (none) | Submit the window-level New project modal using its BEAM-owned `path_text` (#6093). |
 | 0x93 | new_project_modal_cancel | (none) | Cancel and close the window-level New project modal (#6093). |
+| 0x94 | onboarding_select_step | step_id(string8) | Jump directly to a registered onboarding step while preserving drafts (#6085). |
+| 0x95 | onboarding_next | (none) | Advance to the next registered onboarding step (#6085). |
+| 0x96 | onboarding_back | (none) | Return to the previous registered onboarding step (#6085). |
+| 0x97 | onboarding_finish | (none) | Persist `config.exs`, clear overlapping `gui_settings.exs` keys, and transition to `*home*` on success (#6085). On write or clear failure, keeps the wizard open with an inline `save_error`. |
+| 0x98 | onboarding_skip | (none) | First-run `Skip with defaults`: write minimal default `config.exs` and enter `*home*` (#6085). |
+| 0x99 | onboarding_cancel | (none) | Cancel `:setup` without touching disk and restore the pre-wizard rollback snapshot (#6085). |
+| 0x9A | onboarding_set_editing_model | editing_model(u8) | Live-preview editing model selection in onboarding (`0` vim, `1` cua) (#6085). |
+| 0x9B | onboarding_set_theme | theme_id(string16) | Live-preview theme selection in onboarding (#6085). |
+| 0x9C | onboarding_set_font_family | font_family(string16) | Select a detected monospace family in onboarding, or `""` to select `Custom font…` (#6085). |
+| 0x9D | onboarding_custom_font_focus | focused(u8) | Focus or blur the onboarding custom font text input (`0` blur, non-zero focus) (#6085). |
+| 0x9E | onboarding_custom_font_change | text(string16) | Replace the onboarding custom font draft text and recompute `custom_font_status` (#6085). |
+| 0x9F | onboarding_set_font_size | font_size(u8) | Set the onboarding draft font size (BEAM clamps to `6..72` pt) (#6085). |
+| 0xA0 | onboarding_set_font_ligatures | enabled(u8) | Toggle onboarding draft font ligatures (`0` off, non-zero on) (#6085). |
+| 0xA1 | onboarding_copy_config_preview | (none) | Copy the BEAM-owned `config.exs` preview text to the system clipboard (#6085). |
+| 0xA2 | onboarding_set_available_fonts | families(string16) | Report frontend-detected monospace font families (`NSFontManager` on macOS, Pango/Fontconfig on GTK4) as newline-delimited (`\n`) UTF-8 names (up to 65,535 bytes) for `font_options` and case-insensitive `custom_font_status` matching (#6085). The BEAM splits on `\n`, trims whitespace, and ignores empty entries. |
 
 Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
 

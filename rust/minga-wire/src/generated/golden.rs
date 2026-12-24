@@ -572,6 +572,141 @@ pub fn golden_new_project_step(value: &NewProjectStep) -> GoldenValue {
     ])
 }
 
+pub fn golden_onboarding_step(value: &OnboardingStep) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Subtitle", GoldenValue::Bytes(value.subtitle.clone())),
+        ("Completed", GoldenValue::Int(u64::from(value.completed))),
+    ])
+}
+
+pub fn golden_onboarding_key_hint(value: &OnboardingKeyHint) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+    ])
+}
+
+pub fn golden_onboarding_editing_model_option(value: &OnboardingEditingModelOption) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Int(u64::from(value.id.to_wire()))),
+        ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("Badge", GoldenValue::Bytes(value.badge.clone())),
+        ("Description", GoldenValue::Bytes(value.description.clone())),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("Hints", GoldenValue::List(value.hints.iter().map(golden_onboarding_key_hint).collect())),
+    ])
+}
+
+pub fn golden_onboarding_preview_row(value: &OnboardingPreviewRow) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Description", GoldenValue::Bytes(value.description.clone())),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+    ])
+}
+
+pub fn golden_onboarding_palette_item(value: &OnboardingPaletteItem) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("Muted", GoldenValue::Int(u64::from(value.muted))),
+    ])
+}
+
+pub fn golden_onboarding_theme_option(value: &OnboardingThemeOption) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Description", GoldenValue::Bytes(value.description.clone())),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+    ])
+}
+
+pub fn golden_onboarding_font_option(value: &OnboardingFontOption) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Name", GoldenValue::Bytes(value.name.clone())),
+        ("Bundled", GoldenValue::Int(u64::from(value.bundled))),
+        ("Installed", GoldenValue::Int(u64::from(value.installed))),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+    ])
+}
+
+pub fn golden_onboarding_token(value: &OnboardingToken) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Text", GoldenValue::Bytes(value.text.clone())),
+        ("Tone", GoldenValue::Int(u64::from(value.tone.to_wire()))),
+    ])
+}
+
+pub fn golden_onboarding_config_preview_line(value: &OnboardingConfigPreviewLine) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("LineNumber", GoldenValue::Int(u64::from(value.line_number))),
+        ("IsActiveStep", GoldenValue::Int(u64::from(value.is_active_step))),
+        ("TwistKind", GoldenValue::Int(u64::from(value.twist_kind.to_wire()))),
+        ("Tokens", GoldenValue::List(value.tokens.iter().map(golden_onboarding_token).collect())),
+    ])
+}
+
+pub fn golden_onboarding_header(value: &OnboardingHeader) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("HeaderSubtitle", GoldenValue::Bytes(value.header_subtitle.clone())),
+        ("ConfigPathDisplay", GoldenValue::Bytes(value.config_path_display.clone())),
+        ("SaveError", GoldenValue::Bytes(value.save_error.clone())),
+        ("StatusLabel", GoldenValue::Bytes(value.status_label.clone())),
+    ])
+}
+
+pub fn golden_onboarding_keys_section(value: &OnboardingKeysSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("EditingModel", GoldenValue::Int(u64::from(value.editing_model.to_wire()))),
+        ("Options", GoldenValue::List(value.options.iter().map(golden_onboarding_editing_model_option).collect())),
+        ("PreviewTitle", GoldenValue::Bytes(value.preview_title.clone())),
+        ("PreviewBadge", GoldenValue::Bytes(value.preview_badge.clone())),
+        ("PreviewRows", GoldenValue::List(value.preview_rows.iter().map(golden_onboarding_preview_row).collect())),
+        ("PaletteTitle", GoldenValue::Bytes(value.palette_title.clone())),
+        ("PaletteCrumb", GoldenValue::Bytes(value.palette_crumb.clone())),
+        ("PaletteItems", GoldenValue::List(value.palette_items.iter().map(golden_onboarding_palette_item).collect())),
+    ])
+}
+
+pub fn golden_onboarding_appearance_section(value: &OnboardingAppearanceSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Theme", GoldenValue::Bytes(value.theme.clone())),
+        ("ThemeOptions", GoldenValue::List(value.theme_options.iter().map(golden_onboarding_theme_option).collect())),
+        ("FontFamily", GoldenValue::Bytes(value.font_family.clone())),
+        ("FontOptions", GoldenValue::List(value.font_options.iter().map(golden_onboarding_font_option).collect())),
+        ("CustomFontSelected", GoldenValue::Int(u64::from(value.custom_font_selected))),
+        ("CustomFontText", GoldenValue::Bytes(value.custom_font_text.clone())),
+        ("CustomFontFocused", GoldenValue::Int(u64::from(value.custom_font_focused))),
+        ("CustomFontStatus", GoldenValue::Int(u64::from(value.custom_font_status.to_wire()))),
+        ("CustomFontStatusText", GoldenValue::Bytes(value.custom_font_status_text.clone())),
+        ("FontSize", GoldenValue::Int(u64::from(value.font_size))),
+        ("FontLigatures", GoldenValue::Int(u64::from(value.font_ligatures))),
+        ("FontZoomHint", GoldenValue::Bytes(value.font_zoom_hint.clone())),
+        ("LigatureSample", GoldenValue::Bytes(value.ligature_sample.clone())),
+        ("SampleLines", GoldenValue::List(value.sample_lines.iter().map(golden_onboarding_config_preview_line).collect())),
+    ])
+}
+
+pub fn golden_onboarding_nav(value: &OnboardingNav) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("CanBack", GoldenValue::Int(u64::from(value.can_back))),
+        ("CanNext", GoldenValue::Int(u64::from(value.can_next))),
+        ("NextLabel", GoldenValue::Bytes(value.next_label.clone())),
+        ("NextKey", GoldenValue::Bytes(value.next_key.clone())),
+        ("BackLabel", GoldenValue::Bytes(value.back_label.clone())),
+        ("BackKey", GoldenValue::Bytes(value.back_key.clone())),
+        ("SkipLabel", GoldenValue::Bytes(value.skip_label.clone())),
+        ("SkipKey", GoldenValue::Bytes(value.skip_key.clone())),
+        ("FooterMoveKey", GoldenValue::Bytes(value.footer_move_key.clone())),
+        ("FooterMoveLabel", GoldenValue::Bytes(value.footer_move_label.clone())),
+        ("FooterNextKey", GoldenValue::Bytes(value.footer_next_key.clone())),
+        ("FooterNextLabel", GoldenValue::Bytes(value.footer_next_label.clone())),
+    ])
+}
+
 pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
@@ -1537,6 +1672,19 @@ pub fn golden_gui_new_project_modal(value: &GuiNewProjectModal) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Visible", GoldenValue::Int(u64::from(value.visible))),
+        ("StepIndex", GoldenValue::Int(u64::from(value.step_index))),
+        ("Steps", GoldenValue::List(value.steps.iter().map(golden_onboarding_step).collect())),
+        ("Header", golden_onboarding_header(&value.header)),
+        ("Keys", golden_onboarding_keys_section(&value.keys)),
+        ("Appearance", golden_onboarding_appearance_section(&value.appearance)),
+        ("ConfigPreviewLines", GoldenValue::List(value.config_preview_lines.iter().map(golden_onboarding_config_preview_line).collect())),
+        ("Nav", golden_onboarding_nav(&value.nav)),
+    ])
+}
+
 pub fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1802,6 +1950,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiMinibufferFields" => decode_gui_minibuffer_prefix(&mut cursor).map(|v| golden_gui_minibuffer_prefix(&v)),
         "GuiNewProjectModalFields" => decode_gui_new_project_modal(&mut cursor).map(|v| golden_gui_new_project_modal(&v)),
         "GuiNotificationsFields" => decode_gui_notifications(&mut cursor).map(|v| golden_gui_notifications(&v)),
+        "GuiOnboardingFields" => decode_gui_onboarding(&mut cursor).map(|v| golden_gui_onboarding(&v)),
         "GuiOutputDrawerFields" => decode_gui_output_drawer(&mut cursor).map(|v| golden_gui_output_drawer(&v)),
         "GuiPickerEmpty" => decode_gui_picker_empty(&mut cursor).map(|v| golden_gui_picker_empty(&v)),
         "GuiPickerEnterSelection" => decode_gui_picker_enter_selection(&mut cursor).map(|v| golden_gui_picker_enter_selection(&v)),
@@ -2459,6 +2608,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_notifications(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiOnboardingFields" => Some(match decode_gui_onboarding(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_onboarding(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_onboarding(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

@@ -558,6 +558,141 @@ pub struct NewProjectStep {
     pub label: Vec<u8>,
 }
 
+/// The `onboarding_step` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingStep {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub subtitle: Vec<u8>,
+    pub completed: u8,
+}
+
+/// The `onboarding_key_hint` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingKeyHint {
+    pub key: Vec<u8>,
+    pub label: Vec<u8>,
+    pub tone: OnboardingTone,
+}
+
+/// The `onboarding_editing_model_option` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingEditingModelOption {
+    pub id: OnboardingEditingModel,
+    pub title: Vec<u8>,
+    pub badge: Vec<u8>,
+    pub description: Vec<u8>,
+    pub selected: u8,
+    pub hints: Vec<OnboardingKeyHint>,
+}
+
+/// The `onboarding_preview_row` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingPreviewRow {
+    pub description: Vec<u8>,
+    pub key: Vec<u8>,
+}
+
+/// The `onboarding_palette_item` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingPaletteItem {
+    pub label: Vec<u8>,
+    pub key: Vec<u8>,
+    pub muted: u8,
+}
+
+/// The `onboarding_theme_option` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingThemeOption {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub description: Vec<u8>,
+    pub selected: u8,
+}
+
+/// The `onboarding_font_option` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingFontOption {
+    pub name: Vec<u8>,
+    pub bundled: u8,
+    pub installed: u8,
+    pub selected: u8,
+}
+
+/// The `onboarding_token` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingToken {
+    pub text: Vec<u8>,
+    pub tone: OnboardingTone,
+}
+
+/// The `onboarding_config_preview_line` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingConfigPreviewLine {
+    pub line_number: u16,
+    pub is_active_step: u8,
+    pub twist_kind: OnboardingTwistKind,
+    pub tokens: Vec<OnboardingToken>,
+}
+
+/// The `onboarding_header` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingHeader {
+    pub header_subtitle: Vec<u8>,
+    pub config_path_display: Vec<u8>,
+    pub save_error: Vec<u8>,
+    pub status_label: Vec<u8>,
+}
+
+/// The `onboarding_keys_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingKeysSection {
+    pub editing_model: OnboardingEditingModel,
+    pub options: Vec<OnboardingEditingModelOption>,
+    pub preview_title: Vec<u8>,
+    pub preview_badge: Vec<u8>,
+    pub preview_rows: Vec<OnboardingPreviewRow>,
+    pub palette_title: Vec<u8>,
+    pub palette_crumb: Vec<u8>,
+    pub palette_items: Vec<OnboardingPaletteItem>,
+}
+
+/// The `onboarding_appearance_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingAppearanceSection {
+    pub theme: Vec<u8>,
+    pub theme_options: Vec<OnboardingThemeOption>,
+    pub font_family: Vec<u8>,
+    pub font_options: Vec<OnboardingFontOption>,
+    pub custom_font_selected: u8,
+    pub custom_font_text: Vec<u8>,
+    pub custom_font_focused: u8,
+    pub custom_font_status: OnboardingCustomFontStatus,
+    pub custom_font_status_text: Vec<u8>,
+    pub font_size: u8,
+    pub font_ligatures: u8,
+    pub font_zoom_hint: Vec<u8>,
+    pub ligature_sample: Vec<u8>,
+    pub sample_lines: Vec<OnboardingConfigPreviewLine>,
+}
+
+/// The `onboarding_nav` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingNav {
+    pub can_back: u8,
+    pub can_next: u8,
+    pub next_label: Vec<u8>,
+    pub next_key: Vec<u8>,
+    pub back_label: Vec<u8>,
+    pub back_key: Vec<u8>,
+    pub skip_label: Vec<u8>,
+    pub skip_key: Vec<u8>,
+    pub footer_move_key: Vec<u8>,
+    pub footer_move_label: Vec<u8>,
+    pub footer_next_key: Vec<u8>,
+    pub footer_next_label: Vec<u8>,
+}
+
 /// The `popover_block` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverBlock {
@@ -1521,6 +1656,19 @@ pub struct GuiNewProjectModal {
     pub cancel_label: Vec<u8>,
     pub cancel_key: Vec<u8>,
     pub steps: Vec<NewProjectStep>,
+}
+
+/// The `gui_onboarding` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiOnboarding {
+    pub visible: u8,
+    pub step_index: u8,
+    pub steps: Vec<OnboardingStep>,
+    pub header: OnboardingHeader,
+    pub keys: OnboardingKeysSection,
+    pub appearance: OnboardingAppearanceSection,
+    pub config_preview_lines: Vec<OnboardingConfigPreviewLine>,
+    pub nav: OnboardingNav,
 }
 
 /// The `gui_task_review` command.

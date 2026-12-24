@@ -167,6 +167,8 @@ pub enum Command {
     GuiPopoverCard(messages::GuiPopoverCard),
     /// `gui_new_project_modal` (0xBD).
     GuiNewProjectModal(messages::GuiNewProjectModal),
+    /// `gui_onboarding` (0xBE).
+    GuiOnboarding(messages::GuiOnboarding),
 }
 
 impl Command {
@@ -251,6 +253,7 @@ impl Command {
             Command::GuiStructuredList(_) => opcodes::GUI_STRUCTURED_LIST,
             Command::GuiPopoverCard(_) => opcodes::GUI_POPOVER_CARD,
             Command::GuiNewProjectModal(_) => opcodes::GUI_NEW_PROJECT_MODAL,
+            Command::GuiOnboarding(_) => opcodes::GUI_ONBOARDING,
         }
     }
 
@@ -335,6 +338,7 @@ impl Command {
             Command::GuiStructuredList(_) => "gui_structured_list",
             Command::GuiPopoverCard(_) => "gui_popover_card",
             Command::GuiNewProjectModal(_) => "gui_new_project_modal",
+            Command::GuiOnboarding(_) => "gui_onboarding",
         }
     }
 }
@@ -364,6 +368,7 @@ macro_rules! schema_text_bytes {
             $crate::Command::GuiStructuredList(value) => value.status_label.len().saturating_add(value.title.len()).saturating_add(value.subtitle.len()).saturating_add(value.footer_caption.len()).saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.action_id.len()).saturating_add(entry.accessibility_label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.controls.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.value.len()).saturating_add(entry.action_id.len()).saturating_add(entry.accessibility_label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.banner.message.len()).saturating_add(value.banner.action_id.len()).saturating_add(value.banner.action_label.len()).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.icon.len().saturating_add(entry.title.len()).saturating_add(entry.subtitle.len()).saturating_add(entry.badge.len()).saturating_add(entry.meta.len()).saturating_add(entry.actions.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.value.len()).saturating_add(entry.action_id.len()).saturating_add(entry.accessibility_label.len())).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiPopoverCard(value) => value.title.len().saturating_add(value.subtitle.len()).saturating_add(value.badge.len()).saturating_add(value.actions.iter().map(|entry| entry.action_id.len().saturating_add(entry.label.len()).saturating_add(entry.key.len()).saturating_add(entry.accessibility_label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.blocks.iter().map(|entry| entry.label.len().saturating_add(entry.text.len()).saturating_add(entry.spans.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).saturating_add(entry.cells.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiNewProjectModal(value) => value.title.len().saturating_add(value.path_text.len()).saturating_add(value.resolved_path.len()).saturating_add(value.error.len()).saturating_add(value.status_text.len()).saturating_add(value.create_hint.len()).saturating_add(value.submit_label.len()).saturating_add(value.submit_key.len()).saturating_add(value.cancel_label.len()).saturating_add(value.cancel_key.len()).saturating_add(value.steps.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiOnboarding(value) => value.steps.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.subtitle.len())).fold(0usize, usize::saturating_add).saturating_add(value.header.header_subtitle.len()).saturating_add(value.header.config_path_display.len()).saturating_add(value.header.save_error.len()).saturating_add(value.header.status_label.len()).saturating_add(value.keys.options.iter().map(|entry| entry.title.len().saturating_add(entry.badge.len()).saturating_add(entry.description.len()).saturating_add(entry.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)).saturating_add(value.keys.preview_title.len()).saturating_add(value.keys.preview_badge.len()).saturating_add(value.keys.preview_rows.iter().map(|entry| entry.description.len().saturating_add(entry.key.len())).fold(0usize, usize::saturating_add)).saturating_add(value.keys.palette_title.len()).saturating_add(value.keys.palette_crumb.len()).saturating_add(value.keys.palette_items.iter().map(|entry| entry.label.len().saturating_add(entry.key.len())).fold(0usize, usize::saturating_add)).saturating_add(value.appearance.theme.len()).saturating_add(value.appearance.theme_options.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.description.len())).fold(0usize, usize::saturating_add)).saturating_add(value.appearance.font_family.len()).saturating_add(value.appearance.font_options.iter().map(|entry| entry.name.len()).fold(0usize, usize::saturating_add)).saturating_add(value.appearance.custom_font_text.len()).saturating_add(value.appearance.custom_font_status_text.len()).saturating_add(value.appearance.font_zoom_hint.len()).saturating_add(value.appearance.ligature_sample.len()).saturating_add(value.appearance.sample_lines.iter().map(|entry| entry.tokens.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add)).saturating_add(value.config_preview_lines.iter().map(|entry| entry.tokens.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add)).saturating_add(value.nav.next_label.len()).saturating_add(value.nav.next_key.len()).saturating_add(value.nav.back_label.len()).saturating_add(value.nav.back_key.len()).saturating_add(value.nav.skip_label.len()).saturating_add(value.nav.skip_key.len()).saturating_add(value.nav.footer_move_key.len()).saturating_add(value.nav.footer_move_label.len()).saturating_add(value.nav.footer_next_key.len()).saturating_add(value.nav.footer_next_label.len()),
             _ => 0,
         }
     };
@@ -480,6 +485,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_STRUCTURED_LIST => decode_gui_structured_list_command(packet, offset, opcode),
         opcodes::GUI_POPOVER_CARD => decode_gui_popover_card_command(packet, offset, opcode),
         opcodes::GUI_NEW_PROJECT_MODAL => decode_gui_new_project_modal_command(packet, offset, opcode),
+        opcodes::GUI_ONBOARDING => decode_gui_onboarding_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
     }
 }
@@ -1672,6 +1678,22 @@ fn decode_gui_new_project_modal_command(packet: &[u8], offset: usize, opcode: u8
     }
 }
 
+/// Decodes the `gui_onboarding` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_onboarding_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_onboarding(&mut body) {
+        Ok(message) => finish(Command::GuiOnboarding(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
 /// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.
 pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
     let mut head = Cursor {
@@ -2086,6 +2108,17 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
             out.push(opcode);
             out.extend_from_slice(&[0, 0, 0, 0]);
             if encode::encode_gui_new_project_modal(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len32(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiOnboarding(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            if encode::encode_gui_onboarding(message, out).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len32(out, start + 1).is_err() {

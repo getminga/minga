@@ -1568,6 +1568,183 @@ impl PopoverBlockKind {
     }
 }
 
+/// The `onboarding_editing_model` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingEditingModel {
+    #[default]
+    Vim,
+    Cua,
+}
+
+impl OnboardingEditingModel {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingEditingModel> {
+        match raw {
+            0 => Some(OnboardingEditingModel::Vim),
+            1 => Some(OnboardingEditingModel::Cua),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingEditingModel::Vim => 0,
+            OnboardingEditingModel::Cua => 1,
+        }
+    }
+}
+
+/// The `onboarding_custom_font_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingCustomFontStatus {
+    #[default]
+    Empty,
+    Found,
+    NotFound,
+}
+
+impl OnboardingCustomFontStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingCustomFontStatus> {
+        match raw {
+            0 => Some(OnboardingCustomFontStatus::Empty),
+            1 => Some(OnboardingCustomFontStatus::Found),
+            2 => Some(OnboardingCustomFontStatus::NotFound),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingCustomFontStatus::Empty => 0,
+            OnboardingCustomFontStatus::Found => 1,
+            OnboardingCustomFontStatus::NotFound => 2,
+        }
+    }
+}
+
+/// The `onboarding_twist_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingTwistKind {
+    #[default]
+    None,
+    Single,
+    Head,
+    Body,
+    Last,
+}
+
+impl OnboardingTwistKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingTwistKind> {
+        match raw {
+            0 => Some(OnboardingTwistKind::None),
+            1 => Some(OnboardingTwistKind::Single),
+            2 => Some(OnboardingTwistKind::Head),
+            3 => Some(OnboardingTwistKind::Body),
+            4 => Some(OnboardingTwistKind::Last),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingTwistKind::None => 0,
+            OnboardingTwistKind::Single => 1,
+            OnboardingTwistKind::Head => 2,
+            OnboardingTwistKind::Body => 3,
+            OnboardingTwistKind::Last => 4,
+        }
+    }
+}
+
+/// The `onboarding_tone` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingTone {
+    #[default]
+    None,
+    Accent,
+    Muted,
+    Error,
+    Warning,
+    Info,
+    Hint,
+    Done,
+    Minga,
+    SyntaxKeyword,
+    SyntaxFunction,
+    SyntaxType,
+    SyntaxString,
+    SyntaxNumber,
+    SyntaxComment,
+    SyntaxOperator,
+    SyntaxConstant,
+    SyntaxVariable,
+    SyntaxPunctuation,
+    SyntaxAttribute,
+    SyntaxModule,
+}
+
+impl OnboardingTone {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingTone> {
+        match raw {
+            0 => Some(OnboardingTone::None),
+            1 => Some(OnboardingTone::Accent),
+            2 => Some(OnboardingTone::Muted),
+            3 => Some(OnboardingTone::Error),
+            4 => Some(OnboardingTone::Warning),
+            5 => Some(OnboardingTone::Info),
+            6 => Some(OnboardingTone::Hint),
+            7 => Some(OnboardingTone::Done),
+            8 => Some(OnboardingTone::Minga),
+            16 => Some(OnboardingTone::SyntaxKeyword),
+            17 => Some(OnboardingTone::SyntaxFunction),
+            18 => Some(OnboardingTone::SyntaxType),
+            19 => Some(OnboardingTone::SyntaxString),
+            20 => Some(OnboardingTone::SyntaxNumber),
+            21 => Some(OnboardingTone::SyntaxComment),
+            22 => Some(OnboardingTone::SyntaxOperator),
+            23 => Some(OnboardingTone::SyntaxConstant),
+            24 => Some(OnboardingTone::SyntaxVariable),
+            25 => Some(OnboardingTone::SyntaxPunctuation),
+            26 => Some(OnboardingTone::SyntaxAttribute),
+            27 => Some(OnboardingTone::SyntaxModule),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingTone::None => 0,
+            OnboardingTone::Accent => 1,
+            OnboardingTone::Muted => 2,
+            OnboardingTone::Error => 3,
+            OnboardingTone::Warning => 4,
+            OnboardingTone::Info => 5,
+            OnboardingTone::Hint => 6,
+            OnboardingTone::Done => 7,
+            OnboardingTone::Minga => 8,
+            OnboardingTone::SyntaxKeyword => 16,
+            OnboardingTone::SyntaxFunction => 17,
+            OnboardingTone::SyntaxType => 18,
+            OnboardingTone::SyntaxString => 19,
+            OnboardingTone::SyntaxNumber => 20,
+            OnboardingTone::SyntaxComment => 21,
+            OnboardingTone::SyntaxOperator => 22,
+            OnboardingTone::SyntaxConstant => 23,
+            OnboardingTone::SyntaxVariable => 24,
+            OnboardingTone::SyntaxPunctuation => 25,
+            OnboardingTone::SyntaxAttribute => 26,
+            OnboardingTone::SyntaxModule => 27,
+        }
+    }
+}
+
 /// The `agent_queue_action` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentQueueAction {

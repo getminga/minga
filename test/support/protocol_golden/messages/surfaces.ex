@@ -72,6 +72,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       structured_list_fixtures() ++
       popover_card_fixtures() ++
       new_project_modal_fixtures() ++
+      onboarding_fixtures() ++
       task_review_fixtures()
   end
 
@@ -2167,6 +2168,440 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         "gui_new_project_modal",
         label,
         Schema.command_fields("gui_new_project_modal", value)
+      )
+    end
+  end
+
+  # ── gui_onboarding ────────────────────────────────────────────────────────
+
+  defp onboarding_fixtures do
+    steps_step1_vim = [
+      %{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: 0},
+      %{id: "appearance", label: "Appearance", subtitle: "Up next", completed: 0}
+    ]
+
+    steps_step2_done = [
+      %{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: 1},
+      %{id: "appearance", label: "Appearance", subtitle: "Frappé · JetBrains 14", completed: 0}
+    ]
+
+    vim_options = [
+      %{
+        id: 0,
+        title: "Vim and Doom leader",
+        badge: "Recommended",
+        description:
+          "Modal editing in buffers, SPC as a discoverable mnemonic leader, and single-letter actions in review and agent lists.",
+        selected: 1,
+        hints: [
+          %{key: "SPC", label: "leader", tone: 1},
+          %{key: "i", label: "compose", tone: 1},
+          %{key: "j/k", label: "navigate", tone: 1},
+          %{key: "g.", label: "act menu", tone: 1}
+        ]
+      },
+      %{
+        id: 1,
+        title: "CUA (standard desktop)",
+        badge: "No modes",
+        description:
+          "Type directly anywhere with native macOS shortcuts. Home focuses the prompt composer immediately on launch.",
+        selected: 0,
+        hints: [
+          %{key: "⌘P", label: "files", tone: 0},
+          %{key: "⇧⌘P", label: "palette", tone: 0},
+          %{key: "⇧⌘N", label: "new project", tone: 0},
+          %{key: "⌘↩", label: "keep edit", tone: 0}
+        ]
+      }
+    ]
+
+    cua_linux_options = [
+      %{
+        id: 0,
+        title: "Vim and Doom leader",
+        badge: "Recommended",
+        description:
+          "Modal editing in buffers, SPC as a discoverable mnemonic leader, and single-letter actions in review and agent lists.",
+        selected: 0,
+        hints: [
+          %{key: "SPC", label: "leader", tone: 0},
+          %{key: "i", label: "compose", tone: 0},
+          %{key: "j/k", label: "navigate", tone: 0},
+          %{key: "g.", label: "act menu", tone: 0}
+        ]
+      },
+      %{
+        id: 1,
+        title: "CUA (standard desktop)",
+        badge: "No modes",
+        description:
+          "Type directly anywhere with native Linux shortcuts. Home focuses the prompt composer immediately on launch.",
+        selected: 1,
+        hints: [
+          %{key: "⌃P", label: "files", tone: 1},
+          %{key: "⌃⇧P", label: "palette", tone: 1},
+          %{key: "⌃⇧N", label: "new project", tone: 1},
+          %{key: "⌃↩", label: "keep edit", tone: 1}
+        ]
+      }
+    ]
+
+    themes_frappe = [
+      %{
+        id: "catppuccin_frappe",
+        label: "Catppuccin Frappé",
+        description: "Balanced low-glare dark (default)",
+        selected: 1
+      },
+      %{
+        id: "catppuccin_latte",
+        label: "Catppuccin Latte",
+        description: "Warm daylight theme tuned for light contrast",
+        selected: 0
+      },
+      %{
+        id: "astrodark",
+        label: "AstroDark",
+        description: "High-contrast deep charcoal canvas",
+        selected: 0
+      }
+    ]
+
+    themes_none_selected =
+      Enum.map(themes_frappe, &Map.put(&1, :selected, 0))
+
+    fonts = [
+      %{name: "JetBrains Mono", bundled: 1, installed: 1, selected: 1},
+      %{name: "SF Mono", bundled: 0, installed: 1, selected: 0},
+      %{name: "DejaVu Sans Mono", bundled: 0, installed: 0, selected: 0}
+    ]
+
+    config_lines = [
+      %{
+        line_number: 1,
+        is_active_step: 0,
+        twist_kind: 0,
+        tokens: [
+          %{text: "use", tone: 16},
+          %{text: " Minga.Config", tone: 27}
+        ]
+      },
+      %{
+        line_number: 2,
+        is_active_step: 1,
+        twist_kind: 1,
+        tokens: [
+          %{text: "set", tone: 16},
+          %{text: " :theme", tone: 23},
+          %{text: ", ", tone: 25},
+          %{text: ":catppuccin_frappe", tone: 23}
+        ]
+      }
+    ]
+
+    sample_lines = [
+      %{
+        line_number: 41,
+        is_active_step: 1,
+        twist_kind: 0,
+        tokens: [
+          %{text: "def ", tone: 16},
+          %{text: "classify", tone: 17},
+          %{text: "(status, headers)", tone: 24}
+        ]
+      },
+      %{
+        line_number: 42,
+        is_active_step: 1,
+        twist_kind: 2,
+        tokens: [
+          %{text: "  headers |> retry_after_ms()", tone: 22}
+        ]
+      },
+      %{
+        line_number: 43,
+        is_active_step: 1,
+        twist_kind: 3,
+        tokens: [
+          %{text: "  {:ok, ms} when ms != 0 -> {:retry_in, ms}", tone: 19}
+        ]
+      },
+      %{
+        line_number: 44,
+        is_active_step: 1,
+        twist_kind: 4,
+        tokens: [
+          %{text: "  :none -> {:backoff, jitter()}", tone: 23}
+        ]
+      }
+    ]
+
+    hidden = %{
+      visible: 0,
+      step_index: 0,
+      steps: [],
+      header: %{
+        header_subtitle: "",
+        config_path_display: "",
+        save_error: "",
+        status_label: ""
+      },
+      keys: %{
+        editing_model: 0,
+        options: [],
+        preview_title: "",
+        preview_badge: "",
+        preview_rows: [],
+        palette_title: "",
+        palette_crumb: "",
+        palette_items: []
+      },
+      appearance: %{
+        theme: "",
+        theme_options: [],
+        font_family: "",
+        font_options: [],
+        custom_font_selected: 0,
+        custom_font_text: "",
+        custom_font_focused: 0,
+        custom_font_status: 0,
+        custom_font_status_text: "",
+        font_size: 0,
+        font_ligatures: 0,
+        font_zoom_hint: "",
+        ligature_sample: "",
+        sample_lines: []
+      },
+      config_preview_lines: [],
+      nav: %{
+        can_back: 0,
+        can_next: 0,
+        next_label: "",
+        next_key: "",
+        back_label: "",
+        back_key: "",
+        skip_label: "",
+        skip_key: "",
+        footer_move_key: "",
+        footer_move_label: "",
+        footer_next_key: "",
+        footer_next_label: ""
+      }
+    }
+
+    keys_vim_macos = %{
+      visible: 1,
+      step_index: 0,
+      steps: steps_step1_vim,
+      header: %{
+        header_subtitle: "Set up once, edit anytime in ~/.config/minga/config.exs.",
+        config_path_display: "~/.config/minga/config.exs",
+        save_error: "",
+        status_label: "1 of 2"
+      },
+      keys: %{
+        editing_model: 0,
+        options: vim_options,
+        preview_title: "Live workflow preview",
+        preview_badge: "NORMAL · VIM",
+        preview_rows: [
+          %{description: "Pause to open which-key with live counts", key: "SPC"},
+          %{description: "Focus Home composer or enter Insert in a file", key: "i"},
+          %{description: "Create a new project with git init", key: "SPC p n"},
+          %{description: "Open Minga review beside your code", key: "SPC a r"}
+        ],
+        palette_title: "Docked which-key (SPC)",
+        palette_crumb: "a agent ›",
+        palette_items: [
+          %{label: "Agent ›", key: "a", muted: 1},
+          %{label: "Project ›", key: "p", muted: 1},
+          %{label: "New project", key: "p n", muted: 0},
+          %{label: "Review", key: "a r", muted: 0}
+        ]
+      },
+      appearance: %{
+        theme: "catppuccin_frappe",
+        theme_options: themes_frappe,
+        font_family: "JetBrains Mono",
+        font_options: fonts,
+        custom_font_selected: 0,
+        custom_font_text: "",
+        custom_font_focused: 0,
+        custom_font_status: 0,
+        custom_font_status_text: "",
+        font_size: 14,
+        font_ligatures: 1,
+        font_zoom_hint: "⌘+ and ⌘- zoom live anytime",
+        ligature_sample: "|> -> != <= >= =>",
+        sample_lines: []
+      },
+      config_preview_lines: config_lines,
+      nav: %{
+        can_back: 0,
+        can_next: 1,
+        next_label: "Next: Appearance",
+        next_key: "↩",
+        back_label: "",
+        back_key: "",
+        skip_label: "Skip with defaults",
+        skip_key: "esc",
+        footer_move_key: "j/k",
+        footer_move_label: "move",
+        footer_next_key: "↩",
+        footer_next_label: "next"
+      }
+    }
+
+    keys_cua_linux = %{
+      keys_vim_macos
+      | steps: [
+          %{id: "keys", label: "Keys", subtitle: "CUA", completed: 0},
+          %{id: "appearance", label: "Appearance", subtitle: "Up next", completed: 0}
+        ],
+        keys: %{
+          editing_model: 1,
+          options: cua_linux_options,
+          preview_title: "Live workflow preview",
+          preview_badge: "CUA · MODELESS",
+          preview_rows: [
+            %{description: "Find any file across the project", key: "⌃P"},
+            %{description: "Open command palette", key: "⌃⇧P"},
+            %{description: "Create a new project with git init", key: "⌃⇧N"},
+            %{description: "Keep or reject Minga's edit at cursor", key: "⌃↩ / ⌃⌫"}
+          ],
+          palette_title: "Command palette (⌃⇧P)",
+          palette_crumb: "Agent actions ›",
+          palette_items: [
+            %{label: "Find a file", key: "⌃P", muted: 0},
+            %{label: "New project", key: "⌃⇧N", muted: 0},
+            %{label: "Review edits", key: "⌃⇧R", muted: 0},
+            %{label: "File tree", key: "⌃B", muted: 0}
+          ]
+        },
+        appearance: %{keys_vim_macos.appearance | font_zoom_hint: ""},
+        nav: %{keys_vim_macos.nav | footer_move_key: "↑↓"}
+    }
+
+    appearance_macos = %{
+      keys_vim_macos
+      | step_index: 1,
+        steps: steps_step2_done,
+        header: %{keys_vim_macos.header | status_label: "2 of 2"},
+        appearance: %{keys_vim_macos.appearance | sample_lines: sample_lines},
+        nav: %{
+          keys_vim_macos.nav
+          | can_back: 1,
+            next_label: "Finish",
+            back_label: "Back",
+            back_key: "⌫",
+            footer_next_label: "finish"
+        }
+    }
+
+    vim_linux_options = [
+      %{
+        id: 0,
+        title: "Vim and Doom leader",
+        badge: "Recommended",
+        description:
+          "Modal editing in buffers, SPC as a discoverable mnemonic leader, and single-letter actions in review and agent lists.",
+        selected: 1,
+        hints: [
+          %{key: "SPC", label: "leader", tone: 1},
+          %{key: "i", label: "compose", tone: 1},
+          %{key: "j/k", label: "navigate", tone: 1},
+          %{key: "g.", label: "act menu", tone: 1}
+        ]
+      },
+      %{
+        id: 1,
+        title: "CUA (standard desktop)",
+        badge: "No modes",
+        description:
+          "Type directly anywhere with native Linux shortcuts. Home focuses the prompt composer immediately on launch.",
+        selected: 0,
+        hints: [
+          %{key: "⌃P", label: "files", tone: 0},
+          %{key: "⌃⇧P", label: "palette", tone: 0},
+          %{key: "⌃⇧N", label: "new project", tone: 0},
+          %{key: "⌃↩", label: "keep edit", tone: 0}
+        ]
+      }
+    ]
+
+    appearance_linux_custom_font = %{
+      appearance_macos
+      | keys: %{appearance_macos.keys | options: vim_linux_options},
+        appearance: %{
+          appearance_macos.appearance
+          | font_family: "JetBrains Mono",
+            font_options: Enum.map(fonts, &Map.put(&1, :selected, 0)),
+            custom_font_selected: 1,
+            custom_font_text: "Input Mono",
+            custom_font_focused: 1,
+            custom_font_status: 2,
+            custom_font_status_text: "Font not found on this machine; previewing fallback",
+            font_size: 16,
+            font_ligatures: 0,
+            font_zoom_hint: ""
+        }
+    }
+
+    custom_theme_config_lines = [
+      %{
+        line_number: 1,
+        is_active_step: 0,
+        twist_kind: 0,
+        tokens: [
+          %{text: "use", tone: 16},
+          %{text: " Minga.Config", tone: 27}
+        ]
+      },
+      %{
+        line_number: 2,
+        is_active_step: 1,
+        twist_kind: 1,
+        tokens: [
+          %{text: "set", tone: 16},
+          %{text: " :theme", tone: 23},
+          %{text: ", ", tone: 25},
+          %{text: ":my_custom_theme", tone: 23}
+        ]
+      }
+    ]
+
+    save_error_custom_theme = %{
+      appearance_macos
+      | header: %{
+          appearance_macos.header
+          | save_error: "Could not write ~/.config/minga/config.exs: permission denied"
+        },
+        appearance: %{
+          appearance_macos.appearance
+          | theme: "my_custom_theme",
+            theme_options: themes_none_selected,
+            custom_font_selected: 1,
+            custom_font_text: "SF Mono",
+            custom_font_focused: 0,
+            custom_font_status: 1,
+            custom_font_status_text: "Found on this machine"
+        },
+        config_preview_lines: custom_theme_config_lines
+    }
+
+    for {label, value} <- [
+          {"hidden", hidden},
+          {"keys_vim_macos", keys_vim_macos},
+          {"keys_cua_linux", keys_cua_linux},
+          {"appearance_macos", appearance_macos},
+          {"appearance_linux_custom_font", appearance_linux_custom_font},
+          {"save_error_custom_theme", save_error_custom_theme}
+        ] do
+      Messages.documented_inbound(
+        "gui_onboarding",
+        label,
+        Schema.command_fields("gui_onboarding", value)
       )
     end
   end

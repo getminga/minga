@@ -149,6 +149,62 @@ fn read_notification_level(cursor: &mut Cursor<'_>) -> Result<NotificationLevel,
     }
 }
 
+fn read_onboarding_custom_font_status(cursor: &mut Cursor<'_>) -> Result<OnboardingCustomFontStatus, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingCustomFontStatus::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_editing_model(cursor: &mut Cursor<'_>) -> Result<OnboardingEditingModel, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingEditingModel::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_tone(cursor: &mut Cursor<'_>) -> Result<OnboardingTone, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingTone::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_twist_kind(cursor: &mut Cursor<'_>) -> Result<OnboardingTwistKind, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingTwistKind::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_operation_kind(cursor: &mut Cursor<'_>) -> Result<OperationKind, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -673,6 +729,66 @@ fn read_array_u16_notification_card(cursor: &mut Cursor<'_>) -> Result<Vec<Notif
     let mut index = 0;
     while index < count {
         match decode_notification_card(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_onboarding_config_preview_line(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingConfigPreviewLine>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 6 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_config_preview_line(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_onboarding_font_option(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingFontOption>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 5 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_font_option(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_onboarding_token(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingToken>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 3 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_token(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -1413,6 +1529,126 @@ fn read_array_u8_notification_card_action(cursor: &mut Cursor<'_>) -> Result<Vec
     let mut index = 0;
     while index < count {
         match decode_notification_card_action(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_editing_model_option(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingEditingModelOption>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 9 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_editing_model_option(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_key_hint(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingKeyHint>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 4 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_key_hint(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_palette_item(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingPaletteItem>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 5 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_palette_item(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_preview_row(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingPreviewRow>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 4 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_preview_row(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_step(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingStep>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 6 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_step(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_theme_option(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingThemeOption>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 7 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_theme_option(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -3433,6 +3669,434 @@ pub fn decode_new_project_step(cursor: &mut Cursor<'_>) -> Result<NewProjectStep
     };
     Ok(NewProjectStep {
         label: f_label,
+    })
+}
+
+/// Decodes one `OnboardingStep`.
+pub fn decode_onboarding_step(cursor: &mut Cursor<'_>) -> Result<OnboardingStep, ErrorKind> {
+    let f_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_subtitle = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_completed = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingStep {
+        id: f_id,
+        label: f_label,
+        subtitle: f_subtitle,
+        completed: f_completed,
+    })
+}
+
+/// Decodes one `OnboardingKeyHint`.
+pub fn decode_onboarding_key_hint(cursor: &mut Cursor<'_>) -> Result<OnboardingKeyHint, ErrorKind> {
+    let f_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tone = match read_onboarding_tone(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingKeyHint {
+        key: f_key,
+        label: f_label,
+        tone: f_tone,
+    })
+}
+
+/// Decodes one `OnboardingEditingModelOption`.
+pub fn decode_onboarding_editing_model_option(cursor: &mut Cursor<'_>) -> Result<OnboardingEditingModelOption, ErrorKind> {
+    let f_id = match read_onboarding_editing_model(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_badge = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_description = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_hints = match read_array_u8_onboarding_key_hint(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingEditingModelOption {
+        id: f_id,
+        title: f_title,
+        badge: f_badge,
+        description: f_description,
+        selected: f_selected,
+        hints: f_hints,
+    })
+}
+
+/// Decodes one `OnboardingPreviewRow`.
+pub fn decode_onboarding_preview_row(cursor: &mut Cursor<'_>) -> Result<OnboardingPreviewRow, ErrorKind> {
+    let f_description = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_key = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingPreviewRow {
+        description: f_description,
+        key: f_key,
+    })
+}
+
+/// Decodes one `OnboardingPaletteItem`.
+pub fn decode_onboarding_palette_item(cursor: &mut Cursor<'_>) -> Result<OnboardingPaletteItem, ErrorKind> {
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_key = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_muted = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingPaletteItem {
+        label: f_label,
+        key: f_key,
+        muted: f_muted,
+    })
+}
+
+/// Decodes one `OnboardingThemeOption`.
+pub fn decode_onboarding_theme_option(cursor: &mut Cursor<'_>) -> Result<OnboardingThemeOption, ErrorKind> {
+    let f_id = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_description = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingThemeOption {
+        id: f_id,
+        label: f_label,
+        description: f_description,
+        selected: f_selected,
+    })
+}
+
+/// Decodes one `OnboardingFontOption`.
+pub fn decode_onboarding_font_option(cursor: &mut Cursor<'_>) -> Result<OnboardingFontOption, ErrorKind> {
+    let f_name = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_bundled = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_installed = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingFontOption {
+        name: f_name,
+        bundled: f_bundled,
+        installed: f_installed,
+        selected: f_selected,
+    })
+}
+
+/// Decodes one `OnboardingToken`.
+pub fn decode_onboarding_token(cursor: &mut Cursor<'_>) -> Result<OnboardingToken, ErrorKind> {
+    let f_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tone = match read_onboarding_tone(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingToken {
+        text: f_text,
+        tone: f_tone,
+    })
+}
+
+/// Decodes one `OnboardingConfigPreviewLine`.
+pub fn decode_onboarding_config_preview_line(cursor: &mut Cursor<'_>) -> Result<OnboardingConfigPreviewLine, ErrorKind> {
+    let f_line_number = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_is_active_step = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_twist_kind = match read_onboarding_twist_kind(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tokens = match read_array_u16_onboarding_token(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingConfigPreviewLine {
+        line_number: f_line_number,
+        is_active_step: f_is_active_step,
+        twist_kind: f_twist_kind,
+        tokens: f_tokens,
+    })
+}
+
+/// Decodes one `OnboardingHeader`.
+pub fn decode_onboarding_header(cursor: &mut Cursor<'_>) -> Result<OnboardingHeader, ErrorKind> {
+    let f_header_subtitle = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_config_path_display = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_save_error = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingHeader {
+        header_subtitle: f_header_subtitle,
+        config_path_display: f_config_path_display,
+        save_error: f_save_error,
+        status_label: f_status_label,
+    })
+}
+
+/// Decodes one `OnboardingKeysSection`.
+pub fn decode_onboarding_keys_section(cursor: &mut Cursor<'_>) -> Result<OnboardingKeysSection, ErrorKind> {
+    let f_editing_model = match read_onboarding_editing_model(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_options = match read_array_u8_onboarding_editing_model_option(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_preview_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_preview_badge = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_preview_rows = match read_array_u8_onboarding_preview_row(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_palette_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_palette_crumb = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_palette_items = match read_array_u8_onboarding_palette_item(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingKeysSection {
+        editing_model: f_editing_model,
+        options: f_options,
+        preview_title: f_preview_title,
+        preview_badge: f_preview_badge,
+        preview_rows: f_preview_rows,
+        palette_title: f_palette_title,
+        palette_crumb: f_palette_crumb,
+        palette_items: f_palette_items,
+    })
+}
+
+/// Decodes one `OnboardingAppearanceSection`.
+pub fn decode_onboarding_appearance_section(cursor: &mut Cursor<'_>) -> Result<OnboardingAppearanceSection, ErrorKind> {
+    let f_theme = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_theme_options = match read_array_u8_onboarding_theme_option(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_family = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_options = match read_array_u16_onboarding_font_option(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_focused = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_status = match read_onboarding_custom_font_status(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_custom_font_status_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_size = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_ligatures = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_zoom_hint = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_ligature_sample = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_sample_lines = match read_array_u16_onboarding_config_preview_line(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingAppearanceSection {
+        theme: f_theme,
+        theme_options: f_theme_options,
+        font_family: f_font_family,
+        font_options: f_font_options,
+        custom_font_selected: f_custom_font_selected,
+        custom_font_text: f_custom_font_text,
+        custom_font_focused: f_custom_font_focused,
+        custom_font_status: f_custom_font_status,
+        custom_font_status_text: f_custom_font_status_text,
+        font_size: f_font_size,
+        font_ligatures: f_font_ligatures,
+        font_zoom_hint: f_font_zoom_hint,
+        ligature_sample: f_ligature_sample,
+        sample_lines: f_sample_lines,
+    })
+}
+
+/// Decodes one `OnboardingNav`.
+pub fn decode_onboarding_nav(cursor: &mut Cursor<'_>) -> Result<OnboardingNav, ErrorKind> {
+    let f_can_back = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_next = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_next_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_next_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_back_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_back_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_skip_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_skip_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_move_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_move_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_next_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_footer_next_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingNav {
+        can_back: f_can_back,
+        can_next: f_can_next,
+        next_label: f_next_label,
+        next_key: f_next_key,
+        back_label: f_back_label,
+        back_key: f_back_key,
+        skip_label: f_skip_label,
+        skip_key: f_skip_key,
+        footer_move_key: f_footer_move_key,
+        footer_move_label: f_footer_move_label,
+        footer_next_key: f_footer_next_key,
+        footer_next_label: f_footer_next_label,
     })
 }
 
@@ -6490,6 +7154,52 @@ pub fn decode_gui_new_project_modal(cursor: &mut Cursor<'_>) -> Result<GuiNewPro
         cancel_label: f_cancel_label,
         cancel_key: f_cancel_key,
         steps: f_steps,
+    })
+}
+
+/// Decodes one `GuiOnboarding`.
+pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, ErrorKind> {
+    let f_visible = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_step_index = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_steps = match read_array_u8_onboarding_step(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_header = match decode_onboarding_header(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_keys = match decode_onboarding_keys_section(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_appearance = match decode_onboarding_appearance_section(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_config_preview_lines = match read_array_u16_onboarding_config_preview_line(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_nav = match decode_onboarding_nav(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiOnboarding {
+        visible: f_visible,
+        step_index: f_step_index,
+        steps: f_steps,
+        header: f_header,
+        keys: f_keys,
+        appearance: f_appearance,
+        config_preview_lines: f_config_preview_lines,
+        nav: f_nav,
     })
 }
 
