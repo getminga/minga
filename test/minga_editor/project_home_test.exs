@@ -299,7 +299,7 @@ defmodule MingaEditor.ProjectHomeTest do
       |> Map.fetch!(:items)
       |> Enum.filter(&(&1.kind == :recent_chat))
 
-    assert length(retained_chats) > 0
+    assert retained_chats != []
     assert length(retained_chats) < EmptyState.max_recent_chats()
 
     retained_chat_ids = Enum.map(retained_chats, & &1.id)
@@ -524,7 +524,7 @@ defmodule MingaEditor.ProjectHomeTest do
     assert showing_home?(editor)
 
     # The underlying long leader binding remains active on Home.
-    send_keys_sync(editor, "<Space>" <> Enum.join(long_keys, ""))
+    send_keys_sync(editor, "<Space>" <> Enum.join(long_keys))
     assert {:new_project, _payload} = editor_state(editor).shell_runtime.state.modal
   end
 
