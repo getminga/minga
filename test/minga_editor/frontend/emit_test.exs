@@ -37,7 +37,7 @@ defmodule MingaEditor.Frontend.EmitTest do
   import MingaEditor.RenderPipeline.TestHelpers
 
   @op_begin_frame Opcodes.begin_frame()
-  @op_output_drawer Opcodes.gui_output_drawer()
+  @op_structured_list Opcodes.gui_structured_list()
 
   setup do
     frontend =
@@ -376,7 +376,11 @@ defmodule MingaEditor.Frontend.EmitTest do
       state = OutputDrawerWorkflow.open(%{state | render: render}, :messages)
 
       {keyframe, caches} = emit_and_capture(frame, state, %Caches{}, frame_seq: 11)
-      assert [<<@op_output_drawer, _::binary>> = drawer] = output_drawer_commands(keyframe)
+
+      assert [<<@op_structured_list, _len::32, 2::8, _::binary>> = drawer] =
+               output_drawer_commands(keyframe)
+
+      assert structured_list_replace_rows(drawer) == 1
       assert drawer =~ "Retained warning"
 
       {unchanged, caches} = emit_and_capture(frame, state, acknowledge(caches, 11), frame_seq: 22)
@@ -389,6 +393,7 @@ defmodule MingaEditor.Frontend.EmitTest do
         )
 
       assert [^drawer] = output_drawer_commands(recovery)
+      assert structured_list_replace_rows(drawer) == 1
     end
 
     # Regression (#2219): a keyframe re-establishes the frontend from scratch, so it
@@ -575,8 +580,54 @@ defmodule MingaEditor.Frontend.EmitTest do
   end
 
   defp output_drawer_commands(commands) do
-    Enum.filter(commands, &match?(<<@op_output_drawer, _::binary>>, &1))
+    Enum.filter(commands, &match?(<<@op_structured_list, _len::32, 2::8, _::binary>>, &1))
   end
+
+  defp structured_list_replace_rows(
+         <<@op_structured_list, _len::32, _sid::8, _inst::64, _place::8, _offer::64, _foc::8,
+           _flags::8, _status::8, sl::16, _::binary-size(sl), _hp::8, _sel::64, _cur::64,
+           _mark::64, _anc::64, _rg::32, _ss::32, tl::16, _::binary-size(tl), subl::16,
+           _::binary-size(subl), fl::16, _::binary-size(fl), hint_count::8, rest::binary>>
+       ) do
+    rest = skip_hints(rest, hint_count)
+    <<control_count::8, rest::binary>> = rest
+    rest = skip_controls(rest, control_count)
+
+    <<_bid::64, _bt::8, bl::16, _::binary-size(bl), bal::8, _::binary-size(bal), ball::16,
+      _::binary-size(ball), eg::8, _::binary-size(eg), et::16, _::binary-size(et), ew::16,
+      _::binary-size(ew), _es::8, action_count::8, rest::binary>> = rest
+
+    <<replace_rows::8, _::binary>> = skip_empty_actions(rest, action_count)
+    replace_rows
+  end
+
+  defp skip_hints(rest, 0), do: rest
+
+  defp skip_hints(
+         <<kl::8, _::binary-size(kl), ll::16, _::binary-size(ll), al::8, _::binary-size(al),
+           acl::16, _::binary-size(acl), rest::binary>>,
+         n
+       ),
+       do: skip_hints(rest, n - 1)
+
+  defp skip_controls(rest, 0), do: rest
+
+  defp skip_controls(
+         <<_kind::8, kl::8, _::binary-size(kl), ll::16, _::binary-size(ll), vl::16,
+           _::binary-size(vl), al::8, _::binary-size(al), acl::16, _::binary-size(acl), _tone::8,
+           _flags::8, rest::binary>>,
+         n
+       ),
+       do: skip_controls(rest, n - 1)
+
+  defp skip_empty_actions(rest, 0), do: rest
+
+  defp skip_empty_actions(
+         <<il::8, _::binary-size(il), kl::8, _::binary-size(kl), ll::16, _::binary-size(ll),
+           rest::binary>>,
+         n
+       ),
+       do: skip_empty_actions(rest, n - 1)
 
   defp window_frame_with_content do
     frame = build_frame_with_window(emit_state(), viewport_top: 0)

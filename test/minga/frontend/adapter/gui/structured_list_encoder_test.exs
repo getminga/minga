@@ -111,7 +111,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
              {:ok, {:gui_action, {:surface_action, 0, 9, <<0xFF, 0xFE>>, 7}}}
 
     # Malformed shapes return {:error, :malformed}.
-    assert Protocol.decode_event(encode.(2, 9, "close", 0)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(127, 9, "close", 0)) == {:error, :malformed}
     assert Protocol.decode_event(encode.(0, 0, "close", 0)) == {:error, :malformed}
     assert Protocol.decode_event(encode.(0, 9, "", 0)) == {:error, :malformed}
     assert Protocol.decode_event(encode.(0, 9, "close", 1)) == {:error, :malformed}
@@ -119,6 +119,60 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert Protocol.decode_event(encode.(0, 9, "lsp_info", 1)) == {:error, :malformed}
     assert Protocol.decode_event(encode.(0, 9, "tool_manage", 1)) == {:error, :malformed}
     assert Protocol.decode_event(encode.(0, 9, "visit", 0)) == {:error, :malformed}
+
+    # Output (2) and Install Output (3) surface_action validation.
+    assert Protocol.decode_event(encode.(2, 9, "close", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 2, 9, "close", 0}}}
+
+    assert Protocol.decode_event(encode.(2, 9, "select", 4)) ==
+             {:ok, {:gui_action, {:surface_action, 2, 9, "select", 4}}}
+
+    assert Protocol.decode_event(encode.(2, 9, "resize", 40)) ==
+             {:ok, {:gui_action, {:surface_action, 2, 9, "resize", 40}}}
+
+    assert Protocol.decode_event(encode.(2, 9, "resize", 9)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(2, 9, "resize", 61)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(2, 9, "select", 0)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(2, 9, "toggle_level", 4)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(2, 9, "toggle_subsystem", 8)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode.(3, 9, "retry", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 3, 9, "retry", 0}}}
+
+    assert Protocol.decode_event(encode.(3, 9, "select", 2)) ==
+             {:ok, {:gui_action, {:surface_action, 3, 9, "select", 2}}}
+
+    assert Protocol.decode_event(encode.(3, 9, "retry", 1)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(3, 9, "select", 0)) == {:error, :malformed}
+
+    # surface_action_payload (0x8A) validation.
+    payload_op = Opcodes.gui_action_surface_action_payload()
+
+    encode_payload = fn surface_id, offer, action_id, row_id, aux_id, payload ->
+      <<gui_action, payload_op, surface_id::8, offer::64, byte_size(action_id)::8,
+        action_id::binary, row_id::64, aux_id::64, byte_size(payload)::16, payload::binary>>
+    end
+
+    assert Protocol.decode_event(encode_payload.(2, 9, "set_query", 0, 0, "error λ")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 2, 9, "set_query", 0, 0, "error λ"}}}
+
+    assert Protocol.decode_event(encode_payload.(2, 9, "scroll_away", 42, 5, "")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 2, 9, "scroll_away", 42, 5, ""}}}
+
+    assert Protocol.decode_event(encode_payload.(2, 9, "observe_viewport", 42, 0, "")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 2, 9, "observe_viewport", 42, 0, ""}}}
+
+    assert Protocol.decode_event(encode_payload.(2, 9, "set_query", 1, 0, "x")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(2, 9, "scroll_away", 42, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(2, 9, "scroll_away", 42, 5, "x")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(2, 0, "set_query", 0, 0, "")) ==
+             {:error, :malformed}
   end
 
   test "encodes surface_id, placement, glyph, and tone enum atoms to their wire bytes" do
@@ -242,6 +296,125 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
              {2, 0, 1, 0x03, "lib/b.ex:2"}
            ]
   end
+
+  test "encodes Output append, no-op non-matching append, filter replace, and Install Output contiguous append" do
+    raw_row = fn id, level, text ->
+      %{id: id, level: level, subsystem: 0, ts_secs: 3600 + id, has_source: false, text: text}
+    end
+
+    tree = :gb_trees.insert(1, raw_row.(1, 2, "warn 1"), :gb_trees.empty())
+
+    out_model = fn tree_in, filter_key, last_id, first_id, level_mask, selected_id ->
+      %StructuredList{
+        surface_id: :output,
+        offer: 9,
+        focused?: true,
+        flags: 0x58,
+        height_percent: 40,
+        selected_id: selected_id,
+        title: "Messages",
+        first_retained_id: first_id,
+        rows:
+          {:output,
+           %{
+             rows: tree_in,
+             filter: {level_mask, 255, ""},
+             filter_key: filter_key,
+             first_retained_id: first_id,
+             last_id: last_id
+           }}
+      }
+    end
+
+    # Initial frame emits replace_rows = 1.
+    {[cmd1], caches} =
+      StructuredListEncoder.encode(
+        [out_model.(tree, {9, 1, 14, 255, ""}, 1, 1, 14, 1)],
+        Caches.new()
+      )
+
+    assert <<2, _::binary>> = p1 = decode_envelope(cmd1)
+    assert byte_size(p1) > 0
+
+    # Non-matching debug row (level 0) emits nothing, yet advances the cached cursor.
+    tree2 = :gb_trees.insert(2, raw_row.(2, 0, "debug 2"), tree)
+
+    {nil, caches} =
+      StructuredListEncoder.encode(
+        [out_model.(tree2, {9, 1, 14, 255, ""}, 2, 1, 14, 1)],
+        caches
+      )
+
+    assert {:output, {9, 1, 14, 255, ""}, _meta, 2, 1} =
+             caches.last_structured_lists[{:output, 0}]
+
+    # A repeat frame at last_id 2 hits the O(1) :noop branch without scanning rows.
+    assert {nil, ^caches} =
+             StructuredListEncoder.encode(
+               [out_model.(:not_scanned, {9, 1, 14, 255, ""}, 2, 1, 14, 1)],
+               caches
+             )
+
+    # Matching row emits replace_rows = 2 with only row 3.
+    tree3 = :gb_trees.insert(3, raw_row.(3, 3, "err 3\n  trace"), tree2)
+
+    {[cmd3], caches} =
+      StructuredListEncoder.encode([out_model.(tree3, {9, 1, 14, 255, ""}, 3, 1, 14, 3)], caches)
+
+    assert replace_rows_byte(decode_envelope(cmd3)) == 2
+
+    # Filter change within same offer emits replace_rows = 1.
+    {[cmd4], caches} =
+      StructuredListEncoder.encode([out_model.(tree3, {9, 1, 12, 255, ""}, 3, 1, 12, 3)], caches)
+
+    assert replace_rows_byte(decode_envelope(cmd4)) == 1
+
+    # Install Output contiguous append and prune overrun fallback to replace_rows = 1.
+    install_model = fn first_id, lines_list, selected_id ->
+      %StructuredList{
+        surface_id: :install_output,
+        offer: 5,
+        focused?: true,
+        flags: 0x2A,
+        status: :working,
+        status_label: "Compiling",
+        selected_id: selected_id,
+        title: "demo",
+        footer_caption: "install output",
+        first_retained_id: first_id,
+        rows:
+          {:install_output,
+           %{first_id: first_id, count: length(lines_list), lines: :queue.from_list(lines_list)}}
+      }
+    end
+
+    {[ic1], caches} = StructuredListEncoder.encode([install_model.(1, ["a", "b"], 0)], caches)
+    assert replace_rows_byte(decode_envelope(ic1)) == 1
+
+    {[ic2], caches} =
+      StructuredListEncoder.encode([install_model.(1, ["a", "b", "c"], 0)], caches)
+
+    assert replace_rows_byte(decode_envelope(ic2)) == 2
+
+    {[ic3], caches} =
+      StructuredListEncoder.encode([install_model.(1, ["a", "b", "c"], 2)], caches)
+
+    assert replace_rows_byte(decode_envelope(ic3)) == 0
+
+    # Pruning overrun (sent=3, first_id=6) falls back to replace_rows = 1.
+    {[ic4], _caches} = StructuredListEncoder.encode([install_model.(6, ["f"], 6)], caches)
+    assert replace_rows_byte(decode_envelope(ic4)) == 1
+  end
+
+  defp replace_rows_byte(
+         <<_sid::8, _inst::64, _place::8, _offer::64, _foc::8, _flags::8, _status::8, sl::16,
+           _::binary-size(sl), _hp::8, _sel::64, _cur::64, _mark::64, _anc::64, _rg::32, _ss::32,
+           tl::16, _::binary-size(tl), subl::16, _::binary-size(subl), fl::16, _::binary-size(fl),
+           0::8, 0::8, _bid::64, _bt::8, bl::16, _::binary-size(bl), bal::8, _::binary-size(bal),
+           ball::16, _::binary-size(ball), eg::8, _::binary-size(eg), et::16, _::binary-size(et),
+           ew::16, _::binary-size(ew), _es::8, _ea::8, replace_rows::8, _::binary>>
+       ),
+       do: replace_rows
 
   defp decode_rows(<<>>), do: []
 

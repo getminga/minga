@@ -16,6 +16,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ModelineInspection
@@ -362,6 +363,48 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           offer,
           {:visit, row - 1}
         )
+
+      _unknown ->
+        state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 2, offer, action_id, row_id}) do
+    case output_surface_action(action_id, row_id) do
+      nil -> state
+      action -> OutputDrawerWorkflow.click(state, offer, action)
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 2, offer, action_id, row_id, aux_id, payload}
+       ) do
+    case {action_id, row_id, aux_id, payload} do
+      {"set_query", 0, 0, query} ->
+        OutputDrawerWorkflow.click(state, offer, {:query, query})
+
+      {"scroll_away", row, seq, ""} when row > 0 and seq in 1..0xFFFF_FFFF ->
+        OutputDrawerWorkflow.click(state, offer, {:scrolled_away, row, seq})
+
+      {"observe_viewport", row, gen, ""} when row > 0 and gen in 0..0xFFFF_FFFF ->
+        OutputDrawerWorkflow.click(state, offer, {:viewport, row, gen})
+
+      _unknown ->
+        state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 3, offer, action_id, row_id}) do
+    case {action_id, row_id} do
+      {"close", 0} ->
+        InstallOutputDrawerWorkflow.click(state, offer, :close)
+
+      {"retry", 0} ->
+        InstallOutputDrawerWorkflow.click(state, offer, :retry)
+
+      {"select", row} when row > 0 ->
+        InstallOutputDrawerWorkflow.click(state, offer, {:select, row})
 
       _unknown ->
         state
@@ -1988,4 +2031,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       "Extension panel action unavailable"
     )
   end
+
+  @output_unit_actions %{
+    "close" => :close,
+    "reset_filters" => :reset_filters,
+    "follow_latest" => :latest,
+    "open_query" => :open_query,
+    "open_levels" => :open_levels,
+    "open_subsystems" => :open_subsystems
+  }
+
+  defp output_surface_action(action_id, 0), do: Map.get(@output_unit_actions, action_id)
+  defp output_surface_action("visit", row) when row > 0, do: {:visit, row}
+  defp output_surface_action("select", row) when row > 0, do: {:select, row}
+  defp output_surface_action("toggle_level", index) when index in 0..3, do: {:toggle_level, index}
+
+  defp output_surface_action("toggle_subsystem", index) when index in 0..7,
+    do: {:toggle_subsystem, index}
+
+  defp output_surface_action("resize", percent) when percent in 10..60, do: {:resize, percent}
+  defp output_surface_action(_action_id, _row_id), do: nil
 end

@@ -485,6 +485,90 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert high.shell_runtime.state.output.height_percent == 60
   end
 
+  test "surface_action and surface_action_payload route Output (surface 2) and reject stale offers",
+       %{sidebar_registry: table} do
+    state = OutputDrawerWorkflow.open(base_state(table), :messages)
+    {offer, _stream} = OutputDrawerWorkflow.target(state)
+
+    stale =
+      GuiActionHandler.dispatch(state, {:surface_action, 2, offer + 1, "close", 0})
+
+    assert OutputDrawerWorkflow.target(stale) != nil
+
+    resized =
+      GuiActionHandler.dispatch(state, {:surface_action, 2, offer, "resize", 25})
+
+    assert resized.shell_runtime.state.output.height_percent == 25
+
+    filtered =
+      GuiActionHandler.dispatch(
+        resized,
+        {:surface_action_payload, 2, offer, "set_query", 0, 0, "warn"}
+      )
+
+    assert filtered.shell_runtime.state.output.query == "warn"
+
+    bad_utf8 =
+      GuiActionHandler.dispatch(
+        filtered,
+        {:surface_action_payload, 2, offer, "set_query", 0, 0, <<255>>}
+      )
+
+    assert bad_utf8.shell_runtime.state.output.query == "warn"
+
+    reset =
+      GuiActionHandler.dispatch(filtered, {:surface_action, 2, offer, "reset_filters", 0})
+
+    assert reset.shell_runtime.state.output.query == ""
+
+    closed =
+      GuiActionHandler.dispatch(reset, {:surface_action, 2, offer, "close", 0})
+
+    assert OutputDrawerWorkflow.target(closed) == nil
+  end
+
+  test "surface_action routes Install Output (surface 3) with stale-offer close allowed", %{
+    sidebar_registry: table
+  } do
+    state = base_state(table)
+
+    drawer =
+      MingaEditor.Shell.Traditional.InstallOutputDrawer.new(
+        :minga_example,
+        42,
+        {make_ref(), 1},
+        1,
+        "line 1\nline 2\n"
+      )
+
+    state = %{
+      state
+      | shell_runtime:
+          Runtime.install_traditional_state(
+            state.shell_runtime,
+            MingaEditor.Shell.Traditional.State.open_install_output_drawer(
+              Runtime.state(state.shell_runtime),
+              drawer
+            )
+          )
+    }
+
+    stale_select =
+      GuiActionHandler.dispatch(state, {:surface_action, 3, 999, "select", 2})
+
+    assert stale_select.shell_runtime.state.install_output_drawer.selected == nil
+
+    selected =
+      GuiActionHandler.dispatch(state, {:surface_action, 3, 42, "select", 2})
+
+    assert selected.shell_runtime.state.install_output_drawer.selected == 2
+
+    closed =
+      GuiActionHandler.dispatch(selected, {:surface_action, 3, 999, "close", 0})
+
+    assert closed.shell_runtime.state.install_output_drawer == nil
+  end
+
   # The sidebar picker (`SPC o s`, and the mode pill's Open > Sidebars) activates
   # sidebars through `Sidebar.dispatch_action/5`, which routes to each owner's handler.
   test "activating visible sidebars updates focus and keyboard scope", %{sidebar_registry: table} do

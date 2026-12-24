@@ -242,8 +242,8 @@ public final class GUIState {
 
     public let subagentPeekState = SubagentPeekState()
 
-    /// Structured Messages or Warnings drawer.
-    public let outputDrawerState = OutputDrawerState()
+    /// Structured Messages or Warnings drawer (`gui_structured_list`, surface 2).
+    public let outputDrawerState = StructuredListState(surface: .output)
 
     /// Native minibuffer state (0x7F).
     public let minibufferState = MinibufferState()
@@ -270,8 +270,8 @@ public final class GUIState {
     /// The quickfix drawer's committed list and resident rows.
     public let quickfixDrawerState = StructuredListState(surface: .quickfix)
 
-    /// The Show output drawer's committed run and resident lines.
-    public let installOutputDrawerState = InstallOutputDrawerState()
+    /// The Show output drawer's committed run and resident lines (`gui_structured_list`, surface 3).
+    public let installOutputDrawerState = StructuredListState(surface: .installOutput)
 
     /// Extension overlay state (0x9C).
     public let extensionOverlayState = ExtensionOverlayState()
@@ -319,7 +319,7 @@ public final class ShellHostInput {
     public let statusBarState: StatusBarState
     public let feedbackState: FeedbackState
     public let agentChatState: AgentChatState
-    public let outputDrawerState: OutputDrawerState
+    public let outputDrawerState: StructuredListState
     public let minibufferState: MinibufferState
     public let editTimelineState: EditTimelineState
     public let extensionPanelsState: PopoverCardCollectionState
@@ -327,7 +327,7 @@ public final class ShellHostInput {
     public let tasksDrawerState: TasksDrawerState
     public let diagnosticsDrawerState: StructuredListState
     public let quickfixDrawerState: StructuredListState
-    public let installOutputDrawerState: InstallOutputDrawerState
+    public let installOutputDrawerState: StructuredListState
     public let pickerState: PickerState
 
     public var currentTheme: ThemeColors { theme.current }
@@ -339,12 +339,12 @@ public final class ShellHostInput {
         fileTreeState: FileTreeState, gitStatusState: GitStatusState,
         observatoryState: ObservatoryState,
         statusBarState: StatusBarState, feedbackState: FeedbackState,
-        agentChatState: AgentChatState, outputDrawerState: OutputDrawerState,
+        agentChatState: AgentChatState, outputDrawerState: StructuredListState,
         minibufferState: MinibufferState,
         editTimelineState: EditTimelineState, extensionPanelsState: PopoverCardCollectionState,
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
         diagnosticsDrawerState: StructuredListState, quickfixDrawerState: StructuredListState,
-        installOutputDrawerState: InstallOutputDrawerState,
+        installOutputDrawerState: StructuredListState,
         pickerState: PickerState
     ) {
         self.theme = theme
@@ -477,7 +477,7 @@ public final class WindowOverlayHostInput {
     public let notificationCenterState: NotificationCenterState
     public let whichKeyState: WhichKeyState
     public let pickerState: PickerState
-    public let outputDrawerState: OutputDrawerState
+    public let outputDrawerState: StructuredListState
     public let floatPopupCardState: PopoverCardState
     public let extensionPanelsState: PopoverCardCollectionState
     public let frontendExtensions: FrontendExtensionRuntimeRegistry
@@ -490,7 +490,7 @@ public final class WindowOverlayHostInput {
     fileprivate init(
         theme: GUIThemeBacking, notificationCenterState: NotificationCenterState,
         whichKeyState: WhichKeyState, pickerState: PickerState,
-        outputDrawerState: OutputDrawerState, floatPopupCardState: PopoverCardState,
+        outputDrawerState: StructuredListState, floatPopupCardState: PopoverCardState,
         extensionPanelsState: PopoverCardCollectionState,
         frontendExtensions: FrontendExtensionRuntimeRegistry,
         protocolErrorState: ProtocolErrorState, latencyHUDState: LatencyHUDState,

@@ -3026,10 +3026,17 @@ extension CoreCommittedStateTests {
 
     private static func expectStructuredList(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
         let surfaceID = UInt8(number(expected["SurfaceID"]))
-        guard let list = snapshot.structuredList(for: surfaceID) else { Issue.record("\(label): list missing"); return }
-        #expect([UInt64(list.surfaceID), UInt64(list.placement), list.offer, UInt64(list.focused), UInt64(list.flags), list.selectedID, list.currentID]
-            == [number(expected["SurfaceID"]), number(expected["Placement"]), number(expected["Offer"]), number(expected["Focused"]), number(expected["Flags"]), number(expected["SelectedID"]), number(expected["CurrentID"])], "\(label) scalars")
-        expectText(list.title, expected["Title"], "\(label) title")
+        let instanceID = number(expected["InstanceID"])
+        guard let list = snapshot.structuredList(for: surfaceID, instanceID: instanceID) else { Issue.record("\(label): list missing"); return }
+        #expect([UInt64(list.surfaceID), list.instanceID, UInt64(list.placement), list.offer, UInt64(list.focused), UInt64(list.flags),
+                 UInt64(list.status), UInt64(list.heightPercent), list.selectedID, list.currentID, list.markedID, list.anchorID,
+                 UInt64(list.resumeGeneration), UInt64(list.scrollSequence), list.firstRetainedID]
+            == ["SurfaceID", "InstanceID", "Placement", "Offer", "Focused", "Flags",
+                "Status", "HeightPercent", "SelectedID", "CurrentID", "MarkedID", "AnchorID",
+                "ResumeGeneration", "ScrollSequence", "FirstRetainedID"].map { number(expected[$0]) }, "\(label) scalars")
+        for (actual, key) in [(list.statusLabel, "StatusLabel"), (list.title, "Title"), (list.subtitle, "Subtitle"), (list.footerCaption, "FooterCaption")] {
+            expectText(actual, expected[key], "\(label) \(key)")
+        }
         let wantHints = Self.list(expected["Hints"])
         #expect(list.hints.count == wantHints.count, "\(label) hint count")
         for (hint, item) in zip(list.hints, wantHints) {
@@ -3038,9 +3045,30 @@ extension CoreCommittedStateTests {
             expectText(hint.actionID, item["ActionID"], "\(label) hint action")
             expectText(hint.accessibilityLabel, item["AccessibilityLabel"], "\(label) hint a11y")
         }
+        let wantControls = Self.list(expected["Controls"])
+        #expect(list.controls.count == wantControls.count, "\(label) control count")
+        for (control, item) in zip(list.controls, wantControls) {
+            #expect([UInt64(control.kind), UInt64(control.tone), UInt64(control.flags)]
+                == [number(item["Kind"]), number(item["Tone"]), number(item["Flags"])], "\(label) control scalars")
+            for (actual, key) in [(control.key, "Key"), (control.label, "Label"), (control.value, "Value"),
+                                  (control.actionID, "ActionID"), (control.accessibilityLabel, "AccessibilityLabel")] {
+                expectText(actual, item[key], "\(label) control \(key)")
+            }
+        }
+        let wantBanner = object(expected["Banner"]) ?? [:]
+        if number(wantBanner["ID"]) == 0 {
+            #expect(list.banner == nil, "\(label) banner absent")
+        } else if let banner = list.banner {
+            #expect([banner.id, UInt64(banner.tone)] == [number(wantBanner["ID"]), number(wantBanner["Tone"])], "\(label) banner scalars")
+            for (actual, key) in [(banner.message, "Message"), (banner.actionID, "ActionID"), (banner.actionLabel, "ActionLabel")] {
+                expectText(actual, wantBanner[key], "\(label) banner \(key)")
+            }
+        } else {
+            Issue.record("\(label): banner missing")
+        }
         expectEmptyList(list.empty, object(expected["Empty"]), "\(label) empty")
         let rows = Self.list(expected["Rows"])
-        let held = snapshot.structuredListRows(for: surfaceID)
+        let held = snapshot.structuredListRows(for: surfaceID, instanceID: instanceID)
         #expect(list.rowCount == rows.count && held.count == rows.count, "\(label) row count")
         for (row, want) in zip(held, rows) {
             #expect([row.id, UInt64(row.glyph), UInt64(row.tone), UInt64(row.flags)]
@@ -3079,14 +3107,29 @@ extension CoreCommittedStateTests {
         #expect(Set(goldens.map(\.message)) == Self.drawerMessages, "every list drawer has golden fixtures")
         for golden in goldens {
             var rust = MingaCoreSession()
+            if golden.message == "gui_structured_list", Self.number(golden.expected["ReplaceRows"]) == 2 {
+                // Append without a matching resident (surface_id, instance_id, offer) must be rejected.
+                let unseeded = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+                #expect(!unseeded.ok || unseeded.framesRejected == 1, "\(golden.name): unseeded append rejected")
+
+                // Seed the matching resident list, then apply the golden append delta byte-for-byte.
+                let surfaceID = UInt8(Self.number(golden.expected["SurfaceID"]))
+                let instanceID = Self.number(golden.expected["InstanceID"])
+                let offer = Self.number(golden.expected["Offer"])
+                let firstRetained = Self.number(golden.expected["FirstRetainedID"])
+                let seed = Self.structuredListCmd(surfaceID: surfaceID, instanceID: instanceID, offer: offer, replace: 1, firstRetainedID: firstRetained, rows: [])
+                let seeded = rust.feedData(Self.packet4(Self.overlayKeyframe([seed])))
+                #expect(seeded.ok && seeded.framesCommitted == 1, "\(golden.name): seed commits")
+                let status = rust.feedData(Self.packet4(Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1) + golden.payload + Self.commitFrameCmd(frameSeq: 2, inputSeq: 0)))
+                #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits after seed")
+                Self.expectStructuredList(rust.chromeSnapshot(), golden.expected, golden.name)
+                continue
+            }
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
             case "gui_structured_list":
-                // v126 surfaces (surface_id >= 2, such as output_append) are decoded by minga-wire,
-                // while chrome.rs stores only diagnostics (0) and quickfix (1) until #6054/#6056 land.
-                if Self.number(golden.expected["SurfaceID"]) >= 2 { continue }
                 Self.expectStructuredList(snapshot, golden.expected, golden.name)
             default: Self.expectOutputDrawer(snapshot, golden.expected, golden.name)
             }
@@ -3098,14 +3141,14 @@ extension CoreCommittedStateTests {
         out.append(contentsOf: text.utf8)
     }
 
-    /// A `gui_structured_list` command for `surfaceID` and `offer` (v126 wire layout).
+    /// A `gui_structured_list` command for `surfaceID`, `instanceID`, and `offer` (v126 wire layout).
     private static func structuredListCmd(
-        surfaceID: UInt8, offer: UInt64, selectedID: UInt64 = 0, replace: UInt8? = nil,
-        rows: [(id: UInt64, title: String)]? = nil
+        surfaceID: UInt8, instanceID: UInt64 = 0, offer: UInt64, selectedID: UInt64 = 0, replace: UInt8? = nil,
+        firstRetainedID: UInt64 = 0, rows: [(id: UInt64, title: String)]? = nil
     ) -> Data {
         var body = Data()
         body.append(surfaceID)
-        appendU64(&body, 0) // instance_id
+        appendU64(&body, instanceID)
         body.append(0) // placement
         appendU64(&body, offer)
         body.append(0) // focused
@@ -3136,7 +3179,7 @@ extension CoreCommittedStateTests {
         appendString16(&body, "")
         body.append(contentsOf: [0, 0])
         body.append(replace ?? (rows == nil ? 0 : 1))
-        appendU64(&body, 0) // first_retained_id
+        appendU64(&body, firstRetainedID)
         appendU32(&body, UInt32(rows?.count ?? 0))
         for row in rows ?? [] {
             appendU64(&body, row.id)
@@ -3269,9 +3312,11 @@ extension CoreCommittedStateTests {
         let updated = rust.chromeSnapshot()
         #expect(updated.hasSameStructuredListRows(for: 0, as: sameFrame) && updated.structuredListRows(for: 0).map(\.id) == [2])
         #expect(updated.hasSameStructuredListRows(for: 1, as: sameFrame) && updated.structuredListRows(for: 1).map(\.title) == ["a", "b"])
-        // A replace flag above 1 replaces.
+        // In v126, replace_rows = 2 appends to the matching resident offer; replace_rows >= 3 is refused.
         #expect(delta(8, [Self.structuredListCmd(surfaceID: 0, offer: 6, replace: 2, rows: [(3, "z")])]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().structuredListRows(for: 0).map(\.id) == [3])
+        #expect(rust.chromeSnapshot().structuredListRows(for: 0).map(\.id) == [2, 3])
+        #expect(delta(9, [Self.structuredListCmd(surfaceID: 0, offer: 6, replace: 3, rows: [(4, "w")])]).framesRejected == 1)
+        #expect(rust.chromeSnapshot().structuredListRows(for: 0).map(\.id) == [2, 3])
         // An unknown level, a filters-changed flag above 1 and an anchor while following are held as sent; the shell reads a flag above 1 as set.
         #expect(delta(9, [Self.outputCmd(replace: 1, rows: [1], level: 4, anchor: 1, changed: 2)]).framesCommitted == 1)
         let odd = rust.chromeSnapshot()

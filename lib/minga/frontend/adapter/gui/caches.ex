@@ -28,7 +28,8 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_agent_help_fp: integer() | nil,
           last_tasks_drawer_fp: integer() | nil,
           last_structured_lists: %{
-            optional(Minga.RenderModel.UI.StructuredList.surface_id()) => tuple()
+            optional({Minga.RenderModel.UI.StructuredList.surface_id(), non_neg_integer()}) =>
+              tuple()
           },
           last_install_output_drawer:
             Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder.cursor() | nil,

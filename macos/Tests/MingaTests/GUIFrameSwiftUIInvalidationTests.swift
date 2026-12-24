@@ -243,7 +243,7 @@ private struct ObservationOwnerProbe<Owner: AnyObject>: View {
 
 private struct ObservationOwnerProbeMatrix: View {
     let statusBar: StatusBarState
-    let outputDrawer: OutputDrawerState
+    let outputDrawer: StructuredListState
     let sidebar: SidebarHostState
     let completion: CompletionState
     let picker: PickerState
@@ -258,7 +258,7 @@ private struct ObservationOwnerProbeMatrix: View {
         VStack {
             ObservationOwnerProbe(point: .shellChrome, owner: statusBar, materialize: { $0.message }, recorder: recorder)
             ObservationOwnerProbe(point: .outputDrawer, owner: outputDrawer, materialize: {
-                "\($0.presentation?.heightPercent ?? 0)|\($0.rows.last?.text ?? "")|\($0.presentation?.follow == true)"
+                "\($0.list.heightPercent)|\($0.rows.last?.title ?? "")|\($0.list.flags.contains(.follow))"
             }, recorder: recorder)
             ObservationOwnerProbe(point: .sidebar, owner: sidebar, materialize: { $0.activeId }, recorder: recorder)
             ObservationOwnerProbe(point: .editorOverlay, owner: completion, materialize: { $0.content?.items.first?.label ?? "" }, recorder: recorder)
@@ -663,7 +663,7 @@ struct GUIFrameSwiftUIInvalidationTests {
     )
     func directObservationUpdatesPresentationOwnerMatrix() async throws {
         let statusBar = StatusBarState()
-        let outputDrawer = OutputDrawerState()
+        let outputDrawer = StructuredListState(surface: .output)
         let sidebar = SidebarHostState()
         let completion = CompletionState()
         let picker = PickerState()
@@ -713,7 +713,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             statusBar.update(from: Self.statusBarUpdate(message: "Formatting…"))
         }
         await expectOnlyOwnerProbeUpdate(.outputDrawer, value: "40||true", recorder: recorder) {
-            outputDrawer.update(OutputDrawerFixture.update(height: 40).presentation, rows: nil)
+            outputDrawer.update(OutputDrawerFixture.update(height: 40), rows: nil)
         }
         await expectOnlyOwnerProbeUpdate(.sidebar, value: "git_status", recorder: recorder) {
             sidebar.update(activeId: "git_status", sidebars: [Self.sidebarMetadata(id: "git_status", kind: "git_status")])
@@ -769,8 +769,8 @@ struct GUIFrameSwiftUIInvalidationTests {
         }
         await expectOnlyOwnerProbeUpdate(.outputDrawer, value: "40|message-entry|false", recorder: recorder) {
             outputDrawer.update(
-                OutputDrawerFixture.update(selected: 1, follow: false, height: 40).presentation,
-                rows: OutputDrawerState.Rows([OutputDrawerFixture.row(1, text: "message-entry")])
+                OutputDrawerFixture.update(selected: 1, follow: false, height: 40),
+                rows: StructuredListState.Rows([OutputDrawerFixture.row(1, text: "message-entry")])
             )
         }
         let feedbackBaseline = recorder.updateCounts()
@@ -892,7 +892,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("StructuredListState", "Sources/Views/EditorChrome/StructuredListState.swift", [
                 "@ObservationIgnored let viewport = ListDrawerViewport()",
             ]),
-            ("OutputDrawerState", "Sources/Views/EditorChrome/OutputDrawerState.swift", []),
             ("EmptyStateState", "Sources/Views/EditorChrome/EmptyStateState.swift", []),
             ("SearchState", "Sources/Views/EditorChrome/SearchState.swift", []),
             ("StatusBarState", "Sources/Views/EditorChrome/StatusBarState.swift", [

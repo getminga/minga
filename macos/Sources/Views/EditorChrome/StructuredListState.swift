@@ -1,27 +1,146 @@
+import Foundation
 import MingaProtocol
 import Observation
 
-/// The BEAM's committed structured list offer, with the rows the shared Rust core keeps across metadata-only frames.
+/// Lazy backing store for structured list rows, keeping `MingaUI` independent of `MingaRustCore`.
+nonisolated public protocol StructuredListRowBacking: Sendable {
+    var count: Int { get }
+    func isSameBacking(as other: any StructuredListRowBacking) -> Bool
+    func id(at index: Int) -> UInt64
+    func row(at index: Int) -> Wire.StructuredListRow
+}
+
+/// The BEAM's committed structured list offer, with its rows kept separate so append and metadata-only frames avoid copying unchanged rows.
 @Observable
 public final class StructuredListState {
+    /// A row's position and id for `ForEach`, so SwiftUI reads row strings only when a row draws.
+    nonisolated public struct RowRef: Identifiable, Equatable, Sendable {
+        public let index: Int
+        public let id: UInt64
+    }
+
+    /// Lazy or eager backing store for a structured list's rows in strictly ascending id order.
+    nonisolated public struct Rows: RandomAccessCollection, Equatable, Sendable {
+        private enum Source: Equatable, Sendable {
+            case array([Wire.StructuredListRow])
+            case backing(any StructuredListRowBacking)
+
+            static func == (lhs: Source, rhs: Source) -> Bool {
+                switch (lhs, rhs) {
+                case (.array(let a), .array(let b)):
+                    return a == b
+                case (.backing(let a), .backing(let b)):
+                    return a.isSameBacking(as: b)
+                default:
+                    return false
+                }
+            }
+        }
+
+        private let source: Source
+        private let indexByID: [UInt64: Int]
+        /// Every row's position and id, read without decoding row strings.
+        public let refs: [RowRef]
+
+        public static let empty = Rows([])
+
+        public init(_ rows: [Wire.StructuredListRow]) {
+            self.source = .array(rows)
+            var index = [UInt64: Int](minimumCapacity: rows.count)
+            var refs = [RowRef]()
+            refs.reserveCapacity(rows.count)
+            for (position, row) in rows.enumerated() {
+                index[row.id] = position
+                refs.append(RowRef(index: position, id: row.id))
+            }
+            self.indexByID = index
+            self.refs = refs
+        }
+
+        public init(_ backing: any StructuredListRowBacking) {
+            self.source = .backing(backing)
+            let count = backing.count
+            var index = [UInt64: Int](minimumCapacity: count)
+            var refs = [RowRef]()
+            refs.reserveCapacity(count)
+            for position in 0..<count {
+                let id = backing.id(at: position)
+                index[id] = position
+                refs.append(RowRef(index: position, id: id))
+            }
+            self.indexByID = index
+            self.refs = refs
+        }
+
+        public var startIndex: Int { 0 }
+        public var endIndex: Int { refs.count }
+        public var firstID: UInt64? { refs.first?.id }
+        public var lastID: UInt64? { refs.last?.id }
+
+        public subscript(position: Int) -> Wire.StructuredListRow {
+            switch source {
+            case .array(let rows):
+                return rows[position]
+            case .backing(let backing):
+                return backing.row(at: position)
+            }
+        }
+
+        public func contains(id: UInt64) -> Bool { indexByID[id] != nil }
+
+        public func row(id: UInt64) -> Wire.StructuredListRow? {
+            indexByID[id].map { self[$0] }
+        }
+
+        public func clampedAnchor(_ id: UInt64) -> UInt64? {
+            guard !refs.isEmpty else { return nil }
+            if indexByID[id] != nil { return id }
+            var low = 0
+            var high = refs.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if refs[middle].id < id {
+                    low = middle + 1
+                } else {
+                    high = middle
+                }
+            }
+            return refs[Swift.min(low, refs.count - 1)].id
+        }
+    }
+
     public let surface: Wire.StructuredListSurface
     public private(set) var list: Wire.StructuredList
+    public private(set) var rows: Rows
     @ObservationIgnored let viewport = ListDrawerViewport()
 
     public init(surface: Wire.StructuredListSurface) {
         self.surface = surface
         self.list = .hidden(surface: surface)
+        self.rows = .empty
     }
 
-    /// Shows the committed list, leaving observers alone when nothing they draw changed.
+    /// Shows the committed list with new rows (for previews and tests).
     public func update(_ next: Wire.StructuredList) {
-        guard next != list else { return }
-        list = next
+        let nextRows = Rows(next.rows)
+        if next != list { list = next }
+        if nextRows != rows { rows = nextRows }
+    }
+
+    /// Shows the committed list, keeping `rows` untouched when `nextRows` is `nil` (metadata-only frame).
+    public func update(_ next: Wire.StructuredList, rows nextRows: Rows?) {
+        if next != list { list = next }
+        if let nextRows { rows = nextRows }
     }
 
     /// Clears resident rows when the frontend loses its committed base.
     public func hide() {
         viewport.reset()
-        update(.hidden(surface: surface))
+        list = .hidden(surface: surface)
+        rows = .empty
     }
+
+    public func contains(id: UInt64) -> Bool { rows.contains(id: id) }
+    public func row(id: UInt64) -> Wire.StructuredListRow? { rows.row(id: id) }
+    public func clampedAnchor(_ id: UInt64) -> UInt64? { rows.clampedAnchor(id) }
 }

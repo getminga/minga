@@ -39,9 +39,6 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.install_output_drawer_action.retry",
     "gui_action.install_output_drawer_action.select",
     "gui_action.install_output_drawer_action.select_limits",
-    "gui_action.surface_action_payload.git_commit",
-    "gui_action.surface_action_payload.output_scroll_away",
-    "gui_action.surface_action_payload.output_set_query",
     // END NOT_ENCODED_YET
 ];
 

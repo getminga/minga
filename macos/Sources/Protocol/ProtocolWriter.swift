@@ -226,12 +226,32 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 return .invalidPayload("Surface actions need a displayed offer and a 1..255 byte action id")
             }
             switch surface {
-            case .structuredList:
-                if ["close", "lsp_restart", "lsp_info", "tool_manage"].contains(actionID), rowID != 0 {
-                    return .invalidPayload("Close and remedy surface actions must carry row id 0")
-                }
-                if actionID == "visit", rowID == 0 {
-                    return .invalidPayload("Visit surface actions need a non-zero row id")
+            case .structuredList(let listSurface):
+                switch listSurface {
+                case .output:
+                    if ["close", "reset_filters", "follow_latest", "open_query", "open_levels", "open_subsystems"].contains(actionID), rowID != 0 {
+                        return .invalidPayload("Output header surface actions must carry row id 0")
+                    }
+                    if ["visit", "select"].contains(actionID), rowID == 0 {
+                        return .invalidPayload("Output row surface actions need a non-zero row id")
+                    }
+                    if actionID == "resize", !(10...60).contains(rowID) {
+                        return .invalidPayload("Output resize surface action needs row id in 10..60")
+                    }
+                case .installOutput:
+                    if ["close", "retry"].contains(actionID), rowID != 0 {
+                        return .invalidPayload("Install output control surface actions must carry row id 0")
+                    }
+                    if actionID == "select", rowID == 0 {
+                        return .invalidPayload("Install output select surface action needs a non-zero row id")
+                    }
+                default:
+                    if ["close", "lsp_restart", "lsp_info", "tool_manage"].contains(actionID), rowID != 0 {
+                        return .invalidPayload("Close and remedy surface actions must carry row id 0")
+                    }
+                    if actionID == "visit", rowID == 0 {
+                        return .invalidPayload("Visit surface actions need a non-zero row id")
+                    }
                 }
             case .popoverCard:
                 if ["open", "actions", "focus", "copy", "close"].contains(actionID), rowID != 0 {
@@ -239,6 +259,22 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 }
                 if actionID == "link", rowID == 0 {
                     return .invalidPayload("Link popover surface actions need a non-zero row id")
+                }
+            }
+            return nil
+        case .surfaceActionPayload(let surface, let offer, let actionID, let rowID, let auxID, let payload):
+            guard offer != 0, !actionID.isEmpty, actionID.utf8.count <= Int(UInt8.max), payload.utf8.count <= Int(UInt16.max) else {
+                return .invalidPayload("Payload surface actions need a displayed offer, a 1..255 byte action id, and a <= 65535 byte payload")
+            }
+            if case .structuredList(.output) = surface {
+                if actionID == "set_query", rowID != 0 || auxID != 0 {
+                    return .invalidPayload("Output set_query must carry row id 0 and aux id 0")
+                }
+                if actionID == "scroll_away", rowID == 0 || auxID == 0 || auxID > UInt64(UInt32.max) || !payload.isEmpty {
+                    return .invalidPayload("Output scroll_away requires row id > 0, aux id in 1..u32::MAX, and empty payload")
+                }
+                if actionID == "observe_viewport", rowID == 0 || auxID > UInt64(UInt32.max) || !payload.isEmpty {
+                    return .invalidPayload("Output observe_viewport requires row id > 0, aux id in 0..u32::MAX, and empty payload")
                 }
             }
             return nil

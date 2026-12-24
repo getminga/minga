@@ -4,11 +4,8 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-use super::{Actions, Command, DEFAULT_PERCENT, MAX_PERCENT, MIN_PERCENT, Offer, glib, gtk};
+use super::{Actions, DEFAULT_PERCENT, MAX_PERCENT, MIN_PERCENT, glib, gtk};
 
-// Like TasksDrawerFrame, this reserves a share of the editor column without
-// making list contents the minimum window size. Output's wire permits 10% and
-// caps at 60%, unlike Tasks' 15–70% local range.
 const MIN_HEIGHT: i32 = 100;
 type WidthCallback = Box<dyn Fn(i32)>;
 
@@ -18,6 +15,7 @@ mod imp {
     pub struct DrawerFrame {
         pub(super) available: Cell<i32>,
         pub(super) percent: Cell<u8>,
+        pub(super) resizable: Cell<bool>,
         pub(super) preview: Cell<Option<i32>>,
         pub(super) width: Cell<i32>,
         pub(super) on_width_change: RefCell<Option<WidthCallback>>,
@@ -28,6 +26,7 @@ mod imp {
             Self {
                 available: Cell::new(0),
                 percent: Cell::new(DEFAULT_PERCENT),
+                resizable: Cell::new(false),
                 preview: Cell::new(None),
                 width: Cell::new(0),
                 on_width_change: RefCell::new(None),
@@ -37,12 +36,12 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for DrawerFrame {
-        const NAME: &'static str = "MingaOutputDrawerFrame";
+        const NAME: &'static str = "MingaStructuredListDrawerFrame";
         type Type = super::DrawerFrame;
         type ParentType = gtk::Widget;
 
         fn class_init(class: &mut Self::Class) {
-            class.set_css_name("minga-output-drawer");
+            class.set_css_name("minga-structured-list-drawer");
             class.set_accessible_role(gtk::AccessibleRole::Region);
         }
     }
@@ -67,10 +66,13 @@ mod imp {
             if available <= 0 {
                 return (0, MIN_HEIGHT, -1, -1);
             }
-            let desired = self
-                .preview
-                .get()
-                .unwrap_or_else(|| portion(available, self.percent.get()));
+            let desired = if self.resizable.get() {
+                self.preview
+                    .get()
+                    .unwrap_or_else(|| portion(available, self.percent.get()))
+            } else {
+                portion(available, DEFAULT_PERCENT)
+            };
             let target = clamp_height(desired, available);
             (MIN_HEIGHT.min(target), target, -1, -1)
         }
@@ -111,6 +113,12 @@ impl DrawerFrame {
         }
     }
 
+    pub(super) fn set_resizable(&self, resizable: bool) {
+        if self.imp().resizable.replace(resizable) != resizable {
+            self.queue_resize();
+        }
+    }
+
     pub(super) fn set_height_percent(&self, percent: u8) {
         let percent = percent.clamp(MIN_PERCENT, MAX_PERCENT);
         if self.imp().percent.replace(percent) != percent {
@@ -139,7 +147,7 @@ fn clamp_height(height: i32, available: i32) -> i32 {
 
 #[derive(Clone, Copy)]
 struct DragStart {
-    offer: Offer,
+    offer: u64,
     surface_y: Option<f64>,
     pixels: i32,
 }
@@ -164,11 +172,14 @@ pub(super) fn wire_resize(frame: &DrawerFrame, divider: &gtk::Box, actions: &Rc<
     let capture = Rc::clone(&start);
     let current = Rc::clone(actions);
     drag.connect_drag_begin(move |gesture, _, _| {
-        capture.set(weak.upgrade().zip(current.offer()).map(|(frame, offer)| {
+        let offer = current.offer.get();
+        if offer == 0 || !current.resizable.get() {
+            capture.set(None);
+            return;
+        }
+        capture.set(weak.upgrade().map(|frame| {
             DragStart {
                 offer,
-                // The divider itself moves during a live drag. Use surface rather
-                // than widget coordinates so that move isn't read as pointer motion.
                 surface_y: gesture
                     .current_event()
                     .and_then(|event| event.position())
@@ -182,7 +193,7 @@ pub(super) fn wire_resize(frame: &DrawerFrame, divider: &gtk::Box, actions: &Rc<
     let current = Rc::clone(actions);
     drag.connect_drag_update(move |gesture, _, dy| {
         if let Some((frame, start)) = weak.upgrade().zip(capture.get())
-            && current.offer() == Some(start.offer)
+            && current.offer.get() == start.offer
         {
             let pixels = (f64::from(start.pixels) - start.translation(gesture, dy)).round() as i32;
             let min = portion(frame.imp().available.get(), MIN_PERCENT);
@@ -201,8 +212,9 @@ pub(super) fn wire_resize(frame: &DrawerFrame, divider: &gtk::Box, actions: &Rc<
         let dy = start.translation(gesture, dy);
         if available > 0 && dy.abs() >= 1.0 {
             let share = (f64::from(start.pixels) - dy) / f64::from(available);
-            let height_percent = ((share * 100.0).round() as u8).clamp(MIN_PERCENT, MAX_PERCENT);
-            current.send(start.offer, Command::Resize { height_percent });
+            let height_percent =
+                u64::from(((share * 100.0).round() as u8).clamp(MIN_PERCENT, MAX_PERCENT));
+            current.send_for_offer(start.offer, b"resize".to_vec(), height_percent);
         }
     });
     let weak = frame.downgrade();
@@ -215,24 +227,22 @@ pub(super) fn wire_resize(frame: &DrawerFrame, divider: &gtk::Box, actions: &Rc<
     divider.add_controller(drag);
 
     let double_click = gtk::GestureClick::builder().button(1).build();
-    // Store the press's offer rather than asking what happens to be mounted on release.
-    let pending = Rc::new(Cell::new(None));
+    let pending = Rc::new(Cell::new(None::<u64>));
     let capture = Rc::clone(&pending);
     let current = Rc::clone(actions);
     double_click.connect_pressed(move |_, n, _, _| {
-        capture.set(if n == 2 { current.offer() } else { None });
+        if n == 2 && current.resizable.get() && current.offer.get() != 0 {
+            capture.set(Some(current.offer.get()));
+        } else {
+            capture.set(None);
+        }
     });
     let current = Rc::clone(actions);
     double_click.connect_released(move |_, n, _, _| {
         if n == 2
             && let Some(offer) = pending.take()
         {
-            current.send(
-                offer,
-                Command::Resize {
-                    height_percent: DEFAULT_PERCENT,
-                },
-            );
+            current.send_for_offer(offer, b"resize".to_vec(), u64::from(DEFAULT_PERCENT));
         }
     });
     divider.add_controller(double_click);

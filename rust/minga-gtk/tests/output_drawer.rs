@@ -1,4 +1,4 @@
-//! Exercises committed Messages and Warnings frames through native GTK controls on a private display.
+//! Exercises committed Messages, Warnings, and Install Output `StructuredListDrawer` frames through native GTK controls on a private display.
 
 #[path = "support/xserver.rs"]
 mod xserver;
@@ -13,19 +13,34 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use gtk4 as gtk;
 use minga_gtk::style::{Stylesheet, bundled_themes};
-use minga_gtk::surface::output_drawer::OutputDrawer;
-use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface};
+use minga_gtk::surface::drawers::StructuredListDrawer;
+use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
-use minga_wire::generated::messages::{GuiOutputDrawer, OutputDrawerRow};
-use minga_wire::outbound::{GuiAction, Outbound, OutputDrawerCommand};
+use minga_wire::generated::enums::{
+    StructuredListControlKind, StructuredListGlyph, StructuredListPlacement, StructuredListStatus,
+    StructuredListSurface, StructuredListTone,
+};
+use minga_wire::generated::messages::{
+    GuiStructuredList, StructuredListControl, StructuredListRow,
+};
+use minga_wire::outbound::{GuiAction, Outbound};
 
 const CHILD: &str = "MINGA_OUTPUT_DRAWER_TEST_CHILD";
 const CAPTURE_DIR: &str = "MINGA_CAPTURE_DIR";
 const OFFER: u64 = 71;
-const STREAM: u32 = 23;
+
+const FLAG_SELECTION_ONLY_WHEN_FOCUSED: u8 = 0x02;
+const FLAG_RESIZABLE: u8 = 0x10;
+const FLAG_CONTIGUOUS_IDS: u8 = 0x20;
+const FLAG_SELECTABLE_TEXT: u8 = 0x40;
+const FLAG_FILTERS_CHANGED: u8 = 0x80;
+const ROW_TINTED: u8 = 0x04;
+const ROW_EDGE_MARK: u8 = 0x08;
+const ROW_ACTIONABLE: u8 = 0x10;
+const CONTROL_ACTIVE: u8 = 0x01;
 
 fn main() {
     if std::env::var_os(CHILD).is_some() {
@@ -34,6 +49,7 @@ fn main() {
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         exercise_drawer();
+        exercise_install_output();
         return;
     }
     let server = xserver::XServer::start();
@@ -60,17 +76,17 @@ fn main() {
 struct Session {
     model: Model,
     chrome: Chrome,
-    drawer: Rc<OutputDrawer>,
+    drawer: Rc<StructuredListDrawer>,
     frame_seq: u32,
 }
 
 impl Session {
-    fn show(&mut self, output: GuiOutputDrawer) {
+    fn show(&mut self, list: GuiStructuredList) {
         let mut commands = Vec::new();
         if self.frame_seq == 0 {
             commands.push(theme(1));
         }
-        commands.push(Command::GuiOutputDrawer(output));
+        commands.push(Command::GuiStructuredList(list));
         let frame = ReferenceFrame::committed(1, self.frame_seq + 1, self.frame_seq, commands);
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed test frame")
@@ -93,26 +109,107 @@ impl Session {
     }
 }
 
+fn output_controls(
+    level_label: &[u8],
+    subsystem_label: &[u8],
+    query: &[u8],
+    filters_changed: bool,
+    follow: bool,
+    title: &[u8],
+) -> Vec<StructuredListControl> {
+    let mut controls = vec![
+        StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            key: b"l".to_vec(),
+            label: b"Levels".to_vec(),
+            value: level_label.to_vec(),
+            action_id: b"open_levels".to_vec(),
+            accessibility_label: b"Levels".to_vec(),
+            ..StructuredListControl::default()
+        },
+        StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            key: b"s".to_vec(),
+            label: b"Sources".to_vec(),
+            value: subsystem_label.to_vec(),
+            action_id: b"open_subsystems".to_vec(),
+            accessibility_label: b"Sources".to_vec(),
+            ..StructuredListControl::default()
+        },
+        StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            key: b"/".to_vec(),
+            label: b"Search".to_vec(),
+            value: query.to_vec(),
+            action_id: b"open_query".to_vec(),
+            accessibility_label: b"Search messages".to_vec(),
+            ..StructuredListControl::default()
+        },
+    ];
+    if filters_changed {
+        controls.push(StructuredListControl {
+            kind: StructuredListControlKind::Toolbar,
+            key: b"r".to_vec(),
+            label: b"Reset filters".to_vec(),
+            action_id: b"reset_filters".to_vec(),
+            accessibility_label: b"Reset filters".to_vec(),
+            ..StructuredListControl::default()
+        });
+    }
+    controls.push(StructuredListControl {
+        kind: StructuredListControlKind::Toolbar,
+        key: b"G".to_vec(),
+        label: if follow {
+            b"Following".as_slice()
+        } else {
+            b"Latest".as_slice()
+        }
+        .to_vec(),
+        action_id: b"follow_latest".to_vec(),
+        accessibility_label: if follow {
+            b"Following the latest output".as_slice()
+        } else {
+            b"Jump to latest output".as_slice()
+        }
+        .to_vec(),
+        flags: if follow { 0 } else { CONTROL_ACTIVE },
+        ..StructuredListControl::default()
+    });
+    controls.push(StructuredListControl {
+        kind: StructuredListControlKind::Toolbar,
+        key: b"q".to_vec(),
+        label: b"Close".to_vec(),
+        action_id: b"close".to_vec(),
+        accessibility_label: [b"Close ".as_slice(), title].concat(),
+        ..StructuredListControl::default()
+    });
+    controls
+}
+
 fn exercise_drawer() {
-    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sent = Rc::new(RefCell::new(Vec::<(u8, u64, Vec<u8>, u64)>::new()));
     let expected_offer = Rc::new(Cell::new(OFFER));
     let active_offer = Rc::clone(&expected_offer);
     let target = Rc::clone(&sent);
     let sink = IntentSink::new(move |message| {
-        if let Outbound::GuiAction(GuiAction::OutputDrawerAction {
+        if let Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id,
             offer,
-            stream_instance,
-            command,
+            action_id,
+            row_id,
         }) = message
         {
-            assert_eq!((*offer, *stream_instance), (active_offer.get(), STREAM));
-            if !matches!(command, OutputDrawerCommand::ObserveViewport { .. }) {
-                target.borrow_mut().push(command.clone());
-            }
+            assert_eq!(
+                (*surface_id, *offer),
+                (StructuredListSurface::Output as u8, active_offer.get())
+            );
+            target
+                .borrow_mut()
+                .push((*surface_id, *offer, action_id.clone(), *row_id));
         }
         true
     });
-    let drawer = Rc::new(OutputDrawer::new(sink));
+    let drawer = Rc::new(StructuredListDrawer::new(SurfaceKind::OutputDrawer, sink));
     let drawer_widget = drawer.widget();
     let mut session = Session {
         model: Model::default(),
@@ -140,31 +237,44 @@ fn exercise_drawer() {
     window.present();
     editor.grab_focus();
 
-    let messages = GuiOutputDrawer {
+    let messages = GuiStructuredList {
+        surface_id: StructuredListSurface::Output,
+        placement: StructuredListPlacement::Drawer,
         offer: OFFER,
-        stream_instance: STREAM,
         focused: 1,
-        title: b"Messages".to_vec(),
-        level_mask: 14,
-        subsystem_mask: 255,
-        selected_id: 33,
+        flags: FLAG_RESIZABLE | FLAG_SELECTABLE_TEXT,
         height_percent: 40,
+        selected_id: 33,
+        anchor_id: 31,
+        title: b"Messages".to_vec(),
+        controls: output_controls(
+            b"Info and up",
+            b"All sources",
+            b"",
+            false,
+            false,
+            b"Messages",
+        ),
         replace_rows: 1,
         first_retained_id: 31,
         rows: vec![
-            row(31, 1, b"Editor ready", false),
-            row(32, 2, b"Language server restarting", false),
-            row(
+            out_row(31, StructuredListGlyph::Info, b"Editor ready", b"", false),
+            out_row(
+                32,
+                StructuredListGlyph::Warning,
+                b"Language server restarting",
+                b"",
+                false,
+            ),
+            out_row(
                 33,
-                3,
-                b"Save failed\n  output_test.ex:12: save/1\n  output_test.ex:4: run/0",
+                StructuredListGlyph::Error,
+                b"Save failed",
+                b"  output_test.ex:12: save/1\n  output_test.ex:4: run/0",
                 true,
             ),
         ],
-        level_label: b"Info and up".to_vec(),
-        subsystem_label: b"All sources".to_vec(),
-        anchor_id: 31,
-        ..GuiOutputDrawer::default()
+        ..GuiStructuredList::default()
     };
     session.show(messages.clone());
     paint(&window);
@@ -184,18 +294,19 @@ fn exercise_drawer() {
         label_within(&drawer_widget, "r").is_none(),
         "default filters do not show Reset"
     );
-    for (key, command) in [
-        ("l", OutputDrawerCommand::OpenLevels),
-        ("s", OutputDrawerCommand::OpenSubsystems),
-        ("/", OutputDrawerCommand::OpenQuery),
-        ("G", OutputDrawerCommand::FollowLatest),
+    let sid = StructuredListSurface::Output as u8;
+    for (key, action) in [
+        ("l", b"open_levels".as_slice()),
+        ("s", b"open_subsystems".as_slice()),
+        ("/", b"open_query".as_slice()),
+        ("G", b"follow_latest".as_slice()),
     ] {
         control(&drawer_widget, key).emit_clicked();
-        assert_eq!(sent.take(), [command]);
+        assert_eq!(sent.take(), [(sid, OFFER, action.to_vec(), 0)]);
     }
     embedded_nul_preserves_message_and_trace_suffix(&mut session, &window, &messages);
     control(&drawer_widget, "Save failed").emit_clicked();
-    assert_eq!(sent.take(), [OutputDrawerCommand::Select { row_id: 33 }]);
+    assert_eq!(sent.take(), [(sid, OFFER, b"select".to_vec(), 33)]);
     let visit = find_widget(&drawer_widget, &|widget| {
         widget.is::<gtk::Button>()
             && widget.tooltip_text().as_deref() == Some("Open where this came from (Enter)")
@@ -203,7 +314,7 @@ fn exercise_drawer() {
     .and_downcast::<gtk::Button>()
     .expect("source-bearing row has a source button");
     visit.emit_clicked();
-    assert_eq!(sent.take(), [OutputDrawerCommand::Visit { row_id: 33 }]);
+    assert_eq!(sent.take(), [(sid, OFFER, b"visit".to_vec(), 33)]);
 
     if let Some(dir) = std::env::var_os(CAPTURE_DIR) {
         let dir = Path::new(&dir);
@@ -232,10 +343,16 @@ fn exercise_drawer() {
         drawer_widget.width()
     );
 
-    let appended = GuiOutputDrawer {
-        replace_rows: 0,
+    let appended = GuiStructuredList {
+        replace_rows: 2,
         first_retained_id: 32,
-        rows: vec![row(34, 1, b"Output arrived after the error", false)],
+        rows: vec![out_row(
+            34,
+            StructuredListGlyph::Info,
+            b"Output arrived after the error",
+            b"",
+            false,
+        )],
         ..messages.clone()
     };
     session.show(appended);
@@ -249,54 +366,65 @@ fn exercise_drawer() {
         "append erased the retained error"
     );
 
-    // A filter replacement must remove the old rows and show an explicit empty state.
-    let mut reopen_defaults = messages.clone();
-    reopen_defaults.rows.clear();
-    let empty = GuiOutputDrawer {
+    let empty = GuiStructuredList {
         title: b"Warnings".to_vec(),
-        level_label: b"Warnings and errors".to_vec(),
-        level_mask: 12,
-        filters_changed: 1,
-        query: b"not in this log".to_vec(),
+        flags: FLAG_RESIZABLE | FLAG_SELECTABLE_TEXT | FLAG_FILTERS_CHANGED,
+        controls: output_controls(
+            b"Warnings and errors",
+            b"All sources",
+            b"not in this log",
+            true,
+            false,
+            b"Warnings",
+        ),
         rows: vec![],
         selected_id: 0,
         anchor_id: 0,
-        ..messages
+        replace_rows: 1,
+        ..messages.clone()
     };
     session.show(empty);
     paint(&window);
     assert!(label_within(&drawer_widget, "No matching messages").is_some());
     assert!(label_within(&drawer_widget, "Save failed").is_none());
-    if let Some(dir) = std::env::var_os(CAPTURE_DIR) {
-        capture(
-            &window,
-            &content,
-            &Path::new(&dir).join("warnings-narrow-empty.png"),
-        );
-    }
     control(&drawer_widget, "r").emit_clicked();
-    assert_eq!(sent.take(), [OutputDrawerCommand::ResetFilters]);
+    assert_eq!(sent.take(), [(sid, OFFER, b"reset_filters".to_vec(), 0)]);
     control(&drawer_widget, "q").emit_clicked();
-    assert_eq!(sent.take(), [OutputDrawerCommand::Close]);
+    assert_eq!(sent.take(), [(sid, OFFER, b"close".to_vec(), 0)]);
     assert!(
         drawer_widget.is_visible(),
         "a click cannot close an uncommitted drawer"
     );
-    session.show(GuiOutputDrawer::default());
+    session.show(GuiStructuredList {
+        surface_id: StructuredListSurface::Output,
+        placement: StructuredListPlacement::Drawer,
+        offer: 0,
+        replace_rows: 1,
+        ..GuiStructuredList::default()
+    });
     assert!(!drawer_widget.is_visible());
-    // Reopening from a notification selects an early row even if many newer
-    // messages arrived before the first frame reported a viewport anchor.
-    let reopened = GuiOutputDrawer {
+
+    let reopened = GuiStructuredList {
         title: b"Messages".to_vec(),
         offer: OFFER + 1,
-        follow: 0,
+        flags: FLAG_RESIZABLE | FLAG_SELECTABLE_TEXT,
         selected_id: 1,
         anchor_id: 0,
-        rows: std::iter::once(row(1, 3, b"Error from notification", false))
-            .chain((2..=90).map(|id| row(id, 1, b"Newer messages", false)))
-            .collect(),
+        rows: std::iter::once(out_row(
+            1,
+            StructuredListGlyph::Error,
+            b"Error from notification",
+            b"",
+            false,
+        ))
+        .chain(
+            (2..=90)
+                .map(|id| out_row(id, StructuredListGlyph::Info, b"Newer messages", b"", false)),
+        )
+        .collect(),
         first_retained_id: 1,
-        ..reopen_defaults
+        replace_rows: 1,
+        ..messages
     };
     expected_offer.set(OFFER + 1);
     session.show(reopened);
@@ -308,30 +436,151 @@ fn exercise_drawer() {
     window.close();
 }
 
+fn exercise_install_output() {
+    let sent = Rc::new(RefCell::new(Vec::<(u8, u64, Vec<u8>, u64)>::new()));
+    let target = Rc::clone(&sent);
+    let sink = IntentSink::new(move |message| {
+        if let Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id,
+            offer,
+            action_id,
+            row_id,
+        }) = message
+        {
+            target
+                .borrow_mut()
+                .push((*surface_id, *offer, action_id.clone(), *row_id));
+        }
+        true
+    });
+    let drawer = Rc::new(StructuredListDrawer::new(
+        SurfaceKind::InstallOutputDrawer,
+        sink,
+    ));
+    let drawer_widget = drawer.widget();
+    let mut session = Session {
+        model: Model::default(),
+        chrome: Chrome::default(),
+        drawer,
+        frame_seq: 0,
+    };
+    let window = gtk::Window::builder()
+        .child(&drawer_widget)
+        .default_width(800)
+        .default_height(400)
+        .build();
+    let themes = bundled_themes().expect("bundled colors");
+    let _stylesheet = Stylesheet::install(&WidgetExt::display(&window), &themes[0].roles);
+    session.drawer.set_available_height(400);
+    window.present();
+
+    let sid = StructuredListSurface::InstallOutput as u8;
+    let failed = GuiStructuredList {
+        surface_id: StructuredListSurface::InstallOutput,
+        placement: StructuredListPlacement::Drawer,
+        offer: 5,
+        focused: 1,
+        flags: FLAG_SELECTION_ONLY_WHEN_FOCUSED | FLAG_CONTIGUOUS_IDS,
+        status: StructuredListStatus::Error,
+        status_label: b"Failed".to_vec(),
+        selected_id: 2,
+        marked_id: 2,
+        title: b"demo_ext".to_vec(),
+        footer_caption: b"install output".to_vec(),
+        controls: vec![
+            StructuredListControl {
+                kind: StructuredListControlKind::Footer,
+                key: b"r".to_vec(),
+                label: b"retry".to_vec(),
+                action_id: b"retry".to_vec(),
+                accessibility_label: b"Retry the install".to_vec(),
+                ..StructuredListControl::default()
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Footer,
+                key: b"q".to_vec(),
+                label: b"close".to_vec(),
+                action_id: b"close".to_vec(),
+                accessibility_label: b"Close install output".to_vec(),
+                ..StructuredListControl::default()
+            },
+        ],
+        replace_rows: 1,
+        first_retained_id: 1,
+        rows: vec![
+            StructuredListRow {
+                id: 1,
+                title: b"Compiling demo_ext".to_vec(),
+                ..StructuredListRow::default()
+            },
+            StructuredListRow {
+                id: 2,
+                title: b"error: boom".to_vec(),
+                ..StructuredListRow::default()
+            },
+        ],
+        ..GuiStructuredList::default()
+    };
+    session.show(failed);
+    paint(&window);
+    assert!(label_within(&drawer_widget, "demo_ext").is_some());
+    assert!(label_within(&drawer_widget, "Failed").is_some());
+    assert!(label_within(&drawer_widget, "install output").is_some());
+    control(&drawer_widget, "error: boom").emit_clicked();
+    assert_eq!(sent.take(), [(sid, 5, b"select".to_vec(), 2)]);
+    control(&drawer_widget, "retry").emit_clicked();
+    assert_eq!(sent.take(), [(sid, 5, b"retry".to_vec(), 0)]);
+    control(&drawer_widget, "close").emit_clicked();
+    assert_eq!(sent.take(), [(sid, 5, b"close".to_vec(), 0)]);
+    window.close();
+}
+
 fn embedded_nul_preserves_message_and_trace_suffix(
     session: &mut Session,
     window: &gtk::Window,
-    messages: &GuiOutputDrawer,
+    messages: &GuiStructuredList,
 ) {
     let mut with_nul = messages.clone();
-    with_nul.rows[2].text = b"Save failed\0permission denied\n  stack trace\0: save/1".to_vec();
+    with_nul.rows[2].title = b"Save failed\0permission denied".to_vec();
+    with_nul.rows[2].subtitle = b"  stack trace\0: save/1".to_vec();
     session.show(with_nul);
     paint(window);
     let root = session.drawer.widget();
-    assert!(label_within(&root, "Save failed�permission denied").is_some());
-    assert!(label_within(&root, "stack trace�: save/1").is_some());
+    assert!(label_within(&root, "Save failed\u{FFFD}permission denied").is_some());
+    assert!(label_within(&root, "stack trace\u{FFFD}: save/1").is_some());
     session.show(messages.clone());
     paint(window);
 }
 
-fn row(id: u32, level: u8, text: &[u8], has_source: bool) -> OutputDrawerRow {
-    OutputDrawerRow {
+fn out_row(
+    id: u64,
+    glyph: StructuredListGlyph,
+    title: &[u8],
+    subtitle: &[u8],
+    actionable: bool,
+) -> StructuredListRow {
+    let tone = match glyph {
+        StructuredListGlyph::Warning => StructuredListTone::Warning,
+        StructuredListGlyph::Error => StructuredListTone::Error,
+        _ => StructuredListTone::None,
+    };
+    let mut flags = match glyph {
+        StructuredListGlyph::Warning | StructuredListGlyph::Error => ROW_TINTED | ROW_EDGE_MARK,
+        _ => 0,
+    };
+    if actionable {
+        flags |= ROW_ACTIONABLE;
+    }
+    StructuredListRow {
         id,
-        level,
-        subsystem: 0,
-        ts_secs: 36_000 + id,
-        has_source: u8::from(has_source),
-        text: text.to_vec(),
+        glyph,
+        tone,
+        flags,
+        title: title.to_vec(),
+        subtitle: subtitle.to_vec(),
+        badge: b"Editor".to_vec(),
+        meta: b"10:00:01".to_vec(),
+        ..StructuredListRow::default()
     }
 }
 

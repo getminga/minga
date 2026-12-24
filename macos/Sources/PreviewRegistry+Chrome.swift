@@ -285,44 +285,60 @@ extension PreviewRegistry {
     // MARK: - Output drawer
 
     static func outputDrawerPreview(title: String, empty: Bool = false, narrow: Bool = false) -> some View {
-        let state = OutputDrawerState()
+        let state = StructuredListState(surface: .output)
         let theme = PreviewFixtures.theme()
         let warnings = title == "Warnings"
-        let rows: [Wire.OutputDrawerRow] = if empty {
+        let rows: [Wire.StructuredListRow] = if empty {
             []
         } else if warnings {
             [
-                .init(id: 3, level: .warning, subsystem: .git, tsSecs: 34869, hasSource: true,
-                      text: "Could not refresh Git status. Try opening Git status again."),
-                .init(id: 4, level: .error, subsystem: .parser, tsSecs: 34872, hasSource: false,
-                      text: "Tree-sitter parser failed to start"),
+                .init(id: 3, glyph: .warning, tone: .warning, flags: [.tinted, .edgeMark, .actionable],
+                      title: "Could not refresh Git status. Try opening Git status again.", badge: "Git", meta: "09:41:09"),
+                .init(id: 4, glyph: .error, tone: .error, flags: [.tinted, .edgeMark],
+                      title: "Tree-sitter parser failed to start", badge: "Parser", meta: "09:41:12"),
             ]
         } else {
             [
-                .init(id: 1, level: .info, subsystem: .editor, tsSecs: 34862, hasSource: false,
-                      text: "Workspace index is ready."),
-                .init(id: 2, level: .info, subsystem: .editor, tsSecs: 34864, hasSource: false,
-                      text: "Snippet definitions reloaded."),
-                .init(id: 3, level: .warning, subsystem: .git, tsSecs: 34869, hasSource: true,
-                      text: "Could not refresh Git status. Try opening Git status again."),
-                .init(id: 4, level: .error, subsystem: .lsp, tsSecs: 34878, hasSource: false,
-                      text: """
-                      elixir-ls failed to start
+                .init(id: 1, glyph: .info, tone: .none, flags: [],
+                      title: "Workspace index is ready.", badge: "Editor", meta: "09:41:02"),
+                .init(id: 2, glyph: .info, tone: .none, flags: [],
+                      title: "Snippet definitions reloaded.", badge: "Editor", meta: "09:41:04"),
+                .init(id: 3, glyph: .warning, tone: .warning, flags: [.tinted, .edgeMark, .actionable],
+                      title: "Could not refresh Git status. Try opening Git status again.", badge: "Git", meta: "09:41:09"),
+                .init(id: 4, glyph: .error, tone: .error, flags: [.tinted, .edgeMark],
+                      title: "elixir-ls failed to start",
+                      subtitle: """
                       ** (ErlangError) Erlang error: :enoent
                           (elixir 1.20.5) lib/system.ex:1121: System.cmd/3
-                      """),
+                      """,
+                      badge: "LSP", meta: "09:41:18"),
             ]
         }
+        var controls: [Wire.StructuredListControl] = [
+            .init(kind: .filter, key: "l", label: "Levels", value: warnings ? "Warnings and errors" : "Info and up", actionID: "open_levels", accessibilityLabel: "Levels"),
+            .init(kind: .filter, key: "s", label: "Sources", value: "All sources", actionID: "open_subsystems", accessibilityLabel: "Sources"),
+            .init(kind: .filter, key: "/", label: "Search", value: empty ? "ownership" : "", actionID: "open_query", accessibilityLabel: "Search messages"),
+        ]
+        if empty {
+            controls.append(.init(kind: .toolbar, key: "r", label: "Reset filters", actionID: "reset_filters", accessibilityLabel: "Reset filters"))
+        }
+        controls.append(.init(
+            kind: .toolbar, key: "G", label: narrow ? "Latest" : "Following", actionID: "follow_latest",
+            accessibilityLabel: narrow ? "Jump to latest output" : "Following the latest output",
+            flags: narrow ? [.active] : []
+        ))
+        controls.append(.init(kind: .toolbar, key: "q", label: "Close", actionID: "close", accessibilityLabel: "Close \(title)"))
         let height: CGFloat = 250
-        state.update(.init(
-            offer: 1, streamInstance: 1, focused: true, title: title, levelMask: warnings ? 12 : 14,
-            subsystemMask: 255, query: empty ? "ownership" : "", selectedID: rows.last?.id ?? 0,
-            follow: !narrow, heightPercent: 50,
-            anchorID: narrow ? rows.first?.id ?? 0 : 0, resumeGeneration: 0, scrollSequence: 0,
-            levelLabel: warnings ? "Warnings and errors" : "Info and up", subsystemLabel: "All sources",
-            filtersChanged: empty
-        ), rows: OutputDrawerState.Rows(rows))
-        return OutputDrawerView(state: state, sendAction: { _ in }, availableHeight: height * 2)
+        var flags: Wire.StructuredListFlags = [.resizable, .selectableText]
+        if !narrow { flags.insert(.follow) }
+        if empty { flags.insert(.filtersChanged) }
+        state.update(Wire.StructuredList(
+            surface: .output, offer: 1, focused: true, flags: flags, heightPercent: 50,
+            selectedID: rows.last?.id ?? 0, currentID: 0,
+            anchorID: narrow ? rows.first?.id ?? 0 : 0, title: title,
+            hints: [], controls: controls, empty: nil, rows: rows
+        ))
+        return StructuredListView(state: state, sendAction: { _ in }, availableHeight: height * 2)
             .frame(width: narrow ? 180 : 800, height: height)
             .background(theme.editorBg)
             .environment(\.themeColors, theme)

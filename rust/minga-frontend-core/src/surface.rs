@@ -146,8 +146,16 @@ impl SurfaceKind {
                     minga_wire::generated::enums::StructuredListSurface::Quickfix => {
                         K::QuickfixDrawer
                     }
-                    #[allow(unreachable_patterns)]
-                    _ => return None,
+                    minga_wire::generated::enums::StructuredListSurface::Output => K::OutputDrawer,
+                    minga_wire::generated::enums::StructuredListSurface::InstallOutput => {
+                        K::InstallOutputDrawer
+                    }
+                    minga_wire::generated::enums::StructuredListSurface::Observatory
+                    | minga_wire::generated::enums::StructuredListSurface::EditTimeline
+                    | minga_wire::generated::enums::StructuredListSurface::GitStatus
+                    | minga_wire::generated::enums::StructuredListSurface::ExtensionSidebar => {
+                        return None;
+                    }
                 };
                 (kind, Some(d.offer != 0))
             }

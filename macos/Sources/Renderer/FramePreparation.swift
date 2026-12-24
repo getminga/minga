@@ -20,9 +20,6 @@ struct PresentationBase: Sendable {
     let taskReview: Wire.TaskReviewDocument?
     let mainTranscript: CoreTranscriptProjection
     let peekTranscript: CoreTranscriptProjection
-    /// The rows the diagnostics and quickfix drawers hold, kept when a frame sends a drawer with the very rows the chrome before it held.
-    let diagnosticsRows: [Wire.StructuredListRow]
-    let quickfixRows: [Wire.StructuredListRow]
 
     private static let nextID = Atomic<UInt64>(1)
 
@@ -34,9 +31,7 @@ struct PresentationBase: Sendable {
     nonisolated static func initial() -> PresentationBase {
         PresentationBase(
             id: newID(), editor: nil, chrome: nil, conversation: nil, taskReview: nil,
-            mainTranscript: .initial(.main), peekTranscript: .initial(.peek),
-            diagnosticsRows: Wire.StructuredList.hidden(surface: .diagnostics).rows,
-            quickfixRows: Wire.StructuredList.hidden(surface: .quickfix).rows
+            mainTranscript: .initial(.main), peekTranscript: .initial(.peek)
         )
     }
 }
@@ -101,9 +96,7 @@ struct PreparedPublication: Sendable {
         let result = PresentationBase(
             id: PresentationBase.newID(), editor: panes ?? base.editor, chrome: chrome ?? base.chrome,
             conversation: conversation ?? base.conversation, taskReview: taskReview,
-            mainTranscript: mainTranscript ?? base.mainTranscript, peekTranscript: peekTranscript ?? base.peekTranscript,
-            diagnosticsRows: preparedChrome?.diagnosticsDrawer.map { $0?.rows ?? Wire.StructuredList.hidden(surface: .diagnostics).rows } ?? base.diagnosticsRows,
-            quickfixRows: preparedChrome?.quickfixDrawer.map { $0?.rows ?? Wire.StructuredList.hidden(surface: .quickfix).rows } ?? base.quickfixRows
+            mainTranscript: mainTranscript ?? base.mainTranscript, peekTranscript: peekTranscript ?? base.peekTranscript
         )
         return PreparedPublication(
             settlement: settlement, baseID: base.id, result: result, transaction: transaction, panes: panes,

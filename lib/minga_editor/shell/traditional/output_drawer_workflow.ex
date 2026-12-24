@@ -69,6 +69,17 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
     end
   end
 
+  @doc "Checks offer identity before dispatching a structured-list action; unknown inputs cannot act."
+  @spec click(State.t(), term(), term()) :: State.t()
+  def click(state, offer, action) do
+    with {shell, %OutputDrawer{offer: ^offer} = drawer} <- current(state),
+         %MessageStore{stream_instance: stream} when stream > 0 <- state.render.message_store do
+      dispatch(state, shell, drawer, action)
+    else
+      _stale -> state
+    end
+  end
+
   @doc "Checks identity before dispatching a frontend action; unknown inputs cannot act."
   @spec click(State.t(), term(), term(), term()) :: State.t()
   def click(state, offer, stream, action) do

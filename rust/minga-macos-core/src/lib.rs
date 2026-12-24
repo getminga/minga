@@ -2237,6 +2237,79 @@ mod ffi_tests {
     }
 
     #[test]
+    fn outbound_surface_action_and_payload_validate_output_and_install_output() {
+        let action_ok = |surface_id: u8, offer: u64, action_id: &[u8], row_id: u64| {
+            let mut u8s = [0u8; 4];
+            u8s[0] = surface_id;
+            let mut u64s = [0u64; 4];
+            u64s[0] = offer;
+            u64s[1] = row_id;
+            let slots = crate::outbound::OutboundSlots {
+                opcode: opcodes::GUI_ACTION,
+                action: opcodes::GUI_ACTION_SURFACE_ACTION,
+                kind: 0,
+                u8s,
+                flags: [false; 3],
+                u16s: [0; 4],
+                i32s: [0; 2],
+                u32s: [0; 6],
+                u64s,
+                bytes: [action_id, &[], &[]],
+                list: Vec::new(),
+            };
+            crate::outbound::build(&slots).is_some()
+        };
+        let payload_ok = |surface_id: u8,
+                          offer: u64,
+                          action_id: &[u8],
+                          row_id: u64,
+                          aux_id: u64,
+                          payload: &[u8]| {
+            let mut u8s = [0u8; 4];
+            u8s[0] = surface_id;
+            let mut u64s = [0u64; 4];
+            u64s[0] = offer;
+            u64s[1] = row_id;
+            u64s[2] = aux_id;
+            let slots = crate::outbound::OutboundSlots {
+                opcode: opcodes::GUI_ACTION,
+                action: opcodes::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
+                kind: 0,
+                u8s,
+                flags: [false; 3],
+                u16s: [0; 4],
+                i32s: [0; 2],
+                u32s: [0; 6],
+                u64s,
+                bytes: [action_id, payload, &[]],
+                list: Vec::new(),
+            };
+            crate::outbound::build(&slots).is_some()
+        };
+
+        assert!(action_ok(2, 9, b"close", 0));
+        assert!(!action_ok(2, 9, b"close", 1));
+        assert!(action_ok(2, 9, b"select", 5));
+        assert!(!action_ok(2, 9, b"select", 0));
+        assert!(action_ok(2, 9, b"resize", 40));
+        assert!(!action_ok(2, 9, b"resize", 9));
+        assert!(!action_ok(2, 9, b"resize", 61));
+        assert!(action_ok(3, 5, b"retry", 0));
+        assert!(!action_ok(3, 5, b"retry", 1));
+        assert!(action_ok(3, 5, b"select", 2));
+        assert!(!action_ok(3, 5, b"select", 0));
+
+        assert!(payload_ok(2, 9, b"set_query", 0, 0, b"error"));
+        assert!(!payload_ok(2, 9, b"set_query", 1, 0, b"error"));
+        assert!(payload_ok(2, 9, b"scroll_away", 42, 5, b""));
+        assert!(!payload_ok(2, 9, b"scroll_away", 42, 0, b""));
+        assert!(!payload_ok(2, 9, b"scroll_away", 42, 5, b"x"));
+        assert!(payload_ok(2, 9, b"observe_viewport", 42, 0, b""));
+        assert!(!payload_ok(2, 9, b"observe_viewport", 0, 0, b""));
+        assert!(!payload_ok(2, 0, b"set_query", 0, 0, b""));
+    }
+
+    #[test]
     fn ffi_popover_card_accessors_borrow_from_the_snapshot() {
         use minga_wire::generated::enums::{
             PopoverBlockKind, PopoverCardSurface, PopoverExtentKind, PopoverPlacement, PopoverSize,

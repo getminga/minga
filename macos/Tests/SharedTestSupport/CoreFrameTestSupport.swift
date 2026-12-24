@@ -1299,27 +1299,27 @@ final class CoreFrameHarness {
         return data
     }
 
-    /// `gui_structured_list` as the BEAM encodes it (v126 wire layout): a replacement with `list`'s rows, or with `replaceRows` false a metadata update that sends none.
-    static func structuredList(_ list: Wire.StructuredList, replaceRows: Bool = true) -> Data {
+    /// `gui_structured_list` as the BEAM encodes it (v126 wire layout): a replacement (`replaceRows: 1`), metadata update (`0`), or append/prune (`2`).
+    static func structuredList(_ list: Wire.StructuredList, replaceRows: UInt8) -> Data {
         var body = Data()
         body.append(list.surface.rawValue)
-        appendU64(0, to: &body) // instance_id
+        appendU64(list.instanceID, to: &body)
         body.append(list.placement)
         appendU64(list.offer, to: &body)
         body.append(list.focused ? 1 : 0)
         body.append(list.flags.rawValue)
-        body.append(0) // status
-        appendString16("", to: &body) // status_label
-        body.append(0) // height_percent
+        body.append(list.status.rawValue)
+        appendString16(list.statusLabel, to: &body)
+        body.append(list.heightPercent)
         appendU64(list.selectedID, to: &body)
         appendU64(list.currentID, to: &body)
-        appendU64(0, to: &body) // marked_id
-        appendU64(0, to: &body) // anchor_id
-        appendU32(0, to: &body) // resume_generation
-        appendU32(0, to: &body) // scroll_sequence
+        appendU64(list.markedID, to: &body)
+        appendU64(list.anchorID, to: &body)
+        appendU32(list.resumeGeneration, to: &body)
+        appendU32(list.scrollSequence, to: &body)
         appendString16(list.title, to: &body)
-        appendString16("", to: &body) // subtitle
-        appendString16("", to: &body) // footer_caption
+        appendString16(list.subtitle, to: &body)
+        appendString16(list.footerCaption, to: &body)
         body.append(UInt8(list.hints.count))
         for hint in list.hints {
             appendString8(hint.key, to: &body)
@@ -1327,17 +1327,27 @@ final class CoreFrameHarness {
             appendString8(hint.actionID, to: &body)
             appendString16(hint.accessibilityLabel, to: &body)
         }
-        body.append(0) // controls
+        body.append(UInt8(list.controls.count))
+        for control in list.controls {
+            body.append(control.kind.rawValue)
+            appendString8(control.key, to: &body)
+            appendString16(control.label, to: &body)
+            appendString16(control.value, to: &body)
+            appendString8(control.actionID, to: &body)
+            appendString16(control.accessibilityLabel, to: &body)
+            body.append(control.tone.rawValue)
+            body.append(control.flags.rawValue)
+        }
         // banner: id(u64), tone(u8), message(string16), action_id(string8), action_label(string16)
-        appendU64(0, to: &body)
-        body.append(0)
-        appendString16("", to: &body)
-        appendString8("", to: &body)
-        appendString16("", to: &body)
+        appendU64(list.banner?.id ?? 0, to: &body)
+        body.append(list.banner?.tone.rawValue ?? 0)
+        appendString16(list.banner?.message ?? "", to: &body)
+        appendString8(list.banner?.actionID ?? "", to: &body)
+        appendString16(list.banner?.actionLabel ?? "", to: &body)
         appendEmptyList(list.empty, to: &body)
-        body.append(replaceRows ? 1 : 0)
-        appendU64(0, to: &body) // first_retained_id
-        let rows = replaceRows ? list.rows : []
+        body.append(replaceRows)
+        appendU64(list.firstRetainedID, to: &body)
+        let rows = replaceRows == 0 ? [] : list.rows
         appendU32(UInt32(rows.count), to: &body)
         for row in rows {
             appendU64(row.id, to: &body)
@@ -1353,6 +1363,70 @@ final class CoreFrameHarness {
             appendString16(row.meta, to: &body)
             body.append(0) // samples
             body.append(0) // actions
+        }
+        return length32(OP_GUI_STRUCTURED_LIST, body)
+    }
+
+    static func structuredList(_ list: Wire.StructuredList, replaceRows: Bool = true) -> Data {
+        structuredList(list, replaceRows: replaceRows ? 1 : 0)
+    }
+
+    /// `gui_structured_list` with raw byte titles (for testing invalid UTF-8 display text).
+    static func structuredListRawRows(
+        surface: Wire.StructuredListSurface, offer: UInt64, focused: Bool = true,
+        flags: Wire.StructuredListFlags = [.selectionOnlyWhenFocused, .follow, .contiguousIDs],
+        status: Wire.StructuredListStatus = .working, statusLabel: String = "Compiling",
+        selectedID: UInt64 = 0, markedID: UInt64 = 0, title: String = "minga_org",
+        footerCaption: String = "install output",
+        replaceRows: UInt8 = 1, firstRetainedID: UInt64 = 1,
+        lines: [UInt64] = [], text: [UInt64: [UInt8]] = [:]
+    ) -> Data {
+        var body = Data()
+        body.append(surface.rawValue)
+        appendU64(0, to: &body) // instance_id
+        body.append(0) // placement
+        appendU64(offer, to: &body)
+        body.append(focused ? 1 : 0)
+        body.append(flags.rawValue)
+        body.append(status.rawValue)
+        appendString16(statusLabel, to: &body)
+        body.append(0) // height_percent
+        appendU64(selectedID, to: &body)
+        appendU64(0, to: &body) // current_id
+        appendU64(markedID, to: &body)
+        appendU64(0, to: &body) // anchor_id
+        appendU32(0, to: &body) // resume_generation
+        appendU32(0, to: &body) // scroll_sequence
+        appendString16(title, to: &body)
+        appendString16("", to: &body) // subtitle
+        appendString16(footerCaption, to: &body)
+        body.append(0) // hints
+        body.append(0) // controls
+        appendU64(0, to: &body)
+        body.append(0)
+        appendString16("", to: &body)
+        appendString8("", to: &body)
+        appendString16("", to: &body)
+        appendEmptyList(nil, to: &body)
+        body.append(replaceRows)
+        appendU64(firstRetainedID, to: &body)
+        appendU32(UInt32(lines.count), to: &body)
+        for id in lines {
+            let bytes = text[id] ?? Array("line \(id)".utf8)
+            appendU64(id, to: &body)
+            appendU64(0, to: &body) // parent_id
+            body.append(0) // depth
+            body.append(0) // glyph
+            body.append(0) // tone
+            body.append(0) // flags
+            appendString8("", to: &body) // icon
+            appendU32(UInt32(bytes.count), to: &body)
+            body.append(contentsOf: bytes)
+            appendString32("", to: &body)
+            appendString32("", to: &body)
+            appendString16("", to: &body)
+            body.append(0)
+            body.append(0)
         }
         return length32(OP_GUI_STRUCTURED_LIST, body)
     }
@@ -1429,16 +1503,6 @@ final class CoreFrameHarness {
         var levelLabel = "Info and up"
         var subsystemLabel = "All sources"
         var filtersChanged = false
-
-        /// The presentation the drawer shows for this command.
-        var presentation: OutputDrawerState.Presentation {
-            .init(
-                offer: offer, streamInstance: streamInstance, focused: focused, title: title, levelMask: levelMask,
-                subsystemMask: subsystemMask, query: query, selectedID: selectedID, follow: follow, heightPercent: heightPercent,
-                anchorID: anchorID, resumeGeneration: resumeGeneration, scrollSequence: scrollSequence,
-                levelLabel: levelLabel, subsystemLabel: subsystemLabel, filtersChanged: filtersChanged
-            )
-        }
     }
 
     /// `gui_output_drawer` as the BEAM encodes it.
@@ -1470,15 +1534,15 @@ final class CoreFrameHarness {
         return length32(OP_GUI_OUTPUT_DRAWER, body)
     }
 
-    /// One `gui_install_output_drawer` command as the BEAM sends it: a replacement of the run's lines, or an append that prunes below `firstRetainedID`. Each line's text is `line <id>` unless `text` gives its bytes.
+    /// One legacy `gui_install_output_drawer` command for protocol parity tests.
     struct InstallOutputDrawer {
         var offer: UInt64 = 7
         var focused = true
         var name = "minga_org"
-        var stage: InstallOutputDrawerState.Presentation.Stage = .compiling
+        var stage: UInt8 = 3
         var stageLabel = "Compiling"
         var caption = "install output"
-        var hints: [InstallOutputDrawerState.Presentation.Hint] = [.init(action: .close, key: "q", label: "close")]
+        var hints: [(action: UInt8, key: String, label: String)] = [(action: 0, key: "q", label: "close")]
         var follow = true
         var selectedID: UInt32 = 0
         var markedID: UInt32 = 0
@@ -1489,16 +1553,8 @@ final class CoreFrameHarness {
 
         /// The hidden drawer: offer 0, a replacement, every other field empty.
         static let hidden = InstallOutputDrawer(
-            offer: 0, focused: false, name: "", stage: .waiting, stageLabel: "", caption: "", hints: [], follow: false, firstRetainedID: 0
+            offer: 0, focused: false, name: "", stage: 0, stageLabel: "", caption: "", hints: [], follow: false, firstRetainedID: 0
         )
-
-        /// The presentation the drawer shows for this command.
-        var presentation: InstallOutputDrawerState.Presentation {
-            .init(
-                offer: offer, focused: focused, name: name, stage: stage, stageLabel: stageLabel, caption: caption,
-                hints: hints, follow: follow, selectedID: selectedID, markedID: markedID
-            )
-        }
     }
 
     /// `gui_install_output_drawer` as the BEAM encodes it.
@@ -1507,12 +1563,12 @@ final class CoreFrameHarness {
         appendU64(drawer.offer, to: &body)
         body.append(drawer.focused ? 1 : 0)
         appendString16(drawer.name, to: &body)
-        body.append(drawer.stage.rawValue)
+        body.append(drawer.stage)
         appendString16(drawer.stageLabel, to: &body)
         appendString16(drawer.caption, to: &body)
         body.append(UInt8(drawer.hints.count))
         for hint in drawer.hints {
-            body.append(hint.action.rawValue)
+            body.append(hint.action)
             appendString8(hint.key, to: &body)
             appendString16(hint.label, to: &body)
         }
