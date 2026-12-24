@@ -201,6 +201,8 @@ defmodule Minga.Config.WriterTest do
       config_dir = Path.join(root, "config")
       File.mkdir_p!(dotfiles)
       File.mkdir_p!(config_dir)
+      File.chmod!(dotfiles, 0o755)
+      File.chmod!(config_dir, 0o755)
 
       target_path = Path.join(dotfiles, "gui_settings.exs")
       link_path = Path.join(config_dir, "gui_settings.exs")

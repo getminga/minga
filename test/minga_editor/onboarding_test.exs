@@ -328,6 +328,8 @@ defmodule MingaEditor.OnboardingTest do
       xdg = Path.join(dir, "xdg")
       File.mkdir_p!(dotfiles)
       File.mkdir_p!(xdg)
+      File.chmod!(dotfiles, 0o755)
+      File.chmod!(xdg, 0o755)
 
       config_target = Path.join(dotfiles, "config.exs")
       config_link = Path.join(xdg, "config.exs")
@@ -379,6 +381,8 @@ defmodule MingaEditor.OnboardingTest do
       xdg = Path.join(dir, "xdg")
       File.mkdir_p!(dotfiles)
       File.mkdir_p!(xdg)
+      File.chmod!(dotfiles, 0o755)
+      File.chmod!(xdg, 0o755)
 
       config_target = Path.join(dotfiles, "config.exs")
       config_link = Path.join(xdg, "config.exs")
@@ -707,6 +711,7 @@ defmodule MingaEditor.OnboardingTest do
       dir = tmp_dir()
       config_dir = Path.join(dir, "cfg")
       File.mkdir_p!(config_dir)
+      File.chmod!(config_dir, 0o755)
       on_exit(fn -> File.chmod(config_dir, 0o755) end)
 
       config_path = Path.join(config_dir, "config.exs")

@@ -129,6 +129,7 @@ defmodule Minga.Config.OnboardingWriterTest do
     test "restores pre-existing bytes on rollback" do
       path = tmp_path("existing/config.exs")
       File.mkdir_p!(Path.dirname(path))
+      File.chmod!(Path.dirname(path), 0o755)
       original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
       File.write!(path, original)
 
@@ -157,6 +158,8 @@ defmodule Minga.Config.OnboardingWriterTest do
       config_dir = Path.join(root, "config")
       File.mkdir_p!(dotfiles)
       File.mkdir_p!(config_dir)
+      File.chmod!(dotfiles, 0o755)
+      File.chmod!(config_dir, 0o755)
 
       # Relative symlink to 0o600 target
       rel_target = Path.join(dotfiles, "config.exs")
