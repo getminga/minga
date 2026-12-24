@@ -763,6 +763,7 @@ impl OnboardingSurface {
             .vexpand(true)
             .halign(gtk::Align::Fill)
             .valign(gtk::Align::Fill)
+            .focusable(true)
             .css_classes(["minga-onboarding-root"])
             .visible(false)
             .build();
@@ -1200,6 +1201,11 @@ impl OnboardingSurface {
         self.inner.root.is_visible()
     }
 
+    /// Returns true while onboarding is visible and GTK focus currently sits inside the wizard or an open dropdown popover owned by it.
+    pub fn focus_inside(&self) -> bool {
+        self.inner.focus_inside()
+    }
+
     /// Handles a window-level key press while onboarding is open so no keys leak behind it.
     /// Returns `None` when hidden.
     pub fn route_key_press(
@@ -1240,7 +1246,21 @@ impl OnboardingSurface {
             self.inner.render(onboarding);
             *self.inner.last_payload.borrow_mut() = Some(onboarding.clone());
         }
+        if !was_visible && onboarding.appearance.custom_font_focused == 0 && !self.focus_inside() {
+            self.inner.applying_focus.set(true);
+            self.inner.root.grab_focus();
+            self.inner.applying_focus.set(false);
+        }
     }
+}
+
+fn entry_has_focus(entry: &gtk::Entry) -> bool {
+    entry.has_focus() || entry.delegate().is_some_and(|d| d.has_focus())
+}
+
+fn set_entry_text_preserving_end(entry: &gtk::Entry, text: &str) {
+    EditableExt::set_text(entry, text);
+    EditableExt::set_position(entry, text.chars().count() as i32);
 }
 
 impl OnboardingInner {
@@ -1252,8 +1272,40 @@ impl OnboardingInner {
         self.last_payload.borrow_mut().take();
     }
 
+    fn dropdown_popover_open(&self) -> bool {
+        let mut child = self.font_dropdown.first_child();
+        while let Some(widget) = child {
+            if widget.is::<gtk::Popover>() && widget.is_visible() {
+                return true;
+            }
+            child = widget.next_sibling();
+        }
+        self.root.root().and_then(|r| r.focus()).is_some_and(|w| {
+            w.is::<gtk::Popover>()
+                || w.is::<gtk::ListView>()
+                || w.is::<gtk::ListBase>()
+                || w.ancestor(gtk::Popover::static_type()).is_some()
+                || w.ancestor(gtk::ListView::static_type()).is_some()
+                || w.ancestor(gtk::ListBase::static_type()).is_some()
+        })
+    }
+
+    fn focus_inside(&self) -> bool {
+        if !self.root.is_visible() {
+            return false;
+        }
+        if self.dropdown_popover_open() {
+            return true;
+        }
+        let root_widget: gtk::Widget = self.root.clone().upcast();
+        self.root
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|w| w == root_widget || w.is_ancestor(&self.root))
+    }
+
     fn release_entry_focus(&self) {
-        if (self.custom_font_entry.has_focus() || self.font_size_entry.has_focus())
+        if (entry_has_focus(&self.custom_font_entry) || entry_has_focus(&self.font_size_entry))
             && let Some(root) = self.root.root()
         {
             self.applying_focus.set(true);
@@ -1305,9 +1357,9 @@ impl OnboardingInner {
             }
         });
 
-        // Capture-phase key handling on root so zero keys leak behind the wizard even when entries lose focus.
+        // Bubble-phase key handling on root so entries, buttons, and open dropdown popovers handle their own keys first, while unhandled keys never leak behind the wizard.
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
+        key_ctrl.set_propagation_phase(gtk::PropagationPhase::Bubble);
         let weak = Rc::downgrade(self);
         key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
             let Some(inner) = weak.upgrade() else {
@@ -1420,7 +1472,7 @@ impl OnboardingInner {
         });
         self.font_size_entry.add_controller(size_focus);
 
-        // Custom font entry: live edits -> 0x9E, focus/blur -> 0x9D.
+        // Custom font entry: live edits -> 0x9E, Return blurs/commits, focus/blur -> 0x9D.
         let weak = Rc::downgrade(self);
         self.custom_font_entry.connect_changed(move |entry| {
             let Some(inner) = weak.upgrade() else {
@@ -1432,6 +1484,13 @@ impl OnboardingInner {
             inner
                 .sink
                 .action(custom_font_change_action(entry.text().as_bytes().to_vec()));
+        });
+        let weak = Rc::downgrade(self);
+        self.custom_font_entry.connect_activate(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(custom_font_focus_action(false));
+                inner.release_entry_focus();
+            }
         });
         let custom_focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
@@ -1457,14 +1516,14 @@ impl OnboardingInner {
         let text = self.font_size_entry.text();
         if let Some(clamped) = parse_font_size_input(text.as_str()) {
             self.applying_font_size.set(true);
-            EditableExt::set_text(&self.font_size_entry, &clamped.to_string());
+            set_entry_text_preserving_end(&self.font_size_entry, &clamped.to_string());
             self.applying_font_size.set(false);
             if clamped != self.last_font_size.get() {
                 self.sink.action(set_font_size_action(i32::from(clamped)));
             }
         } else {
             self.applying_font_size.set(true);
-            EditableExt::set_text(
+            set_entry_text_preserving_end(
                 &self.font_size_entry,
                 &self.last_font_size.get().to_string(),
             );
@@ -1488,7 +1547,8 @@ impl OnboardingInner {
 
         let collapsed = is_collapsed(width);
         self.collapsed.set(collapsed);
-        self.header_subtitle.set_visible(!collapsed);
+        self.header_subtitle
+            .set_visible(!collapsed && !self.header_subtitle.label().is_empty());
 
         if collapsed {
             self.keys_grid.set_orientation(gtk::Orientation::Vertical);
@@ -1523,8 +1583,12 @@ impl OnboardingInner {
         if !self.root.is_visible() {
             return None;
         }
+        // Let GTK handle navigation, Return selection, and Escape dismissal inside an open font dropdown popover.
+        if self.dropdown_popover_open() {
+            return Some(glib::Propagation::Proceed);
+        }
         // Strict text-input focus isolation for Custom font… entry.
-        if self.custom_font_entry.has_focus() {
+        if entry_has_focus(&self.custom_font_entry) {
             if keyval == gdk::Key::Escape || matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
             {
                 self.sink.action(custom_font_focus_action(false));
@@ -1534,10 +1598,10 @@ impl OnboardingInner {
             return Some(glib::Propagation::Proceed);
         }
         // Strict text-input focus isolation for editable font-size entry.
-        if self.font_size_entry.has_focus() {
+        if entry_has_focus(&self.font_size_entry) {
             if keyval == gdk::Key::Escape {
                 self.applying_font_size.set(true);
-                EditableExt::set_text(
+                set_entry_text_preserving_end(
                     &self.font_size_entry,
                     &self.last_font_size.get().to_string(),
                 );
@@ -1562,29 +1626,38 @@ impl OnboardingInner {
             && state.contains(gdk::ModifierType::CONTROL_MASK)
             && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
 
-        let payload_ref = self.last_payload.borrow();
-        let Some(payload) = payload_ref.as_ref() else {
+        // Snapshot payload fields and drop the RefCell borrow before invoking `sink.action`.
+        let snapshot = self.last_payload.borrow().as_ref().map(|p| {
+            (
+                p.nav.skip_label.clone(),
+                is_final_step(p),
+                p.nav.can_back != 0,
+                active_step_id(p),
+                p.keys.editing_model,
+            )
+        });
+        let Some((skip_label, final_step, can_back, step_id, editing_model)) = snapshot else {
             return Some(glib::Propagation::Stop);
         };
 
         if keyval == gdk::Key::Escape || is_ctrl_g {
-            self.sink.action(dismiss_action(&payload.nav.skip_label));
+            self.sink.action(dismiss_action(&skip_label));
             return Some(glib::Propagation::Stop);
         }
 
-        let button_focused = self
-            .root
-            .root()
-            .and_then(|r| r.focus())
-            .is_some_and(|w| w.is::<gtk::Button>() || w.is::<gtk::DropDown>());
-        if button_focused && keyval == gdk::Key::space {
+        let control_focused = self.root.root().and_then(|r| r.focus()).is_some_and(|w| {
+            w.is::<gtk::Button>()
+                || w.is::<gtk::DropDown>()
+                || w.ancestor(gtk::DropDown::static_type()).is_some()
+        });
+        if control_focused && keyval == gdk::Key::space {
             return Some(glib::Propagation::Proceed);
         }
         if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
-            if button_focused {
+            if control_focused {
                 return Some(glib::Propagation::Proceed);
             }
-            if is_final_step(payload) {
+            if final_step {
                 self.sink.action(finish_action());
             } else {
                 self.sink.action(next_action());
@@ -1592,7 +1665,7 @@ impl OnboardingInner {
             return Some(glib::Propagation::Stop);
         }
         if keyval == gdk::Key::BackSpace {
-            if payload.nav.can_back != 0 {
+            if can_back {
                 self.sink.action(back_action());
             }
             return Some(glib::Propagation::Stop);
@@ -1604,9 +1677,9 @@ impl OnboardingInner {
                 | gdk::ModifierType::ALT_MASK
                 | gdk::ModifierType::SUPER_MASK,
         );
-        if no_mods && active_step_id(payload) == "keys" {
+        if no_mods && step_id == "keys" {
             if keyval == gdk::Key::j || keyval == gdk::Key::Down {
-                let next_model = match payload.keys.editing_model {
+                let next_model = match editing_model {
                     OnboardingEditingModel::Vim => OnboardingEditingModel::Cua,
                     OnboardingEditingModel::Cua => OnboardingEditingModel::Vim,
                 };
@@ -1614,7 +1687,7 @@ impl OnboardingInner {
                 return Some(glib::Propagation::Stop);
             }
             if keyval == gdk::Key::k || keyval == gdk::Key::Up {
-                let prev_model = match payload.keys.editing_model {
+                let prev_model = match editing_model {
                     OnboardingEditingModel::Cua => OnboardingEditingModel::Vim,
                     OnboardingEditingModel::Vim => OnboardingEditingModel::Cua,
                 };
@@ -2151,22 +2224,24 @@ impl OnboardingInner {
         self.last_font_size.set(size);
         self.font_size_minus.set_sensitive(size > MIN_FONT_SIZE);
         self.font_size_plus.set_sensitive(size < MAX_FONT_SIZE);
-        if !self.font_size_entry.has_focus() {
+        if !entry_has_focus(&self.font_size_entry) {
             let expected = size.to_string();
             if self.font_size_entry.text().as_str() != expected {
                 self.applying_font_size.set(true);
-                EditableExt::set_text(&self.font_size_entry, &expected);
+                set_entry_text_preserving_end(&self.font_size_entry, &expected);
                 self.applying_font_size.set(false);
             }
         }
 
         // Custom font… fallback input + status + focus sync guard
+        let custom_focused = entry_has_focus(&self.custom_font_entry);
         self.custom_font_row.set_visible(custom_selected);
         if custom_selected {
             let text = decode_utf8(&appearance.custom_font_text);
-            if self.custom_font_entry.text().as_str() != text {
+            // Do not overwrite active typing with stale BEAM echoes; sync only when unfocused.
+            if !custom_focused && self.custom_font_entry.text().as_str() != text {
                 self.applying_custom_text.set(true);
-                EditableExt::set_text(&self.custom_font_entry, &text);
+                set_entry_text_preserving_end(&self.custom_font_entry, &text);
                 self.applying_custom_text.set(false);
             }
             let status_text = decode_utf8(&appearance.custom_font_status_text);
@@ -2177,14 +2252,14 @@ impl OnboardingInner {
                 self.custom_font_status_label.set_visible(true);
             }
             let want_focus = appearance.custom_font_focused != 0;
-            if want_focus && !self.custom_font_entry.has_focus() {
+            if want_focus && !custom_focused {
                 self.applying_focus.set(true);
                 self.custom_font_entry.grab_focus();
                 self.applying_focus.set(false);
-            } else if !want_focus && self.custom_font_entry.has_focus() {
+            } else if !want_focus && custom_focused {
                 self.release_entry_focus();
             }
-        } else if self.custom_font_entry.has_focus() {
+        } else if custom_focused {
             self.release_entry_focus();
         }
 

@@ -4459,9 +4459,6 @@ button.minga-onboarding-choice-card.minga-onboarding-choice-unselected:hover {{
 .minga-onboarding-key-accent {{
   color: @minga_focus;
 }}
-.minga-onboarding-key-muted {{
-  color: @minga_text_muted;
-}}
 .minga-onboarding-mod-glyph {{
   font-size: {small}px;
   font-weight: 500;

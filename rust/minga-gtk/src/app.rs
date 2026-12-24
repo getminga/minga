@@ -1148,8 +1148,13 @@ impl Shell {
             ) {
                 return propagation;
             }
-            if let Some(propagation) = shell.onboarding.route_key_press(keyval, state) {
-                return propagation;
+            if shell.onboarding.owns_input() {
+                if shell.onboarding.focus_inside() {
+                    return glib::Propagation::Proceed;
+                }
+                if let Some(propagation) = shell.onboarding.route_key_press(keyval, state) {
+                    return propagation;
+                }
             }
             if let Some(propagation) = shell.new_project_modal.route_key_press(keyval, state) {
                 return propagation;
