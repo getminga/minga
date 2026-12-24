@@ -4,10 +4,12 @@ defmodule MingaEditor.OnboardingTest do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Config.Writer
+  alias Minga.Keymap.Bindings
   alias Minga.Protocol.Opcodes
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
   alias MingaEditor.Shell.Runtime
@@ -143,6 +145,42 @@ defmodule MingaEditor.OnboardingTest do
       st = OnboardingCommands.set_font_size(st, 120)
       assert current_onboarding(st).font_size == 72
 
+      # :font_size_adjust (⌘+ / ⌘- / ⌘0) routes through onboarding with 6..72 bounds.
+      st = OnboardingCommands.set_font_size(st, 7)
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :decrease})
+      assert current_onboarding(st).font_size == 6
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :decrease})
+      assert current_onboarding(st).font_size == 6
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 7
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :macos).appearance.font_size ==
+               7
+
+      st = OnboardingCommands.set_font_size(st, 71)
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 72
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 72
+
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :reset})
+
+      assert current_onboarding(st).font_size ==
+               current_onboarding(st).rollback_snapshot.font_size
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :macos).appearance.font_size ==
+               current_onboarding(st).rollback_snapshot.font_size
+
+      # Two consecutive relative increments from 13 pt (mixing menu zoom and stepper) save 15 pt on Finish.
+      writer = start_supervised!({Writer, name: nil})
+      st = OnboardingCommands.set_font_size(st, 13)
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 15
+      config_path = current_onboarding(st).config_path
+      _st = OnboardingCommands.finish(st, writer_server: writer)
+      assert File.read!(config_path) =~ "set :font_size, 15"
+
       st = OnboardingCommands.set_custom_font_change(st, "sf mono")
       assert current_onboarding(st).custom_font_status == :found
       assert Onboarding.effective_font_family(current_onboarding(st)) == "sf mono"
@@ -171,6 +209,28 @@ defmodule MingaEditor.OnboardingTest do
       custom_theme_onb = %{onb | theme: :my_custom_theme}
       model = OnboardingBuilder.build_model(custom_theme_onb, nil, :macos)
       assert Enum.all?(model.appearance.theme_options, &(not &1.selected?))
+    end
+
+    test "reopening :setup with unavailable JetBrains Mono enters Custom font fallback instead of marking it selected" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :font_family, "JetBrains Mono")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st = open_setup(st, available_fonts: ["Menlo"])
+      onb = current_onboarding(st)
+
+      assert onb.custom_font_selected?
+      assert onb.custom_font_text == "JetBrains Mono"
+      assert onb.custom_font_status == :not_found
+      assert Enum.all?(Onboarding.font_options(onb), &(not &1.selected?))
+      assert Enum.map(Onboarding.font_options(onb), & &1.name) == ["Menlo"]
+
+      model = OnboardingBuilder.build_model(onb, nil, :macos)
+      assert model.appearance.custom_font_selected?
+
+      assert model.appearance.custom_font_status_text ==
+               "Font not found on this machine; previewing fallback"
     end
 
     test "first-run on Linux without Menlo reconciles to a real available font so dropdown, preview, and saved config agree" do
@@ -646,6 +706,30 @@ defmodule MingaEditor.OnboardingTest do
         assert current_onboarding(next).custom_font_text == "SF Mono"
       end
     end
+
+    test "j/k and arrow keys cycle bundled themes on Appearance when no text input is focused" do
+      ctx = start_editor("")
+
+      st =
+        open_setup(state(ctx))
+        |> OnboardingCommands.select_step(:appearance)
+        |> OnboardingCommands.set_theme(:catppuccin_frappe)
+
+      {:handled, st} = OnboardingInput.handle_key(st, ?j, 0)
+      assert current_onboarding(st).theme == :catppuccin_latte
+
+      {:handled, st} = OnboardingInput.handle_key(st, 0xF701, 0)
+      assert current_onboarding(st).theme == :astrodark
+
+      {:handled, st} = OnboardingInput.handle_key(st, ?j, 0)
+      assert current_onboarding(st).theme == :catppuccin_frappe
+
+      {:handled, st} = OnboardingInput.handle_key(st, ?k, 0)
+      assert current_onboarding(st).theme == :astrodark
+
+      {:handled, st} = OnboardingInput.handle_key(st, 0xF700, 0)
+      assert current_onboarding(st).theme == :catppuccin_latte
+    end
   end
 
   describe "platform-gated copy and shortcuts" do
@@ -662,12 +746,90 @@ defmodule MingaEditor.OnboardingTest do
       assert gtk4_model.appearance.font_zoom_hint == ""
       assert gtk4_model.nav.footer_move_key == "↑↓"
 
+      assert Enum.find(
+               macos_model.keys.preview_rows,
+               &(&1.description == "Keep or reject Minga's edit at cursor")
+             ).key == "⌘↩ / ⌘⌫"
+
+      assert Enum.find(
+               gtk4_model.keys.preview_rows,
+               &(&1.description == "Keep or reject Minga's edit at cursor")
+             ).key == "⌃↩ / ⌃⌫"
+
+      vim_model =
+        st
+        |> OnboardingCommands.set_editing_model(:vim)
+        |> current_onboarding()
+        |> OnboardingBuilder.build_model(nil, :macos)
+
+      assert Enum.find(
+               vim_model.keys.preview_rows,
+               &(&1.description == "Keep or reject Minga's edit at cursor")
+             ).key == "y / n"
+
       gtk4_cua_keys =
         Enum.map(gtk4_model.keys.preview_rows, & &1.key) ++
           Enum.map(gtk4_model.keys.palette_items, & &1.key)
 
       assert Enum.any?(gtk4_cua_keys, &String.contains?(&1, "⌃"))
       assert Enum.all?(gtk4_cua_keys, &(not String.contains?(&1, "⌘")))
+    end
+
+    test "Appearance sample_lines include >=, |>, !=, and -> ligature operators" do
+      joined =
+        Onboarding.sample_lines()
+        |> Enum.flat_map(& &1.tokens)
+        |> Enum.map_join("", & &1.text)
+
+      for operator <- [">=", "|>", "!=", "->"] do
+        assert String.contains?(joined, operator), "expected #{operator} in #{inspect(joined)}"
+      end
+    end
+
+    test "Vim preview omits unbound commands instead of inventing default chords and reflects custom bindings" do
+      ctx = start_editor("")
+      st = open_setup(state(ctx))
+      st = OnboardingCommands.set_editing_model(st, :vim)
+      onb = current_onboarding(st)
+
+      # Only :task_review is bound (to a custom sequence); :project_new is deliberately unbound.
+      trie =
+        Bindings.new()
+        |> Bindings.bind([{?r, 0}, {?v, 0}], :task_review, "Review")
+
+      model = OnboardingBuilder.build_model(onb, trie, :macos)
+
+      assert Enum.find(
+               model.keys.preview_rows,
+               &(&1.description == "Create a new project with git init")
+             ).key == ""
+
+      assert Enum.find(model.keys.palette_items, &(&1.label == "New project")).key == ""
+
+      assert Enum.find(
+               model.keys.preview_rows,
+               &(&1.description == "Open Minga review beside your code")
+             ).key == "SPC r v"
+
+      assert Enum.find(model.keys.palette_items, &(&1.label == "Review")).key == "r v"
+
+      for missing <- [nil, Bindings.new()] do
+        empty_model = OnboardingBuilder.build_model(onb, missing, :macos)
+
+        assert Enum.find(
+                 empty_model.keys.preview_rows,
+                 &(&1.description == "Create a new project with git init")
+               ).key == ""
+
+        assert Enum.find(empty_model.keys.palette_items, &(&1.label == "New project")).key == ""
+
+        assert Enum.find(
+                 empty_model.keys.preview_rows,
+                 &(&1.description == "Open Minga review beside your code")
+               ).key == ""
+
+        assert Enum.find(empty_model.keys.palette_items, &(&1.label == "Review")).key == ""
+      end
     end
   end
 

@@ -631,6 +631,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   @min_font_size 8
   @max_font_size 72
 
+  defp dispatch_action(
+         %{
+           shell_runtime: %{
+             state: %{modal: {:onboarding, %MingaEditor.State.Onboarding{} = onboarding}}
+           }
+         } = state,
+         {:font_size_adjust, direction}
+       ) do
+    target =
+      case direction do
+        :increase -> onboarding.font_size + 1
+        :decrease -> onboarding.font_size - 1
+        :reset -> onboarding.rollback_snapshot.font_size
+      end
+
+    Commands.Onboarding.set_font_size(state, target)
+  end
+
   defp dispatch_action(%MingaEditor.State{} = state, {:font_size_adjust, direction}) do
     options_server = state.interaction.options_server
     config_size = Minga.Config.Options.get(options_server, :font_size)

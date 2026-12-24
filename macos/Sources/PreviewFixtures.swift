@@ -486,4 +486,217 @@ public enum PreviewFixtures {
             editingText: editingText
         )
     }
+
+    // MARK: - Servus. Onboarding Fixtures (#6096)
+
+    public static func onboardingSnapshot(
+        stepIndex: UInt8 = 0,
+        editingModel: UInt8 = 0,
+        theme: String = "catppuccin_frappe",
+        fontFamily: String = "JetBrains Mono",
+        customFontSelected: Bool = false,
+        customFontText: String = "",
+        customFontFocused: Bool = false,
+        customFontStatus: UInt8 = 0,
+        customFontStatusText: String = "",
+        fontSize: UInt8 = 14,
+        fontLigatures: Bool = true,
+        fontZoomHint: String = "⌘+ and ⌘- zoom live anytime",
+        saveError: String = "",
+        newProjectVimKey: String = "SPC p n",
+        reviewVimKey: String = "SPC a r",
+        fontOptions: [OnboardingFontOption]? = nil
+    ) -> OnboardingSnapshot {
+        let isCUA = editingModel == 1
+        let isAppearance = stepIndex == 1
+        let keysSubtitle = isCUA ? "CUA" : "Vim · SPC"
+        let shortTheme: String = switch theme {
+        case "catppuccin_latte": "Latte"
+        case "astrodark": "AstroDark"
+        default: "Frappé"
+        }
+        let shortFont = fontFamily.split(separator: " ").first.map(String.init) ?? fontFamily
+        let appearanceSubtitle = isAppearance ? "\(shortTheme) · \(shortFont) \(fontSize)" : "Up next"
+
+        let steps = [
+            OnboardingStep(id: "keys", label: "Keys", subtitle: keysSubtitle, completed: isAppearance),
+            OnboardingStep(id: "appearance", label: "Appearance", subtitle: appearanceSubtitle, completed: false),
+        ]
+
+        let header = OnboardingHeader(
+            headerSubtitle: "Set up once, edit anytime in ~/.config/minga/config.exs.",
+            configPathDisplay: "~/.config/minga/config.exs",
+            saveError: saveError,
+            statusLabel: "\(stepIndex + 1) of 2"
+        )
+
+        let vimHints = [
+            OnboardingKeyHint(key: "SPC", label: "leader", tone: isCUA ? 0 : 1),
+            OnboardingKeyHint(key: "i", label: "compose", tone: isCUA ? 0 : 1),
+            OnboardingKeyHint(key: "j/k", label: "navigate", tone: isCUA ? 0 : 1),
+            OnboardingKeyHint(key: "g.", label: "act menu", tone: isCUA ? 0 : 1),
+        ]
+        let cuaHints = [
+            OnboardingKeyHint(key: "⌘P", label: "files", tone: isCUA ? 1 : 0),
+            OnboardingKeyHint(key: "⇧⌘P", label: "palette", tone: isCUA ? 1 : 0),
+            OnboardingKeyHint(key: "⇧⌘N", label: "new project", tone: isCUA ? 1 : 0),
+            OnboardingKeyHint(key: "⌘↩", label: "keep edit", tone: isCUA ? 1 : 0),
+        ]
+        let options = [
+            OnboardingEditingModelOption(
+                id: 0,
+                title: "Vim and Doom leader",
+                badge: "Recommended",
+                description: "Modal editing in buffers, SPC as a discoverable mnemonic leader, and single-letter actions in review and agent lists.",
+                selected: !isCUA,
+                hints: vimHints
+            ),
+            OnboardingEditingModelOption(
+                id: 1,
+                title: "CUA (standard desktop)",
+                badge: "No modes",
+                description: "Type directly anywhere with native macOS shortcuts. Home focuses the prompt composer immediately on launch.",
+                selected: isCUA,
+                hints: cuaHints
+            ),
+        ]
+        let keys = OnboardingKeysSection(
+            editingModel: editingModel,
+            options: options,
+            previewTitle: "Live workflow preview",
+            previewBadge: isCUA ? "CUA · MODELESS" : "NORMAL · VIM",
+            previewRows: isCUA
+                ? [
+                    OnboardingPreviewRow(description: "Find any file across the project", key: "⌘P"),
+                    OnboardingPreviewRow(description: "Open command palette", key: "⇧⌘P"),
+                    OnboardingPreviewRow(description: "Create a new project with git init", key: "⇧⌘N"),
+                    OnboardingPreviewRow(description: "Keep or reject Minga's edit at cursor", key: "⌘↩ / ⌘⌫"),
+                ]
+                : [
+                    OnboardingPreviewRow(description: "Pause to open which-key with live counts", key: "SPC"),
+                    OnboardingPreviewRow(description: "Focus Home composer or enter Insert in a file", key: "i"),
+                    OnboardingPreviewRow(description: "Create a new project with git init", key: newProjectVimKey),
+                    OnboardingPreviewRow(description: "Open Minga review beside your code", key: reviewVimKey),
+                    OnboardingPreviewRow(description: "Keep or reject Minga's edit at cursor", key: "y / n"),
+                ],
+            paletteTitle: isCUA ? "Command palette (⇧⌘P)" : "Docked which-key (SPC)",
+            paletteCrumb: isCUA ? "Agent actions ›" : "a agent ›",
+            paletteItems: isCUA
+                ? [
+                    OnboardingPaletteItem(label: "Find a file", key: "⌘P", muted: false),
+                    OnboardingPaletteItem(label: "New project", key: "⇧⌘N", muted: false),
+                    OnboardingPaletteItem(label: "Review edits", key: "⇧⌘R", muted: false),
+                    OnboardingPaletteItem(label: "File tree", key: "⌘B", muted: false),
+                ]
+                : [
+                    OnboardingPaletteItem(label: "Agent ›", key: "a", muted: true),
+                    OnboardingPaletteItem(label: "Project ›", key: "p", muted: true),
+                    OnboardingPaletteItem(
+                        label: "New project",
+                        key: newProjectVimKey.hasPrefix("SPC ") ? String(newProjectVimKey.dropFirst(4)) : newProjectVimKey,
+                        muted: false
+                    ),
+                    OnboardingPaletteItem(
+                        label: "Review",
+                        key: reviewVimKey.hasPrefix("SPC ") ? String(reviewVimKey.dropFirst(4)) : reviewVimKey,
+                        muted: false
+                    ),
+                ]
+        )
+
+        let sampleLines = [
+            OnboardingConfigPreviewLine(lineNumber: 41, isActiveStep: true, twistKind: 0, tokens: [
+                OnboardingToken(text: "def ", tone: 16),
+                OnboardingToken(text: "classify", tone: 17),
+                OnboardingToken(text: "(status, headers) ", tone: 24),
+                OnboardingToken(text: "when ", tone: 16),
+                OnboardingToken(text: "status ", tone: 24),
+                OnboardingToken(text: ">= ", tone: 22),
+                OnboardingToken(text: "429 ", tone: 20),
+                OnboardingToken(text: "do", tone: 16),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 42, isActiveStep: true, twistKind: 2, tokens: [
+                OnboardingToken(text: "  headers |> retry_after_ms()", tone: 22),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 43, isActiveStep: true, twistKind: 3, tokens: [
+                OnboardingToken(text: "  {:ok, ms} when ms != 0 -> {:retry_in, ms}", tone: 19),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 44, isActiveStep: true, twistKind: 4, tokens: [
+                OnboardingToken(text: "  :none -> {:backoff, jitter()}", tone: 23),
+            ]),
+        ]
+        let appearance = OnboardingAppearanceSection(
+            theme: theme,
+            themeOptions: [
+                OnboardingThemeOption(id: "catppuccin_frappe", label: "Catppuccin Frappé", description: "Balanced low-glare dark (default)", selected: theme == "catppuccin_frappe"),
+                OnboardingThemeOption(id: "catppuccin_latte", label: "Catppuccin Latte", description: "Warm daylight theme tuned for light contrast", selected: theme == "catppuccin_latte"),
+                OnboardingThemeOption(id: "astrodark", label: "AstroDark", description: "High-contrast deep charcoal canvas", selected: theme == "astrodark"),
+            ],
+            fontFamily: fontFamily,
+            fontOptions: fontOptions ?? [
+                OnboardingFontOption(name: "JetBrains Mono", bundled: true, installed: true, selected: !customFontSelected && fontFamily == "JetBrains Mono"),
+                OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: !customFontSelected && fontFamily == "Menlo"),
+            ],
+            customFontSelected: customFontSelected,
+            customFontText: customFontText,
+            customFontFocused: customFontFocused,
+            customFontStatus: customFontStatus,
+            customFontStatusText: customFontStatusText,
+            fontSize: fontSize,
+            fontLigatures: fontLigatures,
+            fontZoomHint: fontZoomHint,
+            ligatureSample: "|> -> != <= >= =>",
+            sampleLines: sampleLines
+        )
+
+        let configLines = [
+            OnboardingConfigPreviewLine(lineNumber: 1, isActiveStep: false, twistKind: 0, tokens: [
+                OnboardingToken(text: "use", tone: 16),
+                OnboardingToken(text: " Minga.Config", tone: 27),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 2, isActiveStep: !isAppearance, twistKind: 2, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :editing_model", tone: 23),
+                OnboardingToken(text: ", ", tone: 25),
+                OnboardingToken(text: isCUA ? ":cua" : ":vim", tone: 23),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 3, isActiveStep: isAppearance, twistKind: 3, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :theme", tone: 23),
+                OnboardingToken(text: ", ", tone: 25),
+                OnboardingToken(text: ":\(theme)", tone: 23),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 4, isActiveStep: isAppearance, twistKind: 4, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :font_size", tone: 23),
+                OnboardingToken(text: ", ", tone: 25),
+                OnboardingToken(text: "\(fontSize)", tone: 20),
+            ]),
+        ]
+
+        let nav = OnboardingNav(
+            canBack: isAppearance,
+            canNext: true,
+            nextLabel: isAppearance ? "Finish" : "Next: Appearance",
+            nextKey: "↩",
+            backLabel: isAppearance ? "Back" : "",
+            backKey: isAppearance ? "⌫" : "",
+            skipLabel: "Skip with defaults",
+            skipKey: "esc",
+            footerMoveKey: isCUA ? "↑↓" : "j/k",
+            footerMoveLabel: "move",
+            footerNextKey: "↩",
+            footerNextLabel: isAppearance ? "finish" : "next"
+        )
+
+        return OnboardingSnapshot(
+            stepIndex: stepIndex,
+            steps: steps,
+            header: header,
+            keys: keys,
+            appearance: appearance,
+            configPreviewLines: configLines,
+            nav: nav
+        )
+    }
 }

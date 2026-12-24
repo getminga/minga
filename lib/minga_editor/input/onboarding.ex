@@ -138,5 +138,23 @@ defmodule MingaEditor.Input.Onboarding do
     OnboardingCommands.set_editing_model(state, prev_model)
   end
 
+  defp route_wizard_key(state, %Onboarding{active_step: :appearance} = onboarding, cp, 0)
+       when cp == ?j or cp in @arrow_down do
+    OnboardingCommands.set_theme(state, cycle_theme(onboarding.theme, 1))
+  end
+
+  defp route_wizard_key(state, %Onboarding{active_step: :appearance} = onboarding, cp, 0)
+       when cp == ?k or cp in @arrow_up do
+    OnboardingCommands.set_theme(state, cycle_theme(onboarding.theme, -1))
+  end
+
   defp route_wizard_key(state, _onboarding, _cp, _mods), do: state
+
+  @spec cycle_theme(atom(), integer()) :: atom()
+  defp cycle_theme(current, delta) do
+    themes = Onboarding.bundled_themes()
+    count = length(themes)
+    idx = Enum.find_index(themes, &(&1 == current)) || 0
+    Enum.at(themes, Integer.mod(idx + delta, count))
+  end
 end

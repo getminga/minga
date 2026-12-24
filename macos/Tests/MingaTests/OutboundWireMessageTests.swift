@@ -25,6 +25,10 @@ struct OutboundWireMessageTests {
         case paste, textCommit, log, emptyStateActivate, emptyStateComposerFocus, emptyStateComposerChange
         case emptyStateComposerSubmit, emptyStateComposerInsertNewline, emptyStatePickModel, emptyStateReview
         case newProjectModalChange, newProjectModalSubmit, newProjectModalCancel
+        case onboardingSelectStep, onboardingNext, onboardingBack, onboardingFinish, onboardingSkip, onboardingCancel
+        case onboardingSetEditingModel, onboardingSetTheme, onboardingSetFontFamily, onboardingCustomFontFocus
+        case onboardingCustomFontChange, onboardingSetFontSize, onboardingSetFontLigatures
+        case onboardingCopyConfigPreview, onboardingSetAvailableFonts
         case tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
         case agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
@@ -76,6 +80,21 @@ struct OutboundWireMessageTests {
             case .newProjectModalChange: self = .newProjectModalChange
             case .newProjectModalSubmit: self = .newProjectModalSubmit
             case .newProjectModalCancel: self = .newProjectModalCancel
+            case .onboardingSelectStep: self = .onboardingSelectStep
+            case .onboardingNext: self = .onboardingNext
+            case .onboardingBack: self = .onboardingBack
+            case .onboardingFinish: self = .onboardingFinish
+            case .onboardingSkip: self = .onboardingSkip
+            case .onboardingCancel: self = .onboardingCancel
+            case .onboardingSetEditingModel: self = .onboardingSetEditingModel
+            case .onboardingSetTheme: self = .onboardingSetTheme
+            case .onboardingSetFontFamily: self = .onboardingSetFontFamily
+            case .onboardingCustomFontFocus: self = .onboardingCustomFontFocus
+            case .onboardingCustomFontChange: self = .onboardingCustomFontChange
+            case .onboardingSetFontSize: self = .onboardingSetFontSize
+            case .onboardingSetFontLigatures: self = .onboardingSetFontLigatures
+            case .onboardingCopyConfigPreview: self = .onboardingCopyConfigPreview
+            case .onboardingSetAvailableFonts: self = .onboardingSetAvailableFonts
             case .tasksDrawerAction: self = .tasksDrawerAction
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
@@ -246,6 +265,30 @@ struct OutboundWireMessageTests {
         (.newProjectModalChange(pathText: ""), .fixture("gui_action.new_project_modal_change.empty")),
         (.newProjectModalSubmit, .fixture("gui_action.new_project_modal_submit.empty")),
         (.newProjectModalCancel, .fixture("gui_action.new_project_modal_cancel.empty")),
+        (.onboardingSelectStep(stepID: "keys"), .fixture("gui_action.onboarding_select_step.keys")),
+        (.onboardingSelectStep(stepID: "appearance"), .fixture("gui_action.onboarding_select_step.appearance")),
+        (.onboardingNext, .fixture("gui_action.onboarding_next.empty")),
+        (.onboardingBack, .fixture("gui_action.onboarding_back.empty")),
+        (.onboardingFinish, .fixture("gui_action.onboarding_finish.empty")),
+        (.onboardingSkip, .fixture("gui_action.onboarding_skip.empty")),
+        (.onboardingCancel, .fixture("gui_action.onboarding_cancel.empty")),
+        (.onboardingSetEditingModel(editingModel: 0), .fixture("gui_action.onboarding_set_editing_model.vim")),
+        (.onboardingSetEditingModel(editingModel: 1), .fixture("gui_action.onboarding_set_editing_model.cua")),
+        (.onboardingSetTheme(themeID: "catppuccin_latte"), .fixture("gui_action.onboarding_set_theme.typical")),
+        (.onboardingSetFontFamily(fontFamily: "JetBrains Mono"), .fixture("gui_action.onboarding_set_font_family.typical")),
+        (.onboardingSetFontFamily(fontFamily: ""), .fixture("gui_action.onboarding_set_font_family.custom")),
+        (.onboardingCustomFontFocus(focused: false), .fixture("gui_action.onboarding_custom_font_focus.blur")),
+        (.onboardingCustomFontFocus(focused: true), .fixture("gui_action.onboarding_custom_font_focus.focus")),
+        (.onboardingCustomFontChange(text: "Input Mono"), .fixture("gui_action.onboarding_custom_font_change.typical")),
+        (.onboardingCustomFontChange(text: ""), .fixture("gui_action.onboarding_custom_font_change.empty")),
+        (.onboardingSetFontSize(fontSize: 14), .fixture("gui_action.onboarding_set_font_size.typical")),
+        (.onboardingSetFontSize(fontSize: 6), .fixture("gui_action.onboarding_set_font_size.min")),
+        (.onboardingSetFontSize(fontSize: 72), .fixture("gui_action.onboarding_set_font_size.max")),
+        (.onboardingSetFontLigatures(enabled: false), .fixture("gui_action.onboarding_set_font_ligatures.off")),
+        (.onboardingSetFontLigatures(enabled: true), .fixture("gui_action.onboarding_set_font_ligatures.on")),
+        (.onboardingCopyConfigPreview, .fixture("gui_action.onboarding_copy_config_preview.empty")),
+        (.onboardingSetAvailableFonts(families: "JetBrains Mono\nSF Mono\nDejaVu Sans Mono"), .fixture("gui_action.onboarding_set_available_fonts.typical")),
+        (.onboardingSetAvailableFonts(families: ""), .fixture("gui_action.onboarding_set_available_fonts.empty")),
         (.tasksDrawerAction(rowID: "task-1", action: "select", offer: 5), .fixture("gui_action.tasks_drawer_action.click")),
         (.tasksDrawerAction(rowID: "", action: "empty:agent_new", offer: 5, targetVisible: true), .fixture("gui_action.tasks_drawer_action.click_visible_empty_row")),
         (.tasksDrawerKey(codepoint: 121, modifiers: 0, offer: 5), .fixture("gui_action.tasks_drawer_action.key")),

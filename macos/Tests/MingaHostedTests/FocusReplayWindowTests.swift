@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import SwiftUI
 import Testing
@@ -399,6 +400,1966 @@ struct FocusReplayWindowTests {
         #expect(selectedID() == 80)
     }
 
+    @Test("Onboarding Appearance supports Tab traversal, native font-field handoff, reopen font reporting, and accessibility scoping")
+    func onboardingAppearanceKeyboardReopenAndAccessibility() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_appearance_a11y_keyboard")
+        defer { application.close() }
+        // SwiftUI builds AccessibilityNode trees only once the process asks for accessibility.
+        _ = AXUIElementSetAttributeValue(
+            AXUIElementCreateApplication(getpid()),
+            "AXManualAccessibility" as CFString,
+            kCFBooleanTrue
+        )
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        try await context.waitUntilAttached()
+
+        let editor = context.editor
+        let host = context.host
+        let window = context.window
+        let gui = context.gui
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        func fontReportCount() -> Int {
+            actions.snapshot().filter {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }.count
+        }
+
+        func sendKey(keyCode: UInt16, chars: String, shift: Bool = false) {
+            let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func allAXNodes(in root: NSView) -> [AnyObject] {
+            var visited: [AnyObject] = []
+            var seen: Set<ObjectIdentifier> = []
+            func walk(_ element: AnyObject, depth: Int) {
+                guard depth < 64 else { return }
+                let id = ObjectIdentifier(element)
+                guard seen.insert(id).inserted else { return }
+                visited.append(element)
+                let children = (element.accessibilityChildren?() ?? nil) ?? []
+                for child in children {
+                    walk(child as AnyObject, depth: depth + 1)
+                }
+                if let view = element as? NSView, !view.isHidden, !view.isAccessibilityHidden() {
+                    for subview in view.subviews where !subview.isHidden && !subview.isAccessibilityHidden() {
+                        walk(subview, depth: depth + 1)
+                    }
+                }
+            }
+            walk(root, depth: 0)
+            return visited
+        }
+
+        func axLabels(in root: NSView) -> [String] {
+            var labels: [String] = []
+            for node in allAXNodes(in: root) {
+                if let label = (node.accessibilityLabel?() ?? nil), !label.isEmpty {
+                    labels.append(label)
+                }
+                if let title = (node.accessibilityTitle?() ?? nil), !title.isEmpty {
+                    labels.append(title)
+                }
+            }
+            return labels
+        }
+
+        func axValue(labeled target: String, in root: NSView) -> String? {
+            let valueSelector = #selector(NSAccessibilityProtocol.accessibilityValue)
+            for node in allAXNodes(in: root) {
+                let label = (node.accessibilityLabel?() ?? nil) ?? ""
+                let title = (node.accessibilityTitle?() ?? nil) ?? ""
+                guard label == target || title == target else { continue }
+                if let obj = node as? NSObject, obj.responds(to: valueSelector),
+                   let value = obj.perform(valueSelector)?.takeUnretainedValue() as? String {
+                    return value
+                }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        func axElementLabel(_ element: Any?) -> String? {
+            guard let object = element as AnyObject? else { return nil }
+            return (object.accessibilityLabel?() ?? nil) ?? (object.accessibilityTitle?() ?? nil)
+        }
+
+        // Before onboarding opens, direct focused-element query points at the active editor pane.
+        try await waitUntil("editor AX focus before onboarding; focused=\(String(describing: axElementLabel(editor.accessibilityFocusedUIElement)))") {
+            axElementLabel(editor.accessibilityFocusedUIElement) == "Editor pane 1"
+        }
+
+        // Open onboarding on Appearance with custom font selected so all controls are mounted.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: true,
+            customFontText: "Menlo",
+            customFontFocused: false,
+            customFontStatus: 1,
+            customFontStatusText: "Found on this machine"
+        ))
+        try await waitUntil("initial font report") { fontReportCount() == 1 }
+
+        // Direct focused-element query moves into Setup while onboarding is open.
+        try await waitUntil("wizard AX focus while open; focused=\(String(describing: axElementLabel(editor.accessibilityFocusedUIElement)))") {
+            axElementLabel(editor.accessibilityFocusedUIElement) == "Servus. setup"
+        }
+
+        // A state update while visible must not resend available fonts.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_latte",
+            customFontSelected: true,
+            customFontText: "Menlo",
+            customFontFocused: false,
+            customFontStatus: 1,
+            customFontStatusText: "Found on this machine"
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(fontReportCount() == 1)
+
+        // Accessibility: font controls are named (with value on font dropdown), and the covered editor pane is unreachable.
+        try await waitUntil("ax labels: \(axLabels(in: host))") {
+            let labels = axLabels(in: host)
+            return labels.contains("Editor font")
+                && labels.contains("Font size")
+                && labels.contains("Custom font family")
+                && labels.contains("Ligatures")
+                && labels.contains("Copy config.exs")
+                && !labels.contains("Editor pane 1")
+        }
+        #expect(axValue(labeled: "Editor font", in: host) == "Custom font…")
+
+        // Tab from the production window's initial editor focus traverses through Appearance controls.
+        // Order: theme(0..2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease -> customFontField -> copy -> back -> next -> steps -> skip
+        sendKey(keyCode: 48, chars: "\t") // theme 0 (catppuccin_frappe)
+        sendKey(keyCode: 49, chars: " ") // activates theme 0
+        try await waitUntil("theme 0 activation; actions=\(actions.snapshot())") { actions.snapshot().contains(.onboardingSetTheme(themeID: "catppuccin_frappe")) }
+
+        sendKey(keyCode: 48, chars: "\t") // theme 1
+        sendKey(keyCode: 48, chars: "\t") // theme 2
+        sendKey(keyCode: 48, chars: "\t") // ligatures
+        sendKey(keyCode: 49, chars: " ") // toggles ligatures
+        try await waitUntil("ligatures toggle; actions=\(actions.snapshot())") { actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false)) }
+
+        sendKey(keyCode: 48, chars: "\t") // fontPicker
+        sendKey(keyCode: 125, chars: "") // Down arrow cycles font
+        try await waitUntil("font cycle; actions=\(actions.snapshot())") {
+            actions.snapshot().contains {
+                if case .onboardingSetFontFamily = $0 { return true }
+                return false
+            }
+        }
+
+        sendKey(keyCode: 48, chars: "\t") // fontSizeDecrease
+        sendKey(keyCode: 48, chars: "\t") // fontSizeField
+        try await waitUntil("fontSizeField focus") {
+            let field = nativeFields(in: host).first { $0.accessibilityIdentifier() == "onboarding.fontSize" }
+            guard let field else { return false }
+            return window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Tab leaves fontSizeField -> fontSizeIncrease -> customFontField.
+        sendKey(keyCode: 48, chars: "\t") // leaves fontSizeField -> fontSizeIncrease
+        try await waitUntil("tab out of fontSizeField") {
+            let field = nativeFields(in: host).first { $0.accessibilityIdentifier() == "onboarding.fontSize" }
+            guard let field else { return true }
+            return window.firstResponder !== field && window.firstResponder !== field.currentEditor()
+        }
+        sendKey(keyCode: 48, chars: "\t") // customFontField
+        try await waitUntil("customFontField focus; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingCustomFontFocus(focused: true))
+        }
+
+        // Dismissing and reopening :setup in the SAME ContentView must report fonts again (count == 2)
+        // and restore accessibility focus to the covered editor pane.
+        gui.onboardingState.hide()
+        try await waitUntil("onboarding hidden and editor accessible; labels=\(axLabels(in: host)); focused=\(String(describing: axElementLabel(editor.accessibilityFocusedUIElement)))") {
+            !gui.onboardingState.visible
+                && axLabels(in: host).contains("Editor pane 1")
+                && axElementLabel(editor.accessibilityFocusedUIElement) == "Editor pane 1"
+        }
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
+        try await waitUntil("reopen font report") { fontReportCount() == 2 }
+    }
+
+    @Test("Onboarding scrolls newly focused controls into view on forward and backward traversal in a short narrow window")
+    func onboardingScrollsFocusedControlIntoView() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_narrow_scroll")
+        defer { application.close() }
+        let context = try FocusReplayWindowContext()
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 480, height: 360))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 480, height: 360))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: true,
+            customFontText: "Menlo",
+            customFontFocused: false,
+            customFontStatus: 1,
+            customFontStatusText: "Found on this machine"
+        ))
+
+        func findBodyScrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               doc.bounds.height > scroll.contentView.bounds.height + 100 {
+                return scroll
+            }
+            for subview in view.subviews {
+                if let found = findBodyScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String, shift: Bool = false) {
+            let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var bodyScroll: NSScrollView?
+        try await waitUntil("body scroll view mounted") {
+            bodyScroll = findBodyScrollView(in: host)
+            return bodyScroll != nil
+        }
+        let scroll = try #require(bodyScroll)
+        let startY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+
+        // Forward Tab traversal through: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease -> customFontField -> copyConfigPreview
+        for _ in 0..<10 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await waitUntil("body scrolled down to Copy; startY=\(startY), current=\(scroll.contentView.bounds.origin.y + scroll.contentInsets.top)") {
+            scroll.contentView.bounds.origin.y + scroll.contentInsets.top > startY + 50
+        }
+        let downY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+
+        // Backward Shift+Tab back up to theme 0 scrolls back up.
+        for _ in 0..<9 {
+            sendKey(keyCode: 48, chars: "\t", shift: true)
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await waitUntil("body scrolled back up to theme 0; downY=\(downY), current=\(scroll.contentView.bounds.origin.y + scroll.contentInsets.top)") {
+            scroll.contentView.bounds.origin.y + scroll.contentInsets.top < downY - 50
+        }
+    }
+
+    @Test("Onboarding reveals the Custom font field after the BEAM mounts it in response to keyboard selection")
+    func onboardingScrollsNewlyMountedCustomFontFieldIntoView() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_custom_font_mount_scroll")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 480, height: 360))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 480, height: 360))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontFamily: "JetBrains Mono",
+            customFontSelected: false,
+            customFontFocused: false,
+            fontSize: 13
+        ))
+
+        func findBodyScrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               doc.bounds.height > scroll.contentView.bounds.height + 100 {
+                return scroll
+            }
+            for subview in view.subviews {
+                if let found = findBodyScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func findView(identifier: String, in view: NSView) -> NSView? {
+            if view.accessibilityIdentifier() == identifier {
+                return view
+            }
+            for subview in view.subviews {
+                if let found = findView(identifier: identifier, in: subview) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String, shift: Bool = false) {
+            let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var bodyScroll: NSScrollView?
+        try await waitUntil("body scroll view mounted") {
+            bodyScroll = findBodyScrollView(in: host)
+            return bodyScroll != nil
+        }
+        let scroll = try #require(bodyScroll)
+
+        // Tab to fontPicker: theme(0,1,2) -> ligatures -> fontPicker.
+        for _ in 0..<5 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        // Up arrow wraps from JetBrains Mono (index 0) to Custom font… while customFontSelected is still false.
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("custom font actions sent; actions=\(actions.snapshot())") {
+            let snap = actions.snapshot()
+            return snap.contains(.onboardingSetFontFamily(fontFamily: ""))
+                && snap.contains(.onboardingCustomFontFocus(focused: true))
+        }
+        #expect(findView(identifier: "onboarding.customFont", in: host) == nil)
+        // Wait for Tab 5's scroll-to-center of fontPicker to settle before capturing the baseline offset.
+        try await Task.sleep(for: .milliseconds(50))
+        host.layoutSubtreeIfNeeded()
+        let beforeReplyY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+
+        // Simulate delayed BEAM reply mounting the Custom font field.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: true,
+            customFontText: "",
+            customFontFocused: true,
+            fontSize: 13
+        ))
+
+        try await waitUntil("custom font field scrolled into view after mount; beforeReplyY=\(beforeReplyY), currentY=\(scroll.contentView.bounds.origin.y + scroll.contentInsets.top)") {
+            guard let field = findView(identifier: "onboarding.customFont", in: scroll) else {
+                return false
+            }
+            let currentY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+            let rectInClip = field.convert(field.bounds, to: scroll.contentView)
+            let clipBounds = scroll.contentView.bounds
+            return currentY > beforeReplyY + 20
+                && clipBounds.intersects(rectInClip)
+                && rectInClip.midY >= clipBounds.minY
+                && rectInClip.midY <= clipBounds.maxY
+        }
+    }
+
+    @Test("Onboarding code sample scrolls horizontally at the 840 pt two-column breakpoint with 13 pt Menlo")
+    func onboardingCodeSampleScrollsHorizontallyAtTwoColumnBreakpoint() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_sample_horizontal_scroll")
+        defer { application.close() }
+        let context = try FocusReplayWindowContext()
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 840, height: 760))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 840, height: 760))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontFamily: "Menlo",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+
+        func findHorizontalScrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               doc.bounds.width > scroll.contentView.bounds.width + 10,
+               doc.bounds.height <= scroll.contentView.bounds.height + 10 {
+                return scroll
+            }
+            for subview in view.subviews {
+                if let found = findHorizontalScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var hScroll: NSScrollView?
+        try await waitUntil("horizontal code sample scroll view mounted at 840 pt") {
+            hScroll = findHorizontalScrollView(in: host)
+            return hScroll != nil
+        }
+        let scroll = try #require(hScroll)
+        let doc = try #require(scroll.documentView)
+        #expect(doc.bounds.width > scroll.contentView.bounds.width)
+
+        let maxX = max(0, doc.bounds.width - scroll.contentView.bounds.width)
+        doc.scroll(NSPoint(x: maxX, y: scroll.contentView.bounds.origin.y))
+        host.layoutSubtreeIfNeeded()
+        #expect(scroll.contentView.bounds.origin.x >= maxX - 1)
+    }
+
+    @Test("Onboarding Appearance keeps Return routed to Finish after j/k theme cycling")
+    func onboardingAppearanceMoveThenReturnFinishes() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_move_return_finish")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                editor.keyDown(with: event)
+            }
+        }
+
+        func countReturnKeyPresses() -> Int {
+            actions.snapshot().filter {
+                if case .keyPress(let codepoint, let modifiers, _, _) = $0 {
+                    return codepoint == 13 && modifiers == 0
+                }
+                return false
+            }.count
+        }
+
+        func countThemeActions() -> Int {
+            actions.snapshot().filter {
+                if case .onboardingSetTheme = $0 { return true }
+                return false
+            }.count
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        // Wait for OnboardingView to mount and register its modal key handler (signaled by initial font report).
+        try await waitUntil("onboarding mounted; actions=\(actions.snapshot())") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Case 1: global `j` from no focused control cycles theme, then Return immediately passes through (no echo needed).
+        sendKey(keyCode: 38, chars: "j")
+        try await waitUntil("global j cycled theme; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetTheme(themeID: "catppuccin_latte"))
+        }
+        let themesAfterGlobalMove = countThemeActions()
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return after global j (no echo) forwarded to BEAM; actions=\(actions.snapshot())") {
+            countReturnKeyPresses() == 1
+        }
+        #expect(countThemeActions() == themesAfterGlobalMove)
+
+        // Case 2: Tab onto a theme card, press `j`, then Return immediately passes through (no echo needed).
+        sendKey(keyCode: 48, chars: "\t") // theme 0
+        sendKey(keyCode: 38, chars: "j")
+        try await waitUntil("focused j cycled theme; actions=\(actions.snapshot())") {
+            countThemeActions() == themesAfterGlobalMove + 1
+        }
+        let themesAfterFocusedMove = countThemeActions()
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return after focused j (no echo) forwarded to BEAM; actions=\(actions.snapshot())") {
+            countReturnKeyPresses() == 2
+        }
+        #expect(countThemeActions() == themesAfterFocusedMove)
+
+        // Case 3: Keys step — Tab onto selected Vim, press `j`, BEAM switches to CUA while focus stays on Vim (0),
+        // then Return must still advance (Next) without reverting to Vim.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 0
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        host.layoutSubtreeIfNeeded()
+        sendKey(keyCode: 48, chars: "\t") // editingModel 0 (Vim)
+        sendKey(keyCode: 38, chars: "j") // forwarded to BEAM to switch to CUA
+        try await waitUntil("Keys j forwarded to BEAM; actions=\(actions.snapshot())") {
+            actions.snapshot().contains {
+                if case .keyPress(let codepoint, let modifiers, _, _) = $0 {
+                    return codepoint == 106 && modifiers == 0
+                }
+                return false
+            }
+        }
+        // Apply BEAM echo switching editingModel to CUA (1) while keyboard focus remains on .editingModel(0).
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 1
+        ))
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return on Keys (CUA echoed, focus on Vim) forwarded to BEAM; actions=\(actions.snapshot())") {
+            countReturnKeyPresses() == 3
+        }
+        let revertedToVim = actions.snapshot().contains(.onboardingSetEditingModel(editingModel: 0))
+        #expect(!revertedToVim)
+    }
+
+    @Test("Onboarding font size draft and field identity survive resizing across the 840 pt breakpoint")
+    func onboardingFontSizeDraftSurvivesResizeAcrossBreakpoint() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_resize_draft")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 900, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 900, height: 700))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+
+        func findField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == "onboarding.fontSize" {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Tab to fontSizeField: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField.
+        for _ in 0..<7 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        var initialField: NSTextField?
+        try await waitUntil("fontSizeField focused") {
+            guard let field = findField(in: host),
+                  window.firstResponder === field || window.firstResponder === field.currentEditor()
+            else { return false }
+            initialField = field
+            return true
+        }
+        let field = try #require(initialField)
+        if let editorView = field.currentEditor() {
+            editorView.selectAll(nil)
+            editorView.insertText("18")
+        } else {
+            field.stringValue = "18"
+        }
+
+        // Shrink across the 840 pt breakpoint while editing.
+        window.setContentSize(NSSize(width: 700, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 700, height: 700))
+        try await Task.sleep(for: .milliseconds(40))
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        let fieldAfterShrink = try #require(findField(in: host))
+        #expect(fieldAfterShrink === field)
+        let textAfterShrink = fieldAfterShrink.currentEditor()?.string ?? fieldAfterShrink.stringValue
+        #expect(textAfterShrink == "18")
+
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("submitted 18 after shrinking across 840 pt; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontSize(fontSize: 18))
+        }
+
+        // Re-focus, edit to 20, grow back across 840 pt, and submit.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: false,
+            fontSize: 18
+        ))
+        _ = window.makeFirstResponder(fieldAfterShrink)
+        try await waitUntil("fontSizeField refocused") {
+            window.firstResponder === fieldAfterShrink || window.firstResponder === fieldAfterShrink.currentEditor()
+        }
+        if let editorView = fieldAfterShrink.currentEditor() {
+            editorView.selectAll(nil)
+            editorView.insertText("20")
+        } else {
+            fieldAfterShrink.stringValue = "20"
+        }
+        window.setContentSize(NSSize(width: 900, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 900, height: 700))
+        try await Task.sleep(for: .milliseconds(40))
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        let fieldAfterGrow = try #require(findField(in: host))
+        #expect(fieldAfterGrow === field)
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("submitted 20 after growing across 840 pt; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontSize(fontSize: 20))
+        }
+    }
+
+    @Test("Onboarding font picker skips uninstalled fonts when cycling")
+    func onboardingFontPickerSkipsUninstalledFonts() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_skip_uninstalled_fonts")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let unavailableOptions = [
+            OnboardingFontOption(name: "JetBrains Mono", bundled: true, installed: false, selected: false),
+            OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: true),
+        ]
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            customFontSelected: false,
+            fontOptions: unavailableOptions
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Tab to fontPicker: theme(0,1,2) -> ligatures -> fontPicker.
+        for _ in 0..<5 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        // Down arrow from Menlo skips uninstalled JetBrains Mono and selects Custom font….
+        sendKey(keyCode: 125, chars: "\u{F701}")
+        try await waitUntil("wrapped to Custom font…; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: ""))
+        }
+        #expect(!actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "JetBrains Mono")))
+
+        // Simulate custom font active, Shift+Tab back to fontPicker, and Up arrow returns to Menlo.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            customFontSelected: true,
+            fontOptions: [
+                OnboardingFontOption(name: "JetBrains Mono", bundled: true, installed: false, selected: false),
+                OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: false),
+            ]
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        host.layoutSubtreeIfNeeded()
+        // customFontField -> fontSizeIncrease -> fontSizeField -> fontSizeDecrease -> fontPicker
+        for _ in 0..<4 {
+            // AppKit delivers Shift+Tab to NSTextView as U+0019 (backtab); using "\t" triggers insertTab.
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+                isARepeat: false, keyCode: 48
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("returned to Menlo; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "Menlo"))
+        }
+        #expect(!actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "JetBrains Mono")))
+    }
+
+    @Test("Onboarding Keys preview omits unbound Vim chords while keeping bound commands visible")
+    func onboardingKeysPreviewOmitsUnboundVimChords() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_keys_unbound")
+        defer { application.close() }
+        AXUIElementSetAttributeValue(
+            AXUIElementCreateApplication(getpid()),
+            "AXManualAccessibility" as CFString,
+            kCFBooleanTrue
+        )
+        let context = try FocusReplayWindowContext()
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 0,
+            newProjectVimKey: "",
+            reviewVimKey: "SPC a r"
+        ))
+
+        func allAXStrings(in root: NSView) -> Set<String> {
+            var strings: Set<String> = []
+            var seen: Set<ObjectIdentifier> = []
+            let valueSelector = #selector(NSAccessibilityProtocol.accessibilityValue)
+            func walk(_ element: AnyObject, depth: Int) {
+                guard depth < 32 else { return }
+                let id = ObjectIdentifier(element)
+                guard seen.insert(id).inserted else { return }
+                if let label = element.accessibilityLabel?() ?? nil, !label.isEmpty {
+                    strings.insert(label)
+                }
+                if let title = element.accessibilityTitle?() ?? nil, !title.isEmpty {
+                    strings.insert(title)
+                }
+                if let obj = element as? NSObject, obj.responds(to: valueSelector),
+                   let value = obj.perform(valueSelector)?.takeUnretainedValue() as? String,
+                   !value.isEmpty {
+                    strings.insert(value)
+                }
+                if let children = element.accessibilityChildren?() ?? nil {
+                    for child in children { walk(child as AnyObject, depth: depth + 1) }
+                }
+                if let view = element as? NSView {
+                    for subview in view.subviews where !subview.isHidden && subview.alphaValue > 0.01 {
+                        walk(subview, depth: depth + 1)
+                    }
+                }
+            }
+            walk(root, depth: 0)
+            return strings
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("Keys preview renders bound commands, y/n, and omits unbound chords; strings=\(allAXStrings(in: host))") {
+            let strings = allAXStrings(in: host)
+            return strings.contains("Create a new project with git init")
+                && strings.contains("New project")
+                && strings.contains("Keep or reject Minga's edit at cursor")
+                && strings.contains("y / n")
+                && strings.contains("SPC a r")
+                && strings.contains("a r")
+                && !strings.contains("SPC p n")
+                && !strings.contains("p n")
+        }
+
+        // Switching to CUA replaces y / n with macOS modifier chords ⌘↩ / ⌘⌫.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 0,
+            editingModel: 1
+        ))
+        try await waitUntil("CUA Keys preview renders ⌘↩ / ⌘⌫; strings=\(allAXStrings(in: host))") {
+            let strings = allAXStrings(in: host)
+            return strings.contains("Keep or reject Minga's edit at cursor")
+                && strings.contains("⌘↩ / ⌘⌫")
+                && !strings.contains("y / n")
+        }
+    }
+
+    @Test("Onboarding queues rapid relative moves without echo and keeps Return routed to Finish on non-radio controls")
+    func onboardingRapidMovesAndReturnOnNonRadioControls() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_rapid_moves_and_return")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let installedFonts = [
+            OnboardingFontOption(name: "Fira Code", bundled: false, installed: true, selected: true),
+            OnboardingFontOption(name: "Menlo", bundled: false, installed: true, selected: false),
+        ]
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontFamily: "Fira Code",
+            fontSize: 13,
+            fontOptions: installedFonts
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                editor.keyDown(with: event)
+            }
+        }
+
+        func returnCount() -> Int {
+            actions.snapshot().filter {
+                if case .keyPress(let codepoint, let modifiers, _, _) = $0 {
+                    return codepoint == 13 && modifiers == 0
+                }
+                return false
+            }.count
+        }
+
+        func themeActions() -> [String] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetTheme(let id) = $0 { return id }
+                return nil
+            }
+        }
+
+        func fontActions() -> [String] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetFontFamily(let family) = $0 { return family }
+                return nil
+            }
+        }
+
+        func fontSizeAdjustActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .fontSizeAdjust(let direction) = $0 { return direction }
+                return nil
+            }
+        }
+
+        func absoluteFontSizeActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetFontSize(let size) = $0 { return size }
+                return nil
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // 1. Rapid theme j then k with NO intermediate echo cancels out: Latte then Frappé, then Return finishes.
+        sendKey(keyCode: 38, chars: "j")
+        sendKey(keyCode: 40, chars: "k")
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("rapid theme j/k + Return; themes=\(themeActions()), returns=\(returnCount())") {
+            themeActions() == ["catppuccin_latte", "catppuccin_frappe"] && returnCount() == 1
+        }
+
+        // 2. Tab to Ligatures: Return forwards to BEAM (Finish) without toggling; Space still toggles.
+        for _ in 0..<4 {
+            sendKey(keyCode: 48, chars: "\t") // theme(0,1,2) -> ligatures
+        }
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return on Ligatures forwarded; returns=\(returnCount())") {
+            returnCount() == 2
+        }
+        #expect(!actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false)))
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("Space on Ligatures toggled") {
+            actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false))
+        }
+
+        // 3. Rapid font Down then Up with NO intermediate echo: Menlo then Fira Code.
+        sendKey(keyCode: 48, chars: "\t") // fontPicker
+        sendKey(keyCode: 125, chars: "\u{F701}")
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("rapid font Down/Up; fonts=\(fontActions())") {
+            fontActions() == ["Menlo", "Fira Code"]
+        }
+
+        // 4. Rapid font size Up then Up on fontSizeDecrease with NO intermediate echo: two relative increases.
+        sendKey(keyCode: 48, chars: "\t") // fontSizeDecrease
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("rapid font size Up/Up; adjusts=\(fontSizeAdjustActions())") {
+            fontSizeAdjustActions() == [0x01, 0x01] && absoluteFontSizeActions().isEmpty
+        }
+
+        // 5. Tab to Skip: Return forwards to BEAM (Finish) instead of cancelling/skipping.
+        // fontSizeDecrease -> fontSizeField(1) -> fontSizeIncrease(2) -> copy(3) -> back(4) -> next(5) -> step(keys)(6) -> step(appearance)(7) -> skip(8)
+        for tabIndex in 0..<8 {
+            if tabIndex == 1 {
+                try await waitUntil("fontSizeField became first responder before tabbing out") {
+                    window.firstResponder is NSTextView
+                }
+            }
+            if let fieldEditor = window.firstResponder as? NSTextView,
+               let event = NSEvent.keyEvent(
+                   with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                   windowNumber: window.windowNumber, context: nil,
+                   characters: "\t", charactersIgnoringModifiers: "\t",
+                   isARepeat: false, keyCode: 48
+               ) {
+                fieldEditor.keyDown(with: event)
+            } else {
+                sendKey(keyCode: 48, chars: "\t")
+            }
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        sendKey(keyCode: 36, chars: "\r")
+        try await waitUntil("Return on Skip forwarded; returns=\(returnCount())") {
+            returnCount() == 3
+        }
+        // Tabbing through untouched fontSizeField must NOT emit an absolute size override.
+        #expect(fontSizeAdjustActions() == [0x01, 0x01])
+        #expect(absoluteFontSizeActions().isEmpty)
+        #expect(!actions.snapshot().contains(.onboardingSkip))
+        #expect(!actions.snapshot().contains(.onboardingCancel))
+
+        // Space on Skip confirms focus actually landed on Skip.
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("Space on Skip triggered skip/cancel; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSkip) || actions.snapshot().contains(.onboardingCancel)
+        }
+    }
+
+    @Test("Onboarding orders mixed direct and relative theme/size selections without BEAM echo")
+    func onboardingMixedDirectAndRelativeMovesWithoutEcho() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_mixed_direct_relative")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontSize: 13
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func themeActions() -> [String] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetTheme(let id) = $0 { return id }
+                return nil
+            }
+        }
+
+        func fontSizeAdjustActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .fontSizeAdjust(let direction) = $0 { return direction }
+                return nil
+            }
+        }
+
+        func absoluteFontSizeActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetFontSize(let size) = $0 { return size }
+                return nil
+            }
+        }
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // 1. Frappé -> j (Latte) -> Tab to Frappé -> Space (Frappé) -> j (Latte, NOT AstroDark).
+        sendKey(keyCode: 38, chars: "j")
+        sendKey(keyCode: 48, chars: "\t") // theme 0 (Frappé)
+        sendKey(keyCode: 49, chars: " ")  // direct select Frappé
+        sendKey(keyCode: 38, chars: "j")  // relative move from Frappé -> Latte
+        try await waitUntil("mixed theme direct+relative; themes=\(themeActions())") {
+            themeActions() == ["catppuccin_latte", "catppuccin_frappe", "catppuccin_latte"]
+        }
+
+        // 2. Consecutive Space activations on `+` stepper button without echo emit relative increases; field shows committed BEAM size until echo arrives.
+        // theme 1 (Latte) -> theme 2(1) -> ligatures(2) -> fontPicker(3) -> fontSizeDecrease(4) -> fontSizeField(5) -> fontSizeIncrease(6)
+        for _ in 0..<6 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        sendKey(keyCode: 49, chars: " ")
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("consecutive + stepper increments without echo; adjusts=\(fontSizeAdjustActions())") {
+            guard fontSizeAdjustActions() == [0x01, 0x01],
+                  absoluteFontSizeActions().isEmpty,
+                  let field = findField(in: host, identifier: "onboarding.fontSize") else { return false }
+            return field.stringValue == "13"
+        }
+
+        // Applying the BEAM echo updates the displayed stepper field to 15.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_latte",
+            fontSize: 15
+        ))
+        try await waitUntil("committed BEAM echo updated field to 15") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "15"
+        }
+    }
+
+    @Test("Opposite font adjustments coalesced at 71 pt keep stepper displaying 71 and + enabled")
+    func onboardingOppositeFontAdjustmentsCoalescedAtBoundaryKeepStepperSynced() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_boundary_coalesce")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 71
+        ))
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func adjustActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .fontSizeAdjust(let dir) = $0 { return dir }
+                return nil
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted at 71 pt") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "71"
+        }
+
+        // Focus `+` stepper: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease
+        for tabIndex in 0..<8 {
+            if tabIndex == 7 {
+                try await waitUntil("fontSizeField became first responder") {
+                    window.firstResponder is NSTextView
+                }
+            }
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        final class MenuZoomOutTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomOut(_ sender: Any?) { onAdjust(0x00) }
+        }
+        let target = MenuZoomOutTarget { direction in
+            actions.append(.fontSizeAdjust(direction: direction))
+        }
+        let menu = NSMenu(title: "View")
+        let decItem = NSMenuItem(title: "Decrease Font Size", action: #selector(MenuZoomOutTarget.zoomOut(_:)), keyEquivalent: "-")
+        decItem.keyEquivalentModifierMask = .command
+        decItem.target = target
+        menu.addItem(decItem)
+
+        let cmdMinus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "-", charactersIgnoringModifiers: "-", isARepeat: false, keyCode: 27
+        ))
+
+        // Press Space on `+` (71 -> 72), then ⌘- (72 -> 71) with NO intermediate 72 pt frame.
+        sendKey(keyCode: 49, chars: " ")
+        #expect(menu.performKeyEquivalent(with: cmdMinus))
+
+        // Present only the final coalesced 71 pt snapshot.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 71
+        ))
+        try await waitUntil("stepper stayed at 71 with [0x01, 0x00]; adjusts=\(adjustActions())") {
+            adjustActions() == [0x01, 0x00]
+                && findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "71"
+        }
+
+        // Shift+Tab into fontSizeField and Tab back to confirm `+` stayed in orderedControls(),
+        // then Space emits a third relative increase.
+        if let backtab = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+            isARepeat: false, keyCode: 48
+        ) {
+            editor.keyDown(with: backtab)
+        }
+        try await waitUntil("Shift+Tab reached fontSizeField") {
+            window.firstResponder is NSTextView
+        }
+        sendKey(keyCode: 48, chars: "\t")
+        try await waitUntil("Tab returned from fontSizeField to +") {
+            !(window.firstResponder is NSTextView)
+        }
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("subsequent + Space emitted third adjust; adjusts=\(adjustActions())") {
+            adjustActions() == [0x01, 0x00, 0x01]
+        }
+
+        // Case 2: At 13 pt, type 14 + Return, then ⌘- before any 14 pt frame; only coalesced 13 pt arrives.
+        // Idle field must display committed 13 (not the submitted 14).
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 13
+        ))
+        try await waitUntil("reset to 13 pt") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "13"
+        }
+        if let backtab = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+            isARepeat: false, keyCode: 48
+        ) {
+            editor.keyDown(with: backtab)
+        }
+        var sizeField: NSTextField?
+        try await waitUntil("fontSizeField focused for typed 14") {
+            guard let field = findField(in: host, identifier: "onboarding.fontSize"),
+                  window.firstResponder === field || window.firstResponder === field.currentEditor()
+            else { return false }
+            sizeField = field
+            return true
+        }
+        let field = try #require(sizeField)
+        if let fieldEditor = field.currentEditor() {
+            fieldEditor.selectAll(nil)
+            fieldEditor.insertText("1")
+            fieldEditor.insertText("4")
+        }
+        sendKey(keyCode: 36, chars: "\r")
+        #expect(menu.performKeyEquivalent(with: cmdMinus))
+
+        try await waitUntil("typed 14 and ⌘- sent; actions=\(actions.snapshot())") {
+            let relevant = actions.snapshot().filter {
+                switch $0 {
+                case .onboardingSetFontSize(let s) where s == 14: return true
+                case .fontSizeAdjust(let d) where d == 0x00: return true
+                default: return false
+                }
+            }
+            return relevant.contains(.onboardingSetFontSize(fontSize: 14))
+                && relevant.filter { $0 == .fontSizeAdjust(direction: 0x00) }.count >= 2
+        }
+
+        // Present only the final coalesced 13 pt snapshot.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: 13
+        ))
+        try await waitUntil("idle field stayed synced to committed 13 after coalesced 14 + ⌘-; value=\(String(describing: findField(in: host, identifier: "onboarding.fontSize")?.stringValue))") {
+            findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "13"
+        }
+    }
+
+    @Test("Mixing ⌘+ menu zoom and Setup + stepper without echo applies both relative increments to 15 pt")
+    func onboardingMixedMenuZoomAndStepperSavesBothIncrements() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_mixed_zoom_stepper")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let initialSize: UInt8 = 13
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: initialSize
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Focus `+` stepper: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease
+        for tabIndex in 0..<8 {
+            if tabIndex == 7 {
+                try await waitUntil("fontSizeField became first responder") {
+                    window.firstResponder is NSTextView
+                }
+            }
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        // Wire menu ⌘+ to emit .fontSizeAdjust(direction: 0x01) with NO snapshot echo before clicking `+` and Return.
+        final class MenuZoomTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomIn(_ sender: Any?) { onAdjust(0x01) }
+        }
+        let target = MenuZoomTarget { direction in
+            actions.append(.fontSizeAdjust(direction: direction))
+        }
+        let menu = NSMenu(title: "View")
+        let incItem = NSMenuItem(title: "Increase Font Size", action: #selector(MenuZoomTarget.zoomIn(_:)), keyEquivalent: "+")
+        incItem.keyEquivalentModifierMask = .command
+        incItem.target = target
+        menu.addItem(incItem)
+
+        let cmdPlus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "+", charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24
+        ))
+
+        // ⌘+ then Space on `+` then Return (Finish) with zero intermediate BEAM snapshot.
+        #expect(menu.performKeyEquivalent(with: cmdPlus))
+        sendKey(keyCode: 49, chars: " ")
+        sendKey(keyCode: 36, chars: "\r")
+
+        try await waitUntil("two relative increments and Return sent; actions=\(actions.snapshot())") {
+            let snap = actions.snapshot()
+            let adjusts = snap.compactMap { action -> UInt8? in
+                if case .fontSizeAdjust(let dir) = action { return dir }
+                return nil
+            }
+            let returns = snap.filter {
+                if case .keyPress(let cp, let mods, _, _) = $0 { return cp == 13 && mods == 0 }
+                return false
+            }.count
+            return adjusts == [0x01, 0x01] && returns == 1
+        }
+
+        // Replay the exact outbound stream through BEAM semantics and verify Finish saves 15 pt.
+        var replayedSize = Int(initialSize)
+        for action in actions.snapshot() {
+            switch action {
+            case .fontSizeAdjust(let dir):
+                if dir == 0x01 {
+                    replayedSize = min(OnboardingView.maxFontSize, replayedSize + 1)
+                } else if dir == 0x00 {
+                    replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
+                }
+            case .onboardingSetFontSize(let absolute):
+                replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
+            default:
+                break
+            }
+        }
+        #expect(replayedSize == 15)
+    }
+
+    @Test("Explicitly submitting the displayed font size after ⌘+ sends an absolute override")
+    func onboardingMenuZoomFollowedByExplicitSameSizeSubmission() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_zoom_then_same_size")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        let initialSize: UInt8 = 13
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: initialSize
+        ))
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // Invoke ⌘+ via View menu with NO intermediate snapshot.
+        final class MenuZoomTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomIn(_ sender: Any?) { onAdjust(0x01) }
+        }
+        let target = MenuZoomTarget { direction in
+            actions.append(.fontSizeAdjust(direction: direction))
+        }
+        let menu = NSMenu(title: "View")
+        let incItem = NSMenuItem(title: "Increase Font Size", action: #selector(MenuZoomTarget.zoomIn(_:)), keyEquivalent: "+")
+        incItem.keyEquivalentModifierMask = .command
+        incItem.target = target
+        menu.addItem(incItem)
+
+        let cmdPlus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "+", charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24
+        ))
+        #expect(menu.performKeyEquivalent(with: cmdPlus))
+
+        // Tab to fontSizeField: theme(0,1,2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField.
+        for _ in 0..<7 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        var sizeField: NSTextField?
+        try await waitUntil("fontSizeField focused") {
+            guard let field = findField(in: host, identifier: "onboarding.fontSize"),
+                  window.firstResponder === field || window.firstResponder === field.currentEditor()
+            else { return false }
+            sizeField = field
+            return true
+        }
+        let field = try #require(sizeField)
+        if let fieldEditor = field.currentEditor() {
+            fieldEditor.selectAll(nil)
+            fieldEditor.insertText("1")
+            fieldEditor.insertText("3")
+        } else {
+            field.stringValue = "13"
+        }
+        sendKey(keyCode: 36, chars: "\r")
+
+        try await waitUntil("explicit 13 submitted after ⌘+; actions=\(actions.snapshot())") {
+            let relevant = actions.snapshot().filter {
+                switch $0 {
+                case .fontSizeAdjust, .onboardingSetFontSize: return true
+                default: return false
+                }
+            }
+            return relevant == [.fontSizeAdjust(direction: 0x01), .onboardingSetFontSize(fontSize: 13)]
+        }
+
+        // Replay outbound actions: final saved size must be 13, not 14.
+        var replayedSize = Int(initialSize)
+        for action in actions.snapshot() {
+            switch action {
+            case .fontSizeAdjust(let dir):
+                if dir == 0x01 {
+                    replayedSize = min(OnboardingView.maxFontSize, replayedSize + 1)
+                } else if dir == 0x00 {
+                    replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
+                }
+            case .onboardingSetFontSize(let absolute):
+                replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
+            default:
+                break
+            }
+        }
+        #expect(replayedSize == 13)
+    }
+
+    @Test("Onboarding ⌘+ and ⌘- view menu zoom updates the stepper and code sample")
+    func onboardingCommandZoomUpdatesStepperAndCodeSample() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_cmd_zoom")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 1160, height: 800))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 1160, height: 800))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        var currentSize: UInt8 = 16
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: currentSize
+        ))
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func findCodeSampleDocumentHeight(in view: NSView) -> CGFloat? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               scroll.bounds.height <= OnboardingMetrics.codeSampleMaxHeight + 2,
+               doc.bounds.height > 40,
+               doc.bounds.height <= OnboardingMetrics.codeSampleMaxHeight + 2 {
+                return doc.bounds.height
+            }
+            for subview in view.subviews {
+                if let found = findCodeSampleDocumentHeight(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var initialSampleHeight: CGFloat?
+        try await waitUntil("onboarding mounted at 16 pt") {
+            initialSampleHeight = findCodeSampleDocumentHeight(in: host)
+            return findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "16"
+                && initialSampleHeight != nil
+        }
+        let baselineHeight = try #require(initialSampleHeight)
+
+        // Editor must yield ⌘+ and ⌘- to the View menu while Setup is open.
+        let cmdPlus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "+", charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24
+        ))
+        let cmdMinus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "-", charactersIgnoringModifiers: "-", isARepeat: false, keyCode: 27
+        ))
+        #expect(!editor.performKeyEquivalent(with: cmdPlus))
+        #expect(!editor.performKeyEquivalent(with: cmdMinus))
+
+        // Mirror MingaApp's View menu shortcuts and simulate BEAM's GuiActionHandler echo on .fontSizeAdjust.
+        final class MenuZoomTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomIn(_ sender: Any?) { onAdjust(0x01) }
+            @objc func zoomOut(_ sender: Any?) { onAdjust(0x00) }
+        }
+        let target = MenuZoomTarget { direction in
+            let action: OutboundAction = .fontSizeAdjust(direction: direction)
+            actions.append(action)
+            if direction == 0x01 {
+                currentSize = min(UInt8(OnboardingView.maxFontSize), currentSize + 1)
+            } else if direction == 0x00 {
+                currentSize = max(UInt8(OnboardingView.minFontSize), currentSize - 1)
+            }
+            gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+                stepIndex: 1,
+                fontFamily: "Menlo",
+                fontSize: currentSize
+            ))
+        }
+        let menu = NSMenu(title: "View")
+        let incItem = NSMenuItem(title: "Increase Font Size", action: #selector(MenuZoomTarget.zoomIn(_:)), keyEquivalent: "+")
+        incItem.keyEquivalentModifierMask = .command
+        incItem.target = target
+        let decItem = NSMenuItem(title: "Decrease Font Size", action: #selector(MenuZoomTarget.zoomOut(_:)), keyEquivalent: "-")
+        decItem.keyEquivalentModifierMask = .command
+        decItem.target = target
+        menu.addItem(incItem)
+        menu.addItem(decItem)
+
+        #expect(menu.performKeyEquivalent(with: cmdPlus))
+        try await waitUntil("⌘+ updated stepper to 17 and grew code sample height (baseline=\(baselineHeight))") {
+            guard findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "17",
+                  let grown = findCodeSampleDocumentHeight(in: host) else { return false }
+            return grown > baselineHeight
+        }
+        #expect(actions.snapshot().contains(.fontSizeAdjust(direction: 0x01)))
+
+        #expect(menu.performKeyEquivalent(with: cmdMinus))
+        try await waitUntil("⌘- updated stepper back to 16 and restored code sample height (baseline=\(baselineHeight))") {
+            guard findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "16",
+                  let restored = findCodeSampleDocumentHeight(in: host) else { return false }
+            return abs(restored - baselineHeight) <= 1
+        }
+        #expect(actions.snapshot().contains(.fontSizeAdjust(direction: 0x00)))
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }
@@ -740,7 +2701,7 @@ private final class FocusReplayWindowContext {
     let window: NSWindow
     var firstFrameRendered = false
 
-    init(chrome: WindowChrome = .preview) throws {
+    init(chrome: WindowChrome = .preview, onOutboundAction: (@Sendable (OutboundAction) -> Void)? = nil) throws {
         _ = NSApplication.shared
         let gui = GUIState()
         let bridge = FocusReplayBridge()
@@ -760,7 +2721,10 @@ private final class FocusReplayWindowContext {
         }
         let renderer = try #require(CoreTextMetalRenderer(factories: factories))
         renderer.setupRenderers(fontManager: font)
-        let encoder = ClosureOutboundActionEncoder { _ in .accepted }
+        let encoder = ClosureOutboundActionEncoder { action in
+            onOutboundAction?(action)
+            return .accepted
+        }
         let editor = EditorNSView(encoder: encoder, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: font)
         editor.editorInput = gui.editorInput
         bridge.editor = editor
@@ -829,4 +2793,21 @@ private struct FocusReplayEditorSurface: NSViewRepresentable {
     let editor: EditorNSView
     func makeNSView(context: Context) -> EditorNSView { editor }
     func updateNSView(_ nsView: EditorNSView, context: Context) { nsView.swiftUIUpdateDidOccur() }
+}
+
+private final class RecordedOutboundActions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var actions: [OutboundAction] = []
+
+    func append(_ action: OutboundAction) {
+        lock.lock()
+        actions.append(action)
+        lock.unlock()
+    }
+
+    func snapshot() -> [OutboundAction] {
+        lock.lock()
+        defer { lock.unlock() }
+        return actions
+    }
 }
